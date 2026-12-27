@@ -235,3 +235,26 @@ describe('objectFocus', () => {
     b.release()
   })
 })
+
+it('fails closed when confirmation construction fails or an action becomes disabled', async () => {
+  registerObjectType(spaceType())
+  const run = vi.fn()
+  registerObjectAction(act({ id: 'broken', run, confirm: () => { throw Error('confirmation unavailable') } }))
+  expect((await executeAction('broken', [sp('home')], CX))[0].ok).toBe(false)
+  let allowed = true
+  registerObjectAction(act({ id: 'revoked', run, disabledReason: () => allowed ? undefined : 'readonly',
+    confirm: () => ({ title: 'Delete?', confirm: 'Delete' }) }))
+  confirmAnswer = async () => { allowed = false; return true }
+  expect((await executeAction('revoked', [sp('home')], CX))[0]).toMatchObject({ ok: false, reason: 'readonly' })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('uses standalone capabilities but never restores them if the host is lost during confirmation', async () => {
+  registerObjectType(spaceType())
+  const run = vi.fn()
+  registerObjectAction(act({ id: 'window', when: (_, cx) => cx.caps.openWindow, confirm: () => ({ title: 'Open?', confirm: 'Open' }), run }))
+  confirmAnswer = async () => { setObjectHost(null); return true }
+  const [result] = await executeAction('window', [sp('home')], CX)
+  expect(result.ok).toBe(false)
+  expect(run).not.toHaveBeenCalled()
+})

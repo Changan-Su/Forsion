@@ -43,6 +43,21 @@ async function render(msg: UiMessage, list: UiMessage[], handlers?: MessageHandl
 const text = (): string => host.textContent || ''
 const button = (id: string): HTMLButtonElement | null => host.querySelector(`[data-testid="${id}"]`)
 
+it('shows queued time instead of thinking without a reasoning stream, then clears on stop', async () => {
+  const pending = answer('p', { content: '', status: 'streaming', live: { phase: 'queued', since: Date.now() - 5000 } })
+  await render(pending, [pending], undefined, true)
+  expect(text()).toContain('排队中')
+  expect(text()).toContain('已等待')
+  expect(text()).not.toContain('思考中')
+  const started = { ...pending, live: undefined }
+  await render(started, [started], undefined, true)
+  expect(text()).toContain('等待响应')
+  expect(text()).not.toContain('排队中')
+  const stopped = { ...pending, status: 'stopped' as const }
+  await render(stopped, [stopped])
+  expect(host.querySelector('.chat-thinking-live')).toBeNull()
+})
+
 describe('interrupted-notice row (no automatic resume)', () => {
   const notice = user('n', interruptedNoticeMarker('app_quit'))
   it('says why, and the latest one offers Continue that tells the model the user did not stop it', async () => {

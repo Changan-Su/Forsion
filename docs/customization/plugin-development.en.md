@@ -10,6 +10,8 @@ For plugin authors. Installing plugins, bundles and the security model are cover
 
 Plugins are written in JavaScript / TypeScript, with official type definitions and templates. The built-in "Forsion extension development" skill lets the agent scaffold a plugin, theme, Space or agent straight from the official templates; see [Skills](../agents/skills.md).
 
+A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md). In its own mode a plugin can also prepare video cards, show a picture form and read finished clips and pictures with `ctx.media`; see "Video and pictures: `ctx.media`" on the same page.
+
 Engine plugins can expose live, read-only external skills through `registerSkillProvider` without copying them into the user's skills directory. See the [external skill provider contract](plugin-skill-providers.en.md).
 
 To link what your plugin produces with the native notes panel, use `ctx.app.openNote`: an Amadeus panel with the same `reuseKey` switches to the new note in place, and `activate:false` keeps the user's focus on the plugin panel. Combined with `split:"right"` / `split:"down"` on a Space's main-area entries, your plugin doesn't need to copy a document editor or chat interface into its own DOM.
@@ -18,7 +20,9 @@ To link what your plugin produces with the native notes panel, use `ctx.app.open
 ctx.app.openNote(path, { reuseKey, activate })
 ```
 
-Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
+A view your plugin draws needs motion: a new page, a result, a change in progress should each move a little. When, how, and an example to copy: [Motion](#motion-every-view-you-draw-needs-it-2026-12-24), below.
+
+Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. If the panel was folded until your `openView` unfolded it, it folds again, unless the person has moved on to another view in it (hosts after 2.15.15). Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
 
 The right panel follows the main view (2026-10-20+): it holds the Space's pinned views, the group the front main view brings along, and whatever the person opened there themselves. Give a view `rightCompanions` when you register it (an array of full view types, written the same way as in space.json: your own as `plugin:<plugin id>:<view id>`, host views by name such as `chat-panel`, `outline`, `tangu-details` or `workspace`). When that view comes to the front of the main area, the right panel switches to that group and its first entry comes to the front; switching away retires the entries the next group does not have. Opening another file in the same kind of view changes nothing, a collapsed right panel only has its stash updated and does not pop open, and a new tab does not count. A view without `rightCompanions` uses the recipe's `layout.right`, so when your Space opens a host note, chat or PDF (they bring their own groups), `layout.right` steps aside and comes back when you return to your view; mark an entry `"pinned": true` to keep it from stepping aside. Only views that can live in a side panel belong in a group: the main-area `chat`, the note editor and PDF are dropped, so ask for `chat-panel` to get a chat on the right (older recipes with `chat` in `layout.right` are opened as `chat-panel`). At most 4 entries; keep it to 3 or fewer. A group says what this kind of view usually needs; details and forms that open from one row belong in an Extend View. Views the person opens or drags into the right panel themselves are never closed by these rules. Older hosts ignore `rightCompanions`, so keep the right-panel views that matter in `layout.right` too. The left panel does not follow the main view: it belongs to the Space, and its first entry is usually the Space's workspace view, marked `"pinned": true`.
 
@@ -71,7 +75,7 @@ ctx.ui.openDialog({ title, body, mount(el), actions })
 ctx.ui.mountControl(el, { type: 'segmented' | 'select', value, options, onChange })
 ```
 
-- Rows of `ctx.ui.contextMenu` take an `icon` and a `shortcut`, the list takes `{ separator: true }` and `{ section: 'Heading' }`, the first argument can be `{ anchor: button, align: 'end' }`, and on Android the same entries open as the native bottom drawer; older hosts silently drop these fields.
+- Rows of `ctx.ui.contextMenu` take an `icon` and a `shortcut`, the list takes `{ separator: true }` and `{ section: 'Heading' }`, the first argument can be `{ anchor: button, align: 'end' }`. Older hosts silently drop these fields. Android uses the native sheet for single picks. With `keepOpen`, the host renders a web menu. Calling `update` while the sheet is open switches to the web menu and discards any late sheet result.
 - For a small panel under a button use `ctx.ui.popover(button, { mount(el) })`.
 - Icons come from one vocabulary: `space.json`'s `icon`, lists, menus, settings, view tabs, controls and empty states all take the same names, and `ctx.ui.icon(name, { size })` gives your own buttons an `<svg>` (on a name's first use its paths arrive in a microtask, so call it again for each copy rather than cloning); a wrong name is reported once in the console with the closest match.
 - A list source can declare `empty: { icon, title, line, action }`: inside your own Space the sidebar then stops saying "Nothing here yet", and the full-screen phone list draws that empty state directly; draw the same one in the main area with `ctx.ui.mountEmptyState(el, …)`.
@@ -119,7 +123,7 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 
 | API | Reads | Side effects | Sandbox / stage | Managed engine? |
 |---|---|---|---|---|
-| `ctx.tangu.mountChat(el, { agent, folder, title })` | an **engine session**, one per (plugin, absolute working folder). The slot → session id map is in localStorage `tangu.pluginChats`. On mount it resumes that session; if it was deleted (404) or archived it **creates a new real session** (`FE/views/pluginChat.tsx:35-103`) | creates sessions that appear in the user's chat list; writes localStorage. **You cannot inject messages**: the handle only has `quote()` (the app-wide quote slot) and `prefill()` (the draft); the user sends. To write history use `ctx.tangu.importSessions` (capability `agentImport`), which makes separate sessions | sandbox: no engine → after 15 s `engine is not connected`. Stage with `engine: 'scripted'`: works without `folder`; sessions live in the replay engine's memory, and it does not reproduce the deleted-session recovery (an unknown id gets a 200 without a session, not a 404). With `folder` it fails (no host path) | engine: yes; managed engine: only with `folder` |
+| `ctx.tangu.mountChat(el, { agent, folder, title, mode, onSession })` | an **engine session**, one per (plugin, absolute working folder, mode). The slot → session id map is in localStorage `tangu.pluginChats`. On mount it resumes that session; if it was deleted (404) or archived it **creates a new real session** (`FE/views/pluginChat.tsx:35-103`) | creates sessions that appear in the user's chat list; writes localStorage. **You cannot inject messages**: the handle can add a quote with `quote()` (the app-wide quote slot), fill the draft with `prefill()` and start another chat with `renew()`; the user sends. To write history use `ctx.tangu.importSessions` (capability `agentImport`), which makes separate sessions | sandbox: no engine → after 15 s `engine is not connected`. Stage with `engine: 'scripted'`: works without `folder`; sessions live in the replay engine's memory, and it does not reproduce the deleted-session recovery (an unknown id gets a 200 without a session, not a 404). With `folder` it fails (no host path) | engine: yes; managed engine: only with `folder` |
 | `ctx.tangu.mountComposer` | Tangu's new-chat composer; `prefill` fills the new-chat draft only if empty (`FE/tanguProbe.ts:467-492`) | the host sends, your `draft()` is read-only | unverified | no |
 | `ctx.tangu.startChat` | host app state; opens a visible new chat; `send: true` only for an Agent your plugin seeded, otherwise it prefills (PS:3114-3143) | changes what the user sees in the main area; an allowed `send: true` sends the prompt and **starts a run** (`FE/tanguProbe.ts:405`) | `folder` dropped (see the gate) | only for `folder` |
 | `ctx.ui.mountChatBox` | with `modelPicker: false` it **still subscribes** to the host's default model and the Agent list, then ignores them: the model you get is `options.modelId ?? ''` (`FE/amadeus/plugins/chatBoxSurface.tsx:235-260`). `@page` mentions read the vault's page list | none; `onSubmit` is yours | works wherever there is a DOM | no |
@@ -143,7 +147,9 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.account` | **cloud**: the user's Forsion account | sign in / out | signed out in the sandbox and the stage | no |
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
-| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests | the sandbox reads `network` from your dev manifest | no |
+| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
+| `ctx.sites` | the main process; websites the user allowed one by one in a window of Forsion's own, kept per plugin on this computer, not synced. Needs `userSites` in the manifest; desktop only | opens the permission window and hidden pages, network requests | asks again inside the sandbox | no |
+| `ctx.ui.mountVideoPlayer` | video read by the main process, which checks the `ctx.sites` permission on every read | plays; stores no progress | asks again inside the sandbox | no |
 
 ### Identity and routes
 
@@ -180,6 +186,109 @@ Not verified yet:
 - Whether `ctx.tangu`, `ctx.desk` and `ctx.tts` are present at all in the sandbox and the stage.
 - `ctx.account` at runtime in the sandbox (signed out is derived from its isolated home).
 
+## Motion: every view you draw needs it (2026-12-24+)
+
+In Forsion's own interface, whatever just changed moves a little, so people see where the change happened. A view your plugin draws should do the same. Data-only themes, plugins that only add commands, and views made entirely of host parts need nothing extra.
+
+### When something should move
+
+| Moment | How it moves | Written with |
+|---|---|---|
+| The next page, the next question | the new content fades in and rises a little; the old one is simply gone | `data-motion="enter"` when it arrives as one block (4px), `"list"` when it is a list (8px) |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | `data-motion="list"` on the container |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | `data-motion="shake"` for the shake, keyframes for the rest |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | `ctx.ui?.slideFrom?.(el, was)` |
+| Progress | from the previous length to the new one | keep the node, use `transition` |
+| An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
+| Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
+| Playing, processing | the small icon for it loops, and stops when the work stops | looping keyframes |
+
+What stays still: content that is there when the view opens, is restored or scrolls in; the root of the view (the host already fades views in when switching); host parts such as menus, tooltips and dialogs (they bring their own motion, don't wrap them in more).
+
+### Use what the host has first
+
+The host animates `data-motion="enter"`, `"list"`, `"shake"`, `"collapse"` and `"chevron"`, `ctx.ui.slideFrom`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: a colour fading to its new value, a check mark fading in, "now playing".
+
+`"list"`, `"shake"` and `ctx.ui.slideFrom` were added on 2026-12-26; 2.15.16 and earlier don't have them. There the view looks the same and these moments simply don't move, so you don't need a second version.
+
+### Rules for your own motion
+
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
+- One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
+- Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
+- Only the thing that just happened moves. Ticking a row moves that row, not the page.
+- Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. The host's `shake` can run together with the entrance of `enter` or `list`; neither replaces the other. An `animation` you write on that element replaces the host's altogether.
+- No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
+
+### Two common traps
+
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. The same goes for `data-motion`: hard-coded in the template it lands on new nodes at every redraw, and plays every time. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
+2. **Under reduced motion, a delay you wrote yourself shows up late.** The host's `data-motion` values and `ctx.ui.slideFrom` take care of it; you don't check anything. It matters only for your own keyframes with a delay: when the user turns on the system's reduced motion or Forsion's "Fade only", 2.15.16 and earlier cut durations to almost zero but leave delays alone, so the content stays invisible until the delay is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers both switches; without it, look at `prefers-reduced-motion`). Later versions drop delays in plugin views too. A delay that is there to avoid a flash (a progress ring that appears after 300ms) stays if you write `animation-delay: 300ms !important`.
+
+### Smallest example
+
+A list with pages, check marks and a progress bar that avoids both traps. Copy it as it is:
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
+
+  function draw() {
+    const now = just; just = null                 // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // always the same node, so a transition is enough
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // new page: one row after another; any other redraw clears it
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+For the same thing changing place (a word sliding from the question to its card), measure once before the redraw and hand it to the host afterwards. It slides from the old position to the new one in 250ms; the host handles interface zoom and reduced motion. An inline element (`<span>`) needs `display: inline-block` to slide:
+
+```js
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still sliding from last time? this is where it is now, and it goes on from there
+redraw()
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // does nothing when there is no old place or it did not move
+```
+
+A shake for a wrong answer, only on the redraw right after it:
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 4px each way, 240ms; the host takes the attribute off when it is over
+```
+
+An icon that pulses while sound plays has no host version:
+
+```css
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
+```
+
+### Before you ship
+
+- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once; patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
+- `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. It doesn't replace this step.
+- Look at the HTML you redraw: is the progress bar in there, or anything else with a `transition` on its size or position? It never moves. Take it out and build it once.
+- Change one small thing (tick a row, rename it): do other rows move again?
+- Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?
+- Click "Next page" quickly several times: does it stall or lose a click?
+
 ## Tool validation errors should name the field (writing advice, from 2026-11-23)
 
 When an engine plugin tool's arguments, or a document your code is about to save, fail validation, put **the field path and what is wrong** into the tool result, for example `data.example: missing "zh"`, instead of one generic line such as "does not match the format". The model can only fix what the error shows it: Showcase's `showcase_save_deck` once answered only "The deck does not match the Showcase v1 schema." The validator knew the problem was `data.example` missing `zh`, yet the agent editing the deck kept getting it wrong.
@@ -194,7 +303,7 @@ The Store gives every listing an ID that never changes. New listings install int
 
 ## Publishing and updates
 
-When you submit, you can add tags (up to 8), a long description, supported platforms (`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`) and a Forsion version range: the minimum is inclusive, the maximum exclusive. `minAppVersion`, `maxAppVersion` and `platforms` in the package manifest take precedence over the form. The Store home filters on them, and desktop and phone check the package manifest again before installing: a version or platform that does not fit is never downloaded or written to disk. Every listing has a public comment section. New comments reach your inbox (the submitting account) and replies also notify the person replied to; you can turn off comment messages for all your plugins or for one, and the comments stay public.
+When you submit, you can add tags (up to 8), a long description, supported platforms (`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`) and a Forsion version range: the minimum is inclusive, the maximum exclusive. `minAppVersion`, `maxAppVersion` and `platforms` in the package manifest take precedence over the form. The Store home filters on them, and desktop and phone check the package manifest again before installing: a version or platform that does not fit is never downloaded or written to disk. On phones a plugin is only the JS that runs in the page, so one that lists `android` also counts as supported on iPhone and iPad. One that lists only `ios` does not count as supporting Android. Every listing has a public comment section. New comments reach your inbox (the submitting account) and replies also notify the person replied to; you can turn off comment messages for all your plugins or for one, and the comments stay public.
 
 To ship a new version or change the Store details, select your item under Submissions: drop a new ZIP, or for GitHub and npm publish the new version there first and choose "Check for a new version". The version is only ever read from the package or upstream (for skills, `version` or `metadata.version` in SKILL.md) and must be higher than the Store's current one. The package is checked before anything is submitted: you see the type, version, icon and README that were read, and it is submitted only after you confirm. Summary, tags, long description and version requirements can be edited on their own, without a package. Every change to a published item is reviewed; until it passes, the Store keeps showing the current one, and the review result goes to your inbox. For GitHub items, the Store records the hash of the release package it approved and checks it at install time: don't replace the release asset under the same tag after approval (installs will be refused); publish a new tag and choose "Check for a new version" instead.
 
@@ -377,13 +486,15 @@ When a tab goes to the background the host detaches the view's DOM from the docu
 
 To "Ask Tangu" about selected text, call `ctx.tangu.askInChat(text)` first (from 2026-11-15): the quote is attached above the composer of the native side chat, the same panel notes use for Ask Tangu, without sending it or touching the draft. Append the source yourself; write a vault file as `[[path]]` (optionally with `#page=N`). It returns `false` when this window has no side chat (detached windows, Mini, floating panels); then fall back to `file.extendView` + `mountChat` or copy to the clipboard. Older hosts lack the method: `ctx.tangu?.askInChat?.(text)`.
 
-Plugins that need a full, persistent chat inside a view (for example the right panel of a creative Space) use `ctx.tangu.mountChat`; the host pins the native chat to one session per plugin and folder, and files the Agent generates land in that folder. See [Reusable UI components](./ui-components.md).
+Plugins that need a full, persistent chat inside a view (for example the right panel of a creative Space) use `ctx.tangu.mountChat`; the host pins the native chat to one session per plugin and folder (and `mode`), and files the Agent generates land in that folder. See [Reusable UI components](./ui-components.md). To keep the chat in one of your own modes, pass `mode`; see [Chat modes](./chat-modes.en.md).
 
 A plugin that wants a "type here, send to a new Tangu chat" box, as Home has, uses `ctx.tangu.mountComposer`: the host mounts the full new-chat composer from Home (attachments, modes, projects, run location, voice and calls included), and when the user presses Send the host creates the session, switches to Tangu and sends it; the plugin can read the draft (`draft()`) but cannot change what is sent. From 2026-11-09 a plugin can put a sentence into an empty composer and focus it (`prefill(text)`); a half-written draft is left alone, and the user still presses Enter.
 
 When a plugin only needs the model to return a piece of text, use `ctx.tangu.complete` (a one-shot call: no tools, no session, on the current chat model). For translation use `ctx.tangu.translate({ text, language })`: the same channel, but on the model the user picked under Settings → Models → Translation. When none is picked, a machine translation model is used if the account has one, and the chat model otherwise (desktop versions up to 2.13.3 go straight to the chat model when none is picked). High-volume work such as sentence-by-sentence translation belongs here; it returns the translation only. Older versions have no `translate`, so feature-detect and fall back to `complete`. When calling it from a selection action's `run`, pass `cx.signal` through as `signal` (2026-11-22+): the result card then names the model that answered (the first call in that run), like the built-in translate. The same goes for `complete`. The selection's surroundings (the note text before and after it, page instructions) are added only to the host's core translation plugin's `translate` requests, never to other plugins'.
 
 For suggestions at the cursor as the user types (ghost text), use `ctx.tangu.fim({ before, after })` (2026-10-26+): the text before and after the cursor goes verbatim to a completion model (FIM, fill-in-the-middle) with no prompt, and you get the raw model text back (not trimmed) plus the `model` that was used. The model is the one the user picked under Settings → Models → Completion, or the account's first completion model. `maxTokens` is clamped to 1..512 (default 64); `stop` takes up to 4 strings of at most 32 characters. When there is no completion model, or the model or engine cannot do FIM, it rejects with `Error('fim_unavailable')`: fall back to `complete` and remember not to retry for the rest of the session. If the cloud catalog could not be fetched this time it rejects with `Error('fim_catalog_unreachable')` instead: that one is transient, so try `fim` again next time. Together with `complete` and `translate` it is limited to 3 requests in flight per user, so abort the previous request on every keystroke. Older versions have no `fim`; feature-detect it.
+
+To find existing pictures by text, use `ctx.tangu.searchImages({ query, count })` (2026-12-25+): it returns 0–8 pictures (`count` defaults to 4), each with `dataUrl`, `mime`, `name`, `title` and the source page `pageUrl`, and sometimes `site` and `alt`. The host has already downloaded the pictures, so `dataUrl` works directly as an `<img src>`; store the bytes yourself if you need to keep them. Show the source page next to a picture you display: pictures belong to their owners. Each search is billed, on the user's own DeepSeek search key or on Forsion cloud search. When no picture search is configured it rejects with `Error('image_search_unavailable')`; do not keep retrying. At most 2 requests per user run at once. Older versions have no such method, so feature-detect.
 
 Several views of the same thing (Transcript / Notes / Summary, Document / Canvas and so on) are drawn by the host: `ctx.ui?.setViewModes`, where `el` is the element `mount()` received and `modes` is 2–4 `{ id, label, labelEn?, icon? }`. The host draws the switch at the left end of the view's head row and owns ⌥⌘V (Windows / Linux: Ctrl+Alt+V) to the next mode, one "View: X" command per mode in the command palette, icons only when the view is narrower than 480px, a dropdown below 320px, and the top bar on phones. The handle's `actions` is the empty slot at the right end of the same row: move your toolbar buttons there so the whole view keeps one head row; `set(id)` switches from the plugin side (without calling `onChange`). Remember which mode is shown per record or file yourself; the host stores nothing. 2.13.4 and earlier lack the method, so feature-detect and keep your own tabs. See [Reusable UI components](./ui-components.md).
 
@@ -417,7 +528,11 @@ Calendar, to-do and habit plugins need to read and edit the tables in your vault
 
 ### Calendar overlays and calendar settings
 
-A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
+A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. Since 2026-12-24 it can also replace the content of an imported calendar in place (`ctx.calendar.ics.replaceText`), keeping its name, color and visibility; subscriptions with an address cannot be replaced this way. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
+
+With `ctx.calendar.ics`, an ID from `importText(name, text, onSaved?)` or `true` from `replaceText(id, text, onSaved?)` means the events are available in this window. Both methods call the optional `onSaved(saved)` callback synchronously after applying the events to report whether the changes were saved. A `null` import result or a `false` replacement result leaves the content unchanged and skips the callback. Older hosts ignore the callback. Treat the save status as unknown if you receive no result.
+
+`refresh(id)` returns `true` only when this request's updates were applied and saved. It returns `false` if another refresh supersedes it, the calendar was removed, it has no subscription URL, or fetching or saving failed. If saving fails, the host warns the user. Events remain available in this window and may be lost when it closes. The snapshot field `icsSubscriptions[].error` reports fetch errors only.
 
 ### Spaces and the Ribbon shelf
 
@@ -510,6 +625,121 @@ for (const v of vaults) console.log(v.name, v.root, v.current ? 'open' : '', v.c
 - Like `vaultRoot()`, `root` can contain the user name and similar details; don't store or report it by default.
 - After the plugin is turned off (including while the dialog is still open), both methods reject with `Error('plugin-disposed')`.
 
+## Clipboard, pasting into the previous app, and files in and out (2026-12-24+, desktop only)
+
+All three exist only in the macOS and Windows desktop app. On web, mobile, the device page and older versions the objects are absent: check with optional chaining and don't draw the button when they're missing.
+
+### Clipboard: `ctx.clipboard`
+
+Present only when the manifest declares `"capabilities": ["clipboard"]`; add `"pasteToApp"` to use `pasteToLastApp`.
+
+```js
+startButton.onclick = async () => {
+  const w = await ctx.clipboard?.watch(onCopy, { ask: true, excludeApps: settings.excluded })
+  if (!w?.ok) showWhy(w?.reason)      // 'unsupported' | 'undeclared' | 'needs-permission' | 'denied'
+}
+function onCopy(e) {
+  if (e.type === 'text') add(e.text, e.app?.name)        // e.app = { id, name } or null
+  else if (e.type === 'image') addImage(e.png, e.width, e.height)
+  else if (e.type === 'files') addFiles(e.paths)         // absolute paths
+  else if (e.type === 'skipped') note(e.reason)          // 'concealed' | 'too-large' | 'excluded', no contents
+}
+```
+
+- **The user agrees first**: the dialog appears only with `ask: true`, so pass it only from a button the user pressed. At startup call `watch` without `ask`: it resumes if the user agreed before, and otherwise returns `needs-permission` and shows nothing. The user can take the permission back in Settings › Extensions › Plugins.
+- **Contents marked "don't record" never reach a plugin**: Forsion checks the marks password managers and similar apps put on the clipboard (nspasteboard Concealed / Transient / AutoGenerated on macOS, `ExcludeClipboardContentFromMonitorProcessing` and others on Windows) before reading, and doesn't read marked copies.
+- Copies made in `excludeApps` (compared with `e.app.id`, ignoring case) aren't handed over either. Change the list of a running watch with `setExcludedApps(list)`; `false` means nothing is being watched, or the value wasn't a list of strings (the old list stays). Keep the list in your own settings, and if you can't read it, don't start recording: an unreadable list is not an empty one.
+- **The source app is inferred**: the system doesn't say who made a copy. Forsion looks at which app is in front about every 0.4 seconds and treats the apps it saw around the copy as possible sources; `app` is the earliest of them. If any of them is on the list, or one can't be told while the list isn't empty, the copy isn't handed over (`skipped`, `reason: 'excluded'`). An app the user went to and left again between two looks isn't seen, so the list can't stop a copy made there. With an empty list the copy is handed over, with `app` null when it can't be told.
+- A copy that came from another device, such as a phone or tablet, carries a system mark on macOS: it is handed over with `app` null, whatever the list says. On Windows the mark isn't recognised, and the copy counts as made in the app in front.
+- All windows of your plugin share one list, and the latest one given counts. `watch` without `excludeApps` keeps the list in effect. You can change the list while `watch` is still waiting for the user; it takes effect once `watch` succeeds. The list is gone once every window has stopped, so pass it again with the next `watch`.
+- When the user dictates into another app with Forsion's voice input, the clipboard is borrowed for a second or two, and copies made then aren't reported.
+- Every Forsion window runs its own copy of your plugin. Each copy goes to **one** of them (the main window when it is open), so call `watch` in every window and share what you store.
+- Text is plain text only; images are PNG and larger than 20 MB aren't delivered. What was on the clipboard before, and what you `write` yourself, isn't reported.
+- The clipboard is private: encrypt what you store, keep it on this computer, and give the user a way to pause and to delete.
+
+`ctx.clipboard.write(item)` puts something on the clipboard: `{ text }`, `{ image: Uint8Array }` (PNG) or `{ files: [absolute paths] }`. After writing `files`, pasting in Finder / Explorer gives the files themselves.
+
+`ctx.clipboard.pasteToLastApp?.(item)` writes the clipboard, brings back the app the user was in before Forsion, and pastes there:
+
+```js
+const r = await ctx.clipboard.pasteToLastApp?.({ text })
+if (r && !r.ok && r.copied) toast('Copied. Press ⌘V there.')   // not pasted, but it is on the clipboard
+```
+
+When it can't paste, `reason` is `no-permission` (Accessibility is off on macOS; `requestPastePermission()` opens the system setting), `no-target`, `target-changed` (the window order leads to another app than the one last seen in front, for example because that one was minimized or closed; or the front changed while pasting), `no-field` (the window behind is Forsion's own and has nothing to type into), `failed`, `unsupported` or `undeclared`.
+
+Forsion learns the last app in front by looking about every 0.4 seconds while some plugin is watching. When an app is minimized or closed and the system brings the next one forward, that next one counts as the last app. While no plugin is watching, or before another app has been seen, only the window order is used, without this comparison, and the item can land in the app behind.
+
+### Files in and out: `ctx.files`
+
+Nothing to declare. These are files on the user's computer, not in the vault.
+
+```js
+el.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = [...e.dataTransfer.files].map((f) => ctx.files?.pathOf(f)).filter(Boolean)
+})
+card.addEventListener('dragstart', (e) => {
+  e.preventDefault()                                      // replaced by a system drag
+  void ctx.files?.startDrag({ paths: selectedPaths })     // several at once is fine
+})
+```
+
+- `pathOf(file)` returns the absolute path of a dropped file or folder, or `null` for a picture dragged from a web page, which has none. Call it synchronously in the `drop` handler.
+- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. It only starts while the mouse button is down: if the user let go first, the reply has `released: true` and there is nothing to tell them. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
+- `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
+- `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
+
+### Hand files to another plugin: `ctx.handoff`
+
+Available in desktop versions after 2.15.15; check first: `ctx.handoff?.…`. Absent on web, mobile and older versions.
+
+One plugin makes some files and another takes them further, such as finished clips going to an editor. The user presses a button the host draws, the host copies the files into a new folder of the open library, and the receiving plugin writes the document that uses them and opens it. Only the user can start it: there is no method that starts it, a script clicking the button does nothing, and the agent cannot reach it.
+
+**The sender** places the button:
+
+```js
+const send = ctx.handoff?.mountButton(el, {
+  to: { id: 'my-editor', name: 'My Editor', minVersion: '1.2.0', market: 'market-…' }, // as in requiresPlugins in the manifest
+  receiver: 'video-project',
+  sessionId,                                        // the chat the clips are in; leave it out for library files only
+  files: [{ video: ticketId, clip: 0, title: 'Sea' }, { path: 'Trips/map.png', title: 'Map' }],
+  title: 'Tidal hours',
+  data: { width: 1920, height: 1080 },              // whatever the receiver documents: JSON, up to 64 KB
+  label: { zh: '去剪辑', en: 'Edit' }, icon: 'scissors', look: 'main',
+  note: { zh: '带 2 个镜头，跳过 1 个', en: '2 shots, 1 skipped' },
+})
+send?.update(next); send?.dispose()
+```
+
+- `files` takes up to 200 entries of two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed, and a missing plugin is not mentioned yet.
+- `title` is the name for what is made; without one the title of that chat is used.
+- Use `note` to say what goes along and what is left out. The user should see it before pressing.
+- The button is drawn in two parts: `[data-part="send"]` (the `note` and the button) and `[data-part="said"]` (when it did not work: which files, and why).
+- While the other plugin is not installed, turned off, too old, or has no such `receiver`, the note says what is missing and the button takes the user to the plugin store or to that plugin's settings page. You need no check of your own. Do not list the plugin in `requiresPlugins`: your whole plugin would not run without it.
+
+**The receiver** registers in `setup`:
+
+```js
+ctx.handoff?.receive({
+  id: 'video-project',
+  open: async (delivery) => {
+    const { name } = await delivery.newFolder(ctx.app.workFolder(), delivery.title || 'Untitled')
+    for (const [i, f] of delivery.files.entries()) await delivery.save(i, `media/${i + 1}-${f.name}`)
+    const path = await delivery.finish(`${name}.myedit.md`, projectText(delivery))
+    ctx.app.openFile(path)
+  },
+})
+```
+
+- `newFolder(parent, name)` always makes a new folder. Characters a file system refuses are dropped and a taken name gets a number, so use the returned `name`. `parent` cannot be the library root and is made when missing. Call it once per delivery; after that you can only write inside the new folder.
+- `save(index, relativePath)` copies one file; the original stays as it is. `files[i].name` can be used as a file name as it is, but two files may have the same one. Where a file came from is not told.
+- `finish(fileName, text)` writes the document last; `text` cannot be empty. The handoff is over once it is written, and an error while you open your view does not undo it. It refuses when a file was not copied or a copy has been changed since, so there is never a document with files missing.
+- If `open` throws, returns before `finish`, or takes no step for 60 seconds, the host removes what this delivery wrote and tells the user. Files that were in the library before, and anything that may not be from this delivery, stay. If the app quits halfway, that happens at the next start.
+- Online libraries are not supported; the button says so.
+
+In your README, name the `receiver`, the files it takes and what it reads from `data`, so senders can fill it in.
+
 ## Templates and new notes (2026-11-16+)
 
 Forsion has templates of its own: the notes in the vault's `templates/` folder, with `{{date}}`, `{{date:format}}`, `{{time}}` and `{{title}}` filled in on insert (formats from `.obsidian/templates.json`); the daily note's folder, name and template come from Settings or `.obsidian/daily-notes.json`. A Templater-style plugin, or one that gives new notes in a folder a template, should plug into these rather than ship a second template picker.
@@ -577,7 +807,83 @@ if (res.status === 200) render(res.json())
 - `res` has `status`, `headers` (lower-case names), `bytes`, `url` (the final URL after redirects), `text()` and `json()`. 4xx and 5xx responses resolve normally; only transport problems reject, with an error whose `code` is `net_domain_not_declared` (not in your list), `net_blocked_address`, `net_timeout`, `net_too_large`, `net_bad_url`, `net_bad_request` or `net_failed`.
 - https APIs that send cross-origin headers can still be called with plain `fetch`.
 
+### Downloading large files into the vault: `ctx.net.download` (2026-12-24+)
+
+`ctx.net.request` reads the whole response into memory and stops at 10 MB. For larger files use `ctx.net.download`, which writes to the open local vault as the data arrives:
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- The method exists only on desktop while a local vault is open; it is absent on online vaults, web, mobile and older hosts. Switching vaults changes the answer, so check right before each use.
+- The hosts you can reach, https only and the check on every redirect are the same as for `ctx.net.request`. It always sends a GET, and you cannot add request headers.
+- `path` is relative to the vault, and missing folders are created. If something already exists there it fails with `net_exists`; nothing is overwritten.
+- The file appears at `path` only when it is complete. When it is cancelled, the connection drops, the disk is full or the vault is switched, the call fails and leaves no partial file and no empty folders.
+- `maxBytes` is the largest size to accept: 1 GiB by default, 5 GiB at most. There is no limit on the total time; 60 seconds without new data fails with `net_timeout`. A plugin can run 3 downloads at once, all plugins together 6; any more fail immediately, so queue them yourself.
+- `onProgress` is called about five times a second; `total` is `null` when the server does not say how large the file is. `contentType` is what the server sent, or `null`.
+- Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
+
 The web and mobile versions have different CSPs; test there separately.
+
+## Websites the user adds, and playing video from them: `ctx.sites`, `ctx.ui.mountVideoPlayer` (2026-12-27+)
+
+When you know the hosts in advance, `network` is enough. A plugin whose websites are added by the user while using it (subscriptions, rules, a self-hosted service) puts `"userSites": true` in its manifest and asks for each one with `ctx.sites`. Desktop only, so check `if (ctx.sites)`.
+
+```js
+const { allowed, refused } = await ctx.sites.request([{ host: 'www.example.com', reason: 'Search and episodes' }])
+if (allowed.includes('www.example.com')) {
+  const res = await ctx.net.request('https://www.example.com/search?q=…')
+}
+```
+
+- Forsion's main process draws the permission window, out of the plugin's reach. It lists each host with your `reason` (one line, up to 80 characters), and the user can allow only some of them. Ask for up to 20 at a time.
+- Hosts already answered are not asked about again, so call `request` before every use. Closing the window is not a refusal, but the same host is not asked about again during this run; after 3 windows in a row without a yes no more open until the plugin restarts.
+- Permission is for the exact host name, not its subdomains. Once allowed, `ctx.net.request` reaches it under the rules above: https only, no private addresses, every redirect checked. A redirect to a host that was not allowed fails with `net_domain_not_declared`, and `err.host` names it so you can ask the user.
+- In Settings → Plugins → your plugin the user sees every website they answered about and can take each one back. That applies to the next request at once and cuts video that is playing. `ctx.sites.subscribe(cb)` tells you when answers change, `list()` reads them, and `forget(hosts)` gives up websites you no longer need (refusals stay).
+- Permission belongs to this plugin on this computer and is removed when the plugin is uninstalled.
+
+### Finding the video of a page: `ctx.sites.findVideo`
+
+On many websites the video address only appears after the page's scripts ran. `findVideo` opens the page in a hidden, separate browser session and reports the video addresses it asked for, playlists first:
+
+```js
+const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20000, signal })
+// { id, url, referer, kind: 'hls' | 'file' }
+```
+
+- You get addresses, never the page's content or cookies. The page starts signed out; only when the user completed an `openCheck` on that website does it use what the check left behind. It cannot open windows, download or ask for permissions, and is destroyed afterwards. As in a browser, it may load scripts and frames from other public hosts. It waits 25 seconds by default, 45 at most; 2 pages at a time per plugin.
+- On failure read `err.code`: `sites_not_allowed` (`err.hosts` are the hosts the user still has to allow), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed` (the website answered 401, 403, 429 or 503), `sites_bad_request`, `sites_unreadable` (the saved permissions cannot be read, so nothing counts as allowed), `sites_failed`.
+- When a website wants to check that a person is there, `ctx.sites.openCheck(page)` shows the page in a window. The user completes the check and closes the window, then you try again. What the check left behind is used only for this plugin's later access to that website and goes away when the plugin stops. Forsion never completes a check for the user.
+
+### Playing it: `ctx.ui.mountVideoPlayer`
+
+```js
+const player = ctx.ui.mountVideoPlayer(el, {
+  source: { found: video.id },            // or { url, referer }; the host must be allowed
+  startAt: 312,
+  next: { label: 'Next episode', run: playNext },
+  onState: ({ phase, position, duration }) => {},
+  onError: async (e) => {
+    if (e.reason === 'not-allowed') {
+      const { allowed } = await ctx.sites.request(e.hosts, { videosFrom: 'www.example.com' })
+      if (allowed.length) player.update({ source: { found: video.id }, startAt: e.position })
+    }
+  },
+})
+```
+
+- This is Forsion's own player and controls. It plays HLS (m3u8) and single files the browser supports (mp4, webm and so on). Give `el` a height.
+- The main process reads the video and sends the Referer the website's own player used. It checks permission for every address and every redirect, including the segments of a playlist.
+- Video is often stored on another host, and that host changes. Ask with `videosFrom` and the window also offers to play this website's videos from other addresses later without asking. That covers only videos `findVideo` saw on that website's pages, and a host the user refused stays refused. With `videosFrom`, every host must be one that `findVideo` or the player's `not-allowed` reported; anything else rejects with `sites_bad_request`.
+- `reason` in `onError`: `not-allowed` (see `hosts`), `expired` (the website answered 401, 403, 404 or 410; call `findVideo` again), `unsupported` (the format or its encryption), `network`. `position` is where it stopped; pass it back as `startAt`. Without `onError` the player shows the reason itself.
+- `phase` is `opening`, `playing`, `paused`, `buffering` or `ended`, reported about once a second while playing. Storing the position is up to the plugin.
+- `update({ source })` switches to another video, or retries the same one; `play()`, `pause()`, `seek(seconds)`, `state()` and `dispose()` do what they say.
+- No DRM, no downloads.
 
 ## Secrets and translation services: `ctx.secrets`, `ctx.registerTranslationEngine` (2026-11-24+)
 
@@ -750,6 +1056,65 @@ Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The P
 
 **Prefer to start from source?** [Two runnable desktop projects](../../examples/addons/README.md#english) include a sample deck, local setup, a ZIP builder and submission checks. You can test them before the store accepts submissions.
 
+### Base plugin declarations
+
+All fields are optional. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.
+
+Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
+
+Check for `ctx.ext` first. On desktop, enable both plugin add-ons and named positions. Base plugins register positions by name. Add-ons use `ctx.base.point(name)`, or `ctx.bases[packageId].point(name)` for an adapter. Runtime-only positions work, but only manifest declarations are available before an update.
+
+- Call `ctx.ext.mount(name, element, subject)` inside your own view. An add-on calls `.add(subject => newButton, { id })` to create a fresh element per view. The host restores it when you redraw the contents. Call `mount` again if you replace the target element. The host header exposes `view.<viewId>.actions`.
+- Name a single menu with `ctx.ui.contextMenu(at, items, { point, subject })`. Add-ons append an item with `.add({ id, label, run(subject) {} })`. Both menus and mounts pass frozen copies of the subject.
+- Register an append-only list with `const formats = ctx.ext.collection(name)`. Add-ons append plain data with `.add({ id, value })`. Call `formats.items?.()` for the current read-only list of entries containing `addonId`, `id` and `value`.
+- Register a local snapshot with `ctx.ext.data(name, read)`. The provider must never write or start a sync. Add-ons call `await ctx.base.point(name).read()` for a frozen `{ version, data }`. Sealed plugins, author opt-outs and user grants follow the same rules as saved plugin data. Access denial, provider errors and timeouts reject the read.
+
+All three `ctx.ext` registrations and `.add()` return disposers. The host also revokes them on unload. With named positions off, `ctx.ext` returns inert disposers, menus open as usual and `ctx.base.point(name)` throws `addon-not-implemented`. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Calling `ctx.base.commands.replace(id, …)` still throws `addon-not-implemented`.
+
+Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Desktop command replacement is off by default. While it is off, `ctx.base.commands.replace(id, …)` throws `addon-not-implemented`.
+
+### Trying one calculation in the desktop sandbox
+
+Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off.
+
+The base entry uses a constant and a helper. Save these three lines with LF separators and no trailing newline.
+
+```js
+const CAP = 90
+const asNumber = (n, fallback) => Number.isFinite(n) ? n : fallback
+const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
+```
+
+```json
+{
+  "id": "adjust-reminders",
+  "name": "Adjust reminders",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "extends": [{ "id": "reading" }],
+  "capabilities": ["internals", "internals-raw"],
+  "deep": {
+    "requires": ["internals", "internals-raw"],
+    "target": {
+      "id": "reading", "version": "1.2.0", "main": "main.js",
+      "sha256": "59b72f2ed07a49f34922c3d62fd10e9dd1d2cc36a44bdcab2f32f9291e111890",
+      "selector": {
+        "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
+        "bodySha256": "f7f54395b8d888796f9d447815095a8ff404da23c2a58864b86432d1248f145c"
+      }
+    },
+    "replace": ["round", ["mul", "originalDays", 0.8]],
+    "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+  }
+}
+```
+
+- `target` pins the base manifest ID, version and entry path. Use lowercase hexadecimal SHA-256 for the complete file bytes (`sha256`) and the exact UTF-8 return expression including parentheses (`bodySha256`). Changed bytes require a new check even at the same version.
+- `selector.kind` also accepts `topLevelFunction` for a top-level function declaration with just one `return`. Both forms take a single named numeric parameter. The original expression runs once in its own scope. It may use top-level constants and helpers. Reassigning a captured binding or redeclaring a helper blocks the trial (`mutable-closure`). Duplicate names, unrecognizable bundles or minified code, signed or sealed packages, `extensible: false` and `extensible.deep: false` all block a trial.
+- `replace` accepts JSON only. Use `originalDays` for the original result, finite numbers, unary `round`, `floor`, `ceil` and binary `add`, `sub`, `mul`, `div`, `min`, `max`. Use at most 64 nodes and 12 levels of nesting. Provide 1–64 numeric cases in `deep.samples`, separate from the top-level samples file. Every `before` and `after` must match exactly and at least one result must change.
+- Use unminified source with spaces around `=>` and the opening `{` of a function body. Each manifest and entry file may be up to 2 MiB. Keep entry lines within 1,024 characters and the function within 4,096 characters before and after the edit. The sandbox loads the complete base entry once per version. A private probe calls the target with each `input` and compares its numeric return value with `before` for the original and `after` for the edit. No test export is needed. Failed setup or an unreachable probe gives `samples-not-callable`.
+- Each version runs in its own temporary sandbox. A timeout ends that process. Changes made through `ctx.saveData` and `ctx.storage` are discarded. Vault writes fail. If the full `deep` declaration changes during the trial, the host discards the result (`declaration-changed`).
+
 ### Have Tangu write an add-on
 
 The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):
@@ -828,9 +1193,11 @@ base.commands.after('export', (args, receipt) => { /* back up */ })
 base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
 ```
 
-- `before`: returning `false` (or resolving to `false`) cancels this run: neither the base's action nor any `after` step runs. A cancelled run started by a person ends quietly; an Agent call gets an error naming the add-on that cancelled it. Anything else (`true`, nothing) lets the action run. If your step throws or hasn't answered within 5 seconds, the host treats it as not installed: the action runs once and the error is booked to your add-on. Time spent waiting on `ctx.ui.confirm` doesn't count; the 5 seconds start again when the dialog closes.
+- Returning `false` (or resolving to `false`) from `before` cancels the run, including the replacement, the base action and all `after` steps. A cancelled run started by a person ends quietly. An Agent call gets an error naming the add-on that cancelled it. Any other return value, including no value, lets dispatch continue. If your step throws or hasn't answered within 5 seconds, the host records the error against your add-on and continues dispatch. The timer pauses while `ctx.ui.confirm` is open and restarts when the dialog closes.
 - `after`: runs only after the base's action finished successfully; the second argument is what the action returned (for an Agent call, its receipt). The caller doesn't wait for it; if it fails, the error is booked and the action's result is unchanged. After 5 seconds the host stops waiting and moves on to the next add-on's step. It doesn't run when the action failed.
-- Several add-ons on one command run in the order they started (registered their hooks). The base's action runs at most once per run and is never retried. The arguments and receipt you get are frozen copies: asking is not changing. Changing arguments or replacing the action is not part of this phase.
+- The host runs each set of `before` and `after` steps in hook order. Add-ons receive frozen copies of the arguments and receipt.
+- Register a candidate with `ctx.base.commands.replace(id, (args, { original, yieldBack }) => …, options)`. Each add-on can register once per base and command. List the command in that base's `extends[].uses.replace`. Only the add-on the user selects on this device takes over. With no selection or an inactive selection, the base handles the command. A `before` step can still cancel the run.
+- Return your own result, use `await original()` to process the base's result, or use `return yieldBack()` to hand the command back to the base. The two functions share a single use. Repeated or expired calls throw. Only a successful base action triggers `after`. The host never starts the base action as a fallback if your handler throws, times out, stops or returns nothing. The handler gets 20 seconds. The timer pauses while the base runs and starts a fresh 20 seconds when it finishes. Pass `{ agent: true }` to opt in to Agent calls.
 - Agent: the base allowing the Agent to run its command doesn't mean your step runs too. By default your step runs only when a person starts the command; pass `{ agent: true }` to run it on Agent calls as well. `{ optional: true }` means: if a new version of the base drops this command, skip only this hook instead of pausing the whole add-on.
 - `overlay`: `title` is a string, `{ zh, en }` or a function returning a string; `hotkey` changes the default key (same spelling as `registerCommand`'s `hotkey`), `null` removes the base's default; it must include `Mod` (in code a bad key throws `TypeError`, in the manifest only that field is dropped with a console warning), and a key the user set always wins; `hidden: true` keeps the command out of the command palette, shortcuts, the Ribbon, the phone "⋯" menu and the Agent's command list (buttons in the base's own UI still work). For the same field, the overlay registered last wins. Undoing it brings the title and key back exactly.
 - Changing only how commands look needs no code: put it under `overlay` in the manifest; such an add-on installs without `main.js`.
@@ -1018,6 +1385,31 @@ An add-on can also bring Tangu a tool (an engine plugin in `tangu-plugins/<id>/`
 - After changing the code, install again (the button then reads "Update"). The engine rescans: it swaps in the new code when it can; when it can't, Settings › Plugins shows "takes effect after restart" on that row. It never keeps running the old code silently.
 
 After installing, have Tangu call the tool once in a new chat and look at what it returns (for a skills-only add-on, ask it to use the skill). Installed files alone don't mean Tangu can use it yet. If it isn't there, the add-on's row under Settings › Plugins › <base> › Add-ons says why (not installed, name taken, restart needed). The switch and the naming are host policy, not a security boundary, at the same level as the existing install-plugin and enable-plugin interfaces.
+
+**Publishing to the Store** (2026-12-19+). An add-on with tools and skills can be submitted and is listed under its base like any other add-on.
+
+- The Store checks the package it will hand out (on the submission check, on submit, on update and at review): `agents/` at the package root is refused; with `tangu-plugins/` or `skills/`, the manifest's `minAppVersion` must be written as `x.y.z` (no `v`) and be at least `2.15.3`, otherwise it is refused.
+- Review is the same as for a plain plugin with engine code: engine code can read and write files on this computer, so it is reviewed as code with full permissions. A skills-only add-on counts as having code too.
+- On the install card and the Store page, one more line sits under the permission line: "This add-on carries engine code that runs in the Tangu engine; the choices about reading the original plugin's data don't apply to it." A skills-only add-on says it carries skills that change how Tangu works. Phones don't show it (phones don't load this half of an add-on).
+- Older Forsion versions show the version they need in the Store, going by `minAppVersion`, and can't install it.
+- Where "Add-on tools and skills" is off, installing such an add-on from the Store is refused before unpacking, with the reason in the error. Where it is on, the host has the engine rescan and then names it, the same path as **Install in my Forsion**. Turning it off or uninstalling it in Settings › Plugins takes its tools and skills away.
+- A subscribed add-on of this kind is not installed in the background when the user signs in on another computer: they click **Install here** under **Subscribed add-ons** in the Store and see the install card first.
+- Updating and reinstalling (2026-12-19+): with "Add-on tools and skills" on, auto-update, **Update** and **Reinstall** replace the whole install folder (nothing from the previous version is left, so tools and skills the new version dropped are gone). The new copy passes the same check as an install first; when the version changes, the installed version is kept as an old version (not for a same-version reinstall, or a folder over the size limit for kept versions). After a manual update the engine rescans and names it again; an auto-update is swapped in the next time Forsion starts. With the switch off, a downloaded update waits for the first launch with it on. A new version that is no longer an add-on (no `extends`) still needs an uninstall first.
+
+**Declare which of the base's tools it uses** (2026-12-19+, optional). When the add-on's skill or tool works together with tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
+
+```json
+"extends": { "id": "flashcards", "minVersion": "1.3.0", "uses": { "tools": ["flashcards_due_today"] } }
+```
+
+- After the base changes version, the host asks Tangu's engine which tools the new version registers. When one listed here is gone (renamed or removed), the summary for that launch (in the inbox, no startup card) names the add-on and the missing tool: “Anki sync” uses tools this version no longer has: flashcards_due_today. The add-on may need an update.
+- It only reports: the add-on keeps running and is never paused, removed or rewritten because of it.
+- Not listed = not checked (the host doesn't guess what the add-on uses). When the host can't tell, it says nothing and does not treat the tool as gone: the engine didn't answer, the base's engine plugin isn't running or needs a restart to load its new code, or the package listing can't be read.
+- For a base installed from the Store, the engine gives its tools other names; write the author's names anyway, the host matches them the same way the engine names them.
+- An add-on on two plugins puts `uses` in the entry of the base whose tools it uses.
+- Checked only where this Forsion has add-on tools and skills on; otherwise the field is not read and the summary is unchanged.
+
+**Updating it.** A copy from "Let Tangu adapt" may change `tangu-plugins/` and `skills/` too (`agents/` is still refused, and `minAppVersion` follows the rules above); the inbox card lists the skills and engine plugins the copy adds. After **Use it**, the host has the engine rescan: new code is swapped in on the spot where it can be, otherwise the add-on's row in Settings › Plugins says it takes effect after a restart. Tools are registered when an engine plugin runs, so their names can't be known before the swap: the card lists engine plugins, and the tools show in the add-on's row in Settings afterwards.
 
 ### When the base changes version: what the host checks (2026-12-08+)
 
@@ -1353,11 +1745,21 @@ off?.()
 
 An engine plugin can bring in another chat app (WeCom, for example) and reuse everything the built-in WeChat, Telegram and QQ channels have: a fresh session on connect, remote approvals, commands such as `/new` and `/model`, inbox forwarding, and the channel folder in the sidebar. Once installed, Settings → Channels shows a card for it; fill in the credentials the plugin asks for and click Connect. Disabling the plugin stops the channel and keeps the sessions it was bound to. For the API, see `ctx.registerChannel` in the engine plugin section of the plugin development skill; the WeCom plugin is a working example.
 
+For a single-contact channel, the owner sends the six-digit code displayed on their computer to the bot in a direct message. Pass the message to the engine unchanged without logging the code. The engine handles pairing and keeps the code out of agent conversations. Unless you enable `multiPeer`, your driver must prefix each group chat’s `peerId` with `group:` so the engine can reject group bindings and messages.
+
+If the platform limits proactive messages, set `ChannelDriver.proactiveWindowHours` to a positive number of hours. With `24`, for example, the engine sends desktop task reminders only if the owner sent a direct message less than 24 hours ago. It skips the channel if that time is unknown. Omit the field for no time limit. Channels with `multiPeer` enabled never receive these reminders.
+
 One account can also serve many contacts: with `multiPeer: true`, each contact gets its own binding, session and working folder, so their conversations stay apart. They all use the same agent under the same account, so agent memory is shared, and these sessions have no project memory. The working folder only keeps files apart and is not a sandbox: tools running on the host can still read other folders, so be careful about who may talk and how tools are approved. The driver decides who may talk. These contacts do not own the channel, so `/stop` is the only command, inbox messages are not forwarded, and the desktop cannot switch the connected session. Older engines silently ignore the key, so check `ctx.channelCapabilities?.multiPeer` first. An inbound message can carry `agentSlug` to pin an agent for that contact.
 
-For an unattended deployment whose credentials are written straight into the config, with nobody to press Connect, add `selfConnect: true`: on an account that has never connected, the first contact your driver hands over connects it for the local user. An account the user disconnected stays disconnected.
+For unattended deployments with credentials in the config, use `selfConnect: true` with `multiPeer: true`. The first incoming message starts the connection for an account that has never connected. An account the user disconnected stays disconnected.
 
 When a driver implements `sendApproval`, approvals stop being text cards: the driver receives the tool name, arguments and preview, draws them itself, and answers through `respond`. Chat text can neither approve nor dismiss such a card, and it is rejected after 10 minutes with no answer. Implement `settleApproval` to learn how a card ended. A plugin's UI can fill in and connect a channel from its own bundle with `ctx.tangu.connectChannel(kind, fields, { modelId })`. This is desktop only, and other plugins' channels are refused. `modelId` becomes the channel's default model when it has none yet; a model the user chose stays.
+
+A successful call returns `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }`. When `pairing` is present, show the six-digit `code` locally, including any leading zeros. Ask the user to send it to the bot in a direct message within 10 minutes. The expiry time `expiresAt` is in Unix milliseconds. Never store, log or forward the code. Older hosts, older engines and `multiPeer` channels omit `pairing`. If your plugin does not show the code, the user can get a new one in Settings → Channels.
+
+A driver can let someone else's request be worked on in a folder of the owner. Check `ctx.channelCapabilities?.workspace`, add `workspace: { root, autonomy, requester, taskKey }` to the inbound message, and implement `onTaskEvent` to receive progress and the result. The driver decides who may use which folder, from the owner's settings on this computer; the host takes the field as the owner's permission. A git repository is worked on in a separate copy that holds committed content only. Any other folder is worked on in place, one task at a time. Pushes go to new branches only. Pushing, deleting existing files and going online each ask the owner through `sendApproval`; those cards carry `ownerOnly`, and the person who asked for the work must not be able to answer them. A push card has to show the owner the remote address, branch, commit id and commit message in `change`. Implement `workspaceStillGranted` too: the engine asks once more right before work starts, so read the owner's settings again and return `true` only if they still allow it. Throwing from `onTaskEvent` means "send it again later", so return normally when an event can never be delivered. `ctx.channelWorkspace` checks a folder, reports whether this computer has a command line for such work, and cancels or continues a task. A `taskKey` is worked on once.
+
+The work can also happen on another computer. Check `ctx.channelCapabilities?.remoteWorkspace`, send `workspace` with `remote: true` instead of `root`, and implement `openRemoteWorkspace`. It returns an object that runs commands, reads and writes files and switches the network on that computer; the engine still does the queueing, the time limit, progress, cancelling and what is left after a restart. No tool of such work opens a file of this computer. Commands are offline by default. When one needs the network, the engine first sends a card with `action: 'network'` and `minutes`, and lets that one command online only after it is approved. With `chatFiles` on the object, the agent can take files from the chat the work came from and post finished files back. Code cannot be pushed, and the result says so.
 
 ## Automation triggers
 
@@ -1675,7 +2077,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## Home widgets (since 2026-11-07)
 
-Home has widgets in its left and right columns and in the row under the chat box. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → right-click → Edit Home → Add, where plugin cards sit in the Plugins group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
+Home is a dashboard that holds widgets. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → Edit layout → Add widget, where plugin cards sit in the Content group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
 
 This version supports **list cards** only: each row has a time or a checkbox on the left, a title, and a short note on the right, rows can be grouped (for example "Tomorrow"), and there can be a footer line. Cards are read-only. Clicking the header or a row opens the Space you declare; the first version cannot check items off or write back.
 
@@ -1712,14 +2114,14 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 
 ### Small, medium and large, and on dashboards (since 2026-12-19)
 
-Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. A Home drawn by a plugin has no sizes: it asks for medium and draws the whole list.
 
 The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // The classic Home (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
+  // A Home drawn by a plugin (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `${Math.max(0, events.length - 1)} more` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }
@@ -1806,7 +2208,7 @@ Since 2026-10-23:
 
 Since 2026-10-19 (added when Server Admin started flagging the feedback center):
 
-- `ctx.app.setSpaceDot?(spaceId, on)` puts an attention dot on the top-right of your own Space's icon in the Ribbon, in the same red as the inbox unread badge. Pass `true` to show it and `false` to remove it. It only accepts a Space bundled with your plugin; for anyone else's or a built-in Space it returns `false`. If the Space has both a dot and a progress ring, only the dot is drawn; an unread badge is shown first. The host clears the dot for you when your plugin is disabled. While the dot is shown, the icon's accessible name says it has new activity.
+- `ctx.app.setSpaceDot?(spaceId, on)` puts an attention dot on the top-right of your own Space's icon in the Ribbon, in the same red as the inbox unread badge. Pass `true` to show it and `false` to remove it, or pass how many things are waiting for the user (0 removes it). The Ribbon draws only the dot, never the number; the number is used in an organization's Unit, where Personal's avatar panel shows it on that organization's row. Older hosts treat a count above 0 as `true`. If you can't read what is waiting, don't call it and the last value stays; pass 0 only when there is really nothing. It only accepts a Space bundled with your plugin; for anyone else's or a built-in Space it returns `false`. If the Space has both a dot and a progress ring, only the dot is drawn; an unread badge is shown first. The host clears the dot for you when your plugin is disabled. While the dot is shown, the icon's accessible name says it has new activity.
 - Unread rows in a list still use `ListItem.unread` (the shared unread dot, drawn in the theme's indicator colour rather than red). To make it noticeable from other Spaces too, pair it with `setSpaceDot`.
 - `ctx.app.sync?` (since 2026-10-20, **first-party built-in bundles only**; used by Penzor Cloud's Sync page) reads and changes this computer's three cloud sync items. `get()` returns a snapshot (whether the vault, agents & memory, and plugin data are each on, first-sync progress, and the pending merge question when the cloud already holds a copy from a second computer); `subscribe(fn)` notifies on change; `refresh()` re-reads; `set(kind, on)` turns one item on or off (`notes` / `agents` / `plugins`); `resolveNotes('merge' | 'cloud' | 'skip')` answers the merge question; `runNow()` syncs once right away. Since 2026-11-27 the snapshot also carries `sealed: { agents, plugins }`: a kind marked `true` is paused and not syncing for now (`agents.on` / `plugins.on` still report the stored choice); `set` on it answers `ok` but writes nothing, and the page should lock it and say "Not syncing for now". Older hosts omit the field, which means nothing is sealed. The host owns the switches and the sync engines; the plugin only draws the page. For ordinary plugins, on phones and on the web, the whole member is absent.
 
@@ -1910,7 +2312,7 @@ When you subscribe to the calendar, `myCalendar` in the snapshot tells you how t
 
 ### Shared account
 
-Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, error? }`: Android saves to the system Downloads, and browsers save a download file. Never store, import or forward account tokens.
+Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens. `login()` resolving does not mean the user signed in: on desktop it also resolves when they close the dialog, and on mobile it resolves as soon as the dialog opens. It rejects when another sign-in, an account switch or a sign-out takes over. `subscribe` tells you when the account really changed; read `status()` then.
 
 On desktop, `request` is sent by the main process, which brings a few limits: request bodies must be JSON strings (FormData and Blob throw; use a presigned URL for large files), responses are JSON only, custom headers do not travel, each call has a 120-second cap, and DELETE sends no body. `abort` rejects at once, but a request already sent runs to completion and its result is dropped. Desktop `status()` has no `userId`. Paths are always relative to `/api`.
 

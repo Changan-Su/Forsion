@@ -45,7 +45,13 @@ async function bootstrap(): Promise<void> {
       const apiBase = new URL(meta.capabilities.amadeus.apiBase, location.origin).href.replace(/\/+$/, '')
       if (route.kind === 'share') {
         const { mountSharePage } = await import('./sharePage')
-        mountSharePage(route.token, { apiBase })
+        const signIn = meta.account
+        mountSharePage(route.token, { apiBase, account: async () => {
+          if (!signIn) return null
+          const { installUnitAccount } = await import('./unitAccount')
+          const visitor = await installUnitAccount({ instanceId: meta.instanceId, account: signIn, inheritWebAccount: meta.inheritWebAccount }, projectionBase)
+          return { getToken: visitor.account.getToken, request: visitor.capability.request, signIn: () => void visitor.login() }
+        } })
       } else {
         if (!meta.account) throw new Error('Invitations require an account provider')
         const { installUnitAccount } = await import('./unitAccount')

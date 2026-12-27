@@ -23,6 +23,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { startStubEngine } = require('./lib/stub-engine.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const SHOTS = process.env.SPACEWIN_SHOTS || ''
@@ -51,16 +52,21 @@ async function main() {
   // A 单独验异步用户 Space 的开窗与布局。
   const probeId = 'probe-win'
   seedSpace('probe', probeId, { zh: '探针空间', en: 'Probe space' })
-  // R2b 要切过五个溢出项。产品档案或内置入口增减时，测试资料仍提供足够的 Space。
-  const recentFixtureIds = Array.from({ length: 5 }, (_, i) => `recent-probe-${i + 1}`)
+  // 上区最多直接显示 9 项（RIBBON_TOP_MAX）。即使全是测试项，溢出层也要留出 5 项。
+  const recentFixtureIds = Array.from({ length: 9 + 5 }, (_, i) => `recent-probe-${i + 1}`)
   for (const [i, id] of recentFixtureIds.entries()) {
     seedSpace(id, id, { zh: `最近使用探针 ${i + 1}`, en: `Recent space probe ${i + 1}` })
   }
 
+  const stub = await startStubEngine({ agents: [], sessions: [] }) // 主页是引擎存的仪表盘
+  for (const dir of ['userdata', 'userdata-dev']) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true })
+    fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+  }
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
   })
   try {
     const win = await app.firstWindow()
@@ -343,7 +349,7 @@ async function main() {
         await wH.waitForTimeout(1200)
         const open = new Set(spaceWindows().map(spaceOf))
         // 找一块「它的 Space 还没开窗」的磁贴:点它应当开出一扇新窗
-        const tiles = wH.locator('.hp-spaces .hp-tile:not(.hp-pinned-action):not(.hp-folder)')
+        const tiles = wH.locator('.home-spaces-grid .hp-tile:not(.hp-folder)')
         const names = await tiles.locator('.hp-tile-name').allTextContents()
         const before = spaceWindows().length
         let opened = null
@@ -354,7 +360,7 @@ async function main() {
         }
         check('H2 主页窗口里点磁贴 → 那个 Space 开到它自己的窗口', !!opened && spaceWindows().length > before, { tiles: names, opened: opened ? spaceOf(opened) : null })
         await wH.waitForTimeout(600)
-        check('H2b 主页没卡在退场动效里、主窗也没被切走', (await wH.locator('.hp-stack.leaving').count()) === 0 && (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
+        check('H2b 主页还在、主窗也没被切走', (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
       } else check('H1b 主页的窗口开得出来', false)
     } else console.log('SKIP  H 这个产品档案没有主位槽')
     // 旧桌面快捷方式、独立窗恢复和主位开窗都把原 id 交给这条入口。
@@ -390,6 +396,7 @@ async function main() {
     } else check('X1 等不到的 Space 的窗口开得出来', false)
   } finally {
     await app.close().catch(() => {})
+    await stub.close()
     fs.rmSync(home, { recursive: true, force: true })
   }
 

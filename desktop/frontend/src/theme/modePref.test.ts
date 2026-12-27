@@ -108,10 +108,10 @@ describe('systemMode', () => {
 })
 
 describe('知语言拆回独立配色轴', () => {
-  it('旧内置语言退场后回到 Genesis，颜色偏好仍保留', () => {
+  it('旧内置语言退场后回到缺省语言，颜色偏好仍保留', () => {
     ls['forsion_theme_lang'] = 'zhi'
     ls['forsion_theme_skin'] = 'zhi'
-    expect(resolveInitialLang()).toBe('lovable')
+    expect(resolveInitialLang()).toBe('genesis-2')
     expect(resolveInitialSkin()).toBe('zhi')
   })
   it('旧 zhi + cream 默认位只迁一次到知蓝，保持升级前观感', () => {

@@ -2,6 +2,7 @@
  * Host integration (dialogs, cloud identity, transport authentication) belongs to callers.
  */
 import { promises as fs } from 'node:fs'
+import { transferEntry } from './entryTransfer'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { IPC, type DbFindResult, type DbReadResult, type DbWriteCasResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
@@ -73,6 +74,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.dbWriteCas]: (a) => [IPC.dbChange, a[0]],
   [IPC.newPage]: () => [IPC.structureChange],
   [IPC.deletePage]: () => [IPC.structureChange],
+  [IPC.transferEntry]: () => [IPC.structureChange],
   [IPC.movePage]: () => [IPC.structureChange],
   [IPC.renamePage]: () => [IPC.structureChange],
   [IPC.createFolder]: () => [IPC.structureChange],
@@ -104,6 +106,7 @@ export interface VaultHandlerDependencies {
   beforeTextCommit?: () => Promise<void>
   vault: VaultManager
   index: VaultIndex
+  desktopTransfer?: boolean
   handle: (channel: string, fn: (event: unknown, ...args: any[]) => unknown) => void
   rememberPage: (page: string) => Promise<void>
   notifyAll: (channel: string, payload?: unknown) => void
@@ -119,10 +122,10 @@ export interface VaultHandlerDependencies {
   docStore?: DocStore
 }
 
-export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
+export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   const { vault, index, rememberPage: persistLastPage, notifyAll } = deps
   const serializeStructure = createStructureQueue()
-  const structureChannels = new Set<string>([...STRUCTURE_OPS.map((name) => IPC[name]), IPC.trashIfSame])
+  const structureChannels = new Set<string>([...STRUCTURE_OPS.map((name) => IPC[name]), IPC.trashIfSame, IPC.transferEntry])
   const handle: VaultHandlerDependencies['handle'] = (channel, fn) => {
     deps.handle(channel, (event, ...args) => {
       const invoke = () => fn(event, ...args)
@@ -234,7 +237,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
    *  夹里没有笔记(只装附件)也照样扫 —— 别的笔记里指向它的引用要跟着改;空文件夹不扫。
    *  仪器:electron/amadeus/ipc.moveFileRefs.test.ts。
    *  ponytail: 朴素全库读扫,与 backlinks 同一量级,个人 vault 规模足够。 */
-  const propagateRenames = async (pairsIn: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string], filesBefore?: string[]): Promise<void> => {
+  const propagateRenames = async (pairsIn: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string], filesBefore?: string[], unchanged?: (p: string) => Promise<boolean>): Promise<void> => {
     const norm = (p: string): string => p.replace(/\\/g, '/')
     const pairs = new Map(Object.entries(pairsIn).map(([o, n]) => [norm(o), norm(n)]))
     if (!pairs.size && !(folder && (await fs.readdir(vault.absPath(folder[1])).catch(() => [])).length)) return
@@ -247,6 +250,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const attachmentTarget = !folder && filesBefore ? markdownAttachmentTarget(filesBefore) : undefined
     for (const p of after) {
       const changed = await withPathLock(p, async () => {
+        if (unchanged && !await unchanged(p)) return false
         let raw: string
         try {
           raw = await fs.readFile(vault.absPath(p), 'utf8')
@@ -780,6 +784,11 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     index.remove(pagePath)
   })
 
+  if (deps.desktopTransfer) handle(IPC.transferEntry, async (_e, request) =>
+    transferEntry(vault, request, withPathLocks, async (pairs, pages, folder, files) => {
+      await propagateRenames(pairs, pages, folder, files)
+    }, () => index.build()))
+
   handle(IPC.movePage, async (_e, pagePath: string, destFolder: string) => {
     const t0 = Date.now()
     const fileName = pageFileName(pagePath)
@@ -912,4 +921,5 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     if (wrote) notifyAll(IPC.externalChange, pagePath)
     return wrote
   })
+  return propagateRenames
 }

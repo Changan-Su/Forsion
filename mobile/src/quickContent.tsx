@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '@/i18n'
 import { useApp, useWorkspaceList } from '@/stores/appStore'
@@ -8,7 +9,8 @@ import { executionPhase } from '@/views/automation/executionPhase'
 import { usePageStore, navigateToNote } from '@/amadeus/store/pageStore'
 import { isIndependentOrbitConfig, isHomeSession, sessionWorkspaceKey } from '../../tangu-agent/src/contracts/clientTypes'
 import { useInbox, senderOf } from '@/stores/inboxStore'
-import { useAttention } from '@/stores/attentionStore'
+import { useAttention, useSessionAttention } from '@/stores/attentionStore'
+import { phoneTaskRows, taskNoteDetail } from '@/views/activity/taskNotes'
 import { openNewChat, openSession } from '@/sessionNav'
 import { openPhoneAgentsRoster } from '@/views/agentProfileNav'
 import { useImageStudio } from '@/stores/imageStudioStore'
@@ -40,6 +42,7 @@ registerMessages({
   'quick.offline': { zh: '未连接', en: 'Disconnected' },
   'quick.chats': { zh: '所有对话', en: 'All chats' },
   'quick.waiting': { zh: '等你处理', en: 'Needs attention' },
+  'quick.tasks': { zh: '任务', en: 'Tasks' },
   'quick.mail': { zh: '收件箱', en: 'Inbox' },
   'quick.unread': { zh: '只看未读', en: 'Unread only' },
   'quick.boards': { zh: '本机画板', en: 'Boards on this device' },
@@ -151,29 +154,44 @@ function Activity({ revision }: RefreshProps) {
   const { t } = useI18n()
   const messages = useInbox(s => s.messages)
   const targets = useAttention(s => s.byTarget)
-  const sessions = useApp(s => s.sessions)
+  const waits = useSessionAttention()
+  const app = useApp(useShallow(({ sessions, configBySession, runningBySession, unread }) =>
+    ({ sessions, configBySession, runningBySession, unread })))
+  const { byUnit, units, refresh } = useDeviceSessions()
+  const tasks = useMemo(() => phoneTaskRows(app, byUnit, waits, targets), [app, byUnit, waits, targets])
+  const [taskLimit, moreTasks] = useState(25)
   const [only, filter] = useState(false)
   const [limit, more] = useState(25)
   const [busy, loading] = useState(true)
   const loaded = useInbox(s => s.listLoaded)
   useEffect(() => {
     let current = true
+    const state = useApp.getState()
+    void state.refreshSessions(state.cfg).catch(() => {})
+    void refresh({ force: revision > 0 })
     loading(true)
     void useInbox.getState().refreshList().finally(() => { if (current) loading(false) })
     return () => { current = false }
-  }, [revision])
+  }, [refresh, revision])
   const visible = messages.filter(m => !only || !m.read_at)
   const known = knownTargets()
   const requests = Object.entries(targets).flatMap(([key, v]) => v.disabled ? [] : v.sessions.map(s => {
     const ref = known.find(x => x.key === key)?.ref
     const unit = ref?.kind === 'unit' ? ref.unitId : undefined
-    const session = sessions.find(r => r.id === s.sessionId && (unit ? r.location?.kind === 'unit' && r.location.unitId === unit : isHomeSession(r)))
+    const session = app.sessions.find(r => r.id === s.sessionId && (unit ? r.location?.kind === 'unit' && r.location.unitId === unit : isHomeSession(r)))
     return <Row key={key + s.sessionId} id="request" title={session?.title || t('quick.waiting')} disabled={!ref}
-      detail={unit ? useDeviceSessions.getState().units?.find(u => u.id === unit)?.name : t('quick.home')}
+      detail={unit ? units?.find(u => u.id.toLowerCase() === unit)?.name : t('quick.home')}
       onClick={() => resume(s.sessionId, unit)}/>
   }))
   return <>
     {requests.length > 0 && <Section title={t('quick.waiting')}>{requests}</Section>}
+    {tasks.length > 0 && <Section title={t('quick.tasks')}>
+      {tasks.slice(0, taskLimit).map(({ key, session, unit, note }) =>
+        <Row key={key} id="task" title={session.title || t('quick.untitled')} dot={t('inbox.filter.unread')}
+          detail={taskNoteDetail(note, t)} detailTone={note.kind === 'failed' ? 'danger' : 'text'}
+          onClick={() => resume(session.id, unit)}/>)}
+      {tasks.length > taskLimit && <Row id="more" title={t('quick.more')} onClick={() => moreTasks(n => n + 25)} />}
+    </Section>}
     <Section title={t('quick.mail')}>
       <label className="pp-row"><input type="checkbox" checked={only} onChange={e => filter(e.target.checked)} />{t('quick.unread')}</label>
       {!visible.length && <Note id={busy ? 'loading' : loaded ? 'empty' : 'failed'} />}

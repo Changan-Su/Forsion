@@ -6,15 +6,17 @@ import { validZone } from '../contracts/requestZone.js';
  *   GET  /agent/runs?session_id=     列出该 session 的在飞/最近 run（刷新恢复用）
  *   POST /agent/runs/:id/abort       中止
  */
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { isDeepStrictEqual } from 'node:util';
 import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
 import { createHash } from 'node:crypto';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
@@ -23,6 +25,7 @@ import { isInterruptReason } from '../contracts/turnResume.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { skipRunCompaction } from '../services/runCompaction.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, taintRunRemote, remoteCwdViolation, remoteCwdErrorBody } from '../services/remoteOrigin.js';
+import { normalizeMake } from '../contracts/composerMake.js';
 
 const router = Router();
 
@@ -339,6 +342,8 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const uiState = clientCapsNorm?.includes('intelligent-ui.v1') && Array.isArray(ui_state) && ui_state.length ? normalizeUIStateSnapshots(ui_state) : [];
     const uiStateSeen = uiStateContext(uiState).seen;
 
+    // Settings the composer was on when this message was sent; the loop decides whether the chat's mode can use them.
+    let make = normalizeMake(req.body.make);
     const requestId = req.body.client_request_id;
     if (requestId !== undefined && (!validRequestId(requestId) || secret_env != null)) {
       return res.status(400).json({ detail: 'Invalid client request' });
@@ -377,6 +382,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         return res.status(409).json({ detail: 'Review previous progress before sending' });
       }
       userMessageId = prior.userMessageId;
+      make = normalizeMake(prior.make);
       for (const key of ['requestedSkillIds', 'priorityAgent', 'mentionedAgentSlugs', 'mentionedProjects']) {
         if (prior.agentConfig?.[key] !== undefined) agentConfig[key] = prior.agentConfig[key];
       }
@@ -409,10 +415,13 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 客户端原生能力(phone.intents 等):只从本路由进 —— 派生 run(团队 / 讨论 / 子代理)自建 input,不继承。
         ...(clientCapsNorm ? { clientCapabilities: clientCapsNorm } : {}),
         ...(voiceHint ? { ephemeralHint: voiceHint } : {}),
+        // 网关语音委派(复用通话里的消息 ID / 带语音提示):和本机 WebSocket 委派一样标成语音代跑,插件模式的统一准入据此拒
+        ...(voiceRow || voiceHint ? { voiceDelegate: true } : {}),
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
         ...(quota_fallback === true ? { quotaFallbackNow: true } : {}),
         ...(clientCapsNorm?.includes('intelligent-ui.v1') ? { uiCards: normalizeUIAppCards(ui_cards) } : {}),
         ...(uiState.length ? { uiState } : {}),
+        ...(make ? { make } : {}),
       },
     };
     const existing = requestId ? await acceptRequest(run) : await createRun(run);
@@ -445,9 +454,19 @@ router.get('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
 router.get('/agent/runs/:id/events', authMiddleware, async (req: AuthRequest, res) => {
   const userId = req.user!.userId;
   const runId = req.params.id;
-  const fromSeq = parseInt((req.query.fromSeq as string) || '0', 10) || 0;
+  let fromSeq: number;
+  try {
+    fromSeq = parseInt((req.query.fromSeq as string) || '0', 10) || 0;
+  } catch {
+    return res.status(400).json({ detail: L('fromSeq 只能传一个事件序号', 'Provide a single event sequence number for fromSeq') });
+  }
 
-  const run = await getRunForUser(runId, userId);
+  let run: AgentRun | null;
+  try {
+    run = await getRunForUser(runId, userId);
+  } catch (err) {
+    return sendInternalError(res, err, L('无法读取运行记录', 'Failed to get run'));
+  }
   if (!run) return res.status(404).json({ detail: 'Run not found' });
 
   res.setHeader('Content-Type', 'text/event-stream');
@@ -601,7 +620,13 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     const run = await getRunForUser(req.params.id, userId);
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const userMessageId = uuidv4();
+    const make = normalizeMake(req.body.make);
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入框的话:远端插话不进
+    if (remote) {
+      const steerDenied = modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'steer-remote');
+      if (steerDenied) return res.status(409).json({ detail: 'Not available in this mode', code: steerDenied });
+    }
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,
@@ -610,6 +635,7 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
       ...(remote ? { viaRemote: true } : {}),
       // 「另起话题」(输入区 ⌘Enter / 发送键菜单):手头没做完的挪到独立会话,这句在这里答(agentLoop.NEW_TOPIC_NOTE)
       ...(req.body?.newTopic === true ? { newTopic: true } : {}),
+      ...(make ? { make } : {}),
     });
     if (!ok) return res.status(409).json({ detail: 'run not active', reason: 'not_active' });
     // 远端 steer 本机 run:注入的文字从下一迭代起驱动它 → 染色,审批闸 / 路径策略 / 验证命令从此按远程钳制(C3)。

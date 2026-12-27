@@ -8,16 +8,16 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SpecialAgentsTab } from './SpecialAgentsTab'
+import { MusePreferences } from './SpecialAgentsTab'
 import * as api from '../services/backendService'
 import type { SpecialAgentsConfig } from '../types'
 
-vi.mock('../i18n', () => ({ registerMessages: () => {}, useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('../i18n', () => ({ registerMessages: () => {}, currentLocale: () => 'zh', useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ refreshSpecialEnabled: vi.fn() }) } }))
 // ModelSelect 12-18 起带模型锁(useModelTierGate 读额度里的倍率上限 / 限时开放):其余照真的,只把订阅 / 推送换成空的
 vi.mock('../services/accountQuota', async (importOriginal) => ({ ...(await importOriginal<typeof import('../services/accountQuota')>()), publishAccountQuota: vi.fn(), subscribeAccountQuota: vi.fn(() => () => {}), accountQuotaEpoch: () => 0, subscribeAccountQuotaScope: vi.fn(() => () => {}) }))
 vi.mock('../services/backendService', () => ({
-  getSpecialConfig: vi.fn(), saveSpecialConfig: vi.fn(), listModels: vi.fn(async () => ({ models: [] })), listAgents: vi.fn(async () => []),
+  getMuseStatus: vi.fn(async()=>({})), getSpecialConfig: vi.fn(), saveSpecialConfig: vi.fn(), listModels: vi.fn(async () => ({ models: [] })), listAgents: vi.fn(async () => []),
 }))
 
 const FULL: SpecialAgentsConfig = {
@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals() })
 const render = async () => {
-  await act(async () => root.render(React.createElement(SpecialAgentsTab, { cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+  await act(async () => root.render(React.createElement(MusePreferences, { group:'activity', modelId:'', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
 }
 
 describe('SpecialAgentsTab · 远程来源的摘要', () => {
@@ -69,24 +69,100 @@ describe('SpecialAgentsTab · 远程来源的摘要', () => {
     expect(link.textContent).toContain('specialUi.fillInMuseOff')
   })
 
-  it('保存只发 muse 段(historian 的开关键会被引擎镜像成记忆设置)', async () => {
-    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
-    vi.mocked(api.saveSpecialConfig).mockResolvedValue({ ...FULL, muse: { ...FULL.muse, enabled: true } })
-    await render()
-    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.special.muse"]')!
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    await act(async () => toggle.click())
-    const save = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('specialUi.save'))!
-    await act(async () => save.click())
-    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({ muse: { enabled: true } })
-    // 卜算子开了:那一行不再写「关着也照跑」
-    expect(host.querySelector('[data-special-fillin]')!.textContent).not.toContain('specialUi.fillInMuseOff')
+  it('名册关闭心跳时只发模式，保留旧的固定间隔', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL })
+    vi.mocked(api.saveSpecialConfig).mockResolvedValue({ ...FULL, muse: { ...FULL.muse, heartbeatMode:'off',heartbeatMinutes:0,allowedFolders:['/new-folder'] } })
+    await act(async()=>root.render(React.createElement(MusePreferences, {group:'heart', modelId:'',cfg:{backendUrl:'http://engine',token:'t'} as any})))
+    const off = host.querySelector<HTMLButtonElement>('[data-muse-heartbeat] [data-choice=off]')!
+    await act(async()=>off.click())
+    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({muse:{heartbeatMode:'off'}})
+    expect(off.getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('musePref.scheduleKept')
+    expect(host.querySelector('.special-save')).toBeNull()
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({config:{...FULL,muse:{...FULL.muse,heartbeatMode:'off',heartbeatMinutes:0,allowedFolders:['/new-folder']}}})
+    await act(async()=>root.render(React.createElement(MusePreferences,{group:'permissions',modelId:'',cfg:{backendUrl:'http://engine',token:'t'} as any})))
+    expect(host.querySelector('textarea')?.value).toBe('/new-folder')
+  })
+
+  it.each([
+    ['[data-muse-heartbeat] [data-choice=fixed]', {heartbeatMode:'fixed'}],
+    ['[data-setting-anchor=muse-cache-keepalive] [data-choice=off]', {cacheMode:'off'}],
+  ] as const)('首次查询时重新确认当前值也会阻止自动切换 %s', async (selector, patch) => {
+    const muse = {...FULL.muse, enabled:true, heartbeatMode:'fixed' as const, cacheMode:'off' as const}
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({config:{...FULL, muse:{...muse,heartbeatFirstRun:true}}})
+    vi.mocked(api.saveSpecialConfig).mockResolvedValue({...FULL,muse})
+    await act(async()=>root.render(React.createElement(MusePreferences, {group:'heart',modelId:'',cfg:{backendUrl:'http://engine',token:'t'} as any})))
+    const button = host.querySelector<HTMLButtonElement>(selector)!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    await act(async()=>button.click())
+    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({muse:patch})
+    await act(async()=>button.click())
+    expect(api.saveSpecialConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('首次登录时引擎已选择跟随，已打开的名册刷新模式', async()=>{
+    vi.mocked(api.getSpecialConfig).mockResolvedValueOnce({config:FULL}).mockResolvedValue({
+      config:{...FULL,muse:{...FULL.muse,heartbeatMode:'cloud',cacheMode:'cloud'}}
+    })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({heartbeatAdvice:{active:true,minutes:60,cacheMinutes:20,reason:'learning',checkedAt:1}} as any)
+    await act(async()=>root.render(React.createElement(MusePreferences,{group:'heart',modelId:'',cfg:{backendUrl:'http://engine',token:'t'} as any})))
+    expect(host.querySelector('[data-muse-heartbeat] [data-choice=cloud]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(api.saveSpecialConfig).not.toHaveBeenCalled()
+  })
+
+  it('跟随云端时先给出频率和原因，展开后区分实际与预测用量', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: true, minutes: 60, cacheMinutes: 20, tier: 'pro', reason: 'faster', checkedAt: 1,
+      used: 48, limit: 300, reserve: 20, history: [26, 30], forecast: 28, candidatePct: 42.4,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    const summary = host.querySelector<HTMLElement>('[data-muse-heartbeat] summary')!
+    expect(summary.textContent).toContain('musePref.hourly')
+    expect(summary.textContent).toContain('musePref.faster')
+    expect(summary.textContent).not.toContain('Pro')
+    const details = summary.closest('details')!
+    expect(details.open).toBe(false)
+    await act(async () => summary.click())
+    expect(details.open).toBe(true)
+    expect([...host.querySelectorAll('.muse-metrics dt')].map(n => n.textContent)).toEqual([
+      'musePref.twoWeeksAgo', 'musePref.lastWeek', 'musePref.projectedWeek', 'musePref.after',
+    ])
+    expect(host.querySelector<HTMLElement>('.muse-meter span')?.style.width).toBe('16%')
+    expect(host.querySelector<HTMLElement>('.muse-meter i')?.style.width).toBe('20%')
+    expect([...host.querySelectorAll('.muse-metrics dd')].map(n => n.textContent)).toEqual(['26%', '30%', '28%', '42.4%'])
+    expect(api.saveSpecialConfig).not.toHaveBeenCalled()
+  })
+
+  it('仅一周样本不猜测日期，未知预测不显示为零', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: true, minutes: 120, cacheMinutes: 0, reason: 'learning', checkedAt: 1,
+      used: 0, limit: 300, history: [53], forecast: null, candidatePct: null,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    expect(host.querySelector('.muse-cadence')?.textContent).toContain('musePref.hours')
+    expect(host.querySelector<HTMLElement>('.muse-meter span')?.style.width).toBe('0%')
+    expect(host.querySelector('.muse-metrics dd')).toBeNull()
+    expect(api.saveSpecialConfig).not.toHaveBeenCalled()
+  })
+
+  it('云端未返回用量时仍保留检查时间和已知的预留比例', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: false, minutes: 0, cacheMinutes: 0, reason: 'offline', checkedAt: 1, reserve: 20,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    expect(host.querySelector('.muse-cadence')?.textContent).toContain('musePref.offline')
+    expect(host.querySelector('.muse-check')?.textContent).toContain('musePref.checked')
+    expect(host.querySelector('.muse-week')?.textContent).toContain('musePref.guard')
+    expect(host.querySelector('.muse-meter')).toBeNull()
   })
 
   it('点「去设置」跳到 设置 › 记忆', async () => {
     vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
     const onOpenMemory = vi.fn()
-    await act(async () => root.render(React.createElement(SpecialAgentsTab, { cfg: { backendUrl: 'http://engine', token: 't' } as any, onOpenMemory })))
+    await act(async () => root.render(React.createElement(MusePreferences, { group:'activity', modelId:'', cfg: { backendUrl: 'http://engine', token: 't' } as any, onOpenMemory })))
     const go = host.querySelector<HTMLButtonElement>('[data-special-fillin] button')!
     await act(async () => go.click())
     expect(onOpenMemory).toHaveBeenCalledTimes(1)

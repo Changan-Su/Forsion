@@ -197,7 +197,7 @@ async function harness() {
       if (mode === 'native') await zoneSuite(page, 'bottom', { label: mode })
       if (mode === 'native') await step('native F1 浮层里的收纳夹:顶层行拖到夹标题 = 收进夹,途中只亮夹标题一处', async () => {
         await openFly(page, 'top')
-        const fid = await page.evaluate(() => { const s = window.__rb.getState(); s.addFolder('top', 'FX'); const f = window.__rb.getState().folders.at(-1); return f.id })
+        const fid = await page.evaluate(async () => { const s = window.__rb.getState(); await s.addFolder('top', 'FX'); const f = window.__rb.getState().folders.at(-1); return f.id })
         await page.waitForTimeout(400)
         const rows = await flyIds(page, 'top'), d = rows[0], m = rows[1]
         await page.evaluate(({ fid, m }) => window.__rb.getState().setFolderItems(fid, [m]), { fid, m })

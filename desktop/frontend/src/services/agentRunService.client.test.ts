@@ -15,8 +15,8 @@ const cfg = {
   modelId: 'model',
 } as any
 
-async function sentBody(): Promise<any> {
-  await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello' })
+async function sentBody(target = connectionTarget(cfg)): Promise<any> {
+  await startRun(target, { sessionId: 's', message: 'hello' })
   const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
   return JSON.parse(String(init?.body || '{}'))
 }
@@ -71,10 +71,23 @@ describe('startRun client tag', () => {
 
   it('client_capabilities 取请求时已注册能力面的并集', async () => {
     let on = false
-    registerClientSurface('phone', { capabilities: () => (on ? ['phone.intents'] : []), exec: () => {} })
+    registerClientSurface('board', { capabilities: () => (on ? ['board.agent'] : []), exec: () => {} })
     expect((await sentBody()).client_capabilities).toEqual(DESKTOP)
-    on = true // 移动端开关随时会变:不能在注册时冻结
+    on = true // 端上开关随时会变:不能在注册时冻结
     vi.mocked(fetch).mockClear()
-    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', ...DESKTOP])
+    expect((await sentBody()).client_capabilities).toEqual(['board.agent', ...DESKTOP])
+  })
+
+  it('手机能力只报给原生够得着的引擎:云端和这台手机,不报给别的电脑', async () => {
+    registerClientSurface('phone', { capabilities: () => ['phone.intents', 'phone.ui'], exec: () => {} })
+    const phoneCaps = async (target: Parameters<typeof startRun>[0]) => {
+      vi.mocked(fetch).mockClear()
+      return ((await sentBody(target)).client_capabilities as string[]).filter((c) => c.startsWith('phone.'))
+    }
+    const at = (via: string) => ({ ...connectionTarget(cfg), via }) as Parameters<typeof startRun>[0]
+    expect(await phoneCaps(at('cloud'))).toEqual(['phone.intents', 'phone.ui'])
+    expect(await phoneCaps(at('phone'))).toEqual(['phone.intents', 'phone.ui'])
+    expect(await phoneCaps(at('unit'))).toEqual([])
+    expect(await phoneCaps(at('local'))).toEqual([])
   })
 })

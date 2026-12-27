@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { extendsEntries } from '../../tangu-agent/src/contracts/addonRebase'
 import { MARKET_ITEM_ID } from '../shared/products'
+import { authorAllowsAddonData, sanitizeExtensible } from '../shared/amadeus/ipc'
 import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration as generation, isLegacyGrantNote, legacyGrantBase, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices, type AddonDataExpect, type AddonDataSetResult } from '../shared/addonDataAccess'
 
 import { addonFolderDigest } from './addonDigest'
@@ -36,7 +37,7 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('addon data access: invalid grant data')
 }
 
-type Raw = { v: 1; choices: Record<string, unknown>; gens?: GrantGens; records?: GrantRecords; confirmed?: Record<string, true> }
+type Raw = { v: 1; choices: Record<string, unknown>; gens?: GrantGens; epochs?: GrantState['epochs']; records?: GrantRecords; confirmed?: Record<string, true> }
 type Store = Raw & { gens: GrantGens; records: GrantRecords }
 const confirmationKey = (account: string, addon: string, base: string) => JSON.stringify([account, addon, base])
 function checkGens(row: Record<string, number>) {
@@ -60,6 +61,11 @@ function checkDecision(d: GrantDecision) {
 function snapshot(raw: Raw): GrantState {
   const { gens = {}, records = {} } = raw
   check(dict(gens) && dict(records))
+  if (raw.epochs !== undefined) {
+    check(dict(raw.epochs))
+    for (const [addon, epoch] of Object.entries(raw.epochs))
+      check(market(addon) && Number.isSafeInteger(epoch) && epoch >= 0)
+  }
   if (raw.confirmed !== undefined) check(dict(raw.confirmed) && Object.values(raw.confirmed).every(v => v === true))
   for (const [a, row] of Object.entries(gens)) { check(market(a)); checkGens(row) }
   const choices = parseAddonDataChoices(JSON.stringify(raw))
@@ -85,7 +91,7 @@ function snapshot(raw: Raw): GrantState {
       }
     }
   }
-  return { ok: true, choices, masked, gens, records }
+  return { ok: true, choices, masked, gens, records, epochs: raw.epochs ?? {} }
 }
 function held(s: GrantState, a: string, b: string) {
   const gen = generation(s.gens, a, b)
@@ -176,8 +182,9 @@ export function createAddonDataAccess(o: {
     })
   }
   const ops: GrantOperations = {
-    confirm: (account, a, patch, record = true) => change((s) => {
-      check((account === null || key(account)) && market(a) && dict(patch) && typeof record === 'boolean')
+    confirm: (account, a, patch, record = true, epoch) => change((s) => {
+      check((account === null || key(account)) && market(a) && dict(patch) && (typeof record === 'boolean' || record === 'setting'))
+      if (epoch !== undefined && epoch !== (s.epochs?.[a] ?? 0)) throw new Error('Subscription changed')
       for (const [b, d] of Object.entries(patch)) {
         checkDecision(d)
         check(validBasePackage(b) && !(d.want && SEALED_BASES.has(b)))
@@ -191,17 +198,28 @@ export function createAddonDataAccess(o: {
           // Distinguish a superseding choice for this account from another
           // account using the same installation, even after delivery settles.
           ;(s.confirmed ??= {})[confirmationKey(account, a, b)] = true
-          if (record) put(s.records, account, a, b, { ...decision, gen, at: Date.now(), state: 'send' })
+          // Save a refusal even if the process exits before the Store identifies the parent.
+          if (record === 'setting' && !d.want) put(s.records, account, a, b, {
+            ...decision, parentId: '@' + b, fromSettings: true, gen, at: Date.now(), state: 'send',
+          })
+          else if (record === true) put(s.records, account, a, b, { ...decision, gen, at: Date.now(), state: 'send' })
           else drop(s.records, account, a, b)
         }
       }
     }),
-    // Settings first commit the local choice without Store access. Only a known
-    // parent makes it eligible for delivery, and only while that same choice stands.
-    queueSetting: (account, a, b, gen, parentId, want) => change((s, before) => {
+    // Only a known parent makes a setting eligible for delivery.
+    queueSetting: (account, a, b, gen, parentId, want, epoch) => change((s, before) => {
       check(key(account) && market(a) && validBasePackage(b) && key(parentId) && typeof want === 'boolean')
-      if (!(gen > 0) || gen !== generation(s.gens, a, b) || before.choices[a]?.[b] !== want ||
-          s.records[account]?.[a]?.[b]?.gen === gen) return false
+      if (epoch !== undefined && epoch !== (s.epochs?.[a] ?? 0)) return false
+      if (!(gen > 0) || gen !== generation(s.gens, a, b) || before.choices[a]?.[b] !== want) return false
+      const pending = s.records[account]?.[a]?.[b]
+      if (pending?.gen === gen) {
+        if (pending.fromSettings && pending.state === 'send' && pending.parentId === '@' + b && !pending.want && !want) {
+          pending.parentId = parentId
+          return
+        }
+        return false
+      }
       ;(s.confirmed ??= {})[confirmationKey(account, a, b)] = true
       put(s.records, account, a, b, {
         itemId: a.slice('market-'.length), parentId, want, gen, state: 'send', at: Date.now(), fromSettings: true,
@@ -231,8 +249,9 @@ export function createAddonDataAccess(o: {
         Object.assign(r, { state: 'review', reason: 'legacy' })
       else drop(s.records, account, a, b)
     }),
-    fill: (a, patch, seen, account) => change((s, before) => {
+    fill: (a, patch, seen, account, epoch) => change((s, before) => {
       check(market(a) && dict(patch))
+      if (epoch !== undefined && epoch !== (s.epochs?.[a] ?? 0)) return false
       checkGens(seen)
       // Restore installs an entire add-on. Validate the whole item under the
       // same lock as the fill, even when the pending parent is not in patch.
@@ -255,10 +274,19 @@ export function createAddonDataAccess(o: {
     unsubscribed: (account, a, seen) => change((s, before) => {
       check(key(account) && market(a))
       if (seen !== null) checkGens(seen)
+      // A parent generation only changes on confirmation. Advancing it here would
+      // lift another account's pending refusal. Invalidate old reads separately.
+      ;(s.epochs ??= {})[a] = (s.epochs[a] ?? 0) + 1
       const mine = s.records[account]?.[a] ?? {}
       for (const b of new Set([...Object.keys(before.choices[a] ?? {}), ...Object.keys(mine)])) {
         if (b === UNBOUND_LEGACY_REFUSAL) continue
-        if (seen !== null && generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
+        // Without a baseline an earlier choice cannot be told from a later one: revoke allows, keep refusals.
+        if (seen === null) {
+          if (before.choices[a]?.[b] !== false) writeChoice(s, a, b, null)
+          if (mine[b]?.want) drop(s.records, account, a, b)
+          continue
+        }
+        if (generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
         writeChoice(s, a, b, null)
         if (!mine[b]?.legacy?.unresolvedRefusal || mine[b].gen !== generation(s.gens, a, b)) drop(s.records, account, a, b)
       }
@@ -413,11 +441,13 @@ export interface AddonReadGateInput {
   addonId: unknown
   /** 要读哪个原插件(它的运行身份,和 pluginDataFile / pluginStorage 的 id 同一个)。 */
   baseRuntimeId: string
+  /** Directory selected by the desktop loader, including a development copy that shadows an install. */
+  baseDir?: string | null
   /** 这是样例 / 适配核对的沙箱实例时:被测的拓展和启动参数里的结论(main.ts 的 SANDBOX)。用户那份 = null。 */
   sandbox: { pluginId: string; samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> } } | null
   grant(addonId: string, basePackage: string): Promise<boolean | undefined>
 }
-export type AddonReadGate = { ok: true } | { ok: false; reason: 'no-addon' | 'sealed' | 'sandbox' | 'not-extended' | 'not-allowed' }
+export type AddonReadGate = { ok: true } | { ok: false; reason: 'no-addon' | 'sealed' | 'author-closed' | 'sandbox' | 'not-extended' | 'not-allowed' }
 
 const hasOwn = Object.prototype.hasOwnProperty
 
@@ -425,19 +455,21 @@ const hasOwn = Object.prototype.hasOwnProperty
 export async function addonReadAllowed(o: AddonReadGateInput): Promise<AddonReadGate> {
   if (!validAddonId(o.addonId)) return { ok: false, reason: 'no-addon' }
   const addonId = o.addonId
-  const basePkg = await installedPackageOf(o.home, o.baseRuntimeId)
-  // 商店装的原插件读不出包名 = 不知道它是不是封存的那几个:不给
-  if (!basePkg && MARKET_ITEM_ID.test(o.baseRuntimeId)) return { ok: false, reason: 'sealed' }
-  if (SEALED_BASES.has(o.baseRuntimeId) || (basePkg && SEALED_BASES.has(basePkg))) return { ok: false, reason: 'sealed' }
+  if (!validBasePackage(o.baseRuntimeId) || SEALED_BASES.has(o.baseRuntimeId)) return { ok: false, reason: 'sealed' }
+  const dir = o.baseDir === undefined ? join(o.home, 'plugins', o.baseRuntimeId) : o.baseDir
+  const base = dir && await manifestOf(dir)
+  if (!base) return { ok: false, reason: 'sealed' }
+  const basePkg = MARKET_ITEM_ID.test(o.baseRuntimeId) ? base.id : o.baseRuntimeId
+  if (!validBasePackage(basePkg) || SEALED_BASES.has(basePkg)) return { ok: false, reason: 'sealed' }
+  if (!authorAllowsAddonData(sanitizeExtensible(base.extensible))) return { ok: false, reason: 'author-closed' }
   const samples = o.sandbox?.samples
   if (o.sandbox && samples) {
     if (addonId !== o.sandbox.pluginId) return { ok: false, reason: 'sandbox' }
     const by = samples.baseDataBy
-    if (by && typeof by === 'object') return basePkg && hasOwn.call(by, basePkg) && by[basePkg] === true ? { ok: true } : { ok: false, reason: 'sandbox' }
+    if (by && typeof by === 'object') return hasOwn.call(by, basePkg) && by[basePkg] === true ? { ok: true } : { ok: false, reason: 'sandbox' }
     return samples.baseData === true ? { ok: true } : { ok: false, reason: 'sandbox' }
   }
   if (!MARKET_ITEM_ID.test(addonId)) return { ok: true } // 不是商店来的:这份选择不管,照以前(渲染层按「本机做的」判)
-  if (!basePkg) return { ok: false, reason: 'not-extended' }
   const m = await manifestOf(join(o.home, 'plugins', addonId))
   if (!m || !extendsEntries(m).some((x) => x.id === basePkg)) return { ok: false, reason: 'not-extended' }
   return (await o.grant(addonId, basePkg)) === true ? { ok: true } : { ok: false, reason: 'not-allowed' }

@@ -371,7 +371,7 @@ describe('i18n 覆盖', () => {
       'orbits.badge.super': 'Super Agent 的工作区短标识，中英文统一显示 Super',
       'agentProfile.super': 'Agent 资料页的 Super Agent 页签，产品名中英文一致',
       'websearch.name.tavily': '搜索服务品牌名',
-      'about.update.sourceGithub': '下载来源里的 GitHub 是网站名,和「官网」并列',
+      'about.update.sourceGithub': '更新来源里的 GitHub 是网站名,和「官网」并列',
       'market.sources.kind.github': '商店来源的类型:GitHub 是网站名,和「网址」并列',
       'market.sources.kind.npm': '商店来源的类型:npm 是包管理器名,不译',
       'websearch.name.duckduckgo': '搜索服务品牌名',

@@ -14,6 +14,7 @@ const sources: Record<string, [owner: string, when: string, withdraw: string]> =
   'system:persona': ['agent', 'active identity and team', 'identity changes or persona suppressed'],
   'system:guidance': ['preset', 'active preset and policy', 'preset or mode changes'],
   'system:marketplace': ['marketplace', 'search available outside plan and channel', 'search removed or mode changes'],
+  'system:dmTask': ['childSessions', 'background task of a direct chat', 'parent, project or mode changes'],
   'system:visuals': ['client', 'visual tools enabled', 'client capability or tool removed'],
   'system:context': ['agent', 'profile and project in scope', 'agent or project changes'],
   'system:memoryStable': ['memory', 'recall enabled', 'recall disabled or moved'],
@@ -87,7 +88,7 @@ export function formatCwdListing(listing: string, cap = 20): string {
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const LOCALE_NAMES: Record<string, string> = { zh: 'Chinese', en: 'English' };
+export const LOCALE_NAMES: Record<string, string> = { zh: 'Chinese', en: 'English' };
 
 /** 进程所在时区名(IANA);取不到时返回 undefined,调用方回落到「local timezone」。 */
 export function processTimeZone(): string | undefined {

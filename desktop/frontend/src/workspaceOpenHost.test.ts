@@ -17,6 +17,7 @@ vi.mock('@lcl/engine', () => ({
   useWorkspace: { getState: () => ({ openView: engine.openView }) },
   workspaceOpen: engine.workspaceOpen,
   setDesktopOpener: engine.setDesktopOpener,
+  useSpaceStore: { getState: () => ({ spaces: [{ id: 'calendar', mini: {} }, { id: 'shelf', mini: { height: 520 } }] }) },
 }))
 
 const { openDockedView, installWorkspaceOpenHost, resetWorkspaceOpenHostForTest } = await import('./workspaceOpenHost')
@@ -58,6 +59,8 @@ describe('installWorkspaceOpenHost', () => {
     expect(tangu.openMini).toHaveBeenLastCalledWith(expect.objectContaining({ view: { type: 'c' }, pin: false }))
     await o.mini!({ spaceId: 'calendar', view: { type: 'mini-todo' }, mainView: { type: 'todo-list' }, pin: false })
     expect(tangu.openMini).toHaveBeenLastCalledWith(expect.objectContaining({ spaceId: 'calendar', pin: false }))
+    await o.mini!({ spaceId: 'shelf', view: { type: 'mini-shelf' }, mainView: { type: 'shelf' } }) // 配方写了第一次打开的高度
+    expect(tangu.openMini).toHaveBeenLastCalledWith(expect.objectContaining({ spaceId: 'shelf', height: 520 }))
     tangu.openMini.mockResolvedValueOnce({ ok: false, reason: 'limit', limit: 6 } as never)
     expect(await o.mini!({ view: { type: 'c' }, mainView: { type: 'c' } })).toEqual({ ok: false, reason: 'limit', limit: 6 })
     o.panel!({ view: { type: 'plugin:p:v' }, title: 'V', pin: true, key: 'a', size: { width: 500 } })

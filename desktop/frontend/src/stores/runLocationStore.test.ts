@@ -6,7 +6,7 @@ import type { UnitInfo } from '../types'
 
 const fakeApp = create(() => ({ activeId: null as string | null, sessions: [], archivedSessions: [], configBySession: {}, cfg: { backendUrl: '', token: '' }, setActiveId: () => {}, toast: () => {}, tr: (k: string) => k }))
 vi.mock('./appStore', () => ({ useApp: fakeApp }))
-vi.mock('../sessionNav', () => ({ openSession: () => {} }))
+vi.mock('../sessionNav', () => ({ openSession: () => {}, openSessionHome: () => {} }))
 vi.mock('@lcl/engine', () => ({ setActiveSpace: () => {}, useSpaceStore: { getState: () => ({ activeSpaceId: 'tangu' }) } }))
 
 const T = await import('../services/engine/targets')

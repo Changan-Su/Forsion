@@ -37,7 +37,7 @@ function mountRows(ctx, root, labels) {
 
 `ctx.ui?.mountChatBox` 可挂到插件自己的 View 中，不需要 React。当前支持文本输入、模型选择、思考档、键盘提交，以及工具栏、补全和插入文字三个插槽；附件、命令、审批和运行控制属于会话编排器，未接线的行为不显示。
 
-要整块「新对话」输入区（主页那一套：附件、模式、项目栏、运行位置、语音、通话）时用 `ctx.tangu?.mountComposer`：宿主组件是 `desktop/frontend/src/views/newChatComposer.tsx` 的 `NewChatComposer`，内置主页和插件挂的是同一份，发送一律由宿主建会话、切到 Tangu。
+要整块「新对话」输入区（附件、模式、项目栏、运行位置、语音、通话）时用 `ctx.tangu?.mountComposer`：宿主组件是 `desktop/frontend/src/views/newChatComposer.tsx` 的 `NewChatComposer`，主页的时钟卡也用它，发送一律由宿主建会话、切到 Tangu。
 
 ```js
 ctx.registerView({
@@ -242,6 +242,8 @@ md?.update({ markdown: next }); md?.dispose()
 ctx.tangu?.mountChat?.(el, { agent, folder, title })
 ```
 
+`mode` 把这条对话定死在本包自己的聊天模式上，`renew()` 原地另开一条，见 [聊天模式](chat-modes.md)。先看 `ctx.tangu.chatModeLock === true` 再传。
+
 ### 卸载之后容器归还插件 (2026-10-04)
 
 `ctx.ui.mount*`、`ctx.tangu.mountChat`、`ctx.table.mount`、`ctx.dashboard.mount`、`ctx.app.mountBlocks` 与文件视图的 `mountNoteView` 都把宿主的界面挂进宿主自己加到 `el` 里的一层（`display:contents`，不出盒子，`el` 的高度与 flex 照旧作用在内容上）。`dispose()` 同步摘掉这一层，之后 `el` 立刻还给插件：清空它、放自己的内容、在同一个 `el` 上再挂都不用等。再挂的是一份新实例；只换数据或参数时用句柄的 `update()`。一个 `el` 同一时刻只有一份宿主界面：上一份没 dispose 就在同一个 `el` 上再挂，宿主先把上一份完整收掉（等同于 dispose，它的句柄此后不再生效），谁后调用谁留下。`mountFloatingToc` 例外：它叠在 `shell` 上，不占用 `shell`，不收掉也不被收掉。不要用 `el > .x` 或 `el.firstElementChild` 去取宿主渲染的节点。2.12.2 及更早的宿主没有这条保证，要兼容就把宿主内容挂进插件自己建的子节点，换内容时连子节点一起换掉。
@@ -273,7 +275,7 @@ ctx.tangu?.mountChat?.(el, { agent, folder, title })
 - 文字与线性图标只用 `var(--text)`、`--text-light`、`--text-muted`、`--text-faint`，不写死颜色，也不自己叠 `opacity` 表示次要。左侧栏的淡出是宿主调淡这几个变量实现的；状态（未读、出错、进行中）用 `--accent-ink`、`--danger` 这类语义色，它们不淡。
 - 左侧栏列表的选中行用 `aria-selected="true"` 或 `aria-current` 标出来（类名 `.active` / `.on` / `.is-on` 也认），宿主让它保持全亮。别把 `.on` 挂在包着整块面板的容器上，否则里面的内容都不会退后。`registerListSource` 的行由宿主画，不用处理。
 - 整段阅读的正文用 `line-height: var(--reading-line-height, 1.6)` 和段间距 `var(--reading-paragraph-gap, 0.3em)`，兜底值是开关关着时的数。列表、表单、卡片、表格属于界面文字，不用这两个 token。`ctx.ui.mountMarkdownEditor`、`ctx.app.mountBlocks`、`ctx.tangu.mountChat` 挂出来的正文自动跟随。
-- 视图根上不加自己的入场动画（宿主切主视图时已经淡入一次）；视图内的过渡用 `--duration-fast`、`--duration-base`、`--duration-slow`、`--ease-surface`，并在 `prefers-reduced-motion` 下关闭。
+- 视图根上不加自己的入场动画（宿主切主视图时已经淡入一次）；视图内的过渡用 `--duration-fast`、`--duration-base`、`--duration-slow`、`--ease-surface`，减少动态效果时留颜色和透明度，去掉位移、缩放和带延迟的动画。
 - 这三个开关属于用户：不读写 `forsion_calm_*` 与 `<html data-calm-*>`，不做同类的私有开关。iframe 或 webview 里的页面拿不到宿主变量，不会跟着淡。
 
 ### 盖在自己内容上的白板层 (2026-10-10)
@@ -449,7 +451,7 @@ ctx.ui?.mountModelPicker?.(el, { kind, value, label, followLabel, scopeKey, onCh
 
 ### 一行记录的编辑字段 (2026-10-17)
 
-`ctx.ui?.mountRecord` 把宿主日历事件浮卡里那排字段（标题、时间摘要和展开编辑、其余属性）画进插件自己的卡片。组件是应用层的 `views/calendar/EventCard` 里的 `RecordFields`，内置日历的浮卡用的是同一个。改动直接写那张表，与 `ctx.databases.setCell` 同一条写口，和打开着的表格是同一份数据。外框、关闭、「打开 / 删除」、定位都归插件。只有声明了 `databases` 的插件才有；`path` 不是库里的表或缺 `rowId` 时同步抛 `TypeError`。`dateCol` 必须是日期类列，否则忽略。行被删或换了库就什么都不画；叠加源（只读表）和 `readOnly: true` 只显示值。句柄是 `update(patch)` 和 `dispose()`，`dispose()` 后 `el` 归还，插件禁用或重载时宿主统一卸载。2026-10-24 起：`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器，和表格「打开记录」是同一份正文、同一条写口，只对可写的经典表生效（笔记视图、叠加源和 `readOnly` 不画）；`hideColumns` 列出不想显示的属性列 id，例如插件自己已经画了勾选框的完成列。`ctx.databases` 快照里正文非空的行带 `hasBody: true`。旧宿主忽略这三项。
+`ctx.ui?.mountRecord` 把宿主日历事件浮卡里那排字段（标题、时间摘要和展开编辑、其余属性）画进插件自己的卡片。组件是应用层的 `views/calendar/EventCard` 里的 `RecordFields`，内置日历的浮卡用的是同一个。改动直接写那张表，与 `ctx.databases.setCell` 同一条写口，和打开着的表格是同一份数据。外框、关闭、「打开 / 删除」、定位都归插件。只有声明了 `databases` 的插件才有；`path` 不是库里的表或缺 `rowId` 时同步抛 `TypeError`。`dateCol` 必须是日期类列，否则忽略。行被删或换了库就什么都不画；叠加源（只读表）和 `readOnly: true` 只显示值。句柄是 `update(patch)` 和 `dispose()`，`dispose()` 后 `el` 归还，插件禁用或重载时宿主统一卸载。2026-10-24 起：`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器，和表格「打开记录」是同一份正文、同一条写口，只对可写的经典表生效（笔记视图、叠加源和 `readOnly` 不画）；正文里的页面链接能补全、能点开（2026-12 起，笔记开在旁边半屏）；`hideColumns` 列出不想显示的属性列 id，例如插件自己已经画了勾选框的完成列。`ctx.databases` 快照里正文非空的行带 `hasBody: true`。旧宿主忽略这三项。
 
 ```js
 ctx.ui?.mountRecord?.(el, { path, rowId, dateCol, readOnly })
@@ -473,6 +475,8 @@ useViewModes(leaf.id, { modes, value, onChange })
 ```jsx
 <ViewModeSwitch spec={{ modes, value, onChange }} />
 ```
+
+原生组件直接传 `spec` 时，可用 `onReselect(value)` 处理用户再次选择当前项的操作。此时不会调用 `onChange`。
 
 插件视图用 `ctx.ui?.setViewModes?.(el, spec)`：`el` 是 `mount()` 收到的那个元素，`spec` 的形状见下，`icon` 用插件图标词表里的名字（新增 `audio-lines` / `notebook-pen` / `list-checks`）。句柄 `{ set(id), update(patch), actions, dispose() }`：`set` 只改胶囊、不回调 `onChange`；`actions` 是同一行右边的空位，把自己栏里的按钮放进去，整个视图只剩一条头行。同一视图再调一次 = 覆盖；插件禁用 / 重载 / 视图关闭时宿主收回。少于 2 或多于 4 种同步抛错。旧宿主没有这个方法：保留自己的标签。
 
@@ -511,7 +515,7 @@ if (!tip) exportBtn.title = '导出'
 tip?.dispose()
 ```
 
-自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms，`--tip-enter` / `--tip-exit`，`--hovercard-enter` / `--hovercard-exit`。退场比进场短；会被打断的状态用 `transition` 不用 `keyframes`；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放。
+自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms。退场比进场短；节点一直在、会被打断的状态用 `transition` 不用 `keyframes`，节点每次重画都换新的则相反（`transition` 没有起点，不会动），用 `keyframes` 并且只在刚发生时挂；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放，自己写的带延迟的动画整条不挂（2.15.16 和更早的版本只压时长、不压延迟）。哪些时刻该动、可以直接抄的例子见[插件开发](./plugin-development.md#动画自己画的界面都要有2026-12-24-起)「动画」。
 
 ### 宿主自动给的动效 (2026-10-25)
 
@@ -526,12 +530,24 @@ tip?.dispose()
 
 - **原生 `<dialog>`（`showModal()`）和 `popover`**：打开时与命令面板同一档进场（120ms，淡入并从 0.985 放大到 1），遮罩一起淡入。
 - **`data-motion="enter"`**：给「用户刚点了才出现」的那块内容写上这个属性（点开的清单、展开的分区、换出来的另一版），它挂上时淡入并从下方 4px 上来（180ms）。只写在刚发生的东西上：一打开视图就有的、从存档恢复的、滚进视口的不要写。动的是独立的 `translate` 属性，不会打乱你用 `transform` 做的定位。
+- **`data-motion="list"`**（2026-12-26 起，2.15.16 和更早的版本没有）：写在容器上，它的直接子元素依次淡入并从下方 8px 上来，每行比上一行晚 25ms，第 5 行往后和第 5 行同时，250ms 内全部停下。容器里整批换了新行（换页、筛选出结果）时写上，别的重画清空。
+- **`data-motion="shake"`**（同上）：答错时左右轻晃一次，±4px，240ms。和 `enter`、`list` 的进场可以同时放；元素自己的 `transform` 定位不受影响。
+- `list` 和 `shake` 放完，宿主会把这个值从 `data-motion` 上摘掉：面板藏起来再显示不会重放，同一个节点再写一次就再放一次。写死在每次重画的模板里仍然每次都放，只在刚发生的那次写。React 里连着两次都是 `"shake"` 时属性没变，不会再晃，给元素换一个 `key`。
+- **`ctx.ui.slideFrom(el, from)`**（同上）：同一个东西换了位置时，从旧位置滑到新位置，250ms。`from` 是重画前量的 `getBoundingClientRect()`，`el` 是重画后的那个元素，新旧节点都行。界面缩放和减少动态效果由宿主处理；没有旧位置、没挪动就不动。行内元素（`<span>`）要写 `display: inline-block` 才滑得动。
 - 菜单、提示框、落点提示、Chat Box 用宿主的组件就自带进退场（见上文和下一节），不要自己再包一层动画。
 
 ```js
 const more = document.createElement('div')
 more.dataset.motion = 'enter'        // 用户点了「展开」才挂上
 list.after(more)
+```
+
+```js
+const was = box.querySelector('.word')?.getBoundingClientRect() // 重画前
+redraw()
+ctx.ui?.slideFrom?.(box.querySelector('.word'), was)                 // 下面也一样：重画后再查，旧节点已经不在页面上
+box.querySelector('.list').dataset.motion = turnedPage ? 'list' : '' // 只有刚换页的这次依次出现
+if (answeredWrong) box.querySelector('.row.wrong').dataset.motion = 'shake'
 ```
 
 ```js
@@ -583,7 +599,7 @@ list.addEventListener('drop', async (e) => {
 
 | 接口 | 宿主那一份 | 约定 |
 | --- | --- | --- |
-| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` 外壳 + `OverlayAt`(Android:`runNativeSheetMenu`) | 行 `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`、`{ separator: true }`、`{ section }`;有一项带图标,没图标的留同宽空位;首尾 / 相邻分隔与空小节自动去掉;`opts.keepOpen` + 句柄 `update(entries)`;`opts.onClose`。 |
+| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` 外壳 + `OverlayAt`。Android 单选默认使用原生抽屉。设置 `keepOpen` 时使用网页菜单。抽屉打开后调用 `update` 会切换到网页菜单，原抽屉的迟到选择将被忽略。 | 行 `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`、`{ separator: true }`、`{ section }`;有一项带图标,没图标的留同宽空位;首尾 / 相邻分隔与空小节自动去掉;`opts.keepOpen` + 句柄 `update(entries)`;`opts.onClose`。 |
 | `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | 原生 `<dialog>` + `showModal`,外观同笔记的 ConfirmDialog(420 / 560px、`--radius-lg`、卡片底、`--card-shadow-front`);Android 确认走 `presentNativeConfirm` | 主按钮在右,`danger` 时红、焦点落「取消」;Enter = 主按钮;Esc / 遮罩 = 取消;`run` 返回 `false` 不关;`mount(el)` 的清理在关闭时跑。 |
 | `ctx.ui.mountControl(el, { type, size: 'toolbar', … })` | 分段 = `ViewModeSwitch`(看法胶囊);下拉 = 28px 文字钮 + `.ctx-menu` listbox(Android 原生抽屉) | 分段 2–5 项;下拉 6 项起带搜索;点了先挪过去再回调 `onChange`,`update({ value })` 以插件为准。 |
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` 外壳,`clampMenu` + `zoomOf` 落位 | 锚定、夹边、界面缩放、Esc / 点外面 / 失焦关;同一时刻一个。 |
@@ -601,7 +617,7 @@ list.addEventListener('drop', async (e) => {
 插件可以依赖的宿主类名和 CSS 变量发布在 forsion-plugin 技能的 `tools/plugin-contract.json`（每个带用途，随 `apiVersion` 升级）；清单外的宿主类名和变量随时可能改名或删掉。
 
 - 公开类名：`.btn`（`.primary` / `.ghost` / `.danger` / `.sm`）、`.ctx-menu` 外壳（直接子 `<button>` 是菜单项，另有 `button.danger`、`.ctx-separator`、`.ctx-shortcut`、`.ctx-head`、`.ctx-menu-scroll`）、`.empty-state` / `.empty-title`。不要借用 `.amx-*`、`.fc-*`、`.t2-*` 这些宿主私有类名。
-- 公开 token：色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*`，以及 `--focus-ring`。只列名字不列值，值跟着设计语言、主题色和背景色变。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
+- 公开 token：色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*` / `--collapse-*`，以及 `--focus-ring`。只列名字不列值，值跟着设计语言、主题色和背景色变。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
 - 圆角按尺寸选档：短边 ≤ 18px 的小件（徽标、计数、kbd、行内代码、色块）用 `--radius-xs`；按钮、输入框、下拉、菜单项、芯片用 `--radius-sm`；菜单、浮层和普通卡片用 `--radius-md`；面板和对话框用 `--radius-lg`；胶囊用 `--radius-pill`，圆形写 `50%`。和外框成对的内圆角写成 `calc(var(--radius-md) - 4px)` 这样的算式，不另写数字。`--radius-xl` 换成 `--radius-lg`。
 - 不写兜底：写 `var(--radius-md)`，不写 `var(--radius-md, 10px)`。只有 token 比插件的 `minAppVersion` 新（契约里的 `since` 表）时才给老宿主留兜底；`--reading-line-height` / `--reading-paragraph-gap` 本来就带兜底。
 - 不写死颜色、阴影和圆角：浅底用 `color-mix()`。画面本身要固定的颜色（视频黑边、压在画面上的白字）写关键字 `black` / `white`。

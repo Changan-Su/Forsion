@@ -10,8 +10,10 @@ type IssuingDocument = {
   documentKey: string
   host: string
   inventory: Map<string, string>
-  stamps: Map<string, { pluginId: string; version: string }>
+  stamps: Map<string, Activation>
 }
+/** One running copy of a plugin in one page. `signal` aborts when it is disabled or reloaded, or its page goes away. */
+export interface Activation { pluginId: string; version: string; stamp: string; webContents: Electron.WebContents; signal: AbortSignal; end(): void }
 // These ship as renderer code and aren't in the on-disk bundle inventory.
 const included = new Set(['core-commands', 'word-count', 'outline', 'callout-blocks', 'extra-themes', 'forsion-xuan'])
 
@@ -35,7 +37,12 @@ export function createHostIdentity() {
     if (!watching.has(wc)) {
       watching.add(wc)
       const id = wc.id
-      const clear = () => { if (docs.get(id)?.webContents === wc) docs.delete(id) }
+      const clear = () => {
+        const doc = docs.get(id)
+        if (doc?.webContents !== wc) return
+        docs.delete(id)
+        for (const entry of doc.stamps.values()) entry.end()
+      }
       // A navigation attempt can be cancelled. Only a committed main-frame document replaces this one.
       wc.on('did-navigate', clear)
       wc.on('render-process-gone', clear)
@@ -50,12 +57,15 @@ export function createHostIdentity() {
     if (!doc || doc.documentKey !== key || typeof version !== 'string' ||
         !(doc.inventory.get(id) === version || included.has(id) || bundled().has(id))) return null
     const stamp = randomUUID()
-    doc.stamps.set(stamp, { pluginId: id, version })
+    const life = new AbortController()
+    doc.stamps.set(stamp, { pluginId: id, version, stamp, webContents: doc.webContents, signal: life.signal, end: () => life.abort() })
     return stamp
   }
   function close(e: Sender, key: string, stamp: string) {
     const doc = current(e)
-    return !!doc && doc.documentKey === key && doc.stamps.delete(stamp)
+    if (!doc || doc.documentKey !== key) return false
+    doc.stamps.get(stamp)?.end()
+    return doc.stamps.delete(stamp)
   }
   // Use the main process's own discovery result, never an id list supplied by a renderer.
   async function list(event: unknown, read: () => Promise<ExternalPluginSource[]>) {
@@ -93,6 +103,23 @@ export function createHostIdentity() {
       return handler(event, ...args as A)
     }
   }
+  /** 只收宿主自己发的:这一页开头领走的那把钥匙,插件拿不到。别的一律不进 handler。 */
+  function hostOnly<A extends unknown[], R>(handler: (event: Electron.IpcMainInvokeEvent, ...args: A) => R) {
+    return (event: Electron.IpcMainInvokeEvent, ...wire: unknown[]): R => {
+      const [key, stamp, , payload] = wire, doc = current(event)
+      if (wire.length !== 4 || !doc || key !== doc.documentKey || stamp !== doc.host || !Array.isArray(payload)) throw new Error('Host only')
+      return handler(event, ...payload as A)
+    }
+  }
+  /** Only a running plugin's own signed bridge gets through. Which plugin it is comes from the stamp, never from the arguments. */
+  function pluginOnly<R>(handler: (who: Activation, ...args: unknown[]) => R) {
+    return (event: Electron.IpcMainInvokeEvent, ...wire: unknown[]): R => {
+      const [key, stamp, , payload] = wire, doc = current(event)
+      const who = doc && key === doc.documentKey && typeof stamp === 'string' ? doc.stamps.get(stamp) : undefined
+      if (wire.length !== 4 || !who || who.signal.aborted || !Array.isArray(payload)) throw new Error('Plugin only')
+      return handler(who, ...payload)
+    }
+  }
   function observeGrant<A extends unknown[], R>(op: GrantWrite, handler: (e: Electron.IpcMainInvokeEvent, ...args: A) => R) {
     return observe(grantWrites[op].channel, handler)
   }
@@ -120,7 +147,7 @@ export function createHostIdentity() {
     sync(HOST_IPC.close, close)
     ipc.handle(HOST_IPC.usage, e => current(e) ? usage?.summary() ?? [] : [])
   }
-  return { register, observe, observeGrant, list, flush: () => usage?.flush() }
+  return { register, observe, observeGrant, hostOnly, pluginOnly, list, flush: () => usage?.flush() }
 }
 
 function matchesPlugin(channel: string, args: unknown[], id: string): boolean {

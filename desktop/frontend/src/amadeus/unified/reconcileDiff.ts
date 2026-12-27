@@ -15,6 +15,7 @@
  */
 import type { Slice, Node as ProseNode, Fragment } from '@milkdown/kit/prose/model'
 import { TextSelection, type EditorState, type Transaction } from '@milkdown/kit/prose/state'
+import { Transform } from '@milkdown/kit/prose/transform'
 
 /** 解析时恒为缺省、由插件在活文档里回填的属性:比对时视为相等(否则「没改过的标题」也永远判成变了)。 */
 const DERIVED_ATTRS: Record<string, readonly string[]> = { heading: ['id'] }
@@ -133,14 +134,23 @@ const childStart = (node: ProseNode, index: number): number => {
 
 interface Step { from: number; to: number; slice: Slice }
 
-/** 算出把 cur 变成 next 的最小替换步(按文档序)。完全相同 = 空数组。 */
-export function reconcileSteps(cur: ProseNode, next: ProseNode): Step[] {
+/** 一段子节点里的最小替换步。curBase / nextBase = 两边父节点内容的起始坐标(顶层 = 0)。 */
+function childSteps(cur: ProseNode, next: ProseNode, root: ProseNode, curBase: number, nextBase: number): Step[] {
   const steps: Step[] = []
   for (const [ca, cb, na, nb] of topLevelGaps(cur, next)) {
-    const curFrom = childStart(cur, ca)
-    const nextFrom = childStart(next, na)
-    const curFrag = cur.content.cut(curFrom, childStart(cur, cb))
-    const nextFrag = next.content.cut(nextFrom, childStart(next, nb))
+    // 分栏行 / 列 / 画布卡这类隔离容器:两边逐个对得上就进到各自里面分别比,替换区间不许跨过容器边界。
+    // 开口切片跨过列边界时,PM 会「补结构」多塞出一列。
+    if (cb - ca === nb - na && isolatingPairs(cur, next, ca, cb, na)) {
+      for (let k = 0; k < cb - ca; k++) {
+        steps.push(...childSteps(cur.child(ca + k), next.child(na + k), root,
+          curBase + childStart(cur, ca + k) + 1, nextBase + childStart(next, na + k) + 1))
+      }
+      continue
+    }
+    const curFrom = curBase + childStart(cur, ca)
+    const nextFrom = nextBase + childStart(next, na)
+    const curFrag = cur.content.cut(curFrom - curBase, childStart(cur, cb))
+    const nextFrag = next.content.cut(nextFrom - nextBase, childStart(next, nb))
     const start = diffStart(curFrag, nextFrag, curFrom)
     if (start == null) continue // 宽松相等(只差回填属性):不动
     const end = diffEnd(curFrag, nextFrag, curFrom + curFrag.size, nextFrom + nextFrag.size)
@@ -151,9 +161,37 @@ export function reconcileSteps(cur: ProseNode, next: ProseNode): Step[] {
     // 首尾收缩重叠(重复字符:「aa」→「aaa」)时按 prosemirror-view 的口径把较短那侧推到 start,两侧长度差不变。
     if (endA < start) { endB += start - endA; endA = start }
     if (endB - delta < start) { endA += start - (endB - delta); endB = start + delta }
-    steps.push({ from: start, to: endA, slice: next.slice(start + delta, endB) })
+    steps.push({ from: start, to: endA, slice: root.slice(start + delta, endB) })
   }
   return steps
+}
+
+function isolatingPairs(cur: ProseNode, next: ProseNode, ca: number, cb: number, na: number): boolean {
+  for (let k = 0; k < cb - ca; k++) {
+    const a = cur.child(ca + k)
+    if (!a.type.spec.isolating || a.isTextblock || a.isLeaf || !sameMarkupLoose(a, next.child(na + k))) return false
+  }
+  return true
+}
+
+/** 这组步真的把 cur 变成 next 吗。开口切片放不下时 PM 会自己补结构,算出来的步不等于落地的结果。 */
+function stepsReach(cur: ProseNode, next: ProseNode, steps: Step[]): boolean {
+  const tr = new Transform(cur)
+  try {
+    for (let k = steps.length - 1; k >= 0; k--) tr.replace(steps[k].from, steps[k].to, steps[k].slice)
+  } catch { return false }
+  return sameNodeLoose(tr.doc, next)
+}
+
+/** 算出把 cur 变成 next 的最小替换步(按文档序)。完全相同 = 空数组。
+ *  结果必须恒等于 next:编辑器吃进去的结构与盘上不一致,下一次保存就会把错的那份写回去。最小步到不了 next 时,
+ *  退回整块替换(顶层块边界上的闭合切片,不需要补结构)。 */
+export function reconcileSteps(cur: ProseNode, next: ProseNode): Step[] {
+  const steps = childSteps(cur, next, next, 0, 0)
+  if (!steps.length || stepsReach(cur, next, steps)) return steps
+  return topLevelGaps(cur, next).map(([ca, cb, na, nb]) => ({
+    from: childStart(cur, ca), to: childStart(cur, cb), slice: next.slice(childStart(next, na), childStart(next, nb)),
+  }))
 }
 
 /** 回灌的一处改动(评审 G3-03):新文档里的区间 [from, to) + 被换掉的旧片段(只在内存,绝不落盘)。 */

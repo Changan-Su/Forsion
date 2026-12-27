@@ -1,5 +1,6 @@
 /** 遥测 v3 契约 §19:真 loop 里插件工具的 tool_call / tool_result 带 pluginId + pluginOfficial,内置工具只有 source(不多出键)。
  *  live 台架多半只调内置工具,证不了插件那一支,这条用注册的插件 provider 直接断言事件 payload。 */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,7 +77,7 @@ afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
   unregisterToolProvider(PROVIDER);
   unregisterToolProvider(CU_PROVIDER);
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 it('plugin tool events carry pluginId + pluginOfficial; only an executed Computer Use action has a receipt', async () => {

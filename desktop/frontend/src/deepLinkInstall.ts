@@ -10,7 +10,7 @@ import type { ViewDefinition } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { openNote } from './amadeusNav'
-import { openSession, openNewChat } from './sessionNav'
+import { openSessionHome, openNewChat } from './sessionNav'
 import { parseDeepLink, isSafeVaultPath, isSafeId, type DeepLinkIntent } from './deepLinkPlan'
 import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
@@ -82,7 +82,7 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
 }
 
 /** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
- *  逐帧找最多约 4 秒(仪表盘主页要先读文件);窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
+ *  逐帧找最多约 4 秒(仪表盘主页要先读文件);插件画的主页把卡收成图标条的,点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
  *  data-dash-home-id 找(homeCardFind.ts)。找不到(已删 / 没摆上主页)就停在主页,不报错。 */
 function focusHomeWidget(id: string): void {
   const deadline = Date.now() + 4000
@@ -121,7 +121,7 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
     }
     case 'session':
       // ponytail: 不预查会话存在性——冷启动时列表可能还没拉到,误拒比开出「加载失败」的会话更糟。
-      openSession(intent.ref!)
+      openSessionHome(intent.ref!)
       return true
     case 'space':
       return switchSpace(intent.ref!) !== null

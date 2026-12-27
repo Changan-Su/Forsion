@@ -311,18 +311,11 @@ export function unifiedHasReplyTarget(): boolean {
   return false
 }
 
-/** 把助手回答插回笔记(评审 G3-08)。prefer = 这条对话由「问 Tangu」从哪篇发起:那篇开着就插回那篇(带锚,
- *  落在被引用块之后);没开 / 都不接 → 全窗**最近用过**的那篇(与按路径的路由同一个 lastActive 口径,G1-02),
- *  此时锚属于别的笔记,不带。返回实际落到哪篇(提示要点名)+ 撤销;没有实例接 → null。 */
-export function unifiedInsertReply(md: string, prefer?: { path: string; anchor?: ReplyAnchor | null } | null): { path: string; undo: () => boolean } | null {
-  if (prefer) {
-    for (const h of byRecency(prefer.path)) {
-      const r = h.insertReply?.(md, prefer.anchor ?? null)
-      if (r) return { path: h.path, undo: r.undo }
-    }
-  }
-  for (const h of byRecency()) {
-    const r = h.insertReply?.(md, null)
+/** Only instances of the selected note can accept the reply, even if it closes or becomes read-only. */
+export function unifiedInsertReply(md: string, target: { path: string; anchor?: ReplyAnchor | null }): { path: string; undo: () => boolean } | null {
+  if (!target?.path) return null
+  for (const h of byRecency(target.path)) {
+    const r = h.insertReply?.(md, target.anchor ?? null)
     if (r) return { path: h.path, undo: r.undo }
   }
   return null

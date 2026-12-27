@@ -385,6 +385,7 @@ function buildDecorations(
       const emoji = ok && target ? iconOf?.(target) : undefined // 目标笔记的 emoji 图标,渲染在链接文字前
       const kind = ok ? fileIconKind(m[1], target) : null // 文件类双链的类型图标(没解析到的不画)
       // 点击要交给 openWikiLink 的串(m 是循环变量,须逐条捕获,勿在闭包里读 m;口径见 wikiOpenArg,与键盘跟随同源)。
+      const sourceText = m[0]
       const openArg = wikiOpenArg(m[1])
       // 页面行(块转页面 / 斜杠「页面」/ 左栏新建子页面留下的那一段):一段里只有这一条、指向一篇已有笔记、不带锚 →
       // 整段画成页面入口(图标 + 页名,方案 docs/ToBeImproved/块转页面与Notion借鉴方案_2026-12-04)。只换画法,落盘还是那行双链;
@@ -430,7 +431,14 @@ function buildDecorations(
             el.addEventListener('contextmenu', (e) => {
               e.stopPropagation()
               const edit = view.editable ? (): void => { const at = getPos(); if (at != null) revealSource(view, at + 1) } : undefined
-              const taken = !el.dispatchEvent(new CustomEvent('amadeus:wikilink-menu', { bubbles: true, cancelable: true, detail: { inner: openArg, x: e.clientX, y: e.clientY, edit } }))
+              const unlink = view.editable && !bang ? (): void => {
+                const at = getPos()
+                if (view.isDestroyed || !view.editable || at == null || !el.isConnected) return
+                if (view.state.doc.textBetween(at, at + sourceText.length) !== sourceText) return
+                view.dispatch(view.state.tr.insertText(label, at, at + sourceText.length))
+                view.focus()
+              } : undefined
+              const taken = !el.dispatchEvent(new CustomEvent('amadeus:wikilink-menu', { bubbles: true, cancelable: true, detail: { inner: openArg, x: e.clientX, y: e.clientY, edit, unlink } }))
               if (taken) e.preventDefault()
             })
             return el

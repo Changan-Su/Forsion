@@ -1,3 +1,8 @@
+---
+title: Windows 拖拽与开屏性能
+description: 记录 Windows 原生交互测试中发现的拖拽取消和开屏性能问题及其修复。
+---
+
 # Windows 拖拽与开屏性能补修（2026-10-06）
 
 继续处理 [#6](https://github.com/Changan-Su/Forsion/issues/6)、[#7](https://github.com/Changan-Su/Forsion/issues/7)。本报告补充此前的[系统设置与原生验收](windows-native-validation-2026-10-06.md)，记录继续排查后修掉的两个实际缺陷，而不是把自动化通过当成未执行的人工验收。

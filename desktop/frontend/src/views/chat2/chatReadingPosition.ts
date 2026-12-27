@@ -17,7 +17,7 @@ function firstVisibleMessage(root: HTMLElement, bounds: DOMRect): { id: string; 
   const column = root.firstElementChild
   // Disk themes may reorder rows with CSS, breaking the monotone bottom edges.
   const theme = root.ownerDocument.documentElement.dataset.theme
-  const builtIn = theme === 'lovable' || theme === 'genesis-2' || theme === 'soft'
+  const builtIn = theme === 'genesis-2' || theme === 'soft'
   if (builtIn && column?.classList.contains('t2-stream-inner') && !column.nextElementSibling) {
     const rows = column.children
     let lo = 0, hi = rows.length

@@ -5,8 +5,9 @@
  * 刷完仍找不到 → false(调用方提示),不开一个「加载失败」的空会话。
  */
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
+import { desktopActivityAvailable } from '../features/runtime'
 import { useApp } from './appStore'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 
 const known = (sid: string): boolean => {
   const st = useApp.getState()
@@ -21,6 +22,18 @@ export async function openSessionFromApproval(sessionId: string): Promise<boolea
   }
   const space = useSpaceStore.getState().activeSpaceId
   if (space === 'home' || space === 'inbox') setActiveSpace('tangu')
-  openSession(sessionId)
+  openSessionHome(sessionId)
   return true
+}
+
+/** 应用内通知上的「查看」:桌面原地弹出那条会话,不切走当前页(已归档的弹不了,开整页);手机和网页没有这张卡,切到 Tangu 打开。 */
+export async function viewSession(sessionId: string): Promise<void> {
+  if (desktopActivityAvailable()) {
+    if (useApp.getState().sessions.some((s) => s.id === sessionId)) (await import('../views/activity/replyCard')).openReplyCard(sessionId)
+    else await openSessionFromApproval(sessionId)
+    return
+  }
+  if (!known(sessionId)) return
+  setActiveSpace('tangu')
+  openSessionHome(sessionId)
 }

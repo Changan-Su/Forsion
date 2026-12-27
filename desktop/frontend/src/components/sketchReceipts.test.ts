@@ -1,6 +1,6 @@
 // HTML 卡渲染回执的客户端一侧(#1089):只有直播中的卡回报、先看得见的补发、每个 phase 一次、终态只一个、cancelled 晚发可被顶掉。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CANCEL_DELAY_MS, forgetSketchRun, markLiveSketch, reportSketchReceipt, resetSketchReceiptsForTest, setSketchReceiptSink, sketchReceiptKey } from './sketchReceipts'
+import { CANCEL_DELAY_MS, forgetSketchRun, markLiveSketch, reportSketchReceipt, resetSketchReceiptsForTest, setSketchReceiptSink, sketchReceiptKey, watchSketchEdit } from './sketchReceipts'
 
 const run = { runId: 'r1', sessionId: 's1' }
 /** 测试里键就是调用 id(真实的键带会话:消息前缀,见最后一条) */
@@ -67,6 +67,48 @@ describe('sketchReceipts', () => {
     reportSketchReceipt('c5', 'cancelled', { rev: 0 })
     vi.advanceTimersByTime(CANCEL_DELAY_MS + 10)
     expect(sent.map((s) => s.body.phase)).toEqual(['ready', 'cancelled'])
+  })
+
+  it('cancels a pending edit when its final view leaves, before the ordinary iframe grace period', async () => {
+    vi.useFakeTimers()
+    markLiveSketch('edit', { ...run, callId: 'edit' }, true)
+    const leave = watchSketchEdit('edit', false)!
+    const other = watchSketchEdit('edit', false)!
+    leave()
+    reportSketchReceipt('edit', 'cancelled')
+    await vi.advanceTimersByTimeAsync(CANCEL_DELAY_MS + 1)
+    expect(sent).toHaveLength(0)
+    other()
+    await Promise.resolve()
+    reportSketchReceipt('edit', 'ready')
+    expect(sent.map(s => s.body.phase)).toEqual(['cancelled'])
+  })
+
+  it('keeps a same-commit replacement and a view mounted before tool acceptance alive', async () => {
+    vi.useFakeTimers()
+    const leave = watchSketchEdit('edit', false)!
+    markLiveSketch('edit', { ...run, callId: 'edit' }, true)
+    await vi.advanceTimersByTimeAsync(CANCEL_DELAY_MS + 1)
+    leave()
+    const replacement = watchSketchEdit('edit', false)!
+    await Promise.resolve()
+    reportSketchReceipt('edit', 'ready')
+    replacement()
+    await Promise.resolve()
+    expect(sent.map(s => s.body.phase)).toEqual(['ready'])
+  })
+
+  it('cancels an already superseded edit and one that never mounts, without posting for history or finished runs', async () => {
+    vi.useFakeTimers()
+    for (const key of ['superseded', 'absent', 'finished']) markLiveSketch(key, { ...run, runId: key, callId: key }, true)
+    watchSketchEdit('history', false)!()
+    watchSketchEdit('superseded', true)
+    watchSketchEdit('finished', false)!()
+    forgetSketchRun('finished')
+    await Promise.resolve()
+    expect(sent.map(s => s.callId)).toEqual(['superseded'])
+    await vi.advanceTimersByTimeAsync(CANCEL_DELAY_MS + 1)
+    expect(sent.map(s => [s.callId, s.body.phase])).toEqual([['superseded', 'cancelled'], ['absent', 'cancelled']])
   })
 
   it('forgets a finished run: later reports and pending cancels go nowhere', () => {

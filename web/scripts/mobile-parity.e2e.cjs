@@ -80,7 +80,7 @@ async function main() {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
         localStorage.setItem('tangu_locale', cfg.locale.startsWith('zh') ? 'zh' : 'en')
         localStorage.setItem('forsion_theme', cfg.mode)
-        localStorage.setItem('forsion_theme_lang', 'lovable')
+        localStorage.setItem('forsion_theme_lang', 'genesis-2')
       }, config)
       await fixtureApi(ctx)
       const page = await ctx.newPage()
@@ -198,7 +198,7 @@ async function main() {
         assert(await page.getByText('Renamed fixture', { exact: true }).count())
       })
       // On a phone More holds only the page's own rows. A first-level list has none, so the button is not drawn there; what
-      // used to live in it sits on the Me page (settings, light / dark, command palette, achievements…) and on the Apps page
+      // used to live in it sits on the Me page (settings, light / dark, command palette, and achievements when the developer option shows them) and on the Apps page
       // (the store and the other launchers).
       await check('view search uses mobile actions; a first-level list has no More, its rows live on the Me and Apps pages', async () => {
         await page.locator('[data-chrome-action="search"]').click()
@@ -209,7 +209,9 @@ async function main() {
         assert.equal(await page.locator('[data-chrome-action="more"]').count(), 0, 'a first-level list has nothing of its own')
         await page.locator('.bmc-dock [data-space="@me"]').click()
         await phonePage('me').waitFor()
-        for (const id of ['rb-settings', 'rb-mode', 'rb-cmd', 'rb-achievements']) assert.equal(await pageRow(id).count(), 1, `${id} on the Me page`)
+        for (const id of ['rb-settings', 'rb-mode', 'rb-cmd']) assert.equal(await pageRow(id).count(), 1, `${id} on the Me page`)
+        // Clean storage: the developer option that shows achievements is off.
+        assert.equal(await pageRow('rb-achievements').count(), 0, 'achievements stay hidden by default')
         await shot(`me-${config.width}-${config.mode}.png`)
         await guardSettled(true)
         await page.goBack()
@@ -303,23 +305,16 @@ async function main() {
         await guardSettled(true)
         assert.equal(await page.locator(notesList).count(), 1, 'Back closed the search and stayed on the notes list')
       })
-      // Home's Continue opens a conversation straight at its page; Back from there is Home again, not that Space's list.
-      await check('Today is the default and Classic Home Continue returns to Home on Back', async () => {
+      // Home opens the note itself; Back from there is Home again, not the notes list.
+      await check('Today is the default Home, and a note opened from it returns to Home on Back', async () => {
         await page.locator('.bmc-dock [data-space="home"]').click()
         const picker = page.locator('.mb-shell[data-space="home"] .home-portable-picker')
         assert.equal(await picker.inputValue(), 'today')
-        await picker.selectOption('classic')
-        await page.waitForSelector('.mb-shell[data-space="home"] .hp-continue-row[data-continue^="chat:"]')
-        assert.equal(await page.locator('.hp-card').count(), 0, 'no cards on the classic phone home')
-        await page.locator('.hp-continue-row[data-continue^="chat:"]').first().click()
-        await page.waitForSelector('.mb-shell[data-space="tangu"][data-nav="detail"]')
-        await guardSettled(true)
-        await page.goBack()
-        await page.waitForSelector('.mb-shell[data-space="home"]')
-        // a note row (the Note check opened one): the note itself, and Back is Home again
-        const noteRow = page.locator('.hp-continue-row[data-continue^="note:"]').first()
-        assert.equal(await noteRow.count(), 1, 'no note in Continue')
-        await noteRow.click()
+        assert.equal(await picker.locator('option[value="classic"]').count(), 0, 'the classic home is still offered')
+        // the Note check opened one
+        const note = page.locator('.mb-shell[data-space="home"] [data-card="recent"] .hc-file').first()
+        await note.waitFor({ timeout: 5000 })
+        await note.click()
         await page.waitForSelector('.mb-shell[data-space="amadeus"][data-nav="detail"]')
         await guardSettled(true)
         await page.goBack()

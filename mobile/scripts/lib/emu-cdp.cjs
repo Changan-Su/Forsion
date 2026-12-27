@@ -22,13 +22,14 @@ const kindOf = (args) => {
 const timing = () => Object.entries(spent).sort((a, b) => b[1].ms - a[1].ms).map(([k, v]) => `${k} ${Math.round(v.ms / 1000)}s×${v.n}`).join(' · ')
 const pause = (ms) => { tally('sleep', ms); return new Promise((r) => setTimeout(r, ms)) }
 
+const ADB_MS = Number(process.env.EMU_ADB_MS || 30000) // one adb command; a machine short of memory needs more
 function adb(...args) {
   const t0 = Date.now()
-  try { return execFileSync(ADB, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
+  try { return execFileSync(ADB, args, { encoding: 'utf8', timeout: ADB_MS, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
 }
 function adbBuffer(...args) {
   const t0 = Date.now()
-  try { return execFileSync(ADB, args, { timeout: 30000, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
+  try { return execFileSync(ADB, args, { timeout: ADB_MS, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
 }
 
 // ── Reading the tree ──
@@ -37,7 +38,7 @@ function adbBuffer(...args) {
 // reader kept connected — built, pushed and started on the first read, 0.03 s on a quiet screen. It still waits for
 // quiet, but counted from the last thing that moved (EMU_IDLE_MS, 500), not from its own start.
 // EMU_TREE=dump reads the old way; so does a run that cannot build or start the reader (said once).
-const TREE_PORT = 9344
+const TREE_PORT = Number(process.env.EMU_TREE_PORT || 9344)
 const IDLE_MS = Number(process.env.EMU_IDLE_MS || 500)
 const OLD_DUMP = 'rm -f /sdcard/forsion-ui.xml; uiautomator dump /sdcard/forsion-ui.xml >/dev/null 2>&1; cat /sdcard/forsion-ui.xml'
 let reader = process.env.EMU_TREE === 'dump' ? 'off' : 'down' // down → up; off = `uiautomator dump` for the rest of the run
@@ -89,6 +90,9 @@ function stopReader() {
   try { adb('shell', "pkill -f 'UiTree[S]erver'; true") } catch { /* no device */ } // [S]: the pattern must not match the shell that runs it
   try { execFileSync(ADB, ['forward', '--remove', `tcp:${TREE_PORT}`], { stdio: 'ignore' }) } catch { /* none set up */ }
 }
+/** For a case the reader stands in the way of: while it is connected the system keeps every accessibility service off. The
+ *  next read of the tree starts it again. */
+function releaseTree() { if (reader === 'up') { stopReader(); reader = 'down' } }
 process.on('exit', () => { if (reader === 'up') stopReader() })
 // Ctrl-C and a plain kill end through that handler too: the slot is given back now, not 30 s later.
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code))
@@ -278,4 +282,4 @@ async function waitPage(cdp, expression, timeout = 10000) {
 
 /** For scripts/uitree-compare.cjs: the two readers one at a time. */
 const tree = { old: () => adb('shell', OLD_DUMP), start: startReader, stop: stopReader, ask, parse: parseTree }
-module.exports = { adb, adbBuffer, nodes, byId, byIdPrefix, tapAt, tapNode, tapLauncherShortcut, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }
+module.exports = { ADB, adb, adbBuffer, releaseTree, nodes, byId, byIdPrefix, tapAt, tapNode, tapLauncherShortcut, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }

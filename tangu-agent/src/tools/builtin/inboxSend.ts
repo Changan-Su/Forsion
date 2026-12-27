@@ -42,7 +42,7 @@ export function shouldForward(msg: { forward?: boolean; urgent?: boolean }, send
 
 export async function sendInboxMessage(
   userId: string,
-  msg: { title: string; body?: string; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number },
+  msg: { title: string; body?: string; en?: { title: string; body: string }; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number; thread?: { kind: 'quota-pause'; pauseId: string } },
   occurrence?: string,
 ): Promise<InboxSendResult> {
   const title = String(msg.title || '').trim().slice(0, 200);
@@ -61,10 +61,17 @@ export async function sendInboxMessage(
     if ((Number(cntRows?.[0]?.n) || 0) >= MAX_PER_HOUR) {
       return { ok: false, error: `已达本小时收件箱发送上限(${MAX_PER_HOUR} 条),请稍后再发或合并内容。` };
     }
-    await query(
+    const id = occurrence ?? uuidv4();
+    // en / thread 只有引擎自己写的信才带(inbox_send 工具不透传):界面凭 thread 挂卡,模型写不出来
+    if (msg.en || msg.thread) await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, thread, sender_kind, sender_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'agent', ?)`,
+      [id, userId, title, body, msg.en?.title ?? null, msg.en?.body ?? null, msg.thread ? JSON.stringify(msg.thread) : null, senderId],
+    );
+    else await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id)
        VALUES (?, ?, ?, ?, 'agent', ?)`,
-      [occurrence ?? uuidv4(), userId, title, body, senderId],
+      [id, userId, title, body, senderId],
     );
     const forward = shouldForward(msg, senderId);
     if (forward) forwardInboxToChannels({ userId, title, body, senderKind: 'agent', senderId });

@@ -66,6 +66,9 @@ export interface NotifyInput {
   undo?: boolean
   /** 有人 / Agent 正停着等用户(待批、在问):手机上不受节流。不等于常驻,停留照常。 */
   urgent?: boolean
+  /** 点系统通知去哪(缺省只把窗口叫到前台)。同一 id 只留最新一条系统通知;它比卡活得久,要收走得调 withdrawOsNotice(id)。
+   *  只有桌面认;手机的系统通知照旧只打开应用。 */
+  os?: { id: string; open(): void }
 }
 
 export interface AppNotification {
@@ -83,6 +86,7 @@ export interface AppNotification {
   /** 自定义停留时长(见 NotifyInput.durationMs);缺省按 level。补位 / 去重重置停留时都用它。 */
   durationMs?: number
   onClose?: () => void
+  os?: { id: string; open(): void }
   settle?: boolean
   undo?: boolean
   urgent?: boolean
@@ -113,14 +117,18 @@ export type DismissReason = 'timeout' | 'user' | 'action'
 export type EventLevel = 'off' | 'app' | 'os'
 
 /** 内置事件注册表(设置页开关列表的数据源;插件事件 plugin:<id> 动态出现,默认开)。
- *  defaultOn = 缺省档:true → os、false → off。 */
-export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boolean }> = [
+ *  defaultOn = 缺省档:true → os、false → off。desktopOnly = 手机和网页的设置里不列。 */
+export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boolean; desktopOnly?: boolean }> = [
   { id: 'system.generic', labelKey: 'ntf.event.system', defaultOn: true },
   { id: 'sync.error', labelKey: 'ntf.event.syncError', defaultOn: true },
   { id: 'sync.done', labelKey: 'ntf.event.syncDone', defaultOn: true }, // 远程同步一轮报告(带变更条数),默认开
   // Amadeus 在线同步每轮完成:后台自动跑、一天几十轮且没有信息量,**默认关**(用户实报「太烦」)。
   // 独立事件 id 而非复用 sync.done —— 否则想关它就得把有用的远程同步报告一起关掉。
   { id: 'sync.doneOnline', labelKey: 'ntf.event.syncDoneOnline', defaultOn: false },
+  // 应用内一次改名 / 移动了好几个文件、云端已经跟着改好位置(syncNotices.takeFollowed)。
+  { id: 'sync.moved', labelKey: 'ntf.event.syncMoved', defaultOn: true, desktopOnly: true },
+  // 本机任务停在审批 / 计划 / 提问上(waitingNotify.ts)。只有桌面有这条提醒:手机由 Agent 运行状态通知报,网页没有。
+  { id: 'agent.waiting', labelKey: 'ntf.event.agentWaiting', defaultOn: true, desktopOnly: true },
   { id: 'agent.done', labelKey: 'ntf.event.agentDone', defaultOn: true },
   { id: 'inbox.message', labelKey: 'ntf.event.inbox', defaultOn: true },
   // 收件箱里不等你拍板的来信(Agent 来信、官方公告、反馈回复…):10-18 定「慢慢看、只亮角标」,所以缺省不提醒;
@@ -286,11 +294,12 @@ interface NtfState {
   resume(): void
 }
 
-/** 手机上每个请求都是出网的:断网时各处把浏览器的原话(`Failed to fetch`)原样、或拼在自己那句后面交过来。
+/** 手机上每个请求都是出网的:断网时各处把浏览器的原话(安卓 `Failed to fetch`,iOS `Load failed` / `The network connection was lost.`)原样、或拼在自己那句后面交过来。
  *  那几个词对用户没有信息量,在出口统一换成一句人话。只在手机上换:桌面连的是本机引擎,连不上不等于没网。 */
+const NETWORK_WORDS = /(?:TypeError:\s*)?(?:[Ff]ailed to fetch|\bLoad failed\b|The network connection was lost\.?)/
 function plainNetworkError(text: string): string {
-  if (typeof window === 'undefined' || !window.tangu?.mobile || !/Failed to fetch/i.test(text)) return text
-  return text.replace(/(?:TypeError:\s*)?Failed to fetch/gi, translate('net.unavailable'))
+  if (typeof window === 'undefined' || !window.tangu?.mobile || !NETWORK_WORDS.test(text)) return text
+  return text.replace(new RegExp(NETWORK_WORDS, 'g'), translate('net.unavailable'))
 }
 
 // 定时器簿记(React/zustand 外):active = {handle,deadline};paused = {handle:null,remaining}。
@@ -337,6 +346,30 @@ export function resetNotificationThrottle(): void {
   if (gapTimer) clearTimeout(gapTimer)
   gapTimer = null
   gapUntil = 0
+}
+
+/** 窗口在前台(有焦点且可见);store 里判「在后台」的 away 就是它的反面。没有 document(测试 / 非浏览器)当在前台。
+ *  Windows 上窗口没抢到前台时 hasFocus() 也是 true,再问一次外壳。 */
+export const windowInFront = (): boolean => typeof document === 'undefined'
+  || (document.hasFocus() && document.visibilityState !== 'hidden' && (typeof window === 'undefined' || window.tangu?.inForeground?.() !== false))
+
+/** 系统通知的编号 → 点了做什么。卡收起后通知还在通知中心里,所以不跟卡走;到 200 条丢最早的。 */
+const osOpens = new Map<string, () => void>()
+function rememberOsOpen(os: { id: string; open(): void }): void {
+  osOpens.delete(os.id)
+  osOpens.set(os.id, os.open)
+  if (osOpens.size > 200) osOpens.delete(osOpens.keys().next().value!)
+}
+/** 用户点了那条系统通知(主进程已经把窗口叫到前台)。 */
+export function openOsNotice(id: string): void {
+  const open = osOpens.get(id)
+  osOpens.delete(id)
+  open?.()
+}
+/** 把那条系统通知从通知中心收走;没发过就什么也不做。 */
+export function withdrawOsNotice(id: string): void {
+  osOpens.delete(id)
+  window.tangu?.closeNotice?.(id)
 }
 
 export const useNotifications = create<NtfState>((set, get) => {
@@ -422,8 +455,8 @@ export const useNotifications = create<NtfState>((set, get) => {
   // 交给桥的 meta:event = 来源;有人在等的(urgent)且有 dedupeKey 才带 key。安卓按「来源 + key」分条(同一条只留最新的),
   // 没有 key 按来源一条 —— 有人在等的审批各有自己的键,不会被后来的普通通知顶掉;其余照旧每个来源一条:宿主不少键是逐条的
   // (Agent 私聊的键带最新一条消息的时刻),都带上的话每条消息各占一条系统通知。
-  const away = (): boolean => typeof document !== 'undefined' && (!document.hasFocus() || document.visibilityState === 'hidden')
-  type OsCard = Pick<AppNotification, 'id' | 'title' | 'sourceLabel' | 'text' | 'dedupeKey' | 'urgent'>
+  const away = (): boolean => !windowInFront()
+  type OsCard = Pick<AppNotification, 'id' | 'title' | 'sourceLabel' | 'text' | 'dedupeKey' | 'urgent' | 'os'>
   /** 返回这一刻能确定投递了:桥同步回来、回话算投了(旧外壳 / 桌面回 undefined,见 osDelivered)。网页版没有系统通知,那里「发了」不算数。
    *  桥回 Promise(安卓)的,这一刻还不知道:返回 false,调用方照「没发出去」记 osOwed;回话说投了再清掉那张卡(按 id + 这一发的序号,
    *  见 osSettled),没投 / 拒绝就一直欠着(replayQueue 留它);一直不回话的,过了 PHONE.osWait 算没确认(见 payOs)。 */
@@ -431,7 +464,11 @@ export const useNotifications = create<NtfState>((set, get) => {
     try {
       const fn = typeof window === 'undefined' ? undefined : window.tangu?.notify
       if (typeof fn !== 'function') return false
-      const r: unknown = fn(n.title || n.sourceLabel || 'Forsion', n.text, n.urgent && n.dedupeKey ? { event, key: n.dedupeKey } : { event })
+      const os = window.tangu?.closeNotice ? n.os : undefined // 手机的桥不认编号
+      if (os) rememberOsOpen(os)
+      const r: unknown = fn(n.title || n.sourceLabel || 'Forsion', n.text, {
+        event, ...(n.urgent && n.dedupeKey ? { key: n.dedupeKey } : {}), ...(os ? { id: os.id } : {}),
+      })
       if (!r || typeof (r as PromiseLike<unknown>).then !== 'function') return osDelivered(r)
       const seq = ++osSeq
       const f = osPosts.get(n.id) // 同一份内容又发一次(payOs 补发):沿用这份内容的第一发与补发次数
@@ -540,12 +577,12 @@ export const useNotifications = create<NtfState>((set, get) => {
           const upd: AppNotification = input.replace
             ? {
                 ...found, text, title, level, sourceLabel: input.sourceLabel ?? found.sourceLabel, count: 1, settle: input.settle,
-                createdAt: Date.now(), sticky, action: input.action, durationMs, onClose: input.onClose ?? found.onClose,
+                createdAt: Date.now(), sticky, action: input.action, durationMs, onClose: input.onClose ?? found.onClose, os: input.os,
               }
             : {
                 ...found, text, title: title ?? found.title, level, count: input.settle ? 1 : found.count + 1, settle: input.settle,
                 createdAt: Date.now(), sticky: input.sticky ?? (input.settle || level !== found.level ? sticky : found.sticky), action: 'action' in input ? input.action : found.action, // 显式给了(含 undefined)就换,没给才沿用
-                durationMs: durationMs ?? found.durationMs, onClose: input.onClose ?? found.onClose,
+                durationMs: durationMs ?? found.durationMs, onClose: input.onClose ?? found.onClose, os: input.os ?? found.os,
               }
           upd.undo = undo
           upd.urgent = urgent
@@ -593,7 +630,7 @@ export const useNotifications = create<NtfState>((set, get) => {
       const n: AppNotification = {
         id: `ntf-${++seq}-${Date.now()}`, text, title, level, event,
         sourceLabel: input.sourceLabel, createdAt: Date.now(), sticky, count: 1,
-        dedupeKey: input.dedupeKey, action: input.action, durationMs, onClose: input.onClose, settle: input.settle,
+        dedupeKey: input.dedupeKey, action: input.action, durationMs, onClose: input.onClose, os: input.os, settle: input.settle,
         undo, urgent, free: throttleFree(input, sticky, level, event, gestured), inApp: (!!input.inAppOnly || !!input.receipt) || undefined,
       }
       // 系统通知(见 sendOs);非 replace 的去重合并上面已经 return,不重发。先于手机节流:后台的横幅不受它管

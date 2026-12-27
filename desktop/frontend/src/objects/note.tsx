@@ -10,7 +10,9 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
  * 跟着笔记视图装(amadeusViews 顶层调 installNoteObject):笔记的界面都在那个模块里,不把整个库栈拉进启动路径。
  * 电脑上的绝对路径(对话文件面板、工作区文件视图)是另一类,第二期接。
  */
-import { ArrowUpRight, BookOpen, Cloud, Copy, ExternalLink, FolderOpen, Plus, Star, Trash2 } from 'lucide-react'
+import { canTransfer, clearNoteClip, markNotes } from '../noteClipboard'
+import { wikilinkText } from '../wikilinkCopy'
+import { Link2, Scissors, CopyPlus, ArrowUpRight, BookOpen, Cloud, Copy, ExternalLink, FolderOpen, Plus, Star, Trash2 } from 'lucide-react'
 import {
   getObjectAction, objectCaps, buildObjectMenu, registerObjectAction, registerObjectType,
   OBJECT_REASON, type ActionResult, type ObjectContext, type ObjectRef, type Place,
@@ -49,6 +51,9 @@ registerMessages({
   'amxv.menu.openDrawing': { zh: '打开白板', en: 'Open whiteboard' },
   'amxv.menu.deleteNote': { zh: '删除笔记', en: 'Delete note' },
   'objects.file.reveal': { zh: '在文件管理器中显示', en: 'Show in file manager' },
+  'objects.file.copyWiki': { zh: '复制为双链', en: 'Copy as wikilink' },
+  'objects.file.copyGroup': { zh: '复制链接与路径', en: 'Copy link or path' },
+  'objects.file.openGroup': { zh: '打开方式', en: 'Open with' },
   'objects.file.copyPath': { zh: '复制相对路径', en: 'Copy relative path' },
   'objects.file.copyAbsolutePath': { zh: '复制绝对路径', en: 'Copy absolute path' },
   'objects.file.deleteOk': { zh: '删除', en: 'Delete' },
@@ -157,6 +162,19 @@ export function installNoteObject(): void {
     uri: (ref) => `forsion://note/${ref.id.split('/').map(encodeURIComponent).join('/')}`,
   })
 
+  for (const [id, mode, icon, key] of [
+    ['note.cutFile', 'cut', Scissors, 'treeClip.cut'],
+    ['note.copyFile', 'copy', Copy, 'treeClip.copy'],
+    ['note.duplicate', 'copy', CopyPlus, 'treeClip.duplicate'],
+  ] as const) registerObjectAction({
+    id, types: [NOTE], group: 'edit', icon, multi: id !== 'note.duplicate',
+    when: () => !!amadeus?.transferEntry,
+    disabledReason: (refs) => !canTransfer() ? translate('treeClip.local') :
+      mode === 'copy' && refs.some(r => /\.db$/i.test(r.id)) ? translate('treeClip.db') : undefined,
+    title: refs => translate(key) + (refs.length > 1 ? ' (' + refs.length + ')' : ''),
+    run: async refs => { await markNotes(refs.map(r => r.id), mode, id === 'note.duplicate', refs[0].scope) },
+  })
+
   // ── 打开 ──
   registerObjectAction({
     id: 'note.open',
@@ -166,11 +184,12 @@ export function installNoteObject(): void {
     icon: ArrowUpRight,
     // 白板沿用「打开白板」;笔记 / 仪表盘点那一行就开,树上不列(「⋯」里那篇已经开着)
     title: ([r]) => translate(fileKind(r.id) === 'drawing' ? 'amxv.menu.openDrawing' : 'amxv.menu.open'),
-    when: ([r], cx) => !inNoteMore(cx) && fileKind(r.id) !== 'page',
+    when: ([r], cx) => !inNoteMore(cx) && (cx.place.kind === 'tree' || fileKind(r.id) !== 'page'),
     disabledReason: ([r]) => desktopOnline() && fileKind(r.id) === 'other' ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => {
       const k = fileKind(r.id)
-      if (k === 'db') openDb(r.id)
+      if (k === 'page') openVaultEntry(r.id)
+      else if (k === 'db') openDb(r.id)
       else if (k === 'image') openImage(r.id)
       else if (k === 'drawing') openDrawing(r.id)
       else if (k === 'pdf' || k === 'plugin') openFile(r.id) // PDF 经 openFile:插件接管了就进插件视图,否则内置阅读器
@@ -186,7 +205,7 @@ export function installNoteObject(): void {
     icon: Plus,
     multi: true,
     title: (refs) => (refs.length > 1 ? translate('amxv.menu.openNInNewTabs', { n: refs.length }) : translate('amxv.menu.openInNewTab')),
-    when: (refs, cx) => !inNoteMore(cx) && (refs.length > 1 || fileKind(refs[0].id) === 'page'),
+    when: (refs, cx) => !inNoteMore(cx) && refs.every(r => fileKind(r.id) !== 'other'),
     run: (refs) => { for (const r of refs) openVaultEntry(r.id, { newTab: true }) },
   })
 
@@ -260,22 +279,31 @@ export function installNoteObject(): void {
   })
 
   registerObjectAction({
-    id: 'note.copyPath',
+    id: 'note.copyWiki', multi: true, types: [NOTE], group: 'share', order: 3, icon: Link2,
+    title: () => translate('objects.file.copyWiki'),
+    run: async refs => {
+      const { pages, files } = usePageStore.getState()
+      const text = refs.map(r => wikilinkText({ kind: pages.includes(r.id) ? 'note' : 'file', path: r.id }, pages, files)).join('\n')
+      if (text) { await navigator.clipboard.writeText(text); clearNoteClip() }
+    },
+  })
+  registerObjectAction({
+    id: 'note.copyPath', multi: true,
     types: [NOTE],
     group: 'share',
     order: 1,
     icon: Copy,
     title: () => translate('objects.file.copyPath'),
-    run: async ([r]) => { await navigator.clipboard.writeText(r.id) },
+    run: async refs => { await navigator.clipboard.writeText(refs.map(r => r.id).join('\n')); clearNoteClip() },
   })
 
   registerObjectAction({
-    id: 'note.copyAbsolutePath', types: [NOTE], group: 'share', order: 2, icon: Copy,
+    id: 'note.copyAbsolutePath', multi: true, types: [NOTE], group: 'share', order: 2, icon: Copy,
     title: () => translate('objects.file.copyAbsolutePath'),
-    when: ([r]) => !!vaultClipboardPath(r.scope, r.id),
-    run: async ([r]) => {
-      const path = vaultClipboardPath(r.scope, r.id)
-      if (path) await navigator.clipboard.writeText(path)
+    when: refs => refs.every(r => !!vaultClipboardPath(r.scope, r.id)),
+    run: async refs => {
+      const path = refs.map(r => vaultClipboardPath(r.scope, r.id)).join('\n')
+      if (path) { await navigator.clipboard.writeText(path); clearNoteClip() }
     },
   })
 

@@ -10,6 +10,9 @@
 import { automationSenderError } from './automationMessage.js';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
+import { configConfirmation, configVisible } from './museConfigProposal.js';
+import { confirmedRoutinePatch } from './museRoutineProposal.js';
+import { confirmedCloudPatch, ProposalChanged } from './museCloudProposal.js';
 import { deps } from '../seams/runtime.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
@@ -20,9 +23,12 @@ import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDi
 import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
-import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
+import { AUTO_READ_CATEGORIES, NEEDS_USER, NOT_PAIRING_LETTER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
 import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
+import { offeredBefore } from './storeOffers.js';
+import { musePicks } from './storePicks.js';
+import { storeSuggestionsOn } from './storeSettings.js';
 import { noteMuseIntroAnswered, noteMuseProduced } from './museTelemetry.js';
 
 export type { MuseCardInfo, MuseCardKind };
@@ -64,12 +70,23 @@ function toInfo(r: any): MuseCardInfo {
   };
 }
 
-export async function listMuseCards(userId: string, status?: string): Promise<MuseCardInfo[]> {
-  const rows = await query<any[]>(
-    `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC LIMIT 100`,
-    status ? [userId, status] : [userId],
-  );
-  return (rows || []).map(toInfo);
+export async function listMuseCards(userId: string, status?: string, remote = false): Promise<MuseCardInfo[]> {
+  const cards: MuseCardInfo[] = [];
+  const params = status ? [userId, status] : [userId];
+  // Limit the visible result, not the first page shared with prior accounts.
+  for (let offset = 0; cards.length < 100; offset += 100) {
+    const rows = await query<any[]>(
+      `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC, id ASC LIMIT 100 OFFSET ?`,
+      [...params, offset],
+    );
+    for (const row of rows || []) {
+      const card = toInfo(row);
+      if (!card.payload.configProposal || (!remote && configVisible(card.payload))) cards.push(card);
+      if (cards.length === 100) break;
+    }
+    if (!rows || rows.length < 100) break;
+  }
+  return cards.filter(c => !c.payload.configProposal || configVisible(c.payload));
 }
 
 export async function getMuseCard(userId: string, id: string): Promise<MuseCardInfo | null> {
@@ -103,6 +120,8 @@ export async function postMuseCard(
 export async function recommendBlocked(userId: string, key: string, now = Date.now()): Promise<string | null> {
   const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
   if ((rows || []).some((r) => r.target_key === key)) return 'Error: you already recommended this one; do not bring it up again.';
+  if (key.startsWith('plugin:') && !storeSuggestionsOn()) return 'Error: the user turned plugin suggestions off. Do not bring up plugins.';
+  if (key.startsWith('plugin:') && await offeredBefore(userId, key.slice(7))) return 'Error: they were already offered this one in a conversation; do not bring it up again.';
   if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return 'Error: you already recommended something in the last 7 days. Save this for later.';
   return null;
 }
@@ -113,9 +132,15 @@ export async function recommendHint(userId: string, now = Date.now()): Promise<s
     const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
     if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return '';
     const seen = (rows || []).map((r) => String(r.target_key || '')).filter(Boolean);
+    const plugins = storeSuggestionsOn(), picks = plugins ? await musePicks(userId).catch(() => '') : '';
+    // One way to a plugin at a time: told both to search first and to choose from the list, the model kept weighing the two and sent nothing.
+    const pluginWay = !plugins ? 'Do not suggest plugins: the user turned that off.'
+      : picks ? 'For a plugin, take its id from the store shortlist below and send message_user with card {type:"plugin", plugin_id}. Those entries are already checked against the store, so do not search or inspect them first.'
+      : 'For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}.';
     return '\n\n[Recommendation] You may recommend one thing this week, only if their usage clearly calls for it: a chore they keep doing by hand, a built-in feature they would use and have not turned on. ' +
-      `For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}. For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
-      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '');
+      `${pluginWay} For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
+      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '') +
+      picks;
   } catch {
     return '';
   }
@@ -161,7 +186,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   try {
     const nowUtc = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await query<any[]>(
-      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) LIMIT 300`,
+      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) AND ${NOT_PAIRING_LETTER} LIMIT 300`,
       [userId, nowUtc],
     );
     // 进过清单的信不再计数:简报里看不到,模型就没有由头再提(卡和纯文字私聊一起管住)。不看现在的类别 ——
@@ -170,7 +195,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
     const counts = new Map<InboxCategory, number>();
     for (const r of rows || []) {
       const c = inboxCategory(r);
-      if (cfg.inboxIgnored.includes(c)) continue;
+      if (c === 'quota-pause' || cfg.inboxIgnored.includes(c)) continue;
       if (listedBefore(r, listings, now)) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
     }
@@ -199,7 +224,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   }
 }
 
-/** 设置变更卡能碰的字段。这张表是唯一的放行名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
+/** 原作息卡能碰的字段。云端卡另有名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
 const SETTINGS_FIELDS = ['heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay'] as const;
 type SettingsField = typeof SETTINGS_FIELDS[number];
 
@@ -446,7 +471,7 @@ export async function decideMuseCard(userId: string, id: string, action: string,
 function noteCardDecision(card: MuseCardInfo, action: string, opts: DecideOpts): void {
   if (!isCardKind(card.kind)) return;
   const dim = card.kind;
-  const field = card.result === 'gone' ? 'gone' : action;
+  const field = card.result === 'gone' ? 'gone' : (action === 'apply_cloud' || action === 'apply_routine' || action === 'apply_config') ? 'apply' : action;
   if (isLedgerField('daily_muse_card', field) && field !== 'created' && !isGaugeField(field) && field !== 'decideSecTotal' && field !== 'decidedRemote') {
     ledger.inc('daily_muse_card', field as 'accept', { dim });
   }
@@ -559,10 +584,56 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
       break;
     }
     case 'settings': {
-      if (action === 'apply') {
+      const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
+      const routine = card.payload.routineProposal;
+      const config = card.payload.configProposal;
+      if (config && (opts.remote || !configVisible(card.payload)))
+        return { ok: false, status: 403, error: 'local_only', detail: 'Review on the originating computer and account.' };
+      if ((card.payload.cloudProposal || routine || config) && action !== 'dismiss') {
+        if (action !== (config ? 'apply_config' : routine ? 'apply_routine' : 'apply_cloud')) return bad;
+        if (opts.remote) return { ok: false, status: 403, error: 'local_only', detail: 'Confirm on this computer.' };
+        try {
+          // Never commit a success receipt before the preference write returns. A crash
+          // after the file write leaves a pending card whose old snapshot cannot replay.
+          const host = deps().host;
+          if (!host.transactionSync) return { ok: false, status: 403, error: 'local_only', detail: 'Local transaction required.' };
+          const writeConfig = config && await configConfirmation(card.payload, opts.expected);
+          const applied = host.transactionSync(run => {
+            const rows = run(
+              `UPDATE muse_cards SET status = 'done', result = 'applied', decided_at = ?
+               WHERE id = ? AND user_id = ? AND kind = 'settings' AND status = 'pending' AND payload = ? RETURNING id`,
+              [Date.now(), id, userId, JSON.stringify(card.payload)],
+            );
+            if (!rows.length) return false;
+            if (writeConfig) writeConfig();
+            else {
+              const confirm = routine ? confirmedRoutinePatch : confirmedCloudPatch;
+              updateMuseConfig(cur => confirm(cur, card.payload));
+            }
+            return true;
+          });
+          if (!applied) return gone;
+        } catch (e) {
+          if (!(e instanceof ProposalChanged)) throw e;
+          return changed;
+        }
+        const topic = config ? `Muse setting ${config.key}` : routine ? 'Muse routine' : 'Muse cloud preferences';
+        await appendMuseFeedback(userId, `[feedback] user confirmed ${topic}.`);
+      } else if (action === 'apply') {
         // 再过一遍名单:payload 是这张卡发出时存的,配置可能已经变了,也别信它里面只有这几个键
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});
-        if (!(await settleThen(userId, id, 'done', 'applied', () => { if (wanted.changes.length) updateMuseConfig(() => wanted.patch); }))) return gone;
+        try {
+          if (!(await settleThen(userId, id, 'done', 'applied', () => {
+            if (wanted.changes.length || card.payload?.patch?.heartbeatMinutes !== undefined) updateMuseConfig(cur => {
+              // An older fixed-interval card cannot silently opt out of cloud management.
+              if (card.payload?.patch?.heartbeatMinutes !== undefined && cur.heartbeatMode === 'cloud') throw new ProposalChanged();
+              return wanted.patch;
+            });
+          }))) return gone;
+        } catch (e) {
+          if (e instanceof ProposalChanged) return changed;
+          throw e;
+        }
         await appendMuseFeedback(userId, `[feedback] settings change applied by user: ${wanted.changes.map((c) => `${c.field} → ${JSON.stringify(c.to)}`).join(', ') || 'already in place'}`);
       } else if (action === 'dismiss') {
         if (!(await settle(userId, id, 'dismissed', 'dismissed'))) return gone;

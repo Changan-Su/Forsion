@@ -2206,7 +2206,7 @@ async function flushFileStores(strict = false, retainOnlineDb = false): Promise<
  *  (scope store 的 _holdForMove)一起 —— 主进程挪完文件旧路径就没了,渲染层要等 IPC 回来才改指,中间的防抖写会把
  *  旧路径写活(v3:savePage 缺文件即建 = 原文件夹复活一篇)/ 进原文件夹的冲突副本(v4)。返回放手函数,to = 挪成了的
  *  新路径(没挪成给 null);必须在 remapScopePaths **之前** await。面板在按住时取好:期间关掉的照样交接。 */
-async function holdNotePath(path: string, kind: 'file' | 'prefix' = 'file'): Promise<(to: string | null) => Promise<void>> {
+export async function holdNotePath(path: string, kind: 'file' | 'prefix' = 'file'): Promise<(to: string | null) => Promise<void>> {
   movesInFlight++
   const [unified, scoped] = await Promise.all([
     holdUnifiedPath(path, kind),

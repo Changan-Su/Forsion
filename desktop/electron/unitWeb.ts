@@ -31,6 +31,7 @@ import { IPC } from '../shared/amadeus/ipc'
 import type { VaultFace } from './amadeus/ipc'
 import { PRODUCT, type ProductProfile } from './product'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
+import { SHOOT_PERMIT_HEADER } from '../../tangu-agent/src/contracts/shootPermit'
 import { callerOf, encodeEngineCaller, ENGINE_CALLER_HEADER, gcSeenCallers, UNIT_CALLER_HEADER, verifyProxyCaller, type ProxyCaller, type ProxyOperator, type UnitCaller } from './unitCaller'
 import { baseTierOnly } from './remoteSessionGate' // P1-K4
 import { lockedEngineAllowed, lockedRequestAllowed, REMOTE_LOCKED_BODY, VAULT_RPC_READ } from './remoteLockGate' // P1-K2
@@ -227,8 +228,9 @@ export interface UnitWebDeps {
   routeRequest?: (req: http.IncomingMessage, res: http.ServerResponse) => boolean | Promise<boolean>
   routeUpgrade?: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean
   /** 本机 managed 引擎(未就绪 url=null → /engine 回 503)。token = 本机引擎令牌(TANGU_LOCAL_TOKEN,契约 C2);
-   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。 */
-  getEngine: () => { url: string | null; token: string; remoteMark?: string }
+   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。
+   *  signShoot = 给一张视频单子签开拍凭证(tangu-agent/src/contracts/shootPermit.ts);这台引擎不要凭证就不给。 */
+  getEngine: () => { url: string | null; token: string; remoteMark?: string; signShoot?: (ticketId: string) => string | null }
   /** A successful remote write changed the local workspace session list. */
   onSessionsChanged?: () => void
   /** B 侧原生确认框:展示设备名+6 位码,用户点允许=true。 */
@@ -285,6 +287,8 @@ export interface UnitWebDeps {
     status: (caller: UnitCaller) => RemoteAccessStatus
     request: (caller: UnitCaller) => Promise<RemoteAccessStatus>
   }
+  /** 连接账号云端笔记库(独立 Unit 的 unit.json cloud.vaultConnect,桌面不传 = 404)。只收中转来的账号主人;null = 这会儿没有可问的。 */
+  notesLink?: () => import('../../unit/notesLink').NotesLink | null
   // P1-K2 ── 急停后的远程锁定(remoteSafety.isLocked,同步内存镜像;每请求现查)。缺省 = 未锁(便携 Unit 不传)。
   //   锁定时非本机入口只剩读 + 中止(remoteLockGate.ts);工作区主人(projection local)不受影响。
   remoteLock?: () => boolean
@@ -576,6 +580,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     // 模型票同理:只有 visitorEngine.modelTicket 给的那一张;浏览器带来的同名头不在白名单里,带不过去。
     if (visitor !== undefined && modelTicket) headers['x-forsion-model-ticket'] = modelTicket
     const route = path.split('?', 1)[0]
+    // 开拍:登录同一账号的设备(隧道 / P2P)由这里签凭证。局域网配对的和委托管理员不能开拍,不签。
+    const shot = (via === 'tunnel' || via === 'p2p') && !delegated && req.method === 'POST' ? /^\/agent\/video-tickets\/(\w+)\/shoot\/?$/i.exec(route) : null
+    const permit = shot && engine.signShoot?.(shot[1])
+    if (permit) headers[SHOOT_PERMIT_HEADER] = permit
     const changesSessions = via && !delegated && deps.onSessionsChanged && (
       (req.method === 'POST' && startsWorkspaceSession(route)) ||
       (req.method === 'PATCH' && /^\/agent\/sessions\/[^/]+$/i.test(route))
@@ -1063,6 +1071,31 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
         return
       }
       json(res, 200, path === '/unit/remote-access' ? ra.status(caller) : await ra.request(caller))
+      return
+    }
+    // 连接账号的云端笔记库:会把这里的笔记传上去,所以只认经中转进来的账号主人。带操作者声明的是别人在代管(开关关着也不收)。
+    // ?details=1 才去问云端大小:只有确认窗要。
+    if (path === '/unit/notes-link' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!deps.notesLink) { json(res, 404, { detail: 'Not found' }); return } // 不接住就会落到静态兜底,拿 index.html 回 200
+      const info = authInfo(req)
+      if (!info.ok) { json(res, 401, { detail: 'Not paired', code: 'UNPAIRED' }); return }
+      if (info.via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
+      const rc = resolveCaller(req, info)
+      if (!rc.ok) { json(res, 403, BAD_CALLER_BODY); return }
+      if (rc.operator) { json(res, 403, LOCAL_ONLY_BODY); return }
+      res.setHeader('Cache-Control', 'private, no-store')
+      const link = deps.notesLink()
+      if (req.method === 'GET') {
+        json(res, 200, { link: await link?.status(new URL(url, 'http://x').searchParams.get('details') === '1') ?? null })
+        return
+      }
+      if (lockedNow()) { json(res, 423, REMOTE_LOCKED_BODY); return }
+      // 网页表单发不出 application/json:别的站点借不了主人的登录来点这一下。
+      if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) { json(res, 415, { detail: 'JSON required', code: 'JSON_REQUIRED' }); return }
+      try { if ((JSON.parse(await readBody(req, 1024)) as { action?: unknown } | null)?.action !== 'connect') throw new Error('action') } catch { json(res, 400, { detail: 'bad body', code: 'BAD_BODY' }); return }
+      const result = await link?.connect() ?? { ok: false as const, code: 'UNAVAILABLE' as const }
+      if (result.ok) json(res, 200, { link: result.status })
+      else json(res, result.code === 'UNKNOWN_STATE' ? 409 : 503, { detail: 'The notes could not be connected', code: result.code })
       return
     }
     // /engine 分支的次序由 INTEGRATION §2.3 钉死(K1 → K4 → K2 按此插入,不自行调序):

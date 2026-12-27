@@ -26,6 +26,7 @@ import { amadeus } from '../api'
 import { getAttachmentPrefs } from '../lib/attachments'
 import { useMobileBackClose } from '../lib/mobileBack'
 import { touchScrollMarginPlugin } from './touchScroll'
+import { useMdMarkStore } from '../store/mdMarkStore'
 import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typingGuard'
 import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDraftPlugin, type TypingDraftPacer } from './typingDraft'
 import {
@@ -360,6 +361,8 @@ interface Pipe {
   /** 写盘串行链(Codex P0):并发 writeNow 一律排队,且**执行时**才 compose——
    *  旧内容的大写入绝不可能后完成盖掉新状态。 */
   chain: Promise<void>
+  /** 本次打开期间写成功过:离开时据此刷新一次 `@` 标记投影。 */
+  wrote?: boolean
   /** 只读实例(公开分享页):writeNow / 生命周期 flush 在此短路。挂在 pipe 上而不是闭包读 prop ——
    *  writeFailures.test 把 writeNow 与 flush 两段源码切出来单独求值,闭包里的自由标识符会让它炸。 */
   readOnly: boolean
@@ -439,7 +442,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
   path: string
   pageDir: string
   body: string
@@ -451,6 +454,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   skipFinalFlush: () => boolean
   /** 编辑器此刻被藏着(源码模式,C-06):textarea 才是真源,异步回来的结果不许写进隐藏的 doc(Codex 复核 inst P1-3)。 */
   hidden?: () => boolean
+  /** hidden 时失败 / 取消的 slash 项:先记下,回到可编辑状态再放回原文字。 */
+  deferSlashRestore: (restore: () => boolean) => void
   apiRef: { current: HostApi | null }
   probe?: Record<string, unknown>
   extraPlugins?: MilkdownPlugin[]
@@ -826,12 +831,12 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     flashCiteTip(el.getBoundingClientRect(), el)
   }
 
-  /** 异步 slash 项的锚(评审 G3-06,见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
+  /** 异步 slash 项的锚(见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
    *  不插在完成那一刻的光标处、不抢别的输入框的焦点、不在唤起处留空段。编辑器已拆 = null。
    *  visible=false:只记位置不画占位(弹对话框问地址的那几项,对话框开着时画「进行中」是噪音)。 */
-  const pinPending = (label: string, visible = true, widget?: PendingWidget): PendingAnchor | null => {
+  const pinPending = (label: string, visible = true, widget?: PendingWidget, afterCancel?: () => void): PendingAnchor | null => {
     let a: PendingAnchor | null = null
-    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget) })
+    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget, afterCancel) })
     return a
   }
   const dropPending = (a: PendingAnchor | null): void => {
@@ -883,6 +888,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
    *  登记必须跟着焦点走,而焦点信号在宿主的 `.unified-body` 上。这里只负责把 applySlash
    *  经 HostApi 交出去,并保持 ref 型身份 —— apiRef 是挂载期一次性组装的,直接放 applySlash
    *  会把闭包钉死在首帧。 */
+  const restoreConsumedSlash = (restore: () => boolean): void => {
+    if (hidden?.()) {
+      deferSlashRestore(restore)
+      return
+    }
+    restore()
+  }
   const applySlashRef = useRef<(it: SlashItem) => void>(() => {})
 
   /** slash 选中项 → 统一实例的落地(v3 MarkdownBlock.applySlash 的对位实现)。
@@ -934,7 +946,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
       })
       return
     }
-    ops.consume() // 返回值是「整篇是否空」,统一实例用不着:空块判定在 insertMd 里按当前顶层块算
+    const consumed = ops.consume() // 还带受保护的恢复操作,异步插件失败或取消时恢复原 slash
     if (item.scaffold === S.event) {
       typeAt()
       return
@@ -963,12 +975,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (item.run) {
       // 插件注册的「先干活再插入」项。插件是 new Function 装载的第三方 JS,返回值一律当外部输入校验
       // (与 v3 同一套闸:非字符串会毒化文档,NUL/控制字符会污染笔记文件)。
-      const a = pinPending(item.label) // 「进行中…」占位 + 取消(G3-06)
+      const a = pinPending(item.label, true, undefined, () => restoreConsumedSlash(consumed.restore)) // 「进行中…」占位
       void (async () => {
         try {
           const md = await item.run!({ pagePath: path, folder: fdDirOf(path) })
           if (md === '' || md == null) {
             dropPending(a)
+            restoreConsumedSlash(consumed.restore)
             return
           }
           if (typeof md !== 'string') throw new Error(translate('unipage.plugin.notString', { type: typeof md }))
@@ -981,6 +994,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
           void store.getState().syncFdChildren(path)
         } catch (e) {
           dropPending(a)
+          restoreConsumedSlash(consumed.restore)
           if (a?.cancelled()) return // 用户已取消:结果与失败一并不提
           console.error('[plugin] slash item failed', e)
           window.dispatchEvent(new CustomEvent('amadeus:toast', {
@@ -1506,6 +1520,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 卸载时同一套语义(同步 / 插入 / 大纲 / 跳转 / 移动端撤销都认 textarea 为唯一真源,隐藏的旧 doc 不许写回 pipe)。
   // 只有回灌与恢复草稿、以及回可视那一下会直接用 hostRaw 去喂隐藏的编辑器。
   const hostRaw = useRef<HostApi | null>(null)
+  const deferredSlashRestores = useRef<Array<() => boolean>>([])
   const srcRef = useRef(mode === 'source')
   const hostApi = useMemo<{ readonly current: HostApi | null }>(() => ({ get current() { return srcRef.current ? null : hostRaw.current } }), [])
   if (srcRef.current !== (mode === 'source')) {
@@ -1593,7 +1608,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  触屏笔记本上分屏两篇 v4,最后挂载的那篇会抢走落点,点「+」插进背景那篇里去。
    *  所以照抄 v3 的口径:挂载先登记一次(新开一篇不点正文也能用「+」),焦点进本页再登记一次。
    *  卸载只撤自己那份;applySlash 经 hostApi 走,实例没了就是 null → fail-closed。 */
-  const stableApply = useRef((it: SlashItem) => { if (!readingRef.current) hostApi.current?.applySlashItem(it) }).current
+  const stableApply = useRef((it: SlashItem) => { if (!pipeRef.current?.readOnly && !readingRef.current) hostApi.current?.applySlashItem(it) }).current
   useEffect(() => {
     setFocusedBlockApply(stableApply)
     return () => { if (getFocusedBlockApply() === stableApply) setFocusedBlockApply(null) }
@@ -2893,6 +2908,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   /** 写成功:收掉「未保存」;通知同窗同路径的其它实例回灌(G1-01,跨窗那半在主进程)。 */
   const noteWriteOk = (written: string): void => {
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
+    pipe.wrote = true
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
   }
@@ -3438,6 +3454,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pipe.dead = true
       window.removeEventListener('beforeunload', onUnload)
       flush()
+      // 写过的笔记离开时刷新 `@` 标记投影(与 v3 换页同一个 load)。等写链落定:flush 刚排的那发还在路上。
+      void pipe.chain.then(() => { if (pipe.wrote) void useMdMarkStore.getState().load() })
       // D-17:改名后交给新实例的「接着写」按**卸载这一刻**的 doc / 选区刷新(新实例在渲染期已拿到同一个对象,
       // 它的编辑器异步建好后才读)—— 改名 IPC 到重建之间打进旧实例的字不随旧实例一起消失。
       // 放在 flush 外面:writeFailures.test 把 flush 的源码单独切出来求值,不往里加自由标识符。
@@ -4158,6 +4176,16 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try { host.scrollTop += v.coordsAtPos(sel.head).top - hostTop(host) - r.y } catch { /* 量不出就不校准 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
+  // 源码 / 阅读模式里失败或取消的 slash 项,回到可编辑状态再放回原文字。
+  // readingBusy 也要跟:切进阅读要先存盘,这段时间里登记的,切换失败时 reading 从头到尾没变过。
+  useLayoutEffect(() => {
+    const held = (): boolean => srcRef.current || readingRef.current
+    if (held() || !deferredSlashRestores.current.length) return
+    requestAnimationFrame(() => {
+      if (held()) return
+      for (const restore of deferredSlashRestores.current.splice(0)) restore()
+    })
+  }, [mode, reading, readingBusy])
   // 源码 textarea 自动撑高(v3 SourceEditor 的 grow 同款):.amx-source 是 overflow:hidden,
   // 滚动交给外层容器 —— unified 首版漏带这一手,超过 min-height(60vh) 的尾部被整段裁掉且
   // 滚不到(真机第5振「粘贴图片后源码后面的内容不显示」,文件本身完好)。
@@ -4417,6 +4445,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 }}
                 skipFinalFlush={() => pipe.reconcileBusy > 0 || srcRef.current}
                 hidden={() => srcRef.current || readingRef.current}
+                deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
                 extraPlugins={editorPlugins}

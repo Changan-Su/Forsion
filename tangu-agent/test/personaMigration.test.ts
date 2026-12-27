@@ -12,7 +12,7 @@ import { toSqliteDDL } from '../src/core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
-import { restoreBuiltinDefaultOnce, readAgentAvatar, saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
+import { restoreBuiltinDefaultOnce, readAgentAvatar, saveAgentAvatar, deleteAgentAvatar, saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
 import soloRouter from '../src/routes/solo.js';
 import agentsRouter from '../src/routes/agents.js';
 import { saveTeam, getTeam } from '../src/agents/teamRegistry.js';
@@ -53,7 +53,8 @@ afterAll(async () => {
 });
 
 import { suggestAgentName, suggestDelegateName } from '../src/contracts/agentNames.js';
-import * as avatars from '../src/agents/builtinAvatars.js';
+import { builtinAgentAvatar, isLegacyBuiltinAvatar } from '../src/agents/builtinAvatars.js';
+const legacyPhoto = (slug: string) => readFileSync(new URL(`../src/agents/legacyPortraits/${slug}.jpg`, import.meta.url));
 import { confirmPersonas, personaPlan } from '../src/agents/personaMigration.js';
 
 const file = (slug: string, key: string) => join(home, 'agents', slug, key);
@@ -132,19 +133,20 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(same).toMatchObject({current:stock,builtin:stock});
     const config = read('aria','config.toml');
     const jpeg = file('aria','Library/avatar.jpg');
-    const legacy = vi.spyOn(avatars, 'isLegacyBuiltinAvatar').mockReturnValue(true);
+    const legacy = legacyPhoto('aria');
     try {
       writeFileSync(file('aria','config.toml'),config.replace('builtin-avatar.webp','avatar.jpg'));
-      writeFileSync(jpeg,'old release');
+      writeFileSync(jpeg,legacy);
       invalidateAgentCache();
       const old = (await send('GET','persona-migration')).data.plan.portraits.aria;
-      expect(legacy).toHaveBeenCalledWith('aria',Buffer.from('old release'));
-      expect(old.current).toBe(stock);
-      legacy.mockReturnValue(false);
+      expect(isLegacyBuiltinAvatar('aria',legacy)).toBe(true);
+      expect(old.current.startsWith('data:image/jpeg;base64,')).toBe(true);
+      expect(old.current).toBe('data:image/jpeg;base64,' + legacy.toString('base64'));
+      expect(old.builtin).toBe(stock);
+      writeFileSync(jpeg,'old release');
       const upload = (await send('GET','persona-migration')).data.plan.portraits.aria;
       expect(upload.current).toBe('data:image/jpeg;base64,' + Buffer.from('old release').toString('base64'));
     } finally {
-      legacy.mockRestore();
       writeFileSync(file('aria','config.toml'),config);
       rmSync(jpeg,{force:true});
       invalidateAgentCache();
@@ -477,6 +479,40 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(await personaPlan()).toBeNull();
   });
 
+  it.each(['replace','delete','upload'])('keeps a later portrait decision across direct recovery (%s)', async action => {
+    await saveAgent({slug:'recita', name:'Before', systemPrompt:'custom', avatar:'avatar.jpg'});
+    const old = file('recita','Library/avatar.jpg');
+    writeFileSync(old,legacyPhoto('recita'));
+    const plan = (await personaPlan())!;
+    const direct = {slug:'recita',id:'recita',memory:true,skills:true,inPlace:true};
+    const rename = fs.rename.bind(fs);
+    const fault = vi.spyOn(fs,'rename').mockImplementation(async (src,dst) => {
+      if (String(dst) === file('recita','config.toml')) throw new Error('stop before config');
+      return rename(src,dst);
+    });
+    try { await expect(confirmPersonas(plan.token,[direct])).rejects.toThrow('stop before config'); }
+    finally { fault.mockRestore(); }
+    if (action === 'replace') writeFileSync(old,'later file');
+    if (action === 'delete') await deleteAgentAvatar('recita');
+    if (action === 'upload') await saveAgentAvatar('recita', Buffer.from('later file').toString('base64'), 'image/png');
+    const pending = (await personaPlan())!;
+    await confirmPersonas(pending.token,pending.items);
+    const current = await readAgentAvatar('recita');
+    if (action === 'delete') {
+      expect(current).toBeNull();
+      expect(existsSync(file('recita','.avatar-removed'))).toBe(true);
+    } else {
+      expect(current?.mimeType).toBe(action === 'replace' ? 'image/jpeg' : 'image/png');
+      expect(current?.data.toString()).toBe('later file');
+    }
+    expect((await getAgent('recita'))?.systemPrompt).toBe(builtinAgentDef('recita')!.systemPrompt);
+    // Restore the stock fixture for the next interrupted batch.
+    await deleteAgentAvatar('recita');
+    rmSync(file('recita','.avatar-removed'));
+    writeFileSync(file('recita','config.toml'),serializeAgentConfig(builtinAgentDef('recita')!));
+    invalidateAgentCache();
+  });
+
   it('locks the direct choice across interruption in a mixed batch and preserves shared memory', async () => {
     await saveAgent({slug:'xyra',name:'Root',systemPrompt:'custom'});
     await saveAgent({slug:'recita',name:'Writer',systemPrompt:'private',shareDefaultMemory:true});
@@ -500,6 +536,60 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(read('recita','Library/after.md')).toBe('kept');
     expect((await getAgent('recita'))?.shareDefaultMemory).toBe(true);
     expect(read('xyra','MEMORY.md')).toBe('shared');
+    expect(await personaPlan()).toBeNull();
+  });
+
+  it('keeps the old portrait or absence through review, deferral and copying, and updates the original', async () => {
+    // Recita had a virtual JPEG. The other two JPEGs were real files. Muse had no photo.
+    const slugs = ['aria','recita','xyra','muse'];
+    for (const slug of slugs) {
+      const def = { ...builtinAgentDef(slug)!, avatar: slug === 'muse' ? undefined : 'avatar.jpg', systemPrompt:'My instructions' };
+      writeFileSync(file(slug,'config.toml'),serializeAgentConfig(def));
+      if (slug === 'aria' || slug === 'xyra') writeFileSync(file(slug,'Library/avatar.jpg'),legacyPhoto(slug));
+    }
+    invalidateAgentCache();
+    const plan = (await personaPlan({preview:true}))!;
+    expect(plan.items).toHaveLength(4);
+    for (const slug of slugs) {
+      const preview = plan.portraits![slug];
+      expect(preview.builtin).toBe('data:image/webp;base64,' + builtinAgentAvatar(slug)!.data.toString('base64'));
+      if (slug === 'muse') {
+        expect(preview.noPortrait).toBe(true);
+        expect(preview.current).toBeUndefined();
+        expect(await readAgentAvatar(slug)).toBeNull();
+      } else {
+        expect(isLegacyBuiltinAvatar(slug,legacyPhoto(slug))).toBe(true);
+        expect((await readAgentAvatar(slug))?.mimeType).toBe('image/jpeg');
+        expect(preview.current).toBe('data:image/jpeg;base64,' + legacyPhoto(slug).toString('base64'));
+      }
+    }
+    expect((await personaPlan())?.token).toBe(plan.token);
+    expect(existsSync(file('recita','Library/avatar.jpg'))).toBe(false);
+    const choices = plan.items.map(c => c.slug === 'xyra' ? {...c,inPlace:true,id:c.slug} : c);
+    // Interrupt after linking the virtual JPEG but before consuming the staged file.
+    const unlink = fs.unlink.bind(fs);
+    const fault = vi.spyOn(fs,'unlink').mockImplementation(async src => {
+      if (String(src).endsWith('-personal.jpg')) throw new Error('stop after JPEG link');
+      return unlink(src);
+    });
+    try { await expect(confirmPersonas(plan.token,choices)).rejects.toThrow('stop after JPEG link'); }
+    finally { fault.mockRestore(); }
+    expect(existsSync(join(home,'agents','.persona-update-v4.json'))).toBe(false);
+    expect(existsSync(join(home,'agents','.persona-update-v4-jpeg.json'))).toBe(true);
+    const pending = (await personaPlan())!;
+    expect(pending.resume).toBe(true);
+    await confirmPersonas(pending.token,pending.items);
+    for (const {slug,id} of choices) {
+      expect((await readAgentAvatar(slug))?.data.equals(builtinAgentAvatar(slug)!.data)).toBe(true);
+      if (id === slug) continue;
+      expect((await getAgent(id))?.systemPrompt).toBe('My instructions');
+      const copy = await readAgentAvatar(id);
+      if (slug === 'muse') expect(copy).toBeNull();
+      else {
+        expect(copy?.mimeType).toBe('image/jpeg');
+        expect(copy?.data.equals(legacyPhoto(slug))).toBe(true);
+      }
+    }
     expect(await personaPlan()).toBeNull();
   });
 

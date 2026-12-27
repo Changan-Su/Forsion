@@ -16,6 +16,7 @@ import { isValidLocalUnitName, localUnitFolderName, type LocalUnitRow } from '..
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { LocalUnitIcon, localUnitCall, localUnitErrorText, useLocalUnits } from './localUnits'
+import { OrgJoinDialog } from './OrgJoinDialog'
 import { normalizeUnitAddress, runUnitRoute } from './UnitSwitcher'
 
 registerMessages({
@@ -47,6 +48,7 @@ registerMessages({
 
 export type LocalUnitDialogReq =
   | { kind: 'add' }
+  | { kind: 'org' }
   | { kind: 'edit'; unit: LocalUnitRow }
   | { kind: 'remove'; unit: LocalUnitRow }
 
@@ -331,6 +333,7 @@ export function LocalUnitDialogHost({ onToast }: { onToast?: Toast }): React.Rea
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-local-unit-dialog={req.kind}>
       {req.kind === 'add' && <AddUnitDialog key="add" onClose={close} toast={toast} />}
+      {req.kind === 'org' && <OrgJoinDialog key="org" onClose={close} toast={toast} />}
       {req.kind === 'edit' && <EditUnitDialog key={`edit:${req.unit.id}`} unit={req.unit} onClose={close} toast={toast} />}
       {req.kind === 'remove' && (
         <ConfirmDialog

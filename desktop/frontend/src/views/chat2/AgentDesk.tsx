@@ -8,8 +8,10 @@ import { superSettings, type SuperSettings } from '../../services/backendService
 import { ForkBlock } from './ChildSessions'
 import '../agentProfileMessages'
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, Sparkles, SquarePen, X } from 'lucide-react'
-import { getView, subscribeViews, useWorkspace } from '@lcl/engine'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, SquarePen, X } from 'lucide-react'
+import { AgentDeskIcon } from './AgentDeskIcon'
+import { useSummaryInFront } from '../../stores/summaryHost'
+import { getView, layoutCoordinator, subscribeViews, useWorkspace } from '@lcl/engine'
 import type { ViewProps } from '@lcl/engine'
 import { useApp, type DeskItem } from '../../stores/appStore'
 import { DESK_DRAFT_KEY, clampSplit, deskItemFor, deskMenuRows, extractLiveBody, extractStreamingString, visibleSlots } from '../../stores/deskPlan'
@@ -157,7 +159,7 @@ export function DeskShimView({ type, params, k }: { type: string; params: Record
   if (!def) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{type}</span>
       </div>
     )
@@ -174,12 +176,15 @@ export function vaultRelOf(path: string, root: string | null): string | null {
   return q.startsWith(r + '/') ? q.slice(r.length + 1) : null
 }
 
+/** 笔记本的目录文件。照抄 shared/amadeus/notebook.ts 的后缀,不 import:Tangu 模块的宿主依赖表只许缩(check:tanguboundary)。 */
+const isNotebookPath = (p: string): boolean => /\.notebook\.md$/i.test(p)
+
 /** 认领全局单活页的类型(stage-1):普通笔记走全局 pageStore,双格最多一格认领。
  *  白板/插件文件类型/.db 走各自的独立视图,不占认领位 —— 其中插件文件类型(如思维导图)若也吃
  *  全局活动页,由插件自己的「另一处正在显示其它文件」守卫兜住,不必在这儿再算一遍。
  *  fileTypes 由调用方响应式订阅传入(插件异步装载期不误放行)。 */
 export const claimKind = (rel: string, fileTypes: Parameters<typeof findFileType>[0]): 'note' | null =>
-  isDrawingPath(rel) || findFileType(fileTypes, rel) ? null : /\.md$/i.test(rel) ? 'note' : null
+  isDrawingPath(rel) || isNotebookPath(rel) || findFileType(fileTypes, rel) ? null : /\.md$/i.test(rel) ? 'note' : null
 
 /** 认领式加载守卫:loadPage 对不存在的路径会**建**一份空白页
  *  (compiler newPage),而 desk 持久化快照可能复活「文件已删」的条目 → 打开前必须确认文件真在
@@ -233,6 +238,7 @@ export function DeskFilePane({ item, allowNative }: { item: DeskItem; allowNativ
   if (kind) return allowNative ? <DeskClaimPane item={item} rel={rel} /> : <DeskPane item={item} />
   // 白板在 Desk 上是只读预览 + 「在白板中打开」(走查续七 7.7 A),要画就进主区那块。
   if (isDrawingPath(rel)) return <DeskShimView type="amadeus-drawing" params={{ drawingPath: rel, preview: true }} k={`desk-draw:${rel}`} />
+  if (isNotebookPath(rel)) return <DeskShimView type="amadeus-notebook" params={{ notebookPath: rel, preview: true }} k={`desk-book:${rel}`} />
   if (findFileType(fileTypes, rel)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: rel }} k={`desk-ft:${rel}`} />
   if (/\.db$/i.test(rel)) return <DeskShimView type="amadeus-db" params={{ dbPath: rel }} k={`desk-db:${rel}`} />
   return <DeskPane item={item} />
@@ -281,7 +287,7 @@ export function DeskViewPane({ item, k }: { item: DeskItem; k?: string }) {
   if (!to.path) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{name}</span>
       </div>
     )
@@ -344,6 +350,20 @@ function DeskLivePane({ sessionId, item }: { sessionId: string; item: DeskItem }
   )
 }
 
+const deskRange = { min: 0.25, max: 0.72 }
+
+export function useExpandedDeskWidth(sessionId: string, root: React.RefObject<HTMLDivElement | null>, fraction: number | undefined, resized: boolean): void {
+  const api = useWorkspace(s => s.api)
+  const front = useSummaryInFront()
+  React.useLayoutEffect(() => {
+    if (!front || !fraction || !root.current?.parentElement?.classList.contains('t2-summary-host')) return
+    return layoutCoordinator(api)?.expandRight?.({
+      ...deskRange, fraction, resized,
+      commit: value => useApp.getState().patchDesk(sessionId, { fraction: value, userResized: true }),
+    })
+  }, [api, front, sessionId, root, fraction, resized])
+}
+
 /** 侧板拖宽(比例制,zoom 免疫);AgentDesk 与 TeamDesk 共用同一段手势与同一份 deskBySession.fraction。 */
 export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivElement | null>, onResize?: (fraction: number) => void): (e: React.PointerEvent<HTMLDivElement>) => void {
   return useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -355,7 +375,7 @@ export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivE
     rootRef.current?.classList.add('no-anim') // 拖宽期间关掉 flex-basis 过渡,否则不跟手
     const rect = host.getBoundingClientRect() // 拖动中总宽不变,只有分割线在动
     const move = (ev: PointerEvent): void => {
-      const f = Math.min(0.72, Math.max(0.25, (rect.right - ev.clientX) / rect.width))
+      const f = Math.min(deskRange.max, Math.max(deskRange.min, (rect.right - ev.clientX) / rect.width))
       if (onResize) onResize(f)
       else useApp.getState().patchDesk(sessionId, { fraction: f, userResized: true })
     }
@@ -690,10 +710,12 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
   const humanShown = side === 'human' && !!humanPanel
   const emptyAgent = side === 'agent' && !!human && !!switcher
 
-  if (!desk?.items.length && !always && !home && !humanShown && !emptyAgent) return null
+  const empty = !desk?.items.length && !always && !home && !humanShown && !emptyAgent
   const open = side !== null && (side === 'agent' || humanShown)
   // Human Desk 的宽度只认你拖出来的比例:Agent 的 size 档(wide)不撑你那块
   const frac = desk?.fraction ?? (desk?.size === 'wide' && side === 'agent' ? 0.62 : 0.46)
+  useExpandedDeskWidth(sessionId, rootRef, !empty && open ? frac : undefined, desk?.fraction !== undefined)
+  if (empty) return null
   // 空闲面:自己没有条目时演它(见 useDeskHome)。只看一格时只演那一格。
   const cells = own.length || !home ? shownSlots.map((i) => ({ it: own[i], slot: i })) : [{ it: home, slot: 0 }]
   const clearable = (comp?.mode === 'idle' || !!home) && !always && own.length > 0
@@ -736,7 +758,7 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
               )) : (
                 <DeskCaps sessionId={sessionId} panel={panelBtns} lead={switcher}>
                   <div className="agent-desk-card-empty agent-desk-empty-open">
-                    <Sparkles size={18} />
+                    <AgentDeskIcon size={18} />
                     <span>{t('desk.empty')}</span>
                   </div>
                 </DeskCaps>
@@ -844,7 +866,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
       open={open}
       onToggle={(o) => { touchDesk(sessionId, 'desk'); if (hasContent) setUserOpen(sessionId, 'desk', o); else setPeek(o) }}
       head={<>
-        <Sparkles size={13} className="agent-desk-spark" />
+        <AgentDeskIcon size={13} className="agent-desk-spark" />
         <span>{t('desk.title')}</span>
         {!companion && <span className="t2-card-hint agent-desk-card-title">{items[0]?.name || t('desk.idle')}</span>}
       </>}
@@ -873,7 +895,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
             ))
           ) : (
             <div className="agent-desk-card-empty">
-              <Sparkles size={18} />
+              <AgentDeskIcon size={18} />
               <span>{t('desk.empty')}</span>
             </div>
           )}

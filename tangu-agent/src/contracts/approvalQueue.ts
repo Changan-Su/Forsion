@@ -58,10 +58,15 @@ export function parseInquiryUpdate(text: string): Array<{ answered: boolean; cal
     .map((m) => ({ answered: m[1] === 'answered', callId: m[2], question: m[3], answer: m[4].replace(/^User answered: /, '') }))
 }
 
-/** 被移交进后台的命令的结局行(引擎 services/steerHandoff.ts 写的 user 行,11-20):前台 run_bash 跑着时用户插话 → 命令移交进
+/** 被移交进后台的命令的结局行(引擎 services/steerHandoff.ts 写的 user 行):前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进
  *  后台进程表,它结束后这一行交回模型。对人渲染成每条命令一行「后台命令已结束 / 到点停了」。行里只有引擎的判定,不带命令输出。 */
 export const BACKGROUND_UPDATE_OPEN = '<background_update>'
 export const BACKGROUND_UPDATE_CLOSE = '</background_update>'
+/** 开头标记后面那句。压缩按它认出引擎写的行(compactionSources),落库的旧行也靠它认,已有的句子只增不改。 */
+export const BACKGROUND_UPDATE_HEADERS = {
+  steer: 'Commands that were moved to the background when the user sent a message have ended:',
+  any: 'Commands that were moved to the background have ended:',
+} as const
 
 export interface BackgroundOutcome {
   status: 'finished' | 'failed' | 'timed_out' | 'stopped'

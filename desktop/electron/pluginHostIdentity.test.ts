@@ -130,6 +130,23 @@ it('rejects a foreign frame and a different window', async () => {
   expect(f.business).not.toHaveBeenCalled()
 })
 
+it('a host-only channel answers the claimed factory and nobody else', async () => {
+  const f = await fixture()
+  const seen = vi.fn((_e: unknown, ...args: unknown[]) => args)
+  const only = f.identity.hostOnly(seen)
+  const wires: unknown[][] = []
+  const preload = createHostPreload({ sendSync: f.sync, on() {}, invoke: (_c: string, ...wire: unknown[]) => { wires.push(wire); return Promise.resolve() } } as unknown as Electron.IpcRenderer)
+  expect(preload.take(() => [url])).toBeNull() // taken once per document
+  f.sender.emit('did-navigate')
+  const host = createHostPreload({ sendSync: f.sync, on() {}, invoke: (_c: string, ...wire: unknown[]) => { wires.push(wire); return Promise.resolve() } } as unknown as Electron.IpcRenderer).take(() => [url])!
+  await host.handoff('stop', 'one')
+  const event = f.event as unknown as Electron.IpcMainInvokeEvent
+  expect(only(event, ...wires[0])).toEqual(['stop', 'one'])
+  const [key, stamp, , args] = wires[0]
+  for (const forged of [['stop', 'one'], [key, null, null, args], [key, 'x', null, args], ['plugin-host/v1:x', stamp, null, args], [key, stamp, null, 'stop']]) expect(() => only(event, ...forged)).toThrow('Host only')
+  expect(() => only({ ...f.event, senderFrame: {} } as unknown as Electron.IpcMainInvokeEvent, ...wires[0])).toThrow('Host only')
+  expect(seen).toHaveBeenCalledOnce()
+})
 it('rejects mismatched self-reports only on the signed route', async () => {
   const f = await fixture()
   const bridge = f.factory.open('reader', '1')!
@@ -336,4 +353,34 @@ it('runs the probe reader through the real grant handler in setup and the button
   expect(verifyAttribution(rows, stacks)).toContainEqual({ operation: 'set', actual: Array(4).fill(id) })
   expect(() => verifyAttribution(rows.map((r: { claimedId: string }) =>
     r.claimedId === market ? { ...r, claimedId: id } : r), stacks)).toThrow()
+})
+
+it('a plugin-only channel knows its caller by the activation, and ends with it', async () => {
+  const f = await fixture()
+  const seen = vi.fn((who: { pluginId: string }, ...args: unknown[]) => [who.pluginId, ...args])
+  const handler = f.identity.pluginOnly(seen)
+  let wire: unknown[] = []
+  const preload = createHostPreload({ sendSync: f.sync, on() {}, invoke: async (_c: string, ...w: unknown[]) => { wire = w; return handler(f.event as unknown as Electron.IpcMainInvokeEvent, ...w) } } as unknown as Electron.IpcRenderer)
+  f.sender.emit('did-navigate') // the fixture took this page's keys; a new document takes its own
+  const factory = preload.take(() => [])!
+  await f.identity.list(f.event, async () => ['reader', 'target'].map((id) => ({ id, version: '1' }) as ExternalPluginSource))
+  const reader = factory.open('reader', '1')!, target = factory.open('target', '1')!
+  // The name in the arguments is only an argument.
+  expect(await reader.sites('net', 'target')).toEqual(['reader', 'net', 'target'])
+  const signed = wire
+  await target.sites('list')
+  const stampOf = (w: unknown[]) => w[1]
+  expect(stampOf(wire)).not.toBe(stampOf(signed))
+  const send = (...w: unknown[]) => () => handler(f.event as unknown as Electron.IpcMainInvokeEvent, ...w)
+  // Unsigned calls, a guessed stamp and the host's own key are not a plugin.
+  for (const w of [['net', 'x'], [signed[0], 'guess', null, ['net']], [signed[0], null, 'reader', ['net']], ['plugin-host/v1:guess', signed[1], null, ['net']]]) expect(send(...w)).toThrow('Plugin only')
+  const life = seen.mock.calls[0][0] as unknown as { signal: AbortSignal }
+  expect(life.signal.aborted).toBe(false)
+  reader.close()
+  expect(life.signal.aborted).toBe(true)
+  await expect(reader.sites('net')).rejects.toThrow('plugin-disposed')
+  expect(send(...signed)).toThrow('Plugin only')
+  const other = seen.mock.calls[1][0] as unknown as { signal: AbortSignal }
+  f.sender.emit('did-navigate')
+  expect(other.signal.aborted).toBe(true)
 })

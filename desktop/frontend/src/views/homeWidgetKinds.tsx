@@ -12,7 +12,7 @@ import { useApp } from '../stores/appStore'
 import { useInbox, senderOf } from '../stores/inboxStore'
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { openNote } from '../amadeusNav'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import { displaySessionTitle } from '../sessionTitle'
 import { agentName } from '../agentName'
 import { formatListTime } from '../format/time'
@@ -122,7 +122,7 @@ export function useShowableIds(ids: readonly string[]): string[] {
 }
 
 // ── 卡身 ──
-/** 经典主页这一轮不分档:插件自绘组件按位置给个具名档(栏 = md、下排 1 格 = sm、2 格 = md),和仪表盘同一套词。 */
+/** 插件画的主页不分档:插件自绘组件按位置给个具名档(栏 = md、下排 1 格 = sm、2 格 = md),和仪表盘同一套词。 */
 export function HomeWidgetBody({ id, wide, onRemove, faceSize }: { id: string; wide?: boolean; onRemove: () => void; faceSize?: 'sm' | 'md' | 'lg' }): React.JSX.Element {
   if (id === 'builtin:muse') return <MuseBody wide={!!wide} />
   if (id === 'builtin:inbox') return <InboxBody />
@@ -222,7 +222,7 @@ function SessionsBody(): React.JSX.Element {
     .map((s) => {
       const name = agentName(defs.find((a) => a.slug === (s.agent_config?.agentSlug || fallback))) || ''
       const ini = s.emoji || (name ? Array.from(name)[0].toUpperCase() : '')
-      return { key: s.id, lead: ini ? <span className="hp-wl-ini">{ini}</span> : <MessagesSquare size={13} />, title: displaySessionTitle(s.title, t), meta: s.updated_at ? formatListTime(s.updated_at) : undefined, onClick: () => openSession(s.id) }
+      return { key: s.id, lead: ini ? <span className="hp-wl-ini">{ini}</span> : <MessagesSquare size={13} />, title: displaySessionTitle(s.title, t), meta: s.updated_at ? formatListTime(s.updated_at) : undefined, onClick: () => openSessionHome(s.id) }
     })
   return <HomeList rows={rows} empty={t('home.w.sessionsEmpty')} />
 }

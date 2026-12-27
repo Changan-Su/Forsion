@@ -22,6 +22,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const ws = vi.hoisted(() => ({ openView: vi.fn() }))
 vi.mock('@lcl/engine', () => ({
   // 「⋯」菜单(CapabilityMenu)的浮层与首读骨架:这里只要能渲染出来,几何不归本测试管。
+  useMenuSession: vi.fn(),
   OverlayAt: ({ children, innerRef, x: _x, y: _y, anchorTop: _top, ...rest }: Record<string, unknown> & { children?: unknown; innerRef?: (el: HTMLDivElement | null) => void }) =>
     createElement('div', { ...rest, ref: innerRef }, children as never),
   Skeleton: () => createElement('div', { 'data-skeleton': true }),

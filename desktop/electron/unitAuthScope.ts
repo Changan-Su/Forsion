@@ -13,7 +13,9 @@
  *
  * 无 Electron 依赖(纯函数 + 小状态),可测。
  */
+import { randomUUID } from 'node:crypto'
 import { UNIT_ID_RE } from './unitShortcut'
+import { cloudUnitUrl, parseUnitDirectory } from '../shared/unitDirectory'
 import { sharedFramePrefix, validateSharedWebUrl, type SharedUnit } from '../shared/sharedUnits'
 
 export { UNIT_ID_RE }
@@ -29,6 +31,21 @@ export interface UnitFrameBinding {
   /** 别人共享给当前账号的 Unit:主进程自己从名册读到、校验过的进入地址(validateSharedWebUrl)。
    *  有它 = 补头前缀只有这台子域上的 proxy/,没有云端中转那一条。 */
   webUrl?: string
+  /** 自己的云端 Unit(在账号的 Unit 目录里认出来的)。只有它按作息睡,后台标记只给它。 */
+  ownCloud?: true
+}
+
+/** 绑定 + 这一张网页的编号和此刻有没有人在看。编号每次绑定现生成:同一台 Unit 的两张网页互不牵连。 */
+export interface UnitFrameEntry extends UnitFrameBinding {
+  pageId?: string
+  background?: boolean
+}
+
+/** 自己的云端 Unit 的网页,每条请求带上编号;在后台、那边又没任务时再带后台标记(服务端据此不算「有人在用」,
+ *  编号让它认出这张网页早先开着的流)。别的网页一概不带。 */
+export function unitPageHeaders(b: UnitFrameEntry | undefined): Record<string, string> {
+  if (!b?.ownCloud || !b.pageId) return {}
+  return { 'X-Unit-Page': b.pageId, ...(b.background ? { 'X-Unit-Background': '1' } : {}) }
 }
 
 /** 云端地址规整:去尾斜杠;解析不了 / 不是 http(s) = null。 */
@@ -116,6 +133,21 @@ export type UnitFrameRosterRead =
   | { ok: true; units: Array<{ id: string }>; shared?: SharedUnit[] }
   | { ok: false; code: string; detail?: string }
 
+/** 账号的 Unit 目录里,自己的云端 Unit(进得去的才有)。读失败 = 不知道,不是没有。 */
+export type UnitFrameCloudRead = { ok: true; units: Array<{ id: string; webUrl: string }> } | { ok: false; code: string }
+
+/** `units:directory` 的回包 → 自己的云端 Unit。只取这一类:组织和公共的行带着同样的地址也不从这里进。
+ *  404 = 老服务端没有目录接口,也就没有这一类;别的读不懂的回包 = 不知道。 */
+export function cloudUnitsFromDirectory(res: unknown): UnitFrameCloudRead {
+  const r = (res && typeof res === 'object' ? res : {}) as { status?: unknown; json?: unknown }
+  if (r.status === 401) return { ok: false, code: 'signed_out' }
+  if (r.status === 404) return { ok: true, units: [] }
+  if (r.status !== 200 || !r.json || typeof r.json !== 'object') return { ok: false, code: 'roster_unavailable' }
+  const dir = parseUnitDirectory(r.json)
+  if (!dir || dir.sources.personal === 'unavailable' || dir.incomplete?.personal) return { ok: false, code: 'roster_unavailable' }
+  return { ok: true, units: dir.rows.flatMap((row) => { const webUrl = cloudUnitUrl(row); return webUrl ? [{ id: row.id, webUrl }] : [] }) }
+}
+
 /** url = 渲染层要加载的地址(主进程定;共享行是名册里校验过的 webUrl,自己名下的设备是中转地址)。 */
 export type UnitFrameBindResult = { ok: true; url: string } | { ok: false; code: 'untrusted' | 'not_found' | 'signed_out' | 'roster_unavailable' | 'account_changed' | 'gone' | 'not_enterable' }
 
@@ -131,6 +163,8 @@ export interface UnitFrameBindDeps {
   accountKey: () => string | null
   cloudBase: () => string | null
   readRoster: () => Promise<UnitFrameRosterRead>
+  /** 名册和共享行里都没有时才读(自己的云端 Unit 只在账号的 Unit 目录里);没有这个桥 = 不给。 */
+  readCloudUnits?: () => Promise<UnitFrameCloudRead>
   bind: (binding: UnitFrameBinding) => void
 }
 
@@ -138,7 +172,7 @@ export interface UnitFrameBindDeps {
  * units:bindFrame 的全部判断:发起方不可信 → 拒;id 不过正则 → not_found(名册都不读);
  * 记下发起时的账号与云端 → 读名册(读失败 = 不知道,不绑定)→ 自己名下有 → 按中转绑;
  * 不在自己名下、在共享行里:只认主窗发起、`enter === 'frame'`、webUrl 过校验 → 按这台子域绑(否则 not_enterable);
- * 都没有 → not_found;名册回来时账号 / 云端变了 → account_changed;webview 已经没了 → gone;都过了才绑定。
+ * 都没有、又是主窗发起 → 查自己的云端 Unit(同样过 webUrl 校验,按它的子域绑);还没有 → not_found;名册回来时账号 / 云端变了 → account_changed;webview 已经没了 → gone;都过了才绑定。
  */
 export async function handleUnitFrameBind(unitId: unknown, d: UnitFrameBindDeps): Promise<UnitFrameBindResult> {
   if (!d.trusted) return { ok: false, code: 'untrusted' }
@@ -152,15 +186,24 @@ export async function handleUnitFrameBind(unitId: unknown, d: UnitFrameBindDeps)
   try { roster = await d.readRoster() } catch { return { ok: false, code: 'roster_unavailable' } }
   if (!roster.ok) return { ok: false, code: roster.code === 'signed_out' ? 'signed_out' : 'roster_unavailable' }
   let binding: UnitFrameBinding
+  let ownCloud = false
   if (roster.units.some((u) => u.id === unitId)) {
     binding = { unitId, accountKey: account, cloudBase: cloud }
   } else {
     const s = roster.shared?.find((u) => u.id === unitId)
-    if (!s) return { ok: false, code: 'not_found' }
-    if (!d.fromMain || s.shared.enter !== 'frame') return { ok: false, code: 'not_enterable' }
-    const webUrl = validateSharedWebUrl(s.webUrl, unitId, cloud)
+    let raw: unknown = s?.webUrl
+    if (!s) {
+      if (!d.fromMain || !d.readCloudUnits) return { ok: false, code: 'not_found' }
+      let own: UnitFrameCloudRead
+      try { own = await d.readCloudUnits() } catch { return { ok: false, code: 'roster_unavailable' } }
+      if (!own.ok) return { ok: false, code: own.code === 'signed_out' ? 'signed_out' : 'roster_unavailable' }
+      raw = own.units.find((u) => u.id === unitId)?.webUrl
+      if (!raw) return { ok: false, code: 'not_found' }
+      ownCloud = true
+    } else if (!d.fromMain || s.shared.enter !== 'frame') return { ok: false, code: 'not_enterable' }
+    const webUrl = validateSharedWebUrl(raw, unitId, cloud)
     if (!webUrl) return { ok: false, code: 'not_enterable' }
-    binding = { unitId, accountKey: account, cloudBase: cloud, webUrl }
+    binding = { unitId, accountKey: account, cloudBase: cloud, webUrl, ...(ownCloud ? { ownCloud: true as const } : {}) }
   }
   if (d.generation() !== gen || d.accountKey() !== account || d.cloudBase() !== cloud) return { ok: false, code: 'account_changed' }
   if (!d.guestAlive()) return { ok: false, code: 'gone' }
@@ -172,16 +215,25 @@ export async function handleUnitFrameBind(unitId: unknown, d: UnitFrameBindDeps)
 export function createUnitFrameScope(): {
   bind(webContentsId: number, b: UnitFrameBinding): void
   unbind(webContentsId: number): void
-  get(webContentsId: number | undefined): UnitFrameBinding | undefined
+  get(webContentsId: number | undefined): UnitFrameEntry | undefined
+  /** 标成后台 / 改回来。只有自己的云端 Unit 的网页能标;回 false = 没绑定或不是它。 */
+  setBackground(webContentsId: number, background: boolean): boolean
   /** 全清,并让世代号 +1:在途的绑定申请(读名册期间)回来后作废。 */
   clear(): void
   generation(): number
   size(): number
 } {
-  const m = new Map<number, UnitFrameBinding>()
+  const m = new Map<number, UnitFrameEntry>()
   let gen = 0
   return {
-    bind: (id, b) => { m.set(id, { ...b }) },
+    // 编号和标记不从传进来的绑定里抄:开窗许可会把一张网页的绑定整份交给另一张
+    bind: (id, b) => { m.set(id, { ...b, pageId: b.ownCloud ? randomUUID() : undefined, background: undefined }) },
+    setBackground: (id, background) => {
+      const b = m.get(id)
+      if (!b?.ownCloud) return false
+      b.background = background
+      return true
+    },
     unbind: (id) => { m.delete(id) },
     get: (id) => (typeof id === 'number' ? m.get(id) : undefined),
     clear: () => { m.clear(); gen++ },

@@ -78,6 +78,8 @@ export interface OpenOptions {
   dock?: { newTab?: boolean; split?: boolean; groupId?: string }
   /** Floating Panel 的窗口尺寸。 */
   size?: { width?: number; height?: number; minWidth?: number; minHeight?: number }
+  /** 链接预览卡左上角「来自 …」写什么;缺省 = 打开那一刻在前面的标签页。只在新开一张卡时用得上。 */
+  from?: string
 }
 export type ResolvedLayer = { dock: ViewLocation } | { float: 'desktop' | FloatOpenScope }
 export type OpenFailure = 'unknown-view' | 'unsupported' | 'unavailable' | 'limit'
@@ -494,7 +496,7 @@ export function workspaceOpen(target: OpenTarget, opts: OpenOptions = {}): Promi
     const def = getView(target.type)
     if (!def) return Promise.resolve({ ok: false, reason: 'unknown-view' })
     if (supports(def.forms, 'main') && (mode !== 'preview' || canPreview(target.type))) {
-      return openLinkMode(target, mode, opts.title || displayTitle(target.type))
+      return openLinkMode(target, mode, opts.title || displayTitle(target.type), opts.from)
     }
     if (opts.mode) return Promise.resolve({ ok: false, reason: supports(def.forms, 'main') ? 'unavailable' : 'unsupported' })
   }

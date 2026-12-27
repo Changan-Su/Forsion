@@ -438,7 +438,8 @@ async function main() {
     const marketOpen = await page.locator('[data-mobile-market]').waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)
     check(marketOpen, '「⋯」→ 市场 全屏打开')
     await page.locator(`[data-market-install="${PLUGIN_ID}"]`).first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
-    check(marketQueries.length > 0 && marketQueries.every((q) => q === 'amadeus-plugin'), '市场只请求可装类型(amadeus-plugin)', marketQueries.join(','))
+    // 自动化条目手机上也列出来看(添加要电脑,#1486),所以 automation 也会被请求;其余只许可装类型。
+    check(marketQueries.includes('amadeus-plugin') && marketQueries.every((q) => q === 'amadeus-plugin' || q === 'automation'), '市场只请求可装类型(amadeus-plugin)与只看的自动化(automation)', marketQueries.join(','))
     check(await page.locator('[data-market-scope-hint]').count() > 0, '市场显示「只列本机可装」说明')
     await shot('market-discover')
 

@@ -20,7 +20,7 @@ const withTiers = new URLSearchParams(location.search).has('tiers')
 const withBg = new URLSearchParams(location.search).has('bg')
 // ?unlimited:今日不限 + 带积分余额(11-20:不限那档不画,积分跟在额度里)
 const unlimitedDaily = new URLSearchParams(location.search).has('unlimited')
-applyTheme('lovable', 'cream', 'paper', 'light')
+applyTheme('genesis-2', 'cream', 'paper', 'light')
 const accounts: AuthAccountInfo[] = [
   { id: 'alice', cloudUrl: 'https://example.test', username: 'Alice', active: true },
   { id: 'bob', cloudUrl: 'https://example.test', username: 'Bob', active: false },

@@ -253,7 +253,8 @@ function cellValue(x: unknown): UIValue | undefined {
 /** Rows as the documents read them: {id, field: value}. The row id wins over a field named id. Values that
  * are not text, numbers, true/false, null or lists of text are left out; long text is cut to 1000 characters,
  * lists to 200 items, a record to its first 32 fields.
- * ponytail: rows are not capped; past 200 rows each() hits the list limit and the totals show "—". */
+ * ponytail: rows are not capped; past 200 of a widget's own rows, or 5000 of a table, each() hits the list limit and the totals
+ * show "—". */
 export function uiRecords(rows: readonly UIRecordRow[]): UIValue[] {
   return rows.map(r => {
     const out: { [key: string]: UIValue } = {}
@@ -266,6 +267,49 @@ export function uiRecords(rows: readonly UIRecordRow[]): UIValue[] {
     out.id = r.id
     return out
   })
+}
+
+/** Fields a document reads from its records (`each(records, 'r', r.amount)` → amount), also through a derived value and a
+ *  filtered or sorted list. For matching them to the columns of a table; a computed key (`r[$pick]`) is not seen. */
+export function documentRecordFields(doc: UIDocument): string[] {
+  const scope = documentScope(doc), fields = new Set<string>(), lists = new Set<string>([UI_RECORDS])
+  const isRecords = (n: Node, rows: ReadonlySet<string>): boolean => n.t === 'name' ? lists.has(n.id) && !rows.has(n.id)
+    : n.t === 'call' ? (n.fn === 'filter' || n.fn === 'sortBy') && !!n.args[0] && isRecords(n.args[0], rows)
+    : n.t === 'cond' ? isRecords(n.a, rows) || isRecords(n.b, rows) : false
+  const walk = (n: Node, rows: ReadonlySet<string>): void => {
+    switch (n.t) {
+      case 'lit': case 'name': return
+      case 'list': n.items.forEach(x => walk(x, rows)); return
+      case 'obj': n.entries.forEach(([, x]) => walk(x, rows)); return
+      case 'un': walk(n.a, rows); return
+      case 'bin': walk(n.a, rows); walk(n.b, rows); return
+      case 'cond': walk(n.c, rows); walk(n.a, rows); walk(n.b, rows); return
+      case 'get':
+        if (n.key.t === 'lit' && typeof n.key.v === 'string' && n.key.v !== 'id' &&
+          ((n.a.t === 'name' && rows.has(n.a.id)) || (n.a.t === 'get' && isRecords(n.a.a, rows)))) fields.add(n.key.v)
+        walk(n.a, rows); walk(n.key, rows); return
+      case 'call': {
+        if (!LOOPS.has(n.fn) || n.args.length !== 3) { n.args.forEach(x => walk(x, rows)); return }
+        walk(n.args[0]!, rows)
+        const name = n.args[1]!.t === 'lit' ? String(n.args[1]!.v) : ''
+        const inner = new Set(rows)
+        if (isRecords(n.args[0]!, rows)) inner.add(name); else inner.delete(name)
+        walk(n.args[2]!, inner)
+      }
+    }
+  }
+  const read = (src: string): Node | null => { try { return compileExpr(src, scope) } catch { return null } }
+  for (const d of doc.derived || []) { const n = read(d.expr); if (!n) continue; walk(n, new Set()); if (isRecords(n, new Set())) lists.add(d.id) }
+  // Every other string of the document that is an expression or holds one: reading a plain sentence as an expression fails or finds no fields.
+  const visit = (x: unknown): void => {
+    if (typeof x === 'string') {
+      if (x.length > 20_000 || !(x.includes('(') || x.includes('{{') || x.includes('['))) return
+      for (const src of x.includes('{{') ? interpolationSources(x) : [x]) { const n = read(src); if (n) walk(n, new Set()) }
+    } else if (Array.isArray(x)) x.forEach(visit)
+    else if (x && typeof x === 'object') Object.values(x).forEach(visit)
+  }
+  visit((doc as { blocks?: unknown }).blocks)
+  return [...fields]
 }
 
 // ── static check ──
@@ -324,11 +368,26 @@ export type ExprEnv = {
   name(id: string): UIValue
   locale: 'zh' | 'en'
   budget: { steps: number }
+  /** records come from a user's table (contracts/widgetLink.ts): the number of its rows. Real tables have blank cells and
+   *  more rows than a card writes itself, so a blank number is skipped instead of failing everything computed from it, and
+   *  lists may be as long as the table (to TABLE_RECORDS_MAX). */
+  table?: number
 }
+/** The value of a field whose column is no longer in the table. Shown as a dash; anything that would compute or compare with
+ *  it fails, so a total never quietly leaves it out. The invisible second character keeps it apart from a dash the user typed. */
+export const MISSING_FIELD = '\u2014\u2060'
+export const TABLE_RECORDS_MAX = 5000
+const AGGREGATES = new Set(['sum', 'avg', 'min', 'max'])
+const NUMERIC = new Set(['round', 'floor', 'ceil', 'abs', 'clamp', 'pow', 'percent', 'format'])
 export function evaluate(root: Node, env: ExprEnv): UIValue {
   // Work proportional to a value's size (comparing, joining, summing it) is charged to the same budget.
-  const charge = (n: number): void => { if ((env.budget.steps += n) > EXPR_LIMITS.steps) throw new Error('too much computation') }
+  const steps = EXPR_LIMITS.steps + 400 * Math.min(env.table ?? 0, TABLE_RECORDS_MAX)
+  const longest = Math.max(EXPR_LIMITS.list, Math.min(env.table ?? 0, TABLE_RECORDS_MAX))
+  const charge = (n: number): void => { if ((env.budget.steps += n) > steps) throw new Error('too much computation') }
   const weighs = (x: UIValue): number => x !== null && typeof x === 'object' ? uiWeight(x) : 0
+  const missing = (x: UIValue): boolean => env.table !== undefined && x === MISSING_FIELD
+  /** A condition on a column that is gone is neither true nor false. */
+  const holds = (x: UIValue): boolean => { if (missing(x)) throw new Error('a column this reads is no longer in the table'); return truthy(x) }
   const ev: Ev = (n, locals) => {
     charge(1)
     switch (n.t) {
@@ -336,8 +395,8 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
       case 'name': return locals?.has(n.id) ? locals.get(n.id)! : env.name(n.id)
       case 'list': return sized(n.items.map(x => ev(x, locals)))
       case 'obj': return sized(Object.fromEntries(n.entries.map(([k, x]) => [k, ev(x, locals)])))
-      case 'un': { const a = ev(n.a, locals); return n.op === '-' ? -num(a) : !truthy(a) }
-      case 'cond': return truthy(ev(n.c, locals)) ? ev(n.a, locals) : ev(n.b, locals)
+      case 'un': { const a = ev(n.a, locals); return n.op === '-' ? -num(a) : !holds(a) }
+      case 'cond': { const c = ev(n.c, locals); return missing(c) ? c : truthy(c) ? ev(n.a, locals) : ev(n.b, locals) }
       case 'get': {
         const a = ev(n.a, locals), key = ev(n.key, locals)
         if (Array.isArray(a)) {
@@ -348,9 +407,17 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
         throw new Error(`no field ${uiText(key)} on ${kind(a)}`)
       }
       case 'bin': {
-        if (n.op === 'and') return truthy(ev(n.a, locals)) && truthy(ev(n.b, locals))
-        if (n.op === 'or') return truthy(ev(n.a, locals)) || truthy(ev(n.b, locals))
+        if (n.op === 'and') return holds(ev(n.a, locals)) && holds(ev(n.b, locals))
+        if (n.op === 'or') return holds(ev(n.a, locals)) || holds(ev(n.b, locals))
         const a = ev(n.a, locals), b = ev(n.b, locals)
+        if (env.table !== undefined) {
+          const math = '-*/%'.includes(n.op) || (n.op === '+' && typeof a !== 'string' && typeof b !== 'string' && !Array.isArray(a) && !Array.isArray(b))
+          if (a === MISSING_FIELD || b === MISSING_FIELD) {
+            if ('-*/%+'.includes(n.op)) return MISSING_FIELD
+            throw new Error('a column this reads is no longer in the table')
+          }
+          if (a === null || b === null) { if (math) return null; if (n.op.startsWith('<') || n.op.startsWith('>')) return false }
+        }
         switch (n.op) {
           case '==': charge(weighs(a) + weighs(b)); return sameValue(a, b)
           case '!=': charge(weighs(a) + weighs(b)); return !sameValue(a, b)
@@ -374,13 +441,29 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
           const items = list(ev(n.args[0], locals)), name = (n.args[1] as { v: string }).v
           const scope = new Map(locals)
           const per = (x: UIValue): UIValue => { scope.set(name, x); return ev(n.args[2], scope) }
-          if (n.fn === 'each') return sized(items.map(per))
-          if (n.fn === 'filter') return items.filter(x => truthy(per(x)))
+          if (n.fn === 'each') {
+            const out = items.map(per)
+            if (out.length <= EXPR_LIMITS.list) return sized(out)
+            if (out.length > longest) throw new Error(`list longer than ${longest} items`)
+            return out
+          }
+          if (n.fn === 'filter') return items.filter(x => holds(per(x)))
           const keys = items.map(per)
+          if (keys.some(missing)) throw new Error('a column this reads is no longer in the table')
           if (!keys.every(k => typeof k === 'number') && !keys.every(k => typeof k === 'string')) throw new Error('sortBy keys must be all numbers or all text')
           return items.map((x, i) => [x, keys[i]] as const).sort((a, b) => a[1]! < b[1]! ? -1 : a[1]! > b[1]! ? 1 : 0).map(([x]) => x)
         }
-        const args = n.args.map(x => ev(x, locals))
+        let args = n.args.map(x => ev(x, locals))
+        if (env.table !== undefined) {
+          if (AGGREGATES.has(n.fn)) {
+            const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : null
+            if ((flat ?? args).includes(MISSING_FIELD)) throw new Error('a column this reads is no longer in the table')
+            args = flat ? [flat.filter(x => x !== null)] : args.filter(x => x !== null)
+          } else if (NUMERIC.has(n.fn)) {
+            if (args.includes(MISSING_FIELD)) return MISSING_FIELD
+            if (args[0] === null) return null
+          } else if (n.fn === 'includes' && args.some(missing)) throw new Error('a column this reads is no longer in the table')
+        }
         charge(args.reduce((w: number, a) => w + weighs(a) * (n.fn === 'includes' ? 2 : 1), 0))
         return FNS.get(n.fn)!.run(args, env.locale)
       }
@@ -429,13 +512,13 @@ export function documentScope(doc: Pick<UIDocument, 'inputs' | 'state' | 'derive
 /** Values for one render: inputs as the user set them, state as stored, derived computed lazily once.
  * One step budget covers the whole render. records: the widget's data.db rows when the host has them
  * (bound: they win over a declared records); undefined = not bound, a declared records reads as before. */
-export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): DocumentEnv {
+export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[], table = false): DocumentEnv {
   const scope = documentScope(doc)
   const derived = new Map((doc.derived || []).map(d => [d.id, d.expr]))
   const memo = new Map<string, UICell>(), busy = new Set<string>()
   let list: UIValue[] | undefined // 一次渲染一份:uiWeight 的缓存和比较都按对象算
   const env: DocumentEnv = {
-    locale, budget: { steps: 0 },
+    locale, budget: { steps: 0 }, ...(table && records ? { table: records.length } : {}),
     name: id => {
       if (id === UI_RECORDS && records) return (list ??= uiRecords(records))
       if (Object.hasOwn(inputs, id)) return inputs[id]
@@ -458,7 +541,11 @@ export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'
       try { return { ok: true, value: evaluate(compileExpr(src, scope), env) } } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) } }
     },
     text: src => {
-      if (src.includes('{{')) return src.replace(SLOT, (_, inner: string) => env.text(inner.trim()))
+      if (src.includes('{{')) {
+        const said: string[] = [], out = src.replace(SLOT, (_, inner: string) => { said.push(env.text(inner.trim())); return said[said.length - 1] })
+        // A linked card whose column is gone: the unit goes with the number, "—" rather than "¥—".
+        return env.table !== undefined && said.length === 1 && said[0].startsWith('—') && out.length - said[0].length <= 3 ? '—' : out
+      }
       const c = env.cell(src)
       if (!c.ok) return '—'
       try { return uiText(c.value) } catch { return '—' }
@@ -473,9 +560,9 @@ export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'
 }
 
 /** A table block's rows: a list of rows, each a list with one cell per column (a bare value fills a one-column row). */
-export function uiTableRows(value: UIValue, columns: number): string[][] {
+export function uiTableRows(value: UIValue, columns: number, most: number = EXPR_LIMITS.rows): string[][] {
   const rows = list(value)
-  if (rows.length > EXPR_LIMITS.rows) throw new Error(`more than ${EXPR_LIMITS.rows} rows`)
+  if (rows.length > most) throw new Error(`more than ${most} rows`)
   return rows.map((row, i) => {
     const cells = Array.isArray(row) ? row : [row]
     if (cells.length !== columns) throw new Error(`row ${i + 1} has ${cells.length} cells for ${columns} columns`)
@@ -500,10 +587,10 @@ export function uiChartRows(value: UIValue): { label: string; value: number }[] 
  * any failing step throws and the caller keeps the old state. records: as in documentEnv.
  * ponytail: with records bound, a step targeting a declared records state still writes that state, but
  * records keeps reading the rows; the button looks like it does nothing. */
-export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): Map<string, UIValue> {
+export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[], table = false): Map<string, UIValue> {
   const next = new Map(vars), initial = new Map((doc.state || []).map(s => [s.id, s.initial]))
   for (const step of steps) {
-    const env = documentEnv(doc, inputs, next, locale, records)
+    const env = documentEnv(doc, inputs, next, locale, records, table)
     const value = (src: string): UIValue => { const c = env.cell(src); if (!c.ok) throw new Error(c.error); return c.value }
     const target = 'set' in step ? step.set : 'toggle' in step ? step.toggle : 'append' in step ? step.append : 'remove' in step ? step.remove : step.reset
     const current = next.get(target) ?? null

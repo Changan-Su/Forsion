@@ -35,3 +35,11 @@
 .t2-taskcard-actions > button.is-current:disabled { opacity: 1; color: var(--text-faint); }
 .t2-taskcard-actions > button:disabled { opacity: 0.45; cursor: default; }
 .ibx-prop-err { color: var(--danger, var(--warning)); overflow-wrap: anywhere; }
+
+.ibx-point .ibx-prop-status { white-space: normal; }
+.ibx-point > p { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.ibx-point > code {
+  display: block; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light);
+  font: var(--ui-font-meta)/var(--ui-line-meta) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ibx-point > code + p { font-size: var(--ui-font-caption); line-height: 1.55; }

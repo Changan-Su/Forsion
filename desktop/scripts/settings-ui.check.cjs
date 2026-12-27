@@ -41,9 +41,9 @@ function check(name, ok, detail) {
 
 const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
-// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Genesis 2.0 / Soft)。
+// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 两个随包内置的语言包(Genesis 2.0 / Soft)。
 // 任意用户主题天然管不到。
-const LANGS = ['lovable', 'genesis-2', 'soft']
+const LANGS = ['genesis-2', 'soft']
 const CSS = [
   read('styles/base.css'),
   read('theme/skins.css'),
@@ -284,7 +284,7 @@ function surfaceUnder(el) {
   //    控件的边线之所以改走 --overlay-*,图的就是「不管主题给什么 --border,控件永远相对表面」。
   //    这里塞一个把 --border 设成纯黑的假主题:控件必须照样站对边。少了这条,把控件改回 --border
   //    在自家主题下照样全绿 —— 那这条设计规则就等于没被钉住。 ══
-  await setTheme('lovable', 'cream', 'dark', null)
+  await setTheme('genesis-2', 'cream', 'dark', null)
   await p.addStyleTag({ content: ':root { --border: #050505 !important; }' })
   const hostile = await probeBorders(CONTROL_TARGETS)
   const hostileBad = Object.entries(hostile).filter(([, v]) => v.dl <= 0).map(([k, v]) => `${k}(Δlum=${v.dl.toFixed(4)})`)
@@ -296,7 +296,7 @@ function surfaceUnder(el) {
   const themedBad = []
   for (const skin of SKINS) {
     for (const mode of ['light', 'dark']) {
-      await setTheme('lovable', skin, mode, null)
+      await setTheme('genesis-2', skin, mode, null)
       const v = (await probeBorders([['borderOnOverlay', '.probe-themed-border > span', 'borderTopColor']])).borderOnOverlay
       if (mode === 'dark' ? v.dl <= 0 : v.dl >= 0) themedBad.push(`${skin}/${mode}(Δlum=${v.dl.toFixed(4)})`)
     }

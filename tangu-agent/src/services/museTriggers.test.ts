@@ -188,7 +188,10 @@ describe('validateTriggerInput', () => {
   });
 
   it('at/every/daily_at:定时类 cooldown 强制 0;every 下限 15m;agent 动作 every 下限 1h', () => {
-    const at = validateTriggerInput({ desc: 'a', cond_type: 'at', datetime: new Date(Date.now() + 3600_000).toISOString().slice(0, 16) });
+    const inAnHour = new Date(Date.now() + 3600_000);
+    // datetime 按本地时间解析:先减掉时区偏移再取 ISO 串,否则在 UTC 以东的时区这一刻已经过去
+    const localIso = new Date(inAnHour.getTime() - inAnHour.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    const at = validateTriggerInput({ desc: 'a', cond_type: 'at', datetime: localIso });
     expect(at.ok && at.value.cooldownHours).toBe(0);
     const daily = validateTriggerInput({ desc: 'a', cond_type: 'daily_at', time: '08:00', cooldown_hours: 24 });
     expect(daily.ok && daily.value.cooldownHours).toBe(0); // daily_at 每日钉锚,cooldown 会把"每天"吞成隔天

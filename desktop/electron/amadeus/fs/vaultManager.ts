@@ -1,14 +1,19 @@
 // Owns the filesystem and the vault security boundary: path clamping, atomic writes,
 // page discovery, and a self-write ledger so the watcher can ignore our own writes.
 
-import { constants as fsConstants, promises as fs, lstatSync } from 'node:fs'
+import { promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
+import type { TrashEntry } from '@amadeus-shared/ipc'
+import { trashedTable } from '@amadeus-shared/db/trashedTable'
+import { isTrashRecord, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
+import { BareAttachmentIndex } from './bareAttachmentIndex'
 import { vaultRel } from './vaultRel'
+import { publishNew } from './publishNew'
 import { renameAtomic, writeFileDurable } from './renameAtomic'
 
 export interface VaultManagerHost {
@@ -17,6 +22,9 @@ export interface VaultManagerHost {
   /** Network-facing local hosts must reject symlinks as well as lexical traversal. */
   strictPaths?: boolean
 }
+
+/** Runs before a move touches the disk. The move waits for it, then calls the returned release exactly once. */
+type BeforeMoveHook = (from: string, to: string) => (() => void) | undefined | Promise<(() => void) | undefined>
 
 /** 自写账本里的一笔。对象本身就是凭据:同一路径每写一次换一个。 */
 export type SelfWrite = { readonly fingerprint: string; readonly generation: number }
@@ -33,6 +41,7 @@ export function bareAttachmentKey(ref: string): string | null {
 
 export class VaultManager {
   constructor(private readonly host: VaultManagerHost = {}) {}
+  readonly bareAttachments = new BareAttachmentIndex()
   private root: string | null = null
   private counter = 0
   private rootGeneration = 0
@@ -44,7 +53,7 @@ export class VaultManager {
   private pluginExts: string[] = []
   /** 应用侧写盘钩子(云同步推送触发):自写走台账不进 watcher,同步引擎靠它感知应用内改动。 */
   private onMutate: ((rel: string, kind: 'write' | 'remove') => void) | null = null
-  private onBeforeMove: ((from: string, to: string) => (() => void) | undefined) | null = null
+  private onBeforeMove: BeforeMoveHook | null = null
   private moveQueue: Promise<void> = Promise.resolve()
   private migrationQueue: Promise<unknown> = Promise.resolve()
   private migrationActive = false
@@ -80,7 +89,7 @@ export class VaultManager {
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
     onMove: (fromRel: string, toRel: string, kind?: 'file' | 'folder') => void | Promise<void>,
-    onBeforeMove?: (from: string, to: string) => (() => void) | undefined,
+    onBeforeMove?: BeforeMoveHook,
   ): void {
     this.onMutate = onMutate
     this.onMove = onMove
@@ -88,9 +97,10 @@ export class VaultManager {
   }
 
   private emitMutate(abs: string, kind: 'write' | 'remove'): void {
-    if (!this.onMutate || !this.root) return
+    if (!this.root) return
     const rel = path.relative(this.root, abs)
-    if (rel && !rel.startsWith('..')) this.onMutate(rel, kind)
+    if (!rel.split(path.sep).some(part => part.startsWith('.') || part === 'node_modules')) this.bareAttachments.invalidate()
+    if (rel && !rel.startsWith('..')) this.onMutate?.(rel, kind)
   }
 
   /** Notify sync after verified exclusive migration copies. */
@@ -101,7 +111,11 @@ export class VaultManager {
   }
 
   setRoot(p: string | null): void {
-    if (this.root !== p) { this.rootGeneration++; this.lastWritten.clear() }
+    if (this.root !== p) {
+      this.rootGeneration++
+      this.lastWritten.clear()
+      this.bareAttachments.invalidate()
+    }
     this.root = p
   }
 
@@ -303,14 +317,8 @@ export class VaultManager {
     const handle = await fs.open(tmp, 'wx')
     try {
       try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
-      try { await fs.link(tmp, abs) }
-      catch (e) {
-        const code = (e as NodeJS.ErrnoException)?.code
-        if (code === 'EEXIST') return false
-        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e
-        try { await fs.copyFile(tmp, abs, fsConstants.COPYFILE_EXCL) }
-        catch (e2) { if ((e2 as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e2 }
-      }
+      try { await publishNew(tmp, abs) }
+      catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e }
     } finally { await fs.rm(tmp, { force: true }).catch(() => {}) }
     if (this.root) this.host.logActivity?.('file.create', { f: path.relative(this.root, abs), b: bytes.byteLength })
     this.emitMutate(abs, 'write')
@@ -398,19 +406,20 @@ export class VaultManager {
   /** Resolve an attachment ref (page-relative path OR bare basename) to an absolute path, vault-clamped. */
   async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
     const root = this.requireRoot()
+    // Standalone views and CAS rereads pass the resolved path twice. That is a file
+    // identity, not a reference: take it literally, and never fall back to a
+    // same-named file elsewhere, whose path would then become the write target.
+    if (pagePath && pagePath.replace(/\\/g, '/') === ref.replace(/\\/g, '/')) {
+      return this.checkedAttachment(root, path.resolve(root, ref))
+    }
     const r = ref.replace(/^<|>$/g, '').trim()
     // 文件名可含裸 '%'(如 "100% done.png"),decodeURIComponent 会抛 → 原样回退。
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
     const key = bareAttachmentKey(ref)
     if (key === null) {
-      // Standalone views and CAS rereads pass the resolved path twice. This is
-      // an exact vault identity, even when A/A/file also happens to exist.
-      const pageDirAbs = pagePath.replace(/\\/g, '/') === r.replace(/\\/g, '/')
-        ? root : path.resolve(root, path.dirname(pagePath))
-      abs = path.resolve(pageDirAbs, safeDecode(r))
-      // 页相对解析落空 → 回退按 vault 根解析:dbAggregateStore/独立 db 视图传的是完整 vault 相对路径
-      // (pagePath=dbPath 时页相对会双拼目录,子文件夹 .db 曾因此静默 missing)。
+      abs = path.resolve(root, path.dirname(pagePath), safeDecode(r))
+      // 页相对解析落空 → 回退按 vault 根解析:笔记里也会写完整 vault 相对路径。
       try {
         await fs.access(abs)
       } catch {
@@ -443,7 +452,7 @@ export class VaultManager {
   private async uniqueName(absDir: string, name: string): Promise<string> {
     const lower = name.toLowerCase()
     // 最长匹配优先:`.excalidraw.md` 与 `.md` 同时命中时要取长的那个。
-    const composite = ['.excalidraw.md', ...this.pluginExts]
+    const composite = ['.excalidraw.md', '.notebook.md', ...this.pluginExts]
       .filter((s) => lower.endsWith(s))
       .sort((a, b) => b.length - a.length)[0]
     const ext = composite ?? path.extname(name)
@@ -513,7 +522,8 @@ export class VaultManager {
 
   /** Create a folder (recursive). */
   async makeDir(rel: string): Promise<void> {
-    await fs.mkdir(this.resolveInVault(rel), { recursive: true })
+    const created = await fs.mkdir(this.resolveInVault(rel), { recursive: true })
+    if (created) this.bareAttachments.invalidate()
   }
 
   /** Move/rename a file or folder within the vault (both ends clamped). */
@@ -544,9 +554,13 @@ export class VaultManager {
     }
     await fs.mkdir(path.dirname(dstAbs), { recursive: true })
     const movedKind = (await fs.stat(srcAbs)).isDirectory() ? 'folder' : 'file'
-    const finishMove = this.onBeforeMove?.(srcRel, dstRel)
+    const wasFree = !(await this.pathExists(dstRel))
+    const finishMove = await this.onBeforeMove?.(srcRel, dstRel)
     try {
+    // The hook may write to disk first. Another program can take the target name during that time.
+    if ((collisionMessage || wasFree) && !caseAlias && await this.pathExists(dstRel)) throw new Error(collisionMessage ?? 'Name conflict')
     await fs.rename(srcAbs, dstAbs)
+    this.bareAttachments.invalidate()
     this.forgetTree(srcAbs)
     if (this.onMove && this.root) {
       const from = path.relative(this.root, srcAbs)
@@ -556,7 +570,10 @@ export class VaultManager {
         catch (error) {
           // The local registration failed before cloud mutation was queued.
           // Restore the source so the renderer can safely keep its old path.
-          if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
+          if (caseAlias || !(await this.pathExists(srcRel))) {
+            await fs.rename(dstAbs, srcAbs)
+            this.bareAttachments.invalidate()
+          }
           throw error
         }
       }
@@ -664,11 +681,11 @@ export class VaultManager {
     this.emitMutate(srcAbs, 'remove')
   }
 
-  listTrash(): Promise<Array<{ name: string; original: string; deletedAt: number; dir: boolean }>> {
+  listTrash(): Promise<TrashEntry[]> {
     return this.trashTransaction(() => this.performListTrash())
   }
 
-  private async performListTrash(): Promise<Array<{ name: string; original: string; deletedAt: number; dir: boolean }>> {
+  private async performListTrash(): Promise<TrashEntry[]> {
     let entries
     try {
       entries = await fs.readdir(this.trashDir(), { withFileTypes: true })
@@ -676,11 +693,11 @@ export class VaultManager {
       return []
     }
     const meta = await this.readTrashMeta()
-    const out: Array<{ name: string; original: string; deletedAt: number; dir: boolean }> = []
+    const out: TrashEntry[] = []
     for (const e of entries) {
       if (e.name.startsWith('.meta.json')) continue
       // 无 meta 的孤儿(外部塞进来的)也可见可恢复,原位视为 vault 根同名
-      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory() })
+      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory(), ...(await trashedTable(e.name, () => fs.readFile(this.trashItemAbs(e.name), 'utf8'))) })
     }
     out.sort((a, b) => b.deletedAt - a.deletedAt)
     return out
@@ -708,6 +725,7 @@ export class VaultManager {
     const dstAbs = this.resolveInVault(dstRel)
     await fs.mkdir(path.dirname(dstAbs), { recursive: true })
     await fs.rename(srcAbs, dstAbs)
+    this.bareAttachments.invalidate()
     delete meta[name]
     await this.writeTrashMeta(meta)
     this.emitMutate(dstAbs, 'write')
@@ -729,6 +747,37 @@ export class VaultManager {
   /** 清空回收站。 */
   emptyTrash(): Promise<void> {
     return this.trashTransaction(() => fs.rm(this.trashDir(), { recursive: true, force: true }))
+  }
+
+  /** 删掉到期的条目,返回删了几条。只认账本里有删除时间的:没有记录的文件可能是 Obsidian 等别的应用放进来的,不知道放了多久,不碰。
+   *  账本读不出就抛,这一轮什么都不删。`.trash` 是软链也不删:那是别处的目录。
+   *  policy 轮到它时才读:排队期间用户可能刚改成「从不」。 */
+  purgeExpiredTrash(readPolicy: () => Promise<TrashPolicy | null>, expectedRoot: string, now = Date.now()): Promise<number> {
+    return this.trashTransaction(async () => {
+      if (this.root !== expectedRoot) return 0
+      const dir = this.trashDir() // 先定下目录:中途换了库也不会按名字删到另一个库里
+      if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) return 0
+      const present = new Set(await fs.readdir(dir))
+      const meta = await this.readTrashMeta()
+      const policy = await readPolicy()
+      if (!policy?.days || Array.isArray(meta)) return 0
+      let removed = 0
+      let changed = false
+      for (const [name, rec] of Object.entries(meta)) {
+        if (this.root !== expectedRoot) return removed
+        if (!isTrashRecord(rec)) continue
+        // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
+        if (!present.has(name)) { delete meta[name]; changed = true; continue }
+        const at = trashExpiry(rec.deletedAt, policy)
+        if (at === null || now < at || name.startsWith('.meta.json') || path.basename(name) !== name) continue
+        try { await fs.rm(path.join(dir, name), { recursive: true, force: true }) } catch { continue } // 被占用:下一轮再删
+        delete meta[name]
+        changed = true
+        removed++
+      }
+      if (changed && this.root === expectedRoot) await this.writeTrashMeta(meta)
+      return removed
+    })
   }
 
   /** A CompilerIO bound to a page's folder (paths are relative to that folder). */

@@ -6,8 +6,9 @@
  *     engine | engine/… | engine?… | unit/remote-access | unit/remote-access/request
  *   `unit/mcp*` 永远不带(方案 §6.2-7);`unit/hostfile` 等设备辅助面照旧匿名直发(P0 现状)。
  *
- * ⚠️ 原生侧 `RelayPaths.check`(mobile/android/app/src/main/java/com/forsion/tangu/RelayPaths.java)是同一套规则,
- *    两侧共用一张用例表 `mobile/android/app/src/test/resources/relay-paths.json`(node 与 JVM 各跑一遍)。改一边必须改另一边。
+ * ⚠️ 原生侧 `RelayPaths.check`(mobile/android/app/src/main/java/com/forsion/tangu/RelayPaths.java)与 iOS 的
+ *    `mobile/ios/App/App/Native/Unit/Core/RelayPaths.swift` 是同一套规则,共用一张用例表
+ *    `mobile/android/app/src/test/resources/relay-paths.json`(node、JVM、swift test 各跑一遍)。改一处必须三处一起改。
  *
  * 三种结果:
  *   - relay:交给原生中继(原生只往构建期烤死的 apiBase 发,JS 改不了主机);

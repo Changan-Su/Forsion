@@ -39,7 +39,6 @@ async function main() {
     await main.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
 
     const cases = [
-      { lang: 'lovable', mode: 'light', radius: '12px', name: 'genesis-light' },
       { lang: 'soft', mode: 'light', radius: '14px', name: 'soft-light' },
       { lang: 'soft', mode: 'dark', radius: '14px', name: 'soft-dark' },
       { lang: 'genesis-2', mode: 'dark', palette: 'genesis2', radius: '12px', name: 'genesis2-dark' },
@@ -100,7 +99,7 @@ async function main() {
     await settings.locator('.settings-nav-list button').filter({ hasText: '外观' }).click()
     await settings.locator('.settings-theme-language .theme-card').first().waitFor()
     const names = await settings.locator('.settings-theme-language .theme-name').allTextContents()
-    check('retired Zhi and Glass languages absent; Genesis, Genesis 2.0 and Soft available', names.includes('Genesis') && names.includes('Genesis 2.0') && names.includes('Soft') && !names.includes('Glass') && !names.includes('知'), names)
+    check('retired Genesis 1.0, Zhi and Glass languages absent; Genesis 2.0 and Soft available', !names.includes('Genesis') && names.includes('Genesis 2.0') && names.includes('Soft') && !names.includes('Glass') && !names.includes('知'), names)
     check('legacy blue palette is named Mist', (await settings.locator('.settings-theme-palette').innerText()).includes('雾蓝'))
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
 

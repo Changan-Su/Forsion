@@ -52,6 +52,8 @@ const sent = new Map<string, Set<SketchReceiptPhase>>()
 const early = new Map<string, SketchReceiptDetails>()
 /** 还没发出去的 cancelled:callId → 定时器。 */
 const cancels = new Map<string, ReturnType<typeof setTimeout>>()
+// An edit can be waiting for its HTML before any iframe exists. Two panels may show the same call.
+const editViews = new Map<string, Set<symbol>>()
 const dropCancel = (callId: string): void => {
   const t = cancels.get(callId)
   if (t !== undefined) { clearTimeout(t); cancels.delete(callId) }
@@ -83,14 +85,49 @@ function emit(run: LiveSketchRun, callId: string, phase: SketchReceiptPhase, det
 }
 
 /** tool_result 到达、这条 run 归本窗口:这张卡从此回报。 */
-export function markLiveSketch(callId: string, run: LiveSketchRun): void {
+export function markLiveSketch(callId: string, run: LiveSketchRun, savedEdit = false): void {
   if (!callId || !run.runId || live.has(callId)) return
   live.set(callId, run)
+  // The user may have left before the tool result arrived. A mounted view takes over this pending receipt.
+  if (savedEdit && !editViews.has(callId)) reportSketchReceipt(callId, 'cancelled')
   const visible = early.get(callId)
   if (visible) {
     early.delete(callId)
     emit(run, callId, 'first-visible', visible, true)
   }
+}
+
+/** Track the whole edit, including the read before SketchFrame mounts. */
+export function watchSketchEdit(key: string, superseded: boolean): (() => void) | undefined {
+  if (settled(key)) return
+  if (superseded) { cancelIfGone(key); return }
+  // Subscribing can precede markLiveSketch when React flushes the store change synchronously.
+  const views = editViews.get(key) ?? new Set<symbol>()
+  const view = Symbol()
+  views.add(view)
+  editViews.set(key, views)
+  dropCancel(key)
+  return () => {
+    if (!views.delete(view) || views.size || editViews.get(key) !== views) return
+    editViews.delete(key)
+    cancelIfGone(key)
+  }
+}
+
+function cancelIfGone(key: string): void {
+  const run = live.get(key)
+  if (!run || settled(key)) return
+  // React can replace a view within one commit, including during Strict Mode's effect replay.
+  queueMicrotask(() => {
+    if (live.get(key) !== run || editViews.has(key) || settled(key)) return
+    dropCancel(key)
+    emit(run, key, 'cancelled', {})
+  })
+}
+
+function settled(key: string): boolean {
+  const phases = sent.get(key)
+  return !!phases && [...phases].some(phase => TERMINAL.has(phase))
 }
 
 /** run 收尾:它名下的卡不再回报(引擎那头也已经关了,再发只会拿 410)。 */
@@ -99,6 +136,7 @@ export function forgetSketchRun(runId: string): void {
     if (run.runId !== runId) continue
     live.delete(callId)
     sent.delete(callId)
+    editViews.delete(callId)
     dropCancel(callId)
   }
 }
@@ -108,6 +146,7 @@ export function reportSketchReceipt(callId: string, phase: SketchReceiptPhase, d
   if (!callId) return // 卡没有所属消息(笔记里的块、没给 stateScope):不是对话里的直播卡
   const run = live.get(callId)
   if (run && phase === 'cancelled') {
+    if (editViews.has(callId) || settled(callId)) return
     if (!cancels.has(callId)) cancels.set(callId, setTimeout(() => { cancels.delete(callId); const r = live.get(callId); if (r) emit(r, callId, 'cancelled', details) }, CANCEL_DELAY_MS))
     return
   }
@@ -124,6 +163,7 @@ export function resetSketchReceiptsForTest(): void {
   sink = null
   for (const t of cancels.values()) clearTimeout(t)
   cancels.clear()
+  editViews.clear()
   live.clear()
   sent.clear()
   early.clear()

@@ -10,7 +10,8 @@ import { multiAccountToolAllowed } from './multiAccountTools.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
 import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
-import { presetOf } from '../core/presetTable.js';
+import { DIRECT_CHAT_FACE, presetOf } from '../core/presetTable.js';
+import { WORKSPACE_TOOLS } from '../workspace/runs.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
@@ -117,7 +118,7 @@ export function isMcpDeferred(t: Pick<LoadedMcpTool, 'deferLoading'>): boolean {
 export function visibleMcpTools(ctx: ToolContext, taken: ReadonlySet<string>): LoadedMcpTool[] {
   if (!ctx.mcpTools?.size) return [];
   if (standInOf(ctx)) return []; // 分身不给 MCP(第一期:连「通道驱动插件自带的 MCP」也不给,见 services/accessDomain)
-  if (!presetOf(ctx.preset).externalTools || isHostSandboxRestricted(ctx)) return [];
+  if (!presetOf(ctx.preset).externalTools || ctx.modeFace || isHostSandboxRestricted(ctx)) return []; // 插件模式不给 MCP
   const out: LoadedMcpTool[] = [];
   for (const t of ctx.mcpTools.values()) {
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -147,6 +148,8 @@ export function isDeferredIn(ctx: ToolContext, name: string, deferred?: boolean)
   // 而不是可恢复的报错,发现不了就不会去 load。
   // ponytail: 上限=一个工具名。别在这儿续名单 —— 其余按需工具走 load_tools 那条通道即可。
   if (name === 'read_document' && (ctx.subAgentDepth || 0) >= 1) return false;
+  // 插件模式:声明点名的宿主工具一律常驻。工具面已收窄成那几件,再按需加载只会让点名的工具取不到(load_tools 不一定在面里)。
+  if (ctx.modeFace?.host.has(name)) return false;
   return !!deferred || presetOf(ctx.preset).toolFace.deferred.has(name) || (!!ctx.shelvedTools?.has(name) && isShelvable(name));
 }
 
@@ -504,6 +507,11 @@ export function listToolProviders(): ToolProvider[] {
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
 export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean; addon?: ToolAddonAttribution }
 
+/** Outside the Agent's strict tool list. What the owner's workspace grant adds is explicit and newer than that list, so the list does not take it away. */
+export function outsideStrictList(ctx: ToolContext, name: string): boolean {
+  return !!ctx.toolsStrict && !ctx.toolsList?.includes(name) && !(standInOf(ctx)?.workspace && WORKSPACE_TOOLS.has(name));
+}
+
 function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
   sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
   sources?.clear();
@@ -526,6 +534,7 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     if (hasDeferred) builtins = [...builtins, 'load_tools'];
   }
   const out = new Map<string, ToolDef>();
+  const external = new Set<string>(); // out 里现在这件来自插件或 app(同名后来的会盖掉前面的)
   const standIn = standInOf(ctx);
   // 拓展也让给本次会话自带的工具(自定义工具、profile 自带的 provider):它们不在全局计划里,按本次上下文再让一次。
   // 只在有拓展 provider 时才算(addonPlanScope 只在那时存在)。
@@ -544,7 +553,7 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     // 全经本函数,一处拒=四处都没有。放在 deferBypass 之前(Muse/自动化的子代理也一样拒)。
     if (isSubAgentDenied(ctx, t.name)) return;
     if (ctx.coreToolsOnly && (!isBuiltin || fromPlugin)) return;
-    if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) return;
+    if (outsideStrictList(ctx, t.name)) return;
     // 远程污点 run 缺省不装 Computer Use(设备能力方案 §4.7 / §6.4-5):驱动它的人不在这台电脑前,而 CU 的观察类动作
     // (看屏幕、读任意窗口的文字)在 auto-edit 上限下不过审批。按 runId 现取 —— 起跑后被远端 steer 染上的 run,
     // 执行侧按名解析也经这里(registry.executeTool),工具随即变成未知工具。
@@ -562,6 +571,14 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     if (ctx.planMode && !PLAN_MODE_TOOLS.has(t.name) && !((ctx as any).muse && (t.name === 'remember' || t.name === 'delegate'))) return;
     // 会话设置「不开子会话」(11-23):开子会话的两条路都拿掉 —— 只写在提示词里模型守不住(第二轮 dogfood 明令禁止仍开了一个)。
     if (ctx.noChildSessions && CHILD_SESSION_TOOLS.has(t.name)) return;
+    // 插件模式的工具面(只能收窄):宿主工具只认核心 provider 上点名的,插件工具只认这个插件自己登记、点名的。
+    // 按来源认,不按名字:别的插件 / app 工具同名顶替、带能力的工具、MCP、自定义工具一律不进。
+    if (ctx.modeFace) {
+      const mf = ctx.modeFace;
+      const hostOk = isBuiltin && !fromPlugin && mf.host.has(t.name);
+      const ownOk = isBuiltin && fromPlugin && !provider.addon && ownerPlugin === mf.plugin && mf.own.has(t.name);
+      if (!hostOk && !ownOk) return;
+    }
     // preset 硬闸(PRESET_TABLE.toolFace;chat 用):planMode 之后、isEnabledFor 之前——工具根本不进 out map,
     // defs / 目录 / load_tools 三处同时看不见。work/coding 的集合为空 → 零行为变化(旧快照逐字节不动)。
     // ① host 族按 t.mode 整族拒,不靠名单:host 侧同名的 read_file/write_file 打的是用户真实磁盘(D45);
@@ -594,13 +611,57 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
       t = { ...t, definition: t.definitionFor(enabledForCtx), definitionFor: undefined };
     }
     out.set(t.name, t);
+    if (fromPlugin || !isBuiltin) external.add(t.name); else external.delete(t.name);
     sources?.set(t.name, provider);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
     if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin, ...(isBuiltin && provider.addon ? { addon: provider.addon } : {}) }); else owners.delete(t.name); }
   };
   for (const p of providers) for (const t of providerTools(p)) if (!(p.addon && sessionOwned?.has(t.name))) add(t, true, p);
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
+  if (directChatDelegates(ctx, out)) {
+    for (const [name, t] of out) {
+      if (keepInDirectChat(t, external.has(name))) {
+        // 留下的工具里,说明随工具面变的(start_session)要知道 delegate 这些不在了
+        const describe = external.has(name) ? undefined : t.definitionFor;
+        if (describe) out.set(name, { ...t, definitionFor: (c) => describe({ ...c, directChatNarrowed: true }) });
+        continue;
+      }
+      out.delete(name);
+      sources?.delete(name); origins?.delete(name); owners?.delete(name);
+    }
+  }
   return out;
+}
+
+/** 私聊主对话留不留这件工具。内置的只认 DIRECT_CHAT_FACE(缺省拒)。插件 / app 的缺省留(查日历、发消息这类是一步操作),
+ *  不留的:自带「跑命令」审批档的、操作电脑的(act_ui 等由 Computer Use 插件提供)、操作浏览器的,以及顶着一件不留的内置工具名字的。
+ *  MCP 与自定义工具不经这里(ctx.mcpTools / ctx.customTools),照旧全留:它们没有「跑命令」这一档可认(mcpDeclaredApproval 只给 'always')。 */
+function keepInDirectChat(t: ToolDef, external: boolean): boolean {
+  if (DIRECT_CHAT_FACE.has(t.name)) return true;
+  return external && declaredApproval(t.name) !== 'command' && t.capabilities?.approval !== 'command'
+    && !isComputerUseTool(t) && t.capabilities?.sideEffect !== 'browser'
+    && !providers.some((p) => p.origin !== 'plugin' && providerTools(p).some((x) => x.name === t.name));
+}
+
+/** 上面那种情况回给模型的话:不只说没有,指到能做的那条路(按名硬调与 load_tools 共用)。 */
+export const DIRECT_CHAT_WITHHELD_NOTE =
+  'You talk with the user in this chat and background tasks do the work. A background task has this tool: start one with start_session and put everything it needs in the brief, '
+  + 'or use send_to_session if the work belongs to a task you already started. Do not write the result out in the chat instead.';
+
+export const directChatRefusal = (name: string): string => `Not run: "${name}" is not one of your tools in this direct chat. ${DIRECT_CHAT_WITHHELD_NOTE}`;
+
+/** `name` 是不是因为「私聊主对话只聊天和派活」而不在工具面里(去掉私聊标记再解析一次才看得见)。 */
+export function withheldFromDirectChat(profile: AppProfile, ctx: ToolContext, name: string): boolean {
+  if (!ctx.directChat || ctx.directChatInline) return false;
+  const now = resolveTools(profile, ctx);
+  return directChatDelegates(ctx, now) && !now.has(name) && resolveTools(profile, { ...ctx, directChat: undefined }).has(name);
+}
+
+/** 私聊主对话这一轮是不是「只聊天和派活」:私聊、不是要当场做完的那几种轮次、而且这一轮真的派得了任务。
+ *  派不了(会话设了「不开子会话」、部署没有 hostExec 等)时工具面不动 —— 否则活没人做。
+ *  提示词侧(agentLoop)用同一个函数,免得工具收了、话没改。 */
+export function directChatDelegates(ctx: Pick<ToolContext, 'directChat' | 'directChatInline'>, tools: ReadonlyMap<string, unknown>): boolean {
+  return !!ctx.directChat && !ctx.directChatInline && tools.has('start_session');
 }
 export function resolveTools(...args: Parameters<typeof resolveToolsUnscoped>): ReturnType<typeof resolveToolsUnscoped> {
   return withAddonPlan(() => resolveToolsUnscoped(...args));

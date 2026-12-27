@@ -16,6 +16,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('browser cloud cache account boundary', () => {
+  it('clears unowned layout backups and keeps account-scoped copies', () => {
+    for (const key of ['tangu2_named_layouts', 'lcl_sc_named_layouts_v1_mini']) {
+      const backup = `lcl_layout_backup:${key}`
+      data[backup] = 'unowned'
+      data[`${backup}:account:work`] = 'owned'
+      clearCloudAccountCache()
+      expect(data[backup]).toBeUndefined()
+      expect(data[`${backup}:account:work`]).toBe('owned')
+    }
+  })
+
   it('clears legacy and foreign snapshots while preserving local preferences and local notes', () => {
     data.amadeus_tree_snap = 'old private tree'
     data.forsion_mobile_config = 'local model preferences'

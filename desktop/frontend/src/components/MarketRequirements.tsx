@@ -10,7 +10,7 @@ registerMessages({
   'market.requirementsUnknown': { zh: '未声明版本要求', en: 'Requirements unspecified' },
   'market.forsionVersion': { zh: 'Forsion 版本要求', en: 'Forsion requirements' },
 })
-export const marketPlatform = () => window.tangu?.mobile ? 'android' : window.tangu?.marketInstall ? (window.tangu.platform === 'darwin' ? 'macos' : window.tangu.platform === 'win32' ? 'windows' : window.tangu.platform === 'linux' ? 'linux' : 'desktop') : 'web'
+export const marketPlatform = () => window.tangu?.mobile ? window.tangu.mobilePlatform ?? 'android' : window.tangu?.marketInstall ? (window.tangu.platform === 'darwin' ? 'macos' : window.tangu.platform === 'win32' ? 'windows' : window.tangu.platform === 'linux' ? 'linux' : 'desktop') : 'web'
 export function useMarketVersion() {
   const [version, setVersion] = useState(APP_VERSION)
   useEffect(() => { let alive = true; void window.tangu?.appVersion?.().then(v => { if (alive) setVersion(v) }).catch(() => {}); return () => { alive = false } }, [])

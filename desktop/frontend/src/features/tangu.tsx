@@ -1,13 +1,14 @@
 import { AGENT_PEEK_VIEW } from '../views/agentProfileNav'
-import { MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
-import { activeMainPanel, addCommand, registerView, useWorkspace } from '@lcl/engine'
+import { Archive, MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
+import { activeMainPanel, addCommand, registerView, setActiveSpace, useWorkspace } from '@lcl/engine'
+import { openSession } from '../sessionNav'
 import { activeChatModelId, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
 import { translate } from '../i18n'
 import { ChatView } from '../views/ChatView'
 import { PreviewBody } from '../views/chat2/OperationCard'
 import { ChatPreview } from '../views/chat2/ChatPreview'
-import { setDraftField, useComposerDrafts } from '../views/chat2/composerDrafts'
+import { fillBlankDraft, setDraftField, useComposerDrafts, watchInboxDraftAccounts } from '../views/chat2/composerDrafts'
 import { ProcessLogView } from '../views/chat2/BackgroundProcs'
 import { ChangesView } from '../views/chat2/ChangesView'
 import { BtwHost, BtwPanel, BtwSideView } from '../views/chat2/BtwPanel'
@@ -19,14 +20,18 @@ import { FilesPanel, bumpDir } from '../views/chat2/FilesPanel'
 import { ensureAppRefCommand } from '../views/chat2/appRefCommand'
 import { MemoryPanelView, SubchatsView, SessionFilesView, TocView } from '../views/RightViews'
 import { AgentsDetailSpecialView, WorkspaceDetailSpecialView, openSpecial } from '../views/SpecialViews'
+import { ARCHIVED_VIEW, ArchivedViewFactory, openArchived } from '../views/chat2/ArchivedView'
 import { AgentPeekView, AgentsSpaceView, AgentsRosterView, TanguDetailsView } from '../views/AgentProfileView'
 import { hasNativeFeature, tanguProbeAvailable } from './runtime'
 import { quoteInChatPanel } from '../views/chat2/chatPanelQuote'
 import { SessionTabIcon } from '../components/SessionIcon'
 import { chatEngineOf } from '../tangu/agentEngine'
-import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost } from '../amadeus/plugins/tanguSeam'
+import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
 import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
+import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
+import { TableRowsView } from '../views/chat2/TableRowsView'
 import { inboxTasks } from '../views/chat2/inboxTasks'
+import { installShootPress } from '../views/chat2/videoTickets'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
 import { fillStarter, openSource } from '../views/chat2/MuseStarters'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -49,6 +54,17 @@ const CHAT_RIGHT = [{ type: SUMMARY_VIEW, params: {} }, { type: 'tangu-details',
 
 const app = () => useApp.getState()
 const ws = () => useWorkspace.getState()
+
+/**
+ * 链接预览卡上的「当前页 / 新标签页」:回复卡里的聊天是一张跟着自己那段会话走的小卡,原样搬进主区会把原页换成
+ * 一个定住的聊天。改走「切到 Tangu、照常打开这段会话」。别的聊天预览(没带 replyCard)照旧。
+ */
+function openReplyCardSessionInMain(params: Record<string, unknown>, mode: 'current' | 'newTab'): boolean {
+  if (params.replyCard !== true || typeof params.sessionId !== 'string') return false
+  setActiveSpace('tangu')
+  openSession(params.sessionId, { newTab: mode === 'newTab' })
+  return true
+}
 
 /** 主区对话跑在外部引擎上、跑它的插件登记了右栏页(registerEngineHarness 的 railView)时,右栏在组后面补上那页
  *  (lcl ViewDef.rightExtras:不抢前台,换到别处的对话就关)。那页跟的是全局当前会话(插件用不带参数的
@@ -98,7 +114,8 @@ const blankNewChat = (): void => {
 
 /** 对话被复制 / 搬去别的窗口(标签右键的拆分、在新窗口打开 / 移到新窗口、拖进别的窗口):跟随型的主对话钉住此刻的会话,
  *  否则副本 / 新窗口会跟随它自己那边的当前会话(口径同下面的 splitChat)。已经钉住的原样带走。 */
-const pinChatCopy = (params: Record<string, unknown>): Record<string, unknown> | null => {
+const pinChatCopy = ({ replyCard: _cardOnly, ...params }: Record<string, unknown>): Record<string, unknown> | null => {
+  // replyCard 只属于预览卡上那一份:分屏、新窗口、拖出去的副本是普通聊天
   if (params.followActive === false) return params
   const pinned = app().activeId
   // 新对话还没有会话可钉:钉成「没有会话」的副本发了消息也看不到(Codex 评审)→ 告诉引擎做不出副本,菜单不给拆分 / 在新窗口打开
@@ -118,7 +135,16 @@ const splitChat = (): void => {
  *  **无条件调用、按段门控**:探针的门比 Tangu 宽 —— automation-only / 老档案没有 Tangu 界面,插件照样要 ctx.tangu
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
+import { installMusePreferences } from '../tangu/musePreferences'
+/** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
+async function videoCards(): Promise<TanguVideoCards> {
+  const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets }, { mountPluginVideo, mountStoryboardBar }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
+  return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets, mount: mountPluginVideo, mountPicture: mountPluginPicture, mountBar: mountStoryboardBar }
+}
+
 export function activateTangu(host: TanguHost): void {
+  installMusePreferences(host)
+  installShootPress(host)
   // store 半身先装(不看档案:宿主的连接 / 换号流程也读写会话字段,automation-only 档案同样要)
   host.installSlice(TANGU_SLICE)
   // 宿主外壳用的界面件(旁聊、文件树、特殊视图;3d):以前是宿主静态 import 的,任何档案都有 —— 同样不看档案
@@ -134,7 +160,7 @@ export function activateTangu(host: TanguHost): void {
   registerTanguViews()
   if (tanguProbeAvailable()) {
     // 编辑器「问 Tangu」只在注册了 chat-panel 的宿主上给(与 registerTanguViews 同一个谓词)
-    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel } : {})
+    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards } : {})
   }
   registerTanguCommands()
   // 「到时提醒我」的定时器只在主窗跑(installEngine 每个窗口都走一遍;外观预览窗也是 main,带 #preview)
@@ -158,6 +184,7 @@ export function registerTanguCommands(): void {
     const activeSession = s.sessions.find((x) => x.id === s.activeId) || s.archivedSessions.find((x) => x.id === s.activeId) || null
     openBtw({ sessionId: s.activeId, title: activeSession?.title, modelId: activeChatModelId({ ...s, activeSession }) || undefined })
   } })
+  addCommand({ id: 'open-archived', icon: Archive, title: () => translate('archived.cmd'), keywords: 'archived archive chats 已归档 归档 会话', run: () => openArchived() })
   addCommand({ id: 'split-right', title: () => app().tr('command.splitRight'), keywords: 'split 分屏', hotkey: 'mod+\\', run: splitChat })
   // 换 Agent(⌘⇧A;⌘J 已是底部面板):点开新对话 / 空会话输入卡里的收件人芯片,搜索框即聚焦。没有芯片(已开聊)时不做事。
   addCommand({ id: 'switch-agent', icon: Users, title: () => translate('agentSelect.switch'), keywords: 'agent switch recipient team 换 Agent 选择 收件人 团队', hotkey: 'mod+shift+a', run: openAgentPicker })
@@ -173,6 +200,8 @@ export function registerTanguCommands(): void {
   addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage() })
 }
 
+let stopInboxDraftAccounts: (() => void) | undefined
+
 /** Activate only the Tangu package's native view contributions. */
 export function registerTanguViews(): void {
   decideSummaryMoved() // 新装 / 升级在布局落盘之前判一次(概览搬进右栏的一次性提示、新装右栏缺省展开)
@@ -182,8 +211,12 @@ export function registerTanguViews(): void {
   setTanguInboxTasks(inboxTasks)
   setTanguPrefs({ chatAvatars: { get: isChatAvatarsOn, set: setChatAvatarsOn }, promptSuggest: { get: isPromptSuggestOn, set: setPromptSuggest } })
   setTanguNewChat({ Composer: NewChatComposer, send: sendFromNewChat, startCall: startNewChatCall, mount: mountNewChatComposer, blank: blankNewChat })
-  setTanguIntelligentUi({ IntelligentUi, NativeDocument }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
+  setTanguIntelligentUi({ IntelligentUi, NativeDocument, tableChange: { title: tableCardTitle, undoNote: tableUndoNote, Rows: TableRowsView } }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
   setTanguDrafts({
+    fillBlank: (key, text, account) => {
+      stopInboxDraftAccounts ??= watchInboxDraftAccounts(useApp)
+      return fillBlankDraft(key, text, account)
+    },
     read: () => Object.fromEntries(Object.entries(useComposerDrafts.getState()).map(([k, d]) => [k, { text: d.text, pastes: d.pastes }])),
     fill: (key, d) => {
       const cur = useComposerDrafts.getState()[key]
@@ -215,7 +248,7 @@ export function registerTanguViews(): void {
   // workspaceSource: 'orbits' = 自动档翻转的**声明位**(方案 §3.7-7):主区是 chat 时左栏自动落新版会话侧栏,
   // 不动 workspaceMode.ts 的硬规则;右栏恒 files 不受它管。
   // 右栏主视图规则(lcl rightRules.ts):对话做主区前台时右栏 = Tangu 详情 / 文件 / 大纲(大纲对对话是会话目录),不分 Space。
-  registerView({ type: 'chat', kind: 'entity', rightCompanions: CHAT_RIGHT, rightExtras: chatRailExtras, idParam: 'sessionId', displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy })
+  registerView({ type: 'chat', kind: 'entity', rightCompanions: CHAT_RIGHT, rightExtras: chatRailExtras, idParam: 'sessionId', openInMain: openReplyCardSessionInMain, displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy })
   watchChatRail()
   // 侧栏对话只是 ChatView 的另一个停靠身份:绕开 `chat` singleton 与主区实例冲突,但仍跟随同一
   // activeId / messagesBySession / runningBySession,不创建所谓「Side Chat」会话或第二套 runtime。
@@ -227,7 +260,9 @@ export function registerTanguViews(): void {
   registerView({ type: 'tangu-details', kind: 'aux', displayName: () => translate('agentProfile.title'), icon: Bot, factory: (props) => <TanguDetailsView {...props} />, singleton: true })
   // Bot 专属 Tangu 本体(tangu-details / agents-detail);Agent 名册与 Agents 页用 Users,与 Agents Space 的图标一致(评审 U-22)。
   registerView({ type: 'agents-roster', kind: 'aux', displayName: () => translate('agentProfile.roster'), icon: Users, factory: () => <AgentsRosterView />, singleton: true })
-  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => <AgentsSpaceView {...props} />, singleton: true, workspaceSource: 'agents' })
+  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => props.leaf.preview && props.params.fromAgentCard
+    ? <AgentPeekView {...props} /> : <AgentsSpaceView {...props} />,
+    singleton: true, workspaceSource: 'agents', copyParams: (params) => ({ ...params }) })
   // 资料卡「资料」开的 Floating Panel(peekAgentProfile):主窗不动,面板里看紧凑资料;不进标签页,不进 Space 布局
   registerView({ type: AGENT_PEEK_VIEW, kind: 'page', displayName: () => translate('agentProfile.peek.view'), icon: Users, factory: (props) => <AgentPeekView {...props} />, singleton: true, forms: { main: true } })
   // 右栏视图(可关,可重开)
@@ -241,4 +276,6 @@ export function registerTanguViews(): void {
   // 主区特殊视图(按需从侧栏打开,不进默认布局)。旧 'wechat' 视图已退役:恢复布局时未注册类型被引擎自动剔除。
   registerView({ type: 'agents-detail', kind: 'page', displayName: () => app().tr('special.agents.title'), icon: Bot, factory: () => <AgentsDetailSpecialView />, singleton: true })
   registerView({ type: 'workspace-detail', kind: 'page', displayName: () => app().tr('app.workspace'), icon: FolderOpen, factory: () => <WorkspaceDetailSpecialView />, singleton: true })
+  // 已归档(12-19 方案 D):缺省以 Space 浮层(bare,卡面自己画)打开,可全屏成主区标签页。入口 = 侧栏列表末行 / 命令面板。
+  registerView({ type: ARCHIVED_VIEW, kind: 'page', displayName: () => app().tr('sidebar.archived'), icon: Archive, factory: (v) => <ArchivedViewFactory leaf={v.leaf} surface={v.surface} />, singleton: true, forms: { main: true, bare: true } })
 }

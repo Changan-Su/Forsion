@@ -1,9 +1,11 @@
 import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingSealOptions, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
+import type { AddonDeep, DeepReason } from '../addonDeep'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
+import type { TrashPolicy } from './trashPolicy'
 import type { MdMark } from './mdMarks'
 import { isDesktopPermissionId, type DesktopPermissionId } from '../desktopPermissions'
 
@@ -58,6 +60,7 @@ export const IPC = {
   patchMark: 'vault:patch-mark',
   pagesByTag: 'vault:tag-pages',
   deletePage: 'page:delete',
+  transferEntry: 'page:transfer-entry',
   movePage: 'page:move',
   resolveEmbed: 'embed:resolve',
   blockBacklinks: 'embed:backlinks',
@@ -73,6 +76,8 @@ export const IPC = {
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',
   emptyTrash: 'trash:empty',
+  trashPolicy: 'trash:policy',
+  setTrashDays: 'trash:set-days',
   pageIcons: 'vault:page-icons',
   pageAliases: 'vault:page-aliases',
   unresolvedLinks: 'vault:unresolved-links',
@@ -95,6 +100,16 @@ export const IPC = {
   bundleAgentOwned: 'plugins:bundle-agent-owned',
   /** ctx.net.request 的主进程代请求(2026-11-16+;electron/pluginNet.ts)。白名单由主进程按插件 id 读磁盘上的 manifest。 */
   pluginNetRequest: 'plugins:net-request',
+  /** ctx.net.download(electron/pluginNetDownload.ts):边下边写进当前本机智库。进度走单独一条推送,按下载 id 对上;取消也单独一条。 */
+  pluginNetDownload: 'plugins:net-download',
+  pluginNetDownloadProgress: 'plugins:net-download-progress',
+  pluginNetDownloadCancel: 'plugins:net-download-cancel',
+  /** Websites the user allows at run time, and video from them (electron/pluginSites/). Signed by the calling plugin's activation. */
+  pluginSites: 'plugins:sites',
+  pluginSitesAdmin: 'plugins:sites-admin',
+  pluginSitesChanged: 'plugins:sites-changed',
+  /** ctx.handoff 的主进程半边(electron/pluginHandoff.ts)。一条通道,第一个参数是操作名。不在下面的桥上:只有宿主自己发得出(pluginHostPreload.ts)。 */
+  pluginHandoff: 'plugins:handoff',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
@@ -500,6 +515,78 @@ export function sanitizeRequiresPlugins(raw: unknown, selfId?: string): PluginDe
  *  the "Plugin add-ons" switch is on (see `gatePluginManifest`). */
 export const AMADEUS_ADDON_API = 2
 
+export type PluginExtensionPoint =
+  | { name: string; kind: 'menu' | 'mount' | 'collection' }
+  | { name: string; kind: 'data'; version: number }
+
+export type PluginExtensible = false | { data?: false; deep?: false }
+export interface PluginExtensionFields {
+  /** Host observations only. A failed package read must not reuse a previous digest. */
+  addonDigest?: string | null
+  entryHash?: string
+  /** Trial metadata only. Neither field authorizes changing the base at load time. */
+  deep?: AddonDeep
+  deepProblem?: DeepReason
+  /** Static manifest.views IDs only. Runtime view registration is not a public declaration. */
+  declaredViewIds?: string[]
+  /** Absence means unknown. A partial declaration carries its diagnostics alongside the valid entries. */
+  extensionPoints?: PluginExtensionPoint[]
+  extensionPointProblems?: string[]
+  extensible?: PluginExtensible
+}
+
+const POINT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+export function isExtensionPointName(name: unknown): name is string {
+  return typeof name === 'string' && POINT_NAME.test(name)
+}
+
+export function sanitizeExtensionPoints(raw: unknown): Pick<PluginExtensionFields, 'extensionPoints' | 'extensionPointProblems'> {
+  if (raw === undefined) return {}
+  if (!Array.isArray(raw)) return { extensionPoints: [], extensionPointProblems: ['extensionPoints must be an array'] }
+  const extensionPoints: PluginExtensionPoint[] = []
+  const problems: string[] = []
+  const seen = new Set<string>()
+  for (const [i, item] of raw.entries()) {
+    const path = `extensionPoints[${i}]`
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      problems.push(`${path} must be an object with a name and kind`)
+      continue
+    }
+    const { name, kind, version } = item
+    if (!isExtensionPointName(name)) {
+      problems.push(`${path}.name must match [a-z0-9][a-z0-9._-]{0,63}`)
+    } else if (seen.has(name)) {
+      problems.push(`${path}.name duplicates "${name}"`)
+    } else if (kind === 'data') {
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+        problems.push(`${path}.version must be a positive integer`)
+        continue
+      }
+      extensionPoints.push({ name, kind, version: version ?? 1 })
+      seen.add(name)
+    } else if (kind === 'menu' || kind === 'mount' || kind === 'collection') {
+      extensionPoints.push({ name, kind })
+      seen.add(name)
+    } else {
+      problems.push(`${path}.kind must be menu, mount, collection or data`)
+    }
+  }
+  return { extensionPoints, ...(problems.length ? { extensionPointProblems: problems } : {}) }
+}
+
+export function sanitizeExtensible(raw: unknown): PluginExtensible | undefined {
+  if (raw === false) return false
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { data, deep } = raw as Record<string, unknown>
+  if (data !== false && deep !== false) return undefined
+  return { ...(data === false && { data: false as const }), ...(deep === false && { deep: false as const }) }
+}
+
+export function authorAllowsAddonData(policy: PluginExtensible | undefined): boolean {
+  return policy !== false && policy?.data !== false
+}
+
 /** One plugin an add-on sits on (manifest `extends`). The host treats it as a prerequisite (`requiresPlugins`):
  *  the base starts first, and stopping / uninstalling / replacing the base stops the add-on with it. */
 export interface PluginExtendsBase {
@@ -513,6 +600,29 @@ export interface PluginExtendsBase {
   /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
    *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
   name?: string
+  /** Dependencies on this base, deduplicated per list. Missing tools are reported at upgrade time
+   *  only when add-on tools are enabled. They do not pause the add-on. Points and replacements require minAppVersion. */
+  uses?: { tools?: string[]; points?: string[]; replace?: string[] }
+}
+/** Each list in `extends[].uses` has its own limit. */
+export const ADDON_USES_TOOLS_MAX = 32
+const ADDON_TOOL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/
+
+export function sanitizeAddonUses(raw: unknown): PluginExtendsBase['uses'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  const uses: NonNullable<PluginExtendsBase['uses']> = {}
+  for (const [key, pattern] of [['tools', ADDON_TOOL_NAME_RE], ['points', POINT_NAME], ['replace', ADDON_OVERLAY_COMMAND_ID]] as const) {
+    const list = obj[key]
+    if (!Array.isArray(list)) continue
+    const names = new Set<string>()
+    for (const name of list) {
+      if (typeof name === 'string' && pattern.test(name)) names.add(name)
+      if (names.size === ADDON_USES_TOOLS_MAX) break
+    }
+    if (names.size) uses[key] = [...names]
+  }
+  return Object.keys(uses).length ? uses : undefined
 }
 
 /** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
@@ -547,6 +657,8 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
     if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
     const name = str(o?.name, 80)
     if (name) base.name = name
+    const uses = sanitizeAddonUses(o?.uses)
+    if (uses) base.uses = uses
     bases.push(base)
   }
   if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
@@ -637,6 +749,22 @@ export const ADDON_ENGINE_MIN_APP_VERSION = '2.15.3'
 export const ADDON_AGENTS_REASON = 'add-ons cannot carry agents/'
 export const ADDON_ENGINE_MIN_APP_REASON = `add-ons that carry tangu-plugins/ or skills/ must declare "minAppVersion" of at least ${ADDON_ENGINE_MIN_APP_VERSION}`
 
+export const ADDON_USES_MIN_APP_REASON = 'add-ons declaring "uses.points" or "uses.replace" must declare a valid "minAppVersion" (major.minor.patch)'
+const ADDON_MIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+
+/** The zip installer and the desktop loader must reject the same missing version before reading add-on code. */
+export function addonUsesVersionProblem(m: { extends?: unknown; minAppVersion?: unknown }): string | undefined {
+  if (!declaresExtends(m)) return undefined
+  const list = Array.isArray(m.extends) ? m.extends : [m.extends]
+  const needsVersion = list.some((base) => {
+    const uses = (base as { uses?: { points?: unknown; replace?: unknown } } | null)?.uses
+    return [uses?.points, uses?.replace].some((names) => Array.isArray(names) && names.length > 0)
+  })
+  if (needsVersion && !(typeof m.minAppVersion === 'string' && ADDON_MIN_VERSION.test(m.minAppVersion.trim()))) {
+    return ADDON_USES_MIN_APP_REASON
+  }
+}
+
 /** 包内相对路径里出现了哪几个引擎那一半的顶层文件夹(小写、去重;口径同 hasEngineHalf)。 */
 export function engineHalfDirs(relPaths: readonly string[]): string[] {
   const out = new Set<string>()
@@ -654,7 +782,7 @@ export function addonEngineHalfProblem(m: { minAppVersion?: unknown }, dirs: rea
   if (!allowed || !dirs) return ADDON_ENGINE_HALF_REASON
   if (dirs.some((d) => !ADDON_ENGINE_ALLOWED_DIRS.includes(d.toLowerCase()))) return ADDON_AGENTS_REASON
   const min = typeof m.minAppVersion === 'string' ? m.minAppVersion.trim() : ''
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
+  if (!ADDON_MIN_VERSION.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
   return null
 }
 /** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
@@ -693,9 +821,10 @@ export interface PluginBundleInfo {
  *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
  *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
  *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ *  `clipboard`(2026-12-24+):`ctx.clipboard` 收到用户复制的内容,第一次还要用户点允许;`pasteToApp`:把内容粘到用户刚才在用的应用。只在桌面版。
  */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow' | 'clipboard' | 'pasteToApp'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow', 'clipboard', 'pasteToApp']
 
 /** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
  *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
@@ -718,7 +847,12 @@ export interface PluginNetRequestInit { method?: string; headers?: Record<string
 /** 主进程代请求的结果;code 见 electron/pluginNet.ts 的 PluginNetErrorCode。 */
 export type PluginNetIpcResult =
   | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
-  | { ok: false; code: string; message: string }
+  | { ok: false; code: string; message: string; host?: string }
+/** ctx.net.download 的结果;aborted = 因为取消而没下完。code 同上。 */
+export type PluginNetDownloadIpcResult =
+  | { ok: true; path: string; bytes: number; contentType: string | null }
+  | { ok: false; code: string; message: string; status?: number; aborted?: true }
+export interface PluginNetDownloadProgress { bytes: number; total: number | null }
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
@@ -726,7 +860,7 @@ export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean 
 export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
 
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
-export interface ExternalPluginSource {
+export interface ExternalPluginSource extends PluginExtensionFields {
   /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
   inventoryIncomplete?: true
   id: string
@@ -784,6 +918,8 @@ export interface ExternalPluginSource {
   /** Host patterns the plugin may reach through `ctx.net` (manifest `network`, 2026-11-16+; `sanitizeNetworkPatterns`).
    *  Display only on this side: the main process re-reads the manifest on disk for every request. */
   network?: string[]
+  /** Manifest `userSites: true`: the plugin may ask for websites the user adds, one host at a time (`ctx.sites`). */
+  userSites?: boolean
   /** Home widgets (manifest `widgets`, 2026-11-07+): read from each widget folder by the main process (`pluginWidgetDirs` + `sanitizePluginWidget`). */
   widgets?: PluginWidgetSpec[]
   /** Activity events the plugin declares it emits (manifest `events`, sanitized) — automation builder catalog. */
@@ -849,6 +985,8 @@ export interface ExternalPluginSource {
   /** 拓展包带了引擎那一半(顶层 tangu-plugins/ 或 skills/),且本次启动「拓展的工具和技能」开着、门禁放行了它。
    *  只有桌面主进程的装载器报;渲染层按拓展状态决定点不点它的目录名(`dir`)给引擎。开发副本也报(它点不了名:不在共享 plugins/ 下)。 */
   addonEngineHalf?: boolean
+  /** 宿主的安装记录写着这个目录是从商店装的(pluginInstallRecord.ts,source 'store')。记录没有或读不出就不报。设置页据此标「商店」。 */
+  installedFrom?: 'store'
   /** 拓展包的顶层目录这一轮读不出来(带没带引擎那一半不知道),只在「拓展的工具和技能」开着时报。
    *  这一行照样列着,但点名不拿它的目录做增减(读失败 ≠ 没带)。 */
   addonEngineHalfUnknown?: true
@@ -907,6 +1045,7 @@ export function gateDesktopPlugin(
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
   const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
   const problem = ext.problem
+    ?? addonUsesVersionProblem(m)
     ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
     ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
   return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
@@ -1121,6 +1260,8 @@ export interface TrashEntry {
   original: string
   deletedAt: number
   dir: boolean
+  /** 多维表的编号。同一个原位置可以先后是两张表,认表看它,不看路径。 */
+  tableId?: string
 }
 
 export interface TagCount {
@@ -1193,6 +1334,8 @@ export interface VaultInfo {
 export interface AmadeusHostCaps {
   /** Remote Units expose this only after negotiating the original-path write contract. */
   batchReplace?: boolean
+  /** 多维表按视图取:readDatabase 的 ref 带视图段(`x.db|视图`),宿主只回那个视图的内容(公开分享页)。 */
+  dbViewRefs?: boolean
   /** 在系统文件管理器里显示(桌面才有文件管理器)。 */
   revealInFileManager?: boolean
   /** 导出 PDF(桌面走主进程 printToPDF;网页走浏览器打印)。 */
@@ -1218,6 +1361,12 @@ export interface WorkFolderMigration {
   }
 }
 export interface WorkFolderMigrationResult { status: 'needed' | 'complete'; backup?: string }
+
+/** Optional renderer-only read controls used by the cloud bridge. */
+export interface CloudReadOptions {
+  signal?: AbortSignal
+  onProgress?(received: number, total: number | null): void
+}
 
 export interface AmadeusApi {
   openVault(): Promise<VaultInfo | null>
@@ -1312,7 +1461,7 @@ export interface AmadeusApi {
   saveVaultBytes(path: string, bytes: Uint8Array): Promise<void>
   /** Read a vault file's raw bytes by vault-relative path (PDF 阅读器 getDocument({data}) 等;避免自定义
    *  scheme 的跨源 XHR 限制——dev 渲染器是 http://localhost 源,XHR 到 amadeus-asset:// 会被 Chromium 拦)。 */
-  readVaultBytes(path: string): Promise<Uint8Array>
+  readVaultBytes(path: string, options?: CloudReadOptions): Promise<Uint8Array>
   /** Kind, size and times of a vault-relative path (2026-11-16+, `ctx.app.stat`). null = missing (ENOENT / ENOTDIR) or
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
@@ -1388,6 +1537,8 @@ export interface AmadeusApi {
   pagesByTag(tag: string): Promise<string[]>
   /** Delete a page and all its sidecar files. */
   deletePage(pagePath: string): Promise<void>
+  /** Inspect, copy or move an entry and report committed paths. */
+  transferEntry?(request: EntryTransfer): Promise<EntryReceipt>
   /** Move a page into another folder ('' = vault root); returns its new path. */
   movePage(pagePath: string, destFolder: string): Promise<string>
   /** Resolve a `![[ ]]` block embed target (by basename) to its content + owning note.
@@ -1416,6 +1567,10 @@ export interface AmadeusApi {
   deleteTrashEntry?(name: string): Promise<void>
   /** 清空回收站。 */
   emptyTrash?(): Promise<void>
+  /** 自动清理的设置;null = 当前库不自动清(云镜像),或存着的天数认不出。读不出就抛。缺位的端不显示这一项。 */
+  getTrashPolicy?(): Promise<TrashPolicy | null>
+  /** 改自动清理的天数(TRASH_DAY_CHOICES 之一,0 = 从不)。这台设备上的所有本机库共用。 */
+  setTrashDays?(days: number): Promise<TrashPolicy | null>
   /** 页面版本历史(评审 C-20,可选:只有桌面主进程实现;缺位端 ⋯ 菜单不出「版本历史」,判据单源 amadeus/lib/hostCaps)。
    *  快照由主进程在笔记的比对交换写里用手里的旧文顺手留(同一篇按时间窗最多一份),存在库外,不往智库里写任何东西。
    *  列出 = 新 → 旧。 */
@@ -1490,6 +1645,11 @@ export interface AmadeusApi {
   /** ctx.net 的底座(2026-11-16+):主进程按 pluginId 读**磁盘上**那份 manifest 的 `network` 白名单,只代请求声明过的 https 域名。
    *  失败不抛,回 `{ ok:false, code }`(invoke 抛出的错误会被包一层,码就丢了)。可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net。 */
   pluginNetRequest?(pluginId: string, url: string, init?: PluginNetRequestInit): Promise<PluginNetIpcResult>
+  /** ctx.net.download 的底座:id 由调用方生成(本窗口内不重复),取消时凭它。结果回来时,没下成的已经清理干净。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net.download。 */
+  pluginNetDownload?(id: string, pluginId: string, url: string, path: string, init: { maxBytes?: number }, onProgress?: (p: PluginNetDownloadProgress) => void): Promise<PluginNetDownloadIpcResult>
+  /** 停掉一个下载;下载那次调用随后按失败返回。vaultSwitch = 因为要换智库(不是插件自己取消的)。 */
+  pluginNetDownloadCancel?(id: string, vaultSwitch?: boolean): Promise<void>
   /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
    *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
   pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>
@@ -1513,7 +1673,7 @@ export interface AmadeusApi {
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
-  readTextFile(path: string): Promise<string | null>
+  readTextFile(path: string, options?: CloudReadOptions): Promise<string | null>
   /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
   readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
   readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>
@@ -1529,6 +1689,15 @@ export interface AmadeusApi {
   /** create:true = **仅新建**(原子;优先于 base):已存在 → 不写,{ ok:false, current:<现文> };现文取不到 → current:null
    *  (调用方按「没建成」处理,绝不当成已存在)。建成 → ok:true。桌面 / Unit 主进程 `wx`,移动桥锁内判存在,云桥 seq 0 的 PUT。 */
   migrateWorkFolder?(request: WorkFolderMigration): Promise<WorkFolderMigrationResult>
+  memberCalendar?: {
+    read(): Promise<{ status: 'empty' } | { status: 'ok'; data: DbFile; version: string }>
+    write(data: DbFile, version: string): Promise<{ ok: true; version: string } | { ok: false }>
+  }
+  /** Member Web only. The host binds this handle to the current package activation. */
+  memberPluginFiles?(plugin: string, onRecovery?: (completed: boolean) => void): {
+    read(path: string): Promise<string | null>
+    write(path: string, text: string, create: boolean): Promise<boolean>
+  } | undefined
   scopedTextWrites?: true
   writeTextFile(path: string, text: string, opts?: TextWriteOptions): Promise<void | TextWriteResult>
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
@@ -1550,4 +1719,20 @@ declare global {
     /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
     amadeusLocal?: AmadeusApi
   }
+}
+
+export interface EntryTransfer {
+  root: string
+  source: string
+  mode: 'inspect' | 'copy' | 'cut'
+  dest?: string
+  stamp?: string
+  skip?: boolean
+}
+export interface EntryReceipt {
+  stamp: string
+  folder: boolean
+  children: boolean
+  paths: Array<[string, string]>
+  warning?: string
 }

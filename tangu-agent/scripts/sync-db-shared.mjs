@@ -14,3 +14,8 @@ for (const name of ['backlink', 'formula', 'lookup']) {
     assert.equal(readFileSync(file, 'utf8').trim(), "export * from '" + target + "'", file.pathname)
   }
 }
+// No src/services entry for these: the engine imports contracts/db directly.
+if (existsSync(desktop)) for (const name of ['calDate', 'coerce', 'viewQuery']) {
+  const file = new URL(name + '.ts', desktop)
+  assert.equal(readFileSync(file, 'utf8').trim(), "export * from '../../../../tangu-agent/src/contracts/db/" + name + "'", file.pathname)
+}

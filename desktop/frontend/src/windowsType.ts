@@ -8,7 +8,7 @@ export const supportsWindowsType = (): boolean =>
 
 export function canAdjustFont(font: string, theme: string): boolean {
   return font === 'inter' || font === 'noto-sans' ||
-    (!font && ['lovable', 'soft', 'genesis-2'].includes(theme))
+    (!font && ['soft', 'genesis-2'].includes(theme))
 }
 
 // Same curve as the live preview. At 1x the four roles get their reference

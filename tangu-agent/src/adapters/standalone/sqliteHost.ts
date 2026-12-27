@@ -86,6 +86,7 @@ export function createSqliteHost(cfg: SqliteHostConfig): { host: HostServices; d
       `${column} < datetime('now', '-${Math.max(0, Math.floor(minutes))} minutes')`,
     authMiddleware,
     adminMiddleware: (_req, _res, next) => next(), // 单用户即 admin
+    localSendTiming: true,
     log: (msg, ...a) => console.log('[tangu]', msg, ...a),
     warn: (msg, ...a) => console.warn('[tangu]', msg, ...a),
     error: (msg, ...a) => console.error('[tangu]', msg, ...a),

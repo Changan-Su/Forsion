@@ -517,6 +517,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
           const c = { account, itemId: card.id, slug, parents, data, mode: 'collection' as const, caps, digest: card.digest,
+            epoch: visibleGrants.status === 'ok' ? visibleGrants.epochs?.[slug] ?? 0 : 0,
             seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} }
           await whileBindingGrant(card.id, async () => {
             const saved = await confirmGrant(c).catch(() => { throw new DataChoiceNotSavedError() })

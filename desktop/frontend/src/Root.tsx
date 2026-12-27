@@ -22,6 +22,7 @@ import { OnboardingWizard } from './components/OnboardingWizard'
 import { FeedbackModal, draftInMainChat, requestFeedbackClose } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
+import { useAchievementsShown } from './achievementsEntry'
 import { debugFireToast } from './achievements/store'
 import { forgetUserSpace, pluginOfSpace } from './userSpaces'
 import { NotificationHost } from './components/NotificationHost'
@@ -46,6 +47,7 @@ import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { closeWebFloatingPanel, getWebFloatingPanel, subscribeWebFloatingPanel } from './pluginPanelSeam'
 import { homeTarget } from './services/engine/targets'
 import { readTanguShell, TanguBtwHost } from './amadeus/plugins/tanguSeam'
+import { openAsideSpace } from './businessPlace'
 
 const PREVIEW_SIZES: Array<[number, string]> = [[390, 'iPhone'], [414, 'Max'], [768, 'iPad']]
 /** 桌面/web 移动预览「手机框」:套在整个 app 外(引擎壳 + 设置/商店/成就等 fixed 浮层),
@@ -109,13 +111,17 @@ export function Root() {
     if (action === 'open-agent-solo' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openSolo('agent', payload)
     // 设置 › 记忆 的三行「管理」(浮窗里点的,工作台在主窗)
     if (action === 'open-me') openHumanProfile({ at: Date.now(), section: 'portrait' })
+    if (action === 'open-muse-super') openAgentProfile('muse','super')
     if (action === 'open-agent-memory') openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')
     if (action === 'open-project-memory' && payload) readTanguShell()?.openProjectMemory?.(payload)
     // 设置 › 设备(浮窗)里选了去处:远程面 / vaultSide 在主窗,由主窗执行。
     if (action === 'unit-route' && payload) runUnitRoutePayload(payload)
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
     if (action === 'open-studio-item' && payload) void import('./views/tanguPageNav').then(m => m.openStudioItem(payload))
-    if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+    if (action === 'open-space' && payload) {
+      if (useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+      else openAsideSpace(payload)
+    }
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
     // 设置浮窗「自动化」组(插件附带自动化第 2 步):开规则 / 要审阅的模板草稿都在主窗的自动化页落地
@@ -183,6 +189,7 @@ export function Root() {
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
 
   // 只有首启引导仍是全屏任务空间。设置/市场/成就/反馈改为 Floating Panel 后主工作台保持可见。
+  const achievementsShown = useAchievementsShown() // 成就入口缺省隐藏(开发者选项),解锁 toast 跟着它
   const overlayOpen = a.settingsOpen || a.marketOpen || a.achievementsOpen || a.feedbackOpen || !!pluginFloating || a.onboarding
 
   return (
@@ -272,7 +279,10 @@ export function Root() {
             onFinish={() => {
               a.setOnboarding(false)
               void window.tangu?.getConfig().then((c) => {
-                const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
+                const eff = {
+                  backendUrl: c.backendUrl, token: c.token, modelId: c.modelId,
+                  ...(window.tangu?.modelConfigOnly ? { imageModelId: c.imageModelId, visionModelId: c.visionModelId } : {}),
+                }
                 useApp.setState({ cfg: eff, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '' })
                 void useApp.getState().connect(eff)
               })
@@ -326,7 +336,7 @@ export function Root() {
       {/* 全屏二级界面是单任务空间:插件引导、成就延后到回到主应用后再出现(通知见下)。 */}
       {!overlayOpen && <PluginOnboardingHost />}
 
-      {!overlayOpen && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
+      {!overlayOpen && achievementsShown && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
 
       {/* 通知只在首启引导(仍是全屏)时让位:设置 / 市场 / 成就 / 反馈在 web 上是居中浮层、主工作台可见,
           卡片(z 100)压在浮层(z 55)上正常弹 —— 否则浮层开着时「发送测试通知」等于没按(Codex 评审 P1)。

@@ -25,6 +25,10 @@ export interface DbColumn {
   options?: string[]
   /** 可选的显示名映射；基元仍存稳定选项值，插件表格用于本地化与组名。 */
   optionLabels?: Record<string, string>
+  /** 选项自选颜色:选项值 → 颜色名(清单见 blocks/database/optionColors.ts)。没写的选项按排列顺序取色,
+   *  不认识的颜色名也按没写处理。旧版本保存时会丢掉这个字段(颜色退回按顺序取),所以不为它升 DB_VERSION:
+   *  升了旧版本打不开整张表。 */
+  optionColors?: Record<string, string>
   /** 列宽 px,拖拽落盘;缺=弹性列。 */
   width?: number
   /** type='formula':表达式源码(语法见 db/formula.ts);单元格值为计算结果,不落盘。 */
@@ -48,7 +52,7 @@ export interface DbColumn {
   lookupBackCol?: string
   /** type='lookup':目标表中要引用的列 id(正向/反向共用)。 */
   lookupCol?: string
-  /** type='lookup':聚合方式(first/count/sum/avg/join);缺 = first。 */
+  /** type='lookup':聚合方式(清单见 db/formula.ts 的 LOOKUP_AGGS);缺 = first,不认识的显示 #错误。 */
   lookupAgg?: string
   /** type='lookup' 反向模式专用:'links' = **可编辑投影列**(真双向关联的反向侧)。
    *  语义分工:投影列 = 关联本身(值 = 目标表里 lookupBackCol 指回本行的**行 id 数组**,照 rowlink cell 的形状消费、可点开 picker 改),
@@ -199,6 +203,16 @@ export interface DbViewForm {
   submitText?: string
   /** 提交后:stay = 留在表单并清空(缺省);table = 跳到本库第一个表格视图。 */
   after?: 'stay' | 'table'
+  /** 题目清单和顺序(列 id)。缺 = 老表单,按 view.hidden 推;规则见 formView.ts。 */
+  fields?: string[]
+  /** 和列名分开的题目文字(colId → 文案);缺 = 跟着列名。 */
+  labels?: Record<string, string>
+  /** 标题下面的说明。 */
+  intro?: string
+  /** 单选 / 多选的选项平铺还是收成下拉;缺 = 按选项个数定。 */
+  layout?: Record<string, 'tiles' | 'menu'>
+  /** 写提交人名字的列(问卷要求登录时)。 */
+  submitterCol?: string
 }
 
 /** 「笔记视图」数据源(Bases 式):行 = folder 里的笔记(实时)。 */
@@ -219,6 +233,8 @@ export interface DbFile {
   /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
    *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
   tableId?: string
+  /** 问卷:链接 → 已经并进来第几份(formView.ts 的 mergeResponses)。只增不减。 */
+  intake?: Record<string, number>
 }
 
 /** 用户可选的列类型(picker 列表)。'page' 不在内:它是笔记视图自动创建的唯一身份列(Page Name),系统专用。 */
@@ -238,6 +254,8 @@ const dbColumnSchema = z.object({
   type: z.string().min(1),
   options: z.array(z.string()).optional(),
   optionLabels: z.record(z.string(), z.string()).optional(),
+  // 颜色名不在这里校验:认不出的名字只是退回按顺序取色,拒进会让整张表打不开。
+  optionColors: z.record(z.string(), z.string()).optional(),
   width: z.number().positive().optional(),
   formula: z.string().optional(),
   refDb: z.string().optional(),
@@ -307,6 +325,11 @@ const dbViewSchema = z.object({
     title: z.string().optional(),
     submitText: z.string().optional(),
     after: z.enum(['stay', 'table']).optional(),
+    fields: z.array(z.string()).optional(),
+    labels: z.record(z.string(), z.string()).optional(),
+    intro: z.string().optional(),
+    layout: z.record(z.string(), z.enum(['tiles', 'menu'])).optional(),
+    submitterCol: z.string().optional(),
   }).optional(),
   // 甘特视图嵌套配置:接口 DbViewGantt 加字段必须同步到这里(strip 陷阱同上)。
   gantt: z.object({
@@ -324,6 +347,7 @@ export const dbFileSchema = z.object({
   views: z.array(dbViewSchema).optional(),
   // Without this key zod strips it on every read and write, and a renamed table loses its identity.
   tableId: z.string().min(1).optional(),
+  intake: z.record(z.string(), z.number()).optional(),
 })
 
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */
@@ -421,36 +445,5 @@ export function serializeDb(db: DbFile): string {
   return `${JSON.stringify(withDbFormatVersion(db), null, 2)}\n`
 }
 
-/** 列类型切换是非破坏式的(只改 column.type 不动 cells):渲染经此宽容折算,编辑时才写规范值。
- *  切错类型再切回来数据无损(Notion 同款行为)。 */
-export function coerceForDisplay(v: CellValue | undefined, type: ColumnType): CellValue {
-  switch (type) {
-    case 'text':
-    case 'url':
-    case 'page': // page 单元格 = 笔记标题(字符串);文件名/路径由列的 targetFolder 推导
-      if (typeof v === 'string') return v
-      if (typeof v === 'number') return String(v)
-      if (Array.isArray(v)) return v.join(', ')
-      return ''
-    case 'number': {
-      if (typeof v === 'number' && Number.isFinite(v)) return v
-      if (typeof v === 'string') {
-        const n = Number.parseFloat(v)
-        if (Number.isFinite(n)) return n
-      }
-      return null
-    }
-    case 'checkbox':
-      return v === true
-    case 'date':
-      return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ''
-    case 'select':
-      if (typeof v === 'string') return v
-      if (Array.isArray(v)) return v[0] ?? ''
-      return ''
-    case 'multiselect':
-      if (Array.isArray(v)) return v
-      if (typeof v === 'string' && v !== '') return [v]
-      return []
-  }
-}
+// 单元格的宽容折算在 ./coerce(正本在 tangu-agent/src/contracts/db/,引擎的多维表工具用同一份)。
+export { coerceForDisplay } from './coerce'

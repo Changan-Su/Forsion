@@ -16,7 +16,7 @@
          font-src = FontFace / @font-face 取包内字体;style-src = 插件插 <link> 引包内 css;img-src = 包内图片。
          worker-src 刻意不加:Worker 脚本按规范必须与页面同源,跨 scheme 的 new Worker(url) 放行了也是 SecurityError;
          要 Worker 的插件 fetch 回来转 blob:(worker-src 已有 blob:)。web / mobile 的 index.html 不加:那两端不支持,ctx.assets.url 返回 null。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' forsion-xuan: forsion-plugin: 'unsafe-inline' 'unsafe-eval' forsion-iui:; worker-src 'self' blob:; connect-src 'self' forsion-xuan: forsion-plugin: amadeus-asset: blob: data: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https: wss:; style-src 'self' forsion-xuan: forsion-plugin: 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' forsion-xuan: forsion-plugin: https://fonts.gstatic.com data:; img-src 'self' data: blob: amadeus-asset: forsion-plugin: https: http://localhost:* http://127.0.0.1:*; media-src 'self' blob: amadeus-asset: https:; frame-src 'self' amadeus-asset: https://www.youtube-nocookie.com https://player.bilibili.com http://127.0.0.1:* http://localhost:* http://*.localhost:* https://open.weixin.qq.com https://api.forsion.net;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' forsion-xuan: forsion-plugin: 'unsafe-inline' 'unsafe-eval' forsion-iui:; worker-src 'self' blob:; connect-src 'self' forsion-media: forsion-xuan: forsion-plugin: amadeus-asset: blob: data: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https: wss:; style-src 'self' forsion-xuan: forsion-plugin: 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' forsion-xuan: forsion-plugin: https://fonts.gstatic.com data:; img-src 'self' data: blob: amadeus-asset: forsion-plugin: https: http://localhost:* http://127.0.0.1:*; media-src 'self' blob: forsion-media: amadeus-asset: https:; frame-src 'self' amadeus-asset: https://www.youtube-nocookie.com https://player.bilibili.com http://127.0.0.1:* http://localhost:* http://*.localhost:* https://open.weixin.qq.com https://api.forsion.net;" />
     <title>Forsion</title>
     <!-- 相对路径:生产走 file://(Electron loadFile),绝对 /… 会 404。文件来自 frontend/public/。 -->
     <link rel="icon" type="image/svg+xml" href="./Forsion-LOGO3.svg" />
@@ -105,18 +105,24 @@
           var glass = glassRaw === 'off' ? 'off' : glassRaw === 'on' ? 'on' : (glassWin ? 'off' : 'on');
           var flat = localStorage.getItem('forsion_theme_flat') === '1' ? '1' : '0';
           // 旧单轴 preset → (语言,配色) 迁移兜底(新键缺失时)。
-          var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
+          var MIG = { lovable: ['genesis-2', 'genesis2'], echo: ['genesis-2', 'coral'], qbird: ['genesis-2', 'teal'], dreamer: ['soft', 'lavender'], custom: ['genesis-2', 'custom'] };
           var legacy = MIG[localStorage.getItem('forsion_theme_preset')] || null;
+          // Genesis 1.0(lovable)已退役:换成 Genesis 2.0;两根颜色轴都还是经典 cream 的一起换成 genesis2(同 theme/retiredLanguage.ts)。
+          var skinRaw = localStorage.getItem('forsion_theme_skin'), bgRaw = localStorage.getItem('forsion_theme_bg');
+          if (langRaw === 'lovable') {
+            langRaw = 'genesis-2';
+            if ((skinRaw || 'cream') === 'cream' && (bgRaw || 'cream') === 'cream') skinRaw = bgRaw = 'genesis2';
+          }
           // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
-          // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
+          // 存着的语言一律照旧(退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
           var storedLang = retired || langRaw;
-          var unchosen = !storedLang && !legacy && (localStorage.getItem('forsion_tangu_onboarding_done') === null || localStorage.getItem('forsion.onboarding.genesis2.v1') !== null);
-          var lang = storedLang || (legacy ? legacy[0] : (unchosen ? 'genesis-2' : 'lovable'));
+          var unchosen = !storedLang && !legacy;
+          var lang = storedLang || (legacy ? legacy[0] : 'genesis-2');
           // 磁盘主题(soft/用户主题)的结构 CSS 首屏尚未注入 → data-theme 先乐观设上(skin/明暗/底色仍正确),
           // registry 启动后合并并重应用其结构;只挡明显非法 id。
-          if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';
+          if (!/^[a-z0-9-]+$/.test(lang)) lang = 'genesis-2';
           var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2', 'custom'];
-          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
+          var skin = skinRaw || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
           if (SKINS.indexOf(skin) < 0) skin = 'cream';
           // zhi 旧语言包曾把 cream 的中性色强制改成知蓝；颜色拆回 skin 轴后只迁一次，保持老用户首帧观感。
           if (lang === 'zhi' && skin === 'cream' && localStorage.getItem('forsion_theme_zhi_skin_v1') !== '1') {
@@ -125,7 +131,7 @@
             localStorage.setItem('forsion_theme_zhi_skin_v1', '1');
           }
           // 背景色轴:未设过 = 承接主题色 id(= 拆轴前的整套配色,老用户零迁移),与 registry.resolveInitialBg 同口径。
-          var bg = localStorage.getItem('forsion_theme_bg') || skin;
+          var bg = bgRaw || skin;
           if (SKINS.indexOf(bg) < 0) bg = skin;
           var root = document.documentElement;
           root.dataset.theme = lang;
@@ -133,6 +139,8 @@
           root.dataset.bg = bg;
           root.dataset.mode = mode;
           root.dataset.glass = glass;
+          // 侧栏透出桌面(原生窗口玻璃):只有存过 'off' 才关,同 themeStore.readGlassWindow。
+          try { root.dataset.glassWindow = localStorage.getItem('forsion_glass_window') === 'off' ? 'off' : 'on'; } catch (e) { /* 读不到:不写,store 初始化再补 */ }
           root.dataset.flat = flat;
           if (mode === 'dark') root.classList.add('dark');
           // 首帧背景按**背景色轴**取安全纯色底,防闪烁(skins.css / customBgVars 接管后即一致)。

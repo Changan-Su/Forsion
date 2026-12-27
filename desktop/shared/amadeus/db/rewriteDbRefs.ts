@@ -18,7 +18,8 @@
  *
  *  只有旧名、新名这两个文件名的引用去向可能变,其余一律不看。围栏代码块里的不是引用,跳过。
  *  已知缺口:`[名](rel.db)` markdown 链接不重写(v1)。 */
-import { CODE_MASK, mapOutsideFences, outsideCodeSpans, resolvePageName } from '../links'
+import { CODE_MASK, mapOutsideFences, outsideCodeSpans } from '../links'
+import { resolveSnapshotPage } from '../pageLookup'
 import { resolveVaultPath } from '../vaultPath'
 
 export interface DbRefSnapshot {
@@ -151,7 +152,7 @@ export async function snapshotDbRefs(
 /** 一条 `.db` 引用在这份快照下指向哪份(库相对路径;指不到 / 是笔记链接 = null)。target 不含 `|` / `#` 尾巴。 */
 export function resolveDbRef(target: string, embed: boolean, pageRel: string, snap: DbRefSnapshot): string | null {
   const t = norm(target.trim())
-  if (!embed) return resolvePageName(t, snap.pages as string[], pageRel) ? null : resolveVaultPath(t, snap.files, pageRel)
+  if (!embed) return resolveSnapshotPage(t, snap.pages, pageRel) ? null : resolveVaultPath(t, snap.files, pageRel)
   if (!t.includes('/')) return snap.bareEmbeds.get(lower(t)) ?? null
   const dec = safeDecode(t.replace(/^<|>$/g, ''))
   if (dec.startsWith('/')) return null // 绝对路径:resolveAttachment 解到库外 → 拒绝

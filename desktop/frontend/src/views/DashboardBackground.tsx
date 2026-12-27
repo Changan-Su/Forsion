@@ -9,7 +9,7 @@ import { useCoverImage } from '@amadeus/chrome/useCoverImage'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
 import { oneSaveAtATime } from '../services/uploads'
 import { registerMessages, useI18n } from '../i18n'
-import { readBackground, applyBackground, switchFraming, type Background, type BackgroundDraft } from './dashboardArt'
+import { hasExplicitBackground, readBackground, applyBackground, switchFraming, type Background, type BackgroundDraft } from './dashboardArt'
 import './dashboardBackground.css'
 
 registerMessages({
@@ -17,8 +17,8 @@ registerMessages({
   'dashArt.file': { zh: '选择图片', en: 'Choose image' },
   'dashArt.url': { zh: '图片链接', en: 'Image URL' },
   'dashArt.share': {
-    zh: '图片与笔记横幅共用，取景和渐隐仅影响背景。',
-    en: 'The note banner shares this image. Framing and fade apply only to the background.',
+    zh: '页面背景需单独设置，笔记横幅不会自动铺满画布。取景和渐隐只影响背景。',
+    en: 'The page background is separate. A note banner never fills the canvas automatically. Framing and fade apply only to the background.',
   },
   'dashArt.vault': {
     zh: '上传的图片会存入当前智库，切换智库后隐藏。',
@@ -196,7 +196,7 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
   const mask = d.fade ? 'linear-gradient(to bottom, black ' + d.start + '%, transparent ' + d.end + '%)' : undefined
   // Fade the actual print, including when the dashboard is taller than the image.
   const fullPrint = preset && d.fit === 'contain'
-  const visible = !!image && !d.hidden && !failed
+  const visible = (!note || hasExplicitBackground(extra)) && !!image && !d.hidden && !failed
   return {
     button: (
       <button

@@ -41,6 +41,21 @@ describe('dmTimeRows 带话题', () => {
   it('不给话题时和第一步一样', () => {
     expect([...dmTimeRows([M('a', 1), M('b', 2), M('c', 10 * min)]).keys()]).toEqual(['a', 'c'])
   })
+  it('交出去的任务写在用户提出它的那条前面,同一条开出两件就写两件', () => {
+    const msgs = [M('a', 1), M('b', 2, 'assistant'), M('c', 10), M('d', 20, 'assistant'), M('e', 30)]
+    const rows = dmTimeRows(msgs, undefined, [{ id: 't2', title: '订酒店', createdAt: 26 }, { id: 't1', title: '查航班', createdAt: 25 }])
+    expect([...rows.keys()]).toEqual(['a', 'c'])
+    expect(rows.get('c')).toMatchObject({ tasks: [{ id: 't1', title: '查航班' }, { id: 't2', title: '订酒店' }], ids: ['c', 'd', 'e'] })
+    expect(rows.get('a')?.tasks).toBeUndefined()
+  })
+  it('回答的时间戳记的是收尾时刻时,任务照样落在提问那条', () => {
+    const rows = dmTimeRows([M('a', 1), M('b', 50, 'assistant')], undefined, [{ id: 't', title: 'x', createdAt: 25 }])
+    expect(rows.get('a')?.tasks).toEqual([{ id: 't', title: 'x' }])
+  })
+  it('比手上最早的消息还早的任务不出行', () => {
+    const rows = dmTimeRows([M('a', 100), M('b', 101, 'assistant')], undefined, [{ id: 't', title: 'x', createdAt: 5 }])
+    expect([...rows.values()].some((r) => r.tasks)).toBe(false)
+  })
 })
 
 describe('dmChatTopicsOf', () => {

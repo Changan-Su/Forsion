@@ -78,7 +78,7 @@ describe('pickWidgetFace(哪张脸去哪)', () => {
       expect(pickWidgetFace({ ...neither, surface, size: 'sm' })).toBe('none')
     }
   })
-  it('仪表盘 / 主页的 md / wide / lg / full(经典主页按对应档):自绘 > 数据', () => {
+  it('仪表盘 / 主页的 md / wide / lg / full(插件画的主页按对应档):自绘 > 数据', () => {
     for (const surface of ['dashboard', 'home'] as const) {
       for (const size of ['md', 'wide', 'lg', 'full', 'auto']) {
         expect(pickWidgetFace({ ...both, surface, size })).toBe('mount')

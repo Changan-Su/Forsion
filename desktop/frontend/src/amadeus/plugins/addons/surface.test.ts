@@ -486,3 +486,74 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     expect(surface.addonLastCheckup('anki')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0', state: 'running' } })
   })
 })
+
+describe('extension point snapshots', () => {
+  beforeEach(() => {
+    setAddonsEnabledForTest(true)
+    window.tangu = { pluginAddonPointsEnabled: () => true } as typeof window.tangu
+  })
+  const data = { kind: 'data' as const, name: 'records', version: 2 }
+  const menu = { kind: 'menu' as const, name: 'tools' }
+  const write = (v: string, more: Partial<import('./surface').AddonSurfaceObservation>) =>
+    surface.noteAddonSurface(obs(v, more), { transition: true })
+  it('scopes compatible versions to a package digest, including same-version copies', () => {
+    const digest = 'ft1:' + 'a'.repeat(64)
+    surface.noteAddonCheckup('extra', { base: 'notes', baseVersion: '1', addonVersion: '1', state: 'running', points: [data], pointDigest: digest })
+    expect(surface.priorPoints('extra', 'notes', '1', digest)).toEqual([data])
+    expect(surface.priorPoints('extra', 'notes', '1', 'ft1:' + 'b'.repeat(64))).toBeUndefined()
+    expect(surface.priorPoints('extra', 'notes', '1', null)).toBeUndefined()
+  })
+  it('does not infer removal from a legacy snapshot with no declaration', () => {
+    write('1', { points: [menu] })
+    write('2', {})
+    expect(surface.compareAddonSurface('flashcards', '1', '2')).toMatchObject({ known: true, points: undefined })
+    write('2', { points: [] })
+    expect(surface.compareAddonSurface('flashcards', '1', '2')).toMatchObject({ points: { removed: [menu] } })
+  })
+  it('replaces declarations on a same-version reinstall and keeps runtime-only names separate', () => {
+    write('1', { points: [data, menu] })
+    const extra = { ...data, content: 'private content' }
+    write('1', { points: [extra], runtimePoints: [menu, data] })
+    expect(stored().versions[0]).toMatchObject({ points: [data], runtimePoints: [menu] })
+    expect(localStorage.getItem(KEY)).not.toContain('private content')
+    write('2', { points: [] })
+    expect(surface.compareAddonSurface('flashcards', '1', '2')).toMatchObject({ points: { removed: [data] } })
+    write('2', { points: [menu] })
+    write('2', {})
+    expect(stored().versions[1]).not.toHaveProperty('points')
+  })
+  it('compares names, kinds and data versions only from two complete lists', () => {
+    write('1', { points: [data, menu] })
+    const newer = { ...data, version: 3 }, mount = { ...menu, kind: 'mount' as const }
+    write('2', { points: [newer, mount] })
+    expect(surface.compareAddonSurface('flashcards', '1', '2')).toMatchObject({ points: {
+      added: [], removed: [], changed: [{ from: data, to: newer }, { from: menu, to: mount }],
+    } })
+    write('2', { points: Array.from({ length: surface.ADDON_SURFACE_NAME_CAP + 1 }, (_, i) => ({ ...menu, name: 'p' + i })) })
+    expect(surface.compareAddonSurface('flashcards', '1', '2')).toMatchObject({ points: undefined })
+    expect(surface.compareAddonSurface('flashcards', '2', '1')).toMatchObject({ points: undefined })
+    const before = localStorage.getItem(KEY)
+    expect(write('3', { pointsUnreadable: true })).toBe('unknown')
+    expect(localStorage.getItem(KEY)).toBe(before)
+    const bad = stored()
+    bad.versions[0].points = [{ kind: 'data', name: 'records' }]
+    localStorage.setItem(KEY, JSON.stringify(bad))
+    expect(write('3', { points: [] })).toBe('unknown')
+    expect(stored()).toEqual(bad)
+  })
+})
+
+it('preserves opaque point metadata with points off while updating commands and checkups', () => {
+  setAddonsEnabledForTest(true)
+  surface.noteAddonSurface(obs('1'), { transition: true })
+  const record = stored()
+  record.versions[0].points = 'opaque'
+  localStorage.setItem(KEY, JSON.stringify(record))
+  expect(surface.noteAddonSurface(obs('1', { commands: ['save'], pointsUnreadable: true }), { transition: false })).toBe('wrote')
+  expect(stored().versions[0]).toMatchObject({ points: 'opaque', commands: expect.arrayContaining(['save']) })
+  const checked = { base: 'notes', baseVersion: '1', addonVersion: '1', state: 'running' as const }
+  const key = surface.ADDON_CHECKED_PREFIX + 'extra'
+  localStorage.setItem(key, JSON.stringify({ ...checked, v: 1, at: 1, points: 'opaque' }))
+  expect(surface.noteAddonCheckup('extra', { ...checked, state: 'mismatch' }).result).toBe('wrote')
+  expect(stored(key)).toMatchObject({ points: 'opaque', state: 'mismatch' })
+})

@@ -471,3 +471,180 @@ describe('x-codex-turn-state 回带(TANGU_CODEX_TURN_STATE)', () => {
     expect(seen[1]['x-codex-turn-state']).toBeUndefined();
   });
 });
+
+describe('过载换路由(Codex 订阅端点的 session_id)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const OK = 'data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}\n';
+  const OVERLOADED = `data: ${JSON.stringify({ type: 'response.failed', response: { error: { code: 'server_is_overloaded', message: 'Our servers are currently overloaded. Please try again later.' } } })}\n`;
+  const BAD_REQUEST = `data: ${JSON.stringify({ type: 'response.failed', response: { error: { code: 'invalid_request_error', message: 'bad' } } })}\n`;
+  /** 按顺序吐 bodies 里的流;记下每次请求头。 */
+  const stubFetch = (seen: Array<Record<string, string>>, bodies: string[]) => {
+    let i = 0;
+    vi.stubGlobal('fetch', (_u: any, init: any) => {
+      seen.push(init.headers);
+      const sse = bodies[Math.min(i++, bodies.length - 1)];
+      return Promise.resolve({ ok: true, headers: new Headers(), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); c.close(); } }) });
+    });
+  };
+  const call = (key: string | undefined, accountId: string | null = 'acct_1') =>
+    streamOpenAiResponses({
+      apiKey: 'x', baseUrl: 'https://chatgpt.com/backend-api/codex',
+      payload: { model: 'gpt-6-luna', messages: [], ...(key ? { prompt_cache_key: key } : {}), ...(accountId ? { [ACCOUNT_MARK]: accountId } : {}) },
+    } as any);
+
+  it('过载一次后,同一把键的后续请求换到新 session_id 并一直用它;别的键不变', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [OK, OVERLOADED, OK, OK, OK]);
+    await call('agent:reroute-a:gpt-6-luna');
+    await expect(call('agent:reroute-a:gpt-6-luna')).rejects.toThrow(/overloaded/);
+    await call('agent:reroute-a:gpt-6-luna');
+    await call('agent:reroute-a:gpt-6-luna');
+    await call('agent:reroute-b:gpt-6-luna');
+    const original = stableSessionUuid('agent:reroute-a:gpt-6-luna');
+    expect(seen[0].session_id).toBe(original);
+    expect(seen[1].session_id).toBe(original); // 过载的那次还是原键
+    expect(seen[2].session_id).not.toBe(original);
+    expect(seen[3].session_id).toBe(seen[2].session_id); // 换过之后稳定,新路由能积累缓存
+    expect(seen[4].session_id).toBe(stableSessionUuid('agent:reroute-b:gpt-6-luna'));
+  });
+
+  it('换过的键再过载,再换一次', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [OVERLOADED, OVERLOADED, OK]);
+    await expect(call('agent:reroute-c:gpt-6-luna')).rejects.toThrow();
+    await expect(call('agent:reroute-c:gpt-6-luna')).rejects.toThrow();
+    await call('agent:reroute-c:gpt-6-luna');
+    expect(new Set(seen.map((h) => h.session_id)).size).toBe(3);
+  });
+
+  it('不是过载的失败不换键', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [BAD_REQUEST, OK]);
+    await expect(call('agent:reroute-d:gpt-6-luna')).rejects.toThrow();
+    await call('agent:reroute-d:gpt-6-luna');
+    expect(seen[1].session_id).toBe(stableSessionUuid('agent:reroute-d:gpt-6-luna'));
+  });
+
+  it('迟到的过载失败不再换掉已经换好的键(同一把键的并发请求)', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const pending: Array<(sse: string) => void> = [];
+    vi.stubGlobal('fetch', (_u: any, init: any) => {
+      seen.push(init.headers);
+      return new Promise((resolve) => pending.push((sse) => resolve({ ok: true, headers: new Headers(), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); c.close(); } }) })));
+    });
+    const key = 'agent:reroute-f:gpt-6-luna';
+    const p = call(key);
+    const q = call(key); // 和 p 一起用原键发出
+    await vi.waitFor(() => expect(pending.length).toBe(2));
+    pending[0](OVERLOADED);
+    await expect(p).rejects.toThrow(); // p 先失败 → 换到新键
+    const r = call(key);
+    await vi.waitFor(() => expect(pending.length).toBe(3));
+    pending[2](OK);
+    await r;
+    pending[1](OVERLOADED);
+    await expect(q).rejects.toThrow(); // q 迟到的失败:映射已不是它发出时的键,不动
+    const t = call(key);
+    await vi.waitFor(() => expect(pending.length).toBe(4));
+    pending[3](OK);
+    await t;
+    expect(seen[1].session_id).toBe(seen[0].session_id);
+    expect(seen[2].session_id).not.toBe(seen[0].session_id);
+    expect(seen[3].session_id).toBe(seen[2].session_id);
+  });
+
+  it('官方 Responses(BYOK,没有账号标记)不发 session_id,也不记换路由', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [OVERLOADED, OK, OK]);
+    await expect(call('agent:reroute-g:gpt-6-luna', null)).rejects.toThrow();
+    await call('agent:reroute-g:gpt-6-luna', null);
+    expect(seen[1].session_id).toBeUndefined();
+    await call('agent:reroute-g:gpt-6-luna');
+    expect(seen[2].session_id).toBe(stableSessionUuid('agent:reroute-g:gpt-6-luna'));
+  });
+
+  it('换路由后不回带这个 run 旧的 x-codex-turn-state', async () => {
+    const OLD = process.env.TANGU_CODEX_TURN_STATE;
+    process.env.TANGU_CODEX_TURN_STATE = '1';
+    try {
+      const seen: Array<Record<string, string>> = [];
+      const bodies = [OK, OVERLOADED, OK];
+      let i = 0;
+      vi.stubGlobal('fetch', (_u: any, init: any) => {
+        seen.push(init.headers);
+        const sse = bodies[i++];
+        return Promise.resolve({ ok: true, headers: new Headers({ 'x-codex-turn-state': 'TS-old' }), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); c.close(); } }) });
+      });
+      const run = (k: string) => streamOpenAiResponses({
+        apiKey: 'x', baseUrl: 'https://chatgpt.com/backend-api/codex',
+        payload: { model: 'gpt-6-luna', messages: [], prompt_cache_key: k, [ACCOUNT_MARK]: 'acct_1', [RUN_MARK]: 'run-reroute-h' },
+      } as any);
+      await run('agent:reroute-h:gpt-6-luna');
+      await expect(run('agent:reroute-h:gpt-6-luna')).rejects.toThrow();
+      await run('agent:reroute-h:gpt-6-luna');
+      expect(seen[1]['x-codex-turn-state']).toBe('TS-old');
+      expect(seen[2]['x-codex-turn-state']).toBeUndefined();
+    } finally {
+      if (OLD === undefined) delete process.env.TANGU_CODEX_TURN_STATE;
+      else process.env.TANGU_CODEX_TURN_STATE = OLD;
+    }
+  });
+
+  it('换路由按账号分开:一个账号过载不改另一个账号同名键的 session_id', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [OVERLOADED, OK, OK]);
+    const key = 'agent:reroute-i:gpt-6-luna';
+    await expect(call(key, 'acct_A')).rejects.toThrow();
+    await call(key, 'acct_B');
+    await call(key, 'acct_A');
+    expect(seen[1].session_id).toBe(stableSessionUuid(key));
+    expect(seen[2].session_id).not.toBe(stableSessionUuid(key));
+  });
+
+  it('换路由后迟到的成功响应不把旧路由的 turn-state 写回', async () => {
+    const OLD = process.env.TANGU_CODEX_TURN_STATE;
+    process.env.TANGU_CODEX_TURN_STATE = '1';
+    try {
+      const seen: Array<Record<string, string>> = [];
+      const pending: Array<(sse: string) => void> = [];
+      vi.stubGlobal('fetch', (_u: any, init: any) => {
+        seen.push(init.headers);
+        return new Promise((resolve) => pending.push((sse) => resolve({ ok: true, headers: new Headers({ 'x-codex-turn-state': 'TS-old' }), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); c.close(); } }) })));
+      });
+      const run = () => streamOpenAiResponses({
+        apiKey: 'x', baseUrl: 'https://chatgpt.com/backend-api/codex',
+        payload: { model: 'gpt-6-luna', messages: [], prompt_cache_key: 'agent:reroute-j:gpt-6-luna', [ACCOUNT_MARK]: 'acct_1', [RUN_MARK]: 'run-reroute-j' },
+      } as any);
+      const a = run();
+      const b = run(); // 和 a 一起用原键发出
+      await vi.waitFor(() => expect(pending.length).toBe(2));
+      pending[0](OVERLOADED);
+      await expect(a).rejects.toThrow();
+      pending[1](OK);
+      await b; // 迟到的成功:带回的是旧路由的 turn-state
+      const c = run();
+      await vi.waitFor(() => expect(pending.length).toBe(3));
+      pending[2](OK);
+      await c;
+      expect(seen[2].session_id).not.toBe(seen[0].session_id);
+      expect(seen[2]['x-codex-turn-state']).toBeUndefined();
+    } finally {
+      if (OLD === undefined) delete process.env.TANGU_CODEX_TURN_STATE;
+      else process.env.TANGU_CODEX_TURN_STATE = OLD;
+    }
+  });
+
+  it('HTTP 503 也算过载', async () => {
+    const seen: Array<Record<string, string>> = [];
+    let i = 0;
+    vi.stubGlobal('fetch', (_u: any, init: any) => {
+      seen.push(init.headers);
+      if (i++ === 0) return Promise.resolve(new Response(JSON.stringify({ error: { message: 'busy' } }), { status: 503 }));
+      return Promise.resolve({ ok: true, headers: new Headers(), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(OK)); c.close(); } }) });
+    });
+    await expect(call('agent:reroute-e:gpt-6-luna')).rejects.toThrow();
+    await call('agent:reroute-e:gpt-6-luna');
+    expect(seen[1].session_id).not.toBe(stableSessionUuid('agent:reroute-e:gpt-6-luna'));
+  });
+});

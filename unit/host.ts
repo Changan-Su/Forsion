@@ -1,3 +1,4 @@
+import { memberCore } from '../desktop/shared/memberCores'
 import { accountJsonRoute, accountWorkspaceRoute } from '../tangu-agent/src/contracts/accountRoutes'
 import { sendNoRoute } from './noRoute'
 import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
@@ -23,8 +24,11 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { relayedSessions } from './relayedSessions'
+import { vaultConnectOf } from './notesLink'
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
+import { memberUi } from './memberUi'
 import { memberMarket } from './memberMarket'
 import { accountScheduler } from './accountScheduler'
 import { remoteScheduleGrant, createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
@@ -42,13 +46,17 @@ export interface UnitConfig {
   workspace?: { mode: 'local'; path?: string }
   /** relay defaults on once signed in; syncVault also publishes an existing, non-empty vault to the first account.
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
-   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps. */
-  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean }
+   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps.
+   *  relayedSessions (default off): the signed-in account may start and continue Agent sessions through the relay. Desktops ask on
+   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay.
+   *  vaultConnect 'ask': signing in does not touch the account's cloud notes; the owner connects them from the page, once, through
+   *  the relay. Any other value counts as 'ask'. Absent = the vault binds at sign-in. */
+  cloud?: { relay?: boolean; syncVault?: boolean; vaultConnect?: 'ask'; delegatedAdmin?: boolean; relayedSessions?: boolean }
   /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
    *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
    *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
    *  POST /api/admin/unit/releases (default 50). */
-  management?: { enabled: boolean; memberPlugins?: Record<string, { plugin: string; digests: Record<string, string> }>; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
+  management?: { enabled: boolean; memberUi?: Record<string, { plugin: string; digests: Record<string, string> }>; memberPlugins?: Record<string, { plugin: string; digests: Record<string, string> }>; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
   webEntries?: WebEntry[]
   /** Public Units only: verify Forsion logins with a Forsion server over HTTPS instead of a backend plugin authority. */
   remoteAccount?: RemoteAccountConfig
@@ -91,6 +99,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
   // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
   if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const vaultConnect = vaultConnectOf(config.cloud)
   const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
@@ -271,10 +280,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       }
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
-          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
+          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vaultConnect, vault: () => runtimeVault(), engine: () => runtimeEngine(),
           capsFeatures: () => [
             ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
             ...(members ? [MEMBER_ACCESS_FEATURE] : []),
+            ...(members && config.management?.enabled && config.management.memberUi ? ['member-ui-v1'] : []),
             ...(members && managementOptions.memberSpaces ? ['member-catalog-v1'] : []),
           ],
           web: () => ({ url: `http://${localHost}:${web.port}`, internalSecret: web.internalSecret, proxyCallerKey: web.proxyCallerKey }),
@@ -409,6 +419,17 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       return ['automation', 'tangu'].every(id => spaces.some(s => s.id === id && s.plugin === id))
     }, (user, stamp, signal, ticket) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }, ticket))
     : undefined
+  const ui = config.management?.enabled && config.management.memberUi && members && unitId && spaceProvider
+    ? memberUi({ dir: dataDir, unit: unitId, version: config.version, items: config.management.memberUi,
+      releases: management.releases,
+      workFilesAvailable: () => published().some(r => r.package.manifest.id === 'amadeus' && r.runtime?.memberWorkFiles === true),
+      available: plugin => ![...records.values()].some(r => r.package.manifest.id === plugin || r.package.spaceIds.has(plugin)) &&
+        !Object.values(config.management?.memberPlugins ?? {}).some(entry => entry.plugin === plugin),
+      authorize: async (ticket, user, write, signal) => {
+        if (!delegatedAdmin() || spaceProvider(unitId, user)?.packages !== 'published') return
+        const identity = await members(ticket, user, write ? 'write' : 'read', signal, undefined, undefined, true)
+        return identity?.operator ? identity.uiGrants : undefined
+      } }) : undefined
   const market = config.management?.enabled && config.management.memberPlugins && delegatedAdmin() && managementOptions.execute && members
     ? memberMarket({ releases: management.releases, items: config.management.memberPlugins,
       installed: id => records.get(id)?.package.manifest.version,
@@ -427,6 +448,23 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         memberLifetime.signal.throwIfAborted()
         const catalog = catalogFor(identity.userId, !!identity.schedule, requested)
         if (!catalog) throw new Error('Member space policy unavailable')
+        if (ui && identity.uiGrants) {
+          const policy = spaceProvider(unitId, identity.userId)
+          if (!policy) return null
+          const files = memberNotes()?.memberWorkFiles && catalog.spaces.some(row => row.plugin === 'amadeus' && row.id === 'amadeus')
+          const visible = (await ui.catalog(identity.uiGrants, policy)).filter(row => (!row.profile?.workFolder && !memberCore(row)) || files)
+          for (const row of visible) for (const id of row.profile?.spaces ?? [row.plugin]) {
+            catalog.spaces.push({ id, plugin: row.plugin, version: row.version })
+          }
+          const desired = requested ?? (policy.preferredSpace === undefined ? policy.defaultSpace : policy.preferredSpace)
+          if (desired && visible.some(row => (row.profile?.spaces ?? [row.plugin]).includes(desired))) {
+            catalog.activeSpace = desired!
+            catalog.unavailable = false
+          }
+          return { version: config.version, unitId, userId: identity.userId, memberData: true, ...catalog,
+            memberRecovery: true, memberUi: visible, memberUiAdmin: !!identity.operator && policy.packages === 'published' && !!delegatedAdmin(),
+            memberMarket: !!market && !!identity.operator }
+        }
         return { version: config.version, unitId, userId: identity.userId, memberData: true,
           memberMarket: !!market && !!identity.operator, ...catalog }
       } : undefined
@@ -443,7 +481,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       return features.includes('automation') && features.includes('tangu') ? { url: engine.url, token: engine.token } : null
     }, user => visitorBackups?.changed(user)) : undefined
   const web = await startUnitWeb({
-    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market) : undefined,
+    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market, ui) : undefined,
     memberCatalog: readMemberSpaces,
     memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body, verb) => {
       if (verb === 'DELETE' && body === undefined) body = {}
@@ -520,6 +558,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (!endpoint || (visitorEnginePlugin && endpoint.multiAccount !== true)) return { url: null, token: '' }
       return endpoint
     },
+    ...(local && config.cloud?.relayedSessions === true ? { remoteAccess: relayedSessions } : {}),
+    // A Unit that serves members has more than one person behind the relay, so it never offers this.
+    ...(local && vaultConnect && !managementOptions.memberAuthority ? { notesLink: () => [...records.values()].find((r) => usable(r) && r.runtime?.notes)?.runtime?.notes ?? null } : {}),
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),
@@ -558,6 +599,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     restart: (id: string) => serialize(() => restart(id)),
     update: (id: string, path: string) => serialize(async () => {
       const rec = mustGet(id), next = await readPackage(path, config.version)
+      if ([...next.spaceIds].some(space => ui?.owns(space))) throw Error('Reserved Space id')
       if (next.manifest.id !== id) throw new Error('Update changes plugin identity')
       for (const dep of next.manifest.requires || []) if (mustGet(dep).state !== 'active') throw new Error('New dependency is not active')
       for (const other of records.values()) if (other !== rec) for (const space of next.spaceIds) if (other.package.spaceIds.has(space)) throw new Error('Duplicate Space id')
@@ -591,6 +633,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     install: (path: string) => serialize(async () => {
       if (closing) throw new Error('Unit is stopping')
       const next = await readPackage(path, config.version), id = next.manifest.id
+      if (ui?.owns(id) || [...next.spaceIds].some(space => ui?.owns(space))) throw new OperationError('Reserved member UI id')
       if (records.has(id)) throw new OperationError('Plugin is already installed; use update')
       for (const dep of next.manifest.requires || []) {
         if (!records.has(dep)) throw new OperationError(`Required plugin is not installed: ${dep}`)

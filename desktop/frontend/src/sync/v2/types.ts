@@ -4,9 +4,13 @@
  * 通道由 Extend 主进程半身注册,渲染层经 `window.tangu.cloudInvoke` 调(sync/v2/client.ts)。只加字段,不改语义。
  */
 
+import type { FollowedMove } from '../../../../shared/vaultSync'
+
 export const VAULT_SYNC_CHANNELS = {
   get: 'vaultsync:get',
   status: 'vaultsync:status',
+  /** 这台的这一篇在云端是哪个库、哪个路径、哪个文件(分享 / 发布用)。老 Extend 没有这个通道。 */
+  shareTarget: 'vaultsync:shareTarget',
   resolveName: 'vaultsync:resolveName',
   preview: 'vaultsync:preview',
   apply: 'vaultsync:apply',
@@ -19,6 +23,9 @@ export const VAULT_SYNC_CHANNELS = {
   resolveAll: 'vaultsync:resolveAll',
   deletesConfirm: 'vaultsync:deletes:confirm',
   deletesAbandon: 'vaultsync:deletes:abandon',
+  /** 移走 / 找不到 / 云端没有的文件:取全名单、做决定。get / status 带 decideV1 才有这两个通道。 */
+  decideList: 'vaultsync:decide:list',
+  decideApply: 'vaultsync:decide:apply',
   renameAnswer: 'vaultsync:rename:answer',
   choose: 'vaultsync:choose',
   /** 整机缺省间隔:旧形状 { kind:'interval', minutes: 5|10|30 } / { kind:'manual' };新版 Extend 另收 { kind:'interval', seconds }(看 get().cadenceV2 在不在)。 */
@@ -92,6 +99,8 @@ export interface BindingStatusView {
   pendingChanges: number
   held: number
   deletesPending: number
+  /** 等用户定的文件(decideV1 才有):total = 全部,aside = 其中点过「先放着」的,newcomers = 旧名字被没同步过的内容占了的几问 */
+  toDecide?: { total: number; aside: number; newcomers: number }
   failures: number
   error?: string
   /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避(那几个在 failures 里);round = 整路级的。老 Extend 不给。 */
@@ -167,6 +176,8 @@ export interface MirrorRetireView {
 export interface VaultSyncGet {
   version: 2
   mode: VaultSyncMode
+  /** 会给 review.decide、收 decide:list / decide:apply。没有 = 旧 Extend,照旧画「拦下了 N 个删除」 */
+  decideV1?: true
   /** 这台电脑(E-6 第 2 条):id = 设备登记里的那个,name = 心跳用的名字;兼容模式不给。 */
   device?: { id: string; name: string }
   compatReason?: VaultSyncCompatReason
@@ -280,9 +291,93 @@ export interface RecoveryEventView {
   actions?: Array<HumanRecoveryArgs['action']>
 }
 
+// ── 移走 / 找不到 / 云端没有的文件(review.decide)。形状照 Extend 的 src/core/vaultSync.ts,两边同改 ──
+export type DecideAction = 'follow' | 'keepLocal' | 'notSame' | 'later' | 'bringBack' | 'deleteCloud' | 'reupload' | 'deleteLocal' | 'sync' | 'skip'
+export type DecideFailCode = 'occupied' | 'changed' | 'target_taken' | 'rejected' | 'failed'
+/** 跟不过去的原因 */
+export type FollowBlock = 'target_taken' | 'target_excluded' | 'target_unready' | 'scope_locked' | 'server_old'
+export type DecideTarget =
+  | { block: 'moved'; groupId: string; set: 'sure' | 'maybe' }
+  | { block: 'missing' }
+  | { block: 'cloudGone' }
+  | { block: 'newcomer'; id: string }
+
+export interface DecideItem {
+  /** 原位置,相对库根 */
+  path: string
+  /** 新位置,只有「移走了」的有 */
+  to?: string
+  /** 原位置现在是别的文件 */
+  occupied?: true
+  aside?: true
+}
+
+/** 能用一个动作一起决定的一批文件。 */
+export interface DecideSet {
+  count: number
+  /** 其中点过「先放着」的 */
+  aside: number
+  /** 代表用户看到的这份名单;list 和 apply 都要带,对不上回 list_changed */
+  token: string
+  /** 前 5 条 */
+  sample: DecideItem[]
+  working?: { decisionId: string; action: DecideAction; done: number; total: number }
+  failed?: { action: DecideAction; count: number; items: Array<{ path: string; code: DecideFailCode }> }
+}
+
+export interface MovedGroup {
+  id: string
+  kind: 'file' | 'page' | 'folder'
+  from: string
+  to: string
+  /** 认得准的 */
+  sure: DecideSet | null
+  /** 名字和位置对得上、正文变过的 */
+  maybe: DecideSet | null
+  /** alsoAdds = 跟过去以后会顺带开始同步的、以前没同步过的文件数 */
+  follow: { ok: true; scope: 'same' | 'rename' | 'add'; alsoAdds: number } | { ok: false; reason: FollowBlock }
+}
+
+/** latched = 删除保护闩着;可能 count 0 而仍闩着。 */
+export interface MissingBlock extends DecideSet { occupied: number; latched: boolean }
+
+/** 旧名字被一篇没同步过的内容占了。 */
+export interface Newcomer { id: string; path: string; kind: 'file' | 'page' | 'folder'; files: number; token: string; movedTo: string }
+
+export interface DecideResult {
+  decisionId: string
+  target: DecideTarget
+  action: DecideAction
+  done: number
+  /** done 里重新传了正文的 */
+  reuploaded: number
+  skipped: number
+  failed: number
+  items: Array<{ path: string; code: DecideFailCode }>
+  finishedAt: number
+}
+
+export interface DecideView {
+  moved: MovedGroup[]
+  movedTotal: number
+  missing: MissingBlock | null
+  cloudGone: DecideSet | null
+  newcomers: Newcomer[]
+  newcomersTotal: number
+  /** 新的在前,只在引擎内存里 */
+  results: DecideResult[]
+  followed: FollowedMove[]
+}
+
+export interface DecideListOk { ok: true; total: number; items: DecideItem[]; next: number | null }
+/** 收下了,不是做完了:真正的动作在后面的同步轮里,进度看 working,结果看 results。 */
+export interface DecideApplyOk { ok: true; decisionId: string; accepted: number; skipped: number; skippedItems: Array<{ path: string; reason: 'occupied' }> }
+
 /** 只读状态(vaultsync:status):一个绑定一条。 */
 export interface VaultSyncStatus {
   mode: VaultSyncMode
+  /** 同 get().decideV1 */
+  decideV1?: true
   compatReason?: VaultSyncCompatReason
   bindings: Array<Pick<BindingView, 'id' | 'root' | 'name' | 'target' | 'scope' | 'state' | 'status' | 'firstRound' | 'lastRound'> & { enabled?: boolean; paused?: boolean; role?: BindingRole }>
   mirrorRetire?: MirrorRetireView
@@ -353,3 +448,12 @@ export type UnbindOk = { ok: true; root: string }
 export type UnbindResult = UnbindOk
   | { ok: false; error: 'pending'; pending: number; held: number; failures: number }
   | { ok: false; error: Exclude<UnbindError, 'pending'> }
+
+// ── 分享 / 发布用的云端位置(Extend core/vaultSync.ts ShareTargetRequest 起照抄)──
+/** sync = 在主进程里跑完一轮同步再查;不带就只读同步账。 */
+export interface ShareTargetRequest { root: string; path: string; sync?: boolean }
+export type ShareTargetStop = 'not-synced' | 'remote' | 'stopped' | 'syncing' | 'held'
+/** path 是服务端路径。fileId = null:在同步范围里、还没有传上去,只在不带 sync 时出现。 */
+export type ShareTargetResult =
+  | { state: 'ready'; vaultId: string; path: string; fileId: string | null }
+  | { state: ShareTargetStop }

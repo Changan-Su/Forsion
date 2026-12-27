@@ -1,6 +1,6 @@
 {
   "name": "@forsion/tangu-agent",
-  "version": "2.14.20",
+  "version": "2.14.30",
   "license": "Apache-2.0",
   "description": "Tangu Agent — 与宿主无关的服务端 agent runtime;可作为 Forsion 微后端插件,也可独立运行(云端大脑客户端)。",
   "type": "module",
@@ -23,7 +23,7 @@
     "agent-skills"
   ],
   "scripts": {
-    "build": "node node_modules/@typescript/native/bin/tsc && node scripts/copy-release-version.mjs",
+    "build": "node -e \"fs.rmSync('dist/bundle',{recursive:true,force:true})\" && node node_modules/@typescript/native/bin/tsc && node scripts/copy-release-version.mjs",
     "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit && node scripts/sync-plugin-api.mjs --check && node scripts/sync-command-catalog.mjs --check && node scripts/sync-db-shared.mjs --check",
     "sync:plugin-api": "node scripts/sync-plugin-api.mjs",
     "sync:db-shared": "node scripts/sync-db-shared.mjs",
@@ -33,6 +33,7 @@
     "test:watch": "vitest",
     "e2e:direct": "node scripts/direct-offline.e2e.mjs",
     "e2e:runrecovery": "node scripts/run-recovery.repro.mjs",
+    "e2e:channelresume": "node scripts/channel-resume.repro.mjs",
     "repro:musedarkwake": "node scripts/muse-darkwake.repro.mjs",
     "prelive:harness": "npm run build",
     "live:harness": "node scripts/live-harness.mjs",
@@ -41,6 +42,7 @@
     "check:dsh": "node scripts/dsh-engine.check.mjs",
     "check:engine-resume": "node scripts/engine-resume.check.mjs",
     "smoke:tuiqueue": "bash scripts/tui-queue.smoke.sh",
+    "build:bundle": "node scripts/bundle-engine.mjs",
     "pack:engine": "node scripts/pack-engine.mjs",
     "e2e:overlay": "node scripts/engine-overlay.e2e.mjs",
     "smoke:tooldefs": "node scripts/tool-definition-validation.smoke.mjs",
@@ -98,6 +100,7 @@
     "@types/uuid": "^9.0.7",
     "@types/ws": "^8.18.1",
     "@typescript/native": "npm:typescript@^7.1.2",
+    "esbuild": "^0.27.7",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^3.2.4"
   }

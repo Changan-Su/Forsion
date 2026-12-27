@@ -2,7 +2,7 @@
  * forsion_guide 的 whats_new:按版本 / 关键词取 Forsion 更新动态(12-18,仓谷查用户文档第 2 期,办法 B)。
  *
  * 为什么不再让模型自己 web_fetch 整份更新动态(第 1 期 ④ 绑微信腿 0/3):整份 JSON 约 530 KB、一整行,
- * web_fetch 的结果超过落盘阈值(tools/outputPersist.ts toolOutputTokenBudget:窗口的 1%,夹在 512~2000 token)
+ * web_fetch 的结果超过落盘阈值(tools/outputPersist.ts toolOutputTokenBudget:窗口的 5%,夹在 512~8500 token)
  * 只留头尾预览,答案在中段时模型不往下翻。这里在本地切小节、匹配,每次只回阈值以内的一段(调用方传 budget)。
  *
  * 约束(方案 docs/ToBeImproved/仓谷查用户文档_2026-12-18 §3、§5 第 2 期):

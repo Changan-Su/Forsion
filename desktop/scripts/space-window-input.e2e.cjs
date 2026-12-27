@@ -247,13 +247,17 @@ async function main() {
         await win.evaluate(() => { document.body.style.zoom = ''; document.documentElement.style.setProperty('--uiz', '1') })
         const expandedTop = win.locator('.rb-more[data-rb-more="top"][aria-expanded="true"]')
         if (await expandedTop.count()) await expandedTop.click()
-        const originalV2 = await win.evaluate((id) => {
-          const old = localStorage.getItem('forsion_tangu_ribbon_v2')
-          const v2 = JSON.parse(old || '{}')
-          v2.folders = [...(v2.folders || []), { id: 'folder:pointer-probe', name: 'Pointer probe', zone: 'top', items: [] }]
-          localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify(v2))
-          const order = JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')
-          localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify([id, 'folder:pointer-probe', ...order.filter(other => other !== id)]))
+        const originalRibbon = await win.evaluate((id) => {
+          const old = localStorage.getItem('forsion_tangu_ribbon_v3')
+          const snapshot = JSON.parse(old || '{}')
+          snapshot.seeded = true
+          // At 125% scale the three other default pins can fill the visible strip.
+          // This temporary layout needs both drag targets in view. Restore the original snapshot after the folder checks.
+          snapshot.pinnedTop = []
+          snapshot.folders = [...(snapshot.folders || []), { id: 'folder:pointer-probe', name: 'Pointer probe', zone: 'top', items: [] }]
+          const order = snapshot.order ?? JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')
+          snapshot.order = [id, 'folder:pointer-probe', ...order.filter(other => other !== id)]
+          localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify(snapshot))
           return old
         }, ribbonId)
         await win.reload(); await slot.waitFor(); await win.locator('#tangu-splash').waitFor({ state: 'detached' })
@@ -267,7 +271,7 @@ async function main() {
         const folderBox = await folder.boundingBox()
         await begin(); await win.mouse.move(folderBox.x + folderBox.width / 2, folderBox.y + folderBox.height / 2, { steps: 12 }); await win.mouse.up()
         await win.waitForTimeout(250)
-        check(`${scale}: pointer drag into a folder persists membership`, await win.evaluate((id) => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes(id), ribbonId) && satellites().length === 0)
+        check(`${scale}: pointer drag into a folder persists membership`, await win.evaluate((id) => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).folders.find(f => f.id === 'folder:pointer-probe').items.includes(id), ribbonId) && satellites().length === 0)
         const row = win.locator('.rb-fly-row[data-id="' + ribbonId + '"]')
         const beginRow = async () => {
           await win.bringToFront(); await revealFolder(); await row.waitFor()
@@ -280,8 +284,8 @@ async function main() {
         const topBox = await win.locator('.rb-top .rb-slot[data-id^="space:"]').first().boundingBox()
         await win.mouse.move(topBox.x + topBox.width / 2, topBox.y + topBox.height / 2, { steps: 12 }); await win.mouse.up()
         await win.waitForTimeout(250)
-        check(`${scale}: pointer drag out of a folder restores the Ribbon item`, await slot.count() === 1 && !await win.evaluate((id) => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes(id), ribbonId))
-        await win.evaluate(old => { if (old === null) localStorage.removeItem('forsion_tangu_ribbon_v2'); else localStorage.setItem('forsion_tangu_ribbon_v2', old) }, originalV2)
+        check(`${scale}: pointer drag out of a folder restores the Ribbon item`, await slot.count() === 1 && !await win.evaluate((id) => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).folders.find(f => f.id === 'folder:pointer-probe').items.includes(id), ribbonId))
+        await win.evaluate(old => { if (old === null) localStorage.removeItem('forsion_tangu_ribbon_v3'); else localStorage.setItem('forsion_tangu_ribbon_v3', old) }, originalRibbon)
         await win.reload(); await slot.waitFor(); await win.locator('#tangu-splash').waitFor({ state: 'detached' })
       }
       const mod = process.platform === 'darwin' ? 'Meta' : 'Control'

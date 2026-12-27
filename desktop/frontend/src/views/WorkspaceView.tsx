@@ -46,6 +46,7 @@ import { ensureAmadeusReady } from '../amadeusPlugins'
 import { EmptyState } from '../components/EmptyState'
 import { hostListEmpty, isEmptySpace } from './hostListEmpty'
 import { AnimatedCollapse } from '../components/AnimatedUI'
+import { useFileLocate } from '../hostFileLocate'
 
 registerMessages({
   'wsview.all': { zh: '全部', en: 'All' },
@@ -89,7 +90,8 @@ function useCurrentFilePath(): string | null {
 /** 文件模式体:appStore 接线(≈ 原 FilesView),编辑器场景注入合成的 vault 工作区并定位笔记目录。
  *  vault 场景「进入的工作区」用本地 state(初始/跟随 vault),不写全局 activeWorkspaceKey(那是会话侧的联动)。
  *  sideFilter(左栏胶囊):cloud=只看云端工作区,local=只看本地(不混);undefined=不过滤(右栏)。 */
-function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir: string | null } | null; sideFilter?: 'local' | 'cloud' }) {
+function FilesBody({ vaultCtx, sideFilter, leafId }: { vaultCtx: { root: string; noteDir: string | null } | null; sideFilter?: 'local' | 'cloud'; leafId: string }) {
+  const fileLocate = useFileLocate((s) => s.request?.leafId === leafId ? s.request : null)
   const s = useApp(useShallow((state) => ({
     setFilePreview: state.setFilePreview,
     activeWorkspaceKey: state.activeWorkspaceKey,
@@ -130,16 +132,31 @@ function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir
     ? { key: project, path: project, kind: 'local' as const, name: project.split(/[\\/]/).pop() || project }
     : null
   const pinnedWorkspaceKey = studio?.key ?? vaultKey ?? workspaceKeyForPath(workspaces, curFile)
+  // Files opened outside a registered project get a temporary containing folder in this panel.
+  // It is never registered as a project or assigned to the current conversation.
+  const all = studio ? [studio] : workspaces
+  const filePath = fileLocate?.path
+  const locatedKey = workspaceKeyForPath(all, filePath)
+  const temporary = useMemo<WorkspaceDescriptor | null>(() => {
+    if (!filePath || locatedKey) return null
+    const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+    const parent = filePath.slice(0, index || 1)
+    const path = /^[a-z]:$/i.test(parent) ? filePath.slice(0, index + 1) : parent
+    return { key: `locate:${path}`, path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, kind: 'local' }
+  }, [filePath, locatedKey])
+  const locateKey = locatedKey ?? temporary?.key
   const FilesPanel = readTanguShell()?.FilesPanel
   if (!FilesPanel) return null
   return (
     <FilesPanel
-      workspaces={studio ? [studio] : workspaces}
+      workspaces={temporary ? [temporary, ...all] : all}
       onOpenPreview={onOpenPreview}
       activeWorkspaceKey={studio?.key ?? (vaultCtx ? localKey : s.activeWorkspaceKey)}
-      onEnterWorkspace={(key) => (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key))}
+      onEnterWorkspace={(key) => { if (key !== temporary?.key) (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key)) }}
       expandToPath={vaultCtx?.noteDir ?? null}
-      pinnedWorkspaceKey={pinnedWorkspaceKey}
+      pinnedWorkspaceKey={temporary?.key ?? pinnedWorkspaceKey}
+      locate={fileLocate && !fileLocate.handled && locateKey ? { path: fileLocate.path, key: locateKey, n: fileLocate.n } : undefined}
+      onLocated={(n) => useFileLocate.setState((s) => s.request?.n === n ? { request: { ...s.request, handled: true } } : s)}
     />
   )
 }
@@ -228,7 +245,7 @@ function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: Wor
     : pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
     : mode === 'orbits' ? (tangu && <tangu.Orbits sideFilter={sideFilter} />)
     : mode === 'sessions' ? (tangu && <tangu.Sessions sideFilter={sideFilter} />)
-    : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} />
+    : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} leafId={leaf.id} />
     : hasNotes ? <AmadeusPagesView />
     : <div className="t2sw-empty">{t('workspace.notesUnavailable')}</div>
 
@@ -332,7 +349,12 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   //   ②订阅 effect 以 vaultRoot 为键 —— 库落地/切库(Local↔Cloud)都重订阅,插件借机重读。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   useEffect(() => { if (amadeusAvailable()) ensureAmadeusReady() }, [])
-  useEffect(() => src.subscribe(() => force()), [src, vaultRoot])
+  const revision = useRef(0)
+  useEffect(() => src.subscribe(() => {
+    revision.current++
+    setMenu(null)
+    force()
+  }), [src, vaultRoot])
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState<string | null>(null)
   const [menu, setMenu] = useState<CtxMenu>(null)
@@ -349,7 +371,7 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   const [dropAt, setDropAt] = useState<{ key: string; position: ListDropPosition } | null>(null)
   const [more, setMore] = useState<ReadonlySet<string>>(new Set()) // 点过「查看更多」的组
   // 源换了(插件切换/禁用重启)→ 过滤态跟着重置,免得拿旧源的分组键去查新源。
-  useEffect(() => { setQuery(''); setGroup(null); setMenu(null); setRenaming(null); setSearching(false); setMore(new Set()) }, [src])
+  useEffect(() => { setQuery(''); setGroup(null); setMenu(null); setRenaming(null); setSearching(false); setMore(new Set()) }, [src, vaultRoot])
 
   const groups = src.groups?.() ?? []
   const activeGroup = groups.find((item) => item.key === group)
@@ -580,11 +602,18 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
     const cut = own.findIndex((action) => action.danger)
     return cut < 0 ? [...own, rename] : [...own.slice(0, cut), rename, ...own.slice(cut)]
   }
+  const snapshotActions = (actions: ListAction[]) => {
+    const version = revision.current
+    return actions.map(action => ({
+      id: action.id, label: action.label, danger: action.danger, icon: resolveIcon(action.icon),
+      run: () => { if (revision.current === version && vaultRoot === usePageStore.getState().vaultRoot) action.run() },
+    }))
+  }
   const contextMenu = (actions: ListAction[]) => (e: React.MouseEvent<HTMLElement>): void => {
     if (!actions.length) return
     e.preventDefault(); e.stopPropagation()
     menuOpener.current = e.currentTarget
-    setMenu({ x: e.clientX, y: e.clientY, items: actions.map((action) => ({ label: action.label, danger: action.danger, run: action.run })) })
+    setMenu({ x: e.clientX, y: e.clientY, items: snapshotActions(actions) })
   }
   const menuItems = (actions: ListAction[]) => actions.map((action) => ({ id: action.id, label: action.label, danger: action.danger, onSelect: action.run }))
   const finishRename = (it: ListItem, next: string | null): void => {
@@ -759,7 +788,7 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   })()
   const moreMenu = (at: { x: number; y: number }): void => {
     menuOpener.current = null
-    setMenu({ x: at.x, y: at.y, items: secondary.map((action) => ({ label: action.label, danger: action.danger, run: action.run })) })
+    setMenu({ x: at.x, y: at.y, items: snapshotActions(secondary) })
   }
   const primaryLabelRef = useRef<HTMLSpanElement>(null)
   const fabIcon = ((): ReactNode => { const icon = resolveIcon(primary?.icon); return icon && typeof icon !== 'string' ? icon : <Plus /> })()

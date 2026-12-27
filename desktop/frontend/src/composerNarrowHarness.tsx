@@ -14,7 +14,7 @@ import './tangu/store/standalone'
 
 const q = new URLSearchParams(location.search)
 setLocaleGlobal(q.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', q.get('skin') || 'cream', q.get('skin') || 'cream', q.has('light') ? 'light' : 'dark')
+applyTheme('genesis-2', q.get('skin') || 'cream', q.get('skin') || 'cream', q.has('light') ? 'light' : 'dark')
 document.body.style.zoom = q.get('zoom') || '1'
 const models = [
   { id: 'gpt-6-luna', name: 'gpt-6-luna', provider: 'codex', source: 'direct', contextWindow: 272000, fastTier: '1.5x speed', thinkingLevels: ['low', 'medium', 'high', 'max'] },

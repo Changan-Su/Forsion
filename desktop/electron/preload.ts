@@ -1,4 +1,7 @@
+import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { observeStartupUi } from './startupTimingPreload'
+import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
@@ -13,14 +16,17 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { BusinessPlace, LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot, UnitUnread } from '../shared/localUnits'
+import { storeUnitLook, type UnitLook } from '../shared/unitSwitch'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
 import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/approvalOpen' // P1-K3
+import { IN_FOREGROUND_CHANNEL, NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
@@ -44,6 +50,19 @@ const appearanceListeners = new Set<(value: StartupAppearance) => void>()
 ipcRenderer.on('appearance:changed', (_event, value: StartupAppearance) => {
   currentAppearance = value
   for (const listener of appearanceListeners) listener(value)
+})
+
+document.addEventListener('forsion:single-column-ready', () => {
+  try { ipcRenderer.send('window:singleColumnReady') } catch { /* 页面可能已退出 */ }
+}, { once: true })
+let stopStartupUi: (() => void) | undefined
+ipcRenderer.on('window:observeStartup', (_event, request: number | null) => {
+  stopStartupUi?.()
+  const report = (stage: string) => {
+    if (stage === 'inputReady') stopStartupUi = undefined
+    try { ipcRenderer.send('window:startupStage', stage, request) } catch { /* 重载期间允许丢失本次采样 */ }
+  }
+  stopStartupUi = request === null ? undefined : observeStartupUi(report, blocked => report(blocked ? 'inputBlocked' : 'inputPending'))
 })
 
 const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
@@ -74,6 +93,11 @@ const quitSaves = new Set<() => Promise<void>>()
 ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
   void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
     .finally(() => ipcRenderer.send('wsfile:quit-saved', info?.requestId))
+})
+
+const dragOut = createDragOut({
+  prepare: (what) => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
+  begin: (ready) => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
 })
 
 const api = {
@@ -145,6 +169,11 @@ const api = {
     ipcRenderer.on('config:changed', listener)
     return () => { ipcRenderer.removeListener('config:changed', listener) }
   },
+  onProvidersReloaded: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('providers:reloaded', listener)
+    return () => { ipcRenderer.removeListener('providers:reloaded', listener) }
+  },
   /** 改设置要重启引擎、但正有任务在跑:设置已存,引擎等任务结束再重启(中断任务续跑方案 B 6.6)。渲染层据此提示一句。 */
   onBackendRestartDeferred: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
@@ -153,8 +182,26 @@ const api = {
   },
   // ── 收件箱:系统通知 + dock 角标(仅 mac)+ 通知点击回跳订阅 ──
   notifyInbox: (title: string, body: string): Promise<void> => ipcRenderer.invoke('inbox:notify', title, body),
-  /** 通用系统通知(所有应用内通知同步发;点击仅聚焦窗口,不强制回跳 Inbox)。 */
-  notify: (title: string, body: string): Promise<void> => ipcRenderer.invoke('ui:notify', title, body),
+  /** 通用系统通知(所有应用内通知同步发;点击聚焦窗口,不强制回跳 Inbox)。meta.id:点了由 onNoticeClick 送回,closeNotice 按它收走。 */
+  notify: (title: string, body: string, meta?: { event?: string; key?: string; id?: string }): Promise<void> =>
+    ipcRenderer.invoke('ui:notify', title, body, meta?.id ? { id: meta.id } : undefined),
+  closeNotice: (id: string): void => ipcRenderer.send(NOTICE_CLOSE_CHANNEL, id),
+  onNoticeClick: (cb: (id: string) => void): (() => void) => {
+    const listener = (_e: unknown, id: unknown): void => { if (typeof id === 'string') cb(id) }
+    ipcRenderer.on(NOTICE_CLICK_CHANNEL, listener)
+    return () => { ipcRenderer.removeListener(NOTICE_CLICK_CHANNEL, listener) }
+  },
+  /** 本机任务停在审批 / 提问上的增减(只发给主窗),和此刻在等的那些。 */
+  onWaitingPrompt: (cb: (c: WaitingPromptChange) => void): (() => void) => {
+    const listener = (_e: unknown, c: WaitingPromptChange): void => cb(c)
+    ipcRenderer.on(WAITING_PROMPT_CHANNEL, listener)
+    return () => { ipcRenderer.removeListener(WAITING_PROMPT_CHANNEL, listener) }
+  },
+  /** 前台应用是不是 Forsion。只在 Windows 上有:那里页面的 hasFocus() 会在窗口没到前台时也说 true(electron/foregroundWin.ts)。 */
+  ...(process.platform === 'win32' ? { inForeground: (): boolean => ipcRenderer.sendSync(IN_FOREGROUND_CHANNEL) !== false } : {}),
+  /** 这条会话正露在用户正用着的另一个窗口里。 */
+  sessionInFocus: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(SESSION_IN_FOCUS_CHANNEL, sessionId),
+  waitingPrompts: (): Promise<WaitingPrompt[]> => ipcRenderer.invoke(WAITING_PROMPT_LIST_CHANNEL),
   setInboxBadge: (count: number): Promise<void> => ipcRenderer.invoke('inbox:badge', count),
   /** 截当前窗口的一块视口矩形(Agent Desk 截屏);返回 data:image/png;base64,… ,失败 null。 */
   captureRect: (rect: { x: number; y: number; width: number; height: number }): Promise<string | null> =>
@@ -201,6 +248,9 @@ const api = {
    *  url = 主进程按名册定下的加载地址(共享过来的 Unit 只能用它,渲染层不自己拼)。 */
   unitsBindFrame: (input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }> =>
     ipcRenderer.invoke('units:bindFrame', input),
+  /** 自己的云端 Unit 的网页:没人在看、那边也没任务时标成后台,回来取消(components/cloudUnitIdle.ts)。 */
+  unitsPageBackground: (input: { webContentsId: number; background: boolean }): Promise<boolean> =>
+    ipcRenderer.invoke('units:pageBackground', input),
   /** 本机多 Unit(shared/localUnits.ts):名册在默认那台的 userData,路径只在主进程里解析;渲染层只拿 id。 */
   localUnits: {
     list: (): Promise<LocalUnitsSnapshot> => ipcRenderer.invoke('localUnits:list'),
@@ -208,7 +258,28 @@ const api = {
       ipcRenderer.invoke('localUnits:create', input),
     chooseParent: (): Promise<{ path: string; display: string } | null> => ipcRenderer.invoke('localUnits:chooseParent'),
     addExisting: (): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> => ipcRenderer.invoke('localUnits:addExisting'),
-    open: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id),
+    open: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id, look),
+    switchTo: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:switchTo', id, look),
+    rebuildOrg: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:rebuildOrg', id),
+    onLook: (cb: (look: UnitLook) => void): (() => void) => {
+      const listener = (_e: unknown, look: UnitLook): void => cb(look)
+      ipcRenderer.on('unitSwitch:look', listener)
+      return () => { ipcRenderer.removeListener('unitSwitch:look', listener) }
+    },
+    reportLook: (look: UnitLook): void => ipcRenderer.send('localUnits:myLook', look),
+    reportBusiness: (ready: boolean): void => ipcRenderer.send('localUnits:business', ready),
+    reportUnread: (unread: UnitUnread | 0): void => ipcRenderer.send('localUnits:unread', unread),
+    businessPlace: (): Promise<BusinessPlace> => ipcRenderer.invoke('localUnits:businessPlace'),
+    onBusinessPlace: (cb: (place: BusinessPlace) => void): (() => void) => {
+      const listener = (_e: unknown, place: BusinessPlace): void => cb(place)
+      ipcRenderer.on('localUnits:businessPlace', listener)
+      return () => { ipcRenderer.removeListener('localUnits:businessPlace', listener) }
+    },
+    onHandOver: (cb: (to: string) => void): (() => void) => {
+      const listener = (_e: unknown, to: string): void => cb(to)
+      ipcRenderer.on('unitSwitch:handOver', listener)
+      return () => { ipcRenderer.removeListener('unitSwitch:handOver', listener) }
+    },
     rename: (id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
       ipcRenderer.invoke('localUnits:rename', id, patch),
     reveal: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:reveal', id),
@@ -226,6 +297,16 @@ const api = {
     const listener = (): void => cb()
     ipcRenderer.on('window:focused', listener)
     return () => ipcRenderer.removeListener('window:focused', listener)
+  },
+  /** 这扇窗口在不在前台:先异步给一次现状(问不到报 true,调用方只剩可见性可看),之后得焦 / 失焦各报一次。 */
+  onWindowActive: (cb: (active: boolean) => void): (() => void) => {
+    let told = false // 现状回来之前已经变过,就以那次为准
+    const focused = (): void => { told = true; cb(true) }
+    const blurred = (): void => { told = true; cb(false) }
+    ipcRenderer.on('window:focused', focused)
+    ipcRenderer.on('window:blurred', blurred)
+    void ipcRenderer.invoke('window:isActive').then((active: boolean) => { if (!told) cb(active) }).catch(() => { if (!told) cb(true) })
+    return () => { told = true; ipcRenderer.removeListener('window:focused', focused); ipcRenderer.removeListener('window:blurred', blurred) }
   },
   onViewNavigation: (cb: (direction: 'back' | 'forward') => void): (() => void) => {
     const listener = (_event: unknown, direction: 'back' | 'forward'): void => cb(direction)
@@ -322,10 +403,9 @@ const api = {
   /** 测试版通道:开了才会收到 x.y.z-beta.N;关着连看都看不到(feed/端点两层都隔离)。 */
   getUpdateBeta: (): Promise<boolean> => ipcRenderer.invoke('updater:getBeta'),
   setUpdateBeta: (on: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setBeta', on),
-  /** 下载来源:auto(按地区)/ website / github;region = 这台电脑在不在中国大陆(null = 没探出来)。 */
+  /** 更新来源:auto(官网和 GitHub 都看)/ website / github;改完主进程马上重查一次。 */
   getUpdateSource: (): Promise<'auto' | 'website' | 'github'> => ipcRenderer.invoke('updater:getSource'),
   setUpdateSource: (v: 'auto' | 'website' | 'github'): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setSource', v),
-  getUpdateRegion: (): Promise<boolean | null> => ipcRenderer.invoke('updater:region'),
   /** 下载中换到另一边;mac 在浏览器里开这一版 .dmg 的下载链接。 */
   switchUpdateSource: (): Promise<boolean> => ipcRenderer.invoke('updater:switchSource'),
   openUpdateInstaller: (): Promise<boolean> => ipcRenderer.invoke('updater:openInstaller'),
@@ -404,6 +484,26 @@ const api = {
   /** 「插件拓展」本次启动开着吗。同步读取，渲染层登记第一条插件命令前就要知道。 */
   pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
   pluginAddonEngineEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonEngineEnabled') === true } catch { return false } },
+  pluginAddonPointsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointsEnabled') === true } catch { return false } },
+  pluginAddonPointSuggestionsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointSuggestionsEnabled') === true } catch { return false } },
+  pluginAddonReplaceEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonReplaceEnabled') === true } catch { return false } },
+  addonDeep: {
+    failed: pair => ipcRenderer.invoke('addons:deep:failed', pair),
+    check: (id, base) => ipcRenderer.invoke('addons:deep:check', id, base),
+    pages: base => ipcRenderer.invoke('addons:deep:pages', base),
+    change: change => ipcRenderer.invoke('addons:deep:change', change),
+    listen: handler => {
+      const receive = async (event: Electron.IpcRendererEvent, request: import('../shared/addonDeep').DeepRequest) => {
+        const port = event.ports[0]
+        if (!port) return
+        try { port.postMessage(await handler(request)) } catch { port.postMessage(null) }
+        finally { port.close() }
+      }
+      ipcRenderer.on('addons:deep:request', receive)
+      return () => { ipcRenderer.removeListener('addons:deep:request', receive) }
+    },
+  } satisfies import('../shared/addonDeep').DeepBridge,
+  pluginAddonDeepEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonDeepEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 「已并入原版」(插件拓展第 3 期 C5,electron/addonAbsorbs.ts):原插件这一版的 absorbs 有没有本机这份拓展(按文件夹摘要)。只有主窗调,只交两个安装目录名。 */
@@ -466,6 +566,8 @@ const api = {
     ipcRenderer.invoke('fs:listDir', dirPath),
   /** 单条目 stat(侧栏悬停提示):文件→修改/创建时间;目录→另带直接子项计数。不存在/无权限 → null。
    *  birthtimeMs 为 null = 该文件系统拿不到创建时间(Linux 常见),调用方省略「创建」那行。 */
+  inspectHostEntry: (path: string, destination = false) => ipcRenderer.invoke('fs:inspectClipboard', path, destination),
+  pasteHostEntry: (request: import('./hostClipboard').HostTransfer) => ipcRenderer.invoke('fs:pasteClipboard', request),
   statPath: (p: string): Promise<{ isDir: boolean; mtimeMs: number; birthtimeMs: number | null; files?: number; folders?: number } | null> =>
     ipcRenderer.invoke('fs:stat', p),
   readHostFile: (filePath: string): Promise<{ mimeType: string; content: string; size: number; mtimeMs?: number; tooLarge?: boolean }> =>
@@ -563,8 +665,11 @@ const api = {
     disconnect: (platform: string): Promise<unknown> => ipcRenderer.invoke('platformAccounts:disconnect', platform),
     cookie: (platform: string, pluginId: string, pluginName: string): Promise<string | null> => ipcRenderer.invoke('platformAccounts:cookie', platform, pluginId, pluginName),
   },
-  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽。 */
-  startHostDrag: (filePath: string): void => ipcRenderer.send('fs:startDrag', filePath),
+  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽;系统拖拽开始前松手就取消。
+   *  路径要等一会儿才有(先复制再拖)时在 onDragStart 里直接传 Promise:等待期间松手同样取消。null = 不拖。 */
+  startHostDrag: (filePath: string | Promise<string | null>): void => {
+    void dragOut(Promise.resolve(filePath).then((p) => (p ? { paths: [p], icon: 'type' } : null)))
+  },
   /** 拖 OS 文件/文件夹进 host 工作区目录 → 原生复制(重名加序号)。 */
   copyHostFiles: (srcPaths: string[], destDir: string): Promise<{ copied: number }> =>
     ipcRenderer.invoke('fs:copy', srcPaths, destDir),
@@ -612,7 +717,7 @@ const api = {
     ipcRenderer.invoke('themes:list'),
   openThemesDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('themes:openDir'),
   /** 当前主题请求窗口级系统材质，并同步经白名单校验的实色降级底。 */
-  setWindowMaterial: (input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean }> =>
+  setWindowMaterial: (input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean; native?: boolean; supported?: boolean }> =>
     ipcRenderer.invoke('window:setMaterial', input),
   setTabTitleBar: (input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }> =>
     ipcRenderer.invoke('window:setTabTitleBar', input),
@@ -624,7 +729,7 @@ const api = {
     ipcRenderer.on('window:tabTitleBarFullscreen', listener)
     return () => ipcRenderer.removeListener('window:tabTitleBarFullscreen', listener)
   },
-  sampleAmbientPalette: (rect: import('../shared/ambientPalette').AmbientRect): Promise<import('../shared/ambientPalette').AmbientPalette | null> => ipcRenderer.invoke('ui:ambientPalette', rect),
+  sampleAmbientPalette: (rect: import('../shared/ambientPalette').AmbientRect, force?: boolean): Promise<import('../shared/ambientPalette').AmbientPalette | null> => ipcRenderer.invoke('ui:ambientPalette', rect, force),
   // 设置界面「打开文件夹」:agent(slug 缺省=agents 根)/ skills 目录。
   openAgentDir: (slug?: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('agents:openDir', slug),
   openSkillsDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('skills:openDir'),
@@ -653,7 +758,8 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  marketInlineReview: true,
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { reviewSlot?: string; codeNotice?: boolean; createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
     extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
@@ -697,6 +803,7 @@ const api = {
   // ── 用户自定义 Space(~/.tangu/spaces;数据化布局配方,market type='space' 同目录)──
   spacesList: (disabledPluginIds?: string[]): Promise<Array<{ slug: string; json: string; plugin?: string; iconUrl?: string }>> => ipcRenderer.invoke('spaces:list', disabledPluginIds),
   spacesSave: (slug: string, json: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('spaces:save', slug, json),
+  spacesUserExists: (slug: string): Promise<boolean> => ipcRenderer.invoke('spaces:user-exists', slug),
   spacesDelete: (slug: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('spaces:delete', slug),
   // ── 环境检测 + 引导安装(首启向导;run 仅认 check 登记的 opaque id)──
   envCheck: (): Promise<any[]> => ipcRenderer.invoke('env:check'),
@@ -869,6 +976,27 @@ const api = {
     ipcRenderer.on('window:miniNudge', listener)
     return () => ipcRenderer.removeListener('window:miniNudge', listener)
   },
+  /** ctx.clipboard(shared/pluginClipboard.ts)与 ctx.files(shared/pluginFiles.ts)的桥。 */
+  pluginClipboard: {
+    status: (pluginId: string): Promise<import('../shared/pluginClipboard').ClipboardStatus> => ipcRenderer.invoke('pluginClipboard:status', pluginId),
+    watch: (pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../shared/pluginClipboard').ClipboardWatchReply> => ipcRenderer.invoke('pluginClipboard:watch', pluginId, opts),
+    unwatch: (pluginId: string): void => ipcRenderer.send('pluginClipboard:unwatch', pluginId),
+    exclude: (pluginId: string, apps: readonly string[]): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:exclude', pluginId, apps),
+    write: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:write', pluginId, item),
+    paste: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<import('../shared/pluginClipboard').ClipboardPasteReply> => ipcRenderer.invoke('pluginClipboard:paste', pluginId, item),
+    allowPaste: (): void => ipcRenderer.send('pluginClipboard:allowPaste'),
+    revoke: (pluginId: string): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:revoke', pluginId),
+    onEvent: (cb: (pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent) => void): (() => void) => {
+      const listener = (_e: unknown, pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent): void => cb(pluginId, event)
+      ipcRenderer.on('pluginClipboard:event', listener)
+      return () => ipcRenderer.removeListener('pluginClipboard:event', listener)
+    },
+  },
+  pluginFiles: {
+    stat: (paths: string[]): Promise<import('../shared/pluginFiles').HostFileInfo[]> => ipcRenderer.invoke('pluginFiles:stat', paths),
+    thumbnail: (path: string, size?: number): Promise<string | null> => ipcRenderer.invoke('pluginFiles:thumbnail', path, size),
+    startDrag: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragReply> => dragOut(what),
+  },
   /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
   desktopWindow: {
     prepare: (req: import('../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../shared/desktopWindow').DesktopWindowPrepareReply> =>
@@ -941,6 +1069,13 @@ const api = {
     return () => ipcRenderer.removeListener('window:mainPanelTarget', listener)
   },
   mainPanelReady: (): void => ipcRenderer.send('window:mainPanelReady'),
+  /** 小窗里发起的对话草稿(可带图片)交给主窗打开。 */
+  chatHandoff: (draft: import('../shared/chatHandoff').ChatHandoff): void => ipcRenderer.send('window:chatHandoff', draft),
+  onChatHandoff: (cb: (draft: import('../shared/chatHandoff').ChatHandoff) => void): (() => void) => {
+    const listener = (_e: unknown, draft: import('../shared/chatHandoff').ChatHandoff): void => cb(draft)
+    ipcRenderer.on('window:chatHandoff', listener)
+    return () => ipcRenderer.removeListener('window:chatHandoff', listener)
+  },
   requestMainAction: (action: import('../shared/floatingPanel').MainAction, payload?: string): void => ipcRenderer.send('window:mainAction', action, payload),
   onMainAction: (cb: (action: import('../shared/floatingPanel').MainAction, payload?: string) => void): (() => void) => {
     const listener = (_e: unknown, action: import('../shared/floatingPanel').MainAction, payload?: string): void => cb(action, payload)
@@ -1084,14 +1219,14 @@ const AGENT_KEYS = [
   'connectMeta', 'connectList', 'connectPublish', 'connectUnpublish',
   'connectListingApply', 'connectListingWithdraw', 'connectStore',
   'submitFeedback',
-  'listProviders', 'saveProvider', 'deleteProvider', 'scanLocalProviders', 'importLocalProviders',
+  'listProviders', 'saveProvider', 'deleteProvider', 'scanLocalProviders', 'importLocalProviders', 'onProvidersReloaded',
   'readMcpConfig', 'writeMcpConfig', 'importMcpConfig',
   'connectorsList', 'connectorsConnect', 'connectorsRemove',
   'discoveryScan', 'discoveryImportMcp',
   'openAgentDir', 'openSkillsDir',
   'envCheck', 'envRun', 'onEnvOutput',
   'pluginsUserInstalled', 'pluginsUninstall',
-  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
+  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', 'unitsPageBackground', // 设备互联依赖 agent 后端
   'localUnits', // 本机多 Unit:每份都带自己的引擎
   // P1-K5
   'secretStorageStatus', 'secretStorageRetry', 'secretStorageResetUnitPairing', 'secretStorageRelaunch', // 设备凭据提示挂在设备互联脚部,同属 agent 后端
@@ -1123,7 +1258,7 @@ const CLOUD_KEYS: Record<string, string> = {
   // 设备名册(0.6 起):没有 Extend 就不列账号名下的其他设备;unitHostStatus / 局域网探针 / 已配对设备 / P2P 留宿主,局域网直连照常。
   unitsList: 'units:list', unitsDirectory: 'units:directory', unitsUpdate: 'units:update', unitsRemove: 'units:remove', unitsOpenInBrowser: 'units:openInBrowser',
   // 设备页 webview 的绑定要现读名册(通道在宿主,但名册在 Extend):没名册就没有中转设备页,键一起删
-  unitsBindFrame: 'units:list',
+  unitsBindFrame: 'units:list', unitsPageBackground: 'units:list',
   // 帮助改进(2.13.8 起):通道是宿主自己的 host-telemetry:report,但只在 Extend 接得住(注册了 telemetry:get)时才留
   telemetryReport: 'telemetry:get',
 }
@@ -1136,9 +1271,16 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 
 // 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);
 // 文件夹 Unit 不录电脑历史(整机一份,归默认那台)。主进程对应的处理器也不注册,留着键只会 reject "No handler registered"。
-const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean } | null
+const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean; orgUnit?: boolean; accountSync?: boolean } | null
+// 从「个人」或组织那边切过来的冷启动:外观和语言赶在页面脚本之前写好,首屏不闪旧主题
+if (hostRole?.orgUnit === true || hostRole?.folderUnit !== true) {
+  const look = ipcRenderer.sendSync('unitSwitch:launchLook') as UnitLook | null
+  if (look) try { storeUnitLook(look, window.localStorage) } catch (e) { console.warn('[unit-switch] look not stored', e) }
+}
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
+;(api as Record<string, unknown>).orgUnit = hostRole?.orgUnit === true
+;(api as Record<string, unknown>).accountSync = hostRole?.accountSync === true // 问不到 = 不同步
 if (process.platform === 'win32' && hostRole?.folderUnit === true && api.localUnits) {
   const localUnits: LocalUnitsApi = api.localUnits
   localUnits.setTaskbarIcon = (glyph, png) => ipcRenderer.invoke('localUnits:setTaskbarIcon', glyph, png)
@@ -1153,9 +1295,24 @@ const on = <T,>(channel: string) => (cb: (v: T) => void): (() => void) => {
   return () => { ipcRenderer.removeListener(channel, listener) }
 }
 if (sandboxSelf) {
+  // The sample host registers once at bootstrap, before any plug-in setup. Keep the port in preload.
+  let trialRegistered = false
+  const onDeepTrial = (run: DeepTrialRunner) => {
+    if (trialRegistered) return
+    trialRegistered = true
+    ipcRenderer.once('pluginSandbox:deepTrial', async (event, request) => {
+      const port = event.ports[0]
+      if (!port) return
+      try { port.postMessage(await run(request)) }
+      catch { port.postMessage(null) }
+      finally { port.close() }
+    })
+    ipcRenderer.send('pluginSandbox:deepReady')
+  }
   delete (api as Record<string, unknown>).localUnits // 沙箱里不管本机 Unit
   ;(api as Record<string, unknown>).sandbox = {
     self: sandboxSelf,
+    ...((sandboxSelf as { deepTrial?: unknown }).deepTrial === true ? { onDeepTrial } : {}),
     action: (a: string, note?: string) => ipcRenderer.invoke('pluginSandbox:childAction', a, note),
     changed: () => ipcRenderer.send('pluginSandbox:changed'),
     // 用户那份 Forsion 里装没装这一份(父进程算、推过来);装的结果(顶条的回执卡 / 报错)
@@ -1202,4 +1359,14 @@ if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
   if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
   ipcRenderer.send('window:blankDrag', phase, dx, dy)
   return true
+})
+
+// Only the preload holds the reply port for the package waiting in the install lock.
+ipcRenderer.on('market:reviewModes', (event, data) => {
+  const port = event.ports[0]
+  const reply = (approved: boolean) => {
+    port.postMessage(approved)
+    port.close()
+  }
+  try { showModeReview(data, reply) } catch { reply(false) }
 })

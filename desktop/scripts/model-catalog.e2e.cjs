@@ -19,7 +19,8 @@ const results = []
 const check = (name, ok) => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`) }
 async function main() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-model-catalog-'))
-  const stub = await startStubEngine({ models, modelsMeta: { asrModelId: 'stream', imageModelId: 'image', visionModelId: 'cloud-pro', backgroundModelId: 'cloud-free', translateModels: [{ id: 'qwen-mt', name: 'Qwen MT Flash', provider: 'bailian', apiModelId: 'qwen-mt-flash' }] }, sessions: [{ id: 'catalog-session', title: '模型目录验证', summary: '', model_id: 'cloud-pro', archived: false, emoji: null, agent_config: null, project_path: '/tmp', project_name: 'tmp', created_at: '2026-09-11 00:00:00', updated_at: '2026-09-11 00:00:00' }], handle: async ({ path: p }) => p.endsWith('/runs') ? { runs: [] } : undefined })
+  const modelsMeta = { asrModelId: 'stream', imageModelId: 'image', visionModelId: 'cloud-pro', backgroundModelId: 'cloud-free', translateModels: [{ id: 'qwen-mt', name: 'Qwen MT Flash', provider: 'bailian', apiModelId: 'qwen-mt-flash' }] }
+  const stub = await startStubEngine({ models, modelsMeta, sessions: [{ id: 'catalog-session', title: '模型目录验证', summary: '', model_id: 'cloud-pro', archived: false, emoji: null, agent_config: null, project_path: '/tmp', project_name: 'tmp', created_at: '2026-09-11 00:00:00', updated_at: '2026-09-11 00:00:00' }], handle: async ({ path: p }) => p.endsWith('/runs') ? { runs: [] } : undefined })
   let app
   try {
     app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, HOME: path.join(home, 'fakehome'), CODEX_HOME: path.join(home, 'codex'), CLAUDE_CONFIG_DIR: path.join(home, 'claude'), TANGU_HOME: home, TANGU_BACKEND_URL: stub.url } })
@@ -71,6 +72,17 @@ async function main() {
     for (const label of ['聊天与任务', '后台任务', '图像识别', '图像生成', '语音输入']) {
       check(label + '跟随云端', (await slotBtn(label).innerText()).includes('跟随云端默认'))
     }
+    const background = slotBtn('后台任务')
+    modelsMeta.backgroundModelId = 'cloud-pro'
+    await background.click()
+    await menu.getByText('跟随云端默认 · Cloud Pro', { exact: true }).waitFor()
+    check('展开时重新读取后台任务，跟随名称与按钮同时更新', (await background.innerText()).includes('Cloud Pro'))
+    await sp.keyboard.press('Escape')
+    modelsMeta.backgroundModelId = 'cloud-free'
+    await background.press('ArrowDown')
+    await menu.getByText('跟随云端默认 · Cloud Preview', { exact: true }).waitFor()
+    check('键盘展开后读回新的云端值，未将名称写为本机选择', !(await sp.evaluate(async () => (await window.tangu.getConfig()).backgroundModelId)))
+    await sp.keyboard.press('Escape')
     const offAndRestore = await sp.evaluate(async () => {
       const off = await window.tangu.setConfig({ ttsModelId: '', realtimeModelId: '', imageModelId: 'image' })
       const reset = await window.tangu.setConfig({ ttsModelId: undefined, realtimeModelId: undefined, imageModelId: '' })

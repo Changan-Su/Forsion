@@ -3,6 +3,7 @@
  * SSE 用 fetch + ReadableStream(EventSource 不能带 Bearer);seq 去重 + 断线重连 + fromSeq 续传。
  * 复刻 apps/Forsion-AI-Studio/client/services/cloudAgentService.ts 的成熟模式。
  */
+import type { ComposerMake } from '../../../../tangu-agent/src/contracts/composerMake'
 import type { AgentConfig, AgentRunEvent, Attachment, StartRunResult } from '../types'
 import { APP_VERSION } from '../changelog'
 import { registerMessages, translate } from '../i18n'
@@ -170,6 +171,8 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
+    /** 输入框参数行(图片 / 视频)发出时的设置;只有声明了 composer.make 的模式才有。 */
+    make?: ComposerMake
   },
 ): Promise<StartRunResult> {
   const platform = currentPlatform()
@@ -178,6 +181,8 @@ export async function startRun(
   const cloudTodos = t.via === 'cloud' && cached.status === 'ready' && !!cached.scope && cached.scope === todoCloudScope(params.sessionId)
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
+  // 手机指令由原生领取,原生只够得着本机引擎和云端;run 在别的电脑上时报了能力也没人能领,工具只会超时。
+  const capabilities = collectClientCapabilities().filter((c) => !c.startsWith('phone.') || t.via === 'phone' || t.via === 'cloud')
   const r = await engineRequest(t, '/agent/runs', {
     method: 'POST',
     body: JSON.stringify({
@@ -199,12 +204,13 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
+      client_capabilities: [...capabilities, MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
+      ...(params.make ? { make: params.make } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文
@@ -273,11 +279,11 @@ export async function abortRunAndWait(t: EngineTarget, runId: string, sessionId:
 export async function steerRun(
   t: EngineTarget,
   runId: string,
-  params: { message: string; attachments?: Attachment[]; newTopic?: boolean },
+  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake },
 ): Promise<{ ok: boolean; reason?: string; userMessageId?: string }> {
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
     method: 'POST',
-    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}) }),
+    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
   })
   if (r.status === 409) return { ok: false, reason: 'not_active' }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)

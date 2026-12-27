@@ -24,7 +24,7 @@ export type RowPeekMode = 'side' | 'center' | 'full'
 
 /** A record stays open while properties change, even when it no longer matches the current filter. */
 export function RowPeek({ title, titleInProperties = false, databaseName, mode, onModeChange, onClose, onPrevious, onNext, children,
-  body, bodyKey, onBodyChange, readOnly = false }: {
+  body, bodyKey, onBodyChange, readOnly = false, linkSource }: {
   title: string
   /** The properties render the title column as the page title (its own editor), so the plain heading is skipped. */
   titleInProperties?: boolean
@@ -39,6 +39,8 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
   bodyKey: string
   onBodyChange?: (body: string) => void
   readOnly?: boolean
+  /** 正文里的页面链接接上当前库:补全、点开、同名时先找这个路径旁边的(= 表的路径)。缺 = 链接只是文字。 */
+  linkSource?: string
 }) {
   const { t } = useI18n()
   const panel = useRef<HTMLDivElement>(null)
@@ -92,7 +94,9 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
           {(onBodyChange || body !== undefined) && <section className="amx-db-peek-body" aria-label={t('dbpeek.content')}>
             {!body && !readOnly && <p className="amx-db-peek-hint">{t('dbpeek.empty')}</p>}
             <Suspense fallback={<p className="amx-db-peek-hint">{t('dbpeek.loading')}</p>}>
-              <BodyEditor key={bodyKey} initial={body ?? ''} onChange={(value) => onBodyChange?.(value)} readOnly={readOnly || !onBodyChange} immediate />
+              <BodyEditor key={bodyKey} initial={body ?? ''} onChange={(value) => onBodyChange?.(value)} readOnly={readOnly || !onBodyChange} immediate
+                // 笔记开在旁边半屏,预览正盖在那上面:点开链接就收起预览
+                vault={linkSource !== undefined && !readOnly ? { source: linkSource, onOpen: close } : false} />
             </Suspense>
           </section>}
         </div>

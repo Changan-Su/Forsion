@@ -1,3 +1,4 @@
+import { modeChanges, type ModeNotice } from './modeDisclosure'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -24,7 +25,7 @@ interface Options {
   exclusive<T>(fn: () => Promise<T>): Promise<T>
   lock: FolderLock
   available(): Promise<boolean>
-  confirm(details: { file: string; id: string; version: string; network: string[]; engines: string[]; reused: boolean }): Promise<boolean>
+  confirm(details: { file: string; id: string; version: string; network: string[]; engines: string[]; reused: boolean; modes?: ModeNotice[] }): Promise<boolean>
 }
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
@@ -171,7 +172,8 @@ export async function installLocalPluginZip(file: string, deadline: number, opts
     if (before === 'conflict') return { ok: false, code: 'conflict' }
     const reused = before === 'same'
     if (expired()) return { ok: false, code: 'expired' }
-    const accepted = await opts.confirm({ file, id, version, network, engines, reused })
+    const modes = await modeChanges(stage, join(root, id), true)
+    const accepted = await opts.confirm({ file, id, version, network, engines, reused, ...(modes.length ? { modes } : {}) })
     if (expired()) return { ok: false, code: 'expired' }
     if (!accepted) return { ok: false, code: 'declined' }
     // Don't hold the updater or per-folder lock while waiting on the user.

@@ -3,10 +3,10 @@
  *
  * 钉的东西:
  *  - 名册里的手机不出现、kind 缺席的老桌面照样出现(按电脑);每台电脑一行、状态文案按 deviceStatus 口径;
- *  - web 路径没有原生身份:弹层一开就挂「仅在 Forsion 安卓 App 中可用」横幅;点电脑也只得到这条,**一个 /proxy/ 请求都不发**;
+ *  - web 路径没有原生身份:弹层一开就挂「仅在 Forsion 手机 App 中可用」横幅;点电脑也只得到这条,**一个 /proxy/ 请求都不发**;
  *  - web 路径**不装中继**(K8 §3.4;评审 P2):页面里直接 fetch 远端引擎照旧走原 fetch(同 Genesis web,账号级未识别调用方),
  *    不合成 503、也不带任何调用方票头 —— 否则 K6-S2 的 check:enginetarget(驱动 mobile dev 构建打 unit 目标)全红;
- *  - 「打开设备界面」缺省折叠,展开后是 P0 那几行(不含手机);「本机」段在 web 路径显示「仅安卓 App」。
+ *  - 「打开设备界面」缺省折叠,展开后是 P0 那几行(不含手机);「本机」段在 web 路径显示「仅手机 App」。
  *  - 出三张真实截图(中文亮 / 中文暗 / 英文亮)给人眼看(DESIGN §8)。
  *  - P1-KF 拒绝矩阵(zh / en):K4 拒绝体的每种 reason / state 在行上的状态、文案、状态点;带 reason 的不发起确认、不出「请允许」、
  *    不转圈、不切位置;denied(用户点了「不允许」)才说 10 分钟;轮询中才知道的名册缺失 / 弹框收了立刻停。另出几张拒绝态截图。
@@ -203,8 +203,8 @@ async function scenario(browser, { lang, mode, shot, full, via = 'directory' }) 
     expect(st[STOPPED].status === 'engineStopped' && /引擎没有运行|isn't running/.test(st[STOPPED].sub), `${tag} caps stopped → 引擎没运行`, JSON.stringify(st[STOPPED]))
     expect(st[OFF].status === 'offline', `${tag} 离线`, JSON.stringify(st[OFF]))
     expect(st[OLD].status === 'checking' && /状态未知|Status unknown/.test(st[OLD].sub), `${tag} 老桌面没报 caps → 状态未知`, JSON.stringify(st[OLD]))
-    expect(sheet.issue === 'nativeOnly', `${tag} web 路径:一开就挂「仅安卓 App」横幅`, JSON.stringify(sheet))
-    expect(/安卓|Android/.test(sheet.phone), `${tag} 本机段:web 路径显示仅安卓 App`, sheet.phone)
+    expect(sheet.issue === 'nativeOnly', `${tag} web 路径:一开就挂「仅手机 App」横幅`, JSON.stringify(sheet))
+    expect(/手机 App|mobile app/.test(sheet.phone), `${tag} 本机段:web 路径显示仅手机 App`, sheet.phone)
     expect(sheet.devicesOpen === 'false', `${tag} 打开设备界面缺省折叠`)
 
     // 点一台可用的电脑:web 路径只得到横幅,一个 /proxy/ 请求都不发
@@ -235,7 +235,7 @@ async function scenario(browser, { lang, mode, shot, full, via = 'directory' }) 
     const shot2 = path.join(SHOT_DIR, shot.replace('.png', '-devices.png'))
     await page.screenshot({ path: shot2 })
     console.log(`screenshot → ${shot2}`)
-    // 滚到底:「本机」段(web 路径 = 仅安卓 App)
+    // 滚到底:「本机」段(web 路径 = 仅手机 App)
     await page.evaluate(() => { const b = document.querySelector('[data-units-sheet] .us-body'); if (b) b.scrollTop = b.scrollHeight })
     await page.waitForTimeout(200)
     const shot3 = path.join(SHOT_DIR, shot.replace('.png', '-bottom.png'))

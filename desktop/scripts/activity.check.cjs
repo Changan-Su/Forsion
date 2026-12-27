@@ -9,6 +9,9 @@ const cfg = { soloAgentSlug:'qin',agentSlug:'qin',execMode:'host',cwd:null }
 const session = {id:'dm-qin', title:'秦澈',agent_config:cfg,archived:false,model_id:'m1',projectless:true,updated_at:'2026-12-14 14:36:00',created_at:'2026-12-14 13:50:00'}
 const fixtures={agents:[{name:'秦澈',slug:'qin',createdBy:'user'},{name:'Muse',slug:'muse',createdBy:'system'}],sessions:[session,{...session,id:'dm-muse',title:'Muse',agent_config:{...cfg,soloAgentSlug:'muse',agentSlug:'muse'}}]}
 const combined = !!process.env.CHECK_ACTIVITY_DATABASE
+const failedTask = {...session,id:'task-failed',title:'导出误差图',agent_config:{},last_failure:{kind:'network',error:'Network error',run_id:'export-run',at:Date.now()-60000}}
+const askedTask = {...session,id:'task-asked',title:'整理附录',agent_config:{},awaiting_user:true,last_question:{id:'appendix-question',text:'附录里也放入对照组的结果吗？',at:Date.now()-120000}}
+if(!combined) fixtures.sessions.push(failedTask,askedTask)
 const boxKey = 'a'.repeat(64)
 const observerLetter = { id:'b'.repeat(32),sender:'human',read_at:null,sent_at:'2026-12-14T15:30:00Z',title:'核对路径积分的边界条件' }
 let discoverMuse = false
@@ -43,6 +46,9 @@ function stubOverride({path:p,method,url,body}){
   }
   if(p==='/agent/inbox/unread-count')return {count:letter.read_at?0:1,latestId:letter.id}
   if(p==='/agent/inbox/letter-1'&&method==='PATCH'){reads++;letter.read_at='2026-12-14 15:00:00';return {ok:true}}
+  if(p==='/agent/sessions/task-failed/messages')return {
+    messages:[{id:'export-request',role:'user',content:'请导出误差图。',timestamp:failedTask.last_failure.at-1000}],
+    failed_runs:[{assistant_message_id:'export-error',user_message_id:'export-request',error:failedTask.last_failure.error,timestamp:failedTask.last_failure.at}]}
   if(p==='/agent/sessions/dm-muse/config')return {agent_config:fixtures.sessions[1].agent_config}
   if(p==='/agent/sessions/dm-muse/messages')return {messages:[]}
   if(p==='/agent/sessions/dm-qin/config')return {agent_config:cfg}
@@ -71,7 +77,10 @@ function stubOverride({path:p,method,url,body}){
   const click=selector=>win.locator(selector).first().click()
   try{
     await boot(app,win,{space:'amadeus',width:1512,height:950})
-    await win.evaluate(()=>localStorage.setItem('forsion_ui_zoom','1.1'))
+    await win.evaluate(id=>{
+      localStorage.setItem('forsion_ui_zoom','1.1')
+      if(id)localStorage.setItem('forsion_tangu_unread_sessions',JSON.stringify([id]))
+    },combined?null:failedTask.id)
     const compact=combined && !!process.env.CHECK_ACTIVITY_NARROW
     if(compact){
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(920,660))
@@ -189,34 +198,72 @@ function stubOverride({path:p,method,url,body}){
     await sleep(1300)
     await click('[data-activity]')
     await win.waitForSelector('.act-pop .act-item')
+    await win.locator('.act-pop [data-task="failed"][data-unread]',{hasText:'失败 · 网络不通'}).waitFor()
+    await win.locator('.act-pop [data-task="asked"][data-unread]',{hasText:askedTask.last_question.text}).waitFor()
+    assert.equal(await win.locator('[data-activity] .rb-badge:not(.rb-dot)').count(),0)
+    await shot('tasks-quick')
     await shot('quick')
     assert.equal(reads,0)
     assert.equal(await win.locator('.rb [data-space-id="inbox"]').count(),0)
     const draft='放进附录，正文保留 64 个切片的图。'
     const composer=win.locator('.act-chat .t2c-card textarea:visible').first()
+    const cardComposer=win.locator('.lcl-preview .t2c-card textarea:visible').first()
+    const noteTab=win.locator('.wb-tab:visible',{hasText:'路径积分的离散化'})
     const answer=name=>win.locator('.act-pop .act-session',{hasText:name}).locator('.act-answer').click()
+    // 上一次收起的弹层还有退场残影时,按类名会同时命中两份
+    const bell=async()=>{await win.waitForFunction(()=>!document.querySelector('[data-lcl-exit] .act-pop, .act-pop[data-lcl-exit]'));await click('[data-activity]');await win.waitForSelector('.act-pop .act-session')}
+    const closeCard=async()=>{await win.keyboard.press('Escape');await win.waitForSelector('.lcl-preview',{state:'detached'})}
+    // 回复弹出链接预览卡:原来那页不动,铃铛收起,卡里就是这段会话
     await answer(session.title)
-    await win.locator('.act-chat .t2-stream',{hasText:'误差图已经更新'}).waitFor()
-    await composer.fill('/reviewdraft appendix')
-    await click('.act-chat .t2c-send:enabled')
+    await win.locator('.lcl-preview .t2-stream',{hasText:'误差图已经更新'}).waitFor()
+    assert.match(await win.locator('.lcl-preview-source').textContent(),/动态/)
+    await win.locator('.act-pop').waitFor({state:'detached'})
+    assert.equal(await noteTab.count(),1)
+    await cardComposer.fill('/reviewdraft appendix')
+    await click('.lcl-preview .t2c-send:enabled')
     for(let i=0;i<50 && !expansions;i++)await sleep(100)
     assert.equal(expansions,1)
     await sleep(300)
-    assert.equal(await composer.inputValue(),'/reviewdraft appendix')
-    await composer.fill(draft)
-    await shot('mini')
-    assert.equal(await win.locator('.act-chat .t2c-refrow').count(),0)
-    await click('.act-chat > header button:first-child')
+    assert.equal(await cardComposer.inputValue(),'/reviewdraft appendix')
+    await cardComposer.fill(draft)
+    await shot('card')
+    assert.equal(await win.locator('.lcl-preview .t2c-refrow').count(),0)
+    // 关掉再开:草稿按会话各存各的
+    await closeCard()
+    await bell()
     await answer('Muse')
-    await composer.waitFor()
-    assert.equal(await composer.inputValue(),'')
-    await win.keyboard.press('Escape')
+    await cardComposer.waitFor()
+    assert.equal(await cardComposer.inputValue(),'')
+    await closeCard()
+    await bell()
     await answer(session.title)
-    assert.equal(await composer.inputValue(),draft)
-    await click('.act-chat > header button:last-child')
-    await win.waitForSelector('.lcl-preview .act-chat .t2c-card')
+    await cardComposer.waitFor()
+    assert.equal(await cardComposer.inputValue(),draft)
+    await closeCard()
+    assert.equal(reads,0)
+    // 完整动态页仍从铃铛右上角展开
+    await bell()
+    await click('.act-pop button[title="展开动态"]')
+    await win.waitForSelector('.lcl-preview .act-item')
     await shot('preview')
-    assert.equal(await composer.inputValue(),draft)
+    const list=win.locator('.lcl-preview .act-list')
+    const failed=list.locator('[data-sel-id="session:task-failed"]')
+    const order=()=>list.locator('.act-item').evaluateAll(rows=>rows.map(row=>row.dataset.selId))
+    await failed.locator('.act-dot').waitFor()
+    const before=await order()
+    await failed.click()
+    await win.locator('.lcl-preview .act-reader .t2-chat-view[data-session-id="task-failed"]').waitFor()
+    await win.locator('.lcl-preview .act-reader .t2-chat-view[data-session-id="task-failed"]',{hasText:'请导出误差图'}).waitFor()
+    await list.locator('[data-sel-id="session:task-failed"]:not([data-unread])').waitFor()
+    assert.deepEqual(await win.evaluate(()=>JSON.parse(localStorage.getItem('forsion_tangu_unread_sessions'))),[])
+    assert.deepEqual(await order(),before)
+    await shot('tasks-open')
+    const filter=name=>list.locator('.act-filters').getByText(name,{exact:true}).click()
+    await filter('私聊')
+    await failed.waitFor({state:'detached'})
+    await filter('全部')
+    await list.locator('[data-task="asked"]').waitFor()
+    assert.equal(await failed.count(),0)
     assert.equal(reads,0)
     assert.equal(await win.locator('.lcl-preview [data-mode=split]').count(),1)
     await win.locator('.lcl-preview .act-item',{hasText:letter.title}).click()
@@ -280,8 +327,46 @@ function stubOverride({path:p,method,url,body}){
     assert.equal(ctx.stub.seen.runs[0].message,draft)
     assert.equal(await composer.inputValue(),'')
     await shot('sent')
+    // Tangu 里正开着另一段会话:卡上「当前页」切过去打开它
+    await bell()
+    await answer('Muse')
+    await cardComposer.waitFor()
+    await click('.lcl-preview [data-mode=current]')
+    await win.waitForSelector('.lcl-preview',{state:'detached'})
+    await win.waitForSelector('.t2c-card:visible')
+    // 此时回复秦澈:弹卡,卡里能发送,底下那段会话原样留着
+    await bell()
+    await answer(session.title)
+    await win.locator('.lcl-preview .t2-stream',{hasText:'误差图已经更新'}).waitFor()
+    await cardComposer.fill('附录补一张对照图。')
+    await click('.lcl-preview .t2c-send:enabled')
+    for(let i=0;i<50 && ctx.stub.seen.runs.length<2;i++)await sleep(100)
+    assert.equal(ctx.stub.seen.runs.length,2)
+    assert.equal(ctx.stub.seen.runs[1].sessionId,session.id)
+    assert.equal(ctx.stub.seen.runs[1].message,'附录补一张对照图。')
+    await sleep(900)
+    assert.equal(await cardComposer.inputValue(),'')
+    await shot('over-chat')
+    await closeCard()
+    // 已经在看的会话:不弹卡,只收起铃铛
+    await bell()
+    await answer('Muse')
+    await win.waitForSelector('.act-pop',{state:'detached'})
+    await sleep(600)
+    assert.equal(await win.locator('.lcl-preview').count(),0)
+    // 那段会话压在后台标签页上(还挂在页面里):照样弹卡
+    await bell()
+    await click('.act-pop button[title="展开动态"]')
+    await click('.lcl-preview [data-mode=newTab]')
+    await win.waitForSelector('.lcl-preview',{state:'detached'})
+    await win.waitForSelector('.act-side:visible')
+    assert.equal(await win.evaluate(()=>[...document.querySelectorAll('.t2-chat-view[data-session-id="dm-muse"]')].some(el=>el.getClientRects().length===0)),true)
+    await bell()
+    await answer('Muse')
+    await cardComposer.waitFor()
+    await closeCard()
     assert.deepEqual(errors,[])
-    console.log('PASS: preview, dock, restore, read once, targeted reply')
+    console.log('PASS: reply card, preview, dock, restore, read once, targeted reply')
   }catch(e){await shot('failure'); console.error(errors);throw e}
   finally{await ctx.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})

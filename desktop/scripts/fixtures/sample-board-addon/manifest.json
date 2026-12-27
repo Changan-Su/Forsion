@@ -1,0 +1,13 @@
+{
+  "id": "sample-board-addon",
+  "name": "看板拓展示例",
+  "nameEn": "Sample board add-on",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "minAppVersion": "2.15.3",
+  "main": "main.js",
+  "extends": {
+    "id": "sample-board",
+    "uses": { "points": ["toolbar", "card.menu", "export.formats", "cards"] }
+  }
+}

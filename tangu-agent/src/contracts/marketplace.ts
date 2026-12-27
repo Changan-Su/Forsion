@@ -80,7 +80,9 @@ export function marketplaceCompatibility(item: MarketplaceRequirements & { tags?
   const platforms = item.platforms || [];
   const desktop = ['desktop', 'macos', 'windows', 'linux'].includes(platform);
   if ((item.tags?.includes('desktop-only') || item.requirements?.desktopOnly === true) && !desktop) return 'platform';
-  if (platforms.length && !platforms.includes(platform) && !(desktop && platforms.includes('desktop'))) return 'platform';
+  // 手机上的插件只跑页面里的 JS,包里带不了安卓原生代码:写了 android 就是「能在手机上用」,iOS 照样能装。
+  const phone = platform === 'ios' && platforms.includes('android');
+  if (platforms.length && !platforms.includes(platform) && !phone && !(desktop && platforms.includes('desktop'))) return 'platform';
   const min = item.minAppVersion ? compareAppVersions(version, item.minAppVersion) : null;
   const max = item.maxAppVersion ? compareAppVersions(version, item.maxAppVersion) : null;
   if ((min !== null && min < 0) || (max !== null && max >= 0)) return 'version';

@@ -492,6 +492,119 @@ async function installComposerSheet(page) {
 }
 
 const SCENES = {
+  'chat-send': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const chat = page.locator(CHAT).filter({ visible: true })
+    const input = chat.locator('.t2c-ta')
+    const submit = chat.locator('.t2c-send').filter({ visible: true })
+    const message = 'Send once while the connection is slow.'
+    const calls = []
+    let release
+    let gate = new Promise((resolve) => { release = resolve })
+    const runs = /\/agent\/runs(?:\/send-probe\/events)?(?:\?|$)/
+    const routeRun = async (route) => {
+      const req = route.request()
+      if (req.method() === 'POST') {
+        const payload = req.postDataJSON()
+        calls.push({ text: payload.message, at: Date.now() })
+        const reject = calls.length === 1
+        await gate
+        return route.fulfill({
+          status: reject ? 503 : 200,
+          json: reject ? { detail: 'Fixture temporarily unavailable' } : { runId: 'send-probe', userMessageId: 'probe-user', assistantMessageId: 'probe-assistant' },
+        })
+      }
+      if (new URL(req.url()).pathname.endsWith('/events')) {
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: {"seq":1,"type":"done","payload":{"content":"Send probe response."}}\n\n',
+        })
+      }
+      return route.fallback()
+    }
+    const rows = []
+    await page.route(runs, routeRun)
+    try {
+      await input.fill(message)
+      const clickedAt = Date.now()
+      await submit.tap()
+      await page.waitForFunction(() => document.querySelector('button[aria-busy="true"]'), null, { timeout: 500 }).catch(() => {})
+      const immediate = await chat.locator('button[aria-busy="true"]').count()
+      rows.push(['submit is visibly pending before acknowledgment', immediate === 1, `click to POST: ${calls[0]?.at - clickedAt} ms`])
+      await input.press('Enter')
+      await page.waitForTimeout(350)
+      rows.push(['repeated Enter while awaiting acknowledgment does not repeat the POST', calls.length === 1, String(calls.length)])
+      release()
+      const failure = chat.getByTitle('Fixture temporarily unavailable')
+      await failure.waitFor({ timeout: 4500 })
+      const userMessage = chat.locator('.t2-userwrap').filter({ hasText: message })
+      rows.push(['failed dispatch stays visible and the send control is released', await userMessage.count() === 1 && await chat.locator('button[aria-busy="true"]').count() === 0, ''])
+      gate = new Promise((resolve) => { release = resolve })
+      await input.fill('Follow-up after failure.')
+      await Promise.all([
+        page.waitForRequest((req) => req.method() === 'POST' && runs.test(req.url()), { timeout: 3000 }),
+        submit.tap(),
+      ])
+      await input.fill('Next draft while sending.')
+      const posted = calls.at(-1)
+      release()
+      await chat.getByText('Send probe response.', { exact: true }).waitFor({ timeout: 6000 })
+      rows.push(['the next POST reaches the first event and preserves typing during the wait',
+        posted?.text === 'Follow-up after failure.' && await input.inputValue() === 'Next draft while sending.',
+        `POST to first response: ${Date.now() - (posted?.at ?? 0)} ms`])
+      return rows
+    } finally {
+      release()
+      await page.unroute(runs, routeRun)
+    }
+  },
+  'chat-first-send': async (page) => {
+    const sessionId = 'new-send-probe'
+    let posted = 0
+    let finish
+    const acknowledgment = new Promise((resolve) => { finish = resolve })
+    const createPath = /\/agent\/sessions(?:\?|$)/
+    const runPath = /\/agent\/runs(?:\?|$)/
+    const createSession = (route) => route.request().method() !== 'POST' ? route.fallback() : route.fulfill({
+      json: { session: session(sessionId, 'New Chat', 0, { agent_config: route.request().postDataJSON().agent_config }) },
+    })
+    const dispatch = async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      if (route.request().postDataJSON().session_id !== sessionId) return route.fallback()
+      posted++
+      await acknowledgment
+      return route.fulfill({ status: 503, json: { detail: 'First message temporarily unavailable' } })
+    }
+    await page.route(createPath, createSession)
+    await page.route(runPath, dispatch)
+    try {
+      if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+      await stage.space(page, 'tangu')
+      await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+      const chat = page.locator(CHAT).filter({ visible: true })
+      const contents = 'First message of this conversation.'
+      await chat.locator('.t2c-ta').fill(contents)
+      await chat.locator('.t2c-send').filter({ visible: true }).tap()
+      const input = chat.locator('.t2c-ta')
+      await chat.locator('button[aria-busy="true"]').waitFor({ timeout: 5000 })
+      await page.waitForTimeout(300)
+      const moved = await input.inputValue()
+      await input.press('Enter')
+      await input.fill('A draft for the next turn.')
+      await page.waitForTimeout(300)
+      finish()
+      await chat.getByTitle('First message temporarily unavailable').waitFor({ timeout: 4500 })
+      return [
+        ['the new session carries the pending state and the message being sent', moved === contents && posted === 1, `requests: ${posted}`],
+        ['failure is actionable and the draft typed in the new session is preserved',
+          await input.inputValue() === 'A draft for the next turn.' && await chat.locator('button[aria-busy="true"]').count() === 0, ''],
+      ]
+    } finally {
+      finish()
+      await page.unroute(createPath, createSession)
+      await page.unroute(runPath, dispatch)
+    }
+  },
   ...(ONLY.includes('paint') ? { paint: async page => {
     await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 4000 })
     await page.evaluate(() => {
@@ -520,19 +633,15 @@ const SCENES = {
     await stage.space(page, 'home')
     await seedNotes(page)
     await page.waitForTimeout(400)
-    const HOME = '.mb-view[data-view="homepage"]'
-    const pill = await rect(page, `${HOME} .hp-pill`)
-    const rows = await page.evaluate((q) => [...document.querySelectorAll(q)].map((el) => ({ key: el.getAttribute('data-continue'), name: el.querySelector('.hp-continue-name').textContent, when: el.querySelector('.hp-continue-when')?.textContent ?? '' })), `${HOME} .hp-continue-row`)
-    const card = await rect(page, `${HOME} .hp-continue`)
-    const greet = await rect(page, `${HOME} .hp-greet`)
-    const composerShown = () => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getBoundingClientRect().height > 0 }, `${HOME} .hp-composer`)
-    const before = await composerShown()
+    const HOME = '.home-portable'
+    const picker = await page.evaluate((q) => { const p = document.querySelector(q); return p && { value: p.value, options: [...p.options].map((o) => o.value) } }, `${HOME} .home-portable-picker`)
+    const box = await rect(page, `${HOME} .home-portable-picker`)
+    const recent = await page.locator(`${HOME} [data-card="recent"] .hc-file`).evaluateAll((els) => els.map((el) => el.title))
     const st = await stage.state(page)
     return [
-      ['the greeting leads, below the capsules', !!greet && greet.y >= LAYOUT.top, JSON.stringify(greet && { y: greet.y })],
-      // 方向 E:卡片换成「继续」—— 最近三项,对话和笔记混排、新的在前(会话 4 / 38 分钟前,笔记 25 分钟前);没有卡片了
-      ['Continue: the three most recent, chats and notes mixed, newest first; no cards any more', rows.map((r) => r.name).join() === '发版说明草稿,发版清单 2.13,周末去哪儿' && rows.every((r) => r.when) && !(await page.locator(`${HOME} .hp-card`).count()), JSON.stringify(rows)],
-      ['the input is one pill above the dock, below Continue; the full composer hidden', !!pill && near(pill.h, 54) && pill.bottom <= DOCK_TOP - 6 && !!card && pill.y > card.bottom && !before, JSON.stringify({ pill, card: card && card.bottom, before })],
+      ['Daily planner is the default; the classic home is not offered', picker?.value === 'today' && !picker.options.includes('classic'), JSON.stringify(picker)],
+      ['the page starts below the capsules', !!box && box.y >= LAYOUT.top, JSON.stringify(box && { y: box.y })],
+      ['the last note is listed', recent.includes('项目/发版清单 2.13.md'), JSON.stringify(recent)],
       ['top right holds only search (chats, notes, files); no "more", no avatar (Me is a dock cell)', st.search === '搜索对话、笔记、文件' && st.more === false && !st.right, JSON.stringify({ search: st.search, more: st.more, right: st.right })],
     ]
   },
@@ -572,13 +681,30 @@ const SCENES = {
     rows.push(['project refresh keeps query', await page.locator('dialog input').inputValue() === '发版', 'search'])
     await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
     await page.waitForTimeout(950)
-    const session = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    const activeSession = () => page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    const session = await activeSession()
     rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
     await quick('activity')
     const unread = page.locator('dialog input[type=checkbox]').first()
     await unread.check()
-    await refresh()
-    rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+    const index = SESSIONS.findIndex(s => s.id === 'st-2')
+    const chat = SESSIONS[index]
+    const question = '周六几点出发？'
+    try {
+      SESSIONS[index] = { ...chat, awaiting_user: true, last_question: { id: 'st-question', text: question, at: Date.now() } }
+      await refresh()
+      rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+      const section = page.locator('dialog[open] .pp-section').filter({ has: page.locator('[data-row=task]') })
+      const task = section.locator('[data-row=task]', { hasText: chat.title })
+      await task.waitFor({ timeout: 5000 })
+      rows.push(['activity has a Tasks section', await section.locator('.pp-section-title').innerText() === '任务', chat.title])
+      rows.push(['task shows the question', await task.locator('small').innerText() === question, await task.innerText()])
+      await task.tap()
+      await page.waitForTimeout(950)
+      const opened = await activeSession()
+      rows.push(['task → correct chat', opened === chat.id && await stage.nav(page) === 'detail', opened])
+    } finally { SESSIONS[index] = chat }
+    await quick('activity')
     await unread.uncheck()
     await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
     await page.waitForTimeout(950)
@@ -614,6 +740,25 @@ const SCENES = {
       }
     } finally { await page.setViewportSize(SCREEN) }
     return rows
+  },
+  // Same card component as the desktop: one plain line under the cards of a message, wrapped inside the phone's width.
+  'file-note': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const note = '没有在手机上打开看过，也没有核对导出的表格；后面的行数和金额没有和原始记录比对'
+    await page.evaluate(async ([url, note]) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#568275'; ctx.fillRect(0, 0, 300, 150)
+      const add = (id, content, displayFiles) => ({ id, role: 'assistant', content, status: 'done', displayFiles })
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'],
+        add('note-files', '清单和汇总表好了。', [{ name: '清单.md', mime: 'text/markdown', path: '/w/清单.md', note }, { name: '汇总.csv', mime: 'text/csv', path: '/w/汇总.csv', note }]),
+        add('note-image', '封面图在这。', [{ name: 'cover.png', mime: 'image/png', dataUrl: c.toDataURL(), note: '没有确认打印出来的颜色' }]),
+      ] } }))
+    }, [moduleUrl('../desktop/frontend/src/stores/appStore.ts'), note])
+    await page.locator('#tocmsg-note-image [data-file-note]').scrollIntoViewIfNeeded({ timeout: 5000 })
+    await page.waitForTimeout(500)
+    const seen = await page.evaluate(() => [...document.querySelectorAll('[data-file-note]')].map((e) => ({ text: e.textContent, right: e.getBoundingClientRect().right, h: e.getBoundingClientRect().height, cut: e.scrollWidth > e.clientWidth + 1 })))
+    return [['one unchecked line per message, wrapped, inside the screen', seen.length === 2 && seen[0].text.endsWith(note) && seen[0].h > seen[1].h * 1.5 && seen.every((x) => !x.cut && x.right <= SCREEN.width), JSON.stringify(seen)]]
   },
   'quick-canvas': async (page) => {
     await page.evaluate(async ([targetsUrl, phoneUrl]) => {
@@ -785,31 +930,14 @@ const SCENES = {
       ['scrolled to its end, the last row (sign out) ends above the dock', !!lastMe && lastMe.id === 'logout' && lastMe.bottom <= DOCK_TOP, JSON.stringify({ lastMe, dockTop: DOCK_TOP })],
     ]
   },
-  // 主页「继续」点一行 → 直接到那条对话;返回(顶栏左钮 / 系统返回)回主页,不经 Tangu 的列表;
-  // 先在列表里看过另一条(甲)再回主页点乙,返回也不翻出甲(listTrips 只在列表层起算的那条坑)
-  'continue-trip': async (page) => {
-    await openChat(page, '周末去哪儿')
-    await stage.action(page, 'left')
+  // 主页点一篇最近的笔记 → 直接到那篇;返回(顶栏左钮 / 系统返回)回主页,不经笔记列表。从列表点进去的照旧回列表
+  'home-trip': async (page) => {
     await stage.space(page, 'home')
-    const row = '.mb-view[data-view="homepage"] .hp-continue-row[data-continue="chat:st-1"]'
-    await page.locator(row).tap()
-    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
-    await page.waitForTimeout(600)
-    const inChat = { space: await shellSpace(page), nav: await stage.nav(page), title: (await stage.state(page)).title }
-    await stage.action(page, 'left')
-    const byButton = await shellSpace(page)
-    await page.locator(row).tap()
-    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
-    await page.waitForTimeout(600)
-    const via = await systemBack(page)
-    const bySystem = await shellSpace(page)
-    if (via !== 'key') await stage.action(page, 'left')
-    // 笔记那一行:走的是另一条路(openNote 是异步的、去的是笔记 Space),返回同样回主页
     await seedNotes(page)
-    const noteRow = '.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="note:"]'
-    const noteTrip = []
+    const note = page.locator('.home-portable [data-card="recent"] .hc-file').first()
+    const trip = []
     for (const how of ['capsule', 'system']) {
-      await page.locator(noteRow).first().tap()
+      await note.tap()
       await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
       await page.waitForTimeout(900)
       const at = { space: await shellSpace(page), nav: await stage.nav(page) }
@@ -817,89 +945,16 @@ const SCENES = {
       if (how === 'capsule') await stage.action(page, 'left')
       else { via = await systemBack(page); if (via !== 'key') await stage.action(page, 'left') }
       await page.waitForTimeout(500)
-      noteTrip.push({ how: via, at, back: await shellSpace(page) })
+      trip.push({ how: via, at, back: await shellSpace(page) })
     }
-    // 从列表点进去的照旧回列表
     await openChat(page, '周末去哪儿')
     await stage.action(page, 'left')
     const fromList = { space: await shellSpace(page), nav: await stage.nav(page) }
     await stage.space(page, 'home')
     return [
-      ['a Continue row opens that chat directly (Tangu, second level)', inChat.space === 'tangu' && inChat.nav === 'detail' && inChat.title === '发版说明草稿', JSON.stringify(inChat)],
-      ['back from there (capsule) goes Home, not to the list — and not to the chat seen before', byButton === 'home', byButton],
-      [`system Back goes Home too (${via === 'key' ? 'key' : 'no back key on this load — checked on the emulator'})`, via !== 'key' || bySystem === 'home', bySystem],
-      ['a note row opens the note itself (Notes, second level); back from it is Home too', noteTrip.every((t) => t.at.space === 'amadeus' && t.at.nav === 'detail' && t.back === 'home'), JSON.stringify(noteTrip)],
+      ['a recent note on Home opens the note itself (Notes, second level); back from it is Home', trip.every((t) => t.at.space === 'amadeus' && t.at.nav === 'detail' && t.back === 'home'), JSON.stringify(trip)],
       ['a chat opened from the list still goes back to the list', fromList.space === 'tangu' && fromList.nav === 'list', JSON.stringify(fromList)],
     ]
-  },
-  'home-tray': async (page) => {
-    await stage.space(page, 'home')
-    await seedNotes(page)
-    const tray = '.hp-phone .hp-tray', grip = tray + ' .hp-continue-title'
-    const sample = async () => {
-      await page.waitForTimeout(340)
-      return { stop: await page.locator(tray).getAttribute('data-stop'),
-        rows: await page.locator(tray + ' .hp-continue-row').count(), pill: (await rect(page, tray + ' .hp-pill'))?.bottom }
-    }
-    const before = await sample()
-    await page.locator(grip).tap()
-    const high = await sample()
-    const probe = await page.evaluate(() => !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } })))
-    const afterProbe = await page.locator(tray).getAttribute('data-stop')
-    const handle = await rect(page, grip)
-    await page.mouse.move(handle.x + 40, handle.y + 20)
-    await page.mouse.down()
-    await page.mouse.move(handle.x + 40, handle.y + 92, { steps: 6 })
-    await page.locator(tray + '[data-moving]').waitFor({ timeout: 2000 })
-    await page.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
-    await page.mouse.up()
-    const mid = await sample()
-    const released = await page.locator(tray + '[data-moving]').count() === 0
-    const drag = async (cancel) => {
-      const b = await rect(page, grip)
-      await page.mouse.move(b.x + 40, b.y + 20)
-      await page.mouse.down()
-      await page.mouse.move(b.x + 40, b.y + 125, { steps: 8 })
-      if (cancel) await page.locator(grip).evaluate(el => el.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })))
-      await page.mouse.up()
-      return sample()
-    }
-    const cancelled = await drag(true)
-    const closed = await drag(false)
-    await page.keyboard.press('Escape')
-    const restored = await sample()
-    return [
-      ['All expands beyond three. Predictive Back is read-only until committed', high.stop === 'high' && high.rows > 3 && probe && afterProbe === 'high' && mid.stop === 'mid', JSON.stringify({ high, probe, afterProbe, mid })],
-      ['Back during a drag releases the list and restores three rows', released && mid.rows === 3, JSON.stringify({ released, mid })],
-      ['Cancel restores, drag down folds, Escape restores the three most recent', cancelled.stop === 'mid' && closed.stop === 'closed' && closed.rows === 0 && restored.rows === 3, JSON.stringify({ cancelled, closed, restored })],
-      ['the input stays anchored across stops', [high, mid, cancelled, closed, restored].every(x => near(x.pill, before.pill)), JSON.stringify(before)],
-    ]
-  },
-  'home-open': async (page) => {
-    const HOME = '.mb-view[data-view="homepage"]'
-    await page.locator(`${HOME} .hp-pill`).tap()
-    await page.waitForTimeout(500)
-    await page.locator(HOME + ' .t2c-ta').evaluate(el => el.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })))
-    await page.waitForTimeout(80)
-    const focused = await page.evaluate(() => document.activeElement?.matches('.hp-composer .t2c-ta') ?? false)
-    const shown = await page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getBoundingClientRect().height > 0 }, `${HOME} .hp-composer`)
-    const summary = await rect(page, HOME + ' .hp-continue-row')
-    const composer = await rect(page, HOME + ' .hp-composer')
-    const stable = await page.evaluate(() => getComputedStyle(document.querySelector('.hp-wallpaper-art')).filter === 'none')
-    return [
-      ['composing Escape keeps the caret and one recent above the composer', shown && focused && summary?.bottom <= composer?.y && (await page.locator(HOME + ' .hp-continue-row').count()) === 1, JSON.stringify({ focused, summary, composer })],
-      ['entering the composer leaves the wallpaper sharp', stable, 'filter=none'],
-    ]
-  },
-  'home-closed': async (page) => {
-    // something typed, then a touch outside the composer: it folds back into the pill, which now reads what was typed
-    await page.keyboard.type('周报草稿')
-    await page.touchscreen.tap(200, 200)
-    await page.waitForTimeout(400)
-    const pill = await rect(page, '.mb-view[data-view="homepage"] .hp-pill')
-    const text = (await texts(page, '.mb-view[data-view="homepage"] .hp-pill-text'))[0]
-    return [['a touch elsewhere folds the composer back into the pill, which shows the draft', !!pill?.h && text === '周报草稿', `${JSON.stringify(pill)} "${text}"`]]
   },
   'tangu-list': async (page) => {
     await stage.space(page, 'tangu')
@@ -1475,12 +1530,13 @@ const SCENES = {
       if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
       await turn(true); await turn(false)
       back3 = await where()
-      // sideways on Home, a Continue row: it switches to its Space and opens there in one go (Codex review: a re-count
+      // sideways on Home, a recent note: it switches to its Space and opens there in one go (Codex review: a re-count
       // after the Space switch swallowed that open, and turning back landed on the list)
       await stage.space(page, 'home')
+      await seedNotes(page)
       await turn(true)
-      const cont = page.locator('.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="chat:"]').first()
-      contKey = await cont.getAttribute('data-continue', { timeout: 4000 }).catch(() => null)
+      const cont = page.locator('.home-portable [data-card="recent"] .hc-file').first()
+      contKey = await cont.getAttribute('title', { timeout: 4000 }).catch(() => null)
       if (contKey) {
         await page.screenshot({ path: path.join(OUT, 'rotate-home.png') })
         await cont.tap({ timeout: 5000 })
@@ -1499,7 +1555,7 @@ const SCENES = {
       ['…with its history as it was: the page walked to in this trip is still there to go back from', !!walked && walked.n >= 2 && JSON.stringify(kept) === JSON.stringify(walked), JSON.stringify({ walked, kept })],
       ['turned back after opening another one from the docked list: that one', back2.nav === 'detail' && back2.title === sideways.title && /登录页/.test(back2.title || ''), JSON.stringify({ sideways, back2 })],
       ['turned back from the list with nothing opened: the list', back3.nav === 'list', JSON.stringify(back3)],
-      ['turned back after a Continue row was tapped on Home sideways: that conversation, in Chats', !!contKey && back4.nav === 'detail' && back4.space === 'tangu', JSON.stringify({ contKey, back4 })],
+      ['turned back after a recent note was tapped on Home sideways: that note, in Notes', !!contKey && back4.nav === 'detail' && back4.space === 'amadeus', JSON.stringify({ contKey, back4 })],
     ]
   },
   // On a phone "more" holds only what belongs to the page on screen. First-level pages (Home, a Space's list) have no
@@ -2339,12 +2395,8 @@ const SCENES = {
     // count set straight into the store would be overwritten by the next poll, which gets real answers from the stub
     await seedInbox(page)
     await page.waitForTimeout(600)
-    // Since 2026-11-19 a phone Home has no Space cards: what their status lines said lives elsewhere. The last session and
-    // the last note are Continue rows; unread mail is the unread dot on the Apps cell (the inbox is reached through Apps);
-    // the next appointment is not on Home any more (it is in Calendar).
-    const HOME = '.mb-view[data-view="homepage"]'
-    const cards = await page.evaluate((q) => document.querySelectorAll(q).length, `${HOME} .hp-card`)
-    const rows = await page.evaluate((q) => [...document.querySelectorAll(q)].map((el) => el.getAttribute('data-continue')), `${HOME} .hp-continue-row`)
+    // The last note is listed on Home; unread mail is the unread dot on the Apps cell (the inbox is reached through Apps).
+    const rows = await page.locator('.home-portable [data-card="recent"] .hc-file').evaluateAll((els) => els.map((el) => el.title))
     // the dots are added by the host on their way to the native bar (the stage records the engine's state, before that):
     // ask the host's own rule, with the cells the engine sent
     const apps = await page.evaluate(async ({ hostUrl, spacesUrl }) => {
@@ -2354,8 +2406,7 @@ const SCENES = {
       return { id: '@apps', badge: dots['@apps'] ?? null }
     }, { hostUrl: moduleUrl('src/nativeChrome.ts'), spacesUrl: moduleUrl('../lcl/engine/spaceRegistry.ts') })
     return [
-      ['no Space cards (and no card status lines) on a phone Home', cards === 0, String(cards)],
-      ['the last session and the last note are Continue rows', rows.some((k) => /^chat:/.test(k)) && rows.includes('note:项目/发版清单 2.13.md'), JSON.stringify(rows)],
+      ['the last note is listed on Home', rows.includes('项目/发版清单 2.13.md'), JSON.stringify(rows)],
       ['unread mail is the unread dot on the Apps cell (the inbox is not in the dock)', apps?.badge?.kind === 'unread', JSON.stringify(apps)],
     ]
   },
@@ -2392,8 +2443,7 @@ const SCENES = {
   // A new note named from its title, then system Back (walk 2026-11-19, b): Back goes to the list — never to the note
   // under the name it was born with («当前库里没有这篇笔记「untitled.md」»). The history keeps the note under its new path.
   // Home names it, and stops naming it once it is deleted (h: the old note card read the first "recent" path as is — the
-  // dead `untitled.md` that the wrong Back had opened, or a deleted note). Since 2026-11-19 a phone Home has no cards: the
-  // note is a Continue row.
+  // dead `untitled.md` that the wrong Back had opened, or a deleted note).
   'notes-rename-back': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await stage.space(page, 'amadeus')
@@ -2402,7 +2452,7 @@ const SCENES = {
     const via = await detailBack(page)
     const after = { nav: await stage.nav(page), missing: await page.evaluate(() => /当前库里没有这篇笔记/.test(document.querySelector('.mb-shell')?.innerText || '')), history: await noteHistory(page) }
     await stage.space(page, 'home')
-    const card = () => page.evaluate(() => [...document.querySelectorAll('.mb-view[data-view="homepage"] .hp-continue-row')].map((el) => el.getAttribute('data-continue')))
+    const card = () => page.evaluate(() => [...document.querySelectorAll('.home-portable [data-card="recent"] .hc-file')].map((el) => el.title))
     const named = await card()
     await page.evaluate(async (u) => { await (await import(/* @vite-ignore */ u)).usePageStore.getState().deletePage('购物清单.md') }, moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
     await page.waitForTimeout(600)
@@ -2412,7 +2462,7 @@ const SCENES = {
       ['the title renames the new note (the file follows it)', notes.includes('购物清单.md') && !notes.some((p) => /^(untitled|未命名)/i.test(p)), JSON.stringify(notes)],
       ['the history holds the note once, under its new path — not under the name it was born with', before.includes('amadeus:购物清单.md') && !before.some((k) => /untitled|未命名/i.test(k)), JSON.stringify(before)],
       ['system Back from the renamed note goes to the list, not to a note that is not there', after.nav === 'list' && !after.missing && !after.history.some((k) => /untitled|未命名/i.test(k)), JSON.stringify({ via, ...after })],
-      ['Home\'s Continue lists the renamed note (never under the name it was born with), and drops it once it is deleted', named.includes('note:购物清单.md') && !named.some((k) => /untitled|未命名/i.test(k)) && !deleted.includes('note:购物清单.md'), JSON.stringify({ named, deleted })],
+      ['Home lists the renamed note (never under the name it was born with), and drops it once it is deleted', named.includes('购物清单.md') && !named.some((k) => /untitled|未命名/i.test(k)) && !deleted.includes('购物清单.md'), JSON.stringify({ named, deleted })],
     ]
   },
   // What is written in a note reaches the tag list and the full-text search without reopening the vault (walk
@@ -2600,9 +2650,12 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const up = await ping()
   // Run the installed Vite CLI with this node (Windows cannot spawn the npx shim without a shell; same as lib/preview.cjs)
-  const viteManifest = require.resolve('vite/package.json', { paths: [ROOT] })
-  const viteBin = path.resolve(path.dirname(viteManifest), JSON.parse(fs.readFileSync(viteManifest, 'utf8')).bin.vite)
-  const vite = up ? null : spawn(process.execPath, [viteBin], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: true })
+  let vite = null
+  if (!up) {
+    const viteManifest = require.resolve('vite/package.json', { paths: [ROOT] })
+    const viteBin = path.resolve(path.dirname(viteManifest), JSON.parse(fs.readFileSync(viteManifest, 'utf8')).bin.vite)
+    vite = spawn(process.execPath, [viteBin], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: true })
+  }
   let viteErr = ''
   vite?.stderr.on('data', (d) => { viteErr += String(d) })
   const stop = () => { if (vite && !process.env.KEEP) { try { process.kill(-vite.pid, 'SIGTERM') } catch { try { vite.kill() } catch { /* gone */ } } } }
@@ -2612,8 +2665,8 @@ async function main() {
   try {
     // keep the answer that ended the wait: a cold start (dependency optimizer running) can hold the very next request
     // past ping's 1.5 s, and asking again here then reads as "did not come up"
-    let viteUp = false
-    for (let i = 0; i < 120 && !(viteUp = await ping()); i++) await new Promise((r) => setTimeout(r, 500))
+    let viteUp = up
+    for (let i = 0; !viteUp && i < 120 && !(viteUp = await ping()); i++) await new Promise((r) => setTimeout(r, 500))
     if (!viteUp) throw new Error(`vite dev did not come up\n${viteErr.slice(-600)}`)
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
     const ctx = await browser.newContext({ viewport: SCREEN, deviceScaleFactor: 2, hasTouch: true, isMobile: true, locale: 'zh-CN', colorScheme: DARK ? 'dark' : 'light' })
@@ -2707,5 +2760,5 @@ async function main() {
   if (fails.length) console.error(`FAIL\n${fails.join('\n')}`); else console.log('ok')
   process.exit(fails.length ? 1 : 0) // a dev server left up (KEEP) would otherwise hold the process open
 }
-module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, SCREEN, LAYOUT }
+module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, findChromium, SCREEN, LAYOUT }
 if (require.main === module) main()

@@ -17,7 +17,7 @@ const ctx: any = { execMode: 'sandbox', userId: 'u', appId: 'tangu', sessionId: 
 beforeEach(async () => { fixture.root = await fs.mkdtemp(path.join(tmpdir(), 'spill-sandbox-')); fixture.keys = []; });
 afterEach(async () => { await fs.rm(fixture.root, { recursive: true, force: true }); });
 it('keeps project-session artifacts outside the shared project and returns only a scoped handle', async () => {
-  const full = 'sample-data\n'.repeat(2000);
+  const full = 'sample-data\n'.repeat(4000);
   const artifact = await persistLargeOutput(ctx, 'test', full);
   const formatted = await formatToolOutput(ctx, 'test', full);
   expect(formatted).toContain(artifact.id);

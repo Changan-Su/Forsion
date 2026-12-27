@@ -24,22 +24,28 @@
  * 第 5 期第 3 步(拓展带自己的工具和技能,engineHalf.ts)加两个:
  *   pluginStore 创建时交出点名要用的那一面         attachAddonEngine(只存引用)
  *   对齐之后 / 引擎就绪边沿                        addonEngineSync(开关关着:最多发一次空名单清掉上次留下的)
+ * 第 6 步(升级体检补上引擎那一半,engineTools.ts)不加入口:attachAddonEngine 顺带交出问原插件工具名的那一面。
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
-import { addonsEnabled } from './flag'
+import { addonPointsEnabled, addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
+import { priorPoints } from './surface'
 import { decorateAddonContext } from './context'
-import { resolveAddonBases } from './adapter'
-import { addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
+import { addonPairKey, resolveAddonBases } from './adapter'
+import { addonClosedByAuthor, addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
 import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineCandidate, type AddonEngineHost } from './engineHalf'
+import { attachAddonBaseToolsDeps } from './engineTools'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
+import { createExtensionApi, pointViewMounted, type PointMenu } from './points'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
 
 const NOOP = (): void => {}
+const inertRegistration = () => NOOP
+const inertExtensions = Object.freeze({ mount: inertRegistration, collection: inertRegistration, data: inertRegistration })
 
 /** registerCommand 存进 store 之前。关着:原样返回 `command`(同一个对象)。 */
 export function addonCommandEntry<T extends CommandContribution>(pluginId: string, command: T): T {
@@ -56,22 +62,33 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
-  if (!self || !self.extends?.length || self.blocked) return
+  if (!self || self.blocked) return
+  if (!self.extends?.length) {
+    ctx.ext = addonPointsEnabled() ? createExtensionApi(self, scope) : inertExtensions
+    return
+  }
   // 每个原插件一份门面(适配拓展两份,第 2 期第 5 步;两边都装着、都在跑它才起得来,这里按别名表对到运行身份)
-  const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({ id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }))
+  const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({
+    id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '', replaceCommands: ext.uses?.replace,
+    previousPoints: base && !base.dev && !(self.dev && self.shadowsInstalled) && addonPointsEnabled() ? priorPoints(addonPairKey(self, base.id), base.id, self.version, self.addonDigest) : undefined,
+  }))
   decorateAddonContext(ctx, pluginId, bases, scope)
   // 不写代码的改动(manifest overlay.commands,第 2 步):只有单原插件的拓展有(适配拓展写了 overlay 在门禁就拒了)
   if (bases.length === 1) registerManifestOverlay(pluginId, bases[0].id, self.overlay, scope)
 }
 
-/** ctx.app.writeFile。关着:原样返回 `write`。 */
-export function addonAppWrite<F extends (path: string, text: string) => Promise<void>>(pluginId: string, write: F): F {
+/** ctx.app.writeFile / writeFileScoped。关着:原样返回 `write`。 */
+export function addonAppWrite<F extends (path: string, text: string, ...rest: never[]) => Promise<unknown>>(pluginId: string, write: F): F {
   return addonsEnabled() ? tapAppWrite(pluginId, write) : write
 }
 
 /** 插件视图要画之前;返回视图卸下时调的函数。关着(或不是插件的视图):返回空操作,什么都不挂。 */
 export function addonViewMounted(pluginId: string | undefined, viewId: string, root: HTMLElement): () => void {
-  return pluginId && addonsEnabled() ? viewMounted(pluginId, viewId, root) : NOOP
+  if (!pluginId || !addonsEnabled()) return NOOP
+  const detach = viewMounted(pluginId, viewId, root)
+  if (!addonPointsEnabled()) return detach
+  const detachPoints = pointViewMounted(pluginId, viewId, root)
+  return () => { detachPoints(); detach() }
 }
 
 /** 新建标签页把插件视图按插件归到 Space 格子里:拓展自己加的视图归到原插件名下。关着:返回 undefined(按插件自己的 id 归,
@@ -81,8 +98,8 @@ export function addonLauncherGroupOf(plugins: readonly AmadeusPlugin[]): ((plugi
 }
 
 /** 右键菜单打开那一刻。只管插件开的(`owner` 有值);关着或宿主自己开的:`open(items)` 原样打开。 */
-export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
-  return owner && addonsEnabled() ? menuOpen(owner, items, open) : open(items)
+export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu, signal?: AbortSignal): H {
+  return owner && addonsEnabled() ? menuOpen(owner, items, open, point, signal) : open(items)
 }
 
 /** 命令桥写命令表之前(改标题 / 换键 / 隐藏)。关着:原样返回 `rows`。 */
@@ -107,7 +124,7 @@ export function attachAddonHost(host: AddonStoreHost): void {
 }
 
 /** desiredIds:这个拓展此刻被宿主停住了吗(熔断 / 原插件开着「只跑原版」)。停住不拨用户的开关。
- *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。出错当没停住。 */
+ *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。体检出错时仍遵守作者声明。 */
 export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
   if (!addonsEnabled() || !p.extends?.length) return false
   try {
@@ -115,7 +132,7 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
     return addonHoldReason(p, plugins) !== null
   } catch (e) {
     console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
-    return false
+    return !!p.deep || !!p.deepProblem || addonClosedByAuthor(p, plugins)
   }
 }
 
@@ -127,6 +144,14 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
   wanted(p: AmadeusPlugin): boolean
   subscribe(listener: () => void): () => void
 }): void {
+  // 升级体检补上引擎那一半(第 6 步):原插件的工具名问同一个本机引擎;开关关着 / 不是主窗 / 外接引擎:不问
+  attachAddonBaseToolsDeps({
+    // 外接引擎的插件目录不是这一份:当开关关着(不问、汇总信不等)
+    on: () => h.enabled() && h.isMain() && h.local(),
+    target: async () => (h.local() ? h.target() : null),
+    list: (t) => import('../../../services/backendService').then((m) => m.listPluginsOrNull(t)),
+    tools: (t) => import('../../../services/backendService').then((m) => m.listToolNamesOrNull(t)),
+  })
   attachAddonEngineHost({
     ...h,
     candidates: () => addonEngineCandidates(h.plugins(), h.wanted),
@@ -153,7 +178,7 @@ export function addonEngineCandidates(all: readonly AmadeusPlugin[], wanted: (p:
 function explicitlyStopped(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[], wanted: (p: AmadeusPlugin) => boolean): boolean {
   try {
     const hold = addonHoldReason(p, plugins)
-    return !wanted(p) || hold === 'original-only' || hold === 'faulted' || hold === 'merged' || basesOfAddon(p, plugins).some((b) => !wanted(b))
+    return !wanted(p) || hold === 'confirm' || hold === 'unreadable' || hold === 'original-only' || hold === 'author-closed' || hold === 'faulted' || hold === 'merged' || basesOfAddon(p, plugins).some((b) => !wanted(b))
   } catch (e) {
     console.error(`[amadeus] add-on stop check failed (${p.id})`, e)
     return false

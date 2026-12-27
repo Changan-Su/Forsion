@@ -1,8 +1,10 @@
+import { businessSections } from '../../components/CtxMenuButtons'
 import { OperationCard } from './OperationCard'
 import { PluginSettingsCard, pluginSettingsReport } from './PluginSettingsCard'
 import { CompactionNotice } from './CompactionNotice'
 import { BtwRelayTag } from './BtwRelayTag'
-import { MarketPluginCards, isMarketplaceTool } from '../../components/MarketPluginCards'
+import { isMarketplaceTool } from '../../components/MarketPluginCards'
+import { isStoreOffer, StoreOfferCards } from './StoreOfferCards'
 import { PluginSandboxCard, isSandboxCardTool } from './PluginSandboxCard'
 import { GitToolCard, gitRepoKey, gitStatusSuperseded, isGitTool, splitGitRuns } from './GitToolCard'
 import { HumanUpdateCard } from '../../components/HumanUpdateCard'
@@ -25,7 +27,6 @@ import { useQuotaTierLock } from '../../tangu/quotaCap'
 import { tanguQuotaPrompt, tanguQuotaPromptShownOnce } from '../../tangu/telemetry'
 import { TURN_RESUME_OPEN, parseAutoResume, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { isEngineModelNoApiKey, parseEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
-import { useNoteInsertState } from './insertToNote'
 import * as api from '../../services/backendService'
 import type { UiMessage, TanguDesktopConfig, AgentConfig, StoredDesktopConfig, ToolEvent, InquiryRequest, SketchItem, LiveWait } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
@@ -37,13 +38,15 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
-import { ChatIntelligentUi } from '../../components/WidgetHost'
-import { CarryReceipt } from '../../components/intelligentUiCarry'
+import { FileNote, InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { SketchCards } from '../../components/SketchCard'
+import { ChatIntelligentUi, ChatSketch } from '../../components/WidgetHost'
+import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { PluginToolCard, WidgetFoldButton, usePlannedCardOf, useToolCardOf, type PlannedCardClaim, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
 import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
+import { TableChangeCard, TableQueryCard } from './TableChangeCards'
+import { planTableCards, planTableQueries, type TableCardSpec, type TableQuerySpec } from './tableCardPlan'
 import { onceEach, planAmadeusCards, type AmadeusCardSpec } from './amadeusCardPlan'
 import { AmadeusCard } from './AmadeusCards'
 import { sketchFence } from '../../amadeus/blocks/sketch/format'
@@ -57,6 +60,9 @@ import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSource
 import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'chat.wait.queued': { zh: '排队中，尚未开始', en: 'Queued, waiting to start' },
+  'chat.wait.response': { zh: '等待响应', en: 'Waiting for a response' },
+  'study.progressLine': { zh: '学习 · 已记录 {topic} · 下次复习 {next}', en: 'Study · Recorded {topic} · Review {next}' },
   'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
   'delivery.fileMissing': { zh: '未记录文件展示，请确认交付位置。', en: 'No file display recorded. Check the delivery location.' },
   'delivery.checkFile': { zh: '已展示文件，请打开核对内容。', en: 'File shown. Open it to check the contents.' },
@@ -103,10 +109,11 @@ const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
   ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
   : r.status === 'timed_out' ? 'chat.background.update.timedOut'
     : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
-import { ToolGroup } from '../../components/ToolGroup'
+import { ThinkTail, ToolGroup, describeTool, toolVerb } from '../../components/ToolGroup'
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
+import { useModeRender, useModeTerms } from './useModeRender'
 import { useSpeechReveal } from './useSpeechReveal'
 import { playSendFlight } from './sendFlight'
 import { InquiryCard, PlanCard, TodoList } from '../../components/InquiryCard'
@@ -119,10 +126,11 @@ import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
 import { runResultText, type RunResult } from '../../builtins/runCommand'
 import { SUB_PROVIDER_LABELS } from '../../components/OnboardingWizard'
-import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, runNativeCtxMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
+import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, openMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
 import { splitSuggestions, type FenceKind, type SuggestState, type TaskCard } from './suggest'
 import { replyText } from './replyText'
 import { CreationCards } from './CreationCards'
+import { VideoTickets } from './VideoCards'
 import { formatDate, formatDateTime, formatMessageTime } from '../../format/time'
 
 import { GithubSkillImport } from './GithubSkillImport'
@@ -159,6 +167,7 @@ export type OrderedToolPart =
   | { t: 'pluginCard'; event: ToolEvent; claim: ToolCardClaim }
   | { t: 'web'; event: ToolEvent; spec: WebCardSpec }
   | { t: 'board'; event: ToolEvent; spec: BoardCardSpec }
+  | { t: 'table'; event: ToolEvent; spec: TableCardSpec | TableQuerySpec }
   | { t: 'amadeus'; event: ToolEvent; spec: AmadeusCardSpec }
   | { t: 'git'; events: ToolEvent[] }
 
@@ -198,8 +207,9 @@ const failedIntelligentUi = (ev: ToolEvent): boolean => ev.name === 'intelligent
  * 卡自己判定不画时(文件在 Vite 项目里、地址还没认出、不是本机会话)不留下两截工具组。
  * boardOf=白板卡(BoardCards.planBoardCards):同网页卡,排在这一段工具的最后。
  * amadeusOf=日程 / 笔记卡(amadeusCardPlan.planAmadeusCards):同白板卡。
+ * tableOf=多维表的改动卡和查询卡(tableCardPlan):同白板卡。
  */
-export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined, boardOf?: (ev: ToolEvent) => BoardCardSpec | undefined, amadeusOf?: (ev: ToolEvent) => AmadeusCardSpec | undefined): OrderedToolPart[] {
+export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined, boardOf?: (ev: ToolEvent) => BoardCardSpec | undefined, amadeusOf?: (ev: ToolEvent) => AmadeusCardSpec | undefined, tableOf?: (ev: ToolEvent) => TableCardSpec | TableQuerySpec | undefined): OrderedToolPart[] {
   const sketchByCall = new Map((sketches || []).map((item) => [item.callId, item]))
   const parts: OrderedToolPart[] = []
   const webs: OrderedToolPart[] = []
@@ -248,6 +258,8 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     if (web) webs.push({ t: 'web', event: ev, spec: web })
     const board = boardOf?.(ev)
     if (board) webs.push({ t: 'board', event: ev, spec: board })
+    const table = tableOf?.(ev)
+    if (table) webs.push({ t: 'table', event: ev, spec: table })
     const amadeusCard = amadeusOf?.(ev)
     if (amadeusCard) webs.push({ t: 'amadeus', event: ev, spec: amadeusCard })
     const sketch = sketchByCall.get(ev.id) ?? (live ? draftSketchOf(ev) : undefined)
@@ -747,19 +759,13 @@ function ApprovalUpdatePreview({ sessionId, callId, preview }: { sessionId?: str
   return <span className="t2-apv-update-preview" title={text}>{text}</span>
 }
 
-/** 「插入笔记」(G3-08):一篇 v4 笔记都没开 → 不出现;开着的全是只读 / 锁定 → aria-disabled + 说明 —— 不用 disabled:
- *  手机上没有悬停,点一下得有人告诉他为什么不行(点了走 onInsert,insertReplyToNote 自己说明)。 */
 function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
   const { t } = useI18n()
-  const state = useNoteInsertState()
-  if (state === 'hidden') return null
-  const ready = state === 'ready'
   return (
     <button
       className="t2-iconbtn"
       data-act="insert-note"
-      aria-disabled={ready ? undefined : true}
-      title={t(ready ? 'chat.action.insertNote' : 'chat.insertNote.none')}
+      title={t('chat.action.insertNote')}
       aria-label={t('chat.action.insertNote')}
       onClick={onInsert}
     >
@@ -837,6 +843,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 白板卡:每块被写过的板一张,挂在对它的最后一次成功写之后
   const boardPlan = useMemo(() => planBoardCards(msg.toolEvents), [msg.toolEvents])
   const boardOf = useCallback((ev: ToolEvent) => boardPlan.get(ev.id), [boardPlan])
+  // 多维表改动卡:每张被改过的表一张,挂在对它的最后一次成功改动之后
+  const tablePlan = useMemo(() => new Map<string, TableCardSpec | TableQuerySpec>([...planTableQueries(msg.toolEvents), ...planTableCards(msg.toolEvents)]), [msg.toolEvents])
+  const tableCard = (spec: TableCardSpec | TableQuerySpec) => ('query' in spec ? <TableQueryCard key={`tableq-${spec.key}`} spec={spec} sessionId={runSid} /> : <TableChangeCard key={`table-${spec.key}`} spec={spec} sessionId={runSid} />)
+  const tableOf = useCallback((ev: ToolEvent) => tablePlan.get(ev.id), [tablePlan])
   // 日程 / 笔记卡:日程一条消息一张(挂在最后一次成功的日程调用后),笔记每篇一张
   const amadeusPlan = useMemo(() => planAmadeusCards(msg.toolEvents), [msg.toolEvents])
   const amadeusOf = useCallback((ev: ToolEvent) => amadeusPlan.get(ev.id), [amadeusPlan])
@@ -847,13 +857,52 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 写成根上的 data-quiet,剩下的归样式(chat2.css 文末);没有宿主画 Dock 的端恒为 undefined,不带这个属性。
   const quiet = useApp((s) => (runSid && nativeChromeDrawsSpaces() ? quietTokens(s.messagesBySession[runSid], s.configBySession[runSid], msg.id) : undefined))
   const [showWork, setShowWork] = useState(false) // 私聊:这条的过程行展开着(「看过程」)
+  // 插件模式点名的宿主排版:分步 / 提示 / 来源卡 / 术语;process=folded 时过程收成一行(同私聊)。内置模式全空。
+  const modeRender = useModeRender(runSid)
+  const modeTerms = useModeTerms(msg.role === 'assistant' ? runSid : null, modeRender, msg.status === 'streaming' ? 'live' : msg.status)
+  const folded = modeRender.process === 'folded'
+  const workLine = dm || folded
+  const progressLine = (() => {
+    if (!folded || dm || msg.status === 'streaming') return
+    const ev = msg.toolEvents?.slice().reverse().find(e => e.name === 'study_record' && e.done && !e.isError)
+    if (!ev?.result) return
+    try {
+      const value = JSON.parse(ev.result)
+      if (typeof value.topic === 'string' && typeof value.next === 'string')
+        return t('study.progressLine', { topic: value.topic.slice(0, 48), next: value.next.slice(0, 10) })
+    } catch { /* Keep the ordinary process line for incomplete results. */ }
+  })()
   msg = useSpeechReveal(msg)
   // 建议芯片是一次性的:点了就等于用户按了回车,整排随即失效 —— 不然双击会把同一句排两遍。
   const [suggestSent, setSuggestSent] = useState(false)
   const [rewindOpen, setRewindOpen] = useState(false)
   const [previewQuote, setPreviewQuote] = useState<{ text: string; note?: string } | null>(null)
-  // 手机:长按菜单原生那头弹不出来过(宿主拒了这次请求)→ 这条消息把三个小键和文字选择还回来,动作不至于够不着。
-  const [inlineActions, setInlineActions] = useState(false)
+  const closeBubble = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => () => {
+    closeBubble.current?.()
+    closeBubble.current = null
+  }, [runSid, msg.id, msg.status, msg.content, pending, !!handlers?.onEdit, !!handlers?.onRewind, !!handlers?.onCopy])
+  const showBubbleMenu = (e: React.MouseEvent, content: string, actions: SheetMenuItem[] = [], title?: string): void => {
+    if (e.defaultPrevented || !window.getSelection()?.isCollapsed ||
+      (e.target as Element).closest('a, input, textarea, [contenteditable="true"], button, [role="button"], img, video, audio, canvas, .wikilink')) return
+    const items: SheetMenuItem[] = []
+    if (handlers?.onCopy) {
+      items.push({ id: 'copy', label: t('chat.action.copy'), icon: <Copy size={14} />, run: () => handlers.onCopy?.(content) })
+      if (runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function') {
+        items.push({ id: 'copy-reference', label: t('activity.copyRef'), icon: <Link2 size={14} />, run: () => handlers.onCopy?.(activityLink({ session: runSid, message: msg.id })) })
+      }
+    }
+    items.push(...actions)
+    if (!items.length) return
+    e.preventDefault()
+    e.stopPropagation()
+    rewindReq.current?.abort()
+    closeBubble.current = openMenu({
+      x: e.clientX, y: e.clientY, returnFocus: e.currentTarget,
+      menu: { title, sections: businessSections(items, ['withdraw', 'steer'], ['copy', 'copy-reference']) },
+      onClose: () => { closeBubble.current = null },
+    })
+  }
   // 原生回退半屏的在途请求(Android):消息卸载、或它所属的会话 / 消息换了 → 作废(见 openNativeRewind)。
   const rewindReq = useRef<AbortController | null>(null)
   useEffect(() => () => { rewindReq.current?.abort(); rewindReq.current = null }, [msg.id, runSid])
@@ -1013,30 +1062,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
       }
       setRewindOpen((v) => !v)
     }
-    // 手机(原生半屏宿主):气泡下面不常驻那三个小键(chat2.css 文件末尾按 [data-native-chrome] 收成看不见、读屏与键盘仍够得着),
-    // 长按气泡出同样三项。没有宿主(桌面 / 网页 / 手机浏览器)→ 不拦,系统右键菜单与行内按钮照旧。
-    // 与回退共用 rewindReq 这一个槽:消息卸载 / 换会话时上面的 effect 一并作废 —— 菜单开着时会话换了,它跟着关,
-    // 不会对着已经离开的会话执行编辑 / 回退。
-    // 只列这条消息真有的动作(只读会话没有编辑 / 回退);一个都没有就不拦,长按照系统的来。
     const onBubbleMenu = (e: React.MouseEvent): void => {
-      const items = [
-        ...(pending ? [{ label: t('chat.pending.withdraw'), icon: <Undo2 size={14} />, run: pending.onWithdraw }] : []),
-        ...(pending?.onSteerNow ? [{ label: t('input.steer.now'), icon: <Zap size={14} />, run: pending.onSteerNow }] : []),
-        ...(handlers?.onCopy ? [{ label: t('chat.action.copy'), icon: <Copy size={14} />, run: () => handlers.onCopy?.(msg.content) }] : []),
-        ...(handlers?.onEdit ? [{ label: t('chat.action.edit'), icon: <Pencil size={14} />, run: () => handlers.onEdit?.() }] : []),
-        ...(handlers?.onRewind ? [{ label: t('rewind.title'), icon: <HistoryIcon size={14} />, run: toggleRewind }] : []),
-      ]
-      if (!items.length || !nativeSheetPresenter()) return
-      e.preventDefault()
-      rewindReq.current?.abort()
-      const req = new AbortController()
-      rewindReq.current = req
-      const restore = (): void => { if (!req.signal.aborted) setInlineActions(true) }
-      void runNativeCtxMenu(items, { title: [...tocTitle.trim()].slice(0, 80).join(''), signal: req.signal }) // 按码点截:半个表情不过桥
-        .then((shown) => { if (!shown) restore() }, restore)
+      const actions: SheetMenuItem[] = []
+      if (pending) actions.push({ id: 'withdraw', label: t('chat.pending.withdraw'), icon: <Undo2 size={14} />, run: pending.onWithdraw })
+      if (pending?.onSteerNow) actions.push({ id: 'steer', label: t('input.steer.now'), icon: <Zap size={14} />, run: pending.onSteerNow })
+      if (handlers?.onEdit) actions.push({ id: 'edit', label: t('chat.action.edit'), icon: <Pencil size={14} />, run: handlers.onEdit })
+      if (handlers?.onRewind) actions.push({ id: 'rewind', label: t('rewind.title'), icon: <HistoryIcon size={14} />, run: toggleRewind })
+      showBubbleMenu(e, msg.content, actions, [...tocTitle.trim()].slice(0, 80).join(''))
     }
     return (
-      <div ref={setUserWrap} className={`t2-userwrap${inlineActions ? ' t2-userwrap--inline' : ''}${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
+      <div ref={setUserWrap} className={`t2-userwrap${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
         <div className="t2-user-col">
           <div className="t2-username" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openMine'))}>{name}</div>
           {msg.role === 'user' && <BtwRelayTag sessionId={runSid} content={msg.content} timestamp={msg.timestamp} />}
@@ -1128,6 +1163,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
 
   // 自动化建议围栏不属于正文:渲染/复制/朗读都用摘干净的 body,芯片单独摆一排。
   const streaming = msg.status === 'streaming'
+  const queued = msg.live?.phase === 'queued'
+  const showLive = !!msg.live && (queued || showWaitDetails || msg.live.phase === 'describing')
+  const foldedTool = folded && !dm && streaming && !msg.work && !showLive
+    ? msg.toolEvents?.slice().reverse().find(ev => !ev.done) : undefined
   // 作品卡的按钮要宿主 IPC:只有桌面端认这种围栏,网页 / 手机端原样留在正文(不吞字)
   // Muse 私聊里它自己开口的那条(origin 只有引擎写得出,10-18 方案 B):待办卡的 `todo:` 头生效、审批围栏收成一行(MuseDm.tsx)。
   const museTodo = msg.origin === 'proactive:todo'
@@ -1151,6 +1190,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const awaitingAnswer = pendingAsk.length > 0 || planInq?.status === 'pending'
   const voiceMode = !!voice?.on && (msg.status === 'done' || msg.status === 'stopped')
   // 顺序段里已消费的 Sketch 不许再在底部画一次。旧历史/语音消息走尾部兼容路径。
+  // A hot-updated chat can be running on a shell that predates saved HTML widgets.
+  const renderSketch = (item: SketchItem) => {
+    const props = { actions: sketchActions, stateScope: runSid ? `${runSid}:${msg.id}` : undefined, onAsk: handlers?.onSuggest }
+    const key = `sketch-${item.callId}`
+    if (typeof ChatSketch !== 'function') return item.html && <SketchCards key={key} items={[item]} {...props} />
+    return <ChatSketch key={key} item={item} event={msg.toolEvents?.find((e) => e.id === item.callId)} sessionId={runSid} {...props} />
+  }
   const availableSketchIds = new Set((msg.sketches || []).map((item) => item.callId))
   const inlineSketchIds = new Set<string>()
   if (!voiceMode) {
@@ -1170,9 +1216,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     <>
     {msg.fallback && <FallbackLine fb={msg.fallback} />}
     <div ref={setAsst} className="t2-asst" id={`tocmsg-${msg.id}`} data-streaming={msg.status === 'streaming' ? '' : undefined} data-quiet={quiet}
-      data-dm={dm ? '' : undefined} data-dm-cont={dm && dmCont ? '' : undefined} data-dm-work={dm ? (showWork ? 'open' : 'closed') : undefined}>
+      data-dm={dm ? '' : undefined} data-dm-cont={dm && dmCont ? '' : undefined} data-dm-work={workLine ? (showWork ? 'open' : 'closed') : undefined}>
       <div className="t2-avatar" style={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{avatarUrl ? <img src={avatarUrl} alt="" /> : firstChar(speakerName || msg.agentName || agentNameFallback || 'Tangu')}</div>
-      <div className="t2-asst-col">
+      <div className="t2-asst-col" onContextMenu={e => {
+        if ((msg.status !== 'done' && msg.status !== 'stopped') || !(e.target as Element).closest('.t2-content')) return
+        const actions: SheetMenuItem[] = []
+        if (handlers?.onRegenerate) actions.push({ id: 'regenerate', label: t('chat.action.regenerate'), icon: <RotateCcw size={14} />, run: handlers.onRegenerate })
+        if (handlers?.onBranch) actions.push({ id: 'branch', label: t('chat.action.branch'), icon: <GitBranch size={14} />, run: handlers.onBranch })
+        if (handlers?.onAside) actions.push({ id: 'aside', label: t('chat.action.aside'), icon: <MessageCircleQuestion size={14} />, run: handlers.onAside })
+        showBubbleMenu(e, museCard ? body : replyText(msg, fenceKinds), actions)
+      }}>
         <div className="t2-name" style={msg.agentColor ? { color: msg.agentColor } : undefined}>{onProfile
           ? <span className="t2-name-hit" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{speakerName || msg.agentName || agentNameFallback || 'Tangu'}</span>
           : speakerName || msg.agentName || agentNameFallback || 'Tangu'}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</div>
@@ -1197,8 +1250,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const evsOf = (ids: string[]) => ids.map((id) => msg.toolEvents?.find((e) => e.id === id)).filter(Boolean) as ToolEvent[]
             // 日程 / 笔记卡的锚点整条消息只消费一次:同一调用 id 在段里出现多次(旧的子会话流式记录)也只出一张卡
             const amadeusOnce = onceEach(amadeusOf)
+            const tableOnce = onceEach(tableOf)
             const first = msg.segments[firstIdx]
-            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce) : []
+            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce, tableOnce) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
@@ -1209,19 +1263,19 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 if (!segBody) return null
                 // 私聊:空行分开的几段画成几个气泡(dmBubbles 只拆纯文字);流式时最后一个气泡带 streaming-tail。
                 const bubbles = dm ? dmBubbles(segBody) : [segBody]
-                const md = (body: string) => <Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} />
+                const md = (body: string, k = 0) => <Markdown proseBase={(i * 64 + k) * 1e6} content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} />
                 return bubbles.length === 1
                   ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}>{md(segBody)}</div>
-                  : <Fragment key={i}>{bubbles.map((b, k) => <div key={k} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx && k === bubbles.length - 1 || undefined}>{md(b)}</div>)}</Fragment>
+                  : <Fragment key={i}>{bubbles.map((b, k) => <div key={k} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx && k === bubbles.length - 1 || undefined}>{md(b, k)}</div>)}</Fragment>
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
-              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce)).slice(skip)
+              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce, tableOnce)).slice(skip)
               return parts.length ? (
                 <Fragment key={i}>
                   {parts.map((part, k) => part.t === 'tools'
                     ? <ToolGroup evidence={procEvidence} key={`tools-${part.events.map((ev) => ev.id).join('-')}-${k + skip}`} events={part.events} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} />
                     : part.t === 'marketplace'
-                      ? <MarketPluginCards key={`market-${part.event.id}`} event={part.event} />
+                      ? !isStoreOffer(part.event) && <StoreOfferCards key={`market-${part.event.id}`} event={part.event} sessionId={runSid} />
                     : part.t === 'pluginSettings'
                       ? <PluginSettingsCard key={`ps-${part.event.id}`} event={part.event} sessionId={runSid} />
                     : part.t === 'sandbox'
@@ -1230,6 +1284,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? <HostWebCard key={`web-${part.event.id}`} spec={part.spec} sessionId={runSid} onAsk={handlers?.onSuggest} />
                     : part.t === 'board'
                       ? <BoardCard key={`board-${part.event.id}`} spec={part.spec} />
+                    : part.t === 'table'
+                      ? tableCard(part.spec)
                     : part.t === 'amadeus'
                       ? <AmadeusCard key={`amadeus-${part.spec.ident}`} spec={part.spec} messageId={msg.id} sessionId={runSid} />
                     : part.t === 'git'
@@ -1238,12 +1294,14 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? pluginCardNode(part.event, part.claim)
                     : part.t === 'intelligent'
                       ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
-                    : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
+                    : renderSketch(part.item))}
                 </Fragment>
               ) : null
             })
-            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(nodes.every((n) => n == null))} />
-            return <>{head}{handoff}{nodes}</>
+            const noneYet = nodes.every((n) => n == null)
+            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(noneYet)} />
+            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!noneYet} />
+            return <>{head}{handoff}{nodes}{thinkTail}</>
           }
           // 老序:插件卡片挪到尾部(trailingCards),不在这一行里再列一遍
           const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup evidence={procEvidence} key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(!body)} />
@@ -1254,7 +1312,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {body && (
                 voiceMode
                   ? <VoiceBubble text={body} stored={voice!.stored} anchorPrefix={`toc-${msg.id}`} />
-                  : (dm ? dmBubbles(body) : [body]).map((b, k, all) => <div key={k} className="t2-content" data-streaming-tail={streaming && k === all.length - 1 || undefined}><Markdown content={b} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>)
+                  : (dm ? dmBubbles(body) : [body]).map((b, k, all) => <div key={k} className="t2-content" data-streaming-tail={streaming && k === all.length - 1 || undefined}><Markdown proseBase={(1e4 + k) * 1e6} content={b} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} /></div>)
               )}
             </>
           )
@@ -1308,12 +1366,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           <PlanCard key={planInq?.inquiryId || 'plan'} plan={msg.planProposal} req={planInq} />
         )}
         {!!msg.todos?.length && !todoInTail && <TodoList todos={msg.todos} live={todoLive} stopped={msg.status === 'stopped' || msg.status === 'error'} folded={!!handlers?.onJumpDeck} />}
-        {/* 判空看 body 不看 msg.content:刚开始打建议围栏时 content 非空但正文为空,
-            看 content 会让整条消息只剩一个署名圆点,连「思考中」都不显示。 */}
-        {/* 测试性等待详情:开启时每次调用(含工具轮之后)画「发送 N KB / 等首帧 + 已等秒数」。
-            默认关闭时仍保留通用「思考中」反馈，不能因 msg.live 存在而把两行一起吞掉。 */}
-        {/* 图在转成文字(describing)不归这个开关管:那是一步几十秒的真实工作,默认设置下不画就是「界面不动」。 */}
-        {msg.status === 'streaming' && msg.live && (showWaitDetails || msg.live.phase === 'describing') && <LiveWaitLine live={msg.live} />}
+        {/* 排队和图片转写不受等待详情开关影响。建议围栏可能让 content 非空但正文仍为空，等待提示按 body 判空。 */}
+        {streaming && msg.live && showLive && <LiveWaitLine live={msg.live} />}
         {/* 并行团队:成员在自己的工作会话里干活,这条是它本次激活的占位 —— 一行动态(当前工具 / 等审批),发言到达才有正文;详情在 Team Desk。 */}
         {msg.status === 'streaming' && msg.work && (
           <div className="t2-dim chat-thinking-live" role="status" aria-live="polite" data-team-work={msg.work.waiting ? 'waiting' : 'working'}>
@@ -1325,11 +1379,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             </span>
           </div>
         )}
+        {foldedTool && (() => {
+          const cur = foldedTool
+          const d = describeTool(cur)
+          return <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite" data-mode-current-tool="">{d.note || `${toolVerb(d, cur, t)}${d.target ? ` ${d.target}` : ''}`}</div>
+        })()}
         {/* 私聊:过程收着,还没开口时画一个「正在输入」的气泡 —— 不然几分钟里线上什么都不动 */}
-        {dm && !body && msg.status === 'streaming' && !msg.work && <div className="t2-dm-typing" role="status" aria-label={t('chat.thinking')} data-dm-typing=""><i /><i /><i /></div>}
-        {!dm && !body && msg.status === 'streaming' && !msg.work && !msg.toolEvents?.length && !msg.reasoning && (!msg.live || (!showWaitDetails && msg.live.phase !== 'describing')) && (
+        {dm && !body && streaming && !msg.work && !showLive && <div className="t2-dm-typing" role="status" aria-label={t('chat.wait.response')} data-dm-typing=""><i /><i /><i /></div>}
+        {!dm && !body && streaming && !msg.work && !showLive && !foldedTool && (folded || (!msg.toolEvents?.length && !msg.reasoning)) && (
           <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite">
-            {t('chat.thinking')}
+            {t(msg.reasoning && msg.reasoningSince != null ? 'chat.thinking' : 'chat.wait.response')}
           </div>
         )}
         {/* 并行团队:发言以 DONE 收尾 → 正文里的 DONE 已剥掉,这里一枚小标记(成员表态「我这边完了」)。 */}
@@ -1344,15 +1403,20 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           return <>
             {!!rest.length && files(rest)}
             {msg.displayFiles.filter(isWeb).map((f) => <LocalWebCard key={f.path} sessionId={fileCtx.sessionId} path={f.path!} onAsk={handlers?.onSuggest} fallback={files([f])} />)}
+            <FileNote files={msg.displayFiles} />
           </>
         })()}
-        {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <MarketPluginCards key={`market-${ev.id}`} event={ev} />)}
+        {/* 这条回答要的视频:在拍 / 拍好 / 没拍成;还没点开拍的留一行,指向对话末尾那张卡 */}
+        {!!runSid && <VideoTickets messageId={msg.id} sessionId={runSid} onJump={handlers?.onJumpDeck} />}
+        {/* Agent 主动推荐的卡排在回答写完之后;用户自己要来的卡留在原处 */}
+        {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && (isStoreOffer(ev) ? msg.status !== 'streaming' : !inlineToolIds.has(ev.id))).map(ev => <StoreOfferCards key={`market-${ev.id}`} event={ev} sessionId={runSid} />)}
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}
         {/* 日程 / 笔记卡:没有分段的消息(老历史、语音)不经 partitionToolSegment,在这里补上 */}
         {[...amadeusPlan].filter(([id]) => !inlineToolIds.has(id)).map(([, spec]) => <AmadeusCard key={`amadeus-${spec.ident}`} spec={spec} messageId={msg.id} sessionId={runSid} />)}
+        {[...tablePlan].filter(([id]) => !inlineToolIds.has(id)).map(([, spec]) => tableCard(spec))}
         {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
-        {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
+        {trailingSketches.map(renderSketch)}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
         {runSid && msg.operation ? <OperationCard msg={msg} sessionId={runSid} /> : null}
         {trailingCards.map(({ ev, claim }) => pluginCardNode(ev, claim))}
@@ -1389,7 +1453,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {msg.status === 'error' && <RunErrorRow msg={msg} sessionId={runSid} modelId={msg.fallback?.to ?? modelId} handlers={handlers} />}
         <HaltRow msg={msg} sessionId={runSid} handlers={handlers} />
         {msg.status === 'done' && msg.lengthResumed && !msg.truncated && <div className="t2-dim">{t('chat.lengthResumed')}</div>}
-        {dm && msg.status !== 'streaming' && hasProcess(msg) && <DmWorkLine spanMs={processSpanMs(msg)} open={showWork} onToggle={() => setShowWork((v) => !v)} />}
+        {workLine && msg.status !== 'streaming' && hasProcess(msg) && <DmWorkLine summary={progressLine} spanMs={processSpanMs(msg)} open={showWork} onToggle={() => setShowWork((v) => !v)} />}
         {/* run 统计行放操作条之前:流式 → 完成时它原地不动,悬停出现的操作条长在下面,不会把它顶走。 */}
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (
@@ -1441,7 +1505,8 @@ function LiveWaitLine({ live }: { live: LiveWait }) {
   const { t } = useI18n()
   const sec = useElapsedSec(live.since)
   const kb = Math.max(1, Math.round((live.bytes || 0) / 1024))
-  const label = live.phase === 'describing' ? t('chat.wait.describing', { n: live.images || 1 })
+  const label = live.phase === 'queued' ? t('chat.wait.queued')
+    : live.phase === 'describing' ? t('chat.wait.describing', { n: live.images || 1 })
     : live.phase === 'sending' && live.bytes ? t('chat.wait.sending', { kb }) : t('chat.wait.firstToken')
   return (
     <div className="t2-dim chat-thinking-live" role="status" aria-live="polite">

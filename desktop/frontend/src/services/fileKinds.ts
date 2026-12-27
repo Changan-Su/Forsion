@@ -5,7 +5,7 @@
  */
 import {
   FileText, FileImage, FileCode, FileSpreadsheet, FileVideo, FileAudio, FileArchive, Presentation,
-  PenTool, LayoutDashboard, Database, BookOpen,
+  PenTool, LayoutDashboard, Database, BookOpen, Notebook,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -86,6 +86,7 @@ export function iconForFile(mime: string, path: string): LucideIcon {
 export function iconForPath(path: string): LucideIcon {
   const p = path.replace(/\\/g, '/')
   if (/\.excalidraw(\.md)?$/i.test(p)) return PenTool
+  if (/\.notebook\.md$/i.test(p)) return Notebook
   if (/\.dashboard\.md$/i.test(p)) return LayoutDashboard
   const ext = extOf(p)
   if (ext === 'db') return Database

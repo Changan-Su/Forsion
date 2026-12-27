@@ -1,3 +1,4 @@
+import { businessSections, useBusinessMenu } from '../components/CtxMenuButtons'
 import {useDashboardBackground} from './DashboardBackground'
 /**
  * 画布版 Dashboard(View 基座 P3a,2026-08-25 拍板:直接画布、抛弃旧网格版)。
@@ -335,8 +336,7 @@ function CanvasInner({ leaf }: ViewProps) {
 
   /** 交互态 = 事件归卡内容那张卡(画布侧对应 `editing`)。同时只有一张。 */
   const [interactId, setInteractId] = useState<string | null>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; key: string | null } | null>(null)
-  const menuFix = useEdgeNudge(menu ? `${menu.x},${menu.y}` : '')
+  const [menu, setMenu] = useState<{ x: number; y: number; key: string | null; keys: string[]; nonce: unknown } | null>(null)
 
   /** 布局现读(手势落笔要对**当下**磁盘那份判,不能用渲染闭包里的旧值)。 */
   const freshLayout = (): DashLayout | null => {
@@ -422,7 +422,10 @@ function CanvasInner({ leaf }: ViewProps) {
     repelBounds: DASH_BOARD,
     onSettle: playSettle,
     onDoubleClick: (key) => { if (key) setInteractId(key) },
-    onContextMenu: (key, at) => setMenu({ x: at.clientX, y: at.clientY, key }),
+    onContextMenu: (key, at) => setMenu({
+      x: at.clientX, y: at.clientY, key, nonce: store.getState().loadNonce,
+      keys: key ? gest.sel.includes(key) ? [...gest.sel] : [key] : [],
+    }),
     onDelete: (keys) => keys.forEach(removeCard),
     onEnterEdit: (key) => setInteractId(key),
   }, snap)
@@ -572,6 +575,24 @@ function CanvasInner({ leaf }: ViewProps) {
     void store.getState().deleteBlock(id) // 布局键交给自愈清(deleteBlock 有反链二次确认,旧版教训)
   }
 
+  const liveMenu = menu && !locked && menu.nonce === store.getState().loadNonce && menu.keys.every(id => ids.includes(id)) ? menu : null
+  useBusinessMenu(menu, liveMenu && {
+    sections: businessSections(liveMenu.key ? [
+      { id: 'enter', label: t('dashcanvas.menu.enterCard'), icon: <Pencil size={14} />, run: () => {
+        setInteractId(liveMenu.key); gest.setSel([liveMenu.key!])
+      } },
+      { id: 'remove', danger: true, icon: <Trash2 size={14} />,
+        label: liveMenu.keys.length > 1 ? t('dashcanvas.menu.deleteN', { n: liveMenu.keys.length }) : t('dashcanvas.action.delete'),
+        run: () => { if (liveMenu.nonce === store.getState().loadNonce) liveMenu.keys.forEach(removeCard) } },
+    ] : [
+      { id: 'add', label: t('dashcanvas.menu.addCard'), icon: <Plus size={14} />, run: () => setAddMenu(true) },
+      { id: 'fit', label: t('dashcanvas.menu.fitContent'), icon: <Maximize2 size={14} />, run: () => {
+        const boxes = ids.map(id => layout[id]).filter(Boolean)
+        if (boxes.length) view.fitTo(boxes)
+        else view.reset()
+      } },
+    ]),
+  }, () => setMenu(null))
   const noSensors = useSensors()
 
   if (!dashPath) return <div className="amx-draw-state">{t('dashcanvas.noFile')}</div>
@@ -823,30 +844,6 @@ function CanvasInner({ leaf }: ViewProps) {
       </DndContext>
       {art.panel}
       </div>
-
-      {/* 舞台右键 / 触屏长按菜单(与 Amadeus 画布同一手势入口,canvasKit 统一分派)。 */}
-      {menu && !locked && (
-        <>
-          <div className="dash-menu-scrim" onClick={() => setMenu(null)} />
-          <div ref={menuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: menu.x, top: menu.y, ...menuFix.style }}>
-            {menu.key ? (
-              <>
-                <button onClick={() => { const k = menu.key!; setMenu(null); setInteractId(k); gest.setSel([k]) }}>{t('dashcanvas.menu.enterCard')}</button>
-                <button className="dash-danger" onClick={() => { const keys = gest.sel.includes(menu.key!) ? gest.sel : [menu.key!]; setMenu(null); keys.forEach(removeCard) }}>
-                  {gest.sel.length > 1 && gest.sel.includes(menu.key)
-                    ? t('dashcanvas.menu.deleteN', { n: gest.sel.length })
-                    : t('dashcanvas.action.delete')}
-                </button>
-              </>
-            ) : (
-              <>
-                <button onClick={() => { setMenu(null); setAddMenu(true) }}>{t('dashcanvas.menu.addCard')}</button>
-                <button onClick={() => { setMenu(null); const boxes = ids.map((id) => layout[id]).filter(Boolean); boxes.length ? view.fitTo(boxes) : view.reset() }}>{t('dashcanvas.menu.fitContent')}</button>
-              </>
-            )}
-          </div>
-        </>
-      )}
 
       {noteMenu && (
         <>

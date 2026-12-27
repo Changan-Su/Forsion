@@ -86,8 +86,8 @@ function quotaLines(q: any): string[] {
   const b = q.background;
   if (b && b.modelId) {
     lines.push(
-      `Background quota (used by Muse and automations, counted separately from the AI quota): today ${quotaLeft(b.dailyRemaining, b.dailyLimit)} · this week ${quotaLeft(b.weeklyRemaining, b.weeklyLimit)}. ` +
-      (b.autoMain ? 'When it runs out, background work continues on the AI quota.' : 'When it runs out, Muse and automations pause until it resets.'),
+      `Background quota (used by all Super Agents and automations on the cloud default background model, counted separately from the AI quota): today ${quotaLeft(b.dailyRemaining, b.dailyLimit)} · this week ${quotaLeft(b.weeklyRemaining, b.weeklyLimit)}. ` +
+      (b.autoMain ? 'When it runs out, background work continues on the AI quota.' : 'When it runs out, those Super Agents and automations pause until it resets.'),
     );
   }
   if (toNum(q.resetCards) !== null) lines.push(`Quota reset cards: ${int(q.resetCards)} (using one restores today's and this week's AI quota to 100%).`);
@@ -207,7 +207,7 @@ export function accountActionPreview(args: any): string {
   const a = parseAccountAction(args);
   if (!a.ok) return `Forsion account: invalid request (${a.error})`;
   if (a.action === 'use_reset_card') return "Forsion account: use 1 quota reset card — restores today's and this week's AI quota to 100%. The card is spent.";
-  if (a.action === 'move_quota_to_background') return `Forsion account: move ${a.percent}% of the AI quota limit (or as much as is left) to the background quota (Muse and automations) for the current period. It cannot be moved back.`;
+  if (a.action === 'move_quota_to_background') return `Forsion account: move ${a.percent}% of the AI quota limit (or as much as is left) to the background quota (for Super Agents and automations on the cloud default background model) for the current period. It cannot be moved back.`;
   return `Forsion account: send this feedback to the Forsion team:\n${a.message}`;
 }
 
@@ -303,7 +303,7 @@ export const forsionAccountProvider: ToolProvider = {
           description:
             "Act on the user's Forsion account. Only when the user asked for it in this conversation; the user confirms every call on an approval prompt. " +
             "`use_reset_card`: spend one quota reset card to restore today's and this week's AI quota to 100% (check forsion_account first that they have one and that the quota is actually low). " +
-            '`move_quota_to_background`: move `percent` of the AI quota limit (capped by what is left) to the background quota used by Muse and automations, for the current period; it cannot be moved back. ' +
+            '`move_quota_to_background`: move `percent` of the AI quota limit (capped by what is left) to the background quota used by all Super Agents and automations on the cloud default background model, for the current period; it cannot be moved back. ' +
             '`send_feedback`: send `message` to the Forsion team as the user — write it in their words and include what they were doing. ' +
             'Buying, redeeming and plan changes cannot be done with this tool; tell the user to do those in Settings → Forsion Cloud.',
           parameters: {

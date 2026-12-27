@@ -21,6 +21,7 @@ vi.mock('../src/services/agentSyncPaths.js', async (orig) => {
 import { agentsDir, humanDir } from '../src/core/tanguHome.js';
 import { applyEdits, createWidget, deleteRecord, findWidgetByName, listAllWidgets, listWidgets, locateWidgetAnywhere, purgeExpiredWidgets, readRecords, readWidget, readWidgetContent, restoreWidget, setRecord, softDeleteWidget, updateWidget, WIDGET_DEF_MAX_BYTES, WidgetError, type WidgetPlace } from '../src/services/widgetStore.js';
 import { manageWidgetProvider, widgetsEnabledFor } from '../src/tools/builtin/manageWidget.js';
+import { closeRenderReceipts, hasPendingRenderReceipts, resolveRenderReceipt } from '../src/services/renderReceipts.js';
 import { sketchProvider } from '../src/tools/builtin/sketch.js';
 import { gateToolCall, resolveApproval, toolNeedsApproval, widgetWrite } from '../src/services/approvals.js';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -329,6 +330,19 @@ describe('tools', () => {
     expect(await card.execute({ edits: [] }, off)).toMatch(/^Error: widgets cannot be saved/);
     expect(existsSync(join(agentsDir(), 'tester'))).toBe(false);
     expect(await card.execute({ html }, off)).toBe('HTML card accepted and sent to the conversation.');
+  });
+
+  it('expects a render receipt for a committed HTML edit only', async () => {
+    const runId = 'widget-edit';
+    const opts = ctx({ runId, toolCallId: 'edit', clientCapabilities: ['widget.v1', 'intelligent-ui-receipts.v1'] });
+    const id = (await createWidget(place(), { name: 'sample', entry: 'widget.html', content: html })).widget.manifest.id;
+    const args = { widget: { id, expectedRev: 1 }, edits: [{ find: 'Ledger', replace: 'Updated' }] };
+    try {
+      expect(await card.execute(args, opts)).toMatch(/^Updated widget /);
+      expect(resolveRenderReceipt(runId, 'edit', { phase: 'ready' })).toBe(true);
+      expect(await card.execute(args, { ...opts, toolCallId: 'stale' })).toMatch(/^Error/);
+      expect(hasPendingRenderReceipts(runId)).toBe(false);
+    } finally { closeRenderReceipts(runId); }
   });
 
   it('creates, refuses a clash, edits with the card API under its model name, and reports a stale rev with the latest version', async () => {

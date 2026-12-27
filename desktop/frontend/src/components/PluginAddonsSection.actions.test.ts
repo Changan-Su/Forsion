@@ -79,3 +79,10 @@ describe('设置行:「已并入」放行记录读不出来时的「仍然启用
     expect(controls()!.querySelector('[data-addon-confirm-samples], [data-addon-confirm-data]')).toBeNull()
   })
 })
+
+it.each([['zh', '原插件的作者关掉了拓展'], ['en', "The plugin's author turned off add-ons"]])('explains the author opt-out in %s', async (locale, line) => {
+  localStorage.setItem('tangu_locale', locale)
+  env.status = status({ state: 'author-closed', holdReason: 'author-closed' })
+  await render()
+  expect(host.textContent).toContain(line)
+})

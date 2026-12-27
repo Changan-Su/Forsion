@@ -91,7 +91,7 @@ export class DeliveryContinuation {
         const receipt = result?.deliveryEffect;
         if (inflight?.state === 'pending' || result?.metadata?.notStarted) prior.outcome = 'not_started';
         else if (inflight && harmlessSideEffect(inflight.sideEffect || '')) continue;
-        else if (!inflight && !result?.parked && result?.isError === false && !result.metadata?.shellTimedOut) {
+        else if (!inflight && !result?.parked && result?.isError === false && !result.metadata?.shellTimedOut && !result.metadata?.shellRunning) {
           if (receipt?.scope === this.scope && receipt.callId === call.id && receipt.name === name && receipt.runId) {
             if (receipt.readOnly) continue;
             if (name === saveDocuments && validDocuments(receipt.documents)) {

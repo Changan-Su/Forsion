@@ -1,11 +1,13 @@
 /**
- * 退役语言(genesis-glass → genesis-2)的一次性迁移:只改语言、配色不动、不再锁明暗、只做一次、读写失败不落标记;
+ * 退役语言换到 genesis-2 的一次性迁移。
+ * genesis-glass:只改语言、配色不动、不再锁明暗、只做一次;lovable(Genesis 1.0):配色还是经典的一起换,挑过别的不动。
+ * 读写失败都不落标记;
  * 首帧脚本(三份 index.html)按同一张表画首帧。
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import { migrateRetiredLanguages, retiredLanguageTarget, RETIRED_FLAG } from './retiredLanguage'
+import { migrateRetiredLanguages, retiredLanguageTarget, PALETTE_STASH_KEY, RETIRED_FLAG } from './retiredLanguage'
 import { resolveInitialLang, resolveInitialEffectiveMode, resolveInitialModePref, resolveInitialSkin, resolveInitialBg, themeRegistry } from './registry'
 import type { ThemeEntry } from './manifest'
 import { resolveSpaceAppearance, type ResolvedAppearance } from './spaceAppearance'
@@ -33,7 +35,7 @@ beforeEach(() => {
 afterEach(() => { delete g.localStorage; delete g.window })
 
 // vitest 下 import.meta.glob(?url)收不到 bundle 语言,注册表是空的:按真实形状补上两项内置语言。
-const seeded = ['lovable', 'genesis-2']
+const seeded = ['genesis-2', 'soft']
 beforeAll(() => {
   for (const id of seeded) themeRegistry[id] = { manifest: { id, name: id }, cssUrl: `/${id}.css` } as unknown as ThemeEntry
 })
@@ -50,7 +52,7 @@ function glassUser(extra: Record<string, string> = {}): void {
     forsion_glass: 'on',
     'theme.genesis-glass.--gl-pane-pct': '40',
     'forsion_space_appearance.work': JSON.stringify({ lang: 'genesis-glass', skin: 'coral', modePref: 'dark' }),
-    'forsion_space_appearance.home': JSON.stringify({ lang: 'lovable' }),
+    'forsion_space_appearance.home': JSON.stringify({ lang: 'soft' }),
     'forsion_space_appearance.broken': '{not json',
     ...extra,
   })
@@ -82,8 +84,8 @@ describe('migrateRetiredLanguages', () => {
     expect(resolveInitialEffectiveMode()).toBe('light')
   })
 
-  it('不在用 Glass 的人:除了落标记什么都不动', () => {
-    Object.assign(ls, { forsion_theme_lang: 'lovable', forsion_theme_skin: 'cream', forsion_theme_forced_scheme: 'dark' })
+  it('不在用退役语言的人:除了落标记什么都不动', () => {
+    Object.assign(ls, { forsion_theme_lang: 'soft', forsion_theme_skin: 'cream', forsion_theme_forced_scheme: 'dark' })
     const before = { ...ls }
     migrateRetiredLanguages()
     expect(ls).toEqual({ ...before, [RETIRED_FLAG]: '1' })
@@ -142,14 +144,151 @@ describe('migrateRetiredLanguages', () => {
 
   it('retiredLanguageTarget 只认表里的 id,原型链上的名字不算', () => {
     expect(retiredLanguageTarget('genesis-glass')).toBe('genesis-2')
-    expect(retiredLanguageTarget('lovable')).toBeUndefined()
+    expect(retiredLanguageTarget('lovable')).toBe('genesis-2')
+    expect(retiredLanguageTarget('soft')).toBeUndefined()
     expect(retiredLanguageTarget('constructor')).toBeUndefined()
     expect(retiredLanguageTarget(null)).toBeUndefined()
   })
 })
 
+describe('Genesis 1.0(lovable)换到 Genesis 2.0', () => {
+  const genesis1 = (extra: Record<string, string> = {}): void => {
+    // 已经升过级的老用户:v1 标记早就落过了,这一轮不能被它挡住
+    Object.assign(ls, { [RETIRED_FLAG]: '1', forsion_theme_lang: 'lovable', forsion_theme_skin: 'cream', forsion_theme_bg: 'cream', ...extra })
+  }
+
+  it('经典配色一起换成 genesis2,经典存成换语言前的配色;明暗偏好和锁明暗提示不动', () => {
+    genesis1({ forsion_theme: 'dark', forsion_theme_forced_scheme: 'dark' })
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('genesis2')
+    expect(resolveInitialBg()).toBe('genesis2')
+    expect(JSON.parse(ls[PALETTE_STASH_KEY])).toEqual({ skin: 'cream', bg: 'cream' })
+    expect(ls.forsion_theme_pref).toBeUndefined()
+    expect(ls.forsion_theme).toBe('dark')
+    expect(ls.forsion_theme_forced_scheme).toBe('dark')
+  })
+
+  it.each([
+    ['两根轴都挑过', { forsion_theme_skin: 'coral', forsion_theme_bg: 'sage' }, 'coral', 'sage'],
+    ['只挑过主题色', { forsion_theme_skin: 'teal', forsion_theme_bg: 'cream' }, 'teal', 'cream'],
+    ['只挑过背景色', { forsion_theme_skin: 'cream', forsion_theme_bg: 'zhi' }, 'cream', 'zhi'],
+    ['自定义颜色', { forsion_theme_skin: 'custom', forsion_theme_bg: 'custom', forsion_theme_seed: '#123456' }, 'custom', 'custom'],
+  ])('%s:只换语言,颜色不动', (_label, extra, skin, bg) => {
+    genesis1(extra)
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe(skin)
+    expect(resolveInitialBg()).toBe(bg)
+    expect(ls[PALETTE_STASH_KEY]).toBeUndefined()
+    if ('forsion_theme_seed' in extra) expect(ls.forsion_theme_seed).toBe('#123456')
+  })
+
+  it('没存颜色键的按经典算;没存背景色的跟着主题色算', () => {
+    Object.assign(ls, { forsion_theme_lang: 'lovable' })
+    expect(resolveInitialSkin()).toBe('genesis2')
+    ls = { forsion_theme_lang: 'lovable', forsion_theme_skin: 'coral' }
+    expect(resolveInitialBg()).toBe('coral')
+    expect(ls.forsion_theme_lang).toBe('genesis-2')
+  })
+
+  it('换过之后自己选回经典配色,下次启动不会再被换走', () => {
+    genesis1()
+    migrateRetiredLanguages()
+    ls.forsion_theme_skin = 'cream'
+    ls.forsion_theme_bg = 'cream'
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('cream')
+    expect(resolveInitialBg()).toBe('cream')
+  })
+
+  it('做完之后又带进来一份旧外观(从没升级的那份切过来):照样换', () => {
+    genesis1()
+    migrateRetiredLanguages()
+    Object.assign(ls, { forsion_theme_lang: 'lovable', forsion_theme_skin: 'cream', forsion_theme_bg: 'cream' })
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('genesis2')
+  })
+
+  it('单独设了 1.0 的 Space 也换:经典配色一起换,挑过的和跟随全局的不动', () => {
+    genesis1({
+      'forsion_space_appearance.a': JSON.stringify({ lang: 'lovable', skin: 'cream', bg: 'cream', modePref: 'dark' }),
+      'forsion_space_appearance.b': JSON.stringify({ lang: 'lovable', skin: 'coral', bg: 'cream' }),
+      'forsion_space_appearance.c': JSON.stringify({ lang: 'lovable' }),
+      'forsion_space_appearance.d': JSON.stringify({ skin: 'cream', bg: 'cream' }),
+      'forsion_space_appearance.broken': '{not json',
+    })
+    migrateRetiredLanguages()
+    const space = (id: string): unknown => JSON.parse(ls[`forsion_space_appearance.${id}`])
+    expect(space('a')).toEqual({ lang: 'genesis-2', skin: 'genesis2', bg: 'genesis2', modePref: 'dark' })
+    expect(space('b')).toEqual({ lang: 'genesis-2', skin: 'coral', bg: 'cream' })
+    expect(space('c')).toEqual({ lang: 'genesis-2' })
+    expect(space('d')).toEqual({ skin: 'cream', bg: 'cream' })
+    expect(ls['forsion_space_appearance.broken']).toBe('{not json')
+    // 以后换走时还原成经典;没动过颜色的不存
+    expect(JSON.parse(ls[`${PALETTE_STASH_KEY}.a`])).toEqual({ skin: 'cream', bg: 'cream' })
+    expect(ls[`${PALETTE_STASH_KEY}.b`]).toBeUndefined()
+    expect(ls[`${PALETTE_STASH_KEY}.c`]).toBeUndefined()
+  })
+
+  it('只写了一根颜色轴的 Space:另一根跟随的全局也是经典才换', () => {
+    const one = { 'forsion_space_appearance.a': JSON.stringify({ lang: 'lovable', bg: 'cream' }) }
+    genesis1(one)
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', bg: 'genesis2' })
+    ls = {}
+    genesis1({ ...one, forsion_theme_skin: 'coral' }) // 主题色跟随全局的陶土 = 挑过颜色
+    delete ls.forsion_theme_bg
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', bg: 'cream' })
+  })
+
+  it('装回旧版、又给 Space 设了 1.0,再升上来:照样换', () => {
+    genesis1()
+    migrateRetiredLanguages()
+    ls['forsion_space_appearance.a'] = JSON.stringify({ lang: 'lovable', skin: 'cream', bg: 'cream' })
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', skin: 'genesis2', bg: 'genesis2' })
+  })
+
+  it.each([['存过主题色', { forsion_theme_skin: 'cream' }], ['没存过主题色', {}]])('背景色写失败(%s):主题色退回去,下次两根一起换', (_label, colors) => {
+    Object.assign(ls, { forsion_theme_lang: 'lovable', ...colors })
+    const storage = g.localStorage as { setItem: (k: string, v: string) => void }
+    const real = storage.setItem
+    storage.setItem = (k, v) => { if (k === 'forsion_theme_bg') throw new Error('QuotaExceeded'); real(k, v) }
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_lang).toBe('lovable')
+    expect(ls.forsion_theme_skin).toBe((colors as Record<string, string>).forsion_theme_skin)
+    storage.setItem = real
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('genesis2')
+    expect(resolveInitialBg()).toBe('genesis2')
+  })
+
+  it('读某个 Space 时抛错:这一轮不写 Space,下次补上;全局语言不受影响', () => {
+    genesis1({ 'forsion_space_appearance.a': JSON.stringify({ lang: 'lovable' }) })
+    const storage = g.localStorage as { getItem: (k: string) => string | null }
+    const real = storage.getItem
+    storage.getItem = (k) => { if (k === 'forsion_space_appearance.a') throw new Error('IO'); return real(k) }
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_lang).toBe('genesis-2')
+    expect(JSON.parse(ls['forsion_space_appearance.a']).lang).toBe('lovable')
+    storage.getItem = real
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a']).lang).toBe('genesis-2')
+  })
+
+  it('写失败:语言仍是旧 id,下次启动重来', () => {
+    genesis1()
+    failSet = true
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_lang).toBe('lovable')
+    failSet = false
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('genesis2')
+  })
+})
+
 describe('启动解析器先迁移', () => {
-  it('resolveInitialLang 拿到 genesis-2,不会回落到 lovable;配色照旧;明暗跟随系统', () => {
+  it('resolveInitialLang 拿到 genesis-2;配色照旧;明暗跟随系统', () => {
     glassUser()
     expect(resolveInitialLang()).toBe('genesis-2')
     expect(resolveInitialSkin()).toBe('teal')
@@ -167,11 +306,11 @@ describe('启动解析器先迁移', () => {
 
 describe('Space 外观兜底', () => {
   const global: ResolvedAppearance = {
-    lang: 'lovable', skin: 'cream', bg: 'cream', seed: '#8b7fd6', bgSeed: '', modePref: 'light', mode: 'light', modeLocked: false,
+    lang: 'soft', skin: 'cream', bg: 'cream', seed: '#8b7fd6', bgSeed: '', modePref: 'light', mode: 'light', modeLocked: false,
   }
   it('内存里还留着退役 id 的 Space 按接手的语言解析,不掉回全局语言', () => {
     expect(resolveSpaceAppearance(global, { lang: 'genesis-glass' }).lang).toBe('genesis-2')
-    expect(resolveSpaceAppearance(global, { lang: 'no-such-theme' }).lang).toBe('lovable')
+    expect(resolveSpaceAppearance(global, { lang: 'no-such-theme' }).lang).toBe('soft')
   })
 })
 

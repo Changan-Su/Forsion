@@ -27,7 +27,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 useApp.setState({ desktopConfig: { unitHostEnabled: params.has('hoston') } as never }) // ?hoston = 「允许其他设备连接本机」开着(一次配对能用)
@@ -80,7 +80,7 @@ const CLIP_DIR = '/Users/me/Library/Application Support/Forsion/Forsion Clip'
 window.tangu = {
   ...(params.get('platform') ? { platform: params.get('platform') } : {}),
   openHostPath: async (p: string) => { harness.opened.push(p); return { ok: true } },
-  startHostDrag: (p: string) => { harness.dragged.push(p) },
+  startHostDrag: async (p: string | Promise<string | null>) => { const dir = await p; if (dir) harness.dragged.push(dir) },
   ...(params.has('noclip') ? {} : {
     clipExtension: {
       prepare: async (update?: boolean) => {

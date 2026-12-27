@@ -277,7 +277,8 @@ describe('限时开放(2026-11-15)', () => {
       await act(async () => { el.querySelector<HTMLButtonElement>('.model-pill-btn')!.click() })
       await tick()
       const models = seen[0].kind === 'menu' ? seen[0].sections[0].items[0].children!.flatMap((s) => s.items) : []
-      expect(models[1].detail).toMatch(/^5\.00x · 限时体验 · 至 \d+月\d+日 · new$/)
+      // 截止日跨到明年时界面会带上年份
+      expect(models[1].detail).toMatch(/^5\.00x · 限时体验 · 至 (?:\d+年)?\d+月\d+日 · new$/)
       expect(models[2].detail).toContain('升级后可用')
       expect(onSelect).toHaveBeenCalledWith('pricey')
     } finally { off() }

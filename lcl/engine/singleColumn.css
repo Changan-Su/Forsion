@@ -216,6 +216,10 @@
 .mb-body[data-drag] .mb-drawer,
 .mb-body[data-drag] .mb-main,
 .mb-body[data-drag] .mb-push-dim { transition: none; }
+/* 整屏切换由宿主推动时(pageSlide.ts):页面在盖板底下一步到位,自己不补间。 */
+.mb-body[data-slide] .mb-drawer,
+.mb-body[data-slide] .mb-main,
+.mb-body[data-slide] .mb-push-dim { transition: none; }
 .mb-body[data-drag='left'] .mb-drawer--left,
 .mb-body[data-drag='right'] .mb-drawer--right { visibility: visible; pointer-events: none; }
 .mb-body[data-drag] .mb-push-dim { pointer-events: none; }

@@ -28,7 +28,7 @@ export interface PackagedUI {
 }
 
 /** The remote host can select identifiers only. Code and layouts must come from this Web build. */
-export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; unavailable?: boolean; memberEngine?: boolean; memberNotes?: boolean; memberScheduler?: boolean }, bundled: PackagedUI[], requested?: string, servicesAvailable?: { market?: boolean; quota?: boolean }) {
+export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; memberUi?: Array<{ plugin: string; version?: string; profile?: { spaces: string[] } }>; unavailable?: boolean; memberEngine?: boolean; memberNotes?: boolean; memberScheduler?: boolean }, bundled: PackagedUI[], requested?: string, servicesAvailable?: { market?: boolean; quota?: boolean }) {
   if (!Array.isArray(catalog.spaces) || (requested && (catalog.unavailable || requested !== catalog.activeSpace))) throw Error('Unavailable Unit catalog')
   const packages: UnitContribution[] = []
   const plugins: PackagedUI['plugin'][] = []
@@ -46,7 +46,8 @@ export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string 
   for (const entry of bundled) {
     const { id, version } = entry.plugin
     const rows = catalog.spaces.filter(row => row.plugin === id)
-    if (!rows.length || rows.length !== entry.spaces.length) continue
+    const approved = catalog.memberUi?.find(row => row.plugin === id && row.version === version)
+    if ((!rows.length && approved?.profile?.spaces.length !== 0) || rows.length !== entry.spaces.length) continue
     const ids = new Set(entry.spaces.map(space => JSON.parse(space.json).id))
     if (ids.size !== rows.length || entry.spaces.some(space => space.plugin !== id) ||
         rows.some(row => row.version !== version || !ids.has(row.id))) continue

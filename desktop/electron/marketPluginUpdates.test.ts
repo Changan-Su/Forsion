@@ -593,6 +593,18 @@ it('malformed hold fields from a hand edit or another build are ignored, never b
   expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
   expect((await stateOf(f.home)).items[0].extra).toEqual({ kept: true }) // unknown fields survive a rewrite
 })
+it('passes sanitized positions, diagnostics and author restrictions to the pre-swap check', async () => {
+  const f = await fixture()
+  f.offer({ id: 'different-id', version: '1.1.0', apiVersion: 1, extensible: { deep: false },
+    extensionPoints: [{ name: 'cards', kind: 'data' }, { name: 'cards', kind: 'menu' }] })
+  await f.updater.setAutoUpdate(f.item.id, true)
+  await f.updater.check()
+  expect((await f.updater.stagedPlugin(f.item.id))?.manifest).toMatchObject({
+    extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }], extensible: { deep: false },
+    extensionPointProblems: [expect.stringContaining('duplicates')],
+  })
+})
+
 it('stagedPlugin reads only the package staged for that store item: sanitized manifest, gate and changelog head', async () => {
   const f = await fixture()
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull() // nothing staged
@@ -657,6 +669,17 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
   }
   const mainJs = (f: { target: string }) => readFile(join(f.target, 'main.js'), 'utf8').catch((e) => `(${e.code})`)
   const pendingDir = (f: { home: string }) => join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+
+  it('explains a missing minimum app version and leaves the installed add-on unchanged', async () => {
+    const f = await addonFixture(true, { assertAddonKind: kindGate({ kind: 'feature' }) })
+    f.offer(addon('1.1.0', { extends: { id: 'sample-base', uses: { replace: ['export'] } } }))
+    await f.updater.setAutoUpdate(f.item.id, true)
+    await f.updater.check()
+    const item = f.updater.snapshot().items[0]
+    expect(item).toMatchObject({ phase: 'error', error: expect.stringContaining('minAppVersion') })
+    expect(item.pendingVersion).toBeUndefined()
+    expect(await mainJs(f)).toBe('old')
+  })
 
   // P0-4:负对照 = 撤掉 check() 里的种类闸 → 这两例照样暂存、下次启动换上(红)。
   it.each([
@@ -833,6 +856,54 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
     await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
     expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'error', error: 'install: plugin entry missing' })
     const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await mainJs(f)).toBe('old')
+  })
+  // 「拓展的工具和技能」:装着的拓展带 tangu-plugins/,自动更新按装载器开关开着那一路判(addonEngine),整目录换上;
+  // 负对照:assertCompatible 不带 addonEngine → 开着那一轮也是 'install: incompatible plugin'、v1 留着(红)
+  it('an add-on that carries tools: updated (whole folder) only with "Add-on tools and skills" on; off, the staged package waits for a launch with it on', async () => {
+    const engineAddon = (v: string) => addon(v, { minAppVersion: '2.15.3' })
+    const pkg = (v: string, files: Record<string, string>) => zipOf({ 'manifest.json': JSON.stringify(engineAddon(v)), 'main.js': 'new', ...files })
+    for (const engine of [true, false]) {
+      const f = await catalogFixture()
+      await writeFile(join(f.target, 'manifest.json'), JSON.stringify(engineAddon('1.0.0')))
+      for (const t of ['a', 'b']) { await mkdir(join(f.target, 'tangu-plugins', t), { recursive: true }); await writeFile(join(f.target, 'tangu-plugins', t, 'tangu-plugin.json'), '{}') }
+      const options = { ...f.options, appVersion: '2.15.3', addonsOn: async () => true, addonEngineOn: async () => engine, download: vi.fn(async () => pkg('1.1.0', { 'tangu-plugins/a/tangu-plugin.json': '{"v":2}' })) }
+      const updater = createMarketPluginUpdater(options); await updater.init()
+      await updater.setAutoUpdate(f.item.id, true); await updater.check()
+      expect({ engine, item: updater.snapshot().items[0] }).toMatchObject({ engine, item: engine ? { phase: 'staged', pendingVersion: '1.1.0' } : { phase: 'error', error: 'install: incompatible plugin' } })
+      if (!engine) continue
+      // staged with the switch on, then a launch with it off: waits, nothing moves
+      const off = createMarketPluginUpdater({ ...options, addonEngineOn: async () => false }); await off.init()
+      expect(off.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+      expect(await mainJs(f)).toBe('old')
+      expect(await readdir(join(f.target, 'tangu-plugins'))).toEqual(expect.arrayContaining(['a', 'b']))
+      // a launch with it on: the whole folder is replaced (tool b, dropped in 1.1.0, is gone), the old version is kept
+      const on = createMarketPluginUpdater(options); await on.init()
+      expect(await mainJs(f)).toBe('new')
+      expect(await readdir(join(f.target, 'tangu-plugins'))).toEqual(['a'])
+      expect(on.snapshot().items[0]).toMatchObject({ installedVersion: '1.1.0' })
+      expect((await lstat(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'))).isDirectory()).toBe(true)
+    }
+  })
+  it('an installed add-on that carries tools is never updated to a release that is no longer an add-on', async () => {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0', { minAppVersion: '2.15.3' })))
+    await mkdir(join(f.target, 'tangu-plugins', 'a'), { recursive: true })
+    for (const engine of [true, false]) {
+      const options = { ...f.options, appVersion: '2.15.3', addonsOn: async () => true, addonEngineOn: async () => engine, download: vi.fn(async () => zipOf({ 'manifest.json': JSON.stringify({ id: 'different-id', version: '1.1.0', apiVersion: 1 }), 'main.js': 'new', 'tangu-plugins/a/tangu-plugin.json': '{}' })) }
+      const updater = createMarketPluginUpdater(options); await updater.init()
+      await updater.setAutoUpdate(f.item.id, true); await updater.check()
+      expect({ engine, item: updater.snapshot().items[0] }).toMatchObject({ engine, item: { phase: 'error', error: expect.stringContaining('no longer an add-on') } })
+      expect(await mainJs(f)).toBe('old')
+    }
+  })
+  it('an add-on that carries agents/ is never staged, switch on or off', async () => {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0', { minAppVersion: '2.15.3' })))
+    const options = { ...f.options, appVersion: '2.15.3', addonsOn: async () => true, addonEngineOn: async () => true, download: vi.fn(async () => zipOf({ 'manifest.json': JSON.stringify(addon('1.1.0', { minAppVersion: '2.15.3' })), 'main.js': 'new', 'agents/x/config.toml': '' })) }
+    const updater = createMarketPluginUpdater(options); await updater.init()
+    await updater.setAutoUpdate(f.item.id, true); await updater.check()
+    expect(updater.snapshot().items[0]).toMatchObject({ phase: 'error', error: 'install: incompatible plugin' })
     expect(await mainJs(f)).toBe('old')
   })
   it('an add-on without code (no main, no main.js) is staged and swapped in while the switch is on, as the desktop loader accepts it; off: the same error as before (R1 P1-4)', async () => {

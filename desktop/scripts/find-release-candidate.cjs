@@ -6,16 +6,23 @@ const os = require('node:os')
 const path = require('node:path')
 const { inventory } = require('./release-candidate.cjs')
 
-function findCandidate(runs, {branch, commit, repo, previousTag = 0, currentRun = Infinity}, getArtifacts, verify) {
+// A version tag also accepts its own release branch: the tag commit, the producing commit and
+// the attested source digest must still be identical, so only the branch name differs.
+function candidateBranches(defaultBranch, tag) {
+  const version = /^v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)$/.exec(tag || '')?.[1]
+  return version ? [defaultBranch, 'release/' + version] : [defaultBranch]
+}
+
+function findCandidate(runs, {branches, commit, repo, previousTag = 0, currentRun = Infinity}, getArtifacts, verify) {
   for (const run of runs) {
     if (run.event !== 'workflow_dispatch' || run.conclusion !== 'success' ||
-        run.head_sha !== commit || run.head_branch !== branch || run.head_repository?.full_name !== repo ||
+        run.head_sha !== commit || !branches.includes(run.head_branch) || run.head_repository?.full_name !== repo ||
         run.run_number <= previousTag || run.run_number >= currentRun) continue
     try {
       const all = getArtifacts(run.id)
       if (all.filter(a => a.name === 'release-candidate' && !a.expired).length !== 1) continue
       const artifacts = inventory(all)
-      verify({repo, commit, run: String(run.id), artifacts}, branch)
+      verify({repo, commit, run: String(run.id), artifacts}, run.head_branch)
       return {run: run.id, ids: artifacts.map(a => a.id).join(',')}
     } catch (error) {
       console.warn('Skipping unusable candidate ' + run.id + ': ' + error.message)
@@ -52,15 +59,16 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
   assert.equal(expected.run, process.env.SOURCE_RUN)
   verifyReceipt(expected, process.env.GITHUB_REF_NAME)
 } else if (require.main === module) {
-  const {GITHUB_REPOSITORY: repo, SOURCE_BRANCH: branch} = process.env
+  const {GITHUB_REPOSITORY: repo, SOURCE_BRANCH: sourceBranch} = process.env
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
   const api = (url, ...args) => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url, ...args], {encoding:'utf8'}))
-  const q = new URLSearchParams({event:'workflow_dispatch', branch, head_sha:commit, status:'success', per_page:'100'})
+  const q = new URLSearchParams({event:'workflow_dispatch', head_sha:commit, status:'success', per_page:'100'})
   const tag = process.env.GITHUB_EVENT_NAME === 'push'
+  const branches = candidateBranches(sourceBranch, tag ? process.env.GITHUB_REF_NAME : '')
   const pinnedRun = tag ? require('./check-staged-release.cjs').stagedCandidate(repo, process.env.GITHUB_REF_NAME, commit) : null
   let candidate
   try {
-    const target = {repo, commit, branch}
+    const target = {repo, commit, branches}
     if (tag) {
       // A tag (including its reruns) must never ship an APK with a versionCode above
       // its own run number, or below one already distributed by an intervening tag.
@@ -81,5 +89,9 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
   if (!candidate && (!tag || pinnedRun)) throw new Error('No eligible signed candidate for this commit, branch and draft')
   fs.appendFileSync(process.env.GITHUB_OUTPUT, 'run=' + (candidate?.run || '') + '\nids=' + (candidate?.ids || '') + '\n')
   console.log(candidate ? 'Using verified candidate run ' + candidate.run : 'No matching candidate; building the tag')
+  if (!candidate) {
+    console.log('::warning title=Release candidate not reused::No verified candidate for ' + commit + ' on ' +
+      branches.join(' or ') + '; the tag rebuilds every platform.')
+  }
 }
-module.exports = {findCandidate, lookupFailureReason}
+module.exports = {candidateBranches, findCandidate, lookupFailureReason}

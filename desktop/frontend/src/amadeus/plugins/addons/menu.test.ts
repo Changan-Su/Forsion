@@ -51,6 +51,21 @@ afterEach(() => {
 })
 
 describe('认菜单:整条文字相等、唯一对上才加', () => {
+  it('ignores late updates without evaluating plugin labels after replacement or close', () => {
+    facade('anki').menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const first = fakeOpen(), second = fakeOpen()
+    const old = menuOpen('flashcards', deckMenu(), first.open)
+    const ctl = new AbortController()
+    const current = menuOpen('flashcards', deckMenu(), second.open, undefined, ctl.signal)
+    const label = vi.fn(() => 'Export deck')
+    old.update([item(label)])
+    ctl.abort()
+    current.update([item(label)])
+    expect(label).not.toHaveBeenCalled()
+    expect(first.painted).toHaveLength(1)
+    expect(second.painted).toHaveLength(1)
+  })
+
   it('对上了:加在最后、前面补一条分隔线;原插件那几条的位置、顺序、回调都不动', () => {
     const a = facade('anki')
     const run = vi.fn()

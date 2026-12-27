@@ -3,7 +3,7 @@
  * 本机多 Unit 的「别碰默认那台的数据」都靠它:比的是**真实路径**(软链 / 别名解开)再加目录身份(dev + ino)兜底,
  * 不比路径字符串 —— `~/Forsion` 软链到某个 Unit 文件夹里、大小写不同的写法、同一卷挂了两处,字符串比较都看不出来。
  *
- * 说不准(没权限、悬空软链、软链成环)一律回 unknown,调用方按「有冲突」处理(拒绝),不当成「不相干」放行。
+ * 说不准(没权限、悬空软链、软链成环、读不到目录编号)一律回 unknown,调用方按「有冲突」处理(拒绝),不当成「不相干」放行。
  */
 import { lstatSync, realpathSync, statSync, type Stats } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -41,18 +41,27 @@ export function realPathLoose(p: string): string | null {
   }
 }
 
-type DevIno = { dev: number; ino: number }
-const idOf = (p: string): DevIno | null => {
-  try { const st = statSync(p); return { dev: st.dev, ino: st.ino } } catch { return null }
+// Keep the full file ID when comparing live paths. NTFS siblings can round to the same JS number.
+type DevIno = { dev: bigint; ino: bigint }
+/** 不存在 → absent(还没建的路径没有身份可比);存在但读不出(没权限、I/O 错)→ unknown。 */
+const idOf = (p: string): DevIno | 'absent' | 'unknown' => {
+  try { const st = statSync(p, { bigint: true }); return { dev: st.dev, ino: st.ino } } catch (e) { return missing(e) ? 'absent' : 'unknown' }
 }
-const same = (a: DevIno, b: DevIno): boolean => a.dev === b.dev && a.ino === b.ino
-/** p 自己和它每一级祖先里存在的那些的身份。 */
-function chainIds(p: string): DevIno[] {
-  const out: DevIno[] = []
+/** 是不是同一个目录。同一个卷上有一边的编号是 0(文件系统不给编号)→ unknown。 */
+const same = (a: DevIno, b: DevIno): boolean | 'unknown' =>
+  a.dev !== b.dev ? false : a.ino === 0n || b.ino === 0n ? 'unknown' : a.ino === b.ino
+/**
+ * p 自己或它的某一级祖先是不是 target 那个目录(id 是它的编号,两条都是真实路径);没找到、但有哪一级说不准 → unknown。
+ * 说不准的那一级按路径就盖住 target 时不算:目录不会是它自己里面的东西,两边共用的上级(如 exFAT 盘的根)读不出编号不影响判断。
+ */
+function chainHas(p: string, target: string, id: DevIno): boolean | 'unknown' {
+  let unsure = false
   for (let cur = p; ; cur = dirname(cur)) {
-    const id = idOf(cur)
-    if (id) out.push(id)
-    if (dirname(cur) === cur) return out
+    const at = idOf(cur)
+    const hit = at === 'absent' ? false : at === 'unknown' ? at : same(at, id)
+    if (hit === true) return true
+    if (hit === 'unknown' && !norm(target).startsWith(withSep(norm(cur)))) unsure = true
+    if (dirname(cur) === cur) return unsure ? 'unknown' : false
   }
 }
 
@@ -66,10 +75,14 @@ export function pathRelation(a: string, b: string): PathRelation {
   if (nb.startsWith(withSep(na))) return 'contains'
   // 字符串不相干时再按身份核:同一个目录挂在两处(bind mount、大小写写法不同)也认得出
   const ida = idOf(ra), idb = idOf(rb)
-  if (ida && idb && same(ida, idb)) return 'equal'
-  if (idb && chainIds(dirname(ra)).some((x) => same(x, idb))) return 'inside'
-  if (ida && chainIds(dirname(rb)).some((x) => same(x, ida))) return 'contains'
-  return 'none'
+  if (ida === 'unknown' || idb === 'unknown') return 'unknown'
+  const equal = ida !== 'absent' && idb !== 'absent' && same(ida, idb)
+  if (equal === true) return 'equal'
+  const inside = idb !== 'absent' && chainHas(dirname(ra), rb, idb)
+  if (inside === true) return 'inside'
+  const contains = ida !== 'absent' && chainHas(dirname(rb), ra, ida)
+  if (contains === true) return 'contains'
+  return equal || inside || contains ? 'unknown' : 'none'
 }
 
 /**
@@ -111,8 +124,9 @@ export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: num
 export interface ReservedRoot { root: string; identity?: DirectoryIdentity }
 
 /** Could `current` be the directory a reservation recorded? Without a volume id the device number must match too.
- *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide: a false hit only
- *  refuses a registration. */
+ *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide. A false hit refuses
+ *  a registration, stops an old sync row from running, or leaves a row out of the retirement facts. Both sides stay JS numbers: the saved one was already rounded when written, so a bigint read
+ *  here would never match a large ID. */
 function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number; ino: number; birthtimeMs: number }): boolean {
   return saved.ino === current.ino
     && (saved.birthtimeMs === undefined || saved.birthtimeMs === current.birthtimeMs)
@@ -132,20 +146,26 @@ export function hasUnlocatedReservation(reserved: readonly ReservedRoot[]): bool
 
 /**
  * Is `root` (or a directory it sits in) a reserved directory by identity, whatever path it has now (moved, renamed, aliased)?
- * Missing roots can still match a live ancestor. An unresolvable path counts as a match (fail closed).
+ * Missing roots can still match a live ancestor. 'unknown' = no match found, but the path or one of its levels is unreadable.
  */
-export function sameReservedDirectory(root: string, reserved: readonly ReservedRoot[]): boolean {
+export function reservedDirectoryMatch(root: string, reserved: readonly ReservedRoot[]): 'same' | 'none' | 'unknown' {
   const saved = reserved.map((r) => r.identity).filter((v): v is DirectoryIdentity => v !== undefined)
-  if (!saved.length) return false
+  if (!saved.length) return 'none'
   const physical = realPathLoose(root)
-  if (!physical) return true
+  if (!physical) return 'unknown'
+  let unsure = false
   for (let cur = physical; ; cur = dirname(cur)) {
     let st: Stats | undefined
     try { st = statSync(cur, { throwIfNoEntry: false }) } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unsure = true
     }
-    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return true
-    if (dirname(cur) === cur) return false
+    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return 'same'
+    if (dirname(cur) === cur) return unsure ? 'unknown' : 'none'
   }
+}
+
+/** For admission and the old engine mask: what cannot be read counts as a match (fail closed). */
+export function sameReservedDirectory(root: string, reserved: readonly ReservedRoot[]): boolean {
+  return reservedDirectoryMatch(root, reserved) !== 'none'
 }

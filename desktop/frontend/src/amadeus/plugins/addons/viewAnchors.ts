@@ -42,6 +42,7 @@ export interface AnchorError {
   owner: string
   id: string
   kind: AnchorErrorKind
+  point?: boolean
   error: unknown
 }
 
@@ -109,13 +110,13 @@ export interface ViewAnchorsOptions {
 export interface AnchorScope {
   readonly owner: string
   /** 把 el 放进 selector 匹配到的第一块里(start / end)或旁边(before / after)。返回撤销函数。 */
-  insert(selector: string, el: Element, opts: { id: string; position?: AnchorPosition; sortKey?: number }): () => void
+  insert(selector: string, el: Element, opts: { id: string; position?: AnchorPosition; sortKey?: number; target?: Element }): () => void
   /** 听 selector 那一块里的事件(根上委托,重画后不用重挂)。返回撤销函数。 */
   on(selector: string, event: string, fn: (e: Event, match: Element) => void, opts?: { id?: string }): () => void
   /** 只看 selector 那一块在不在(不放东西、不听事件),「见没见到」和同 id 的 insert 记在同一笔账上。返回撤销函数。 */
   watch(selector: string, opts: { id: string }): () => void
   /** 读 selector 那一块显示的字(不含拓展加的东西)。没有这一块 → null。 */
-  text(selector: string): string | null
+  text(selector: string, onMatch?: (target: Element) => void): string | null
   /** 撤掉这个拓展在这个视图里的全部挂件 */
   dispose(): void
 }
@@ -123,6 +124,7 @@ export interface AnchorScope {
 export interface ViewAnchors {
   /** `version`:这个拓展叠着的原插件此刻的版本(「没对上」按版本记;缺省用整个引擎的 version) */
   scope(owner: string, opts?: { order?: number; version?: string }): AnchorScope
+  hit(owner: string, id: string, point?: boolean): Element | null
   hooks(): AnchorHookStatus[]
   stats(): AnchorStats
   /** 视图关了:全部摘掉,并把这一次打开里各锚点见没见到记进 history(`countOpen: false` = 这次不算一次打开,
@@ -142,6 +144,7 @@ interface Hook {
   id: string
   kind: 'insert' | 'on' | 'watch'
   selector: string
+  target?: Element
   rank: number
   scopeSeq: number
   seq: number
@@ -198,7 +201,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     try { options.onError?.(e) } catch { /* 报错的回调自己炸了不能连累处理 */ }
   }
   const report = (h: Hook, kind: AnchorErrorKind, error: unknown): void => {
-    const e = { owner: h.owner, id: h.id, kind, error }
+    const e = { owner: h.owner, id: h.id, kind, error, ...(h.target && { point: true }) }
     if (passDepth) queuedReports.push(e); else emit(e)
   }
 
@@ -216,6 +219,12 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     for (const el of Array.from(root.querySelectorAll(selector))) if (!isAddonNode(el)) out.push(el)
     return out
   }
+
+  // A named mount shares placement, ordering and redraw handling with selector hooks.
+  // Only a new registration can bind the name to a different element.
+  const targets = (h: Hook): Element[] => h.target
+    ? root.contains(h.target) && !isAddonNode(h.target) ? [h.target] : []
+    : findAll(h.selector)
 
   /** 原插件把带记号的容器复制了一份(innerHTML += …、cloneNode、outerHTML 拼接):副本不是宿主管的,摘掉 */
   const sweepStrays = (): void => {
@@ -309,10 +318,10 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     for (const h of ordered()) {
       if (h.stopped) continue
       let found: Element[]
-      try { found = findAll(h.selector) } catch (e) { stop(h, 'selector', e); continue }
+      try { found = targets(h) } catch (e) { stop(h, 'selector', e); continue }
       h.matches = found.length
       const target = found[0] ?? null
-      if (target) { seenKeys.add(h.historyKey); h.missRun = 0 } else { h.missRun++; if (h.missRun > h.maxMissRun) h.maxMissRun = h.missRun }
+      if (target) { if (!h.target) seenKeys.add(h.historyKey); h.missRun = 0 } else { h.missRun++; if (h.missRun > h.maxMissRun) h.maxMissRun = h.missRun }
       if (h.kind !== 'insert') continue
       if (!target) { unmount(h); continue }
       if (faults.noRemount && h.placements > 0) continue
@@ -430,7 +439,20 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
 
   const expectedParent = (target: Element, pos: AnchorPosition): Node | null => (pos === 'start' || pos === 'end' ? target : target.parentNode)
 
+  const hit = (h: Hook): Element | null => {
+    if (h.stopped || h.kind === 'watch') return null
+    let target: Element | undefined
+    try { target = targets(h)[0] } catch { return null }
+    if (!target) return null
+    if (h.kind === 'insert' && (!h.wrapper || h.wrapper.parentNode !== expectedParent(target, h.position) || !root.contains(h.wrapper))) return null
+    return target
+  }
+
   return {
+    hit(owner, id, point) {
+      const h = hooks.get(point ? `point:${id}` : `${owner}\u0000${id}`)
+      return h ? hit(h) : null
+    },
     scope(owner, scopeOpts = {}) {
       if (!owner) throw new Error('scope needs an owner id')
       const seq = scopeSeq++
@@ -445,13 +467,17 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       })
       return {
         owner,
-        insert(selector, el, { id, position = 'end', sortKey }) {
+        insert(selector, el, { id, position = 'end', sortKey, target }) {
           if (closed) throw new Error('View anchors are closed')
           if (!id) throw new Error('insert needs an id')
           if (!POSITIONS.includes(position)) throw new Error(`Unknown position: ${position}`)
           if (!el || el.nodeType !== 1) throw new Error('insert needs an element')
           if (el === root || el.contains(root)) throw new Error('Cannot insert the view root')
           const h = base(id, selector, 'insert')
+          if (target) {
+            h.target = target
+            h.key = `point:${id}`
+          }
           h.position = position
           if (typeof sortKey === 'number' && Number.isFinite(sortKey)) h.sortKey = sortKey
           const w = doc.createElement('span')
@@ -474,7 +500,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           if (!id) throw new Error('watch needs an id')
           return add(base(id, selector, 'watch'))
         },
-        text(selector) {
+        text(selector, onMatch) {
           const el = findAll(selector)[0]
           if (!el) return null
           let s = ''
@@ -485,6 +511,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
             }
           }
           walk(el)
+          onMatch?.(el)
           return s
         },
         dispose() {
@@ -494,7 +521,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     },
 
     hooks() {
-      return ordered().map((h): AnchorHookStatus => {
+      return ordered().filter(h => !h.target).map((h): AnchorHookStatus => {
         let target: Element | null = null
         try { target = h.stopped ? null : findAll(h.selector)[0] ?? null } catch { /* 写错的选择器已在处理时停掉 */ }
         const mounted = h.kind === 'insert'
@@ -520,7 +547,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       closed = true
       try {
         for (const h of closeOpts.countOpen === false ? [] : hooks.values()) {
-          if (h.stopped) continue
+          if (h.stopped || h.target) continue
           // 关之前看一眼此刻的 DOM:原插件刚画出来、观察器还没来得及回调的那一块也算见到
           if (!seenKeys.has(h.historyKey)) { try { if (findAll(h.selector).length) seenKeys.add(h.historyKey) } catch { /* 写错的选择器早停了 */ } }
           try {

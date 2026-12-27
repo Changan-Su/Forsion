@@ -14,6 +14,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { expectSingleWindowsRename, watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({
@@ -37,6 +38,7 @@ const read = (id: string) => invoke('plugins:data-read', id) as Promise<string |
 const write = (id: string, text: string, opts?: { backup?: boolean }) => invoke('plugins:data-write', id, text, opts) as Promise<void>
 const dataDir = () => path.join(env.root, 'app-data', 'plugins-data')
 const backups = async (id: string) => (await fs.readdir(dataDir())).filter((n) => n.startsWith(`${id}.json.unreadable-`))
+const backupContents = async (id: string) => Promise.all((await backups(id)).map(name => fs.readFile(path.join(dataDir(), name), 'utf8')))
 let stop: (() => Promise<void>) | undefined
 
 beforeEach(async () => {
@@ -49,9 +51,77 @@ beforeEach(async () => {
   const { writeConfig } = await import('./settings')
   await writeConfig({ localVault: local, lastVault: local })
   const { registerIpc } = await import('./ipc')
-  stop = (registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }).stopSync
+  stop = (registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }).stopSync
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('Windows 改名遇到占用就报错，保留其他写入者的新内容', async () => {
+  const file = path.join(dataDir(), 'demo.json')
+  await fs.writeFile(file, '{}')
+  await expectSingleWindowsRename(file, () => write('demo', '{"notes":[]}'))
+  expect(await fs.readdir(dataDir())).toEqual(['demo.json'])
+})
+
+it.each(['备份', '刷盘'])('%s期间另一处再读到坏 JSON 并保存，两次覆盖前的内容都有备份', async (stage) => {
+  const broken = '{"notes":'
+  const first = '{"notes":["Work"]}'
+  const second = '{"notes":["Notes"]}'
+  await fs.writeFile(path.join(dataDir(), 'demo.json'), broken)
+  expect(await read('demo')).toBe(broken)
+  let queued: Promise<void> | undefined
+  const readAndSave = async () => {
+    expect(await backupContents('demo')).toEqual([broken])
+    expect(await read('demo')).toBe(broken)
+    queued = write('demo', second)
+  }
+  const synced = watchTempSync()
+  const copy = fs.copyFile
+  const spy = vi.spyOn(fs, 'copyFile')
+  if (stage === '备份') {
+    spy.mockImplementationOnce(async (...args) => {
+      await copy(...args)
+      await readAndSave()
+    })
+  } else synced.mockImplementationOnce(readAndSave)
+  try {
+    await write('demo', first)
+    await queued
+  } finally { spy.mockRestore() }
+  expect(synced.mock.calls.map(([, bytes]) => bytes.toString())).toEqual([first, second])
+  expect(await read('demo')).toBe(second)
+  expect((await backupContents('demo')).sort()).toEqual([broken, first])
+})
+
+it('改名失败后重试仍备份其他写入者的新内容', async () => {
+  const file = path.join(dataDir(), 'demo.json')
+  await fs.writeFile(file, '{')
+  await read('demo')
+  await expectSingleWindowsRename(file, () => write('demo', '{}'))
+  await write('demo', '{}')
+  expect((await backupContents('demo')).sort()).toEqual(['{', '{"external":true}'])
+})
+
+it('刷盘失败后重试，原件在两次写入之间变动仍会备份', async () => {
+  const file = path.join(dataDir(), 'demo.json')
+  const broken = '{"notes":'
+  await fs.writeFile(file, broken)
+  await read('demo')
+  const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+  await expect(write('demo', '{}')).rejects.toThrow('fsync failed')
+  expect(await fs.readFile(file, 'utf8')).toBe(broken)
+  const saved = await backups('demo')
+  expect(saved).toHaveLength(1)
+  expect(await fs.readFile(path.join(dataDir(), saved[0]), 'utf8')).toBe(broken)
+  expect((await fs.readdir(dataDir())).filter(n => n.includes('.tmp-'))).toEqual([])
+  const changed = '{"notes":["Work"]}'
+  await fs.writeFile(file, changed)
+  await write('demo', '{"notes":[]}')
+  expect(await read('demo')).toBe('{"notes":[]}')
+  expect(synced.mock.calls.map(([, bytes]) => bytes.toString())).toEqual(['{}', '{"notes":[]}'])
+  expect((await backupContents('demo')).sort()).toEqual([broken, changed])
+  await write('demo', '{}')
+  expect(await backups('demo')).toHaveLength(2)
+})
 
 it('① 没写过 → null;写了读回原文', async () => {
   expect(await read('demo')).toBeNull()
@@ -98,6 +168,8 @@ it('⑤ 读出错之后原件拷不出来 → 拒绝这次写,原件不动', asy
     readSpy.mockRestore(); copySpy.mockRestore()
   }
   expect(await fs.readFile(target, 'utf8')).toBe('{"user":"data"}')
+  await write('demo', '{"defaults":true}')
+  expect(await backupContents('demo')).toEqual(['{"user":"data"}'])
 })
 
 it('⑥ 读出错过一次,之后别处读成功了,拿到读失败的那个插件再写 → 照样先另存原件', async () => {
@@ -148,6 +220,12 @@ it('⑨ 要求先另存 → 现有那份另存成 .replaced-<时间> 再写;没�
   expect(await read('demo')).toBe('{"from":"cloud"}')
 })
 
+async function installBase(id: string) {
+  const dir = path.join(env.root, 'app-data', 'plugins', id)
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ id }))
+}
+
 // 插件拓展读原插件那份(2026-12-05,addons/data.ts):只读口 plugins:data-peek 和 read 回的一样,但读到坏内容不记账 ——
 // 原插件之后那次写照常、不另存(记了账的话另存不成就会拒写)。负对照:peek 改成走 read 的记账 → 这条红。
 it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、坏内容原文照回、符号链接拒;读到坏内容不记账,原插件之后的写不另存', async () => {
@@ -156,6 +234,9 @@ it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、�
   const peek = (id: string) => invoke('plugins:data-peek', id, 'demo-addon') as Promise<string | null>
   await expect(peek('demo')).rejects.toThrow(/turned off/) // 「插件拓展」关着(启动快照缺省关)
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
+  await installBase('demo')
+  await installBase('open')
+  await installBase('dir')
   expect(await peek('demo')).toBeNull()
   // 不说代哪个拓展读 → 拒(没有别的调用方);封存的原插件 → 拒
   await expect(invoke('plugins:data-peek', 'demo')).rejects.toThrow(/addon-data-denied: no-addon/)
@@ -177,6 +258,7 @@ it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、�
 // id / op / path 重建。负对照:去掉拒 vault 那一行 → 当前库那一例读回 'vault secret'(红)。
 it('⑪ 代拓展读原插件的数据:只给跟应用那层;带 vault(库那层,哪怕就是当前库)拒,不读', async () => {
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
+  await installBase('demo')
   const { storageVaultKey } = await import('@amadeus-shared/pluginStorage')
   const local = path.join(env.root, 'notes')
   const opened = await invoke('vault:restore') as { root?: string } | null // 打开上次的库(= 当前库)

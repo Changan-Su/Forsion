@@ -16,16 +16,18 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  *   POST   /agent/sessions/:id/suggest { run_id? }  输入建议(JSON { suggestion };空串 = 没有)
  */
 import { Router, type Response } from 'express';
+import { L } from '../tui/i18n.js';
 import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
-import { liveRunStatus } from '../services/runStatus.js';
+import { dbTimeMs, liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
 import { uiStateSeenFor } from '../services/uiStateSeen.js';
+import { messageMakesFor } from '../services/messageMakes.js';
 import { normalizeSessionEmoji } from '../core/sessionEmoji.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { compactSession, getLatestSummary, rowCoverage, type Checkpoint } from '../services/compaction.js';
@@ -37,13 +39,15 @@ import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js'
 import { queuedSessionIds } from '../llm/channelGate.js';
 import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
-import { soloLastLines } from '../services/soloLastLine.js';
+import { lastQuestions, soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { DM_MOVE_MAX, cleanTopic, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from '../services/dmTopics.js';
+import { staleAllDmTopicMemory } from '../services/dmTopicMemory.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { importConversations, validateImportBody } from '../services/sessionImport.js';
+import { changesStatus, libraryOpener, undoChanges } from '../services/tableStore.js';
 import { listCheckpoints, restoreCodeSince, restoreCodeCheckpoint, CheckpointNotFoundError, listChanges, type ChangeWindow } from '../services/checkpoints.js';
 import { listGitChangesMulti } from '../services/gitChanges.js';
 import { extraRootsOf, listProjectRepos, repoCwd } from '../services/gitRepos.js';
@@ -60,6 +64,9 @@ import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMe
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
+import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
+import { UNREADABLE, modeEntryDenied, modeGrant, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -76,13 +83,21 @@ export function validPreset(v: unknown): boolean {
 /** 轨道身份类会话事实(建会话写一次、跑过一轮即锁):preset(既有)+ 私聊(Agent / 外部引擎)+ 独立团队。
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
-export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug'] as const;
+export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint'] as const;
+/** 只在建会话那一次写、之后两个配置写口都改不了的键:插件模式、它的声明指纹、那份声明给了什么(ModeGrant)。
+ *  后两个另外只有「用新版本继续」(POST …/mode/continue)能换。 */
+const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint', 'modeGrant'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
 export function validSessionFacts(cfg: Record<string, any> | null | undefined): string | null {
   if (!cfg || typeof cfg !== 'object') return null;
   if (!validPreset(cfg.preset)) return 'invalid preset';
+  if (!validModeKey(cfg.mode)) return 'invalid mode';
+  // 插件模式第一版不许多人、不许私聊线 / 外部引擎(模式体系方案「边界」):建会话时就拒,不留一条跑不了的会话。
+  if (parsePluginMode(cfg.mode) && (cfg.soloAgentSlug != null || cfg.soloEngineId != null || cfg.teamSlug != null || !!cfg.groupChat || cfg.engineId != null)) {
+    return 'plugin modes cannot be combined with direct chats, teams or external engines';
+  }
   for (const k of ['soloAgentSlug', 'teamSlug'] as const) {
     if (cfg[k] != null && (typeof cfg[k] !== 'string' || !isValidSlug(cfg[k]))) return `invalid ${k}`;
   }
@@ -92,9 +107,40 @@ export function validSessionFacts(cfg: Record<string, any> | null | undefined): 
   return null;
 }
 
+/** 建会话时带的插件模式能不能落库:只在本机建、而且这个模式此刻装着、能跑(插件在、闸开着)。
+ *  这样不会落下一条从一开始就跑不了的插件模式会话。 */
+export function pluginModeCreateError(cfg: Record<string, any> | null | undefined, remote: boolean, hasProject = false): string | null {
+  if (!cfg || !parsePluginMode(cfg.mode)) return null;
+  if (remote) return 'Modes added by plugins can only be started on this computer';
+  const spec = pluginModeSpec(cfg.mode);
+  if (!spec) return 'This mode is not available. Install or enable its plugin first.';
+  // 插件模式只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
+  if (cfg.execMode != null && cfg.execMode !== 'host') return 'Modes added by plugins only run on this computer, not in a sandbox';
+  if (hasProject && !spec.facing.has('project')) return 'This mode cannot be used inside a project';
+  if (!hasProject && !spec.facing.has('none')) return 'This mode needs a project';
+  return null;
+}
+
+/** 建会话落库前:插件模式记下此刻的声明指纹和它给了哪些工具(和 mode 一起锁);客户端带来的这两样一律去掉。 */
+export function stampModeFingerprint<T extends Record<string, any> | null>(cfg: T): T {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  const spec = parsePluginMode(cfg.mode) ? pluginModeSpec(cfg.mode) : undefined;
+  const { modeFingerprint: _fp, modeGrant: _grant, ...rest } = cfg as Record<string, any>;
+  return (spec ? { ...rest, modeFingerprint: spec.fingerprint, modeGrant: modeGrant(spec) } : rest) as T;
+}
+
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
  *  改掉 —— 客户端加载窗口里从 {} 起步的 PUT、漏传、或写别的值都改不了;空白会话与不含该键的老会话照旧整体替换(逐键判断)。 */
 export function applySessionFactLock(stored: unknown, cfg: Record<string, unknown>, messageCount: number): Record<string, unknown> {
+  // mode 只在建会话那一次写(POST,和初始配置同一条 INSERT),之后任何写都改不了、加不上、删不掉 —— 不看消息数
+  // (删光消息不解锁;存值是 SQL NULL 的老会话也补不进来)。
+  for (const k of CREATE_ONLY_KEYS) {
+    const storedV = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as any)[k] : undefined;
+    if (Object.prototype.hasOwnProperty.call(cfg, k) || storedV !== undefined) {
+      cfg = { ...cfg };
+      if (storedV !== undefined) cfg[k] = storedV; else delete cfg[k];
+    }
+  }
   if (!stored || typeof stored !== 'object' || messageCount <= 0) return cfg;
   let out = cfg;
   for (const k of LOCKED_SESSION_FACT_KEYS) {
@@ -118,7 +164,8 @@ function parseMaybeJson(v: any): any {
 }
 
 export function rowToSession(r: any): any {
-  return { ...r, agent_config: parseMaybeJson(r.agent_config), projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
+  const agent_config = parseMaybeJson(r.agent_config);
+  return { ...r, agent_config, mode: computeSessionMode(agent_config).id, projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
 }
 
 /** 取本人会话行(含 app 归属校验);不存在/非本人 → null。 */
@@ -132,25 +179,27 @@ async function getOwnSession(sessionId: string, userId: string): Promise<any | n
   return s;
 }
 
-/** 这些子会话里最近一轮是失败的那些:{ kind, error }(error 截一行)。读不到当没有,不挡列表。 */
-async function childFailures(ids: string[]): Promise<Map<string, { kind: RunErrorKind; error: string }>> {
-  const out = new Map<string, { kind: RunErrorKind; error: string }>();
+/** 先按会话挑最后一轮，只读失败轮的结果正文。 */
+async function latestFailures(ids: string[]) {
+  const out = new Map<string, { kind: RunErrorKind; error: string; at?: number; run_id: string }>();
   if (!ids.length) return out;
   try {
+    const tie = getDbType() === 'sqlite' ? 'rowid' : 'updated_at';
     const rows = await query<any[]>(
-      `SELECT session_id, status, error, result FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
-       ORDER BY created_at DESC${getDbType() === 'sqlite' ? ', rowid DESC' : ', updated_at DESC'}`,
-      ids,
-    );
-    const seen = new Set<string>();
+      `SELECT id, session_id, error, result, updated_at FROM agent_runs WHERE id IN (
+         SELECT id FROM (
+           SELECT id, status, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at DESC, ${tie} DESC) AS rn
+           FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
+         ) ranked WHERE rn = 1 AND status = 'failed'
+       )`, ids);
     for (const r of rows) {
-      const id = String(r.session_id);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (r.status === 'failed') out.set(id, { kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+      out.set(String(r.session_id), {
+        kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at: dbTimeMs(r.updated_at), run_id: String(r.id),
+      });
     }
   } catch (e: any) {
-    console.warn('[sessions] child failure lookup failed:', e?.message || e);
+    console.warn('[sessions] failure lookup failed:', e?.message || e);
   }
   return out;
 }
@@ -163,10 +212,10 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const archived = req.query.archived === 'true';
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 200), 500)); // floor:非整数插进 LIMIT 会成非法 SQL
     await recoverTeamOutputs(req.params.id, userId);
-    // kind = 'user' 排除 Special Agent（historian/muse）工作会话——它们隔离不进会话列表。
+    // 排除 Special Agent(historian/muse)工作会话——它们隔离不进会话列表。工作间任务的会话只在这里给主人看,别的读历史的入口都只认 kind='user'。
     const rows = await query<any[]>(
       `SELECT ${SESSION_COLS} FROM chat_sessions
-       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind = 'user'
+       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind IN ('user', '${WORKSPACE_KIND}')
        ORDER BY updated_at DESC LIMIT ${limit}`,
       [userId, profile.appId, archived],
     );
@@ -174,15 +223,17 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const busy = activeSessionIds();
     // queued = 这个会话的模型请求正在通道闸前排队(llm/channelGate.ts:同一通道撞了限流 / 到了并发上限),子会话那行写「排队中」。
     const queued = queuedSessionIds();
-    // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
-    const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
-    // last_line = Agent 私聊的最后一句话(左栏私聊行名字下面那行,只读;私聊聊天化方案 A)。只给私聊算。
     const sessions = rows.map(rowToSession);
+    const failures = await latestFailures(sessions.filter((x) => !busy.has(x.id)
+      && (!archived || (x.parent_session_id && !x.fork_message_id))).map((x) => String(x.id)));
     const lastLines = archived ? new Map() : await soloLastLines(sessions.filter((x) => x.agent_config?.soloAgentSlug).map((x) => String(x.id)));
+    const questions = archived ? new Map() : await lastQuestions(sessions.filter((x) => x.awaiting_user
+      && !x.agent_config?.soloAgentSlug && !x.agent_config?.soloEngineId).map((x) => String(x.id)));
     res.json({ sessions: sessions.map((x, i) => ({
       ...x, busy: busy.has(rows[i].id),
       ...(queued.has(rows[i].id) ? { queued: true } : {}),
       ...(failures.has(rows[i].id) ? { last_failure: failures.get(rows[i].id) } : {}),
+      ...(questions.has(String(x.id)) ? { last_question: questions.get(String(x.id)) } : {}),
       ...(lastLines.has(String(x.id)) ? { last_line: lastLines.get(String(x.id)) } : {}),
     })) });
   } catch (e: any) {
@@ -300,13 +351,16 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
     // 远程建会话(契约 C7):初始配置按远程写的白名单收(从空存值写起)—— 否则远端种下的 verifyCommand / extraRoots / muse / systemPrompt
     // 会被本机下一次打开这个会话时原样带进本机 run。项目路径与 cwd 按 C8 校验。
     const remote = parseRemoteOrigin(req.headers);
+    const hasProject = typeof project_path === 'string' && !!project_path && projectless !== true;
+    const modeErr = pluginModeCreateError(rawCfg, !!remote, hasProject);
+    if (modeErr) return res.status(400).json({ detail: modeErr, code: 'MODE_UNAVAILABLE' });
     const badCwd = remote ? remoteCwdViolation(project_path, rawCfg?.cwd) : null;
     if (badCwd) return res.status(400).json(remoteCwdErrorBody(badCwd));
     // preset 是会话事实(不在 C7 可写白名单里,因为既有会话的 preset 远端改不了):**建会话**时远端带来的、经 validSessionFacts 校验的
     // preset 原子落库 —— 否则远端建的空 Chat 会话重载后被当 Work 初始化(P0 第三轮 E7)。
     const remotePreset = remote && rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'preset') ? { preset: rawCfg.preset } : {};
     const writtenCfg = remote ? { ...applyRemoteConfigWrite({}, rawCfg || {}, undefined, { create: true }), ...remotePreset, remoteOrigin: remoteOriginMarker(remote) } : rawCfg;
-    const initCfg = writtenCfg && settleTeamPlanMode(writtenCfg); // 团队模式下没有计划模式:建会话时就不存成两个都开
+    const initCfg = stampModeFingerprint(writtenCfg && settleTeamPlanMode(writtenCfg)); // 团队模式下没有计划模式:建会话时就不存成两个都开
     const factErr = validSessionFacts(initCfg);
     if (factErr) return res.status(400).json({ detail: factErr });
     const id = uuidv4();
@@ -343,6 +397,7 @@ router.post('/agent/sessions/import', authMiddleware, async (req: AuthRequest, r
     if (bad) return res.status(400).json({ detail: bad });
     const rawCfg = agent_config && typeof agent_config === 'object' && !Array.isArray(agent_config) ? agent_config : null;
     if (rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'imported')) return res.status(400).json({ detail: 'agent_config.imported is set by the engine' });
+    if (rawCfg && rawCfg.mode != null && !isBuiltinMode(rawCfg.mode)) return res.status(400).json({ detail: 'Imported chats start in a built-in mode' });
     const initCfg = rawCfg && settleTeamPlanMode(rawCfg);
     const factErr = validSessionFacts(initCfg);
     if (factErr) return res.status(400).json({ detail: factErr });
@@ -375,6 +430,8 @@ router.post('/agent/sessions/:id/branch', authMiddleware, async (req: AuthReques
     if (!messageId) return res.status(400).json({ detail: 'message_id required' });
     const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
     const forkMessageId = typeof req.body?.fork_message_id === 'string' && req.body.fork_message_id ? req.body.fork_message_id : messageId;
+    // 插件模式的会话不能分支:分支照抄历史和配置,等于绕过「只在本机建会话时写一次 mode」
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 分支照抄源会话 agent_config(源会话的远程标记随之继承);远端发起的分支自己再记一笔 —— 随建会话的同一条 INSERT
     // (见 BranchSessionInput.configOverlay:先插后补会留一个无标记的窗口,复制失败时就一直无标记)。
     const remote = parseRemoteOrigin(req.headers);
@@ -436,6 +493,8 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const childDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'child');
+    if (childDenied) return res.status(409).json({ detail: 'Not available in this mode', code: childDenied });
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message || message.length > 20_000) return res.status(400).json({ detail: 'message required (max 20000 chars)' });
     const title = typeof req.body?.title === 'string' ? req.body.title : '';
@@ -458,9 +517,10 @@ router.post('/agent/sessions/:id/children/:childId/retry', authMiddleware, async
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 只重试「最近一轮失败、眼下没在跑」的子会话:失败行是列表快照,重试成功后再点(或两台设备各点一次)不能再开一轮重复副作用。
     // 读不到最近一轮(查询失败)按不知道处理,同样拒绝。
-    if (activeSessionIds().has(req.params.childId) || !(await childFailures([req.params.childId])).has(req.params.childId)) {
+    if (activeSessionIds().has(req.params.childId) || !(await latestFailures([req.params.childId])).has(req.params.childId)) {
       return res.status(409).json({ detail: 'child session is not in a failed state' });
     }
     const remote = parseRemoteOrigin(req.headers);
@@ -622,6 +682,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
       // Card state each user message carried to the model (#1097): the receipt under the message, after a reopen.
       ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
+      makes: window ? window.makes : await messageMakesFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
         ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
@@ -682,6 +743,7 @@ router.post('/agent/sessions/:id/messages/delete', authMiddleware, async (req: A
       await query(`DELETE FROM session_summaries WHERE session_id = ? AND through_timestamp >= ?`, [sid, minTs]).catch(() => {});
     }
     bumpHistoryRevision(sid); // 正在跑的后台摘要(run 收尾后的惰性检查点)落库前复核版本 → 基于旧快照的结果作废
+    await staleAllDmTopicMemory(sid); // 私聊话题记忆全部标过期:删掉的内容不能继续活在记忆里
     res.json({ ok: true, deleted: ids.length });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'delete messages failed' });
@@ -925,6 +987,8 @@ router.post('/agent/sessions/:id/compact', authMiddleware, async (req: AuthReque
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const compactDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'compact');
+    if (compactDenied) return res.status(409).json({ detail: 'Not available in this mode', code: compactDenied });
     const modelId = (typeof req.body?.model_id === 'string' && req.body.model_id) || s.model_id || '';
     if (!modelId) return res.status(400).json({ detail: '需要 model_id 才能压缩（会话未设模型）' });
     // 在途 run 正往 chat_messages 落段、也可能正落自己的检查点:手动压缩不与它并发(TUI 同款拒绝)。
@@ -965,6 +1029,8 @@ router.post('/agent/sessions/:id/aside', authMiddleware, async (req: AuthRequest
   const userId = req.user!.userId;
   const s = await getOwnSession(req.params.id, userId).catch(() => null);
   if (!s) return res.status(404).json({ detail: 'Session not found' });
+  const asideDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'aside');
+  if (asideDenied) return res.status(409).json({ detail: 'Not available in this mode', code: asideDenied });
   // 附件合计过大:回 400 带 code(客户端译成人话),不悄悄丢掉一部分 —— 用户会以为模型看到了
   if (asideAttachmentsTooLarge(req.body)) return res.status(400).json({ detail: 'Attachments too large', code: 'aside_attachments_too_large' });
   const input = normalizeAsideInput(req.body);
@@ -1087,20 +1153,27 @@ router.delete('/agent/sessions/:id/asides/:asideId', authMiddleware, async (req:
 });
 
 // 输入建议(services/promptSuggestion.ts):客户端收到 done 后来拉「用户下一句最可能发什么」,显示成输入框里的灰字。
-// JSON { suggestion, usage? };suggestion 为空串 = 没有(没开过快照 / 过期 / 模型说猜不准 / 出错,一律这个形状,不报错)。
+// JSON { suggestion, usage? }。缺少有效快照、模型猜不准或服务已处理生成错误时，suggestion 为空串。
+// 会话查询失败或不属于当前用户时返回 404。建议服务意外抛错时返回 500。
 // 不落库、不进 run 队列。每个 run 的快照取走即删,所以一轮最多真调一次模型,不用另设并发闸。
 router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthRequest, res) => {
-  const userId = req.user!.userId;
-  const s = await getOwnSession(req.params.id, userId).catch(() => null);
-  if (!s) return res.status(404).json({ detail: 'Session not found' });
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-  const out = await suggestNextPrompt({
-    sessionId: s.id, userId, appId: s.app_id,
-    runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
-    client: normalizeClientTag(req.body?.client), signal: ac.signal,
-  });
-  if (!res.writableEnded) res.json(out);
+  try {
+    const userId = req.user!.userId;
+    const s = await getOwnSession(req.params.id, userId).catch(() => null);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
+    if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    const out = await suggestNextPrompt({
+      sessionId: s.id, userId, appId: s.app_id,
+      runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
+      client: normalizeClientTag(req.body?.client), signal: ac.signal,
+    });
+    if (!res.writableEnded) res.json(out);
+  } catch (e) {
+    sendInternalError(res, e, L('无法生成输入建议', 'Prompt suggestion failed'));
+  }
 });
 
 /**
@@ -1297,6 +1370,36 @@ router.post('/agent/sessions/:id/checkpoints/restore', authMiddleware, async (re
   }
 });
 
+// 改多维表的撤销(services/tableStore.ts):一张改动卡 = 一条回复对一张表的若干次改动。记录只在做改动的那台设备上,
+// 别的设备问到的是 known:false,卡上不给撤销。
+const tableChangeIds = (v: unknown): string[] | null =>
+  Array.isArray(v) && v.length > 0 && v.length <= 100 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x)) ? v as string[] : null;
+
+router.get('/agent/sessions/:id/table-changes', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const ids = tableChangeIds(String(req.query.ids ?? '').split(',').filter(Boolean));
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-100 change ids' });
+    res.json(await changesStatus(req.params.id, ids));
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'read table changes failed' });
+  }
+});
+
+router.post('/agent/sessions/:id/table-changes/undo', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const ids = tableChangeIds(req.body?.ids);
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-100 change ids' });
+    // 不等这一轮跑完:按格比对 + 写锁,和还在改这张表的 Agent 不会互相盖掉。
+    res.json(await undoChanges(req.params.id, ids, libraryOpener(deps().brain.amadeus)));
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'undo table changes failed' });
+  }
+});
+
 /** PATCH 体并进存值:null = 删这个键,其余逐键覆盖;没提到的键原样保留。 */
 export function mergeConfigPatch(stored: unknown, patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {};
@@ -1367,6 +1470,38 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     res.json({ agent_config: cfg });
   });
 }
+
+/**
+ * 「用新版本继续」:官方插件升级后,用户在原对话里点一下,这条会话改认现在这份声明。只换指纹和给了哪些工具,不换 mode。
+ * 请求带上用户看到的那份指纹:点的工夫插件又升了一次,他同意的就不是现在这份,拒。
+ */
+router.post('/agent/sessions/:id/mode/continue', authMiddleware, async (req: AuthRequest, res) => {
+  const refuse = (status: number, code: string, detail: string): void => { res.status(status).json({ code, error: code, detail }); };
+  try {
+    if (parseRemoteOrigin(req.headers)) return refuse(403, 'local_only', 'Do this on the computer the chat runs on.');
+    const id = req.params.id;
+    await withKeyLock(`session:config:${id}`, async () => {
+      const s = await getOwnSession(id, req.user!.userId);
+      if (!s) return refuse(404, 'session_not_found', 'Session not found');
+      const stored = storedConfigForAdmission(s.agent_config) as Record<string, any> | null | typeof UNREADABLE;
+      if (stored === UNREADABLE) return refuse(409, 'session_unreadable', 'The settings of this chat cannot be read.');
+      if (!stored || !parsePluginMode(stored.mode)) return refuse(400, 'not_a_plugin_mode', 'This chat does not use a mode added by a plugin.');
+      const spec = pluginModeSpec(stored.mode);
+      if (!spec) return refuse(409, 'mode_unavailable', 'This mode is not available. Install or enable its plugin first.');
+      if (!spec.official) return refuse(403, 'not_official', 'Start a new chat to use the updated mode.');
+      if (req.body?.fingerprint !== spec.fingerprint) return refuse(409, 'mode_changed', 'The mode changed again. Check what is new and try again.');
+      const unfit = pluginModeCreateError(stored, false, !!s.project_path && !s.projectless);
+      if (unfit) return refuse(409, 'mode_unavailable', unfit);
+      const active = await query<any[]>(`SELECT 1 FROM agent_runs WHERE session_id = ? AND status IN ('queued','running') LIMIT 1`, [id]);
+      if (active.length) return refuse(409, 'running', 'Wait for the current reply to finish.');
+      const cfg = stampModeFingerprint(stored);
+      await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = ?`, [JSON.stringify(cfg), id]);
+      res.json({ agent_config: cfg });
+    });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'could not continue with the updated mode' });
+  }
+});
 
 router.put('/agent/sessions/:id/config', authMiddleware, async (req: AuthRequest, res) => {
   try {

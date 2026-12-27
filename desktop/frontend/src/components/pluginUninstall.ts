@@ -76,8 +76,11 @@ export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opt
   await reloadPluginsAndAnnounce() // 设置是独立浮窗:主窗 / 分离窗里跑着的那份实例靠广播拆
   // 适配拓展(第 2 期第 5 步):确认框里列为「跟着进回收站」的那几个,原插件卸掉之后按此刻的插件表再核一遍(两个原插件真的都不在了、
   // 不是开发副本)才挪,设置保留(和原插件的「保留设置」无关:它自己的设置留着,从回收站恢复就能接着用)
-  if (opts.adapters?.length) await trashOrphanAdapters(opts.adapters)
+  const adapterEngine = opts.adapters?.length ? await trashOrphanAdapters(opts.adapters) : false
   void loadUserSpaces() // 撤下其内嵌 Space
+  // 跟着进回收站的适配拓展带着工具 / 技能(第 5 期第 6 步):原插件自己没有引擎插件时下面不会重扫,这里让引擎重扫一遍撤掉它们
+  // (引擎认目录名,目录没了它就撤;主窗的点名跟着插件表变)
+  if (adapterEngine && !ids.length && hooks.engine) await rescanPlugins(homeTarget()).catch(() => null)
   if (ids.length) {
     // 引擎 10-02 起热插拔:重扫发现目录没了就运行期撤掉内嵌插件(依赖它们的先休眠),不用重启。旧引擎(不给 reloadedIds)
     // 撤不掉工具 / 路由 → 照旧重启并核实;失败要说清「文件已挪走但引擎待重启」而非谎报成功(codex P1-8)。
@@ -95,21 +98,25 @@ export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opt
   return true
 }
 
-async function trashOrphanAdapters(ids: readonly string[]): Promise<void> {
+/** 返回:挪走的里面有带引擎那一半的(要让引擎重扫)。 */
+async function trashOrphanAdapters(ids: readonly string[]): Promise<boolean> {
   const remove = amadeus.uninstallPlugin
-  if (!remove) return
+  if (!remove) return false
+  let engine = false
   const plugins = usePluginStore.getState().plugins
   for (const id of ids) {
     const a = plugins.find((x) => x.id === id)
     if (!a || !isAdapterAddon(a) || a.dev || adapterOtherInstall(a, plugins)) continue
     try {
       await remove(a.id, { keepSettings: true })
+      if (a.addonEngineHalf) engine = true
       panelToast(translate('settings.amadeusPlugins.addons.adapterTrashed', { name: a.name || a.id }))
     } catch (e) {
       panelToast(ipcErrorText(e), true)
     }
   }
   await reloadPluginsAndAnnounce()
+  return engine
 }
 
 /** 旧副本自己的工作文件夹(库里)。和商店那份落在同一个文件夹(两份同名,都认旧式的 Plugins/<显示名>)时不算它的:

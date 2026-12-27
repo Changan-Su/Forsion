@@ -266,3 +266,30 @@
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-check { gap: 4px; }
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-check > svg { width: 14px; height: 14px; }
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-danger > .amx-db-glyph { color: inherit; }
+
+/* Option rows: the color button sits inside the row's highlight, revealed for the row under the pointer or keyboard cursor. */
+.amx-db-pop .amx-db-opt-row { position: relative; display: flex; }
+.amx-db-pop:not(.amx-coverpick) .amx-db-opt-row > .amx-db-opt { flex: 1; padding-inline-end: calc(var(--menu-item-pad-inline) * 2 + 20px); }
+.amx-db-pop .amx-db-opt-color {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: var(--menu-shell-padding);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.amx-db-pop .amx-db-opt-row:is(:hover, :focus-within) > .amx-db-opt-color,
+.amx-db-pop .amx-db-opt[data-active] + .amx-db-opt-color { opacity: 1; }
+.amx-db-pop .amx-db-opt-color:is(:hover, :focus-visible) { background: var(--overlay-medium); color: var(--text); }
+@media (hover: none) { .amx-db-pop .amx-db-opt-color { opacity: 1; } }
+.amx-db-pop .amx-db-opt-swatch { flex: none; width: 16px; height: 16px; border: var(--border-width) solid var(--border); border-radius: var(--radius-xs); }

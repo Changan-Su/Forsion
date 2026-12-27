@@ -129,11 +129,13 @@ export const dispatchProvider: ToolProvider = {
           const { sessionId, runId } = await dispatchProjectSession({
             userId: ctx.userId, appId: ctx.appId, modelId, agentSlug: ctx.agentSlug,
             projectPath: real, projectName: args.project_name ? String(args.project_name) : undefined, title: args.title ? String(args.title) : undefined,
-            message, parentSessionId: ctx.sessionId, remote: effectiveRemote(ctx),
+            message,
+            // 私聊派往项目的是那个项目下的普通会话：不挂父，不回报
+            parentSessionId: ctx.directChat ? undefined : ctx.sessionId, remote: effectiveRemote(ctx),
           });
           // 侧栏被告知(方案 §5.4 硬化 ②):前端据此刷新会话列表并提示;不等 listSessions 轮询(它没有轮询)。
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId, runId, projectPath, projectName: args.project_name ? String(args.project_name) : path.basename(projectPath) });
-          return `Started session ${sessionId} in ${projectPath} (run ${runId}). It is now listed in the sidebar under that project; the user can open it to follow along or approve actions. Keep helping here.`;
+          return `Started session ${sessionId} in ${projectPath} (run ${runId}). It is now listed in the sidebar under that project; the user can open it to follow along or approve actions. ${ctx.directChat ? 'It is a regular session of that project, separate from this chat: its result will not come back here, so tell the user where to look. ' : ''}Keep helping here.`;
         } catch (e: any) {
           return `Error: ${e?.message || e}`;
         }

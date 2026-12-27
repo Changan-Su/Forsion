@@ -673,13 +673,15 @@ const tabCountText = (list) => {
     console.log('hold over — putting the device back')
   }
 
-  // ── WebView helpers. Mobile CSS zooms (body 1.15, drawer body 1.15): rects × cumulative zoom × dpr = device px.
+  // ── WebView helpers. The page has CSS zooms (body 1.15, drawer body 1.15). With `currentCSSZoom` (WebView 128+, and older
+  //    ones through src/legacyZoom.ts) rects are in screen dp: × dpr = device px. An app built without legacyZoom.ts on an
+  //    older WebView reports them divided by the cumulative zoom, which `z` puts back.
   /** Tap a page element like a finger would (real touch → real user activation), once it stops moving. */
   async function tapEl(expr) { const p = await elPoint(expr); h.tapAt(p.x, p.y) }
   /** Device-pixel centre of a page element, once it stops moving. */
   async function elPoint(expr) {
     const measure = () => cdp.eval(`(() => { const el = ${expr}; if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect()
-      let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
     let r = await measure()
     for (let i = 0; i < 20 && r; i++) {
@@ -705,14 +707,6 @@ const tabCountText = (list) => {
   const sectionOf = (rowE) => `(() => { let e = ${rowE}; e = e?.closest('.pl-swipe') || e
     while (e && !e.matches('.pl-sec')) e = e.previousElementSibling; return e ? e.dataset.section : null })()`
   const imeShown = () => /mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))
-  /** Home on the phone: the input is one pill until it is tapped. Fold an opened composer back (a touch outside it). */
-  const homeFolded = "getComputedStyle(document.querySelector('.hp-root .hp-composer')).display === 'none'"
-  async function foldHomeComposer() {
-    if (await cdp.eval(homeFolded)) return
-    const greet = await elPoint("document.querySelector('.hp-root .hp-greet')")
-    h.tapAt(greet.x, greet.y)
-    assert.ok(await h.waitPage(cdp, homeFolded, 4000), 'a touch on the page did not fold the composer back into the pill')
-  }
   /** Notes vault side ('local' = the device's own vault, no server in it). Raced against a timer: a switch that never
    *  settles is reported as that, not as the bridge's "Promise was collected". */
   const switchVault = async (to) => {
@@ -922,17 +916,17 @@ const tabCountText = (list) => {
   }
   const sheetItem = (id) => (l) => h.byId(l, `nativeSheet.item.${id}`)
   const dangerKey = "document.querySelector('.model-pill-wrap').classList.contains('is-danger')"
-  // Home on a phone: no cards since 2026-11-19 (Continue instead, and nothing at all when there is nothing to continue)
-  const homeShown = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage') && !!document.querySelector('.hp-root .hp-greet')"
+  const onHome = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage')"
+  const homeShown = `${onHome} && !!document.querySelector('.home-portable-picker')`
   async function goHome() {
     if (await cdp.eval(homeShown)) return
     await toSpace('home')
     await closeDrawer()
-    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'homepage did not come back')
+    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'the homepage did not come back')
   }
-  /** Homepage "new folder": the button lives in the All-Spaces layer, opened the way a long-press on the blank page does. */
+  /** "New folder" in the Space organizer, opened with its shortcut (⌘⇧O / Ctrl+Shift+O). */
   const newFolderPrompt = () => cdp.eval(`(async () => {
-    if (!document.querySelector('.hp-organizer-new')) document.querySelector('.hp-root').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    if (!document.querySelector('.hp-organizer-new')) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'O', code: 'KeyO', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
     for (let i = 0; i < 30 && !document.querySelector('.hp-organizer-new'); i++) await new Promise((r) => setTimeout(r, 100))
     const b = document.querySelector('.hp-organizer-new'); if (!b) throw new Error('new folder button'); b.click(); return true })()`)
 
@@ -945,7 +939,7 @@ const tabCountText = (list) => {
   /** A page element's box in device pixels (see elPoint for the zoom arithmetic); null when it is not there. */
   const elRect = async (expr) => {
     const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect()
-      let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       return { left: r.left * z, top: r.top * z, right: r.right * z, bottom: r.bottom * z, dpr: devicePixelRatio } })()`)
     if (!r) return null
     const wv = webViewNode(ui())
@@ -963,8 +957,8 @@ const tabCountText = (list) => {
       const scrim = getComputedStyle(shell, '::before')
       return { nc: { top: num('--nc-top'), bottom: num('--nc-bottom'), status: num('--nc-status') }, clear: { top, bottom }, dpr: devicePixelRatio,
         scrim: scrim.display === 'none' ? 0 : parseFloat(scrim.height) * z,
-        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
-          return { id: e.dataset.plate, left: r.left * z, top: r.top * z, right: r.right * z, bottom: r.bottom * z, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
+        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(), k = 'currentCSSZoom' in Element.prototype ? 1 : z; const cs = getComputedStyle(e)
+          return { id: e.dataset.plate, left: r.left * k, top: r.top * k, right: r.right * k, bottom: r.bottom * k, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
     const wv = webViewNode(ui())
     const px = (v, o) => Math.round(o + v * page.dpr)
     return { ...page, clearPx: { top: Math.round(page.clear.top * page.dpr), bottom: Math.round(page.clear.bottom * page.dpr) }, scrimPx: Math.round(page.scrim * page.dpr),
@@ -1094,7 +1088,7 @@ const tabCountText = (list) => {
     await tapId('nativeChrome.close', r.nodes)
     assert.ok(await h.waitPage(cdp, `!(${settingsOpen})`, 5000), '× did not close settings')
     await shellBack('shell bar did not return after ×')
-    // system back from the settings home closes it (useAndroidBack) and stays in the app
+    // system back from the settings home closes it (useNativeBack) and stays in the app
     await settingsPageMode('zh', null)
     await tapId('nativeChrome.back') // detail → home
     await h.waitNodes((l) => (!h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 4000 })
@@ -1183,14 +1177,15 @@ const tabCountText = (list) => {
     const capL = h.byId(list, 'nativeChrome.capLeft')
     assert.ok(firstRow && firstRow.top >= capL.rect.bottom - 2, 'the list starts under the capsules')
     shot('03b-floating-list')
-    // Home: wallpaper to both edges (no scrim over the status bar); its lowest piece (the folded input) ends above the dock
+    // Home: the page runs to both edges; scrolled to its end, the last card ends above the dock
     await goHome()
     list = ui(); wv = webViewNode(list)
     assert.deepEqual([wv.rect.top, wv.rect.bottom], [0, screen.h])
     page = await chromeOnPage()
-    assert.equal(page.scrimPx, 0, 'Home covers the status bar (the wallpaper should run to the top)')
-    const root = await elRect("document.querySelector('.hp-root')")
-    const lowest = await elRect("document.querySelector('.hp-root .hp-pill')")
+    const root = await elRect("document.querySelector('.home-portable')")
+    await cdp.eval(`(() => { for (let e = document.querySelector('.home-portable .dash3-card'); e; e = e.parentElement) e.scrollTop = e.scrollHeight; return true })()`)
+    await h.pause(300)
+    const lowest = await elRect("[...document.querySelectorAll('.home-portable .dash3-card')].sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom).pop()")
     const nativeDock = h.byId(list, 'nativeChrome.dock')
     assert.ok(root && root.top <= 1 && near(root.bottom, screen.h, 2), `the homepage does not span the screen (${root && fmt(root)})`)
     assert.ok(lowest && lowest.bottom <= nativeDock.rect.top + 1, `homepage content under the dock (${lowest && lowest.bottom} > ${nativeDock.rect.top})`)
@@ -1320,7 +1315,7 @@ const tabCountText = (list) => {
       const scrollers = [...panel.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1)
       for (const e of scrollers) e.scrollTop = e.scrollHeight
       await new Promise((r) => setTimeout(r, 400))
-      const z = parseFloat(getComputedStyle(document.body).zoom) || 1, b = plate.getBoundingClientRect()
+      const z = 'currentCSSZoom' in Element.prototype ? 1 : parseFloat(getComputedStyle(document.body).zoom) || 1, b = plate.getBoundingClientRect()
       const box = { l: b.left * z, t: b.top * z, r: b.right * z, b: b.bottom * z }
       const name = (e) => (e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''))
       const hits = new Map()
@@ -1608,7 +1603,7 @@ const tabCountText = (list) => {
       const anchor = root && root.querySelector('.composer-anchor'), box = root && root.querySelector('.t2c')
       const last = root && [...root.querySelectorAll('.t2-stream-inner > .t2-asst, .t2-stream-inner > .t2-userwrap')].pop()
       if (!anchor || !box || !last) return false
-      let z = 1; for (let e = anchor; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = anchor; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       const K = (window.__kb = { on: true, s: [] })
       const tick = (t) => { if (!K.on) return
         K.s.push([Math.round(t), innerHeight, Math.round(anchor.getBoundingClientRect().bottom * z), Math.round((box.getBoundingClientRect().top - last.getBoundingClientRect().bottom) * z)])
@@ -1716,14 +1711,6 @@ const tabCountText = (list) => {
     const chosen = (l) => dockCells(l).filter(isOn).map((n) => n['resource-id'].replace('nativeChrome.', ''))
     assert.deepEqual(chosen(list), ['space.home'], 'the cell of the Space you are in is the selected one')
     shot('03c-dock-home')
-    // keyboard (Home's input pill — a first-level page with a text field): the bar leaves, the WebView takes its room; back brings it back
-    await tapEl(`document.querySelector('.hp-root [data-act="home-pill"]')`)
-    assert.ok((await h.waitNodes((l) => !h.byId(l, 'nativeChrome.spaces'), { timeout: 12000 })).hit, 'the bar stayed up with the keyboard')
-    shot('03e-space-bar-keyboard')
-    h.key(4)
-    assert.ok((await h.waitNodes((l) => !!h.byId(l, 'nativeChrome.spaces'), { timeout: 12000 })).hit, 'the bar did not come back after the keyboard')
-    await cdp.eval('(document.activeElement && document.activeElement.blur(), true)')
-    await foldHomeComposer()
     // Apps: a page with every other Space as a tile; first row "frequent" (as shipped: Calendar, Inbox, then list order)
     const places = (l) => dockCells(l).map((n) => n.bounds).join(' ')
     const homePlaces = places(ui())
@@ -2448,7 +2435,10 @@ const tabCountText = (list) => {
 
   await check('Orbits row menu (long-press; pin round-trip) and the main button\'s long-press menu open natively', async () => {
     await tanguDrawer()
-    const row = rowExpr('E2E Agent')
+    // The roster shortcut repeats the agent names in its subtitle. Long-press
+    // the actual conversation row, including after it moves to Pinned.
+    const row = `[...document.querySelectorAll('.mb-drawer--left .t2s-srow:not(.t2o-agents-entry)')].find(e => e.querySelector('.t2s-srow-title')?.textContent.trim() === 'E2E Agent')`
+    assert.ok(await h.waitPage(cdp, `!!(${row})`, 5000), 'Agent conversation row not found')
     const pinned = `${sectionOf(row)} === 'pinned'`
     const before = await cdp.eval(pinned)
     for (const step of [1, 2]) { // pin, then unpin again (leaves the pin store as found)
@@ -2555,74 +2545,38 @@ const tabCountText = (list) => {
     assert.ok(await h.waitPage(cdp, `${nav} === 'list'`, 5000), 'back did not return to the list')
   })
 
-  // Home on a phone since 2026-11-19 (direction E): no Space cards — "Continue", the three most recent things (chats and
-  // notes mixed, newest first; nothing at all when there is nothing); top right a search button only.
-  await check('phone Home: Continue lists the most recent, no cards; top right only search; the input is one pill that opens the composer above the keyboard and folds back', async () => {
+  // Home on a phone is Daily planner; top right a search button only.
+  await check('phone Home: Daily planner by default, no classic home offered; top right only search', async () => {
     await goHome()
-    const rows = JSON.parse(await cdp.eval(`JSON.stringify([...document.querySelectorAll('.hp-root .hp-continue-row')].map((r) => [r.dataset.continue, r.querySelector('.hp-continue-name').textContent]))`))
-    assert.ok(rows.length >= 1 && rows.length <= 3, `Continue does not list one to three things (${JSON.stringify(rows)})`)
-    // newest first, whatever kind (a note an earlier check opened may lead); the conversations last worked on are there
-    assert.ok(rows.some(([k, name]) => k.startsWith('chat:') && /E2E/.test(name)), `Continue lists no conversation last worked on (${JSON.stringify(rows)})`)
-    assert.equal(await cdp.eval("document.querySelectorAll('.hp-root .hp-card').length"), 0, 'Space cards on a phone Home')
-    assert.equal(await cdp.eval(`localStorage.getItem('forsion_home_cards_v1')`), null, 'Home stored a card choice')
+    const pick = JSON.parse(await cdp.eval(`(() => { const p = document.querySelector('.home-portable-picker'); return JSON.stringify({ value: p.value, options: [...p.options].map((o) => o.value) }) })()`))
+    assert.equal(pick.value, 'today')
+    assert.ok(!pick.options.includes('classic'), 'the classic home is still offered')
+    assert.ok(await h.waitPage(cdp, "document.querySelectorAll('.home-portable .hc').length > 0", 6000), 'Daily planner has no cards')
     const top = ui()
     assert.ok(h.byId(top, 'nativeChrome.search') && !h.byId(top, 'nativeChrome.more') && !h.byId(top, 'nativeChrome.account'), `Home's top right is not a search button alone (${ids(top, 'nativeChrome.')})`)
-    const hidden = homeFolded
-    await foldHomeComposer() // whatever ran before may have left it open
-    shot('03d-home-continue')
-    await tapEl(`document.querySelector('.hp-root [data-act="home-pill"]')`)
-    for (let i = 0; i < 20 && !imeShown(); i++) await h.pause(300)
-    assert.ok(imeShown(), 'a tap on the pill did not bring the keyboard up')
-    await h.pause(1200)
-    assert.ok(await cdp.eval(`!(${hidden}) && document.activeElement === document.querySelector('.hp-root .hp-composer .t2c-ta')`), 'the composer did not open with the caret in it')
-    const field = await elRect("document.querySelector('.hp-root .hp-composer .t2c-ta')")
-    const wv = webViewNode(ui())
-    assert.ok(wv.rect.bottom < screen.h * 0.8 && field.bottom <= wv.rect.bottom, `the composer is under the keyboard (field ${fmt(field)}, WebView bottom ${wv.rect.bottom})`)
-    shot('03e-home-composer-keyboard')
-    h.key(4) // the keyboard
-    for (let i = 0; i < 15 && imeShown(); i++) await h.pause(200)
-    await h.pause(500)
-    assert.ok(!(await cdp.eval(hidden)), 'hiding the keyboard folded the composer (what was typed would be out of sight)')
-    await foldHomeComposer() // a touch on the page folds it back into the pill
-    assert.ok(resumed(), 'back left the app')
+    shot('03d-home-today')
   })
 
-  // A Continue row opens the thing itself (a conversation: Tangu's second level), and back from there — the bar's back
-  // arrow or the system back — is Home again, not that Space's list (lcl listTrips' return trip). A conversation opened
-  // from the list still goes back to the list.
-  await check('phone Home: a Continue row opens the conversation itself; back (arrow or system) returns Home, not to the list', async () => {
+  // A note opened from Home goes back to Home (the bar's arrow or the system back), not to the notes list (lcl listTrips'
+  // return trip). A conversation opened from the list still goes back to the list.
+  await check('phone Home: a recent note opens the note itself; back (arrow or system) returns Home, not to the list', async () => {
     await closeCards() // a banner left up covers the bar's back arrow
     await goHome()
-    await foldHomeComposer()
-    const row = `document.querySelector('.hp-root .hp-continue-row[data-continue^="chat:"]')`
-    assert.ok(await cdp.eval(`!!${row}`), 'control: no conversation in Continue')
-    const title = await cdp.eval(`${row}.querySelector('.hp-continue-name').textContent`)
-    const opened = `document.querySelector('.mb-shell').dataset.space === 'tangu' && (${nav}) === 'detail' && !!document.querySelector('.model-pill-btn')`
-    for (const via of ['arrow', 'system']) {
-      await tapEl(row)
-      assert.ok(await h.waitPage(cdp, opened, 8000), `the Continue row did not open the conversation (${via})`)
-      await h.pause(800)
-      const at = ui()
-      assert.equal(textOf(at, 'nativeChrome.title'), title, 'the conversation\'s page is not titled with it')
-      assert.ok(h.byId(at, 'nativeChrome.left') && !h.byId(at, 'nativeChrome.spaces'), 'not the second level (a back arrow, no dock)')
-      if (via === 'arrow') { shot('03g-continue-chat'); await tapId('nativeChrome.left') } else h.key(4)
-      assert.ok(await h.waitPage(cdp, homeShown, 6000), `back (${via}) from a conversation opened in Continue did not return Home (space ${await cdp.eval("document.querySelector('.mb-shell').dataset.space")}, nav ${await cdp.eval(nav)})`)
-      assert.ok(resumed(), `back (${via}) left the app`)
-      await h.pause(600)
-    }
-    // a note row: another way in (the note opens asynchronously, in the Notes Space) — back is Home just the same
-    const noteRow = `document.querySelector('.hp-root .hp-continue-row[data-continue^="note:"]')`
+    const noteRow = `document.querySelector('.home-portable [data-card="recent"] .hc-file')`
     if (await cdp.eval(`!!${noteRow}`)) {
       for (const via of ['arrow', 'system']) {
+        await goHome()
+        await cdp.eval(`(${noteRow}.scrollIntoView({ block: 'center' }), true)`)
+        await h.pause(300)
         await tapEl(noteRow)
-        assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === 'amadeus' && (${nav}) === 'detail'`, 8000), `the Continue note row did not open the note (${via})`)
+        assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === 'amadeus' && (${nav}) === 'detail'`, 8000), `the recent note did not open (${via})`)
         await h.pause(900)
-        if (via === 'arrow') { shot('03g-continue-note'); await tapId('nativeChrome.left') } else h.key(4)
-        assert.ok(await h.waitPage(cdp, homeShown, 6000), `back (${via}) from a note opened in Continue did not return Home (space ${await cdp.eval("document.querySelector('.mb-shell').dataset.space")}, nav ${await cdp.eval(nav)})`)
+        if (via === 'arrow') { shot('03g-home-note'); await tapId('nativeChrome.left') } else h.key(4)
+        assert.ok(await h.waitPage(cdp, homeShown, 6000), `back (${via}) from a note opened on Home did not return Home (space ${await cdp.eval("document.querySelector('.mb-shell').dataset.space")}, nav ${await cdp.eval(nav)})`)
         assert.ok(resumed(), `back (${via}) left the app`)
         await h.pause(600)
       }
-    } else console.log('  (no note in Continue: the note leg is not tried)')
+    } else console.log('  (no recent note on Home: the note leg is not tried)')
     // from the list it is the list again
     await openChat('E2E Session One')
     h.key(4)
@@ -2758,7 +2712,7 @@ const tabCountText = (list) => {
     const ID_TOKEN = `e2e.${Buffer.from(JSON.stringify({ userId: 'e2e-layout' })).toString('base64url')}.sig`
     const setToken = (v) => cdp.eval(`Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: ${JSON.stringify(v)} }).then(() => true)`)
     const st = async () => JSON.parse(await cdp.eval(`JSON.stringify((() => { const sh = document.querySelector('.mb-shell'), at = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
-      return { space: sh?.dataset.space, nav: sh?.dataset.nav || '', view: ${dom.view}, onScreen: at?.closest('.hp-root') ? 'homepage' : at?.closest('.mb-drawer--left') ? 'left panel' : (at?.closest('[class]')?.className || '').toString().slice(0, 40),
+      return { space: sh?.dataset.space, nav: sh?.dataset.nav || '', view: ${dom.view}, onScreen: at?.closest('.home-portable') ? 'homepage' : at?.closest('.mb-drawer--left') ? 'left panel' : (at?.closest('[class]')?.className || '').toString().slice(0, 40),
         slots: Object.keys(localStorage).filter((k) => k.includes('e2e-layout') && k.startsWith('lcl_sc_')).length } })())`))
     const bad = []
     /** The layout in use for this account, as the app keeps it (written 200 ms after a change). */
@@ -2939,13 +2893,13 @@ const tabCountText = (list) => {
       await quiet(); twice(edgeL); await note('A3 Home: two swipes in from the edge', LEFT)
     }
     // … and a Space entered from Home leads back to it
-    await goHome(); await foldHomeComposer()
+    await goHome()
     await tapSpace('tangu'); await note('A4 Home: tap the Chats cell (Tangu)', LIST)
     h.key(4); await note('A5 back key', HOME)
     // … the first thing opened after entering a Space goes back to its list, whichever conversation the Space had up
     //    when it was entered (anything recorded while the list was on screen must not come first)
     for (const title of ['E2E Session One', TWO]) {
-      await goHome(); await foldHomeComposer()
+      await goHome()
       await tapSpace('tangu'); await h.waitPage(cdp, `(${nav}) === 'list'`, 6000); await h.pause(900)
       await cdp.eval(`(() => { if (document.querySelector('.mb-drawer--left .t2s-srow')) return true; const g = [...document.querySelectorAll('.mb-drawer--left .t2s-group')].find((e) => e.textContent.includes('无项目') || /project/i.test(e.textContent)); g?.querySelector('button')?.click(); return true })()`)
       await h.waitPage(cdp, `!!${rowExpr(title)}`, 8000)
@@ -3119,6 +3073,9 @@ const tabCountText = (list) => {
     await holdEl(`document.querySelector('.mb-drawer--left [data-act="list-fab"]')`)
     const menu = await waitSheet(true)
     assert.deepEqual(ids(menu).slice(0, 5), ['new-note', 'new-folder', 'new-database', 'new-drawing', 'new-dashboard'])
+    for (const id of ['cut', 'copy', 'paste']) {
+      assert.equal(ids(menu).includes(id), false, 'desktop-only clipboard action on phone: ' + id)
+    }
     assert.equal(await cdp.eval("!!document.querySelector('.ctx-menu')"), false, 'web menu rendered as well')
     shot('03g-notes-fab-menu')
     h.key(4)
@@ -3178,6 +3135,7 @@ const tabCountText = (list) => {
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'system Back did not close the Unit sheet')
     await h.pause(500)
     st = await look()
+    assert.ok(!imeShown(), 'closing the vault sheet reopened the search keyboard')
     assert.ok(st.pane && st.nav === 'list', `Back on the vault sheet also closed the search / left the list: ${JSON.stringify(st)}`)
     h.key(4)
     assert.ok(await h.waitPage(cdp, `!document.querySelector(${JSON.stringify(PANE)})`, 4000), 'system Back did not close the search')
@@ -3554,9 +3512,8 @@ const tabCountText = (list) => {
   })
 
   // The phone's input card (2026-10-10): the send key beside the text; below it + / model / microphone. The mode key is
-  // gone from the card and the model key has no icon. Sizes are read in the page and turned into dp: this WebView
-  // reports rectangles without the page's own 1.15 zoom (the desktop Chromium of the phone stage reports them with
-  // it), so the factor is measured — the screen's width over the shell's.
+  // gone from the card and the model key has no icon. Sizes are read in the page and turned into dp by a measured
+  // factor, the screen's width over the shell's: 1 with src/legacyZoom.ts, 1.15 in an app built without it on this WebView.
   await check('input card: the send key beside the text, + / model / microphone below, no mode key, no icon on the model key', async () => {
     await openChat('E2E Session One')
     const m = await cdp.eval(`(() => {
@@ -3995,7 +3952,9 @@ const tabCountText = (list) => {
         assert.ok(new Set(m.colLefts).size === 1, `columns side by side: ${m.colLefts}`)
         assert.equal(m.borders, 0, 'strokes on the block')
         assert.equal(m.rootScroll, 0, 'the block scrolls sideways')
-        for (const [i, x] of m.notes.entries()) if (x) assert.ok(x.last && Math.abs(x.gapToBottom - x.padBottom) <= 1.5, `notes of column ${i} not at its foot: ${JSON.stringify(x)}`)
+        assert.equal(m.cols, layersDoc.blocks[0].columns.length, 'missing gallery columns')
+        assert.equal(m.links.length, 6, 'expected all six gallery connectors')
+        for (const [i, x] of m.notes.entries()) assert.ok(x && x.last && Math.abs(x.gapToBottom - x.padBottom) <= 1.5, `notes of column ${i} not at its foot: ${JSON.stringify(x)}`)
         assert.ok(m.badges.length, 'no badge in the gallery document')
         for (const b of m.badges) assert.equal(b.color, m.signalRgb, `badge "${b.text}" is ${b.color}, --signal is ${m.signalRgb}`)
         for (const l of m.links) assert.ok(Math.min(l.toPrev, l.toNext) <= 1, `link off a box centre: ${JSON.stringify(l)}`)
@@ -4028,9 +3987,10 @@ const tabCountText = (list) => {
     // the row of buttons stays under the last reply only (earlier replies show theirs on a tap), so that is the one probed
     const css = await cdp.eval(`(() => { const u = [...document.querySelectorAll('.t2-userwrap .t2-actions .t2-iconbtn')], a = [...document.querySelectorAll('.t2-asst')].pop().querySelector('.t2-actions .t2-iconbtn')
       const r = a.getBoundingClientRect(); let z = 1; for (let e = a; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
-      const hit = (dy) => document.elementFromPoint((r.left + r.width / 2) * z, (r.top + dy) * z) === a
+      const k = 'currentCSSZoom' in Element.prototype ? 1 : z
+      const hit = (dy) => document.elementFromPoint((r.left + r.width / 2) * k, r.top * k + dy * z) === a
       // out of sight, not out of the tree: a screen reader still reaches them (and each keeps its name)
-      const size = (e) => { const b = e.getBoundingClientRect(); return Math.max(b.width, b.height) }
+      const size = (e) => Math.max(e.offsetWidth, e.offsetHeight)
       return { user: u.map(size), named: u.every((e) => e.title && getComputedStyle(e).display !== 'none'), asst: getComputedStyle(a).display, above: hit(-6), far: hit(-14) } })()`)
     assert.ok(css.user.length >= 2 && css.user.every((d) => d <= 1), `inline buttons still visible under the user message: ${css.user}`)
     assert.ok(css.named, 'the hidden buttons left the accessibility tree (display:none) or lost their names')
@@ -4083,7 +4043,7 @@ const tabCountText = (list) => {
           if (e !== row && /hidden|clip|auto|scroll/.test(cs.overflow)) box = { l: Math.max(box.l, b.left), t: Math.max(box.t, b.top), r: Math.min(box.r, b.right), b: Math.min(box.b, b.bottom) } }
         box = { l: Math.max(box.l, 0), t: Math.max(box.t, 0), r: Math.min(box.r, innerWidth), b: Math.min(box.b, innerHeight) }
         const btn = row.querySelector('.t2-iconbtn'), bb = btn && btn.getBoundingClientRect()
-        let z = 1; for (let e = btn; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1 // body zoom: rects are unzoomed, elementFromPoint is not
+        let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = btn; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
         const hit = bb ? document.elementFromPoint((bb.left + bb.width / 2) * z, (bb.top + bb.height / 2) * z) : null
         return { area: Math.max(0, box.r - box.l) * Math.max(0, box.b - box.t), w: r.width, h: r.height, hit: !!hit && !!btn && btn.contains(hit), quiet: m.dataset.quiet, tapped: m.hasAttribute('data-tapped') } })()`)
       // bring the last reply on screen (the stream ends with it)
@@ -4470,7 +4430,7 @@ const tabCountText = (list) => {
   try { await clearComposer() } catch { /* page reloading */ }
 
   await check('voice input: the mic is live; the shim posts the recording to the cloud and returns its text; failures are worded for the user; a real tap records', async () => {
-    await goHome()
+    await openChat('E2E Session One')
     const mic = "document.querySelector('.t2c-mic-control')"
     assert.equal(await cdp.eval(`${mic}?.disabled`), false, 'the mic button is disabled (window.tangu.transcribeAudio missing?)')
     // the seam the shared hook calls: recording (base64 WAV) → POST …/brain/transcribe → text
@@ -4491,9 +4451,7 @@ const tabCountText = (list) => {
     // A real tap: the WebView asks for the microphone → Capacitor asks the system once → recording starts. The emulator's
     // microphone is silent unless host audio is on, so the take ends either in the "nothing recorded" hint (the silence
     // check runs after MediaRecorder → decode → 16 kHz WAV, i.e. the whole capture path ran) or in the stub's transcript.
-    // on the phone Home's input is one pill: its microphone opens the composer and starts the take in the same tap
-    await foldHomeComposer()
-    await tapEl("document.querySelector('.hp-root .hp-pill-mic')")
+    await tapEl(mic)
     const asked = await h.waitNodes((l) => l.find((n) => /permission_allow_foreground_only_button$/.test(n['resource-id'] || '')), { timeout: 5000 })
     if (asked.hit) { console.log('  microphone permission asked: allowing while in use'); h.tapNode(asked.hit) }
     assert.ok(await h.waitPage(cdp, "!!document.querySelector('.t2c-voicebar')", 8000), `recording did not start (hint: ${await cdp.eval("document.querySelector('.t2c-hint')?.textContent || ''")})`)
@@ -4506,7 +4464,7 @@ const tabCountText = (list) => {
     const end = await cdp.eval(done)
     console.log(`  take ended with: ${end}`)
     assert.ok(end.includes('e2e transcript') || end.includes('没录到声音'), `neither a transcript nor the silence hint: ${end}`)
-    assert.ok(!imeShown(), 'the microphone on the pill also raised the keyboard')
+    assert.ok(!imeShown(), 'the microphone also raised the keyboard')
     await cdp.eval("(() => { const ta = document.querySelector('.t2c-ta'); if (ta && ta.value) { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(ta, ''); ta.dispatchEvent(new Event('input', { bubbles: true })) } return true })()")
   })
 
@@ -5142,7 +5100,7 @@ const tabCountText = (list) => {
       const wv = webViewNode(list)
       const caps = ['nativeChrome.capLeft', 'nativeChrome.capRight'].map((id) => h.byId(list, id)).filter(Boolean).map((n) => n.rect)
       const page = await cdp.eval(`(() => [...document.querySelectorAll('.mb-main .t2-userwrap')].map((w) => { const el = w.querySelector('.t2-user') || w; const r = el.getBoundingClientRect()
-        let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+        let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
         return { l: r.left * z, t: r.top * z, r: r.right * z, b: r.bottom * z, dpr: devicePixelRatio, text: el.textContent.trim().slice(0, 16) } }))()`)
       const px = page.map((u) => ({ left: Math.round(wv.rect.left + u.l * u.dpr), top: Math.round(wv.rect.top + u.t * u.dpr), right: Math.round(wv.rect.left + u.r * u.dpr), bottom: Math.round(wv.rect.top + u.b * u.dpr), text: u.text }))
       const under = px.filter((u) => caps.some((c) => u.left < c.right && u.right > c.left && u.top < c.bottom && u.bottom > c.top))
@@ -5193,7 +5151,7 @@ const tabCountText = (list) => {
 
   const FOLDER = `E2E${Date.now() % 1000000}` // unique per run; dissolved again below
   const folderTiles = `[...document.querySelectorAll('.hp-tile')].filter((e) => e.textContent.includes('${FOLDER}')).length`
-  await check('prompt (askString): homepage "new folder" returns typed text to the web side', async () => {
+  await check('prompt (askString): Space organizer "new folder" returns typed text to the web side', async () => {
     await goHome()
     assert.equal(await cdp.eval(folderTiles), 0, 'fixture name already present')
     const openPrompt = newFolderPrompt
@@ -5224,8 +5182,8 @@ const tabCountText = (list) => {
     assert.ok(resumed(), 'back left the app')
     assert.equal(await cdp.eval(folderTiles), count, 'cancel changed the folders')
   })
-  // Also the cleanup: the fixture folder is dissolved through the homepage folder menu (state-driven hook).
-  await check('homepage folder menu (useNativeSheetMenu): native sheet titled with the folder, dissolve runs', async () => {
+  // Also the cleanup: the fixture folder is dissolved through the organizer's folder menu (state-driven hook).
+  await check('organizer folder menu (useNativeSheetMenu): native sheet titled with the folder, dissolve runs', async () => {
     assert.ok(await cdp.eval(`(${folderTiles}) > 0`), 'fixture folder missing (prompt check failed?)')
     await cdp.eval(`(() => { const el = [...document.querySelectorAll('.hp-tile')].find((e) => e.textContent.includes('${FOLDER}')); const r = el.getBoundingClientRect()
       el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8 })); return true })()`)
@@ -5247,42 +5205,6 @@ const tabCountText = (list) => {
       if (sheetOpen(ui())) await tapId('nativeSheet.item.dissolve')
     } catch { /* best effort */ }
   }
-
-  // SKIP(11-02):这条靠长按输入框上方那排 Agent 胶囊开 ContextMenu;胶囊并进了输入卡工具行的收件人芯片,
-  // 安卓上芯片走原生勾选清单,行右键菜单只在桌面浮层里。换一个手机上够得着的 ContextMenu 入口之前不跑(正文留着好改)。
-  console.log('SKIP context menu primitive — the agent strip it long-pressed was removed (11-02); needs a new phone-reachable ContextMenu trigger')
-  if (false) await check('context menu primitive (AgentSelectStrip long-press) opens natively and runs its action', async () => {
-    const pill = await h.waitPage(cdp, "!!document.querySelector('[data-agent-slug=\"e2e-agent\"]')", 12000)
-    assert.ok(pill, `agent fixture did not render (stub log: ${stubLog.slice(-12).join(', ')})`)
-    // on the phone the strip is part of the composer the Home pill opens (folded away until then)
-    await goHome()
-    await tapEl(`document.querySelector('.hp-root [data-act="home-pill"]')`)
-    for (let i = 0; i < 20 && !imeShown(); i++) await h.pause(300)
-    if (imeShown()) { h.key(4); await h.pause(700) } // long-pressed with the keyboard out of the way
-    await cdp.eval("(window.__e2eCtx = 0, window.addEventListener('contextmenu', () => window.__e2eCtx++, true), true)")
-    const findAgent = (l) => l.find((n) => n.text === 'E2E Agent' || n['content-desc'] === 'E2E Agent')
-    let node = (await h.waitNodes(findAgent, { timeout: 4000 })).hit
-    // 收键盘后输入区还在重排:位置连续两次读到一样才按,否则按到旧坐标、长按落在主页空白处(弹「主页卡片」或什么都不弹)
-    const settleFrom = Date.now(), firstBounds = node?.bounds
-    for (let i = 0; node && i < 20; i++) { await h.pause(150); const again = findAgent(h.nodes()); if (again?.bounds === node.bounds) break; node = again }
-    console.log('  settle:', Date.now() - settleFrom, 'ms', firstBounds, '→', node?.bounds)
-    console.log('  long-press target:', node ? `${node.class} ${node.bounds}` : 'not in a11y tree → synthetic contextmenu')
-    if (node) h.longPress(node)
-    else await cdp.eval(`(() => { const el = document.querySelector('[data-agent-slug="e2e-agent"]'); const r = el.getBoundingClientRect()
-      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 })); return true })()`)
-    await h.pause(300)
-    console.log('  contextmenu events:', await cdp.eval('window.__e2eCtx'), 'web menu:', await cdp.eval("!!document.querySelector('.ctx-menu')"))
-    const list = await waitSheet(true)
-    assert.ok(h.byId(list, 'nativeSheet.item.0'), 'menu item missing')
-    assert.equal(await cdp.eval("!!document.querySelector('.ctx-menu')"), false, 'web menu rendered as well')
-    shot('11-context-menu-native')
-    const sent = stubLog.length
-    await tapId('nativeSheet.item.0', list)
-    await waitSheet(false)
-    const deadline = Date.now() + 5000
-    while (Date.now() < deadline && !stubLog.slice(sent).some((l) => l.includes('/agent/solo/agent/e2e-agent/open'))) await h.pause(200)
-    assert.ok(stubLog.slice(sent).some((l) => l.includes('/agent/solo/agent/e2e-agent/open')), `action did not run (requests: ${stubLog.slice(sent).join(', ')})`)
-  })
 
   await check('confirm kind renders and answers through the plugin (ok + cancel)', async () => {
     const theme = await cdp.eval(`(() => { const d = document.documentElement.dataset.mode === 'dark'; return { dark: d, background: d ? '#FF1E2022' : '#FFF8F7F6', surface: d ? '#FF26292B' : '#FFFFFFFF', text: d ? '#FFECEEF0' : '#FF202124', muted: '#FF8A8D93', border: '#1F808080', accent: '#FF4D8794', onAccent: '#FFFFFFFF', danger: '#FFD04040' } })()`)

@@ -484,10 +484,12 @@ describe('v3 渲染层上报的整形', () => {
     expect(shapeRendererReport('firstRun', { outcome: 'done', error: 'ignored', durationMs: -1 })).toEqual({ event: 'first_run', props: { outcome: 'done' } })
     expect(shapeRendererReport('firstRun', { outcome: 'stopped' })).toBeNull()
   })
-  it('plugin_lifecycle.reason:只跟卸载 / 停用走,枚举外的不带', () => {
+  it('plugin_lifecycle.reason:只跟卸载走,枚举外的不带', () => {
     expect(shapeRendererReport('plugin_lifecycle', { pluginId: MARKET, pluginOfficial: true, action: 'uninstall', reason: 'slow' }))
       .toEqual({ event: 'plugin_lifecycle', props: { id: MARKET, action: 'uninstall', reason: 'slow' } })
-    expect(shapeRendererReport('plugin_lifecycle', { pluginId: 'forsion-calendar', pluginOfficial: true, action: 'disable', reason: 'it is ugly' }))
+    expect(shapeRendererReport('plugin_lifecycle', { pluginId: MARKET, pluginOfficial: true, action: 'uninstall', reason: 'it is ugly' }))
+      .toEqual({ event: 'plugin_lifecycle', props: { id: MARKET, action: 'uninstall' } })
+    expect(shapeRendererReport('plugin_lifecycle', { pluginId: 'forsion-calendar', pluginOfficial: true, action: 'disable', reason: 'slow' }))
       .toEqual({ event: 'plugin_lifecycle', props: { id: 'forsion-calendar', action: 'disable' } })
     expect(shapeRendererReport('plugin_lifecycle', { pluginId: 'forsion-calendar', pluginOfficial: true, action: 'enable', reason: 'mistake' }))
       .toEqual({ event: 'plugin_lifecycle', props: { id: 'forsion-calendar', action: 'enable' } })

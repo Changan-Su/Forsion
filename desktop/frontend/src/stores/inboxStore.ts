@@ -3,6 +3,7 @@
  * 与 appStore 单向解耦——只经 getState() 读 cfg/connState/agentDefs/agentAvatars/desktopConfig/tr,零反向依赖。
  * 失败纪律:轮询/列表静默(external 老后端无 /agent/inbox 时 404 不弹错);用户主动操作失败 toast + 刷新回收。
  */
+import { addonPointSuggestionsEnabled } from '@amadeus/plugins/addons/flag'
 import { inboxCardOf } from '@amadeus/plugins/inboxCards'
 import { create } from 'zustand'
 import { setActiveSpace } from '@lcl/engine'
@@ -29,6 +30,17 @@ let pollTimer: number | null = null
 let unsubConn: (() => void) | null = null
 let unsubLocale: (() => void) | null = null
 let inboxGeneration = 0
+let unsubAccount: (() => void) | undefined
+// undefined means identity is still being resolved. Only a definite sign-out is null.
+let mailboxAccount: string | null | undefined
+export const inboxAccountOf = (auth: ReturnType<typeof useApp.getState>['authInfo']) =>
+  auth?.loggedIn === false ? null : auth?.loggedIn && auth.accountId || undefined
+
+/** A stale reader can keep a message prop even after a channel or account was replaced. */
+export function inboxMessageGeneration(state: InboxState, msg: InboxMessage, account: string | null | undefined) {
+  if (mailboxAccount !== undefined && account !== undefined && mailboxAccount !== account) return
+  if (state.messages.includes(msg) || state.archived.includes(msg)) return inboxGeneration
+}
 let referencedLetter: string | undefined
 export function pinInboxReference(id: string) { referencedLetter = id }
 /** refreshList 的序号:只让最后发起的那次落地(12-06,Codex 评审:慢的旧请求晚回来会把刚标的已读盖回未读)。 */
@@ -37,6 +49,8 @@ let lastRevision: string | undefined
 let unsubChannel: (() => void) | null = null
 let stopClientPull: (() => void) | null = null
 let lastLatestId: string | null | undefined = undefined
+/** 最新一封的 created_at:额度停摆那封信恢复后会改写内容、重新变成未读并排到最前,编号和未读数都可能不变。 */
+let lastLatestAt: string | null | undefined
 /** 未读轮询单飞(Codex 09-11 P2):挂载刷新、15s 轮询、多个列表实例撞在一起时,并发的 refreshUnread 会在
  *  lastLatestId 更新前都判成「新消息」→ 同一条通知两遍。同一时刻只跑一个,期间再来的合成一次尾随重跑。 */
 let unreadRun: Promise<void> | null = null
@@ -99,11 +113,17 @@ const findAny = (s: Pick<InboxState, 'messages' | 'archived'>, id: string): Inbo
 const mapBoth = (s: Pick<InboxState, 'messages' | 'archived'>, fn: (m: InboxMessage) => InboxMessage) =>
   ({ messages: s.messages.map(fn), archived: s.archived.map(fn) })
 
-/** 收件箱来信要不要弹通知:等你拍板的审批信(别的 Agent 后台排队的;Muse 的进私聊)、用户自己定的自动化提醒。 */
+/** 卜算子后台额度用完那封信对应的停摆编号;不是那种信 → null。只认本机引擎发来的(sender_kind = agent)。 */
+export function quotaPauseThreadOf(m: Partial<Pick<InboxMessage, 'sender_kind' | 'thread'>>): string | null {
+  const th = m.sender_kind === 'agent' && m.thread && typeof m.thread === 'object' ? m.thread : null
+  return th?.kind === 'quota-pause' ? th.pauseId : null
+}
+
+/** 收件箱来信要不要弹通知:等你拍板的审批信(别的 Agent 后台排队的;Muse 的进私聊)、用户自己定的自动化提醒、后台额度用完停下了。 */
 export function inboxLetterPops(m: Pick<InboxMessage, 'sender_id' | 'body'> & Partial<Pick<InboxMessage, 'sender_kind' | 'thread'>>): boolean {
   // 远程设备的审批信是服务端投的定向信(thread.kind = approval),正文里没有审批围栏 —— 也算等你拍板(Codex 12-19 第 15 条)
   const remoteApproval = !!m.sender_kind && !!m.thread && !!approvalThreadOf(m as Pick<InboxMessage, 'sender_kind' | 'thread'>)
-  return !!m.sender_id?.startsWith('automation:') || /```forsion-approval\b/.test(m.body || '') || remoteApproval
+  return quotaPauseThreadOf(m) !== null || !!m.sender_id?.startsWith('automation:') || /```forsion-approval\b/.test(m.body || '') || remoteApproval
 }
 
 /** 删除确认:Agent 的审批信多一句 —— 请求还在等批时,Agent 再提出它会回来(引擎 pendingApprovals.resurfaceApprovalLetter),
@@ -146,7 +166,7 @@ export const useInbox = create<InboxState>((set, get) => ({
     if (unreadRun) { unreadAgain = true; return unreadRun }
     const once = async (): Promise<void> => {
       const generation = inboxGeneration
-      let r: { count: number; latestId: string | null; revision?: string }
+      let r: { count: number; latestId: string | null; latestAt?: string | null; revision?: string }
       try { r = await getInboxUnreadCount(homeTarget()) } catch { return }
       if (generation !== inboxGeneration) return
       // 服务端和手上的对不上就重拉列表:最新一封换了,或未读数不等于本地这份(本地这份已含「点开即已读」等乐观改动)。
@@ -164,7 +184,11 @@ export const useInbox = create<InboxState>((set, get) => ({
           if (r.revision !== lastRevision && get().archivedLoaded) await get().refreshArchived()
           // 等归档列表时换了账号:这份快照是旧账号的,别拿它弹提醒(普通来信 12-19 起也会弹,旧账号的信标题会冒出来;Codex 12-19 第 12 条)
           if (generation !== inboxGeneration) return
-          const m = latestChanged && r.count > had ? msgs.find((x) => x.id === r.latestId) : undefined
+          const latest = msgs.find((x) => x.id === r.latestId)
+          // 停摆那封信改写后再弹一次:手上有旧的那份就比它的时间,没有就比上次轮询到的
+          const before = held.find((x) => x.id === r.latestId)?.created_at ?? (latestChanged ? null : lastLatestAt)
+          const reissued = !!latest?.created_at && !!before && latest.created_at > before && quotaPauseThreadOf(latest) !== null
+          const m = (latestChanged && r.count > had) || reissued ? latest : undefined
           // 收件箱新消息 → 统一通知入口(应用内卡片 + 系统通知由 notifyApp 一并发,受通知设置门控;
           // 不再单发 notifyInbox,避免与统一系统通知重复)。
           // 10-18 Muse 私聊方案 B:收件箱是「慢慢看」的 —— 等你拍板的审批信与你自己定的自动化提醒走 inbox.message(缺省提醒),
@@ -190,6 +214,7 @@ export const useInbox = create<InboxState>((set, get) => ({
       setBadge(r.count)
       set({ unreadCount: r.count })
       lastLatestId = r.latestId
+      lastLatestAt = r.latestAt
       lastRevision = r.revision
     }
     unreadRun = (async () => { do { unreadAgain = false; await once() } while (unreadAgain) })().finally(() => { unreadRun = null })
@@ -348,16 +373,52 @@ export const useInbox = create<InboxState>((set, get) => ({
       inboxGeneration++
       referencedLetter = undefined
       lastLatestId = undefined
+      lastLatestAt = undefined
       lastRevision = undefined
       set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
       setBadge(0)
       void get().refreshList()
       void get().refreshUnread()
     })
+    if (addonPointSuggestionsEnabled()) {
+      mailboxAccount = inboxAccountOf(useApp.getState().authInfo)
+      let needsReload = false
+      const offAccount = useApp.subscribe(s => {
+        const account = inboxAccountOf(s.authInfo)
+        if (account === undefined) return
+        const previous = mailboxAccount
+        mailboxAccount = account
+        if (previous !== undefined && account !== previous) {
+          inboxGeneration++
+          referencedLetter = undefined
+          lastLatestId = undefined
+          lastLatestAt = undefined
+          lastRevision = undefined
+          needsReload = !!account
+          set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
+          setBadge(0)
+        }
+        if (!needsReload || !ready()) return
+        needsReload = false
+        void get().refreshList()
+        void get().refreshArchived()
+        void get().refreshUnread()
+      })
+      // A replacement channel starts a new generation, invalidating any archive read above.
+      const offChannel = subscribeInboxChannel(() => {
+        const account = inboxAccountOf(useApp.getState().authInfo)
+        if (!account || account !== mailboxAccount || !ready()) return
+        needsReload = false
+        void get().refreshArchived()
+      })
+      unsubAccount = () => { offAccount(); offChannel(); mailboxAccount = undefined }
+    }
     tickBody()
   },
 
   stopPolling: () => {
+    unsubAccount?.()
+    unsubAccount = undefined
     unsubChannel?.()
     unsubChannel = null
     stopClientPull?.()

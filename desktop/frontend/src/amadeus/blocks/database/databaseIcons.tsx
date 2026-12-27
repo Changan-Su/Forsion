@@ -4,7 +4,7 @@ import {
   Paperclip, Sigma, ArrowRightLeft, UserRound, Clock3, Table2, List, Columns3, Images,
   ChartColumn, ClipboardList, ChartGantt, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
   Check, Square, ChevronRight, Copy, Trash2, Filter, Eraser, Plus, Eye, EyeOff, GripVertical, FolderOpen,
-  FoldVertical, type LucideIcon,
+  FoldVertical, Palette, type LucideIcon,
 } from 'lucide-react'
 
 const icons: Record<string, LucideIcon> = {
@@ -17,7 +17,7 @@ const icons: Record<string, LucideIcon> = {
   sortAsc: ArrowUp, sortDesc: ArrowDown, moveLeft: ArrowLeft, moveRight: ArrowRight,
   check: Check, unchecked: Square, checked: SquareCheck, submenu: ChevronRight,
   duplicate: Copy, delete: Trash2, filter: Filter, clear: Eraser, add: Plus, columns: Columns3,
-  fold: FoldVertical, visible: Eye, hidden: EyeOff, grip: GripVertical, moveUp: ArrowUp, moveDown: ArrowDown, folder: FolderOpen,
+  color: Palette, fold: FoldVertical, visible: Eye, hidden: EyeOff, grip: GripVertical, moveUp: ArrowUp, moveDown: ArrowDown, folder: FolderOpen,
 }
 
 export function dbIcon(name: string) {

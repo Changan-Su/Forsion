@@ -71,10 +71,10 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
     ${pill()}
     <div class="composer-menu composer-menu--mode">
       <div class="mode-normal-row"><button class="menu-item active" data-normal-work>${ic(14)}<span class="grow">任务</span>${ic(13)}</button></div>
+      <button class="menu-item" data-menu-item="group-chat">${ic(14)}<span class="grow">团队…</span></button>
       <div class="mode-menu-gap" aria-hidden="true"></div>
       <button class="menu-item mode-switch-row" role="switch" aria-checked="false" data-menu-item="plan-mode">${ic(14)}<span class="grow">计划模式</span><span class="switch" aria-hidden="true"></span></button>
       <button class="menu-item mode-switch-row" role="switch" aria-checked="true" data-menu-item="no-child-sessions">${ic(14)}<span class="grow">不开子会话</span><span class="switch on" aria-hidden="true"></span></button>
-      <button class="menu-item" data-menu-item="group-chat">${ic(14)}<span class="grow">团队模式…</span></button>
       <div class="mode-menu-gap" aria-hidden="true"></div>
       <div class="mode-approval-row">
         <button class="menu-item" data-approval-row aria-haspopup="menu" aria-expanded="true">${ic(14)}<span class="grow">审批</span><span class="menu-meta">替我批准</span>${ic(13)}</button>

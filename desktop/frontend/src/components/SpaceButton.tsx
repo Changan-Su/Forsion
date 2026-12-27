@@ -10,6 +10,7 @@ import { soloBadge, useSoloStatus } from '../stores/attentionStore'
 import { useSpaceProgress } from '../stores/spaceProgress'
 import { useI18n } from '../i18n'
 import '../shellMessages'
+import { returnToHome } from '../views/homeSelection'
 
 export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinition; expanded: boolean; onOpen?: (how: 'here' | 'newWindow') => void }) {
   const { t } = useI18n()
@@ -23,7 +24,7 @@ export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinitio
   const progress = useSpaceProgress((s) => s.progress[space.id])
   const pct = progress == null ? null : Math.round(progress * 100)
   // 插件挂的提示红点(ctx.app.setSpaceDot,如服务器管理有没看过的反馈):让给未读角标,压过进度环
-  const dot = useSpaceProgress((s) => s.dot[space.id] === true)
+  const dot = useSpaceProgress((s) => !!s.dot[space.id])
   const Icon = space.icon
   const name = label(space.name)
   // 可访问名:原来唯一的文本子节点是角标,读屏念出来就是「1」。名字 + 未读条数进 aria-label,角标对读屏隐藏。
@@ -42,6 +43,7 @@ export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinitio
       onClick={(e) => {
         const open = getDetachApi()?.openSpace
         const detached = (e.metaKey || e.ctrlKey) && !!open
+        if (space.id === 'home' && !detached) returnToHome()
         if (onOpen) onOpen(detached ? 'newWindow' : 'here')
         else if (detached) open(space.id)
         // 带过渡(人手点的;见 lcl/engine/spaceTransition.ts)。点的就是当前这个:回到它的默认主页(有声明的话,见 SpaceDefinition.mainPage)

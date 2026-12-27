@@ -13,7 +13,7 @@ function maskSecret(s?: string): string {
 export function printEffectiveConfig(cfg: StandaloneConfig): void {
   const providers = loadProviders(cfg).map((p) => ({
     providerId: p.providerId, baseUrl: redactDiagnosticUrl(p.baseUrl), apiKey: maskSecret(p.apiKey),
-    modelIds: p.modelIds, imageModelIds: p.imageModelIds, ttsModelIds: p.ttsModelIds, protocol: p.protocol,
+    modelIds: p.modelIds, imageModelIds: p.imageModelIds, videoModelIds: p.videoModelIds, ttsModelIds: p.ttsModelIds, protocol: p.protocol,
   }));
   const mcp = Object.entries(loadMcpConfig().mcpServers).map(([name, s]: [string, any]) => ({
     name, transport: s.transport || (s.command ? 'stdio' : 'http'), enabled: s.enabled !== false,

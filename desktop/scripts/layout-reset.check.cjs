@@ -48,7 +48,7 @@ const snapshot = (win) => win.evaluate(() => {
     mainTabCount: document.querySelectorAll('.wb-tab-name').length,
     left: pressed('.dv-edge-left'),
     right: pressed('.dv-edge-right'),
-    bottom: pressed('.dv-edge-bottom'),
+    bottom: document.querySelector('.dv-edge-more')?.dataset.bottomOpen,
     leftPanel: !!document.querySelector('.wb-tab--left'),
   }
 })
@@ -72,22 +72,16 @@ async function main() {
       const b = win.locator(`text=${label}`).first()
       if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
     }
-    await win.waitForSelector('.dv-edge-reset', { timeout: 30_000 })
+    await win.waitForSelector('.dv-edge-more', { timeout: 30_000 })
     await win.waitForTimeout(1500)
 
     // F 先验开合钮的 aria-pressed 与实际一致(初始态)
     const f0 = await snapshot(win)
-    check('F 左 / 右 / 底部开合钮都带 aria-pressed', [f0.left, f0.right, f0.bottom].every((v) => v === 'true' || v === 'false'), `left=${f0.left} right=${f0.right} bottom=${f0.bottom}`)
+    check('F 左右栏和底栏状态可读', [f0.left, f0.right, f0.bottom].every((v) => v === 'true' || v === 'false'), `left=${f0.left} right=${f0.right} bottom=${f0.bottom}`)
 
     // 造一个「用户自己的布局」:两张新标签 + 翻转右栏开合
     for (let i = 0; i < 2; i++) { await win.click('.dv-new-tab'); await win.waitForTimeout(350) }
-    const r0 = (await snapshot(win)).right // 启动期 Space 布局还会异步沉降一次,开合基线就地取
-    await win.click('.dv-edge-right')
-    await win.waitForTimeout(700)
-    const before = await snapshot(win)
-    check('前置:造出的布局与默认不同(多两张标签、右栏开合翻转),右栏钮 aria-pressed 跟着翻', before.mainTabCount >= 3 && before.right !== r0, JSON.stringify(before))
-
-    // E 浮钮组压着的标签头让位
+    // Check the visible main header before opening an empty sidebar, whose placeholder hides its header.
     const edge = await win.evaluate(() => {
       const er = document.querySelector('.dv-edge-actions').getBoundingClientRect()
       const covered = [...document.querySelectorAll('.dv-tab')].filter((t) => {
@@ -102,8 +96,15 @@ async function main() {
     check('E 浮钮组压着的那条标签头打了 .dv-under-edge 且右内边距 ≥ 被压住的宽度', edge.under >= 1 && edge.pad.every((p) => p.pad >= p.need), JSON.stringify(edge))
     check('E 没有任何 tab 被浮钮组盖住', edge.covered === 0, `covered=${edge.covered}`)
 
+    const r0 = (await snapshot(win)).right // 启动期 Space 布局还会异步沉降一次,开合基线就地取
+    await win.click('.dv-edge-right')
+    await win.waitForTimeout(700)
+    const before = await snapshot(win)
+    check('前置:造出的布局与默认不同(多两张标签、右栏开合翻转),右栏钮 aria-pressed 跟着翻', before.mainTabCount >= 3 && before.right !== r0, JSON.stringify(before))
+
     // A 重置
-    await win.click('.dv-edge-reset')
+    await win.click('.dv-edge-more')
+    await win.click('[data-act="edge-reset"]')
     await win.waitForTimeout(900)
     const reset = await snapshot(win)
     check('A 恢复默认布局确实重置了(标签变了)', reset.tabs !== before.tabs && reset.mainTabCount < before.mainTabCount, JSON.stringify(reset))
@@ -133,10 +134,11 @@ async function main() {
     // G 关掉通知总开关(与设置页同一份偏好)后重载,再恢复默认布局:撤销提示照样出现
     await win.evaluate(() => localStorage.setItem('forsion.ntf.prefs', JSON.stringify({ enabled: false, osEnabled: false, events: {} })))
     await win.reload()
-    await win.waitForSelector('.dv-edge-reset', { timeout: 30_000 })
+    await win.waitForSelector('.dv-edge-more', { timeout: 30_000 })
     await win.waitForTimeout(1500)
     for (let i = 0; i < 2; i++) { await win.click('.dv-new-tab'); await win.waitForTimeout(350) }
-    await win.click('.dv-edge-reset')
+    await win.click('.dv-edge-more')
+    await win.click('[data-act="edge-reset"]')
     await win.waitForTimeout(900)
     const card2 = win.locator('.ntf').filter({ hasText: /恢复/ }).first()
     check('G 通知总开关关着,「已恢复 · 撤销」仍出现', (await card2.count()) > 0 && (await card2.locator('.ntf-action').count()) > 0)
@@ -153,12 +155,13 @@ async function main() {
     // I 重置后只拖左侧栏的分隔线:撤销仍有效(收件箱 Space:默认布局带可拖宽的左栏)
     await win.evaluate(() => { localStorage.setItem('forsion_default_space', 'inbox'); localStorage.removeItem('forsion_tangu_session_mode') })
     await win.reload()
-    await win.waitForSelector('.dv-edge-reset', { timeout: 30_000 })
+    await win.waitForSelector('.dv-edge-more', { timeout: 30_000 })
     await win.waitForTimeout(2000)
     check('I 前置:已落在收件箱 Space', (await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))) === 'inbox')
     for (let i = 0; i < 2; i++) { await win.click('.dv-new-tab'); await win.waitForTimeout(350) }
     const beforeI = await snapshot(win)
-    await win.click('.dv-edge-reset')
+    await win.click('.dv-edge-more')
+    await win.click('[data-act="edge-reset"]')
     await win.waitForTimeout(1500) // 过了重置自己的沉降(钉侧栏宽的双 raf 等)
     const card3 = win.locator('.ntf').filter({ hasText: /恢复/ }).first()
     /** 最左那个组(左侧栏)的右沿,与压在那条线上的竖向 sash 中心。 */
@@ -189,7 +192,8 @@ async function main() {
     check('I 拖过侧栏后点撤销:标签列表逐项复原', undoneI.tabs === beforeI.tabs, `before=${beforeI.tabs}\n      after =${undoneI.tabs}`)
 
     // J 到期消失(约 8 秒):计时期间指针不在通知上
-    await win.click('.dv-edge-reset')
+    await win.click('.dv-edge-more')
+    await win.click('[data-act="edge-reset"]')
     const shownAt = Date.now()
     await win.mouse.move(400, 500)
     const card4 = win.locator('.ntf').filter({ hasText: /恢复/ }).first()

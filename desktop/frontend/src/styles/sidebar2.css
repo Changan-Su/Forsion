@@ -270,8 +270,8 @@
 
 /* 滚动区 */
 .t2s-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 1.5px 6px 9px; --under-dock-pad: 9px; transition: box-shadow var(--lcl-drop-fade); }
-/* 常驻底部区(sticky footer):笔记的回收站 / 会话的添加本地工作区+已归档 —— 不随列表滚走。
- * 归档展开可能很长 → 自身 max-height + 滚动,绝不无限撑高把列表挤没。 */
+/* 常驻底部区(sticky footer):笔记的回收站 —— 不随列表滚走。自身 max-height + 滚动,绝不无限撑高把列表挤没。
+ * (会话侧栏 12-19 起不再钉底:「添加本地项目」在项目分区标题旁,「已归档」是列表末行,见下面 .t2s-section / .t2s-archived-row) */
 .t2s-foot { flex: 0 0 auto; -webkit-app-region: no-drag; border-top: var(--border-width, 1px) solid var(--border); padding: 3px 6px 6px; max-height: 45vh; overflow-y: auto; }
 /* 排进列表末尾的那种(宿主底部浮着 Dock,见 SidebarPane 的 dockHost):跟着列表滚,不再自己限高、自己滚。 */
 .t2s-scroll > .t2s-foot { max-height: none; overflow: visible; margin-top: 6px; padding-inline: 0; }
@@ -545,17 +545,15 @@
 .t2s-viewmore-row > .t2s-viewmore + .t2s-viewmore { margin-left: 0; }
 .t2s-menu-blank { display: inline-block; width: 13px; height: 13px; }
 
-.t2s-add-ws {
-  display: flex; align-items: center; gap: 5.5px;
-  width: 100%; margin-top: 6px; padding: 6px 7.5px;
-  border: 1px solid transparent; background: transparent;
-  color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
-  border-radius: var(--radius-md, 12px); cursor: pointer;
-  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
-}
-.t2s-add-ws:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); color: var(--text); }
-
-.t2s-archived-toggle { margin-top: 4.5px; padding-left: 6px; }
+/* 项目分区标题(方案 D + 2):字号色阶同 .t2s-hint 一档;右边「添加本地项目」是 .t2s-group-add,悬停整行才亮。 */
+.t2s-section { position: relative; display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 6px 0 1.5px 7.5px; }
+.t2s-section-label { flex: 1; min-width: 0; font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); }
+.t2s-section:is(:hover, :focus-within) > .t2s-group-add { opacity: 0.7; }
+.t2s-section > .t2s-group-add:hover { opacity: 1; }
+/* 列表末行「已归档 · N」:跟着列表滚,不钉底、无分隔线;浮层开着时画按下态。 */
+.t2s-archived-row { margin-top: 6px; padding-left: 6px; }
+.t2s-archived-row.open { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+@media (hover: none) { .t2s-section > .t2s-group-add { opacity: 0.7; } }
 
 /* ── 统一「工作区」视图壳(WorkspaceView):模式体容器(档位由 Space 写死,头部切档菜单 2026-10-03 撤掉) ── */
 .t2sw { display: flex; flex-direction: column; height: 100%; min-height: 0; }

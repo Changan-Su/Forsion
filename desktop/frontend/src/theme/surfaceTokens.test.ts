@@ -26,7 +26,6 @@ const SOLID_BY_DESIGN: Record<string, { file: string; why: string }> = {
   '.img-stack-nav': { file: 'desktop/frontend/src/views/chat2/chat2.css', why: '图片叠卡的翻页钮,压在图上' },
   '.t2cv-read': { file: 'desktop/frontend/src/views/chat2/chat2.css', why: '画布视图的阅读卡(正文)' },
   '.t2cv-read-ghost': { file: 'desktop/frontend/src/views/chat2/chat2.css', why: '阅读卡拖动时的替身' },
-  '.hp-lib-ghost': { file: 'desktop/frontend/src/views/homepage.css', why: '从收纳盒拖小组件时跟手的替身卡,和主页上的卡同色' },
   '.t2cv-empty': { file: 'desktop/frontend/src/views/chat2/chat2.css', why: '画布视图空态' },
   '.dash2-board': { file: 'desktop/frontend/src/views/dashCanvas.css', why: 'Dashboard 画板本身' },
   '.amx-ucard': { file: 'desktop/frontend/src/amadeus/styles.css', why: '正文里的卡' },
@@ -34,6 +33,7 @@ const SOLID_BY_DESIGN: Record<string, { file: string; why: string }> = {
   '.startup-appearance-preview': { file: 'desktop/frontend/src/components/startupAppearance.css', why: '外观预览缩略图' },
   '.appearance-import': { file: 'desktop/frontend/src/components/startupAppearance.css', why: '外观导入卡,在设置纸面上' },
   '.mp-panel': { file: 'desktop/frontend/src/styles/motionTheme.css', why: '动效主题的预览模型,不是真浮层' },
+  '.amx-pages': { file: 'desktop/frontend/src/amadeus-host.css', why: '笔记本的页面总览,手机 / 平板上盖满整页的一屏,半透会透出底下那一页的字' },
   // 要和动画 / 液滴同色
   '.mini-card-popover': { file: 'lcl/engine/miniCard.css', why: '开合走液滴,真面板接手时必须与液滴同色(11-05)' },
   '.mini-card-notice': { file: 'lcl/engine/miniCard.css', why: 'Mini 卡片里的提示条,同上' },
@@ -151,7 +151,7 @@ describe('浮层表面 token', () => {
 
   // 契约的另一半(11-23 补):读了 token 还得读 --surface-blur、回落得是实色、token 不能拿去混色。
   // check:chatside 25b / 25d 只量得到常驻样式表里、选择器不带伪类的规则 —— 懒加载的样式表(Muse 简报 .msb-pop)
-  // 和画在 ::before 上的材质都在它视野外;.hp-lib-note-pill(回落 94% 半透、没磨砂)和版块工具条(没磨砂)也是这么漏到 main 的。
+  // 和画在 ::before 上的材质都在它视野外;版块工具条(没磨砂)也是这么漏到 main 的。
   it('读 --surface-menu / --surface-float 当底色的规则,同一条里也读 --surface-blur(否则 Glass 下半透又不糊)', () => {
     const bad = all.filter((r) => r.tokens && !r.blurred).map((r) => `${r.selector}  ${r.file}`)
     expect(bad, '补上 backdrop-filter: var(--surface-blur, none);有浮层后代的,材质挪到无子节点的 ::before(DESIGN「浮层表面 token」)').toEqual([])

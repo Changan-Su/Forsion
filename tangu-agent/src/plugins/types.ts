@@ -27,6 +27,7 @@ import type { createAiStudioProfile, createTanguProfile } from '../profiles/inde
 import type { currentRunUserId } from '../seams/runContext.js';
 import type { activeRunCount } from '../services/agentLoop.js';
 import type { createThinWorker } from '../adapters/httpWorkerHost.js';
+import type { remoteSandbox } from '../sandbox/remoteSettings.js';
 import type { createProfileStore } from '../profiles/profileStore.js';
 import type { PluginSkillProvider } from '../skills/pluginSkills.js';
 import type { PluginModelProvider } from '../llm/pluginModels.js';
@@ -68,6 +69,10 @@ export interface TanguPluginManifest {
    * command 里的 `${pluginDir}` 展开成插件目录。随插件启停。见 hooks/pluginHooks.ts。
    */
   hooks?: Record<string, unknown>;
+  /**
+   * 插件加的 Chat 模式(纯数据,宿主校验;格式与规矩见 services/pluginModes.ts)。默认开启,设 `TANGU_PLUGIN_MODES=0` 后重启引擎可关闭。
+   */
+  modes?: unknown[];
 }
 
 /** 插件注册的 CLI 子命令（`tangu <name> ...`）。 */
@@ -102,6 +107,8 @@ export interface TanguSdk {
   createThinWorker: typeof createThinWorker;
   /** 配置驱动 profile store(可注入取数源;thin worker 传 HTTP 版接收 admin 覆盖下达)。 */
   createProfileStore: typeof createProfileStore;
+  /** 由宿主下发「代码在哪跑」的进程用:收设置、报状态、试连第三方沙箱、退出时清掉自己开的。 */
+  remoteSandbox: typeof remoteSandbox;
   /** 插件设置/数据存储(读写自身设置 + image-list blob;按 id + scope)。folder 插件经此读写,不直接 import 核心。 */
   pluginStore: typeof PluginStore;
   /** 把媒体(图片/文件)发到当前微信会话连接的用户(send_sticker 等用;非微信会话返回 ok:false)。 */
@@ -174,7 +181,24 @@ export interface TanguPluginContext {
    */
   registerChannel(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段。老引擎没有这个键,且会静默忽略 multiPeer —— 依赖它的插件要先判,不然 peer 全被拒。 */
-  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true };
+  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true; workspace: true; remoteWorkspace: true };
+  /**
+   * Work done in a folder of the owner for someone in a channel of this plugin (ChannelInbound.workspace, ChannelDriver.onTaskEvent).
+   * Absent on engines without `channelCapabilities.workspace`.
+   */
+  channelWorkspace: {
+    /** Whether commands can be confined on this computer. `shell: false` = tasks get file tools only. */
+    capabilities(): Promise<{ shell: boolean; reason?: string }>;
+    /** Checks a folder before the owner's choice is saved. `path` is the resolved folder. Rejects with a reason to show. */
+    inspect(folder: string): Promise<{ path: string; folder: string; git: boolean; dirty?: boolean }>;
+    /**
+     * Stops the task and everything it started. `unknown`: this engine has no such task and will report nothing; the message starts
+     * nothing should it still arrive.
+     */
+    cancelTask(taskKey: string): Promise<'stopped' | 'over' | 'unknown'>;
+    /** Lets a task that ran out of time go on. `not_waiting`: it goes on already or has ended. `unknown`: its files are gone. */
+    continueTask(taskKey: string): Promise<'continued' | 'not_waiting' | 'unknown'>;
+  };
   /** 本引擎的工具声明认哪些档。approvalEdit = 认 capabilities.approval:'edit'(2026-11-26 起);老引擎没有这个键,
    *  会把 'edit' 当缺省(从不问)—— 想在老引擎上也守住「询问我批准」的插件先判它,不认就声明 'command'。 */
   toolCapabilities: { approvalEdit: true };

@@ -41,6 +41,8 @@ export function steeredSkips(calls: ToolCall[], results: Result[]): SkippedCall[
 
 const targetOf = (c: ToolCall): string | undefined => {
   const a = argsOf(c);
+  // 派任务认标题:插话本身又派了一件时,不能拿那一件去抵没派成的这一件
+  if (c.function.name === 'start_session') return typeof a.title === 'string' ? a.title : undefined;
   return typeof a.path === 'string' ? a.path : typeof a.command === 'string' ? a.command.slice(0, 80) : undefined;
 };
 
@@ -64,24 +66,33 @@ export function steerLeftovers(state: { left: SkippedCall[]; hadSkips: boolean; 
   return !state.hadSkips && state.callsSince === 0 ? [] : null;
 }
 
-/** 收尾补催的话(英文:模型读的)。 */
-export function dmSteerResumeNotice(left: SkippedCall[]): string {
+/** 收尾补催的话(英文:模型读的)。viaTasks = 主对话只派活:补的是没派出去的那一下,不是在这一轮里把活做完。 */
+export function dmSteerResumeNotice(left: SkippedCall[], viaTasks = false): string {
   const list = left.map((s) => `- ${s.name}${s.target ? ` (${s.target})` : ''}`).join('\n');
   return '<steer_resume_check>\nYou are about to end your turn. The user wrote while you were working on their earlier request in this chat, and you answered them' +
     (left.length
       ? ', but these actions were skipped because they wrote and have not been done since:\n' + list + '\n'
       : ', but you have not done anything more on that request since.\n') +
-    'If their message did not cancel or replace that request and it is not finished, continue it now in this turn and finish it; then say the result in a sentence. ' +
+    (viaTasks
+      ? 'If their message did not cancel or replace that request, and you have not covered it since with another call, do the skipped actions now (for a job, that means starting its background task), then say so in a sentence. '
+      : 'If their message did not cancel or replace that request and it is not finished, continue it now in this turn and finish it; then say the result in a sentence. ') +
     'Never say something is done unless you actually did it. If the request is finished, or their message cancelled or replaced it, end your turn with an empty reply.\n' +
     NUDGE_NOTICE_RULES + '\n</steer_resume_check>';
 }
 
-/** 这一批里成功的 write_file 写到了哪(原样的 path 参数,相对 = 相对这一轮的工作目录)。 */
-export function fileWritesOf(calls: ToolCall[], results: Result[]): string[] {
+/** 这一批里成功的 write_file 写到了哪(原样的 path 参数,相对 = 相对这一轮的工作目录)。
+ *  edits = 连改动已有文件的也算:后台任务照用户的意见改完一版,多半是 edit_file,那一版也要递出去。 */
+export function fileWritesOf(calls: ToolCall[], results: Result[], edits = false): string[] {
   const byId = new Map(results.map((r) => [r?.tool_call_id, r]));
   const out: string[] = [];
   for (const c of calls) {
-    if (c.function.name !== 'write_file' || !byId.has(c.id) || !succeeded(byId.get(c.id))) continue;
+    const name = c.function.name;
+    if (!(name === 'write_file' || (edits && /^(edit_file|multi_edit|apply_patch)$/.test(name))) || !byId.has(c.id) || !succeeded(byId.get(c.id))) continue;
+    if (name === 'apply_patch') {
+      // 改了名的(Update File 紧跟 Move to)算新路径,旧路径已经不在了
+      for (const m of String(argsOf(c).patch ?? '').matchAll(/^\*\*\* (?:Add|Update) File: (.+)$(?:\r?\n\*\*\* Move to: (.+)$)?/gm)) out.push((m[2] ?? m[1]).trim());
+      continue;
+    }
     const p = argsOf(c).path;
     if (typeof p === 'string' && p.trim()) out.push(p.trim());
   }

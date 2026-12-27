@@ -89,4 +89,35 @@ describe('换版汇总信', () => {
       + ' This version already has features similar to “Mine”; your changed copies keep running.')
     expect(en?.body).not.toMatch(/[一-鿿]/)
   })
+
+  it('用到的工具没了(第 5 期第 6 步):在它的类后面另起一句、工具全列;「还没出现」的也说;用户关着的不说;英文一份', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1.0.0', to: '2.0.0', addons: [
+      { ...A('统计', 'running'), toolsMissing: ['a', 'b', 'c', 'd'] }, { ...A('看板', 'not-shown'), notShown: 1, toolsMissing: ['e'] }, { ...A('关着的', 'off'), toolsMissing: ['f'] },
+    ] }])
+    const p = r!.body.split('\n\n')[0]
+    expect(p).toContain('「统计」用到的工具 a、b、c、d 这一版里没有了，可能要更新这个拓展。')
+    expect(p).toContain('「看板」用到的工具 e 这一版里没有了')
+    expect(p).not.toContain('关着的')
+    setLocale('en')
+    const en = composeAddonSummary([{ name: 'Flashcards', from: '1.0.0', to: '2.0.0', addons: [{ ...A('Stats', 'running'), toolsMissing: ['a'] }] }])
+    expect(en?.body).toContain('“Stats” uses tools this version no longer has: a. The add-on may need an update.')
+    expect(en?.body).not.toMatch(/[一-鿿]/)
+  })
+})
+
+it('counts affected add-ons once per removed point and separates paused deep changes', () => {
+  const summary = () => composeAddonSummary([{ name: 'Notes', from: '1', to: '2', addons: [
+    { ...A('One', 'mismatch'), removedPoints: ['tools', 'tools'] },
+    { ...A('Two', 'partial'), removedPoints: ['tools', 'edit'] },
+    { ...A('Three', 'off'), removedPoints: ['tools'] },
+    { ...A('Four', 'confirm'), deepUnreviewed: true },
+  ] }])!.body
+  expect(summary()).toContain('稳定位置「tools」被新版撤了，影响 2 个拓展。')
+  expect(summary()).toContain('等你确认深改')
+  expect(summary()).toContain('此版本的桌面端无法核实商店的深改审核结果')
+  setLocale('en')
+  expect(summary()).toContain('removed extension point “tools”, affecting 2 add-ons.')
+  expect(summary()).toContain('removed extension point “edit”, affecting 1 add-on.')
+  expect(summary()).toContain('paused until you confirm')
+  expect(summary()).toContain('. This desktop version cannot verify store reviews for internal changes.')
 })

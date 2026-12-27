@@ -13,6 +13,16 @@ export function sortedJson(value: unknown): unknown {
   return value;
 }
 
+/** 去掉 run_bash 的 user_note。它只给人看,由模型写,重试时常换个说法:判「是不是同一次调用」和替用户批准时都不能算它。 */
+export function withoutCommandNote(name: string, args: unknown): unknown {
+  if (name !== 'run_bash' || !args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const { user_note: _shown, ...rest } = args as Record<string, unknown>;
+  return rest;
+}
+
+/** 判「是不是同一次调用」用的参数。 */
+export const comparableArgs = (name: string, args: unknown): unknown => sortedJson(withoutCommandNote(name, args));
+
 export class RepeatedToolFailureGuard {
   private previous = '';
   private repeats = 0;
@@ -27,7 +37,7 @@ export class RepeatedToolFailureGuard {
     }
     const fingerprint = JSON.stringify(calls.map((call) => {
       let args: unknown = call.function.arguments;
-      try { args = sortedJson(JSON.parse(call.function.arguments)); } catch { /* 非 JSON 参数按原文比较 */ }
+      try { args = comparableArgs(call.function.name, JSON.parse(call.function.arguments)); } catch { /* 非 JSON 参数按原文比较 */ }
       return JSON.stringify([call.function.name, args, byId.get(call.id)?.content]);
     }).sort());
     this.repeats = fingerprint === this.previous ? this.repeats + 1 : 1;

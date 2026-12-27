@@ -34,6 +34,8 @@ const requirements: Record<string, string[]> = {
   'local:intelligent-ui': ['intelligent_ui'],
   'local:automation-suggest': ['manage_schedule', 'manage_automation'],
 };
+/** 目录行尾:这项技能要的工具主对话没有,后台任务有。 */
+const TASK_ONLY = ' (needs a background task: name this skill in the brief instead of loading it here)';
 const summary = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
 
 export interface SkillLoadout {
@@ -50,7 +52,7 @@ export interface SkillLoadout {
    * 「先 use_skill」强指令,正文由 use_skill 按需取回、落对话尾部。参考 Hermes 的「指针+按需加载」——
    * 每条 /skill 都不改 system 前缀字节,前缀缓存照常命中(对比旧做法:正文进 system,/skill 轮整段前缀 miss)。
    */
-  requested: Array<{ id: string; name: string; description: string }>;
+  requested: Array<{ id: string; name: string; description: string; /** 工具只有后台任务有(传了 taskTools 才判) */ taskOnly?: true; /** 后台任务自己装得了它 */ taskLoads?: boolean }>;
   /** 目录里**本该**列出的全部技能(收起之前;含别的 agent 共享来的),每条附它那一行的字节数。
    *  用量巡检(services/loadoutUsage.ts)拿它对「哪些技能一直列着却没人装载」。 */
   catalog: Array<{ id: string; name: string; bytes: number }>;
@@ -66,6 +68,8 @@ export async function loadSkillLoadout(
   agentConfig: any,
   shelved?: ReadonlySet<string>,
   tools?: SkillTools,
+  /** 私聊主对话只派活时:后台任务那边的工具面。只因主对话收窄而缺工具的技能照列,标明交给后台任务。 */
+  taskTools?: SkillTools,
 ): Promise<SkillLoadout> {
   // chat 预设:用户可扩展技能体系整体不在(方案 D23)——目录段不注、use_skill 不暴露(工具面由 core/presetTable 硬闸拒)。
   if (!presetOf(agentConfig?.preset).skills) return { enabledSkillIds: [], sections: [], requested: [], catalog: [] };
@@ -85,12 +89,13 @@ export async function loadSkillLoadout(
   }
   if (explicit && !agentConfig.enabledSkillIds.length) issue('disabled');
   const gates = new Map<string, (view: SkillTools) => boolean>();
+  const taskOnly = (id: string) => !!tools && !!taskTools && gates.get(id)?.(tools) === false && gates.get(id)!(taskTools);
   const usable = (s: SkillRecord & { sourcePluginId?: string }, requested = false) => {
     const required = s.is_builtin && Object.hasOwn(requirements, s.id) ? requirements[s.id] : undefined;
     const plugin = s.sourcePluginId;
     if (plugin || required) gates.set(s.id, view => (!required || required.some(view.has)) && (!plugin || view.pluginAvailable(plugin)));
     if ((s.id.startsWith('usr_gh_') && (agentConfig.execMode !== 'sandbox' || agentConfig.planMode || !deps().brain.assets.getSkillPackage))
-      || (tools && gates.get(s.id)?.(tools) === false)) {
+      || (tools && gates.get(s.id)?.(tools) === false && !(taskTools && gates.get(s.id)!(taskTools)))) {
       issue('unavailable', requested);
       return false;
     }
@@ -141,28 +146,30 @@ export async function loadSkillLoadout(
   // 加性——并入可用集(准许 use_skill),**绝不收窄目录**(修复「点选一个技能,其它都不识别」);
   // 但**不内联正文进 system**(参考 Hermes:指针+按需加载)——正文由 use_skill 取回、落对话尾部,
   // 强指令由调用方拼到尾部 user 消息,这样 /skill 轮不改 system 前缀字节,前缀缓存照常命中。
-  const requested: Array<{ id: string; name: string; description: string }> = [];
+  const requested: SkillLoadout['requested'] = [];
   if (requestedIds.length) {
     const skills = (
       await Promise.all(requestedIds.map(id => getSkill(id, true)))
     ).filter(Boolean) as any[];
     for (const s of skills) {
+      // 后台任务按 Agent 自己的装备装技能,也没有「用户点名」这回事:不在装备里的、只许用户点名的,它装不了
+      const taskLoads = enabledSkillIds.includes(s.id) && !userInvokedOnly(s);
       if (!enabledSkillIds.includes(s.id)) enabledSkillIds = [...enabledSkillIds, s.id]; // 准许 use_skill 访问
       // 已由尾部「指定技能」强指令点名,从普通目录摘掉避免重复列出。
       deferredSkills = deferredSkills.filter((d) => d.id !== s.id);
-      requested.push({ id: s.id, name: s.name, description: summary(s.description) });
+      requested.push({ id: s.id, name: s.name, description: summary(s.description), ...(taskTools ? { taskLoads } : {}), ...(taskOnly(s.id) ? { taskOnly: true } : {}) });
       if (!agentConfig.planMode && s.content && !s.projectScoped && !s.addonScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来、拓展技能跟着点名单走,都不进账号云盘
     }
   }
 
-  const ownLine = (s: { id: string; name: string; description: string }): string => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}`;
+  const ownLine = (s: { id: string; name: string; description: string }): string => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}${taskOnly(s.id) ? TASK_ONLY : ''}`;
   const catalog = deferredSkills.map((s) => ({ id: s.id, name: s.name, bytes: Buffer.byteLength(ownLine(s)) }));
   if (shelved?.size) deferredSkills = deferredSkills.filter((d) => !shelved.has(d.id));
   const groups: Array<{ header: string; rows: Array<{ id: string; text: string }> }> = [];
   const sectionsFor = (view?: SkillTools): string[] => {
     if (view && !view.has('use_skill')) return [];
     return groups.flatMap(({ header, rows }) => {
-      const active = view ? rows.filter(row => gates.get(row.id)?.(view) !== false) : rows;
+      const active = view ? rows.filter(row => gates.get(row.id)?.(view) !== false || taskOnly(row.id)) : rows;
       return active.length ? [header + active.map(row => row.text).join('\n')] : [];
     });
   };
@@ -185,7 +192,7 @@ export async function loadSkillLoadout(
   if (!explicit && agentConfig.execMode !== 'sandbox' && hostExecEnabled()) {
     const allShared = await listSharedAgentSkills(currentDisplayAgentSlug() || null).catch(() => { issue('unknown'); return []; });
     const shared = allShared.filter(s => !requestedIds.includes(s.id) && usable(s) && !userInvokedOnly(s)); // 只许用户点名的不列;准许清单照旧全给(下面 enabledSkillIds 用 allShared)
-    const sharedLine = (s: (typeof shared)[number]): string => `- ${s.name} (id: \`${s.id}\`, from ${s.ownerName})${s.description ? ` — ${summary(s.description)}` : ''}`;
+    const sharedLine = (s: (typeof shared)[number]): string => `- ${s.name} (id: \`${s.id}\`, from ${s.ownerName})${s.description ? ` — ${summary(s.description)}` : ''}${taskOnly(s.id) ? TASK_ONLY : ''}`;
     for (const s of shared) catalog.push({ id: s.id, name: s.name, bytes: Buffer.byteLength(sharedLine(s)) });
     const listed = shelved?.size ? shared.filter((s) => !shelved.has(s.id)) : shared;
     enabledSkillIds = [...new Set([...enabledSkillIds, ...allShared.map((s) => s.id)])];

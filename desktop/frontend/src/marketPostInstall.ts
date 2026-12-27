@@ -29,6 +29,17 @@ export async function afterMarketInstall(
   const { before, after, fresh } = await reloadPluginsAndAnnounce({ also: res?.id ? [res.id] : [] })
   // 停用状态下卸载时停用记录留着(恢复要原样);从商店重装 = 要用它,打开
   for (const p of fresh) if (usePluginStore.getState().disabledIds.includes(p.id)) usePluginStore.getState().enable(p.id)
+  // 拓展带自己的工具和技能(第 5 期第 7 步,「拓展的工具和技能」开着时装载器才标 addonEngineHalf):引擎只在宿主点名后才装这一半,
+  // 不走下面普通捆绑包那条「重扫 + 也许要重启」—— 和沙箱「安装到我的 Forsion」同一条:主窗口先让引擎重扫、再强制点名
+  // (广播带 addonEngine;本窗就是主窗时广播回不到自己,这里直接排,不是主窗时 addonEngineReinstalled 什么都不做)。
+  // 装之前带、装之后不带(新版去掉了)也走这条,让引擎撤掉旧的。
+  const addonEngine = [before, after].some((list) => !!list.find((p) => p.id === res?.id)?.addonEngineHalf)
+  if (addonEngine && res?.id) {
+    announceExtensionsChanged('amadeus-plugin', [res.id], undefined, { addonEngine: true })
+    void import('./amadeus/plugins/addons/engineHalf').then((m) => m.addonEngineReinstalled())
+    await loadUserSpaces()
+    return { restart: false, fresh }
+  }
   const engineOf = (list: AmadeusPlugin[]): string[] => list.find((p) => p.id === res?.id)?.bundle?.enginePlugins ?? []
   const had = engineOf(before), has = engineOf(after)
   // 捆绑包内嵌引擎插件:新的靠重扫即时生效;装之前就有的(升级 / 重装 / 这一版删掉了)旧代码还在引擎里,要重启。

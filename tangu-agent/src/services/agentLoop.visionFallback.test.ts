@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { settleActivityWrites } from './userActivity.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -99,7 +100,7 @@ afterEach(async () => {
   unregisterPluginModel = undefined;
   closeDb();
   delete process.env.TANGU_HOME;
-  rmSync(home, { recursive: true, force: true });
+  await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 async function screenshotRun(visionMode: 'auto' | 'always', modelId = 'main-fixture') {

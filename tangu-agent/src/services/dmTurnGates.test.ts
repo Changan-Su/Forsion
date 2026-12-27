@@ -51,3 +51,26 @@ describe('文件卡兜底', () => {
     expect(finishedChildIds(r)).toEqual(['k1']);
   });
 });
+
+describe('主对话只派活时', () => {
+  const mk = (name: string, args: unknown, id: string) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }) as any;
+  it('没派出去的那件认标题:插话另派了一件,抵不掉它', () => {
+    const left = steeredSkips([mk('start_session', { title: '画图', message: 'm' }, 'a')], [{ tool_call_id: 'a', content: NOT_STARTED.steered, isError: true }] as any);
+    expect(left).toEqual([{ name: 'start_session', target: '画图' }]);
+    const ok = (id: string) => [{ tool_call_id: id, content: 'Started background task' }] as any;
+    expect(settleSkipped(left, [mk('start_session', { title: '查资料' }, 'b')], ok('b'))).toEqual(left);
+    expect(settleSkipped(left, [mk('start_session', { title: '画图' }, 'c')], ok('c'))).toEqual([]);
+    expect(dmSteerResumeNotice(left, true)).toContain('starting its background task');
+    expect(dmSteerResumeNotice(left)).not.toContain('starting its background task');
+  });
+  it('后台任务改过的已有文件也算写过(edits);缺省仍只认 write_file', () => {
+    const calls = [mk('edit_file', { path: 'a.html' }, '1'), mk('apply_patch', { patch: '*** Begin Patch\n*** Update File: b.html\n@@\n-x\n+y\n*** End Patch' }, '2'), mk('write_file', { path: 'c.md' }, '3')];
+    const results = ['1', '2', '3'].map((id) => ({ tool_call_id: id, content: 'ok' })) as any;
+    expect(fileWritesOf(calls, results, true)).toEqual(['a.html', 'b.html', 'c.md']);
+    expect(fileWritesOf(calls, results)).toEqual(['c.md']);
+  });
+  it('补丁里改了名的文件算新路径', () => {
+    const calls = [mk('apply_patch', { patch: '*** Begin Patch\n*** Update File: old.html\n*** Move to: new.html\n@@\n-x\n+y\n*** Update File: keep.md\n@@\n-x\n+y\n*** End Patch' }, '1')];
+    expect(fileWritesOf(calls, [{ tool_call_id: '1', content: 'ok' }] as any, true)).toEqual(['new.html', 'keep.md']);
+  });
+});

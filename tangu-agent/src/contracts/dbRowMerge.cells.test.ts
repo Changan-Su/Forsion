@@ -316,3 +316,12 @@ function edit(rnd: () => number, text: string): string {
   else if (db.columns.length) { const c = pick(rnd, db.columns); c.width = 80 + Math.floor(rnd() * 200); }
   return `${JSON.stringify(db, null, 2)}\n`;
 }
+
+it('intake 只增不减:两边各并了一批取大,一边丢了就留另一边;两种合法都一样', () => {
+  const f = (intake?: Record<string, number>, name = 'x') => JSON.stringify({ version: 4, name, columns: [{ id: 'c', name: 'c', type: 'text' }], rows: [], ...(intake ? { intake } : {}) });
+  for (const cells of [false, true]) {
+    const got = (o: string, b: string, t: string) => { const r = mergeDbFile(o, b, t, { cells })!; return [r.conflict, JSON.parse(r.content).intake]; };
+    expect(got(f({ a: 3 }), f({ a: 1 }), f({ a: 2, b: 5 }))).toEqual([false, { a: 3, b: 5 }]);
+    expect(got(f(undefined, 'y'), f({ a: 2 }), f({ a: 2 }))).toEqual([false, { a: 2 }]);
+  }
+});

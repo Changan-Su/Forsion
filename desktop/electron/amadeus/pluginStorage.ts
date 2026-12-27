@@ -20,6 +20,8 @@ import {
   normalizeStoragePath, storageVaultKey,
   type PluginStorageEntry, type PluginStorageImportResult, type PluginStorageRequest, type PluginStorageStat, type PluginStorageUsage,
 } from '@amadeus-shared/pluginStorage'
+import { hardLinksUnsupported } from './fs/publishNew'
+import { renameOnce, writeFileDurable } from './fs/renameAtomic'
 import { dirIdentityFromStat, sameDirIdentity, type DirIdentity } from '../dirIdentity'
 
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -164,16 +166,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
   /** 临时文件独占新建(`wx`:同名已有 → 失败,不盖别人的、不跟软链)再换名;只清自己建出来的那个临时文件。 */
   const atomicWrite = async (abs: string, bytes: Uint8Array): Promise<void> => {
     await fs.mkdir(path.dirname(abs), { recursive: true })
-    const tmp = tempOf(abs)
-    let created = false
-    try {
-      await fs.writeFile(tmp, bytes, { flag: 'wx' })
-      created = true
-      await fs.rename(tmp, abs)
-    } catch (e) {
-      if (created) await fs.rm(tmp, { force: true }).catch(() => {})
-      throw e
-    }
+    await writeFileDurable(abs, tempOf(abs), bytes, renameOnce)
   }
 
   const walkSizes = async (dir: string, onFile: (abs: string, size: number) => void): Promise<void> => {
@@ -219,7 +212,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       return true
     } catch (e) {
       if (codeOf(e) === 'EEXIST') return false
-      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS'].includes(codeOf(e) ?? '')) throw e
+      if (!hardLinksUnsupported(e)) throw e
     }
     try { await fs.lstat(dest); return false } catch (e) { if (!isMissing(e)) throw e }
     await fs.rename(tmp, dest)
@@ -389,14 +382,22 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     switch (req.op) {
       case 'readText':
       case 'readBytes': {
+        // 另一窗口可能在发出原子写后关闭。等已排队的写入结束，再核对库和读取记录。
+        const target = locate(id, vault, req.path)
+        const pending = queues.get(target.root)
+        if (pending) await pending
         const { abs } = await resolve(id, vault, req.path)
-        try {
-          const buf = await fs.readFile(abs)
-          return req.op === 'readText' ? buf.toString('utf8') : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
-        } catch (e) {
+        const check = () => {
+          if (abs !== target.abs || locate(id, vault, req.path).abs !== abs) throw new Error('Plugin storage root changed')
+        }
+        check()
+        const buf = await fs.readFile(abs).catch(e => {
           if (codeOf(e) === 'ENOENT') return null
           throw e
-        }
+        })
+        check()
+        if (!buf) return null
+        return req.op === 'readText' ? buf.toString('utf8') : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
       }
       case 'write': {
         const { abs, root } = locate(id, vault, req.path)

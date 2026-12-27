@@ -10,9 +10,9 @@ import { registerOperationsViews } from './features/operations'
 import { amadeusAvailable } from './features/runtime'
 import { registerMiniViews } from './mini/miniViews'
 /** 真实引擎装配:注册视图(会话/对话)+ ribbon + 命令 + 默认布局。替代 demoBootstrap。 */
-import { Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Trophy, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
+import { FileVideo, Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
 import type { LucideIcon, LucideProps } from 'lucide-react'
-import { ensurePinnedTopSeed, registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
+import { onLeafClose, ensurePinnedTopSeed, registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
 import { toggleSpaceOrganizer } from './views/SpaceOrganizer'
 import { requestHomeEdit } from './views/homeWidgets'
 import type { ViewProps } from '@lcl/engine'
@@ -43,6 +43,9 @@ import { PRODUCT } from './product'
 import { useTheme, useVisualTheme, toggleVisibleMode } from './stores/themeStore'
 import { notifyApp, useNotifications } from './stores/notificationStore'
 import { cycleLocale, registerMessages, subscribeLocale, translate, useI18n } from './i18n'
+import { forgetPlayer, playerKey } from './media/playerLease'
+import { MediaPlayerView } from './media/MediaPlayerView'
+import { installMediaLayer } from './media/browser'
 import { installObjectLayer } from './objects/install'
 import { WorkspaceView, OutlineView } from './views/WorkspaceView'
 import { NewTabView } from './views/NewTabView'
@@ -56,19 +59,24 @@ import { CodingNavigationView } from './views/coding/CodingNavigationView'
 import { ChangelogView } from './views/ChangelogView'
 import { initUiZoom } from './uiZoom'
 import { syncDevCommands } from './devCommands'
+import { achievementsVisible, setAchievementsEntry, watchAchievementsVisible } from './achievementsEntry'
 import { isSmoothCaretOn, setSmoothCaret } from './smoothCaret'
 import { matchFileType, fileTypeBaseName, setResetCardCeremonyHandler } from './amadeus/plugins/pluginStore'
 import { moveModeLastOnce, reorderCommandsOnce } from './amadeus/plugins/ribbonAction'
 import { installFeedbackIcon, installFeedbackCommand } from './feedbackChannel'
+import { MusePreferences } from './components/SpecialAgentsTab'
 import type { TanguHost } from './amadeus/plugins/tanguSeam'
+import { claimShootPress } from './amadeus/plugins/hostRuntime'
 import { ActivityLogView } from './views/ActivityLogView'
 import { ActiveWindowView } from './views/ActiveWindowView'
 import { ActivityDashboardCard, InboxDashboardCard } from './views/DashboardCompactViews'
-import { hasClaimable, initCloudAchievements, track, useAchievements } from './achievements/store'
+import { initCloudAchievements, track } from './achievements/store'
 import { openLetterReference } from './views/activity/letterReference'
 import { installDeepLinks, registerDeepLinkOpener } from './deepLinkInstall'
+import { installFormIntake } from './amadeus/store/formIntake'
 import { installOpenFiles } from './openFileInstall'
 import { FILE_VIEW_PARAM } from './viewFileMatch'
+import { installFileTabMenu } from './fileTabMenu'
 import { presentResetCardCeremony } from './components/ResetCardCeremony'
 import type { AccountQuotaView } from './services/accountQuota'
 import { trackChatActivations } from './views/agentProfileNav'
@@ -120,7 +128,7 @@ const DELEGATED_COMMANDS = new Set(['toggle-left', 'toggle-right', 'theme-mode',
 /** activateTangu = Tangu 唯一的入口(features/tangu.tsx 导出的那个):静态 import 进来的(dev / 网页 / 手机),
  *  或者打包版从界面包里取出来的(coreTangu/load.ts,界面热更新 4b)。这里不静态引它:一引,打包版的主产物里
  *  就多了一份 Tangu 的模块状态,和运行时加载的那份各管各的。 */
-export function installEngine(activateTangu: (host: TanguHost) => void): void {
+export function installEngine(activateTangu: (host: TanguHost) => void, options: { explicitMediaResume?: boolean } = {}): void {
   if (installed) return
   installed = true
 
@@ -129,7 +137,9 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerMessages(LCL_MESSAGES)
   setEngineI18n(useI18n, translate)
   // 对象层(LCL 对象统一):能力 / 确认 / 失败上报 + Space 等对象类型与动作。三端都经这里装,不另补。
+  installMediaLayer(undefined, options.explicitMediaResume)
   installObjectLayer()
+  installFileTabMenu()
   // 标签页标题是建面板那一刻快照进布局的:切语言后没被视图改过名的面板(「主页」等)按新语言重取(W-10)
   subscribeLocale(() => useWorkspace.getState().retitleDefaults?.())
 
@@ -145,12 +155,16 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerView({ type: 'outline', kind: 'aux', embeddable: true, displayName: () => app().tr('view.outline'), icon: ListTree, factory: (props) => <OutlineView {...props} />, singleton: true })
   // Tangu 唯一的入口:store 半身 + 视图 + 给宿主的接缝 + ctx.tangu 探针 + 命令(界面热更新 3b / 3c)。排在这里同时满足两条:
   // 早于布局恢复(视图要先进注册表),早于 installAmadeusPlugins(ctx.tangu 的有无在建 plugin context 那一刻定)。
-  activateTangu({ installSlice: installTanguSlice, installProbe: installTanguProbe })
+  activateTangu({ MusePreferences, installSlice: installTanguSlice, installProbe: installTanguProbe, takeShootPress: claimShootPress() })
   // 新建标签页(空白启动器):列出所有视图按 主区/侧区 分类,选中即在对应区打开。
   registerView({ type: 'launcher', kind: 'page', displayName: () => app().tr('newtab.title'), icon: Plus, factory: (props) => <NewTabView {...props} /> })
   // 工作区文件预览标签页(多实例,params.path 随布局持久化;打开一律走 views/wsFileNav.openWsFile,
   // 替代原 chatbox 上方的浮层预览 —— 浮层暂时停用,见 appStore.setFilePreview)。无条件注册:
   // Tangu Web 恢复含 wsfile 的布局不被整份丢弃,视图内对缺失的 host 能力自兜底占位。
+  registerView({ type: 'media-player', kind: 'page', displayName: () => translate('media.player'), icon: FileVideo, factory: props => <MediaPlayerView {...props} /> })
+  onLeafClose(leaf => {
+    if (leaf.type === 'media-player') forgetPlayer(playerKey(useSpaceStore.getState().activeSpaceId, leaf.id))
+  })
   registerView({ type: 'wsfile', kind: 'entity', rightCompanions: [{ type: 'chat-panel', params: { followActive: true } }], idParam: 'path', displayName: () => app().tr('view.wsfile'), icon: FileText, TabIcon: WsFileTabIcon, factory: (props) => <WsFileView {...props} /> })
   // Coding Space 主界面(Code | Preview 工作台);仅在产品档案点名 coding 时注册。
   if (PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding')) {
@@ -197,7 +211,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerMiniViews()
   registerSpaces()
   // 启动策略(仅主窗、非移动端)。「设置 → Spaces → 启动时进入」:
-  //  · 缺省 = 上次退出的那个 Space(LAST_EXIT_SPACE):id 不动,布局键原样交给 tryRestoreLayout
+  //  · 上次退出的那个 Space(LAST_EXIT_SPACE):id 不动,布局键原样交给 tryRestoreLayout
   //    → 连同上次开着的标签页一起回来。仍走一次归档(from===to 只写命名槽、不碰布局键),
   //    好让此后切到别的 Space 再切回来时槽里是新的。
   //  · 固定某 Space:冷启动进**那个 Space 自己上次的布局**(不是上次退出那个 Space 的布局 ——
@@ -205,14 +219,14 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //    「每次重启都丢上次打开的文件」)。
   // 卫星窗(detached/mini)有各自隔离的布局键 → 跳过,各恢复自身布局。
   // 手机 App 也走这里(UI_MODE 在那里是 'desktop'):它的单列存档由 adoptSpaceLayoutCold 一并交接(singleColumnStore 同名导出),
-  // 赶在 SingleColumnHost 还原之前。UI_MODE === 'mobile'(网页版的单列壳)不介入:那里不认「启动时进入」,
+  // 赶在 SingleColumnHost 还原之前。网页单列壳仅在公开主页入口读取启动偏好。其他网页
   // 除显式 Unit 目标和旧入口迁移外，恢复上次退出的 Space。
   if (windowKind() === 'main' && UI_MODE !== 'mobile') {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
     if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
   } else if (windowKind() === 'main' && UI_MODE === 'mobile' &&
-      (resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page || (window.tangu?.unitPage && window.tangu.unitLaunchSpace))) {
+      (PRODUCT.publicWebHome || resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page || (window.tangu?.unitPage && window.tangu.unitLaunchSpace))) {
     applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。
@@ -233,11 +247,18 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 插件的 Tangu 只读探针(ctx.tangu)已由上面的 activateTangu 装好(必须早于这里)。见 amadeus/plugins/tanguSeam.ts。
   // 委托管理员不装插件:插件前端自己发请求、自己加入口,全在那台设备的白名单外(unit/plugins 放行只为老壳启动不报错)。
   const delegatedAdmin = isDelegatedAdmin()
+  // 置顶迁移只依赖本地存档,在异步插件与用户 Space 装载前先请求写锁。
+  if (!delegatedAdmin) void ensurePinnedTopSeed(window.tangu?.spacesUserExists)
   if ((window.amadeus || window.tangu?.unitPage) && !delegatedAdmin) installAmadeusPlugins()
   // 插件的 ctx.app.openSettings(插件层发窗口事件,这里转给应用层;口径同宿主深链)
   window.addEventListener('forsion:open-settings', (e) => {
     const target = (e as CustomEvent<unknown>).detail
     if (typeof target === 'string' && target) useApp.getState().openSettings(target as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0])
+  })
+  // ctx.handoff 的按钮:要的插件没装或太旧,去商店里找它
+  window.addEventListener('forsion:open-market', (e) => {
+    const query = (e as CustomEvent<unknown>).detail
+    if (window.tangu?.marketList) useApp.getState().openMarket(typeof query === 'string' ? query : undefined)
   })
   // 插件的 ctx.app.showResetCardCeremony(pluginStore 已只放行首方内置包):弹与账号菜单同一张用卡动画。
   // 缺的上限按 -1(不限)补 → 那一行不画,不会凭空编出百分比
@@ -257,11 +278,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //  · 上次退出的 Space:布局键里本来就是它的现场(tryRestoreLayout 已吃下),只是 registerSpaces() 把
   //    活动 id 归一成了产品默认 → **冷**定位回去(setActiveSpace 会把这份现场 saveNamed 进产品默认的槽
   //    = 归档到别人名下),顺手补该 Space 的侧栏默认/可拖宽画像。
-  const userSpacesSettled = window.tangu?.spacesList && !delegatedAdmin ? loadUserSpaces().then(settleAsyncStartupSpace) : Promise.resolve()
-  // Ribbon 缺省置顶只播种一次(lcl ribbonRegistry.ensurePinnedTopSeed):等 Space 都注册完再种。装插件宿主的,由
-  // installAmadeusPlugins 在插件 Space 补注册之后种(那一遍会让带 ribbon.after 的新 Space 插进持久顺序);
-  // 委托管理员只有一个 Space、Ribbon 只读,不种。
-  if (!delegatedAdmin && !(window.amadeus || window.tangu?.unitPage)) void userSpacesSettled.catch(() => {}).then(ensurePinnedTopSeed)
+  if (window.tangu?.spacesList && !delegatedAdmin) void loadUserSpaces().then(settleAsyncStartupSpace).catch(() => {})
 
   // 「当前会话」按 Space 分账(2026-08-23):切 Space 时把老 Space 那条存进账本、还原新 Space 上次那条。
   // 不分账的话所有跟随档 chat leaf 共用一个 activeId —— Tangu 主 tab 开的会话会原样出现在 Amadeus 侧栏
@@ -426,8 +443,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     schedule()
   }
   initCloudAchievements() // 云端成就:有 cloudFetch 桥(桌面装了 Extend / Android)才启动,首拉延后几秒,登录状态变化重拉
-  // 委托管理员的 Ribbon 只留 Agent 管理、明暗与设置:成就 / 命令面板通向的面在这个角色下都不在。
-  if (!delegatedAdmin) addRibbonIcon({ id: 'rb-achievements', side: 'bottom', icon: Trophy, tooltip: () => app().tr('achievements.title'), onClick: () => app().openAchievements(), dot: { get: () => hasClaimable(), subscribe: (cb) => useAchievements.subscribe(cb), label: () => translate('achievements.claimable') } }) // label 在渲染期求值(读屏):app().tr 要等父组件 effect 才换语言,会晚一拍
+  setAchievementsEntry(achievementsVisible()) // 成就入口缺省隐藏,开发者选项打开「显示成就」才注册,见 achievementsEntry.ts
+  watchAchievementsVisible()
   // Unit 切换器(设备互联):吸收原「本地|云端」胶囊,列表式切换 本地/云端/其他设备。
   // 默认顺序为成就 → 设备互联 → 明暗；用户保存的自定义顺序仍优先。
   // 桌面 = preload 的 unitsList IPC;mobile 垫片也有 unitsList(UnitsSheet 数据面)→ 移动端照旧挂 head:
@@ -513,6 +530,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // hotkey 从 mod+b 改到 mod+/:mod+b 与 Amadeus 编辑器的加粗(commonmark Mod-b)冲突,编辑时会同时切侧栏。
   // 换 mod+/ 是因为 mod+shift+b 也被编辑器占(blockquote),mod+\ 被 split-right 占;mod+/ app 命令表与编辑器 keymap 皆空闲。
   addCommand({ id: 'toggle-left', icon: PanelLeft, checked: () => ws().leftVisible, title: () => app().tr('command.toggleLeft'), keywords: 'sidebar 左栏', hotkey: 'mod+/', run: () => ws().toggleSidebar('left') })
+  addCommand({ id: 'open-media-player', icon: FileVideo, title: () => translate('media.open'), keywords: 'media player video stream HLS 视频流 播放器', run: () => { ws().openView('media-player', {}, 'main') } })
   addCommand({ id: 'quick-find', icon: Search, title: () => translate('bootengine.cmd.quickFind'), keywords: 'search find quick 搜索 查找 快速', hotkey: 'mod+p', run: () => useQuickFind.getState().openPalette() })
   // 页内查找(Cmd/Ctrl+F):壳级浮条 + 活动 View 的 DOM 扫描,见 findInPage.tsx。
   //  · 注册成命令而不是某个组件上的 onKeyDown —— 这样它自动进命令面板、进设置里的快捷键表、
@@ -541,8 +559,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   if (UI_MODE !== 'mobile') addCommand({ id: 'toggle-bottom', icon: PanelBottom, checked: () => ws().bottomVisible, title: () => app().tr('command.toggleBottom'), keywords: 'panel bottom terminal 底部 面板 终端', hotkey: 'mod+j', run: () => ws().toggleSidebar('bottom') })
   addCommand({ id: 'theme-mode', icon: ThemeModeIcon, title: () => app().tr('theme.changeMode'), keywords: 'theme dark 明暗', run: () => toggleVisibleMode() })
   addCommand({ id: 'theme-skin', title: () => app().tr('theme.changeSkin'), keywords: 'theme skin 配色', run: () => useTheme.getState().cycleSkin() })
-  addCommand({ id: 'theme-lang', title: () => app().tr('theme.changeLanguage'), keywords: 'theme language genesis lovable soft', run: () => useTheme.getState().cycleLang() })
-  // ⚠️别与上一条混:theme-lang = 主题的「语言层」(genesis/lovable/soft),这条才是界面中英文。
+  addCommand({ id: 'theme-lang', title: () => app().tr('theme.changeLanguage'), keywords: 'theme language genesis soft', run: () => useTheme.getState().cycleLang() })
+  // ⚠️别与上一条混:theme-lang = 主题的「语言层」(genesis-2/soft),这条才是界面中英文。
   addCommand({ id: 'toggle-locale', icon: Languages, title: () => app().tr('locale.toggleTitle'), keywords: 'locale language i18n 语言 中英文 chinese english', run: () => cycleLocale() })
   addCommand({ id: 'toggle-smooth-caret', icon: TextCursorInput, checked: isSmoothCaretOn, title: () => app().tr('command.toggleSmoothCaret'), keywords: 'smooth caret cursor 光标 丝滑 word', run: () => {
     setSmoothCaret(!isSmoothCaretOn())
@@ -582,7 +600,6 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   } })
   // 商店/成就此前**只有 ribbon 图标一个入口**,⌘K 搜不到 —— 这是「用户发现不了」的一半根因。
   if (window.tangu?.marketList) addCommand({ id: 'open-market', icon: Store, title: () => app().tr('market.title'), keywords: 'store market marketplace plugin theme skill agent space 商店 应用市场 应用商店 市场 商店 插件 主题 技能 扩展', run: () => app().openMarket() })
-  addCommand({ id: 'open-achievements', icon: Trophy, title: () => app().tr('achievements.title'), keywords: 'achievement trophy badge medal 成就 勋章 徽章', run: () => app().openAchievements() })
   addCommand({ id: 'guide-reset', title: () => app().tr('guideTips.command'), keywords: 'tips guide onboarding hint reset 上手 提示 引导 重置', run: () => { resetGuide(); app().toast(app().tr('guideTips.resetDone')) } })
   if (window.tangu?.submitFeedback) installFeedbackCommand()
   addCommand({ id: 'open-settings', icon: Settings, title: () => app().tr('settings.title'), keywords: 'settings 设置 preferences', hotkey: 'mod+,', run: () => app().openSettings() , invoke: {
@@ -720,6 +737,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
 
   // forsion:// deep link(仅桌面主窗;内部自门控 window.tangu?.onDeepLink,web/mobile 各有通道)。
   installDeepLinks()
+  installFormIntake()
   // 外部文件打开(Finder 打开方式 / 拖到 Dock / 命令行参数;同上仅桌面主窗,内部自门控 window.tangu?.onOpenFile)。
   installOpenFiles()
 }

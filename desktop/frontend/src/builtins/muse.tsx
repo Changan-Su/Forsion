@@ -11,7 +11,6 @@
  * 视图 lazyRetry:builtins/index 要能在 node 单测里导入。
  * 「Agent Space 赋予其他 agent」的扩展位:museSpace 由 agentSpaceFor(slug) 生成,只是今天只注册 muse。
  */
-import { installHomeCards } from './homeCards'
 import { Suspense } from 'react'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import {
@@ -69,7 +68,6 @@ export const museSpace: SpaceDefinition = agentSpaceFor('muse')
 export { museAvailable } from '../features/runtime'
 
 export function installMuseViews(): void {
-  installHomeCards('muse')
   registerView({
     type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: MuseIcon,
     factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseDashboard fallback={<MuseHome {...props} />} /></Suspense>, singleton: true,

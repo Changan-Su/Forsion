@@ -1,3 +1,4 @@
+import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { followAnchor } from '@lcl/engine/menuAnchor'
@@ -11,6 +12,7 @@ export function HomeMenu({
   close: () => void
   children: ReactNode
 }) {
+  useMenuSession(true, close)
   const ref = useRef<HTMLDivElement>(null)
   const dismiss = useRef(close)
   dismiss.current = close
@@ -47,18 +49,7 @@ export function HomeMenu({
           close()
           return
         }
-        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
-        e.preventDefault()
-        e.stopPropagation()
-        const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'))
-        const i = items.indexOf(document.activeElement as HTMLButtonElement)
-        items[
-          e.key === 'Home'
-            ? 0
-            : e.key === 'End'
-              ? items.length - 1
-              : (i + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length
-        ]?.focus()
+        moveMenuFocus(e)
       }}
     >
       {children}

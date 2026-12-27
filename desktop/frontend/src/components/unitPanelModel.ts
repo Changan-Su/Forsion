@@ -7,7 +7,8 @@
 import type { UnitInfo } from '../types'
 import { sharedLabel, type SharedUnit } from '../../../shared/sharedUnits'
 import type { LocalUnitRow, LocalUnitsSnapshot } from '../../../shared/localUnits'
-import { deviceUnitInfo, isPublicRow, pickLabel, type DirectoryBlocked, type DirectoryRow, type DirectorySourceName } from '../../../shared/unitDirectory'
+import { cloudUnitUrl, deviceUnitInfo, isPublicRow, pickLabel, type DirectoryBlocked, type DirectoryRow, type DirectorySourceName } from '../../../shared/unitDirectory'
+import type { CloudUnitPhase, CloudUnitStatus } from './cloudUnit'
 import { pluginDependencyIndex } from '../../../../tangu-agent/src/contracts/pluginAliases'
 
 export type UnitVia = 'lan' | 'p2p' | 'tunnel'
@@ -128,6 +129,52 @@ export interface PublicPanelRow {
   current: boolean
 }
 
+/**
+ * 自己的云端 Unit 那一行(至多一行)。row null = 可以开通、还没开。
+ * action:enter = 整窗进去(睡着、连不上也给点,进的时候云端去叫醒);open / resume = 开通 / 恢复;null = 点不动(正忙着,或停用了)。
+ */
+export interface CloudUnitPanelRow {
+  kind: 'cloud'
+  row: DirectoryRow | null
+  action: 'enter' | 'open' | 'resume' | null
+  webUrl?: string
+  phase: CloudUnitPhase | null
+  state: 'online' | 'asleep' | 'offline' | 'paused' | 'closed' | null
+  canPause: boolean
+  current: boolean
+}
+
+export const cloudTargetKey = (unitId: string): string => `${unitId}:cloud`
+
+export function cloudUnitPanelRow(i: {
+  row: DirectoryRow | null
+  /** 目录说这个账号可以有(personal 来源 ok)。 */
+  offered: boolean
+  status: CloudUnitStatus | null
+  phase: CloudUnitPhase | null
+  /** 本端有云端请求的桥:没有就只能进,不能开通 / 暂停 / 恢复。 */
+  controls: boolean
+  viewingKey: string | null
+}): CloudUnitPanelRow | null {
+  const { row, phase, controls } = i
+  if (!row) {
+    if (!i.offered || !controls) return null
+    const opening = phase === 'opening' || i.status?.state === 'opening'
+    // 问到了「可以用、没开过」才画;没问到 = 不知道,先不画
+    if (!opening && !(i.status?.eligible && i.status.state === 'none')) return null
+    return { kind: 'cloud', row: null, action: opening ? null : 'open', phase: opening ? 'opening' : null, state: null, canPause: false, current: false }
+  }
+  const webUrl = cloudUnitUrl(row)
+  const state = row.blocked ? 'closed' : row.paused ? 'paused' : row.status === 'unknown' ? null : row.status
+  return {
+    kind: 'cloud', row, phase, state,
+    action: phase ? null : webUrl ? 'enter' : row.paused && !row.blocked && controls ? 'resume' : null,
+    ...(webUrl ? { webUrl } : {}),
+    canPause: controls && !phase && !row.blocked && !row.paused,
+    current: i.viewingKey === cloudTargetKey(row.id),
+  }
+}
+
 /** 一组共享过来的 Unit(按 shared.group.id 分,组标题按界面语言)。 */
 export interface SharedPanelGroup { id: string; title: string; rows: SharedPanelRow[] }
 
@@ -150,6 +197,8 @@ export interface LocalPanelGroup {
   /** 当前进程是文件夹 Unit:默认那一行不打勾,点它 = 叫出默认那台(open('default'))。 */
   inFolder: boolean
   rows: LocalFolderPanelRow[]
+  /** 组织的 Unit(也在 rows 里)。有它、且这一份是「个人」或某个组织的 → 面板最上面画「个人」和组织,点了原地切换。 */
+  orgs: LocalFolderPanelRow[]
   /** 名册读不出(或这次 list 失败):组里写一行「读不出」,不给「添加」以外的写操作。 */
   unreadable: boolean
 }
@@ -222,7 +271,9 @@ export function localPanelGroup(snapshot: LocalUnitsSnapshot | null | undefined,
       usable: u.state === 'running' || u.state === 'stopped',
     }
   })
-  return { inFolder: selfId !== null, rows, unreadable }
+  // 普通文件夹 Unit 里不能原地切:组织的那几行照旧混在 rows 里,点了在自己的窗口打开
+  const canSwitch = selfId === null || rows.some((r) => r.self && r.unit.org)
+  return { inFolder: selfId !== null, rows, orgs: canSwitch ? rows.filter((r) => r.unit.org) : [], unreadable }
 }
 
 export function unitPanelModel(input: {

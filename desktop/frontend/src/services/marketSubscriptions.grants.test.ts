@@ -846,3 +846,149 @@ describe('interrupted grant writes across server changes', () => {
     expect(await bridge.grant(slug, 'tally')).toBe(false)
   })
 })
+
+describe('subscription lifetime', () => {
+  it('does not restore an allow or reinstall from a GET that predates unsubscribe', async () => {
+    const r = restore()
+    fetch.mockImplementationOnce(async () => {
+      await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+      return list()
+    })
+    await r.run()
+    expect(await open().grant(slug, 'tally')).toBeUndefined()
+    expect(r.install).not.toHaveBeenCalled()
+    // A new GET for the next subscription can still restore it.
+    fetch.mockResolvedValueOnce({ ...ok, json: { caps, items: [{ ...subscription, subscriptionId: 's2' }] } })
+    await r.run()
+    expect(r.install).toHaveBeenCalledOnce()
+    expect(await open().grant(slug, 'tally')).toBe(true)
+  })
+
+  it('rejects a pre-unsubscribe confirmation even when the parent was unanswered', async () => {
+    const before = await readGrants()
+    const c = { ...input(true), seen: before.gens[slug] ?? {}, epoch: 0 }
+    await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+    await expect(confirmGrant(c)).rejects.toThrow()
+    expect(await open().grant(slug, 'tally')).toBeUndefined()
+  })
+
+  it.each(['malformed', 'duplicate', 'incomplete', 'invalid choice'])('retains a refusal if the subscription list is %s', async (fault) => {
+    await confirmGrant(input())
+    const items = fault === 'malformed' ? [null] : fault === 'duplicate' ? [subscription, subscription]
+      : [{ ...subscription, dataAccess: fault === 'incomplete' ? undefined : { p: 'true' } }]
+    fetch.mockResolvedValueOnce({ ...ok, json: { caps, items } })
+    await expect(replayDataChoices('A')).rejects.toMatchObject({ code: 'bad_answer' })
+    expect(puts()).toEqual([])
+    expect(await record()).toMatchObject({ state: 'send', want: false })
+  })
+
+  it('binds replay and restore reads to the account even when auth changes back before the response', async () => {
+    await confirmGrant(input())
+    fetch.mockImplementation(async req => req.method !== 'GET' ? ok
+      : req.expectAccountId === 'A' ? { status: 0, error: 'account_changed' } : { ...ok, json: { caps, items: [] } })
+    await expect(replayDataChoices('A')).rejects.toMatchObject({ code: 'account_changed' })
+    expect(await record()).toMatchObject({ state: 'send', want: false })
+    await bridge.retire('A', slug, 'tally', 1)
+    expect(await restore().run()).toBeNull()
+    expect(fetch.mock.calls.map(([req]) => req.expectAccountId)).toEqual(['A', 'A'])
+  })
+})
+
+it('a replaced subscription cannot inherit a pending allow', async () => {
+  const c = input(true)
+  const saved = await confirmGrant(c)
+  fetch.mockResolvedValueOnce(conflict('not_subscribed', { subscriptionId: 'new' }))
+  await sendConfirmed(c, saved)
+  expect(puts()[0].body.expect.subscriptionId).toBe('s1')
+  expect(await open().grant(slug, 'tally')).toBe(false)
+  expect(await record()).toMatchObject({ state: 'review', reason: 'no-instance' })
+})
+
+it('a bad settings answer cannot downgrade a new allow to the legacy protocol', async () => {
+  const saved = await confirmSetting(true)
+  fetch.mockResolvedValueOnce({ ...ok, json: { caps, items: [null] } })
+  await expect(pushDataAccess('A', slug, 'tally', saved, parents)).rejects.toMatchObject({ code: 'bad_answer' })
+  fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+  await replayDataChoices('A')
+  expect(puts()).toEqual([])
+  expect(await record()).toMatchObject({ state: 'review' })
+})
+
+it.each([true, false])('never replays %s to a new subscription instance', async (want) => {
+  await confirmGrant(input(want))
+  fetch.mockResolvedValueOnce({ ...ok, json: { caps, items: [{ ...subscription, subscriptionId: 's2' }] } })
+  await replayDataChoices('A')
+  expect(puts()).toEqual([])
+  expect(await open().grant(slug, 'tally')).toBe(false)
+  if (want) expect(await record()).toMatchObject({ state: 'review', reason: 'no-instance' })
+  else expect(await record()).toBeUndefined()
+})
+
+it('a failed preflight read cannot cause DELETE to clear a later confirmation', async () => {
+  await confirmGrant(input())
+  bridge.get.mockRejectedValueOnce(Error('transient read'))
+  fetch.mockImplementationOnce(async () => {
+    await confirmGrant({ ...input(true), subscription: { ...subscription, subscriptionId: 's2' } })
+    return ok
+  })
+  await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+  expect(await record()).toMatchObject({ gen: 2, snap: { subscriptionId: 's2' } })
+  expect(await open().grant(slug, 'tally')).toBe(true)
+})
+
+it.each([true, false])('repeated read errors before DELETE still revoke an earlier allow (uninstalled: %s)', async (removed) => {
+  await confirmGrant(input(true))
+  await bridge.settle('A', slug, 'tally', 1, 'done')
+  bridge.get.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('offline'))
+  vi.mocked(uninstallForsionPlugin).mockResolvedValueOnce(removed)
+  const result = await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+  expect(result).toMatchObject({ removed, cleared: true })
+  expect(await open().grant(slug, 'tally')).toBeUndefined()
+  await expect(confirmGrant({ ...input(true), epoch: 0 })).rejects.toThrow('Subscription changed')
+})
+
+it('repeated read errors before DELETE keep refusals, including one made during DELETE', async () => {
+  await confirmGrant({ ...input(), data: { tally: true, other: false } })
+  bridge.get.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('offline'))
+  fetch.mockImplementationOnce(async () => { await confirmSetting(false); return ok })
+  await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+  const rows = (await readGrants()).records.A[slug]
+  expect(rows).toMatchObject({ tally: { want: false, gen: 2 }, other: { want: false, gen: 1 } })
+  expect(await open().grant(slug, 'tally')).toBe(false)
+  expect(await open().grant(slug, 'other')).toBe(false)
+})
+
+describe('grant delivery after interrupted cleanup', () => {
+  it('does not attach a delayed settings lookup to a restored choice with the same generation', async () => {
+    const saved = await confirmGrant({ ...input(true), mode: 'settings' })
+    await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+    await restore().run()
+    expect(await open().grant(slug, 'tally')).toBe(true)
+    expect(await queueSetting('A', slug, 'tally', saved, 'p', true)).toBeNull()
+    expect(await record()).toBeUndefined()
+  })
+
+  it('a failed cleanup blocks automatic installation for another account until cleanup succeeds', async () => {
+    await bridge.update(slug, { tally: true })
+    vi.spyOn(bridge, 'unsubscribed').mockRejectedValueOnce(Error('rename'))
+    expect((await unsubscribeAndRemove('A', itemId, slug, 'Extra')).cleared).toBe(false)
+    account = 'B'
+    const r = restore()
+    await r.run()
+    expect(r.install).not.toHaveBeenCalled()
+    account = 'A'
+    expect((await unsubscribeAndRemove('A', itemId, slug, 'Extra')).cleared).toBe(true)
+    account = 'B'
+    await r.run()
+    expect(r.install).toHaveBeenCalledOnce()
+  })
+
+  it.each([undefined, [], [{}], [...parents, parents[0]]].map(rows => ({ rows })))('preserves a migrated refusal on invalid parent mappings %#', async ({ rows }) => {
+    await bridge.update(slug, { tally: false })
+    localStorage.setItem(V1, JSON.stringify({ A: { [itemId]: note } }))
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, item: { id: itemId, addon: { parents: rows } } }] } })
+    await replayDataChoices('A').catch(error => expect(error).toMatchObject({ code: 'bad_answer' }))
+    expect(puts()).toEqual([])
+    expect(await record()).toMatchObject({ state: 'send', want: false })
+  })
+})

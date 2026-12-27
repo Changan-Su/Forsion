@@ -4,6 +4,7 @@
  */
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
 import { bumpHistoryRevision } from '../services/historyRevision.js';
+import { staleAllDmTopicMemory } from '../services/dmTopicMemory.js';
 import type { TranscriptItem } from './types.js';
 
 // 引擎落库的机器行(role 也是 user,但不是人说的话):打断标记、续跑、审批 / 提问回执、后台命令结局、子会话通报、跨会话来信。
@@ -53,6 +54,7 @@ export async function deleteLastExchange(sessionId: string): Promise<string | nu
   // 覆盖到被删区间的压缩检查点一并失效(与 POST /messages/delete 同一口径),否则下一轮仍注入叙述已删轮次的摘要
   await query(`DELETE FROM session_summaries WHERE session_id = ? AND through_timestamp >= ?`, [sessionId, row.timestamp]).catch(() => {});
   bumpHistoryRevision(sessionId); // 在飞的后台摘要落库前复核版本 → 基于已删消息的结果作废
+  await staleAllDmTopicMemory(sessionId); // 私聊话题记忆全部标过期(回放时指纹也会再核)
   return row.content;
 }
 

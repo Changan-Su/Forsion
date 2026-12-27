@@ -3,7 +3,7 @@
  * 这里走真的那一串:设置浮窗的导航 → SettingsModal 的 goTab / viaMain → floatingPanel 白名单 → 主进程 showMainWindow → Root 的处理。
  *
  *  A 导航:「记忆」在 AI 那一组、紧跟 Agent 后面;点进去是本机四块。
- *  B 卜算子页(设置 › Agent › 卜算子)标题下那行「去设置」→ 浮窗里落到记忆页。
+ *  B 旧链接进入名册的卜算子分组，点「去设置」→ 浮窗里落到记忆页。
  *  C 记忆页改一项:只发 memory 键(本机绝不带 historian 开关键)。
  *  D 三行「管理」经主窗代办:画像 → 主窗「我」资料页的画像分区;各 Agent → 缺省 Agent 的成长 › 记忆;
  *    打开当前项目(浮窗带着打开它时的会话)→ 主窗项目详情里的项目记忆。
@@ -17,6 +17,7 @@ const path = require('node:path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
+const { enterSpace } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-memory-settings-'))
@@ -47,11 +48,11 @@ const messages = [
   { id: 'mm1', session_id: SESSION, role: 'user', content: '帮我看看这个项目', timestamp: '2026-12-05 09:00:00' },
   { id: 'mm2', session_id: SESSION, role: 'model', content: '好的。', agent_slug: 'xyra', timestamp: '2026-12-05 09:00:05' },
 ]
-const agents = ['xyra'].map((slug) => ({ slug, name: 'Xyra', description: 'Project coordination', tools: [], model: '', thinkingLevel: '', maxIterations: null, approvalMode: '', systemPrompt: 'Be precise.', soul: '', createdBy: 'user', libraryDir: path.join(home, slug, 'Library') }))
+const agents = ['xyra','muse'].map((slug) => ({ slug, name: slug==='muse'?'卜算子':'Xyra', description: 'Project coordination', tools: [], model: '', thinkingLevel: '', maxIterations: null, approvalMode: '', systemPrompt: 'Be precise.', soul: '', createdBy: 'user', libraryDir: path.join(home, slug, 'Library') }))
 const special = {
   historian: { enabled: true, modelId: '', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', prompt: '', harnessCandidates: true, autoEmoji: true },
   muse: { enabled: true, modelId: '', restartWindowHours: 1, maxRestartsPerWindow: 3, maxIterationsPerCycle: 20, maxTodosPerWindow: 5, supervisorPollMinutes: 5, activeHours: null, allowedFolders: [], mode: 'ask', heartbeatMinutes: 120, notify: 'immediate', escalateTo: '' },
-  memory: { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
+  memory: { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
 }
 const posts = []
 let historianPolls = 0
@@ -64,6 +65,7 @@ async function main() {
   const stub = await startStubEngine({
     sessions, messages, agents,
     override: async ({ path: p, method, body }) => {
+      if (p === '/agent/special/super')return {enabled:true,social:true,share:true,autoShare:false,autonomy:'independent',pace:120,cap:0,total:1000000,life:15,socialShare:15,hours:5,focus:'',model:'',entries:[],impressions:{},spent:0,criterion:'',reviewSkill:'',ledger:[]}
       if (p === '/agent/special/config' && method === 'GET') return { config: special, defaults: { historianPrompt: '' } }
       if (p === '/agent/special/config' && method === 'POST') {
         const b = await body()
@@ -109,14 +111,16 @@ async function main() {
 
     // ── E 聊天右栏 ──
     // 首启落在主页:点 Tangu 卡上的「继续:记忆页会话」(右侧最近那张会被首启提示盖住)
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 6; i++) {
       const row = main.getByText(/继续[:：]\s*记忆页会话/).first()
       if (await row.count().catch(() => 0)) { await row.click().catch(() => {}); break }
       await pause(500)
     }
     const surface = `[data-chat-surface="chat"][data-session-id="${SESSION}"]`
     let opened = await main.waitForSelector(surface, { timeout: 8000 }).then(() => true, () => false)
-    if (!opened) { // 卡片只进了 Tangu Space(新会话):点左栏里那一行
+    if (!opened) { // 主页没有这张卡,或者卡片只进了 Tangu Space(新会话):进 Tangu Space 点左栏里那一行
+      await enterSpace(main, 'tangu').catch(() => {})
+      await main.getByText('记忆页会话', { exact: true }).first().waitFor({ timeout: 10000 }).catch(() => {})
       await main.getByText('记忆页会话', { exact: true }).first().click().catch(() => {})
       opened = await main.waitForSelector(surface, { timeout: 15000 }).then(() => true, () => false)
     }
@@ -181,11 +185,15 @@ async function main() {
     check('D 没有当前会话时项目那行不给按钮', (await fl.locator('[data-setting-anchor="memory-projects"]').getByRole('button').count()) === 0)
 
     // ── B 卜算子页「去设置」→ 记忆页 ──
-    fl = await openSettings({ tab: 'agents/ag-special' })
-    const fillRow = fl.locator('[data-special-fillin]')
-    check('B 卜算子页有「也负责记忆补记」', await waitFor(async () => (await fillRow.count()) > 0, 10000))
-    check('B 卜算子页没有史官卡', (await fl.locator('#special-historian-tab').count()) === 0 && !(await fl.locator('.special-agents').textContent()).includes('史官'))
-    await fillRow.getByRole('button', { name: '去设置' }).click()
+    await main.evaluate(() => window.tangu.openFloatingPanel({id:'settings',title:'Settings',builtin:'settings',params:{tab:'agents/ag-special'}}))
+    const groups=main.locator('[data-agent-profile=muse] [data-muse-groups]').first()
+    await groups.waitFor({timeout:15000})
+    check('B 旧设置链接打开卜算子名册的心跳分组',await groups.locator('[data-group=heart]').getAttribute('aria-pressed')==='true')
+    await groups.locator('[data-group=activity]').click()
+    const fillRow = main.locator('[data-special-fillin]').first()
+    check('B 自主活动有记忆补记入口',await waitFor(()=>fillRow.isVisible(),10000))
+    await fillRow.locator('button').click()
+    await waitFor(()=>{fl=app.windows().find(w=>w.url().includes('window=floating'));return !!fl},10000)
     check('B 「去设置」→ 浮窗落到记忆页', await waitFor(async () => (await fl.locator('[data-memory-settings="local"]').count()) > 0, 10000))
 
   } catch (error) {

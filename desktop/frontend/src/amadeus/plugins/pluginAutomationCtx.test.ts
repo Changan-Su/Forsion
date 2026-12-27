@@ -84,6 +84,11 @@ const rule = (over: Partial<Rule> = {}): Rule => ({
   actions: [{ type: 'notify', title: 't' }], ...over,
 })
 
+function writablePreferences() {
+  const prefs = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => prefs.get(k) ?? null, setItem: (k: string, v: string) => prefs.set(k, v) })
+}
+
 beforeEach(() => {
   calls.order = []
   calls.failSwitch = false
@@ -102,6 +107,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   setTanguProbe(null)
 })
 
@@ -309,6 +315,7 @@ describe('宿主重放 ensure', () => {
   })
 
   it('禁用即删记录:禁用后再启用、setup 这次不再 ensure(如插件升级去掉了规则)→ 边沿不把旧规则集发出去', async () => {
+    writablePreferences()
     const { st, fireReady } = readyProbe()
     let first = true
     usePluginStore.setState({ initialized: false, plugins: [], activeIds: [], disabledIds: [], disposers: {} })
@@ -462,6 +469,7 @@ describe('禁用规则的墓碑 / 就绪边沿重放 / 与 ensure 串行', () =>
   })
 
   it('墓碑挂着时用户又把插件启用了 → 墓碑作废,后续边沿不再去关它的规则', async () => {
+    writablePreferences()
     const { st, fireReady } = readyProbe()
     calls.list = [tr('plugin:pc-erp:a', true)]
     ctxOf('pc-erp')
@@ -495,6 +503,7 @@ describe('禁用规则的墓碑 / 就绪边沿重放 / 与 ensure 串行', () =>
   })
 
   it('禁用排队期间用户又启用了 → 串行段里复查活性,不关用户刚开的插件的规则', async () => {
+    writablePreferences()
     setTanguProbe(probe(async () => CFG))
     calls.listOf = derivedList
     let release = (): void => {}

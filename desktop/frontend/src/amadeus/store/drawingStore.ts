@@ -48,6 +48,9 @@ interface DrawStoreState {
   flush(ref: string): Promise<void>
   /** strict is the account-switch barrier: unresolved writes must reject. */
   flushAll(strict?: boolean): Promise<void>
+  /** 把一份画板从内存里放掉(笔记本翻远了的页)。path = 完整的库内路径。还开着、还有没写完的、
+   *  或有笔记按别的引用嵌着它时什么都不做:那些地方手里的条目不会再自己载入。 */
+  release(path: string): void
   /** 改纸张/网格:写 frontmatter,**不碰 Drawing 段**。
    *  收的是**增量**而不是整份快照:面板连点两下(先改纸张、紧接着开网格)时,第二下手里的 settings
    *  还是没落盘的旧值,传整份就会把第一下带回去。增量落在「刚读到的盘面」上合并,两下都留得住。 */
@@ -384,6 +387,25 @@ function scheduleFlush(ref: string): void {
   saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
 }
 
+/** flush 之后还有没写进盘的改动(盘写不了、文件被占着)。 */
+export function drawingUnsaved(ref: string): boolean {
+  ref = identityOf(ref)
+  captureInk(ref)
+  return pendingScene.has(ref) || pendingSettings.has(ref)
+}
+
+const holds = new Map<string, number>()
+/** 有画布挂着这份文件。画布从挂上到注册 applier 之间要等引擎装好,这段时间 release 也不能把它放掉。返回松手。 */
+export function holdDrawing(ref: string): () => void {
+  ref = identityOf(ref)
+  holds.set(ref, (holds.get(ref) ?? 0) + 1)
+  return () => {
+    const left = (holds.get(ref) ?? 1) - 1
+    if (left) holds.set(ref, left)
+    else holds.delete(ref)
+  }
+}
+
 export const useDrawStore = create<DrawStoreState>((set, get) => ({
   entries: {},
   gen: generation,
@@ -478,6 +500,18 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     if (strict && (pendingScene.size || pendingSettings.size)) {
       throw new Error(`Drawing changes could not be saved: ${[...pendingScene.keys()].join(', ')}`)
     }
+  },
+
+  release(path) {
+    const e = get().entries[path]
+    if (!e || e.status === 'loading') return
+    const ref = e.identity ?? path
+    if (holds.has(ref) || appliers.has(ref) || inkDrafts.has(ref) || pendingScene.has(ref) || pendingSettings.has(ref) || saveTimers.has(ref) || writeChain.has(path)) return
+    const keys = Object.entries(get().entries).filter(([, x]) => x === e).map(([key]) => key)
+    if (keys.some((key) => key !== path && key !== ref)) return
+    sceneRevisions.delete(ref)
+    lastSceneJson.delete(ref)
+    set((s) => ({ entries: Object.fromEntries(Object.entries(s.entries).filter(([key]) => !keys.includes(key))) }))
   },
 
   toolsFor(ref) {

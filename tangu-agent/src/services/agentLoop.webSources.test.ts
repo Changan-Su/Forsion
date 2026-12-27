@@ -1,6 +1,7 @@
 /** 搜索来源编号的引擎整链(真 loop + 内存 SQLite):web_search 的结构化来源随 tool_result 事件发出、落进
  * chat_messages.tool_results,而模型那份 tool 消息(本轮与下一轮回放)逐字是「引用锚点头 + 不可信围栏里的 runSearch text」
  * (12-07 #1061 起网页写的标题 / 摘要进 <web_data_随机码>,锚点头留在框外),来源里独有的标题一个字都进不去。 */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,7 +66,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 async function turn(n: number) {

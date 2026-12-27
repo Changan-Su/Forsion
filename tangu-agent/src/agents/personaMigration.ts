@@ -55,7 +55,7 @@ export async function personaPlan({ preview = false } = {}): Promise<PersonaPlan
     const nameEn = a?.nameEn || a?.name || originalEn;
     if (portraits && state && a) {
       const builtin = builtinAgentAvatar(slug);
-      const mime = state.usesBuiltin ? builtin?.mimeType : AVATAR_EXT_MIME[path.extname(a.avatar || '').slice(1).toLowerCase()];
+      const mime = AVATAR_EXT_MIME[path.extname(a.avatar || '').slice(1).toLowerCase()];
       portraits[slug] = {
         currentName: name, currentNameEn: nameEn,
         current: imageUrl(state.displayPortrait, mime), noPortrait: state.noPortrait,
@@ -171,8 +171,9 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
   // personal copy. The stock folder gets only the selected categories.
   // A personal copy has a new slug and cannot resolve the old virtual reference.
   if (portrait?.virtual) {
-    await fs.writeFile(path.join(work,slug+'-personal.webp'),portrait.bytes,{flag:'wx'});
-    custom.avatar = BUILTIN_AVATAR_FILENAME;
+    const ext = a.avatar === 'avatar.jpg' ? 'jpg' : 'webp';
+    await fs.writeFile(path.join(work,`${slug}-personal.${ext}`),portrait.bytes,{flag:'wx'});
+    custom.avatar = a.avatar;
   }
   if (a.shareDefaultMemory) custom.share_default_memory = false;
   if (agentSlugLocalOnly(slug)) delete custom.cloud_sync;
@@ -295,7 +296,9 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
           const staged = path.join(work,'plan.json');
           await atomicWriteText(staged,JSON.stringify(journal));
           // Older engines would publish the personal config without its photo.
-          if ((await fs.readdir(work)).some(file => file.endsWith('-personal.webp'))) journalFile = journalPath(false, true);
+          const files = await fs.readdir(work);
+          if (files.some(file => file.endsWith('-personal.jpg'))) journalFile = journalPath(false, 'jpeg');
+          else if (files.some(file => file.endsWith('-personal.webp'))) journalFile = journalPath(false, true);
           await fs.link(staged,journalFile);
         } catch (e) {
           await fs.rm(work,{force:true,recursive:true});

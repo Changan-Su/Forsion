@@ -31,12 +31,14 @@ import { ChatWebLink } from '../../components/ChatWikiLink'
 import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs, withHumanDeskSlot } from './summaryPrefs'
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
-import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+import { motionSurface, useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
 import { currentPlatform } from '../../services/platform'
+import { tableQuestion } from '../../components/ApprovalCard'
 import { BgRow, PROCESS_CAP } from './BackgroundProcs'
 import { useChangesCard } from './changeTrail'
 import { ChangeScopeSeg, ChangesCardBody } from './ChangesCard'
@@ -299,6 +301,7 @@ function PluginCard({ entry, sessionId, cwd, state, setState, open, onToggle, bo
     let alive = true
     let off: void | (() => void)
     try {
+      motionSurface(el)
       off = entry.mount(el, {
         sessionId,
         cwd,
@@ -404,7 +407,12 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   }, [running])
   useProcessFeed(messages) // 轮询 + 起 / 停进程后立刻刷(和输入卡上方的后台胶囊共用一份)
   const procs = useSessionProcesses(sessionId)
-  const plugins = useSummaryCards()
+  // 插件卡按会话的模式筛:内置模式只拿掉被点名为课题条 / 空会话卡的,插件模式按它的声明筛;声明点名、模式还没登记上(闸关着或还在问引擎)的卡不出(规则见 useModeRender.railPluginCards)
+  const allPlugins = useSummaryCards()
+  const railModeId = useSessionModeId(sessionId)
+  const knownModes = useKnownModeRenders(railModeId)
+  const heldCards = useHeldModeCards()
+  const plugins = useMemo(() => railPluginCards(allPlugins, railModeId, knownModes, heldCards), [allPlugins, railModeId, knownModes, heldCards])
   const [pluginState, setPluginState] = useState<Record<string, { count?: number | null; hidden?: boolean }>>({})
   const patchPlugin = useMemo(() => (key: string, patch: { count?: number | null; hidden?: boolean }) =>
     setPluginState((s) => ({ ...s, [key]: { ...s[key], ...patch } })), [])
@@ -477,7 +485,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
       >
         {teamStatus}
         {elapsed >= 30_000 && <div className="t2-tsum-sub">{t('tsum.elapsed', { t: fmtDur(elapsed) })}</div>}
-        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{toolVerb(act, f.action!, t)}{act.sentence ? null : ` ${act.target}`}</div>}
+        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{act.note || `${toolVerb(act, f.action!, t)}${act.sentence ? '' : ` ${act.target}`}`}</div>}
         {editing && onShowEditing && (
           <button className="t2-tsum-edit" title={`${t('tsum.editingTip')}:${editing.path}`} onClick={() => onShowEditing(editing.path)}>
             <Pencil size={11} />
@@ -495,7 +503,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
         {f.attention.length > 0 && (
           <button className="t2-tsum-attn" onClick={onJumpToAttention}>
             {f.attention[0].kind === 'approval'
-              ? t('tsum.attention.approval', { name: f.attention[0].text })
+              ? t('tsum.attention.approval', { name: f.attention[0].table ? tableQuestion(f.attention[0].table, t as (k: string, v?: Record<string, unknown>) => string, false) : f.attention[0].text })
               : t('tsum.attention.inquiry')}
             {f.attention.length > 1 && <span className="t2-tsum-count">+{f.attention.length - 1}</span>}
           </button>
@@ -636,7 +644,9 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)
-  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
+  const first = knownModes.find(m => m.id === railModeId)?.surround?.rail?.cards?.[0]
+  const lead = sessionId && plugins.find(p => p.key === first)
+  const defaults = [...(lead ? [lead.key] : []), ...BUILTIN, ...(sessionId ? plugins.filter(p => p !== lead).map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
   // 小组件之间的先后只认板上的顺序(拖动写回板),和别的卡的相对位置照旧记在本机
   let wi = 0
   const ordered = orderCards(Object.keys(cards), defaults, withHumanDeskSlot(prefs.order)).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))

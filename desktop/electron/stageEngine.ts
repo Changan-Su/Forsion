@@ -555,7 +555,7 @@ export async function startStageEngine(
       case 'display_file': {
         if (typeof pl.name !== 'string' || !pl.name) break
         const file: Json = { name: pl.name }
-        for (const k of ['mime', 'path', 'dataUrl'] as const) if (typeof pl[k] === 'string') file[k] = pl[k]
+        for (const k of ['mime', 'path', 'dataUrl', 'note'] as const) if (typeof pl[k] === 'string') file[k] = pl[k]
         d.files.push(file)
         break
       }

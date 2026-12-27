@@ -15,6 +15,9 @@ import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { denyFixtureReads } from '../fsPermissions.testutil'
 
+// 每条都重新加载整个 ipc.ts,机器忙时光加载就可能超过缺省的 5 秒。
+vi.setConfig({ testTimeout: 30_000 })
+
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
@@ -31,7 +34,7 @@ vi.mock('../forsionHome', () => ({
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
 vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
-vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine }))
+vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine, pluginAddonPointsEnabled: () => false, pluginAddonDeepEnabled: () => false }))
 
 const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
 let stop: (() => Promise<void>) | undefined
@@ -59,7 +62,7 @@ const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersio
 
 async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
 }
 
@@ -89,6 +92,7 @@ describe('A6 add-on storage', () => {
 
   beforeEach(async () => {
     env.addons = true
+    await installed(BASE.id, BASE)
     await register()
     root = path.join(env.root, 'app-data', 'tangu', 'plugin-data', BASE.id)
     const layer = path.join(root, 'vaults', storageVaultKey(path.join(env.root, 'notes')))
@@ -308,7 +312,8 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   await installed('broken-json', { ...ADDON, id: 'broken-json' })
   await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
   await installed('no-read', { ...ADDON, id: 'no-read' })
-  const plugins = path.join(env.root, 'app-data', 'plugins')
+  // resolvePluginMain passes the physical path to readFile even when the temporary directory is a symlink.
+  const plugins = await fs.realpath(path.join(env.root, 'app-data', 'plugins'))
   const noRead = path.join(plugins, 'no-read', 'manifest.json')
   await fs.chmod(noRead, 0o000)
   // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
@@ -318,15 +323,19 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   const readSpy = vi.spyOn(fs, 'readFile')
   try {
     const p = await list()
-    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    const rawReads = readSpy.mock.calls.map((c) => String(c[0]))
     readSpy.mockRestore()
-    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    // 装载器读入口用 realpath 后的路径(resolvePluginMain),读清单用原路径;macOS 的临时目录 /var 是 /private/var 的软链,两种写法不同。
+    // 两边都 realpath 再比,否则下面的「没读过」恒真。入口文件在盘上,realpath 失败就让测试红。
+    const reads = await Promise.all(rawReads.map((file) => fs.realpath(file).catch(() => file)))
+    const entryOf = (dir: string) => fs.realpath(path.join(plugins, dir, 'main.js'))
+    expect(reads).toContain(await entryOf('flashcards')) // 正对照:探针看得见装载器读入口
     expect(p['broken-json']).toBeUndefined()
-    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(reads).not.toContain(await entryOf('broken-json'))
     expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
     if (unreadable) {
       expect(p['no-read']).toBeUndefined()
-      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(reads).not.toContain(await entryOf('no-read'))
       expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
     } else {
       expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列
@@ -367,7 +376,7 @@ it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展�
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
   stop = runtime.stopSync
   const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
   expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })
@@ -389,6 +398,37 @@ it('③d agent 自建 Space 声明了 extends:开关开不开都拒(apiVersion 1
   expect(p['agent-muse-a']).toMatchObject({ blocked: 'api', code: '' })
   expect(p['agent-muse-b']).toMatchObject({ blocked: 'api', code: '' })
   expect(p['agent-muse-c']).toMatchObject({ code: 'ctx.space = 1' })
+})
+
+it('reads JSON and storage for a loaded Agent Space base and rejects unreadable or blocked sources', async () => {
+  env.addons = true
+  const id = 'agent-sample'
+  const addon = 'sample-addon'
+  const home = path.join(env.root, 'app-data')
+  const space = path.join(home, 'tangu', 'agents', 'sample', 'Space')
+  const manifest = { name: 'Sample', version: '1.0.0', apiVersion: 1 }
+  await write(space, { 'manifest.json': JSON.stringify(manifest), 'main.js': 'void 0' })
+  await installed(addon, { ...ADDON, id: addon, extends: { id } })
+  await write(path.join(home, 'plugins-data'), { [`${id}.json`]: '{"count":2}' })
+  await write(path.join(home, 'tangu', 'plugin-data', id), { 'note.txt': 'sample text' })
+
+  const sources = await list()
+  expect(sources[id]).toMatchObject({ agent: 'sample', code: 'void 0' })
+  expect(sources[addon].blocked).toBeUndefined()
+  const peek = () => invoke('plugins:data-peek', id, addon)
+  const read = () => invoke('plugins:storage', { id, addon, op: 'readText', path: 'note.txt' })
+  await expect(peek()).resolves.toBe('{"count":2}')
+  await expect(read()).resolves.toBe('sample text')
+
+  const file = path.join(space, 'manifest.json')
+  await fs.writeFile(file, JSON.stringify({ ...manifest, extensible: { data: false } }))
+  await expect(read()).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(file, '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+
+  await fs.writeFile(file, JSON.stringify({ ...manifest, main: 'missing.js' }))
+  expect(await invoke('plugins:list')).toContainEqual(expect.objectContaining({ id, blocked: 'invalid' }))
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
 })
 
 it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎那一半的拒', async () => {
@@ -461,4 +501,44 @@ it('⑤ 普通插件:开关开不开,列出来的东西逐字一样', async () =
   const on = await list()
   const strip = (s: ExternalPluginSource) => ({ ...s, devProductId: undefined })
   for (const id of ['flashcards', 'bundle-only', 'plain-dev']) expect(strip(on[id])).toEqual(strip(off[id]))
+})
+
+it.each([false, true])('keeps declarations and diagnoses bad entries in installed and development copies (addons=%s)', async (on) => {
+  env.addons = on
+  const fields = { extensionPoints: [{ name: 'cards', kind: 'data' }, { name: 'Bad', kind: 'mount' }], extensible: false }
+  await installed('sample-base', { ...BASE, ...fields, id: 'sample-base' })
+  await project('sample-dev', { ...BASE, ...fields, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-base', 'sample-dev']) {
+    expect(sources[id].blocked).toBeUndefined()
+    expect(sources[id].code).toBeTruthy()
+    expect(sources[id]).toMatchObject({
+      extensible: false, extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }],
+      extensionPointProblems: [expect.stringContaining('extensionPoints[1].name')],
+    })
+  }
+})
+
+it('checks the selected development copy for JSON and storage reads, including after a manifest read failure', async () => {
+  env.addons = true
+  const id = 'sample-base'
+  await installed(id, { ...BASE, id })
+  await project('sample-dev', { ...BASE, id, extensible: { data: false } }, { 'main.js': 'void 0' })
+  expect((await list())[id]).toMatchObject({ dev: true, extensible: { data: false } })
+  const peek = () => invoke('plugins:data-peek', id, 'sample-addon')
+  await expect(peek()).rejects.toThrow('addon-data-denied: author-closed')
+  await expect(invoke('plugins:storage', { id, addon: 'sample-addon', op: 'list' })).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(path.join(env.root, 'workspace', 'Project', 'sample-dev', 'manifest.json'), '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+})
+
+it('refuses installed and development add-ons missing a required minAppVersion before loading code', async () => {
+  env.addons = true
+  const m = { ...ADDON, extends: { id: 'sample-base', uses: { points: ['toolbar'] } } }
+  await installed('sample-addon', { ...m, id: 'sample-addon' })
+  await project('sample-dev', { ...m, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-addon', 'sample-dev']) {
+    expect(sources[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('minAppVersion') })
+  }
 })

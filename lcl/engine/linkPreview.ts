@@ -138,8 +138,8 @@ function source(): Pick<Session, 'origin' | 'source'> {
   const tab = ws.mainTabs?.find(t => panel ? t.id === panel.id : t.active)
   return { origin: panel?.id ?? tab?.id, source: panel?.title || tab?.title || '' }
 }
-function push(target: OpenTarget, title: string): OpenResult {
-  const s = session ?? { space: useSpaceStore.getState().activeSpaceId, ...source(), entries: [], index: -1 }
+function push(target: OpenTarget, title: string, from?: string): OpenResult {
+  const s = session ?? { space: useSpaceStore.getState().activeSpaceId, ...source(), ...(from ? { source: from } : {}), entries: [], index: -1 }
   const entries = s.entries.slice(0, s.index + 1)
   for (const e of s.entries.slice(entries.length)) e.finish()
   let finish!: () => void
@@ -159,6 +159,10 @@ function push(target: OpenTarget, title: string): OpenResult {
 }
 
 async function place(view: OpenTarget, mode: LinkMode, origin?: string): Promise<OpenResult> {
+  // 卡片上的「当前页」「新标签页」先问视图自己能不能开(会话要回到它自己的 Space,不能带着卡的参数放进当前页)
+  if ((mode === 'current' || mode === 'newTab') && session && getView(view.type)?.openInMain?.(view.params ?? {}, mode)) {
+    return { ok: true, layer: { dock: 'main' }, form: 'main' }
+  }
   const ws = useWorkspace.getState()
   if (mode === 'newWindow') {
     const api = getDetachApi()
@@ -179,9 +183,9 @@ async function place(view: OpenTarget, mode: LinkMode, origin?: string): Promise
   return { ok: true, layer: { dock: 'main' }, form: 'main', leaf, close: () => leaf.close() }
 }
 
-export async function openLinkMode(target: OpenTarget, mode: LinkMode, title: string): Promise<OpenResult> {
+export async function openLinkMode(target: OpenTarget, mode: LinkMode, title: string, from?: string): Promise<OpenResult> {
   const go = (): Promise<OpenResult> | OpenResult => mode === 'preview'
-    ? push(target, title)
+    ? push(target, title, from)
     : place(target, mode, session?.origin ?? source().origin)
   if (session) return leave(go)
   try { return await go() } catch { return unavailable }

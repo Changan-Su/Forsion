@@ -88,7 +88,7 @@ function useCopied(): [string | null, (k: string, url: string) => void] {
 
 function pageTitle(p: string): string {
   const base = String(p || '').replace(/\/+$/, '').split('/').pop() || p
-  return base.replace(/\.(md|fd)$/i, '') || p
+  return base.replace(/\.(md|fd|db)$/i, '') || p
 }
 
 /** 共享行展开后的参与者:改角色、移除、停止共享都就地做,不用回到那一页。 */

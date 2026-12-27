@@ -3,7 +3,7 @@
  *       复现用的是 W-16 原址:协作说明接口少了 content → HumanCollaborationPanel 的 `doc?.content.trim()` 抛错。
  *  5.11 分段控件一种选中态、一种圆角:侧栏胶囊 / LCL 看法胶囊 / Agent 标签条的轨道与滑块圆角相同;暗色下滑块比轨道亮;选中字 = --text。
  *  5.12 Agents 搜索框 32px 胶囊。
- *  5.13 模式菜单每行图标与文字同一列;英文一级没有小标题、「Approval ›」行与「Team mode…」;非本机会话药丸写「任务」(B2);
+ *  5.13 模式菜单每行图标与文字同一列;英文一级没有小标题、「Approval ›」行与「Team…」;非本机会话药丸写「任务」(B2);
  *       上下文浮层不越出输入卡。
  *  5.14 命令面板:没图标的行留空位,所有行文字同一列;同按一对写「⌘⌘」带悬停说明;页脚「Esc」。
  *  前置:npm run build(出 out/)。用法:node scripts/r5-views.check.cjs —— 截图落在最后打印的临时目录(亮 / 暗 / 英文)。 */
@@ -185,7 +185,7 @@ async function run() {
     await openSession('R5 host chat')
     const en = await modeMenu()
     check('5.13 英文一级没有小标题,有「Approval ›」行(B2)', en.sections.length === 0 && en.labels.some((l) => l.startsWith('Approval')), JSON.stringify({ sections: en.sections, labels: en.labels }))
-    check('5.13 英文「Team mode…」', en.labels.some((l) => l === 'Team mode…'), JSON.stringify(en.labels))
+    check('5.13 英文「Team…」', en.labels.some((l) => l === 'Team…'), JSON.stringify(en.labels))
     await shot('5.13-mode-menu-en')
     await win.keyboard.press('Escape'); await win.mouse.click(700, 300); await win.waitForTimeout(200)
     const ctxEn = await ctx()

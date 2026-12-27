@@ -3,6 +3,8 @@
 // "two commits from the same version", "expected null", "file gone"); move the read + compare in front of withPathLock →
 // "two commits from the same version" red; run without withPathLock at all → that one and "a sync write that arrives
 // while the commit holds the lock" red; make saveVersion failures non-fatal → "backup failure writes nothing" red.
+// Negative control (run 2026-12-19): skip the realpath check in commitDocBytes → "a folder symlink inside the vault that
+// leads outside" red (the commit resolves ok and writes the file outside the vault).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -276,6 +278,35 @@ describe('codex review fixes (2026-12-19)', () => {
     expect(await h.disk('real.docx')).toBe('v1')
   })
 
+  it('a folder symlink inside the vault that leads outside: no read, no id, no write, no create (realpath outside = refused)', async () => {
+    const h = await setup()
+    const outside = await tmp('amx-outside-')
+    await fs.writeFile(path.join(outside, 'x.docx'), 'v1')
+    await fs.symlink(outside, path.join(h.root, 'linked'))
+    expect(await h.read('linked/x.docx')).toMatchObject({ ok: false, reason: 'unreadable' })
+    await expect(h.id('linked/x.docx')).rejects.toThrow(/outside the vault/)
+    await expect(h.commit('linked/x.docx', 'x', sha('v1'))).rejects.toThrow(/outside the vault/)
+    await expect(h.commit('linked/new.docx', 'x', null)).rejects.toThrow(/outside the vault/)
+    expect(await fs.readFile(path.join(outside, 'x.docx'), 'utf8')).toBe('v1')
+    await expect(fs.stat(path.join(outside, 'new.docx'))).rejects.toThrow(/ENOENT/)
+  })
+
+  it('resolvesInside: a folder whose name starts with two dots is inside; .. itself is not', async () => {
+    const { resolvesInside } = await import('./docCommit')
+    const root = await tmp('amx-dots-')
+    await fs.mkdir(path.join(root, '..meeting'))
+    expect(await resolvesInside(root, path.join(root, '..meeting', 'a.docx'))).toBe(true)
+    expect(await resolvesInside(root, path.join(root, '..', 'x.docx'))).toBe(false)
+  })
+
+  it('a folder symlink that stays inside the vault still works', async () => {
+    const h = await setup()
+    await h.put('real/a.docx', 'v1')
+    await fs.symlink(path.join(h.root, 'real'), path.join(h.root, 'alias'))
+    expect(await h.read('alias/a.docx')).toMatchObject({ ok: true, version: sha('v1') })
+    expect(await h.commit('alias/a.docx', 'v2', sha('v1'))).toMatchObject({ ok: true })
+  })
+
   it('non-byte payloads over IPC are refused, never written as an empty file', async () => {
     const h = await setup()
     await h.put('a.docx', 'v1')
@@ -500,4 +531,30 @@ describe('document id', () => {
     vi.restoreAllMocks()
     expect(await h.disk('a.docx')).toBe('v1')
   })
+})
+
+it('reads the committed version when a read follows an in-flight save', async () => {
+  const h = await setup()
+  await h.put('a.docx', 'old')
+  const commit = h.commit('a.docx', 'new', sha('old'))
+  const read = h.read('./a.docx')
+  expect(await commit).toMatchObject({ ok: true })
+  expect(await read).toMatchObject({ ok: true, version: sha('new') })
+})
+
+it('does not resolve a queued document read against the next vault', async () => {
+  const h = await setup()
+  await h.put('a.docx', 'old')
+  const other = await tmp('next-vault-')
+  await fs.writeFile(path.join(other, 'a.docx'), 'other')
+  const read = h.read('a.docx')
+  h.vault.setRoot(other)
+  expect(await read).toMatchObject({ ok: false })
+})
+
+it('returns unreadable if a document parent is a file', async () => {
+  const h = await setup()
+  await h.put('file', 'data')
+  // Windows reports ENOENT here, the others ENOTDIR.
+  expect(await h.read('file/a.docx')).toMatchObject({ ok: false, reason: process.platform === 'win32' ? 'missing' : 'unreadable' })
 })

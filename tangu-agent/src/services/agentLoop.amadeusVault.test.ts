@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { settleActivityWrites } from './userActivity.js';
 import { readdirSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -137,7 +138,7 @@ afterEach(async () => {
   closeDb?.();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  await settleActivityWrites(); await rm(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 it('uses the pinned library for the prompt and tool execution after a mid-turn switch', async () => {

@@ -1,3 +1,4 @@
+import { placeOf } from '../tools/builtin/manageWidget.js';
 import { suggestDelegateName } from '../contracts/agentNames.js';
 /**
  * delegate 子代理:在父 run 内开一个独立上下文的小 loop,完整记录保存在关联的隐藏子会话中,
@@ -197,8 +198,9 @@ async function resumedMessages(
   if (estimateMessagesTokens(messages) < compactionThreshold(windowTokens, settings.reserveTokens, settings.thresholdPercent, settings.keepRecentTokens)) return messages;
   const summarized = settings.enabled
     ? await compactWorkingMessages(messages, modelId, parentCtx.appId, parentCtx.signal, { settings, runThinking: thinking as ThinkingLevel, windowTokens, force: true })
-    : { ok: false };
-  if (!summarized.ok) compactContext(messages);
+    : { ok: false, shrunk: false };
+  // 摘要请求缩小过 = 可能只覆盖了较早一段,余下的仍超窗口就照摘要失败那样折叠
+  if (!summarized.ok || (summarized.shrunk && estimateMessagesTokens(messages) >= windowTokens)) compactContext(messages);
   if (estimateMessagesTokens(messages) >= windowTokens) throw new Error('its context no longer fits this model even after compaction. Delegate a new subagent instead.');
   return messages;
 }
@@ -446,6 +448,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     steerHandoff: undefined,
     // A delegated action belongs to the original user turn and needs its own card.
     userConfirmedCall: undefined,
+    approvedChange: undefined,
     subAgentDepth: (parentCtx.subAgentDepth || 0) + 1,
     subAgentGrants: grants,
     // 收起的装备是父代理写在自己工作笔记里的选择,子代理的提示里没有那段笔记,也不该替它少带工具(Codex 10-04)
@@ -681,6 +684,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           ...(skillSlug ? { execAgentSlug: skillSlug } : {}),
           sessionId: parentCtx.sessionId, execMode: parentCtx.execMode, approvalMode: parentCtx.approvalMode, modeSessionId: parentCtx.approvalModeSessionId,
           browserSessionId: subCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
+          widgetPlace: placeOf(subCtx),
           approvalTurnIsCurrent: () => !parentCtx.userTurnSignal?.aborted,
           // 远程污点随父 run(C5):子代理的调用同样钳到远程上限;父 run 中途被远端 steer 染上的也算(runId 即父 run)。
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
@@ -727,6 +731,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           toolCallId: call.id,
           expectSite: decision?.expectSite, // 闸门认定的网站:按这一次的决定给,不从父上下文继承(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
+          approvedChange: decision?.approvedChange,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };
         const r = def

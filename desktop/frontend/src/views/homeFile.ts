@@ -12,17 +12,51 @@ const brief = { kind: 'view', id: 'brief', type: 'muse-brief', w: 12, h: 10 } as
 export type HomeTemplate = 'blank' | 'today' | 'clock' | 'writing' | 'planner' | 'project' | 'muse'
 type Options = { calendar?: boolean; muse?: boolean; project?: string; dbPath?: string; vaultTag?: string }
 
-function workspaceCards(template: Exclude<HomeTemplate, 'muse'>, options: Options): DashboardRecipe['cards'] {
+type Cards = DashboardRecipe['cards']
+const homeCard = (id: string, w: number, h: number, params?: Record<string, string>): Cards[number] =>
+  ({ kind: 'view', id, type: 'home-' + id, w, h, params })
+
+export type Starter = 'today' | 'writing'
+type StarterOptions = { calendar: boolean; muse: boolean }
+type StarterLayout = { cards: (options: StarterOptions) => Cards; frontmatter?: Record<string, unknown> }
+/**
+ * Every layout the app has handed out as a first home, oldest first; the last one is current.
+ * To change a template, append an entry and leave the earlier ones exactly as they are: homes made
+ * before bases were recorded are matched against the first one, and `homeStarter.test.ts` pins the
+ * bytes of each. A card id is its identity across versions, so never reuse an id for another card.
+ * Frontmatter is limited to the cover keys `mergeStarter` knows how to carry over.
+ */
+const starters: Record<Starter, StarterLayout[]> = {
+  today: [{
+    cards: ({ calendar, muse }) => [
+      homeCard('welcome', 12, 2),
+      homeCard('resume', calendar || muse ? 6 : 12, 2),
+      ...(calendar ? [homeCard('week', 6, 2), homeCard('tasks', muse ? 6 : 12, 2)] : []),
+      ...(muse ? [homeCard('brief', 6, 2)] : []),
+      homeCard('recent', 12, 2),
+    ],
+    frontmatter: { cover: inkTide.cover, dashboard_background: { version: 1, ...builtinFraming } },
+  }],
+  writing: [{ cards: () => [homeCard('resume', 12, 3), homeCard('recent', 12, 2)] }],
+}
+export const starterVersion = (template: Starter) => starters[template].length
+
+/** One handed-out layout as file text; the current one unless `version` says otherwise. */
+export function starterText(template: Starter, pageId: string | undefined, options: Options = {}, version = starterVersion(template)) {
+  const { calendar = true, muse = true } = options
+  const layout = starters[template][version - 1]
+  if (!layout) throw Error('Unknown template version')
+  const file = compileDashboardRecipe({ cards: layout.cards({ calendar, muse }) }, { pageId })
+  if (!file.ok) throw Error(file.error)
+  return layout.frontmatter ? setFmExtraOnSource(file.text, layout.frontmatter) : file.text
+}
+
+function workspaceCards(template: Exclude<HomeTemplate, 'muse' | Starter>, options: Options): Cards {
   const { calendar = true, muse = true, dbPath, project } = options
-  const cards: DashboardRecipe['cards'] = []
-  const add = (id: string, w: number, h: number, params?: Record<string, string>) =>
-    cards.push({ kind: 'view', id, type: 'home-' + id, w, h, params })
+  const cards: Cards = []
+  const add = (id: string, w: number, h: number, params?: Record<string, string>) => cards.push(homeCard(id, w, h, params))
   if (template === 'blank') return [{ kind: 'text', id: 'note', md: '', w: 12, h: 3 }]
-  if (template === 'writing') {
-    add('resume', 12, 3)
-    add('recent', 12, 2)
-    return cards
-  } else if (template === 'planner') {
+  if (template === 'planner') {
     if (!calendar) throw Error('Missing calendar')
     add('week', 7, 5)
     add('tasks', 5, 5)
@@ -36,21 +70,13 @@ function workspaceCards(template: Exclude<HomeTemplate, 'muse'>, options: Option
       add('week', width, 3)
     } else add('resume', muse ? 6 : 12, 3)
     if (muse) add('brief', width, 3)
-  } else if (template === 'project') {
+  } else {
     if (!dbPath || !/^[^\r\n]+\.db$/i.test(dbPath)) throw Error('Missing project database')
     add('welcome', 12, 2, { project: project || dbPath.slice(0, -3) })
     add('resume', calendar ? 7 : 12, 3)
     if (calendar) add('tasks', 5, 3)
     cards.push({ kind: 'view', id: 'progress', type: 'amadeus-db', w: muse ? 7 : 12, h: 4, params: { dbPath } })
     if (muse) add('brief', 5, 4)
-  } else {
-    add('welcome', 12, 2)
-    add('resume', calendar || muse ? 6 : 12, 2)
-    if (calendar) {
-      add('week', 6, 2)
-      add('tasks', muse ? 6 : 12, 2)
-    }
-    if (muse) add('brief', 6, 2)
   }
   add('recent', 12, 2)
   return cards
@@ -68,14 +94,11 @@ export async function matchesProjectVault(extra: string, scope: string): Promise
 }
 
 export function homeTemplate(template: HomeTemplate, pageId?: string, options: Options = {}) {
-  const cards: DashboardRecipe['cards'] = template === 'muse' ? [brief] : workspaceCards(template, options)
+  // Seeded once at creation. An absent cover on a saved page may be an intentional removal.
+  if (template === 'today' || template === 'writing') return starterText(template, pageId, options)
+  const cards: Cards = template === 'muse' ? [brief] : workspaceCards(template, options)
   const file = compileDashboardRecipe({ cards }, { pageId })
   if (!file.ok) throw Error(file.error)
-  // Seed once at creation. An absent cover on a saved page may be an intentional removal.
-  if (template === 'today') return setFmExtraOnSource(file.text, {
-    cover: inkTide.cover,
-    dashboard_background: { version: 1, ...builtinFraming },
-  })
   if (template !== 'project') return file.text
   if (!options.vaultTag || !/^[0-9a-f]{64}$/.test(options.vaultTag)) throw Error('Missing project vault')
   return file.text.replace(/^dashboard3:/m, 'home_project_vault: ' + options.vaultTag + '\ndashboard3:')
@@ -86,8 +109,8 @@ export function homeTemplate(template: HomeTemplate, pageId?: string, options: O
 export function originalPlanner(text: string, id: string) {
   if (!id || !text.startsWith('---\namadeus_page: ' + id + '\n') || /^cover:|^dashboard_background:/m.test(text)) return
   const options = { calendar: text.includes('type: home-week'), muse: text.includes('type: home-brief') }
-  const original = compileDashboardRecipe({ cards: workspaceCards('today', options) }, { pageId: id })
-  if (original.ok && original.text === text) return homeTemplate('today', id, options)
+  const first = starterText('today', id, options, 1)
+  if (setFmExtraOnSource(first, { cover: undefined, dashboard_background: undefined }) === text) return first
 }
 
 // Only accept the native grid format we can round-trip without discarding bytes.

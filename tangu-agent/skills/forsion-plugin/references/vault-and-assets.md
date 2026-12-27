@@ -86,7 +86,7 @@ const back = await ctx.app.readBytes?.(`${ctx.app.workFolder()}/models/${file.na
 globalName: 'myPlugin', footer: { js: 'return myPlugin.dispose;' }
 ```
 
-**`ctx.net?.request(url, init)` (`PluginNetApi`, 2026-11-16+, desktop only)**: the main process makes the request, only to hosts listed in manifest `"network": ["api.example.com", "*.cdn.example.com"]`; https on 443 only, private addresses refused, no app cookies, ≤ 10 MB, 30 s default timeout; resolves for any HTTP status, rejects with `err.code` (`net_domain_not_declared`, …). Read [references/network.md](references/network.md) before using it.
+**`ctx.net?.request(url, init)` (`PluginNetApi`, 2026-11-16+, desktop only)**: the main process makes the request, only to hosts listed in manifest `"network": ["api.example.com", "*.cdn.example.com"]`; https on 443 only, private addresses refused, no app cookies, ≤ 10 MB, 30 s default timeout; resolves for any HTTP status, rejects with `err.code` (`net_domain_not_declared`, …). Files over 10 MB go straight into the vault with `ctx.net.download` (2026-12-24+, desktop + local vault). Read [references/network.md](references/network.md) before using it.
 
 ## Vault files and the working folder (updated 2026-10-21)
 

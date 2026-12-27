@@ -161,9 +161,17 @@ Credentials, the relay pairing and sync state live in `data/cloud/` with mode 06
 
 **Note sync**: a Unit has one vault, so it can mirror exactly one account. The first account to sign in binds it, provided the vault is empty (hidden files count as content, only `.DS_Store` does not) or `unit.json` sets `"cloud": { "syncVault": true }`. Existing notes are never uploaded silently. Without a binding, sync goes to a private mirror under `data/cloud`, which the Web UI and the engine do not see; the same applies to any later account, so one account's notes never reach another's cloud. To unbind, stop the Unit and delete `data/cloud/vault-account.json`.
 
+**先问再连笔记**（缺省关）：`"cloud": { "vaultConnect": "ask" }` 打开后，登录不再绑定智库，也不发任何笔记请求。账号主人经中转打开这台 Unit 的网页，在笔记首页或左栏底部点「连接我的笔记」，才绑定并开始双向同步。连接前已有的文件会合进去，同名但内容不同的两份都留着。已经绑定过的智库照常同步。这个字段写了但不认识的值也按 `ask` 处理，这时 `syncVault` 不起作用。`data/cloud/vault-account.json` 读不出来，或者记的是别的账号、别的文件夹时，不同步、不改写，也不让连接。局域网、直连、代管的管理员和网页成员都不能查看或连接。
+
+**Ask before connecting notes** (off by default): with `"cloud": { "vaultConnect": "ask" }`, signing in neither binds the vault nor sends any note request. The account owner opens this Unit's page through the relay and chooses "Connect my notes" on the notes home or at the bottom of the side rail; only then is the vault bound and synced both ways. Files already here are merged in, and where a name matches but the content differs, both copies are kept. A vault that is already bound keeps syncing. An unknown value counts as `ask`, and `syncVault` has no effect while the field is set. If `data/cloud/vault-account.json` cannot be read, or names another account or folder, nothing is synced, rewritten or connected. LAN devices, direct connections, delegated admins and member pages can neither read this state nor connect.
+
 **设备中转**：登录后默认打开，`"cloud": { "relay": false }` 关闭。中转来的请求算另一台设备，不算工作区主人：引擎只放基础档并盖远端标记，不可逆删除只许本机。进程恢复（SIGCONT，或定时器迟到）和网络地址变化时立刻重连并重启同步，不等 45 秒看门狗。目前经中转能用 `/unit`、`/vault`、`/engine` 这些接口。经中转打开网页时，`index.html` 的 `<base>` 按请求深度给相对地址（本机与局域网仍是绝对的 `basePath`），资源能经中转找回这台设备；网页里的登录态由打开它的那一端负责。
 
 **Device relay**: on once signed in; `"cloud": { "relay": false }` turns it off. A relayed request is another device, not the workspace owner: the engine allows only the base tier and marks it as remote, and irreversible deletes stay local. When the process resumes (SIGCONT or a late timer) or the network address changes, the Unit redials and restarts sync at once rather than waiting for the 45-second watchdog. Through the relay the `/unit`, `/vault` and `/engine` interfaces work. A page opened through the relay gets a relative `<base>` in `index.html` that follows the request depth (local and LAN requests keep the absolute `basePath`), so its assets resolve back to this Unit through the relay; signing the page in is up to whoever opens it.
+
+**经中转发起会话**（缺省关）：`"cloud": { "relayedSessions": true }` 打开后，能经中转进入这台 Unit 的人可以新建会话、发消息、起任务。桌面端放开这一档之前会在本机屏幕上问一次；这个开关给没有屏幕、只从中转进的 Unit 用。接口允许清单、远端标记和审批上限照旧，只许本机的操作仍然不放。启动时从 `unit.json` 读一次。
+
+**Relayed sessions** (off by default): with `"cloud": { "relayedSessions": true }`, whoever can reach this Unit through the relay may create sessions, send messages and start tasks. A desktop asks on its own screen before allowing this; the switch is for a Unit that has no screen and is only reached through the relay. The route allow-list, the remote mark and the approval ceiling still apply, and device-only actions stay refused. Read once from `unit.json` at start.
 
 **委托管理员**（缺省关）：`"cloud": { "delegatedAdmin": true }` 打开后，这台 Unit 在中转的能力声明里报 `delegated-admin`，并接收中转签发的操作者声明。带 `role: admin` 声明的中转请求只能管 Agent：名册与人设、建 / 改 / 删、头像、按 Agent 启停技能、查看与删除 Agent 日程，加上网页外壳的几条只读接口与静态资源；其余一律 403（GET 也算），包括新建或修改日程（到点无人值守地运行）、会话与消息、记忆、笔记库、Hooks、MCP、审批规则、插件、`/unit/config` 的写和同步。改 Agent 的审批档照本机引擎的远端审批上限（引擎配置 `remote.maxApprovalMode`，缺省 `auto-edit`）钳，`custom` 不收。每次写在 Unit 的日志里留一行 `delegated admin write`（操作者、方法、路径、结果码、时刻，不含请求体）。开关只在启动时读；关着时操作者声明一律无视，中转请求照上面的普通档走。
 
@@ -269,6 +277,10 @@ npx vitest run electron/unitCli.test.ts
 `node unit/verify-local.mjs --qbird /absolute/path/bluebird` verifies the built release in a temporary directory, including installation, real local notes, plugin and engine lifecycle, and restart persistence. It needs no commercial backend or database. `--serve` retains an isolated preview. Use a Node runtime matching the package's native modules; `UNIT_SQLITE_PACKAGE` can select the same locked SQLite version built for the target ABI.
 
 
+`scripts/unit-boot-stall/bench.sh` 在 1 核、320 MB 的容器里跑一台真实 Unit，配一份生成的 821 个文件的笔记库，量页面经中转加载的时间、主进程占用；`verify` 子命令逐文件核对同步结果。用法见脚本开头。
+
+`scripts/unit-boot-stall/bench.sh` runs a real Unit on 1 core and 320 MB with a generated 821-file vault. It measures page loads through the relay and main-process load; the `verify` command compares every synced file. Usage is at the top of the script.
+
 ## 管理 MCP 与 Unit 运维任务
 
 Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`unit_operation_get`、`unit_plugin_action`、`unit_update`。
@@ -330,6 +342,36 @@ received; 413 beyond it), one upload at a time (409). Extraction refuses links a
 entries, paths that differ only in case or Unicode form, a file and a folder of one name, ZIP64 / multi-part / trailing data, more than 60,000
 entries or more than 1 GiB expanded; the result is staged exactly like CLI `stage`. 201 `{ releaseId, pluginId, version, sha256, signature }`,
 where `signature` is the verdict `GET /releases` reports. Nothing is kept when a step fails. Installing it is a separate operation.
+
+### 从原包生成成员网页模块 / Package a member module
+
+```sh
+node main.mjs package-ui /path/to/signed-package /path/to/output --work-folder
+```
+
+发布者用同一份已签名的目录分别执行 `stage` 和 `package-ui`。后者输出以网页摘要命名的脚本和描述网页接口、完整 Space 集合及目录权限的 `profile`。两次输出的包摘要须一致。将脚本交给受信网页分发服务，经逐版审核后在版本记录中保留原始 `profile`、包摘要和网页摘要。生成文件不会授予执行权限。安装时 Unit 验证暂存包签名，按原入口和布局重新生成网页摘要并核对批准记录。
+
+新版原包安装和升级时，从 `packageDigests` 选出与商店核准的 ft1 一致的值，作为发布记录的 `packageDigest`。候选值仅区分商店包是否已带根目录的 SIGNATURE。发布者须在暂存前完成签名。旧记录缺少摘要时，保留已有安装，重新审核原包并补齐发布记录后才能新装或升级。按商品 ID、清单 ID 和版本匹配，不按安装目录名匹配。无法核对时不提供安装或升级。没有 Space 的插件使用空数组，变更后刷新加载新版本。
+
+省略 `--work-folder` 时不授予目录权限。启用该选项需要已发布且支持成员文件操作的 Amadeus 运行时，成员还须能访问 Amadeus 空间。成员页使用固定目录，保留桌面端自定义设置。此接口只读写成员本人 `Plugins/<id>/` 下的 Markdown、JSON 和纯文本，单文件上限 1 MiB，请求另受传输大小限制。更新已有文件前须先读取，成功写入会消耗这次读取的版本。发生文件冲突、切换版本或停用后，请先复制草稿，再重新加载页面。含后端、未核准的特权能力或未支持依赖的包不能通过此命令启用。
+
+Publishers run `stage` and `package-ui` on the same signed directory. The latter writes a digest-named script and prints a `profile` with the API version, complete Space set and folder access. Match the package digests. Give the script to the trusted Web distributor and retain the profile and both digests in the approved release record. Packaging grants no execution rights. At installation the Unit checks the staged signature and reproduces the approved module digest from the entry and layouts.
+
+For a new installation or update, set the release record’s `packageDigest` to the value in `packageDigests` matching the approved store ft1. The candidates account for a root SIGNATURE added by the publisher before staging. Existing installs keep their pins. Reapprove an older package and supply the missing digest before enabling new installs or updates. Match the store item ID, manifest ID and version independently of the installation folder. Unknown identity blocks installation and updates. Use an empty Space list for contributions without a Space. Reload to load a new generation.
+
+Omitting `--work-folder` grants no directory access. Enabling it requires a published Amadeus runtime with member file support and member access to the Amadeus Space. The member page uses a fixed folder and leaves desktop preferences intact. The interface covers Markdown, JSON and plain text under the member’s own `Plugins/<id>/` directory, up to 1 MiB per file, subject to transport limits. Read existing files before updating them. Each successful write consumes the read revision. Copy any drafts and reload after file conflicts, version changes or deactivation. Packages with backends, unapproved capabilities or unsupported dependencies are ineligible.
+
+**中断后如何继续**　支持 `memberRecovery` 的成员页会为每次工作文件写入分配请求 ID。Unit 在写入前核对权限和文件版本，记录待写内容。每位成员的每个插件版本代次独立保存一份待写记录和最近 64 条回执。回包丢失时，页面凭同一 ID 查询。重新打开插件首次访问工作目录时，宿主会在当前授权下核对待写文件。内容已经一致时只补回执，基线仍匹配时才续写。遇到冲突或记录损坏，宿主停止写入，保留现场。请先另存草稿，再请管理员在停止 Unit 并备份成员目录后核对工作文件和成员目录下的 `work-<plugin>.<generation>.json`。不要跨代次搬用记录。
+
+宿主只恢复已收到的单个文件。多次调用之间没有共同提交点，宿主不会回滚已保存的文件，也不会推断后续调用。Windows 支持文件刷盘，但 Node 在该平台不支持目录刷盘。
+
+**内置日历与待办**　成员页只接受 `desktop/shared/memberCores.ts` 中核准的版本。发布前依据桌面锁文件核对官方包，在受信环境用同一打包函数复算网页摘要，复核能力和全部入口，再更新批准记录。日历包无需 `--work-folder`。日历和待办共用成员目录下的 `CALENDAR.db`，更新时按版本核对。此授权不允许写任意笔记数据库。
+
+**Interrupted writes**  Member pages that support `memberRecovery` assign a request ID to each work file write. The Unit checks access and file revisions before recording the pending change. Each member, plugin and generation has a separate journal with one pending write and up to 64 recent receipts. After a lost reply, the page queries the same ID. On first folder access after reopening the plugin, the host checks the pending file under current permissions. It confirms identical contents or resumes against the original baseline. Conflicts and damaged journals stop writes. Save drafts separately. An administrator should stop the Unit and back up the member directory before comparing the file and its `work-<plugin>.<generation>.json` journal. Keep journals with their original generation.
+
+Recovery covers individual submitted files. Separate calls have no common commit point. The host neither rolls back completed files nor guesses future requests. File sync is available on Windows, but Node cannot sync directories there.
+
+**Built-in Calendar and ToDo**  Only versions approved in `desktop/shared/memberCores.ts` qualify. Verify the official package against the desktop lockfile, reproduce the module digest with the same packager in a trusted environment and review capabilities and all entry points before updating approval. Omit `--work-folder`. Both Spaces share the member's own version-checked `CALENDAR.db`. This grant does not allow arbitrary note database writes.
 
 ### 远程安装 / 卸载与签名
 

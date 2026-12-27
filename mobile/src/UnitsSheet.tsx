@@ -154,7 +154,7 @@ registerMessages({
   'unitm.callerUnsupported': { zh: '服务器版本过旧，暂不支持从手机运行', en: 'The server is too old to run from a phone' },
   'unitm.network': { zh: '暂时连不上 Forsion，请检查网络后重试', en: "Can't reach Forsion right now. Check your connection and try again" },
   'unitm.signedOut': { zh: '登录已失效，请重新登录后再试', en: 'Your sign-in has expired. Sign in again and retry' },
-  'unitm.nativeOnly': { zh: '仅在 Forsion 安卓 App 中可用', en: 'Only available in the Forsion Android app' },
+  'unitm.nativeOnly': { zh: '仅在 Forsion 手机 App 中可用', en: 'Only available in the Forsion mobile app' },
   'unitm.vault': { zh: '智库', en: 'Vault' },
   'unitm.vaultLocalDesc': { zh: '笔记存在这台手机上', en: 'Notes are stored on this phone' },
   'unitm.vaultCloudDesc': { zh: '笔记存在云端，各设备都能打开', en: 'Notes are stored in the cloud for all your devices' },
@@ -172,7 +172,17 @@ registerMessages({
 
 export const useUnitsSheet = create<{ open: boolean; setOpen: (v: boolean) => void }>((set) => ({
   open: false,
-  setOpen: (v) => set({ open: v }),
+  setOpen: (v) => {
+    // The native title button never takes WebView focus. Returning to the search
+    // input on dismissal reopens the IME and consumes the next system Back.
+    if (v && typeof document !== 'undefined') {
+      const active = document.activeElement
+      if (active?.matches('.amx-panel--inlist .amx-search-box input')) {
+        active.closest('.amx-panel--inlist')?.querySelector<HTMLElement>('.amx-panel-back')?.focus({ preventScroll: true })
+      }
+    }
+    set({ open: v })
+  },
 }))
 
 /** 左抽屉底部常驻入口(设置钮左侧,mobileFoot;曾住「⋯」菜单被用户报太隐蔽 2026-08-30)。

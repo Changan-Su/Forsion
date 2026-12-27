@@ -123,3 +123,8 @@
 .dash-viewcard[data-widget-face=metric] .hc[data-card=tasks] header small {
   grid-row: 2; margin: 0; font-size: var(--ui-font-display); color: var(--text);
 }
+
+.brief-source { align-self: flex-start; flex: none; max-width: 100%; color: var(--text); background: var(--bg-card); font: inherit; }
+.brief-full { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.brief-full > :last-child { min-height: 0; flex: 1; }
+.hc[data-card=brief] header img { border-radius: 50%; object-fit: cover; }

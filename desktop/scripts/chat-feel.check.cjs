@@ -233,25 +233,19 @@ async function main() {
     r.check('7b data-motion="enter" 挂上即入场', auto.enter.includes('ui-enter'), JSON.stringify(auto.enter))
     r.check('7c 原生 <dialog> 打开:命令面板那档进场', auto.dialog.includes('ui-menu-enter'), JSON.stringify(auto.dialog))
 
-    // ── 8. 侧栏「已归档」展开与会话分组同一个折叠动效(AnimatedCollapse) ──
-    const archived = win.locator('.t2s-archived-toggle').first()
+    // ── 8. 侧栏末行「已归档」:开成 Space 浮层(12-19 方案 D),再点一次收起 ──
+    const archived = win.locator('.t2s-archived-row').first()
     if (await archived.count()) {
       await archived.click()
-      const mid = await win.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
-        const wrap = document.querySelector('.t2s-archived-toggle')?.nextElementSibling
-        res(wrap ? { h: wrap.getBoundingClientRect().height, full: wrap.scrollHeight, overflow: getComputedStyle(wrap).overflow } : null)
-      }))))
-      r.check('8a 点「已归档」:列表从 0 长出来(不是一下子出现)', !!mid && mid.overflow === 'hidden' && mid.h < mid.full, JSON.stringify(mid))
+      await win.waitForSelector('.lcl-float[data-archived-float] .arv', { timeout: 3000 }).catch(() => null)
+      const open = await win.evaluate(() => { const f = document.querySelector('.lcl-float[data-archived-float]'); return f ? { w: Math.round(f.getBoundingClientRect().width), rows: f.querySelectorAll('.arv-row').length } : null })
+      r.check('8a 点「已归档」:居中浮层打开、列出已归档会话', !!open && open.w > 300 && open.rows > 0, JSON.stringify(open))
       await sleep(400)
-      const settled = await win.evaluate(() => { const w = document.querySelector('.t2s-archived-toggle')?.nextElementSibling; return w ? getComputedStyle(w).overflow : null })
-      r.check('8b 长完就不再裁切(拖动落点线探出行外也看得见)', settled === 'visible', String(settled))
       await win.screenshot({ path: path.join(dir, 'sidebar-archived.png') })
       await archived.click()
-      const closing = await win.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
-        const w = document.querySelector('.t2s-archived-toggle')?.nextElementSibling
-        res(w ? { h: w.getBoundingClientRect().height, overflow: getComputedStyle(w).overflow } : null)
-      }))))
-      r.check('8c 收起途中照样裁切(不往下溢出)', !!closing && closing.overflow === 'hidden' && closing.h > 0, JSON.stringify(closing))
+      await sleep(500)
+      const gone = await win.evaluate(() => !document.querySelector('.lcl-float[data-archived-float]'))
+      r.check('8b 再点一次那一行:浮层收起', gone, String(gone))
     } else r.note('8 跳过', '夹具里没有已归档会话')
     r.note('截图', dir)
   } finally {

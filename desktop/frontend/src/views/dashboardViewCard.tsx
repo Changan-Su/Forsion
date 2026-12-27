@@ -55,7 +55,8 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, frame, onC
   const target = fullViewFor(source)
   const canEmbed = target && getView(target)?.embeddable && !EMBED_DENY.has(target)
   const full = !!canEmbed && (face === 'full' || face === 'list')
-  const type = full ? embeddedType(opts, true) : source
+  // A full Agent brief still needs its source selector. Only Muse uses the Muse workspace.
+  const type = full && source !== 'home-brief' ? embeddedType(opts, true) : source
   const [, force] = useState(0)
   // 插件视图可能晚于本卡片注册(插件在运行期 registerView)→ 订阅注册表,否则永远停在「不可用」。
   useEffect(() => subscribeViews(() => force((n) => n + 1)), [])
@@ -69,8 +70,9 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, frame, onC
     const { type: _t, ...rest } = JSON.parse(optsKey) as Record<string, string>
     if (fullViewFor(_t)) delete rest.dashMode
     if (_t === 'home-tasks' && !rest.view) rest.view = defaultTaskView(_t, opts.dashMode)
+    if (_t === 'home-brief') return { ...rest, briefCard: JSON.stringify([dashPath, blockId]), briefFull: full }
     return rest as Record<string, unknown>
-  }, [optsKey, opts.dashMode])
+  }, [optsKey, opts.dashMode, dashPath, blockId, full])
 
   const live = useRef({ type, full, mode })
   live.current = { type, full, mode }

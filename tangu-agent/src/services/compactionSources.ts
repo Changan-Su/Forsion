@@ -1,3 +1,4 @@
+import { BACKGROUND_UPDATE_HEADERS } from '../contracts/approvalQueue.js';
 import { autoResumeMarker, interruptedNoticeMarker, INTERRUPT_REASONS, LENGTH_RESUME_CHECK, turnResumeMarker } from '../contracts/turnResume.js';
 import type { ChatMessage } from '../core/types.js';
 
@@ -50,7 +51,7 @@ function legacyProducer(content: ChatMessage['content'], persisted: boolean): Me
     content.startsWith(`<${tag}>\n${header}`) && content.endsWith(`\n</${tag}>`);
   if (envelope('approval_update', 'The user has decided on tool calls that were waiting for approval:\n\n[')) return 'approval';
   if (envelope('inquiry_update', 'Questions you asked with ask_user now have an answer:\n\n[')) return 'inquiry';
-  if (envelope('background_update', 'Commands that were moved to the background when the user sent a message have ended:\n\n[')) return 'background';
+  if (Object.values(BACKGROUND_UPDATE_HEADERS).some(header => envelope('background_update', `${header}\n\n[`))) return 'background';
   // These reminders are never standalone persisted user rows. Replayed runtime
   // snapshots carry explicit evidence, and live snapshots share their source id.
   if (!persisted) {

@@ -5,6 +5,14 @@ import { builtinCover, builtinFraming } from '../amadeus/chrome/builtinCovers'
 export type Fit = 'contain' | 'cover' | 'crop'
 const pct = (n: unknown, fallback: number, min = 0, max = 100) =>
   typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.min(n, max)) : fallback
+
+/** 页面背景必须有自己的 v1 配置，普通笔记的 cover 只是 Banner。 */
+export function hasExplicitBackground(extra: string): boolean {
+  const value = parseFmObject(extra).dashboard_background
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return (value as Record<string, unknown>).version === 1
+}
+
 export function readBackground(extra: string) {
   const fm = parseFmObject(extra)
   const value = fm.dashboard_background

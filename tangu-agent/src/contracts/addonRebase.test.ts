@@ -98,6 +98,22 @@ describe('buildAddonRebasePrompt:英文、外来文字关不掉围栏', () => {
     expect(p).toContain('Do not call plugin_sandbox')
     expect(p).toContain('Do not run shell commands at all')
   })
+  it('sends point and replacement changes as data and keeps deep confirmation with the user', () => {
+    const from = { kind: 'data' as const, name: 'items', version: 1 }
+    const to = { ...from, version: 2 }
+    const prompt = buildAddonRebasePrompt({
+      ...input, deep: true, reason: 'confirm', mismatched: [h('replace', 'export')],
+      bases: [{ ...input.bases[0], entryHash: 'a'.repeat(64), replaceCommands: ['export'],
+        surface: { points: { added: [to], removed: [from], changed: [{ from, to }] }, replace: { added: [], removed: ['export'] } } }],
+    })
+    expect(prompt).toContain('Never confirm a deep change or reuse a store review')
+    expect(prompt).toContain('Preserve required hooks')
+    expect(prompt).toContain('Work only in this folder')
+    const body = JSON.parse(prompt.split('<material-abc123>\n')[1].split('\n</material-abc123>')[0])
+    expect(body.bases[0]).toMatchObject({ replaceCommands: ['export'], entryHash: 'a'.repeat(64),
+      surfaceChanges: { points: { changed: [{ from, to }] }, replace: { removed: ['export'] } } })
+    expect(body.notMatching[0]).toMatchObject({ kind: 'replace', target: 'export', optional: false })
+  })
   it('围栏名不合规时换成合规的', () => {
     const p = buildAddonRebasePrompt({ ...input, fence: '<x>' })
     expect(p).toMatch(/<material-x[a-z0-9]+>/)
@@ -127,4 +143,19 @@ describe('parseAddonRebaseResult', () => {
     expect(parseAddonRebaseResult(`\`Result: cannot adapt - ${'y'.repeat(400)}\``)).toEqual({ outcome: 'cannot', text: 'y'.repeat(300) })
     expect(parseAddonRebaseResult(`Result: adapted - ${'z'.repeat(301)}`)).toEqual({ outcome: 'adapted', text: 'z'.repeat(300) })
   })
+})
+
+it('matches repeated hooks by required count regardless of registration order', () => {
+  const required = h('command-after', 'export')
+  const optional = { ...required, optional: true }
+  for (const hooks of [[optional, required], [required, optional], [required, required]]) {
+    expect(compareAddonRebase(side([required, optional]), side(hooks)).demoted).toEqual([])
+  }
+  expect(compareAddonRebase(side([required, optional]), side([optional, optional])).demoted).toHaveLength(1)
+})
+it('matches stable hook identities before comparing counts', () => {
+  const first = { ...h('point', 'tools'), stableId: 'one' }
+  const second = { ...h('point', 'tools', true), stableId: 'two' }
+  const r = compareAddonRebase(side([first, second]), side([{ ...first, optional: true }, { ...second, optional: false }]))
+  expect(r.demoted).toEqual([{ ...first, optional: true }])
 })

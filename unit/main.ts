@@ -1,17 +1,18 @@
 import { memberRuntime } from './memberRuntime'
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { startBasicUnit, type UnitConfig, type PluginInstallation } from './host'
-import { readConfig, writeConfig, installations } from './config'
+import { readConfigSnapshot, writeConfig, installations } from './config'
 import { readPackage, validId } from './packages'
 import { localOwnerToken } from './localWorkspace'
 import { installPackage } from './install'
 import { migrateBackend } from './backendRunner'
 import { sendControl, startControl, unitIsOffline, type ControlCommand } from './control'
 import desktop from '../desktop/package.json'
-import { stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
+import { memberPackageDigests, packageMemberUi } from './memberPackage'
+import { packageDigest, stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
 import type { ManagementCommand } from './management'
 import { OperationError } from './errors'
 import { acquireRunLock, releaseRunLock } from './runLock'
@@ -21,7 +22,7 @@ const args = process.argv.slice(2)
 const referenceFlag = args.indexOf('--reference')
 const reference = referenceFlag >= 0
 if (reference) args.splice(referenceFlag, 1)
-const commands = ['init', 'install', 'stage', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
+const commands = ['init', 'install', 'stage', 'package-ui', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
 const action = commands.includes(args[0]) ? args.shift()! : 'run'
 const configArgument = args.shift()
 const file = resolve(configArgument || (action === 'init' ? 'forsion-unit' : 'unit.json'))
@@ -33,6 +34,20 @@ async function findInstallation(config: UnitConfig, id?: string) {
 }
 async function run() {
   if (reference && action !== 'install' && action !== 'update') throw new Error('--reference applies to install and update')
+  if (action === 'package-ui') {
+    if (!configArgument?.trim() || !args[0]?.trim() || args.length > 2 || (args.length === 2 && args[1] !== '--work-folder'))
+      throw Error('Usage: node main.mjs package-ui <signed-package> <output-dir> [--work-folder]')
+    const pack = await readPackage(file, desktop.version)
+    const { source, profile, webDigest } = packageMemberUi(pack, args[1] === '--work-folder')
+    const unitDigest = await packageDigest(file)
+    const packageDigests = await memberPackageDigests(file)
+    if (!packageDigests.length) throw Error('Unknown package tree')
+    const dest = resolve(args[0])
+    await mkdir(dest, { recursive: true })
+    await writeFile(resolve(dest, webDigest + '.js'), source, { flag: 'wx' })
+    print({ plugin: pack.manifest.id, version: pack.manifest.version, unitDigest, webDigest, profile, packageDigests })
+    return
+  }
   if (action === 'update') {
     if (!configArgument?.trim() || args.length !== 2 || args.some((arg) => !arg.trim())) {
       throw new Error('Usage: node main.mjs update <unit.json> <plugin-id> <package-path> [--reference]')
@@ -57,7 +72,7 @@ async function run() {
     print({ config: path, instanceId: config.instanceId }); return
   }
   if (action === 'install') { if (!args[0]) throw new Error('A plugin package directory is required'); print(await installPackage(file, resolve(args[0]), { reference })); return }
-  const config = await readConfig(file)
+  const { config, original } = await readConfigSnapshot(file)
   config.workerFile ||= resolve(dist, 'backendWorker.mjs')
   if (action === 'stage') { print(await stageRelease(config.dataDir!, resolve(args[0]), config.version)); return }
   if (action === 'update') {
@@ -89,7 +104,7 @@ async function run() {
       print({ running: false, instanceId: config.instanceId, plugins: await Promise.all(installations(config).map(async (p) => ({ id: (await readPackage(p.path)).manifest.id, enabled: p.enabled !== false }))) }); return
     }
     const entry = await findInstallation(config, args[0])
-    if (action === 'enable' || action === 'disable') { entry.enabled = action === 'enable'; await writeConfig(file, config); print({ id: args[0], enabled: entry.enabled }); return }
+    if (action === 'enable' || action === 'disable') { entry.enabled = action === 'enable'; await writeConfig(file, config, original); print({ id: args[0], enabled: entry.enabled }); return }
     if (action === 'restart') throw new Error('Unit is not running')
     const pack = await readPackage(entry.path, config.version)
     if (!pack.backendEntry) throw new Error('Plugin has no backend migration')

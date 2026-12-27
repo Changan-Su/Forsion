@@ -64,7 +64,8 @@ export function ConfirmDialog({
   message?: string
   confirmLabel?: string
   danger?: boolean
-  onConfirm: () => void
+  /** event = 按下确认按钮的那个点击;安卓原生半屏确认没有它。要分清真人和脚本点击的调用方用它核对。 */
+  onConfirm: (event?: Event) => void
   onClose: () => void
   /** 正文与按钮之间的附加内容(如移除确认里的「同时删除相关文件」勾选项)。 */
   children?: ReactNode
@@ -100,8 +101,8 @@ export function ConfirmDialog({
           className="dialog-btn"
           data-danger={danger || undefined}
           data-primary={!danger || undefined}
-          onClick={() => {
-            onConfirm()
+          onClick={(e) => {
+            onConfirm(e.nativeEvent)
             onClose()
           }}
         >

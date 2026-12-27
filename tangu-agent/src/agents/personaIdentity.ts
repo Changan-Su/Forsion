@@ -3,12 +3,23 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { agentsDir } from '../core/tanguHome.js';
 import { readBuiltinCurrent, readBuiltinBaseline, isStockText, type BuiltinTextField } from './builtinBaseline.js';
-import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, isLegacyBuiltinAvatar } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, isLegacyBuiltinAvatar, legacyAgentAvatar } from './builtinAvatars.js';
 import type { IdentityField } from '../contracts/personaMigration.js';
 import type { NormalAgentDef } from './agentRegistry.js';
 
 const norm = (s = '') => s.trim().replace(/\r\n/g, '\n');
 
+function hasPresetName(a: NormalAgentDef, stock: NormalAgentDef) {
+  return [stock.name, stock.nameZh, stock.nameEn].includes(a.name) &&
+    (a.nameZh || '') === (stock.nameZh || '') && (a.nameEn || '') === (stock.nameEn || '');
+}
+
+// Older automatic updates changed the texts without saving a new avatar
+// reference. Match the running preset exactly for those installations.
+export function hasCurrentPersona(a: NormalAgentDef, stock: NormalAgentDef) {
+  return hasPresetName(a, stock) && norm(a.description) === norm(stock.description) &&
+    norm(a.systemPrompt) === norm(stock.systemPrompt) && norm(a.soul) === norm(stock.soul);
+}
 
 export async function exists(file: string): Promise<boolean> {
   try {
@@ -27,8 +38,9 @@ export async function personaPortrait(a: NormalAgentDef) {
   await exists(lib);
   const file = path.join(lib, filename);
   if (await exists(file)) return { bytes: await fs.readFile(file), virtual: false };
-  const stock = builtinAgentAvatar(a.slug);
-  if (stock && (a.avatar === BUILTIN_AVATAR_FILENAME || a.avatar === 'avatar.jpg')) return { bytes: stock.data, virtual: true };
+  const stock = a.avatar === BUILTIN_AVATAR_FILENAME ? builtinAgentAvatar(a.slug)
+    : a.avatar === 'avatar.jpg' ? await legacyAgentAvatar(a.slug) : null;
+  if (stock) return { bytes: stock.data, virtual: true };
   throw new Error('Missing portrait');
 }
 
@@ -42,8 +54,7 @@ export async function identity(a: NormalAgentDef, stock: NormalAgentDef) {
   const portrait = await personaPortrait(a);
   const bytes = portrait?.bytes;
   const legacy = a.avatar === 'avatar.jpg' && bytes && isLegacyBuiltinAvatar(a.slug, bytes);
-  const named = ![stock.name,stock.nameZh,stock.nameEn].includes(a.name) ||
-    (a.nameZh || '') !== (stock.nameZh || '') || (a.nameEn || '') !== (stock.nameEn || '');
+  const named = !hasPresetName(a, stock);
   const base = await readBuiltinBaseline(dir);
   if (base.state === 'unknown') throw new Error('Unknown baseline');
   const edited = (field: BuiltinTextField) => {
@@ -58,9 +69,7 @@ export async function identity(a: NormalAgentDef, stock: NormalAgentDef) {
     if (edited(field)) changed.push(field);
   }
   const hash = createHash('sha256').update(current.raw).update(current.current.soul).update(bytes || '').update(String(removed)).digest('hex');
-  // Mirror readAgentAvatar for shipped JPEGs without changing the bytes used
-  // for migration or the checksum. An explicit upload uses a different name.
-  const displayPortrait = removed ? undefined : legacy ? photo : bytes;
-  return { named, custom: changed.length > 0, changed, hash, displayPortrait,
-    usesBuiltin: !!(legacy || portrait?.virtual), noPortrait: removed || !a.avatar };
+  // The review and the personal copy both use the previous identity's image.
+  return { named, custom: changed.length > 0, changed, hash,
+    displayPortrait: removed ? undefined : bytes, noPortrait: removed || !a.avatar };
 }

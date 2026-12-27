@@ -188,14 +188,14 @@ describe('desktop appearance persistence and OS icon', () => {
     mock.packaged = true
     ;(process as any).resourcesPath = mock.dir
     for (const role of [{ pluginSandbox: false, folderUnitId: '00000000-0000-4000-8000-000000000001' }, { pluginSandbox: true, folderUnitId: null }]) {
-      setHostRole(role)
+      setHostRole({ orgUnit: false, ...role })
       try {
         await registerStartupAppearance(() => true)
         await update({ icon: asset })
         await new Promise((r) => setTimeout(r, 20))
         expect(mock.keepMac).not.toHaveBeenCalled()
         expect(mock.dock).toHaveBeenCalled() // 这一份自己的 Dock 图标照换
-      } finally { setHostRole({ pluginSandbox: false, folderUnitId: null }) }
+      } finally { setHostRole({ pluginSandbox: false, folderUnitId: null, orgUnit: false }) }
     }
   })
   it('recovers a damaged startup file without blocking application startup', async () => {

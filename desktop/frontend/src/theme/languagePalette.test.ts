@@ -13,7 +13,7 @@ describe('design language palette (Genesis 2.0)', () => {
 
   it('only bundled languages carry a palette; disk / store manifests are ignored even with a valid id', () => {
     expect(languagePalette('genesis-2')).toBe('genesis2')
-    expect(languagePalette('lovable')).toBeUndefined()
+    expect(languagePalette('soft')).toBeUndefined()
     expect(languagePalette('missing')).toBeUndefined()
     mergeDiskThemes([
       { id: 'evil', manifest: { id: 'evil', palette: 'nope;color:red' }, css: '' },
@@ -28,29 +28,29 @@ describe('design language palette (Genesis 2.0)', () => {
   })
 
   it('switching in applies the palette; switching back restores what the user had', () => {
-    const into = paletteForLanguageSwitch('lovable', 'genesis-2', 'coral', 'sage')
+    const into = paletteForLanguageSwitch('soft', 'genesis-2', 'coral', 'sage')
     expect(into).toEqual({ skin: 'genesis2', bg: 'genesis2' })
-    expect(paletteForLanguageSwitch('genesis-2', 'lovable', into.skin, into.bg)).toEqual({ skin: 'coral', bg: 'sage' })
+    expect(paletteForLanguageSwitch('genesis-2', 'soft', into.skin, into.bg)).toEqual({ skin: 'coral', bg: 'sage' })
     // 用过一次就清掉:再换一次不会拿旧值
     expect(paletteForLanguageSwitch('genesis-2', 'soft', 'genesis2', 'genesis2')).toEqual({ skin: 'genesis2', bg: 'genesis2' })
   })
 
   it('a palette the user changed while on the language is kept, and the stale stash is dropped', () => {
-    paletteForLanguageSwitch('lovable', 'genesis-2', 'cream', 'cream')
-    expect(paletteForLanguageSwitch('genesis-2', 'lovable', 'teal', 'genesis2')).toEqual({ skin: 'teal', bg: 'genesis2' })
+    paletteForLanguageSwitch('soft', 'genesis-2', 'cream', 'cream')
+    expect(paletteForLanguageSwitch('genesis-2', 'soft', 'teal', 'genesis2')).toEqual({ skin: 'teal', bg: 'genesis2' })
     expect(localStorage.getItem('forsion_theme_palette_before_lang')).toBeNull()
   })
 
   it('same language, or no stash (user already sat on the palette), changes nothing', () => {
     expect(paletteForLanguageSwitch('genesis-2', 'genesis-2', 'teal', 'teal')).toEqual({ skin: 'teal', bg: 'teal' })
-    paletteForLanguageSwitch('lovable', 'genesis-2', 'genesis2', 'genesis2')
-    expect(paletteForLanguageSwitch('genesis-2', 'lovable', 'genesis2', 'genesis2')).toEqual({ skin: 'genesis2', bg: 'genesis2' })
+    paletteForLanguageSwitch('soft', 'genesis-2', 'genesis2', 'genesis2')
+    expect(paletteForLanguageSwitch('genesis-2', 'soft', 'genesis2', 'genesis2')).toEqual({ skin: 'genesis2', bg: 'genesis2' })
   })
 
   it('an unreadable stash is treated as unknown, not as a palette', () => {
-    paletteForLanguageSwitch('lovable', 'genesis-2', 'cream', 'cream')
+    paletteForLanguageSwitch('soft', 'genesis-2', 'cream', 'cream')
     localStorage.setItem('forsion_theme_palette_before_lang', '{"skin":"bogus","bg":"cream"}')
-    expect(paletteForLanguageSwitch('genesis-2', 'lovable', 'genesis2', 'genesis2')).toEqual({ skin: 'genesis2', bg: 'genesis2' })
+    expect(paletteForLanguageSwitch('genesis-2', 'soft', 'genesis2', 'genesis2')).toEqual({ skin: 'genesis2', bg: 'genesis2' })
   })
 
   it('Space overrides: the palette is set together with the language, and the Space\'s own overrides come back when leaving', () => {

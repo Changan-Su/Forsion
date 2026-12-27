@@ -18,6 +18,8 @@ import {
   type AgentsMetaState, type DefaultAgentTarget, type PersonaJournalState, type PersonaMarkerState,
 } from '../contracts/agentHealth.js';
 import { BUILTIN_AVATAR_FILENAME, hasBuiltinAgentAvatar, isLegacyBuiltinAvatar, stockAvatarKind } from './builtinAvatars.js';
+import { builtinAgentDef, parseAgentConfig } from './agentRegistry.js';
+import { hasCurrentPersona } from './personaIdentity.js';
 import { journalPath, pendingPlan } from './personaJournal.js';
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -109,33 +111,39 @@ async function readJournal(root: string): Promise<PersonaJournalState> {
     const dir = await kindOf(path.join(root, pending.dir));
     if (dir === 'unknown') return 'unknown';
     if (dir !== 'dir') return 'backup-missing';
-    return pending.file === journalPath(false, true) ? 'pending-v4' : pending.file === journalPath(true) ? 'pending-v3' : 'pending-v2';
+    if (pending.file === journalPath(false, true) || pending.file === journalPath(false, 'jpeg')) return 'pending-v4';
+    return pending.file === journalPath(true) ? 'pending-v3' : 'pending-v2';
   } catch (e) {
     if (errCode(e)) return 'unknown'; // 读文件出错:不知道
     return e instanceof Error && e.message === 'Conflicting persona updates' ? 'conflicting' : 'invalid';
   }
 }
 
-async function configOf(dir: string): Promise<{ state: AgentConfigState; doc?: Record<string, unknown> }> {
+async function configOf(dir: string): Promise<{ state: AgentConfigState; config?: { raw: string; doc: Record<string, unknown> } }> {
   let buf: Buffer | null;
   try { buf = await readRegular(path.join(dir, 'config.toml'), 1024 * 1024); } catch { return { state: 'unknown' }; }
   if (buf === null) return { state: 'missing' };
   try {
-    const doc = parse(new TextDecoder('utf-8', { fatal: true }).decode(buf));
-    return { state: 'ok', doc };
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return { state: 'ok', config: { raw, doc: parse(raw) } };
   } catch {
     return { state: 'unparsable' };
   }
 }
 
-async function portraitOf(slug: string, dir: string, doc: Record<string, unknown>): Promise<AgentPortraitState> {
+async function portraitOf(slug: string, dir: string, { raw, doc }: { raw: string; doc: Record<string, unknown> }): Promise<AgentPortraitState> {
+  const current = async () => {
+    const stock = builtinAgentDef(slug);
+    if (!stock) return false;
+    const soul = await readRegular(path.join(dir, 'SOUL.md'));
+    return !!soul && hasCurrentPersona(parseAgentConfig(slug, raw, soul.toString('utf8')), stock);
+  };
   const avatar = typeof doc.avatar === 'string' ? doc.avatar : ''; // 不 trim:注册表按原值取文件
   if (!avatar) {
     const removed = await kindOf(path.join(dir, '.avatar-removed'));
     if (removed === 'unknown') return 'unknown';
     if (removed) return 'removed';
-    // 同 agentRegistry 读系统 Muse:没写头像时显示出厂形象。
-    return slug === 'muse' && doc.created_by === 'system' ? 'builtin-new' : 'none';
+    return slug === 'muse' && doc.created_by === 'system' && await current() ? 'builtin-new' : 'none';
   }
   const rel = avatar.includes('/') ? avatar : path.join('Library', avatar);
   const file = path.resolve(dir, rel);
@@ -152,12 +160,15 @@ async function portraitOf(slug: string, dir: string, doc: Record<string, unknown
   try { bytes = await readRegular(file, MAX_PORTRAIT_BYTES); } catch (e) { return errCode(e) === 'EFBIG' ? 'custom' : 'unreadable'; }
   if (bytes === null) {
     // 老的虚拟出厂引用没有文件,界面照样显示出厂形象。
-    const stockReference = avatar === BUILTIN_AVATAR_FILENAME || avatar === 'avatar.jpg';
-    return stockReference && hasBuiltinAgentAvatar(slug) ? 'builtin-new' : 'file-missing';
+    if (!hasBuiltinAgentAvatar(slug)) return 'file-missing';
+    if (avatar === BUILTIN_AVATAR_FILENAME) return 'builtin-new';
+    if (avatar !== 'avatar.jpg') return 'file-missing';
+    if (await current()) return 'builtin-new';
+    return slug === 'muse' ? 'file-missing' : 'legacy-stock';
   }
   const stock = stockAvatarKind(bytes);
   if (stock === 'current') return 'builtin-new';
-  if (stock === 'legacy') return avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, bytes) ? 'builtin-new' : 'legacy-stock';
+  if (stock === 'legacy') return avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, bytes) && await current() ? 'builtin-new' : 'legacy-stock';
   return 'custom';
 }
 
@@ -173,9 +184,9 @@ async function agentState(root: string, slug: string): Promise<{ config: AgentCo
   const dir = path.join(root, slug);
   const k = await kindOf(dir);
   if (k !== 'dir') return { config: 'unknown', portrait: 'unknown' };
-  const config = await configOf(dir);
-  const portrait: AgentPortraitState = config.doc ? await portraitOf(slug, dir, config.doc).catch(() => 'unknown' as const) : 'unknown';
-  return { config: config.state, portrait };
+  const { state, config } = await configOf(dir);
+  const portrait: AgentPortraitState = config ? await portraitOf(slug, dir, config).catch(() => 'unknown' as const) : 'unknown';
+  return { config: state, portrait };
 }
 
 export async function collectAgentHealth(now = new Date()): Promise<AgentHealthReport> {

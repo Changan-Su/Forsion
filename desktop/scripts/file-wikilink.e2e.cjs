@@ -178,7 +178,7 @@ async function main() {
     const [cx, cy] = (await win.evaluate(() => window.__ctxAt)) ?? [-999, -999]
     const onLink = !!box && cx >= box.x - 1 && cx <= box.x + box.width + 1 && cy >= box.y - 1 && cy <= box.y + box.height + 1
     check('4 右键 PDF 双链:出文件菜单,宿主项齐全',
-      !!menu && ['newtab', 'split', 'system', 'reveal', 'copypath', 'edit'].every((a) => menu.acts.includes(a)), JSON.stringify(menu))
+      !!menu && ['newtab', 'open-as', 'reveal', 'links', 'edit'].every((a) => menu.acts.includes(a)), JSON.stringify(menu))
     check('4b 菜单贴着指针(缩放下不偏)', onLink && !!menu && Math.abs(menu.left - cx) <= 14 && Math.abs(menu.top - cy) <= 14, JSON.stringify({ 指针: [Math.round(cx), Math.round(cy)], 在链接上: onLink, 菜单: menu && [menu.left, menu.top], 缩放: zoomNow }))
     await win.screenshot({ path: shot('menu') })
     await win.keyboard.press('Escape')
@@ -188,8 +188,9 @@ async function main() {
     // ── 5 笔记双链:菜单里显式分屏 ───────────────────────────────────────────
     await link('乙笔记').click({ button: 'right' })
     await win.waitForSelector('.amx-link-menu', { timeout: 5000 }).catch(() => {})
-    const noteActs = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button[data-act]')].map((b) => b.dataset.act)`)
-    await win.locator('.amx-link-menu button[data-act="split"]').click().catch(() => {})
+    await win.click('.amx-link-menu [data-act="open-as"]')
+    const noteActs = await win.evaluate(`[...document.querySelectorAll('[data-menu-branch] button[data-act]')].map((b) => b.dataset.act)`)
+    await win.locator('[data-menu-branch] button[data-act="split"]').click().catch(() => {})
     await win.waitForTimeout(2500)
     const l5 = await layout()
     const p5 = l5.find((g) => g.id === p2?.id)

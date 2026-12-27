@@ -1,3 +1,4 @@
+import { isNotebookPath, notebookName, notebookOfPage } from '@amadeus-shared/notebook'
 import { amadeusAvailable, sessionsAvailable } from './features/runtime'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 /** 全局快速查找(Notion quick-find 式,居中悬浮):按名称模糊搜 笔记 / 文件 / chat 会话,回车打开。
@@ -17,7 +18,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState, type Keybo
 import { create } from 'zustand'
 import './quickFind.css'
 import { Search, FileText, Database, MessageSquare, File, Plus } from 'lucide-react'
-import { openSession } from './sessionNav'
+import { openSession, openSessionHome } from './sessionNav'
 import { usePageStore } from './amadeus/store/pageStore'
 import { useAllDatabases } from './amadeus/store/dbAggregateStore'
 import { rankNames } from './amadeus/lib/nameSearch'
@@ -300,11 +301,13 @@ function QuickFindInner() {
   const allItems = useMemo<Item[]>(() => {
     const notes: Item[] = pages
       .filter((p) => /\.md$/i.test(p))
-      .map((p) => ({ kind: 'note', id: p, title: base(p), sub: dirOf(p), open: (o) => void openNote(p, { ...o, focus: 'body' }) }))
+      .map((p) => ({ kind: 'note', id: p, title: isNotebookPath(p) ? notebookName(p) : base(p), sub: dirOf(p), open: (o) => void openNote(p, { ...o, focus: 'body' }) }))
     const dbItems: Item[] = dbs.map((d) => ({ kind: 'db', id: d.path, title: d.name || base(d.path), sub: dirOf(d.path), open: (o) => openDb(d.path, o) }))
     // 库里的非笔记文件(pdf/图片/画板/插件文件…)。.db 排掉 —— 上面那份带库名,更好认。
+    // 笔记本的页不列:名字是随机短码,找的是那一本
+    const homes = new Set(pages)
     const fileItems: Item[] = files
-      .filter((p) => !/\.db$/i.test(p))
+      .filter((p) => !/\.db$/i.test(p) && !homes.has(notebookOfPage(p)?.notebook ?? ''))
       .map((p) => ({ kind: 'file', id: p, title: fileName(p), sub: dirOf(p), open: (o) => openFile(p, o) }))
     const sess: Item[] = sessions.map((s) => ({
       kind: 'session',
@@ -312,7 +315,7 @@ function QuickFindInner() {
       title: s.title || t('quickfind.untitledSession'),
       sub: t('quickfind.subSession'),
       emoji: s.emoji ?? undefined,
-      open: (o) => openSession(s.id, o),
+      open: (o) => openSessionHome(s.id, o),
     }))
     return [...(amadeusAvailable() ? [...notes, ...dbItems, ...fileItems] : []), ...(sessionsAvailable() ? sess : [])]
   }, [pages, files, dbs, sessions, t])
@@ -420,8 +423,9 @@ function QuickFindInner() {
         return
       }
     }
-    if (messageId) useApp.getState().setJumpTarget(id, messageId)
-    openSession(id, opts)
+    // 搜到的是某一条消息:要看的就是那条,直接开任务本身
+    if (messageId) { useApp.getState().setJumpTarget(id, messageId); openSession(id, opts) }
+    else openSessionHome(id, opts)
   }
 
   /** ↵ 打开会话;⌘↵ 打开后跳到命中那条并闪两下(#153 的跳转)。 */

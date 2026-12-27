@@ -190,10 +190,15 @@ export type SketchTurnSignal = {
    *  shape = 以上都没命中的普通消息:不替模型判断,只让它按「答案会长什么样」自己定(跟进句、没有关键词的问法都落在这儿)。 */
   kind: 'explicit' | 'implicit' | 'actionable' | 'shape';
   section: string;
+  /** 只随 explicit 出现:这句话说的也可能是一张图片(「画一张…的图」),没点出图解的种类。本轮真用生图工具画出来了,就算交付,收尾不再催卡。 */
+  pictureFits?: true;
 };
 
-export const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
+export const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)先?(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
 const SKETCH_EXPLICIT_RE = /(?:画|绘制|生成|做|给我|用)[^。！？\n]{0,48}(?:图|图表|示意图|架构图|流程图|时序图|关系图|时间线|看板|可视化|sketch)|(?:请|帮我)?可视化|\b(?:draw|visuali[sz]e|make|create|render|show)\b.{0,32}\b(?:chart|diagram|flowchart|timeline|wireframe|mockup|visual|sketch)\b|\b(?:diagram|flowchart|wireframe)\s+(?:this|it|the)\b/i;
+// 点名要图的话里,这些说法指的一定是图解。没命中的(「画一张夜景的图」)既可能要图片也可能要图解,交给模型分。
+// 宁可少收:漏收的图解照样有提醒,只有模型拿生图工具交了差,收尾才不再催;多收的会让一张壁纸后面又多一张卡。
+const SKETCH_DIAGRAM_RE = /图解|图表(?!情)|看板(?!娘)|时间线|可视化|(?:流程|示意|架构|结构|时序|关系|对比|旅程|原理|思维导|折线|曲线|柱状|条形|(?<!月)饼|饼状|散点|雷达|热力|甘特|漏斗|拓扑|树状|力导|趋势|走势)图(?!片|案|像)|图来?(?:比较|对比)|图[^上里中。！？\n]{0,6}(?:解释|说明(?!书|文字)|演示|讲解|讲清|讲讲|讲一下)|(?:解释|说明(?!书|文字)|讲解|讲清)[^。！？\n]{0,40}图(?!片|案|像)|\b(?:chart|diagram|flowchart|graph|timeline|wireframe|mockup)s?\b|\bvisuali[sz]/i;
 // A changing condition plus an outcome question is a presentation cue. Neither a subject
 // name nor a change verb alone decides whether there is anything spatial to display.
 const VARY_CONDITION_RE = /(?:逐渐|渐渐|慢慢|逐步|移动|转动|旋转|改变|调节|穿过|越过|经过|从.{1,16}(?:移到|移向|转到|到达|到))|\b(?:gradually|vary|varying|rotate|rotating|move|moving|cross|crosses|crossing|increase|decrease|from.{1,40}to)\b/i;
@@ -238,6 +243,15 @@ export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'aut
   if (!text || SKETCH_OPTOUT_RE.test(text)) return undefined;
 
   if (SKETCH_EXPLICIT_RE.test(text)) {
+    if (html && !SKETCH_DIAGRAM_RE.test(text)) {
+      return {
+        kind: 'explicit',
+        pictureFits: true,
+        section: '## Visual request in this turn\n' +
+          'The user asked for a visual without naming a kind of diagram. If they want a picture to look at or use, such as a wallpaper, illustration, poster or photo, an image made with an image tool is the whole deliverable: finish after it and do not add a card beside it. ' +
+          `If they want something explained, compared or measured, call ${tool} before finishing; do not substitute an ASCII diagram, a Markdown table, or a prose description unless the user also explicitly requested that format.`,
+      };
+    }
     return {
       kind: 'explicit',
       section: html
@@ -370,7 +384,7 @@ const SKETCH_WIDGET_DEFINITION: Tool = {
   ...SKETCH_COMPUTED_DEFINITION,
   function: {
     ...SKETCH_COMPUTED_DEFINITION.function,
-    description: `${SKETCH_COMPUTED_DEFINITION.function.description}\nWIDGET: with widget this saves a card the user keeps (小组件), or changes one; see the "Widgets" section.`,
+    description: `${SKETCH_COMPUTED_DEFINITION.function.description}\nWIDGET: with widget this saves a card the user keeps (小组件), or changes one; see the "Widgets" section. A widget that collects records is intelligent_ui, not this.`,
     parameters: {
       type: 'object',
       properties: { ...SKETCH_DEFINITION.function.parameters.properties, ...WIDGET_PARAMS, edits: WIDGET_EDITS_PARAM },
@@ -422,24 +436,27 @@ export const sketchProvider: ToolProvider = {
         const wantsWidget = args.widget != null || args.edits != null;
         // 定义里没有也挡得住:模型可能照着历史或别处的写法自己带上这几个参数
         if (wantsWidget && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Draw the card without widget and edits.';
+        // Both inline HTML and committed edits render in chat. Register only after a successful save.
+        const accepted = (): string => {
+          if (!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) || !ctx.runId || !ctx.toolCallId)
+            return 'HTML card accepted and sent to the conversation.';
+          registerRenderReceipt(ctx.runId, ctx.toolCallId, typeof args.title === 'string' ? args.title : undefined);
+          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
+        };
         if (args.edits != null) {
           if (!Array.isArray(args.edits)) return 'Error: edits must be a list of { find, replace }.';
           if (html.trim()) return 'Error: send edits or html, not both.';
           // agentLoop 已把参数换成线上旧接口名,原件和模型读到的历史都用新名,find 才对得上
-          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) });
+          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) })
+            .then((result) => {
+              if (result.startsWith('Updated widget ')) accepted();
+              return result;
+            });
         }
         if (!html.trim()) return 'Error: html is required';
         if (html.length > MAX_SKETCH_HTML_CHARS) {
           return `Error: html too large (${html.length} chars, max ${MAX_SKETCH_HTML_CHARS}). Slim the card down or split it into multiple intelligent_ui_html calls.`;
         }
-        // 渲染发生在前端:tool_result 事件(done 且非 Error)触发 SketchCard 从本调用的参数取 HTML 画卡 —— 这里只能说「收到了」。
-        // 报了回执能力的客户端会异步回报画没画成;只在卡确实会画出来时登记(报错的、只改小组件的 edits 都不画卡)。
-        const receipts = !!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) && !!ctx.runId && !!ctx.toolCallId;
-        const accepted = (): string => {
-          if (!receipts) return 'HTML card accepted and sent to the conversation.';
-          registerRenderReceipt(ctx.runId!, ctx.toolCallId!, typeof args.title === 'string' ? args.title : undefined);
-          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
-        };
         if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `${accepted()} ${r}`);
         return accepted();
       },

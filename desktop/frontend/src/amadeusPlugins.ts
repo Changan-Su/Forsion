@@ -14,7 +14,7 @@ import { voiceInputPlugin } from './dictation/voiceInputPlugin'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { useQuickFind } from './quickFind'
-import { addCommand, ensurePinnedTopSeed } from '@lcl/engine'
+import { addCommand } from '@lcl/engine'
 import { translate } from './i18n'
 import { installPluginCommandBridge } from './pluginCommandBridge'
 import { followMainWindowSpaceHealth, pluginProblemsForAgent, pluginReportForAgent } from './pluginSpaceHealth'
@@ -106,8 +106,7 @@ export function installAmadeusPlugins(): void {
     // 动态 import:userSpaces → spaces.tsx 在模块顶层读 window,静态引会把它拖进 Composer2 的
     // node 环境单测(ReferenceError: window is not defined)。这里只在真装载完时才需要它。
     const spacesLoaded = import('./userSpaces').then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })
-    // Ribbon 缺省置顶只播种一次:插件 Space 都注册完(带 ribbon.after 的新 Space 已插进持久顺序)再种。委托管理员不走这里。
-    void spacesLoaded.catch(() => {}).then(() => ensurePinnedTopSeed())
+    void spacesLoaded.catch(() => {})
     // 启动期自动激活的插件不弹检查卡(不伏击):只实测本地两类前置(设置 / 授权),确有未满足才投一次 Inbox;
     // 徽标常驻设置页。check 类(可能打远端)启动期不跑,见 pluginOnboardingStore 文件头。
     const s = usePluginStore.getState()
@@ -127,6 +126,7 @@ export function installAmadeusPlugins(): void {
     }
   })
   setXuanDiscovery(pluginsReady)
+  if (windowKind() === 'main') { const ready = pluginsReady; void import('./orgUnitDesk').then((m) => m.startOrgUnitDesk(ready)) } // 个人和组织的 Unit 的配合
 
   // 插件 commands → engine 命令面板(全局可见;id 前缀 amadeus:)+ 插件默认键的生效判定。差量同步,见 pluginCommandBridge.ts。
   installPluginCommandBridge()
@@ -144,9 +144,10 @@ export function installAmadeusPlugins(): void {
 type ExtensionKind = 'plugin-runtime' | 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
-export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[]): void {
+/** `opts.addonEngine`:换的是带工具 / 技能的拓展(或换上 / 换回让它带上 / 去掉了引擎那一半):主窗口让引擎重扫再点名(第 5 期第 6 步)。 */
+export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[], opts?: { addonEngine?: boolean }): void {
   if (type === 'plugin-runtime') return announcePluginRuntimeChanged()
-  const payload = JSON.stringify({ type, ids, restoreHolds })
+  const payload = JSON.stringify({ type, ids, restoreHolds, ...(opts?.addonEngine ? { addonEngine: true } : {}) })
   mobileExtensionUpdates?.postMessage(payload)
   window.tangu?.requestMainAction?.('extensions-changed', payload)
 }
@@ -193,7 +194,7 @@ function applyExtensionsChanged(payload?: string): void {
       if (current) receiveRestoreHolds(current, change.restoreHolds)
     }
     await Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e))))
-    // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
+    // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起),或「让 Tangu 适配」换上 / 换回了这种拓展(第 6 步):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
     if (change.addonEngine === true) void import('./amadeus/plugins/addons/engineHalf').then((m) => m.addonEngineReinstalled())
   })
     // 捆绑包内嵌 Space 要等插件视图注册完才过得了闸;space 类型没有 id,直接重扫。

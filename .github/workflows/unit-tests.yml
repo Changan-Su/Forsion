@@ -3,9 +3,9 @@ name: unit-tests
 # 引擎 + 桌面全量单测,定义只此一份(11-08 抽出):
 #   - 每个 PR 都跑(12-12 起,不按路径过滤、文档 PR 也跑):合并前看的是 PR 上这份全量结果,不再靠本地补跑;
 #     以前只在合并后跑,main 上的红会悄悄攒起来(12-11 起连红四十多次没人看见)。
-#   - main 上每次合并也跑一轮(同一份,合并结果再核一遍);
+#   - 推送到 main 且改动命中下方 paths 时也跑一轮;
 #   - build-desktop 的发版门禁经 workflow_call 调它(tag 与手动预跑都一样)。
-# 三个并行 job:engine(先构建引擎,断言 dist 测试真跑了)、desktop、macos(只在 macOS 上才执行的那批用例)。
+# engine 和 desktop 分别汇总分片。缺报告或漏测文件会让对应检查失败,checks 失败会让两项都失败。
 # push 只认 main(仓根 CLAUDE.md 约定),PR 交给 pull_request。
 
 on:
@@ -32,7 +32,12 @@ permissions:
   contents: read
 
 jobs:
-  engine:
+  engine-shards:
+    name: engine (${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -47,16 +52,63 @@ jobs:
           cache-dependency-path: tangu-agent/package-lock.json
 
       - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
       # dist 测试(test/*.dist.test.ts)跑的是构建产物,没有 dist/ 就自己跳过 —— 先构建,跑完再断言它们真跑了。
       - run: npm run build
-      - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
-      # 预期名单独立于报告列出(git ls-files):哪份 dist 测试被 include / exclude 漏掉、或自己跳过,都红。
-      - name: Dist tests actually ran
+      - run: >-
+          npm test -- --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json
+          --outputFile.json="$RUNNER_TEMP/vitest-report.json"
+      - run: >-
+          node ../scripts/assert-vitest-report.mjs --prepare-shard
+          "$RUNNER_TEMP/vitest-report.json" "$RUNNER_TEMP/engine-${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: unit-engine-${{ matrix.shard }}
+          path: ${{ runner.temp }}/engine-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      # Linux 上工作间命令行的反例需要 bwrap。只在第一片测完后安装,避免改变常规单测的环境。
+      # WORKSPACE_SANDBOX_REQUIRED:沙箱起不来就红,不许静默跳过。
+      - name: Workspace sandbox (real bubblewrap)
+        if: matrix.shard == 1
         run: |
-          git ls-files -- 'src/*.dist.test.*' 'test/*.dist.test.*' > "$RUNNER_TEMP/dist-tests.txt"
-          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
-            --expect-files "$RUNNER_TEMP/dist-tests.txt"
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace \
+            --reporter=default --reporter=json --outputFile.json=workspace-report.json
+          printf '%s\n' "$PWD/src/workspace/gitCopy.test.ts" > "$RUNNER_TEMP/git-copy.txt"
+          node ../scripts/assert-vitest-report.mjs workspace-report.json --label 'workspace git copy' \
+            --expect-files "$RUNNER_TEMP/git-copy.txt"
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: |
+            tangu-agent/package-lock.json
+            desktop/package-lock.json
+      - working-directory: tangu-agent
+        run: npm ci --no-audit --no-fund
+      - working-directory: tangu-agent
+        run: npm run typecheck
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - name: Desktop static checks
+        run: |
+          npm run check:shadowcontract
+          npm run check:motion
+          npm run check:zindex
+          npm run check:radius
+          npm run check:colorrole
 
       # 三端功能同步闸:mobile 重写了一份 desktop 的 main.tsx/Root.tsx,desktop 那边新加一行
       # 移动端不会自动跟上(typecheck 与 boot smoke 都抓不到——不是类型错、也不崩,只是静默少功能)。纯 fs 读文件。
@@ -72,7 +124,12 @@ jobs:
   # 渲染层 + electron main 的纯 vitest,不需要浏览器。
   # `check:*` 那批不在这儿:它们要真 Electron / Chromium(check:scrollbar 那支在无头 chromium 上
   # 必然**假绿** —— 那儿恒是 overlay 滚动条、gutter 恒为 0,量什么都通过),留在本地跑。
-  desktop:
+  desktop-shards:
+    name: desktop (${{ matrix.shard }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -93,10 +150,96 @@ jobs:
         working-directory: tangu-agent
         run: npm ci --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
+      - run: >-
+          npx vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json
+          --outputFile.json="$RUNNER_TEMP/vitest-report.json"
+      - run: >-
+          node ../scripts/assert-vitest-report.mjs --prepare-shard
+          "$RUNNER_TEMP/vitest-report.json" "$RUNNER_TEMP/desktop-${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: unit-desktop-${{ matrix.shard }}
+          path: ${{ runner.temp }}/desktop-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
-  # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
+  # 分片失败时仍给必过检查一个明确的失败结果。重跑部分作业时不能只凭已上传的报告判绿。
+  engine:
+    needs: [engine-shards, checks]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8.0.2
+        with:
+          pattern: unit-engine-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+      - name: Check engine files and dist tests
+        shell: bash
+        run: |
+          reports=("$RUNNER_TEMP"/reports/engine-{1,2}.json)
+          git -c core.quotePath=false ls-files -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' \
+            'tangu-agent/test/*.test.mjs' > "$RUNNER_TEMP/engine-tests.txt"
+          # macOS、Windows 专项和依赖可用沙箱的文件在 Ubuntu 上可能整份跳过,仍须出现在报告里。
+          node scripts/assert-vitest-report.mjs "${reports[@]}" --label 'engine tests' --expect-files "$RUNNER_TEMP/engine-tests.txt" \
+            --allow-skip-file 'tangu-agent/test/bashTimeoutCutover.test.ts' \
+            --allow-skip-file 'tangu-agent/test/remoteGitStateSeatbelt.test.ts' \
+            --allow-skip-file 'tangu-agent/test/remoteShellSeatbeltMissing.test.ts' \
+            --allow-skip-file 'tangu-agent/test/windowsProcess.test.ts' \
+            --allow-skip-file 'tangu-agent/src/sandbox/hostSandbox.cutover.test.ts' \
+            --allow-skip-file 'tangu-agent/src/sandbox/hostSandbox.winjob.test.ts' \
+            --allow-skip-file 'tangu-agent/src/workspace/gitCopy.test.ts'
+          # dist 清单独立于 Vitest 的 include / exclude,每条用例都必须执行。
+          git -c core.quotePath=false ls-files -- 'tangu-agent/src/*.dist.test.*' 'tangu-agent/test/*.dist.test.*' > "$RUNNER_TEMP/dist-tests.txt"
+          node scripts/assert-vitest-report.mjs "${reports[@]}" --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
+            --expect-files "$RUNNER_TEMP/dist-tests.txt"
+      # 登记的契约文件分散在各片里,要拿全部分片的报告一起核对。gitCopy 需要可用的沙箱,在 engine-shards 装好 bubblewrap 后另跑。
+      - name: Engine contracts in the full test report
+        shell: bash
+        run: |
+          node desktop/scripts/critical-contracts.cjs --list-files tangu-agent > "$RUNNER_TEMP/contracts.txt"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/engine-{1,2}.json --label 'engine contracts' \
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'tangu-agent/src/workspace/gitCopy.test.ts'
+      - run: test "${{ needs.engine-shards.result }}" = success && test "${{ needs.checks.result }}" = success
+
+  desktop:
+    needs: [desktop-shards, checks]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8.0.2
+        with:
+          pattern: unit-desktop-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+      - name: Check desktop and LCL files
+        shell: bash
+        run: |
+          git -c core.quotePath=false ls-files -- 'desktop/frontend/src/*.test.ts' 'desktop/frontend/src/*.test.tsx' \
+            'desktop/electron/*.test.ts' 'desktop/shared/*.test.ts' 'desktop/products/*.test.ts' \
+            'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' > "$RUNNER_TEMP/desktop-tests.txt"
+          # 听写依赖 macOS,真机窗口和端到端测试需要显式开启,同步用例需要额外的安装包。
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/desktop-{1,2,3}.json --label 'desktop tests' \
+            --expect-files "$RUNNER_TEMP/desktop-tests.txt" \
+            --allow-skip-file 'desktop/electron/appRefs.real.test.ts' \
+            --allow-skip-file 'desktop/electron/dictation/macDriver.test.ts' \
+            --allow-skip-file 'desktop/electron/humanHost.e2e.test.ts' \
+            --allow-skip-file 'desktop/electron/unitNotesLinkEngine.test.ts'
+      # 同样核对全部分片。humanHost 只在 HUMAN_HOST_E2E=1 时执行,报告里仍须包含这个文件。
+      - name: Desktop contracts in the full test report
+        shell: bash
+        run: |
+          node desktop/scripts/critical-contracts.cjs --list-files desktop > "$RUNNER_TEMP/contracts.txt"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/desktop-{1,2,3}.json --label 'desktop contracts' \
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'desktop/electron/humanHost.e2e.test.ts'
+      - run: test "${{ needs.desktop-shards.result }}" = success && test "${{ needs.checks.result }}" = success
+
+  # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):Ubuntu 分片会把它们跳过。
   # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单)。跑完逐个核对:选中的每个文件都在报告里、至少一条通过
   # (整文件跳过的要进 --allow-skip-file 并写理由),再按完整用例名各钉一条只在 macOS 跑的(引擎 hostSandbox 的
   # Seatbelt、桌面 tray.test.ts)。本机才跑的 macOS 用例(这里照样跳过):electron/appRefs.real.test.ts 要本机 Computer Use
@@ -122,6 +265,11 @@ jobs:
         working-directory: desktop
         run: npm ci --no-audit --no-fund
 
+      # 真挂一个小镜像并占住它再卸载;Ubuntu 上这条会跳过。
+      - name: Disk image detach (real hdiutil)
+        working-directory: desktop
+        run: node --test scripts/detach-dmg.test.cjs
+
       # 名单一行一个路径(相对各自的包;lcl 写成 ../lcl/…)。git grep 没挑到任何文件会以 1 退出,pipefail 让这一步红。
       # 除了提到 darwin 的,再挑按「卷大小写不敏感」开关的(CASE_INSENSITIVE_VOLUME:macOS 缺省 APFS 是,Ubuntu 不是)。
       - name: Pick macOS-specific test files
@@ -136,9 +284,12 @@ jobs:
 
       # 逐行读进数组再传给 vitest(路径里有空格也不拆);vitest 的位置参数按子串筛,所以去掉 ../ 前缀。
       # 不用 mapfile:macOS 自带的 bash 3.2 没有它。
+      # WORKSPACE_SANDBOX_REQUIRED:同 engine job,工作间沙箱起不来就红。
       - name: Engine (macOS-specific)
         working-directory: tangu-agent
         shell: bash
+        env:
+          WORKSPACE_SANDBOX_REQUIRED: '1'
         run: |
           set -euo pipefail
           files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-engine.txt"

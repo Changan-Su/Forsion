@@ -19,7 +19,7 @@ const params = new URLSearchParams(location.search)
 const dark = params.has('dark')
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
 const skin = params.get('skin') || 'cream'
-applyTheme('lovable', skin, skin, dark ? 'dark' : 'light')
+applyTheme('genesis-2', skin, skin, dark ? 'dark' : 'light')
 const state = params.get('state') || 'idle'
 const now = Date.now()
 

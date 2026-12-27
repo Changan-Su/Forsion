@@ -12,7 +12,7 @@ import type { NormalAgentDef } from './types'
 
 const query = new URLSearchParams(location.search)
 setLocaleGlobal(query.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', query.has('light') ? 'light' : 'dark')
+applyTheme('genesis-2', 'cream', 'cream', query.has('light') ? 'light' : 'dark')
 document.body.style.zoom = query.get('zoom') || '1'
 const customDescription = '用户编写的说明 / User-authored description'
 const agents = [

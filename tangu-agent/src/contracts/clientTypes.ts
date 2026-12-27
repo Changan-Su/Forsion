@@ -10,6 +10,8 @@
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
 import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
+import type { DbCardParams, TableApproval, TableChange } from './tableChange.js'
+import type { WidgetCardLink } from './widgetLink.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -45,6 +47,8 @@ export interface TanguDesktopConfig {
   modelId: string
   /** 默认生图模型 id(generate_image 用;缺省=自动取第一个可用生图模型)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 用;缺省=跟随 app 级视频默认,再没有就用第一个能拍的)。 */
+  videoModelId?: string
   /** 默认语音识别模型 id(语音输入转写用;缺省=跟随 app 级 asr 默认)。 */
   asrModelId?: string
   /** 辅助模型 · 图像识别 id(缺省=跟随 config.json models.vision → app 级槽)。 */
@@ -146,12 +150,17 @@ export interface SessionRecord {
   fork_session_id?: string | null
   /** 这一轮以问句收尾、在等用户回答(引擎置,下一轮开始清掉)。 */
   awaiting_user?: boolean
+  /** 这条会话的模式(引擎从存值现算,core/modeTable.ts computeSessionMode):task / direct / team,或插件模式 `plugin:<插件>/<模式>`。
+   *  老引擎不给 = 不知道,界面按存值自己推(只用来显示)。 */
+  mode?: string
   /** 引擎这会儿有在飞 / 排队的 run(列表接口现算):客户端没订阅的会话(子会话、自动接着做的一轮)也画「在跑」。 */
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
   queued?: boolean
-  /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
-  last_failure?: { kind: RunErrorKind; error: string }
+  /** 空闲会话最近一轮的失败，归档列表只给子会话。error 是单行原文，at 是失败落库的毫秒时间，run_id 是失败的那一轮。旧引擎不带后两个。 */
+  last_failure?: { kind: RunErrorKind; error: string; at?: number; run_id?: string }
+  /** 在等回复的普通会话(非私聊、未归档)结尾那句问话，id 是那条助手消息，写已读回执用。没有 = 不知道，界面写通用的一句。 */
+  last_question?: { id: string; text: string; at: number }
   /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
   last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
@@ -385,6 +394,7 @@ export interface NormalAgentDef {
   soul?: string
   /** 头像文件名(该 agent 的 Library 内);有则选择器显示头像,否则显示首字母。 */
   avatar?: string
+  legacyMusePortrait?: true
   /** 共用默认 Agent 的记忆/日志(默认 false=该 agent 有专属记忆/日志)。 */
   shareDefaultMemory?: boolean
   /** 开启云同步:该 agent 全部文件跨设备完全镜像(默认 false=纯本地)。 */
@@ -452,6 +462,8 @@ export interface AgentConfig {
   workspaceProject?: string
   /** 默认生图模型 id(generate_image 缺省据此;来自全局设置 cfg.imageModelId,随 run 透传)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 缺省据此;来自全局设置 cfg.videoModelId,随 run 透传)。 */
+  videoModelId?: string
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时用它把图转文字;来自全局设置 cfg.visionModelId)。 */
   visionModelId?: string
   /** 图像识别何时介入(来自 cfg.visionMode;云端会话的引擎读不到本机 config.json,只能随 run 带)。 */
@@ -626,6 +638,12 @@ export interface UIStateSeenRecord {
   cards: UIStateReceiptCard[]
 }
 
+/** The composer settings a user message was sent with (services/messageMakes.ts); sending it again uses these. */
+export interface MessageMakeRecord {
+  user_message_id: string
+  make: import('./composerMake.js').ComposerMake
+}
+
 export interface ModelInfo {
   groupId?: string | null
   groupName?: string | null
@@ -684,12 +702,16 @@ export interface ProviderQuota {
 
 export interface ModelsResponse {
   models: ModelInfo[]
-  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
+  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
   defaultModelId: string | null
   /** admin 的 app 级「后台 agent 默认」槽(Muse/Historian 未显式选模型时跟随;缺省回退 defaultModelId)。 */
   backgroundModelId?: string | null
   /** admin 的 app 级「生图默认」槽(generate_image 与设置生图区未显式选择时跟随)。 */
   imageModelId?: string | null
+  /** 视频模型(云端的 + 自带 Key 的;不在 models 里,它们不能聊天)。老引擎没有这个字段。 */
+  videoModels?: Array<{ id: string; name: string; provider: string; own?: boolean }>
+  /** admin 的 app 级「视频默认」槽(generate_video 与设置视频区未显式选择时跟随)。 */
+  videoModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
   fileTranscriptionModelId?: string | null
@@ -1008,8 +1030,13 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image' | 'image_search'
+  /** 网上搜来的图:来源网页与站名(同引擎 DisplayFileItem)。 */
+  pageUrl?: string
+  site?: string
   sha256?: string
+  /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
+  note?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -1063,6 +1090,12 @@ export interface ToolEvent {
   masked?: Array<{ kind: string; ph: string; s: number; e: number; at: 'args' | 'result'; warn?: true }>
   /** web_search 的结果 / web_fetch 读到的那一页(工具结果 metadata.sources,渲染层只从这两个工具上认)。旧消息没有。 */
   sources?: WebSource[]
+  /** 多维表工具改了哪几行(结果 metadata.tableChange,只从那几个写表工具上认):聊天里的改动卡。 */
+  tableChange?: TableChange
+  /** 查表工具看的是哪张表、什么条件(结果 metadata.dbCard):可直接当多维表组件的参数。 */
+  dbCard?: DbCardParams
+  /** 这次存 / 连的小组件记进哪张多维表(结果 metadata.widgetLink):问不到那台引擎的客户端(网页、手机)凭它自己读表。 */
+  widgetLink?: WidgetCardLink
 }
 
 /** 一条网页来源:引擎在工具结果上另存的结构化一份(metadata.sources),**不进模型上下文** —— 模型那份仍是工具返回的文字,
@@ -1114,6 +1147,8 @@ export interface ApprovalRequest {
   /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
    *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
   addon?: ApprovalAddon
+  /** 改多维表:要加 / 改 / 删的那几行(contracts/tableChange,reducer 清洗)。有它时卡上逐行列出,代替 preview。旧引擎没有。 */
+  table?: TableApproval
 }
 
 /** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */
@@ -1209,7 +1244,7 @@ export interface TeamWork {
 
 export interface LiveWait {
   /** describing = 主模型没有图像输入,工具截图 / 附件图正在转成文字(引擎 status:describing_images 的 start → done)。 */
-  phase: 'sending' | 'accepted' | 'describing'
+  phase: 'queued' | 'sending' | 'accepted' | 'describing'
   bytes?: number
   uploadMs?: number
   /** describing 时这批图的张数。 */
@@ -1256,6 +1291,8 @@ export interface UiMessage {
   /** 本会话任务清单(todo 事件;渲染为 todolist,整单替换)。 */
   todos?: TodoItem[]
   attachments?: Attachment[]
+  /** User rows: the picture / video settings the composer sent with it. */
+  make?: import('./composerMake.js').ComposerMake
   /** agent 在对话区展示的文件(display_file 事件 / 历史 display_files);图片渲染为可点击放大的缩略图。 */
   displayFiles?: DisplayFile[]
   /** sketch 工具画的 HTML 卡片;按 callId 嵌回对应顺序段,旧历史无锚点时才回退到消息末尾。 */
@@ -1528,6 +1565,8 @@ export interface DirectoryRow {
   place?: UnitSharedLabel | null
   /** Both languages of the name, when the source had them (older entry roster). */
   names?: UnitSharedLabel
+  /** The account's own cloud Unit only: its owner paused it, so there is no way in until it is resumed. */
+  paused?: true
 }
 
 export interface UnitDirectory {
@@ -1570,6 +1609,8 @@ export interface SuperCenter {
     slug: string
     paused: boolean
     source: SuperPool | 'direct' | 'unknown'
+    /** Resolved model id. Older engines omit it. */
+    model?: string
     blocked?: SuperPool | 'unknown'
     task?: string
     status: string

@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { setLocaleGlobal, translate } from '../i18n'
 import { roundDuration, roundOutcome, roundTrigger, trackWhen } from './museViewFormat'
+import { owedText, pauseLine, pauseSummary, resultLines, triedText, type QuotaPauseView } from './museQuotaPause'
 import './MuseView' // 词条登记在面板文件里
 
 const NOW = new Date(2026, 10, 7, 12, 0).getTime()
@@ -78,5 +79,37 @@ describe('最近几轮', () => {
     expect(roundOutcome({ status: 'done', files: 3, todos: 0, error: null }, t)).toBe('写了 3 个文件')
     expect(roundOutcome({ status: 'failed', files: 0, todos: 0, error: 'upstream 529' }, t)).toBe('没跑完：upstream 529')
     expect(roundOutcome({ status: 'aborted', files: 0, todos: 0, error: null }, t)).toBe('被停下了')
+  })
+})
+
+// 后台额度停摆:状态行、欠着的、补跑结果都从引擎那一份视图写成字
+describe('额度停摆的说法', () => {
+  const t = (k: string, v?: Record<string, string | number>): string => translate(k, v as Record<string, string>)
+  const at = (m: number, d: number, h: number, mi: number): number => new Date(new Date().getFullYear(), m - 1, d, h, mi).getTime()
+  const weekly = { name: 'Weekly review', dueAt: at(12, 22, 9, 0), lasting: true }
+  const reminder = { name: 'Send the list', dueAt: at(12, 23, 9, 0), lasting: false }
+  const pause: QuotaPauseView = { id: 'p', phase: 'stopped', chatgpt: true, modelId: 'codex/gpt-6-luna', startedAt: at(12, 21, 21, 0), resetAt: at(12, 26, 22, 3), triedAt: null, owed: [weekly], result: null }
+  it('中文', () => {
+    setLocaleGlobal('zh')
+    expect(pauseLine(pause, t)).toBe('停着 · ChatGPT 额度用完 · 12月26日 22:03 恢复')
+    expect(pauseSummary(pause, t)).toBe('停着 · 12月26日 22:03 恢复后自己接着跑 · 欠着 1 件')
+    expect(owedText(pause, t)).toBe('欠着 1 件：Weekly review')
+    expect(triedText({ ...pause, triedAt: 1 }, t)).toBe('试过了，额度还没回来，仍按 12月26日 22:03 等')
+    expect(pauseLine({ ...pause, chatgpt: false, resetAt: null }, t)).toBe('停着 · 模型额度用完 · 没说几点恢复，每小时试一次')
+    const failed = { status: 'failed', files: 0, todos: 0, error: 'usage limit', quota: 'chatgpt' as const }
+    expect(roundOutcome(failed, t)).toBe('没跑成：ChatGPT 额度用完')
+    expect(roundOutcome({ ...failed, stopped: { until: null } }, t)).toBe('没跑成：ChatGPT 额度用完。从这里停下')
+    expect(roundOutcome({ ...failed, stopped: { until: pause.resetAt } }, t)).toBe('没跑成：ChatGPT 额度用完。从这里停到 12月26日 22:03')
+    expect(roundTrigger('catchup', t, () => undefined)).toBe('补跑')
+    expect(roundOutcome({ status: 'done', files: 1, todos: 0, error: null, caught: { done: [weekly], skipped: [reminder], half: [] } }, t))
+      .toBe('补上 1 件：Weekly review\n没补 1 件，已经过时：12月23日 09:00 Send the list')
+  })
+  it('英文;单复数;什么都没欠时照写这一轮做了什么', () => {
+    setLocaleGlobal('en')
+    expect(pauseLine(pause, t)).toBe('Paused · ChatGPT quota used up · resets Dec 26, 22:03')
+    expect(pauseSummary({ ...pause, owed: [weekly, reminder] }, t)).toBe('Paused · resumes by itself Dec 26, 22:03 · 2 items waiting')
+    expect(resultLines({ done: [weekly], skipped: [reminder], half: [weekly, reminder] }, t)).toEqual([
+      'Caught up on 1 item: Weekly review', 'Skipped 1 item, out of date: Dec 23, 09:00 Send the list', 'Left 2 items half done, not repeated: Weekly review; Send the list'])
+    expect(roundOutcome({ status: 'done', files: 1, todos: 0, error: null, caught: { done: [], skipped: [], half: [] } }, t)).toBe('Wrote 1 file')
   })
 })

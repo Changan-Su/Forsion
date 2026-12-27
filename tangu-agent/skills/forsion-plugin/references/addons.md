@@ -109,6 +109,22 @@ them in place, even when a sample has the same name as the plugin the user insta
 - `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
   "Samples: checking meaning after the base changes version" below.
 
+### Desktop sandbox calculation trials
+
+For a trial only, one external base in `extends` may have a sibling `deep` object. Declare `internals` and
+`internals-raw` in both `capabilities` and `deep.requires`. Pin `target.id`, `version`, `main`, the full entry
+`sha256` and `selector` (`kind` = `topLevelConstArrow` or `topLevelFunction`, `name`, `parameter`, `bodySha256`).
+Hash the exact UTF-8 return expression including parentheses. Choose a single numeric parameter.
+The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
+and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
+probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
+Each version runs in its own temporary process. Writes to `ctx.saveData` and `ctx.storage` are discarded, and
+vault writes fail. A change to the full `deep` declaration invalidates the result (`declaration-changed`).
+`replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
+`min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
+`before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a
+trial activates a change. Signed or sealed bases and `extensible.deep: false` block trials.
+
 ## Lifecycle
 
 `extends` counts as a prerequisite (`requiresPlugins`): the base starts first; stopping, uninstalling or replacing the
@@ -633,6 +649,33 @@ export default {
   down the add-on's development copy, and an installed add-on does not count as made on this device: its UI half can no
   longer read the base's saved JSON or data folder (vault files still work); reading that data is left to the tool
   (way 2 above). Each code change needs **Install in my Forsion** again (the button then reads Update).
+
+**Declare the base's tools it relies on** (2026-12-19+, optional). When the add-on's skill or tool works together with
+tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
+
+```json
+"extends": { "id": "flashcards", "minVersion": "1.3.0", "uses": { "tools": ["flashcards_due_today"] } }
+```
+
+After the base changes version, Forsion asks Tangu's engine which tools the new version registers; when one listed
+here is gone (renamed or removed), the update notice in the inbox names this add-on and the missing tool. It only
+reports: the add-on keeps running. Not listed = not checked (Forsion does not guess what the add-on uses); when Forsion
+can't tell (the engine didn't answer, the base's engine plugin isn't running or waits for a restart), it says nothing.
+A tool name the add-on can't know for sure is better left out than guessed. An adapter (two bases) puts `uses` in the
+entry of the base whose tools it uses.
+
+**Updating it.** A copy Tangu adapts ("Let Tangu adapt") may change `tangu-plugins/` and `skills/` too (never `agents/`,
+and `minAppVersion` stays as the `addon_engine` answer says); the card lists the skills and engine plugins the copy adds.
+After the user clicks "Use it", Forsion has the engine reload the add-on's engine plugins; code that can't be swapped
+while running shows "takes effect after restart" in Settings.
+
+**Publishing it** (2026-12-19+). The Store accepts it under the base like any add-on and checks the package it hands
+out: `agents/` at the package root is refused; with `tangu-plugins/` or `skills/`, `minAppVersion` must be `x.y.z` (no `v`)
+and at least `2.15.3`. Review treats it as a plugin with engine code (skills-only too). The install card adds one line
+that its engine code (or skills) isn't covered by the data choices; older Forsion versions see the version they need.
+Where add-on tools and skills are off, a Store install is refused before unpacking. Where they're on, an update or
+reinstall replaces the whole folder (files the new version dropped are gone), so a new version can drop a tool or skill.
+A new version must stay an add-on: one without `extends` is refused until the user uninstalls the old one.
 
 **What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
 (**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;

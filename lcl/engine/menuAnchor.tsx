@@ -33,7 +33,7 @@ export function dockIsHidden(doc: Document) {
 
 // getBoundingClientRect uses layout viewport coordinates. A keyboard or pinch
 // zoom can move and shrink the visible rectangle without resizing the window.
-function visibleMenuRect() {
+export function visibleMenuRect() {
   const vv = window.visualViewport
   const css = getComputedStyle(document.body)
   const inset = (key: string) => parseFloat(css.getPropertyValue(key)) || 0

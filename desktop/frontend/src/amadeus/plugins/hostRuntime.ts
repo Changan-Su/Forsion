@@ -1,8 +1,11 @@
 import { create } from 'zustand'
+import { duringUserPress } from '@lcl/components'
 import type { AmadeusApi } from '@amadeus-shared/ipc'
 import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
 import { pluginFrames } from '../../../../shared/legacyCaller'
+import type { HandoffCall } from '../../../../shared/pluginHandoff'
+import type { PluginSitesAdmin, PluginSitesCall } from '../../../../shared/pluginSites'
 import { getBridgeShell } from '../bridgeShell'
 import { registerMessages, translate } from '../../i18n'
 import { recordDevLog } from './devRecords'
@@ -105,6 +108,53 @@ function localBridge(bridge: DataBridge): DataBridge {
     readPluginData: id => shell.runLocal(() => bridge.readPluginData(id)),
     writePluginData: (id, text, options) => shell.runLocal(() => bridge.writePluginData(id, text, options)),
     peekPluginData: (id, addon) => shell.runLocal(() => bridge.peekPluginData(id, addon)),
+  }
+}
+
+let handoff: HandoffCall | null | undefined
+/** ctx.handoff 的主进程半边。没领到钥匙(网页、手机、设备页、旧外壳)→ null。 */
+export function hostHandoff(): HandoffCall | null {
+  if (handoff !== undefined) return handoff
+  const send = factory?.handoff as ((op: string, ...args: unknown[]) => Promise<unknown>) | undefined
+  if (!send) return handoff = null
+  const shell = getBridgeShell(window), moving = new Set<unknown>()
+  // 拷大文件要一阵:换库时叫停,不干等它拷完
+  shell?.onDrain(() => { const ids = [...moving]; moving.clear(); return Promise.allSettled(ids.map((id) => send('stop', id, 'library'))) })
+  return handoff = (async (op: string, ...args: unknown[]) => {
+    if (op === 'stop') { moving.delete(args[0]); return send(op, ...args) } // 换库时别的都挡着,只有它放行:它就是来收拾的
+    if (op === 'start') moving.add(args[0])
+    return shell ? shell.runLocal(() => send(op, ...args)) : send(op, ...args)
+  }) as HandoffCall
+}
+
+/** ctx.sites 的主进程半边,签着这次启用的印章。没领到印章(网页、手机、设备页、旧外壳)→ null。 */
+export function sitesFor(scope: EffectScope): PluginSitesCall | null {
+  return activations.get(scope)?.issued?.sites ?? null
+}
+/** 设置 → 插件里看和收回允许过的网站。插件拿不到这一份。 */
+export const hostSites = (): PluginSitesAdmin | null => factory?.sites ?? null
+
+const siteWatchers = new Set<(pluginId: string) => void>()
+try { factory?.watchSites?.((id) => { for (const cb of [...siteWatchers]) try { cb(id) } catch { /* 一个听众抛错不挡别的 */ } }) } catch { /* 旧外壳 */ }
+export function watchSites(cb: (pluginId: string) => void): () => void {
+  siteWatchers.add(cb)
+  return () => { siteWatchers.delete(cb) }
+}
+
+/** 一次按下能签多久。比「拍剩下的」一批(videoBoard.ts 的 BATCH_MS)长一点。 */
+const PRESS_MS = 5 * 60_000
+let claimed = false
+/** 开拍凭证(tangu-agent/src/contracts/shootPermit.ts)的领取口。一页只给一次:装插件之前由 bootstrapEngine 领走、交给 Tangu 界面,
+ *  之后谁再来领都是 undefined。领到的函数在用户按着按钮的那一下调,换来的签名函数 PRESS_MS 后失效。
+ *  没有宿主钥匙(网页、手机、设备页)时换来 null。
+ *  本文件不进共享模块表(coreTangu/sharedModules.generated.ts):那张表插件也读得到。 */
+export function claimShootPress(): (() => HostFactory['signShoot'] | null) | undefined {
+  if (claimed) return undefined
+  claimed = true
+  return () => {
+    if (!duringUserPress()) throw new Error('only a real press on the button films a video')
+    const sign = factory?.signShoot, until = Date.now() + PRESS_MS
+    return sign ? async (...ticket) => (Date.now() < until ? sign(...ticket) : null) : null
   }
 }
 

@@ -1,8 +1,8 @@
-import { MuseIcon } from '../components/HomeAgentIcon'
+import { museAvailable } from '../features/runtime'
 import { homeCards, type HomeCardKind } from './homeCardTypes'
 import { Suspense } from 'react'
 import { registerView, type ViewProps } from '@lcl/engine'
-import { CalendarDays, Clock, History, ListTodo, NotebookPen, Sun } from 'lucide-react'
+import { CalendarDays, Clock, History, ListTodo, NotebookPen, Sun, Newspaper } from 'lucide-react'
 import { registerMessages } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { lazyRetry } from '../lazyRetry'
@@ -14,13 +14,14 @@ registerMessages({
   'homeCard.recent': { zh: '最近打开', en: 'Recently opened' },
   'homeCard.week': { zh: '本周日程', en: 'This week' },
   'homeCard.tasks': { zh: '今日待办', en: 'Today’s tasks' },
-  'homeCard.brief': { zh: '卜算子简报', en: 'Muse summary' },
+  'homeCard.brief': { zh: 'Agent 简报', en: 'Agent brief' },
 })
 
-const icons = { welcome: Sun, clock: Clock, resume: NotebookPen, recent: History, week: CalendarDays, tasks: ListTodo, brief: MuseIcon }
+const icons = { welcome: Sun, clock: Clock, resume: NotebookPen, recent: History, week: CalendarDays, tasks: ListTodo, brief: Newspaper }
 const Card = lazyRetry(() => import('../views/HomeDashboardCard'))
 export function installHomeCards(owner: keyof typeof homeCards) {
   for (const kind of homeCards[owner]) {
+    if (kind === 'brief' && !museAvailable()) continue
     const wide = kind === 'welcome' || kind === 'clock' || kind === 'recent'
     const factory = (props: ViewProps) => <Suspense fallback={null}><Card kind={kind} {...props}/></Suspense>
     registerView({

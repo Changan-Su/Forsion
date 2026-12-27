@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -18,14 +19,16 @@ import java.security.SecureRandom;
 import java.util.Locale;
 
 /**
- * 手机操控的回程:`POST {apiBase}/agent/runs/:runId/inquiries/:ackId`(契约 §3.2),phase = claim / commit / result。
+ * 手机操控的回程:`POST {引擎}/agent/runs/:runId/inquiries/:ackId`(契约 §3.2),phase = claim / commit / result。
+ *
+ * - 引擎 = 发起这条 run 的那台:云端用构建期 apiBase,本机引擎用它自己的 127.0.0.1 端口与令牌。两边互不回落。
  *
  * - claim 与 result 遇网络错 / 5xx 各重试一次;commit 不重试(失败 = 不执行,宁可让引擎报「不确定」)。
  * - 410 / 404 / 其他 4xx 即终局:什么都不做,也不再发。
- * - token 每次现读(NativeConfig.token),日志只记 phase 与状态码,不写载荷、不写 token。
+ * - 云端 token 每次现读(NativeConfig.token);日志只记 phase 与状态码,不写载荷、不写 token。
  * 全部是阻塞调用,只在 PhoneControlPlugin 自己的线程池上跑(每条指令一个实例,实例不跨线程共享)。
  */
-final class PhoneClaim {
+final class PhoneClaim implements AutoCloseable {
     private static final String TAG = "PhoneControl";
     private static final int CONNECT_MS = 10_000;
     private static final int READ_MS = 15_000;
@@ -55,10 +58,34 @@ final class PhoneClaim {
         }
     }
 
-    PhoneClaim(Context ctx, String apiBase, String runId, String ackId) {
+    /** 非 null = 本机引擎;open 时登记了一个在途请求,close 归还(引擎据此不会在执行途中空闲自停)。 */
+    private final UnitRelay.Local engine;
+    private final String localToken;
+
+    /** null = 那台引擎够不着,调用方什么都不做。ackId 为 null 时只用于 abort。 */
+    static PhoneClaim open(Context ctx, boolean local, String runId, String ackId) {
+        if (local) return openLocal(ctx, UnitPlugin.localEngineRoute(ctx), runId, ackId);
+        String base = NativeConfig.apiBase(ctx);
+        return base == null ? null : new PhoneClaim(ctx, base, runId, ackId, null, null);
+    }
+
+    static PhoneClaim openLocal(Context ctx, UnitRelay.Local engine, String runId, String ackId) {
+        // acquire(false):只认已经在跑的引擎。run 就在它里面,没在跑说明 run 已经没了,不该为此拉起一台新的。
+        UnitRelay.Endpoint ep = engine == null ? null : engine.acquire(false);
+        return ep == null ? null : new PhoneClaim(ctx, "http://127.0.0.1:" + ep.port, runId, ackId, engine, ep.token);
+    }
+
+    @Override
+    public void close() {
+        if (engine != null) engine.ended();
+    }
+
+    private PhoneClaim(Context ctx, String base, String runId, String ackId, UnitRelay.Local engine, String localToken) {
+        this.engine = engine;
+        this.localToken = localToken;
         this.ctx = ctx.getApplicationContext();
         this.ackId = ackId;
-        this.url = apiBase + "/agent/runs/" + enc(runId) + "/inquiries/" + enc(ackId);
+        this.url = base + "/agent/runs/" + enc(runId) + (ackId == null ? "/abort" : "/inquiries/" + enc(ackId));
         byte[] b = new byte[16];
         RNG.nextBytes(b);
         StringBuilder hex = new StringBuilder(32);
@@ -104,14 +131,16 @@ final class PhoneClaim {
 
     private JSONObject post(JSONObject body, String phase, boolean retry) {
         for (int attempt = 0; attempt < (retry ? 2 : 1); attempt++) {
-            String token = NativeConfig.token(ctx);
+            String token = engine == null ? NativeConfig.token(ctx) : localToken;
             if (token == null) {
                 Log.w(TAG, "[phone] " + phase + " skipped: not signed in (" + ackId + ")");
                 return null;
             }
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(url).openConnection();
+                URL u = new URL(url);
+                // 系统代理不许接管本机回环请求
+                c = (HttpURLConnection) (engine == null ? u.openConnection() : u.openConnection(Proxy.NO_PROXY));
                 c.setConnectTimeout(CONNECT_MS);
                 c.setReadTimeout(READ_MS);
                 c.setRequestMethod("POST");
@@ -142,6 +171,14 @@ final class PhoneClaim {
             }
         }
         return null;
+    }
+
+    /**
+     * 急停(手机操控 T2,契约 §9.5):药丸「停止」被点 → 伴随包 onStop → 主包用自持令牌直接
+     * `POST …/agent/runs/:runId/abort`。不依赖 JS 活着;失败只记日志(用户已经点了停止,尽力而为)。
+     */
+    void abort() {
+        post(new JSONObject(), "abort", false);
     }
 
     private static String read(InputStream in) throws IOException {

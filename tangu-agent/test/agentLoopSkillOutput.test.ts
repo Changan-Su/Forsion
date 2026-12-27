@@ -1,5 +1,6 @@
 /** Real loop + SQLite: loading a skill must deliver its instructions, including
  * the middle, without requiring a second optional tool-output read. */
+import { settleActivityWrites } from '../src/services/userActivity.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,7 @@ beforeEach(() => {
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
   delete process.env.TANGU_HOME;
-  rmSync(home, { recursive: true, force: true });
+  await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 it.each([

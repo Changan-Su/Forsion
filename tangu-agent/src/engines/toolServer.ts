@@ -2,7 +2,7 @@
  * 给外部引擎这一轮用的短命 MCP 桥:只开放宿主核准过的那组工具,每次调用先过 Forsion 的审批闸。
  *
  * 两类调用方:
- *  - 插件发起的任务(pluginToolNames / 只读白名单):照旧,不画卡、不限时。
+ *  - 插件发起的任务(pluginToolNames / 只读白名单):不画卡、不能取票，断开后不再派发。
  *  - 跑在外部引擎上的 Agent 的普通对话(底层第 3 步「交接」):`cards` + `budgetMs`。
  *
  * 为什么要限时(11-15 实测,方案目录 instrument/acp-bridge-timeout-probe.cjs):DSH 调一次外部工具最多等 60 秒,
@@ -21,6 +21,8 @@
  * (DSH2Forsion tests/check-images.mjs 实测)。别的 App 的屏幕这类不可信图,前言贴在图前面一起回(同 services/toolImages.ts)。
  * 图只回给模型,不进卡片、不落库(落库的仍是文字)。
  */
+import { isTableWrite } from '../tools/builtin/tables.js';
+import { placeOf } from '../tools/builtin/manageWidget.js';
 import { createServer } from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -28,9 +30,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
-import { executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf } from '../tools/registry.js';
+import { declaredPersistPlaceholder, isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
+import { captureToolStep, executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf, toolStepBlock } from '../tools/registry.js';
 import { gateToolCall, type ApprovalDecision } from '../services/approvals.js';
+import { runHooks, type HookInput, type HookRunContext } from '../hooks/index.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { deps } from '../seams/runtime.js';
 import { enterRunContext, setRunAmadeusVault, setRunCwd } from '../seams/runContext.js';
@@ -62,7 +65,7 @@ export interface RunToolServerOptions {
   /** 卡片由 Forsion 自己画:桥里执行的工具按 Tangu 的原名发 tool_call / tool_result,并收进 calls / results 落库。
    *  contentOffset = 这一刻回答正文的长度(卡片在正文里的位置,重开对话时据此排回去)。 */
   cards?: { publish: (type: string, payload: any) => void; contentOffset: () => number };
-  /** 每次调用最多占用多久(毫秒);超了先回编号。不给 = 一直等(插件任务,照旧)。 */
+  /** 每次等待多久后先回编号(毫秒)。不给时无取票入口，只有 hook 等待受桥接预算限制。 */
   budgetMs?: number;
   /** 这个 Agent 的技能(交给常驻引擎时):桥上多一个 SKILL_TOOL,按名字读 SKILL.md 和它旁边的文件清单。只读,不过审批。 */
   skills?: ReadonlyArray<{ name: string; dir: string }>;
@@ -155,6 +158,7 @@ type Outcome = { text: string; isError: boolean; images?: BridgeImage[] };
 interface Ticket { id: string; tool: string; phase: 'approval' | 'running'; job: Promise<Outcome>; settled?: Outcome; attempt: number }
 
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve) => {
+  if (signal.aborted) return resolve();
   const onAbort = () => { clearTimeout(t); resolve(); };
   const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms); t.unref?.();
   signal.addEventListener('abort', onAbort, { once: true });
@@ -173,6 +177,13 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   if (ctx.signal?.aborted) life.abort(); else ctx.signal?.addEventListener('abort', onRunAbort, { once: true });
   const live = () => !life.signal.aborted;
   const toolCtx: ToolContext & { runId: string } = { ...ctx, signal: life.signal };
+  // 桥直接列出交接名单中的按需工具。绑定的是交接时的提供者和定义，不能把审批交给后注册的同名工具。
+  const step = captureToolStep({ ...toolCtx, unlockedTools: new Set(names) });
+  const hookCtx: HookRunContext = {
+    profile: ctx.profile ?? deps().profile, execMode: ctx.execMode, hostSandbox: ctx.hostSandbox, signal: life.signal,
+    sessionId: ctx.sessionId, runId: ctx.runId, cwd: ctx.cwd, agentSlug: opts.agentSlug ?? ctx.agentSlug,
+  };
+  const hookInput = { session_id: ctx.sessionId, run_id: ctx.runId, cwd: ctx.cwd, agent_slug: hookCtx.agentSlug };
   // 交出去的工具:内置 / 插件工具(resolveTools)+ 这一轮看得见的 MCP 工具(不在 resolveTools 里,单独一类,executeTool 兜底去调)
   type Listed = { name: string; definition: { function: { description?: string; parameters?: any } } };
   const allowed = (): Map<string, Listed> => {
@@ -188,27 +199,35 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   const calls: any[] = [];
   const results: any[] = [];
   /** 已经有终态卡片的调用(id → 开始时刻的表里删掉):每次调用恰好一条结果,收尾补的和迟到的不会重复。 */
-  const unsettled = new Map<string, { name: string; startedAt: number; origin: ToolEventOrigin }>();
+  const unsettled = new Map<string, { name: string; startedAt: number; origin: ToolEventOrigin; start?: () => void }>();
   const settleCard = (id: string, name: string, startedAt: number, origin: ToolEventOrigin, text: string, isError: boolean, extra: { metadata?: any; artifactPath?: string } = {}): void => {
-    if (!opts.cards || !unsettled.delete(id)) return;
+    const pending = unsettled.get(id);
+    if (!opts.cards || !pending) return;
+    unsettled.delete(id);
+    pending.start?.();
     const elapsedMs = Date.now() - startedAt;
     results.push({ tool_call_id: id, name, content: text, isError, startedAt, elapsedMs, outputChars: text.length, ...(extra.artifactPath ? { artifactPath: extra.artifactPath } : {}),
       ...(extra.metadata?.computerUse ? { metadata: { computerUse: extra.metadata.computerUse } } : {}) });
     opts.cards.publish('tool_result', { id, name, result: text, isError, startedAt, elapsedMs, outputChars: text.length, ...origin, ...extra });
   };
   const budget = opts.budgetMs && opts.budgetMs > 0 ? opts.budgetMs : undefined;
-  // 同一个并发键(一次只驱动一个浏览器 / 一台电脑)的执行排队:引擎可能一次发几个调用,Tangu 循环里它们本来就一个接一个跑
-  // 排队的调用跟着桥的中止走:前一个不理中止、一直不结束,后面排着的也照样停(不然它们永远挂着)
-  const lifeEnded = new Promise<never>((_, reject) => {
-    const stop = () => reject(life.signal.reason ?? new Error('Stopped'));
-    if (life.signal.aborted) stop(); else life.signal.addEventListener('abort', stop, { once: true });
-  });
-  lifeEnded.catch(() => {});
+  // 只中断派发前的等待。工具一旦启动，仍由执行器交回结果。
+  const waitForStart = async <T>(pending: Promise<T>, signal: AbortSignal): Promise<T> => {
+    let stop!: () => void;
+    const stopped = new Promise<never>((_, reject) => {
+      stop = () => reject(signal.reason);
+      if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+    });
+    try { return await Promise.race([pending, stopped]); }
+    finally { signal.removeEventListener('abort', stop); }
+  };
   const lanes = new Map<string, Promise<void>>();
-  const inLane = <T>(key: string | undefined, fn: () => Promise<T>): Promise<T> => {
+  const inLane = <T>(key: string | undefined, signal: AbortSignal, fn: () => Promise<T>): Promise<T> => {
     if (!key) return fn();
-    const run = Promise.race([lanes.get(key) ?? Promise.resolve(), lifeEnded]).then(fn);
-    const tail = run.then(() => {}, () => {});
+    const previous = lanes.get(key) ?? Promise.resolve();
+    const run = waitForStart(previous, signal).then(fn);
+    // 中间的请求断开，后面的同组调用仍须等前一个工具结束。
+    const tail = Promise.allSettled([previous, run]).then(() => {});
     lanes.set(key, tail);
     void tail.then(() => { if (lanes.get(key) === tail) lanes.delete(key); });
     return run;
@@ -221,10 +240,23 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   };
 
   /** 审批 + 执行一次。卡片事件在这里发,结果在这里收(不管模型等没等到)。 */
-  const runCall = (name: string, args: Record<string, unknown>, onPhase: (p: Ticket['phase']) => void): Promise<Outcome> => {
+  const runCall = (name: string, args: Record<string, unknown>, signal: AbortSignal, onPhase: (p: Ticket['phase']) => void): Promise<Outcome> => {
     const id = randomUUID();
     const call = { id, type: 'function' as const, function: { name, arguments: JSON.stringify(args || {}) } };
     const startedAt = Date.now();
+    const deadline = startedAt + BRIDGE_CALL_BUDGET_MS;
+    const hook = async (event: 'PreToolUse' | 'PostToolUse', input: HookInput) => {
+      if (budget) return runHooks(event, input, hookCtx);
+      // 无票请求的两次等待共用一个期限。命令可能不理会中止，迟到的结果不能继续派发。
+      const limit = new AbortController();
+      const bounded = AbortSignal.any([signal, limit.signal]);
+      try {
+        return await Promise.race([
+          runHooks(event, input, { ...hookCtx, signal: bounded }),
+          sleep(Math.max(0, deadline - Date.now()), bounded),
+        ]);
+      } finally { limit.abort(); }
+    };
     // source 同 agentLoop(遥测 v2);插件工具另带 pluginId + pluginOfficial(遥测 v3)
     const origin = ((): ToolEventOrigin => {
       try {
@@ -233,10 +265,13 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         try { return { source, ...toolPluginOwnerOf(name, toolCtx) }; } catch { return { source }; }
       } catch { return { source: 'plugin' }; }
     })();
-    if (opts.cards) {
-      calls.push({ ...call, function: { ...call.function, name: wireName(name) }, ui_content_offset: opts.cards.contentOffset() });
-      unsettled.set(id, { name: wireName(name), startedAt, origin });
-      opts.cards.publish('tool_call', { id, name: wireName(name), arguments: call.function.arguments, startedAt, ...origin });
+    const card = opts.cards && { ...call, function: { ...call.function, name: wireName(name) }, ui_content_offset: opts.cards.contentOffset() };
+    if (card && opts.cards) {
+      calls.push(card);
+      // HTML 从开始事件取正文，等参数获批再发。没有派发的调用由收尾补齐这条事件。
+      const start = () => opts.cards!.publish('tool_call', { id, ...card.function, startedAt, ...origin });
+      unsettled.set(id, { name: card.function.name, startedAt, origin, start: isHtmlCardTool(name) ? start : undefined });
+      if (!isHtmlCardTool(name)) start();
     }
     // 这次调用交回的图(截图类工具;只在开了 images 的桥上收)
     const images: BridgeImage[] = [];
@@ -256,6 +291,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
       return { text: capped, isError, ...(images.length ? { images: [...images] } : {}) };
     };
     const caps = (() => { try { return getToolCapabilities(name, toolCtx); } catch { return undefined; } })();
+    const available = () => !toolStepBlock(step, name, toolCtx) && (!toolCtx.mcpTools?.has(name) || allowed().has(name));
     const lane = caps?.concurrencyKey || (caps?.sideEffect === 'browser' ? 'browser' : undefined);
     // Computer Use 只在这一刻的模型看得见时跑:问不到 / 看不见 → 不跑,回一句给模型
     const cuBlocked = async (): Promise<string | undefined> => {
@@ -269,29 +305,61 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         // 先问一次(不让用户批一个跑不了的调用);排完队、真要跑之前再问一次(等审批 / 排队期间可能换了模型)
         const early = await cuBlocked();
         if (early) return finish(early, true);
-        const decision: ApprovalDecision = await gateToolCall(ctx.runId, call, {
+        signal.throwIfAborted();
+        if (!available()) return finish('Tool is no longer available.', true);
+        onPhase('running');
+        const pre = await hook('PreToolUse', { ...hookInput, tool_name: name, tool_input: args }).catch(() => null);
+        signal.throwIfAborted();
+        if (pre === null) return finish('PreToolUse failed. This tool call was not run.', true);
+        if (!pre || (!budget && Date.now() >= deadline)) return finish('PreToolUse timed out. This tool call was not run.', true);
+        if (pre.block) return finish('Blocked by a PreToolUse hook. This tool call was not run.', true);
+        if (!available()) return finish('Tool is no longer available.', true);
+        const requested = pre.updatedInput
+          ? { ...call, function: { name, arguments: JSON.stringify(pre.updatedInput) } }
+          : call;
+        onPhase('approval');
+        const approval = gateToolCall(ctx.runId, requested, {
           sessionId: ctx.sessionId, userId: ctx.userId, execMode: 'host', cwd: ctx.cwd, approvalMode: ctx.approvalMode,
           // 交接的桥照 Tangu 循环:只有输入框发的轮才按会话现档读(approvalModeSessionId);插件任务那条路照旧跟会话
-          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath,
+          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath, widgetPlace: placeOf(toolCtx),
           ...(() => { try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; } })(), // 来自拓展的工具:审批卡写来路(只作展示)
-        }, life.signal);
+        }, signal);
+        const decision: ApprovalDecision = await (budget ? approval : waitForStart(approval, signal));
         if (decision.action === 'reject') return finish(decision.rejectReason || BRIDGE_USER_REJECT_REASON, true);
-        life.signal.throwIfAborted();
-        if (!allowed().has(name)) return finish('Tool is no longer available.', true);
+        signal.throwIfAborted();
+        if (!available()) return finish('Tool is no longer available.', true);
         onPhase('running');
-        const approved = decision.argsOverride ? { ...call, function: { ...call.function, arguments: JSON.stringify(decision.argsOverride) } } : call;
-        const ran = await inLane(lane, async (): Promise<{ blocked: string } | { result: Awaited<ReturnType<typeof executeTool>> }> => {
-          life.signal.throwIfAborted();
+        const approved = decision.argsOverride ? { ...requested, function: { name, arguments: JSON.stringify(decision.argsOverride) } } : requested;
+        const ran = await inLane(lane, signal, async (): Promise<{ blocked: string } | { result: Awaited<ReturnType<typeof executeTool>> }> => {
+          signal.throwIfAborted();
           const late = await cuBlocked();
           if (late) return { blocked: late };
-          life.signal.throwIfAborted();
-          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(collectImage ? { collectImage } : {}) }) };
+          signal.throwIfAborted();
+          if (!available()) return { blocked: 'Tool is no longer available.' };
+          if (card) card.function.arguments = approved.function.arguments;
+          const pending = unsettled.get(id);
+          if (pending?.start) {
+            const start = pending.start;
+            delete pending.start;
+            start();
+          }
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }, step) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
-        return finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
+        const out = finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
+        if (live() && !result.metadata?.notStarted) {
+          try {
+            await hook('PostToolUse', {
+              ...hookInput, tool_name: result.name, tool_input: JSON.parse(approved.function.arguments),
+              tool_response: (!out.isError && (caps?.persistPlaceholder || declaredPersistPlaceholder(result.name))) || out.text,
+              is_error: out.isError,
+            });
+          } catch { /* 已经执行的调用不能因 hook 失败而让引擎重试。 */ }
+        }
+        return out;
       } catch (e: any) {
-        const stopped = life.signal.aborted;
+        const stopped = signal.aborted;
         return finish(stopped ? STOPPED_TEXT : `Error: ${e?.message || e}`, true);
       }
     })();
@@ -332,6 +400,10 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
     if (!live() || req.method !== 'POST' || req.url !== '/mcp' || got.length !== expected.length || !timingSafeEqual(got, expected)) { res.writeHead(403).end(); return; }
     const server = new Server({ name: 'forsion-task', version: '1.0.0' }, { capabilities: { tools: {} } });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    // 取票请求结束后原任务仍归这一轮。无票请求只取消自己的等待和派发。
+    const client = budget ? undefined : new AbortController();
+    if (client) res.once('close', () => { if (!res.writableFinished) client.abort(); });
+    const signal = client ? AbortSignal.any([life.signal, client.signal]) : life.signal;
     open.add(server);
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       enter();
@@ -369,7 +441,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
       if (!allowed().has(name)) throw new Error('Tool is unavailable');
       let phase: Ticket['phase'] = 'approval';
       let ticketRef: Ticket | null = null;
-      const job = runCall(name, args, (p) => { phase = p; if (ticketRef) ticketRef.phase = p; });
+      const job = runCall(name, args, signal, (p) => { phase = p; if (ticketRef) ticketRef.phase = p; });
       const out = await awaitOrTicket(job, null, () => {
         const t: Ticket = { id: `T${++ticketSeq}`, tool: name, phase, job, attempt: 0 };
         void job.then((o) => { t.settled = o; });

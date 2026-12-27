@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { parseMainland, parseSourcePref, parseWebsiteInstallers, selectGitHubRelease, sourceOrder, websiteCarries, websiteDownload, websiteHas, websitePlatformFor } from './updateSource'
+import { parseMainland, parseSourcePref, parseWebsiteInstallers, pickLatest, selectGitHubRelease, sourceOrder, websiteBehind, websiteCarries, websiteDownload, websiteHas, websitePlatformFor } from './updateSource'
 
 it('selects revisions numerically and keeps stable users away from prereleases, even with wrong GitHub flags', () => {
   const releases = [
@@ -22,6 +22,38 @@ it('selects revisions numerically and keeps stable users away from prereleases, 
   } })
   expect(mac?.macos?.filename).toBe('Forsion-2.14.3-arm64.dmg')
   expect(mac?.['macos-update']).toEqual({ version: '2.14.3', filename: 'Forsion-2.14.3-arm64.zip', size: 5, sha512: 'z==' })
+})
+
+const old = { version: '2.15.12' }, fresh = { version: '2.15.13' }
+it.each([
+  // 更新来源, 官网, GitHub, 定下的版本(undefined = 两边都没答上, null = 没有)
+  ['auto', old, fresh, '2.15.13'], ['auto', fresh, old, '2.15.13'], ['auto', fresh, fresh, '2.15.13'],
+  ['auto', undefined, fresh, '2.15.13'], ['auto', old, undefined, '2.15.12'], ['auto', undefined, undefined, undefined],
+  ['auto', old, null, '2.15.12'], ['auto', null, fresh, '2.15.13'], ['auto', null, undefined, null], ['auto', undefined, null, null],
+  ['website', old, fresh, '2.15.12'], ['website', fresh, fresh, '2.15.13'], ['website', undefined, fresh, '2.15.13'],
+  ['website', null, fresh, null], ['website', undefined, undefined, undefined],
+  ['github', old, fresh, '2.15.13'], ['github', fresh, old, '2.15.12'], ['github', fresh, fresh, '2.15.13'], ['github', fresh, undefined, '2.15.13'],
+  ['github', fresh, null, null], ['github', undefined, undefined, undefined],
+] as const)('update source %s: website %o, GitHub %o -> %s', (pref, website, github, expected) => {
+  const latest = pickLatest(pref, { website, github })
+  expect(latest ? latest.version : latest).toBe(expected)
+})
+
+it('update source website still sees GitHub prereleases when they are on', () => {
+  const pre = { version: '2.16.0-beta.1' }
+  expect(pickLatest('website', { website: old, github: fresh, githubPre: pre })).toBe(pre)
+  expect(pickLatest('website', { website: old, github: fresh, githubPre: null })).toBe(old)
+  expect(pickLatest('website', { website: old, github: fresh, githubPre: undefined })).toBe(old)
+  expect(pickLatest('website', { website: null, github: fresh, githubPre: pre })).toBe(pre)
+})
+
+it('says the website is behind only when it answered and will get the version later', () => {
+  expect(websiteBehind('2.15.13', { website: '2.15.12', github: '2.15.13' })).toBe(true)
+  expect(websiteBehind('2.15.13', { website: null })).toBe(true)
+  expect(websiteBehind('2.15.13', { website: '2.15.13' })).toBe(false)
+  expect(websiteBehind('2.15.13', { github: '2.15.13' })).toBe(false) // 官网没答上 = 不知道
+  expect(websiteBehind('2.16.0-beta.1', { website: '2.15.12' })).toBe(false) // 官网不放测试版
+  expect(websiteBehind('2.15.13', undefined)).toBe(false)
 })
 
 it('auto source goes by region: mainland website first, elsewhere GitHub first, unknown website first', () => {

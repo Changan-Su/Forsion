@@ -30,8 +30,8 @@ export interface Choice {
   hint?: React.ReactNode
   title?: string
   onPick?: () => void
-  /** 输入行:占位 + 回车发出(空的不发)。 */
-  input?: { placeholder: string; onSubmit: (text: string) => void }
+  /** 输入行:占位 + 回车发出(空的不发)。给了 text + onText = 字由外面存着(卡片重新挂载也不丢),不给就存在这排行里。 */
+  input?: { placeholder: string; onSubmit: (text: string) => void; text?: string; onText?: (text: string) => void }
   /** 额外的 data-* 钩子(e2e / 单测认的老属性)。 */
   attrs?: Record<string, string | undefined>
 }
@@ -109,7 +109,7 @@ export function ChoiceRows({ choices, keys = 'keyboard', busy: busyProp = false,
   const pick = (c: Choice, i: number): void => {
     if (locked) return
     if (c.input) {
-      const text = (texts[c.id] || '').trim()
+      const text = (c.input.text ?? texts[c.id] ?? '').trim()
       if (!text) { focusRow(i); return }
       setLocalChosen(c.id); deck.onChosen?.(c.id)
       c.input.onSubmit(text)
@@ -179,13 +179,14 @@ export function ChoiceRows({ choices, keys = 'keyboard', busy: busyProp = false,
           const cls = `cr-row${i === focus ? ' is-focus' : ''}${c.id === chosen ? ' is-chosen' : ''}`
           const kbd = i < 9 ? <kbd className="cr-kbd">{i + 1}</kbd> : <span className="cr-kbd cr-kbd-none" />
           if (c.input) {
-            const text = texts[c.id] || ''
+            const input = c.input
+            const text = input.text ?? texts[c.id] ?? ''
             return (
               <div key={c.id} className={`${cls} cr-free${text.trim() ? ' has-text' : ''}`} data-cr-i={i} data-choice={c.id} {...c.attrs} onClick={(e) => { if ((e.target as HTMLElement).tagName !== 'INPUT') focusRow(i) }}>
                 {kbd}
                 <input
                   type="text" value={text} placeholder={c.input.placeholder} disabled={busy} aria-label={c.input.placeholder}
-                  onChange={(e) => setTexts((p) => ({ ...p, [c.id]: e.target.value }))}
+                  onChange={(e) => { if (input.onText) input.onText(e.target.value); else setTexts((p) => ({ ...p, [c.id]: e.target.value })) }}
                 />
                 <button type="button" className="cr-go" aria-label={t('choice.send')} title={t('choice.send')} disabled={busy} onClick={(e) => { e.stopPropagation(); pick(c, i) }}><CornerDownLeft size={14} aria-hidden="true" /></button>
               </div>

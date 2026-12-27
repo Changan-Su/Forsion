@@ -1,5 +1,6 @@
 /**
  * check:first-run —— 首启引导六屏(欢迎 / 开始 / 外观 / 关于你 / 插件 / 团队)在真 Electron 里走一遍。
+ * 外观屏的「毛玻璃质感」:空存储时初值等于平台缺省;走完 / 跳过引导而没碰它时 forsion_glass 仍为空;点另一档会写进存储并马上生效。
  * 跳过引导 → 主页输入框下面「电脑历史还没开」那一行(出现、同意说明、✕ 不再提醒;动过电脑历史的不出)也在这里。
  * 隔离 home + 桩引擎(模型、卜算子配置、human/MEMORY.md、Agent 名单都由桩回,写入全记下来核对)。不登录、不授任何权限。
  * - 电脑历史连的是真主进程:macOS 指向不存在的 socket,Windows 指向不存在的助手可执行文件,绝不拉起这台机器上真的
@@ -210,21 +211,23 @@ async function main() {
       }
     }
 
-    // ①b 跳过引导 → 主页输入框下面再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
+    // ①b 跳过引导 → 主页顶上再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
     await setLocale('zh'); await size(1280, 800); await fresh()
     await next(); await ready.theme(); await next(); await ready.you(); await next(); await ready.plugins(); await next(); await ready.team()
     const historyOffered = await win.locator('[data-ob-history]').count() > 0
     await win.locator('.ob-skip').click(); await win.waitForSelector('.ob-flow', { state: 'detached' })
     assert.equal(await win.evaluate(() => localStorage.getItem('forsion_ch_ask')), 'pending', 'skipping the guide marks computer history as not asked')
+    // 上面六轮「继续」走完外观屏、这一轮跳过,都没碰毛玻璃:不许落下平台缺省
+    assert.equal(await win.evaluate(() => localStorage.getItem('forsion_glass')), null, 'continuing or skipping without touching glass stores nothing')
     if (historyOffered) {
       const ask = win.locator('[data-ch-ask]')
       await ask.waitFor({ timeout: 20000 })
       await win.waitForTimeout(600)
       const placed = await ask.evaluate((el) => {
-        const r = el.getBoundingClientRect(), composer = document.querySelector('.hp-composer')?.getBoundingClientRect()
-        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, belowComposer: !composer || r.top >= composer.bottom - 1 }
+        const r = el.getBoundingClientRect(), home = document.querySelector('.home-content')?.getBoundingClientRect()
+        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, aboveHome: !!home && r.bottom <= home.top + 1 }
       })
-      assert(placed.inView && placed.belowComposer, `home ask row sits under the composer, inside the window: ${JSON.stringify(placed)}`)
+      assert(placed.inView && placed.aboveHome, `home ask row sits above the home page, inside the window: ${JSON.stringify(placed)}`)
       await win.screenshot({ path: path.join(OUT, 'zh-home-ask.png') })
       await ask.locator('[data-ch-ask-enable]').click(); await win.waitForSelector('.ob-history-dialog[open] .ob-history-consent')
       await win.waitForTimeout(350)
@@ -255,7 +258,25 @@ async function main() {
     await win.locator('[data-channel="key"]').click(); await win.waitForSelector('[data-ob-keyform]')
     await geometry('zh-start-keyform', { mustFit: true })
     await win.locator('[data-ob-keyform] button', { hasText: '返回' }).click(); await win.waitForSelector('[data-ob-keyform]', { state: 'detached' })
-    await next(); await ready.theme(); await next(); await ready.you()
+    await next(); await ready.theme()
+    {
+      const platform = await win.evaluate(() => window.tangu?.platform)
+      assert(['win32', 'darwin', 'linux'].includes(platform), `preload reports the platform: ${platform}`)
+      const winDefault = platform === 'win32'
+      const stored = () => win.evaluate(() => localStorage.getItem('forsion_glass'))
+      const picked = () => win.locator('[data-ob-glass] [role="radio"][aria-checked="true"]').innerText()
+      assert.equal(await stored(), null, 'a new user has no stored glass value')
+      assert.equal((await picked()).trim(), winDefault ? '关' : '开', `glass starts at the platform default (${platform})`)
+      await geometry('zh-theme-glass', { mustFit: true })
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '开' : '关' }).click()
+      assert.equal(await stored(), winDefault ? 'on' : 'off', 'picking writes forsion_glass')
+      assert.equal(await win.evaluate(() => document.documentElement.dataset.glass), winDefault ? 'on' : 'off', 'picking applies right away')
+      assert.equal((await picked()).trim(), winDefault ? '开' : '关')
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '关' : '开' }).click()
+      await win.evaluate(() => localStorage.removeItem('forsion_glass'))
+      console.log(`PASS onboarding glass: empty storage starts ${winDefault ? 'off' : 'on'} on ${platform}; a pick is stored and applied`)
+    }
+    await next(); await ready.you()
     // 关于你(方案 A):新装机的英文模板当空 —— 三问都是空的、占位看得见、自由框折叠着
     assert.equal(await win.locator('[data-ob-you-name]').inputValue(), '', 'the seeded template reads as empty')
     assert.equal(await win.locator('[data-ob-you] textarea').count(), 0, 'the free box starts folded')
@@ -387,7 +408,7 @@ async function main() {
     if (historyOffered) {
       assert.equal(await historyEnabled(), false, 'skipping leaves computer history off')
       // 电脑历史在 ② 里开过又关(动过了):跳过也不在主页再问
-      await win.waitForSelector('.hp-composer', { timeout: 20000 }); await win.waitForTimeout(1200)
+      await win.waitForSelector('.home-workspace', { timeout: 20000 }); await win.waitForTimeout(1200)
       assert.equal(await win.locator('[data-ch-ask]').count(), 0, 'someone who has touched computer history is not asked on Home')
     }
 
@@ -523,7 +544,7 @@ async function main() {
     await pop.waitFor()
     await win.waitForTimeout(300)
     const popText = await pop.innerText()
-    assert(popText.includes('AI 额度的 15%') && popText.includes('只在卜算子和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
+    assert(popText.includes('AI 额度的 15%') && popText.includes('只在 Super Agent（含卜算子）和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
     const popFits = await pop.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth })
     assert(popFits, 'quota details fit inside the window')
     await win.screenshot({ path: path.join(OUT, 'zh-team-bgquota-details.png') })

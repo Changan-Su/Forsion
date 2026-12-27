@@ -188,18 +188,48 @@ describe('verify:宿主自己核,不信副本说的', () => {
       expect(v.verify?.problems.map((p) => p.key)).toContain(key)
     })
   }
-  it('「拓展的工具和技能」开着也不换带引擎那一半的副本(引擎那头不跟着换)→ failed(engine-half)', async () => {
-    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
-    const extras: Record<string, string>[] = [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]
-    for (const extra of extras) {
+  it('「拓展的工具和技能」开着(第 5 期第 6 步):副本带 skills/、tangu-plugins/ 照常换;只拦 agents/ 和不够高的 minAppVersion', async () => {
+    const manifest = (minApp?: string) => JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, ...(minApp ? { minAppVersion: minApp } : {}) })
+    const cases: [Record<string, string>, 'ready' | 'failed'][] = [
+      [{ 'manifest.json': manifest('2.15.3'), 'skills/x/SKILL.md': '# x' }, 'ready'],
+      [{ 'manifest.json': manifest('2.15.3'), 'tangu-plugins/k/tangu-plugin.json': '{}' }, 'ready'],
+      [{ 'manifest.json': manifest('2.15.3'), 'agents/a/config.toml': '' }, 'failed'],
+      [{ 'manifest.json': manifest('2.15.3'), 'skills/x/SKILL.md': '# x', 'agents/a/config.toml': '' }, 'failed'],
+      [{ 'manifest.json': manifest(), 'skills/x/SKILL.md': '# x' }, 'failed'], // 没写 minAppVersion:装载器也不收
+    ]
+    for (const [extra, phase] of cases) {
       const s = await setup({ engine: true })
       const j = await started(s)
       await HONEST(j)
-      await put(j.copyDir, { 'manifest.json': manifest, ...extra })
+      await put(j.copyDir, extra)
       const v = (await s.rb.verify(j.id, null)) as RebaseJob
-      expect(v.phase).toBe('failed')
-      expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
+      expect([Object.keys(extra).join('+'), v.phase]).toEqual([Object.keys(extra).join('+'), phase])
+      if (phase === 'failed') expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
+      else expect(v.verify?.problems.map((p) => p.key) ?? []).not.toContain('engine-half')
     }
+  })
+  it('「多了什么」(第 5 期第 6 步):开关开着,副本多带的技能 / 引擎插件写进 changes.engine;没多就没有这一项', async () => {
+    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
+    const s = await setup({ engine: true })
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': manifest, 'skills/deck-tips/SKILL.md': '# x', 'tangu-plugins/k/tangu-plugin.json': JSON.stringify({ id: 'review-boost-tools' }) })
+    const v = (await s.rb.verify(j.id, null)) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.verify?.changes.engine).toEqual({ skills: ['deck-tips'], enginePlugins: ['review-boost-tools'] })
+    const s2 = await setup({ engine: true })
+    const j2 = await started(s2)
+    await HONEST(j2)
+    expect(((await s2.rb.verify(j2.id, null)) as RebaseJob).verify?.changes.engine).toBeUndefined()
+  })
+  it('开关关着:和以前一样,副本带 skills/ 也不换(负对照:同一份开关开着就过,见上)', async () => {
+    const s = await setup()
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' }), 'skills/x/SKILL.md': '# x' })
+    const v = (await s.rb.verify(j.id, null)) as RebaseJob
+    expect(v.phase).toBe('failed')
+    expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
   })
   it('最低版本往上调可以(负对照:往下调不行,见上)', async () => {
     const s = await setup()
@@ -217,12 +247,20 @@ describe('verify:宿主自己核,不信副本说的', () => {
     expect(v.verify?.problems.map((p) => p.key)).toContain('gate')
     expect(v.verify?.changes.declarations.join(' ')).toContain('network')
   })
-  it('删一条挂接 / 改成可有可无:照样能换上,但卡面数得出来(少了 1 / 改成可有可无 1)', async () => {
+  it('accepts repeated after hooks with the same required count', async () => {
+    const command = { kind: 'command-after', base: BASE.id, target: REVIEW_V2 }
+    const s = await setup({ addon: { hooks: [command, { ...command, optional: true }] } })
+    const j = await started(s)
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'ready', verify: { changes: { demoted: [] } } })
+  })
+  it('删一条挂接并把另一条改成可有可无，保留差别并拒绝换上', async () => {
     const s = await setup({ addon: { hooks: [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, status: 'mismatch' }, { kind: 'signal', base: BASE.id, target: 'reviewed' }] } })
     const j = await started(s)
     await put(j.copyDir, { 'hooks.json': JSON.stringify([{ kind: 'command-after', base: BASE.id, target: REVIEW_V2, optional: true }]) })
     const v = await s.rb.verify(j.id, null) as RebaseJob
-    expect(v.phase).toBe('ready')
+    expect(v.phase).toBe('failed')
+    expect(v.verify?.problems.map(p => p.key)).toContain('required')
+    expect((await s.rb.swap(j.id)).ok).toBe(false)
     expect(v.verify?.changes.lost.map((h) => h.target)).toEqual(['reviewed'])
     expect(v.verify?.changes.demoted.length).toBe(1)
   })
@@ -437,8 +475,11 @@ describe('swap / restore', () => {
     expect(sanitizeRebaseRecords({
       'forsion.pluginAddons.hold.a': 'x', 'forsion.pluginAddons.hold.b': 'y', 'amadeus.secret': 'z', 'forsion.pluginAddons.samples.v1.a': null,
       'forsion.pluginAddons.hold.ab': 'other', 'forsion.pluginAddons.dataOk.v1.a~market-1': '{}', 'forsion.pluginAddons.dataOk.v1.ab~x': '{}', 'forsion.pluginAddons.checked.v1.a': '{}',
-    }, 'a')).toEqual({ 'forsion.pluginAddons.hold.a': 'x', 'forsion.pluginAddons.samples.v1.a': null, 'forsion.pluginAddons.dataOk.v1.a~market-1': '{}' })
+      'forsion.pluginAddons.checked.v1.a~notes': null, 'forsion.pluginAddons.checked.v1.ab~notes': 'other',
+    }, 'a')).toEqual({ 'forsion.pluginAddons.hold.a': 'x', 'forsion.pluginAddons.samples.v1.a': null, 'forsion.pluginAddons.dataOk.v1.a~market-1': '{}',
+      'forsion.pluginAddons.checked.v1.a': '{}', 'forsion.pluginAddons.checked.v1.a~notes': null })
     expect(sanitizeRebaseRecords('nope', 'a')).toBeNull()
+    expect(sanitizeRebaseRecords({ 'forsion.pluginAddons.checked.v1.a': 'x'.repeat(512 * 1024) }, 'a')).toBeNull()
   })
 })
 
@@ -1328,5 +1369,62 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     // 前一个失败不卡住后面的
     await expect(lock('plugins/a', async () => { throw new Error('x') })).rejects.toThrow('x')
     expect(await lock('plugins/a', async () => 'ok')).toBe('ok')
+  })
+})
+
+describe('deep rebase verification', () => {
+  const rule = {
+    requires: ['internals', 'internals-raw'],
+    target: { id: BASE.id, version: BASE.version, main: 'main.js', sha256: 'a'.repeat(64),
+      selector: { kind: 'topLevelFunction', name: 'days', parameter: 'x', bodySha256: 'b'.repeat(64) } },
+    replace: ['add', 'originalDays', 1], samples: [{ input: 2, before: 2, after: 3 }],
+  }
+  const manifest = { ...JSON.parse(addonFiles()['manifest.json']), capabilities: rule.requires, deep: rule }
+  it('refuses to certify a paused deep add-on without a complete baseline', async () => {
+    const s = await setup({ addon: { hooks: [], extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    s.deps.sandbox.deepTrial = async () => ({ ok: true, active: false, rows: rule.samples })
+    const j = await started(s)
+    await HONEST(j)
+    expect(await s.rb.verify(j.id, [])).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'required-baseline' }] } })
+  })
+  it('compares the copy with the saved hooks even if the old setup registers nothing against the new base', async () => {
+    const s = await setup({ addon: { hooks: [], extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    s.deps.sandbox.deepTrial = async () => ({ ok: true, active: false, rows: rule.samples })
+    const j = await started(s)
+    const recorded = { digest: j.installedDigest, count: 1,
+      hooks: [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, optional: false }] }
+    for (const bad of [{ ...recorded, count: 2 }, { ...recorded, digest: 'ft1:' + 'f'.repeat(64) }]) {
+      expect(await s.rb.verify(j.id, bad)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'required-baseline' }] } })
+    }
+    expect(await s.rb.verify(j.id, recorded)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'required' }] } })
+    await HONEST(j)
+    expect(await s.rb.verify(j.id, recorded)).toMatchObject({ phase: 'ready' })
+  })
+  it('runs the deep trial on the copy, requires an exact baseline and rechecks the installed files before swapping', async () => {
+    const s = await setup({ addon: { extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    const trial = vi.fn<AddonRebaseDeps['sandbox']['deepTrial']>()
+    s.deps.sandbox.deepTrial = trial
+    const start = await s.rb.start({ ...s.req, reason: 'confirm' })
+    if (!start.ok) throw new Error(start.error)
+    const j = start.job
+    const recorded = { digest: j.installedDigest, count: 1,
+      hooks: [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, optional: false }] }
+    expect(j.bases[0].entryHash).toMatch(/^[a-f0-9]{64}$/)
+    await HONEST(j)
+    trial.mockResolvedValueOnce({ ok: false, active: false, reason: (await import('../shared/addonDeep')).DeepReason.Ambiguous })
+    expect(await s.rb.verify(j.id, recorded)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'deep' }] } })
+    expect(trial).toHaveBeenCalledWith(j.copyDir)
+    trial.mockResolvedValue({ ok: true, active: false, rows: rule.samples })
+    expect(await s.rb.verify(j.id, recorded)).toMatchObject({ phase: 'ready' })
+    await put(s.dir, { 'main.js': 'changed' })
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'expired' })
+  })
+  it.each(['delete', 'samples', 'calculation'])('rejects %s changes before running a copy', async change => {
+    const s = await setup({ addon: { extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    const j = await started(s)
+    const deep = change === 'delete' ? undefined : change === 'samples'
+      ? { ...rule, samples: [{ input: 1, before: 1, after: 2 }] } : { ...rule, replace: 42 }
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ ...manifest, deep }) })
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'deep' }] } })
   })
 })

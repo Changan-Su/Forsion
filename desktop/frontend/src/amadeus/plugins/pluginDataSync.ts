@@ -9,6 +9,7 @@
  * 服务端只存不读(server microserver/plugin-data),这份内容不进任何模型上下文。
  */
 
+import { accountSyncDisabled } from '../../services/accountSyncOff'
 import { isJsonText, isPluginDataUnreadable } from './pluginLocalData'
 import { PLUGIN_DATA_SYNC_SEALED } from '../../services/syncSeal'
 
@@ -76,7 +77,7 @@ export function pluginSyncSummary(ids: string[]): { pending: number; lastAt: num
 export { PLUGIN_DATA_SYNC_SEALED }
 
 export function pluginDataSyncOn(p: { id: string; syncData?: boolean } | undefined): boolean {
-  if (PLUGIN_DATA_SYNC_SEALED) return false
+  if (PLUGIN_DATA_SYNC_SEALED || accountSyncDisabled()) return false
   if (!p?.syncData || typeof window === 'undefined' || !window.tangu?.cloudFetch) return false
   try { return localStorage.getItem(PLUGIN_SYNC_ALL_OFF_KEY) !== '1' && localStorage.getItem(offKey(p.id)) !== '1' } catch { return true }
 }

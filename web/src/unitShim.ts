@@ -7,6 +7,7 @@ import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWeb
  */
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
+import { currentLocale, registerMessages, translate } from '@/i18n'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
 import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
@@ -14,7 +15,8 @@ import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
 import { IPC } from '@amadeus-shared/ipc'
-import { memberDataAccess } from '../../desktop/shared/memberData'
+import { memberFiles } from './memberFiles'
+import { CALENDAR_READ, CALENDAR_WRITE, memberDataAccess } from '../../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
 import type { PluginAccount } from '../../desktop/frontend/src/amadeus/plugins/types'
@@ -27,6 +29,11 @@ interface MemberPage {
   scheduler?: boolean
   modelAutomation?: boolean
   releases?: boolean
+  uiAdmin?: boolean
+  recovery?: boolean
+  calendarGrant?: { plugin: string; generation: number }
+  uiFiles?: Map<string, boolean>
+  uiGenerations?: Map<string, number>
   userId: string
   account: PluginAccount
 }
@@ -51,6 +58,21 @@ export function centralApiBase(origin: string | null | undefined): string | null
   } catch { return null }
 }
 
+registerMessages({
+  'unit.pair.connect': { zh: '连接「{name}」', en: 'Connect to “{name}”' },
+  'unit.pair.requesting': { zh: '正在请求配对…', en: 'Sending pairing request…' },
+  'unit.pair.busy': { zh: '稍等一下', en: 'Please wait' },
+  'unit.pair.busyHint': { zh: '对方还有一个待确认的配对请求，请稍后重试。', en: 'The other device has a pending pairing request. Try again later.' },
+  'unit.pair.failed': { zh: '连接失败', en: 'Connection failed' },
+  'unit.pair.failedHint': { zh: '联系不上对方设备，确认它开着 Forsion 并启用了互联。', en: 'Couldn’t reach the other device. Make sure Forsion is running there with “Allow other devices to connect” turned on.' },
+  'unit.pair.confirm': { zh: '在「{name}」上确认', en: 'Confirm on “{name}”' },
+  'unit.pair.confirmHint': { zh: '对方屏幕会弹出同一组配对码，核对一致后点「允许」：', en: 'Compare this code with the one on the other device. Select “Allow” there only if the codes match.' },
+  'unit.pair.waiting': { zh: '等待对方确认…（2 分钟内有效）', en: 'Waiting for confirmation… The code is valid for 2 minutes.' },
+  'unit.pair.denied': { zh: '对方拒绝了连接', en: 'Connection declined' },
+  'unit.pair.expired': { zh: '配对超时', en: 'Pairing timed out' },
+  'unit.pair.again': { zh: '重新配对', en: 'Pair again' },
+})
+
 /** 未配对时的页内配对流:请求 → 双侧展示同一 6 位码 → 轮询 → 拿到令牌。取消/失败返回 null。 */
 async function pairFlow(meta: UnitMeta): Promise<string | null> {
   const root = document.createElement('div')
@@ -59,12 +81,15 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
   card.setAttribute('style', 'max-width:380px;padding:32px;border-radius:16px;background:#fff;box-shadow:0 8px 40px rgba(0,0,0,.08);text-align:center')
   root.appendChild(card)
   document.body.appendChild(root)
-  const render = (html: string): void => { card.innerHTML = html }
+  const render = (html: string): void => {
+    card.lang = currentLocale() === 'zh' ? 'zh-CN' : 'en'
+    card.innerHTML = html
+  }
   const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string))
 
   try {
     for (;;) {
-      render(`<h3 style="margin:0 0 8px">连接「${esc(meta.name)}」</h3><p style="color:#777;font-size:13px">正在请求配对…</p>`)
+      render(`<h3 style="margin:0 0 8px">${translate('unit.pair.connect', { name: esc(meta.name) })}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.requesting')}</p>`)
       let req: { requestId?: string; code?: string } | null = null
       try {
         const r = await fetch(new URL('unit/pair/request', base()), {
@@ -73,28 +98,28 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
           body: JSON.stringify({ name: '来访设备' }),
         })
         if (r.status === 429) {
-          render(`<h3 style="margin:0 0 8px">稍等一下</h3><p style="color:#777;font-size:13px">对方还有一个待确认的配对请求,请稍后重试。</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重试</button>`)
+          render(`<h3 style="margin:0 0 8px">${translate('unit.pair.busy')}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.busyHint')}</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('common.retry')}</button>`)
           await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
           continue
         }
         req = await r.json()
       } catch { /* 网络失败落到下面统一重试 */ }
       if (!req?.requestId || !req.code) {
-        render(`<h3 style="margin:0 0 8px">连接失败</h3><p style="color:#777;font-size:13px">联系不上对方设备,确认它开着 Forsion 并启用了互联。</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重试</button>`)
+        render(`<h3 style="margin:0 0 8px">${translate('unit.pair.failed')}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.failedHint')}</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('common.retry')}</button>`)
         await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
         continue
       }
-      render(`<h3 style="margin:0 0 8px">在「${esc(meta.name)}」上确认</h3>
-        <p style="color:#777;font-size:13px">对方屏幕会弹出同一组配对码,核对一致后点「允许」:</p>
-        <div style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
-        <p style="color:#aaa;font-size:12px">等待对方确认…(2 分钟内有效)</p>`)
+      render(`<h3 style="margin:0 0 8px">${translate('unit.pair.confirm', { name: esc(meta.name) })}</h3>
+        <p style="color:#777;font-size:13px">${translate('unit.pair.confirmHint')}</p>
+        <div id="up-code" style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
+        <p style="color:#aaa;font-size:12px">${translate('unit.pair.waiting')}</p>`)
       for (;;) {
         await new Promise((r) => setTimeout(r, 1500))
         let st: { status?: string; token?: string } = {}
         try { st = await (await fetch(new URL(`unit/pair/poll?id=${req.requestId}`, base()))).json() } catch { /* 掉线继续轮询 */ }
         if (st.status === 'approved' && st.token) return st.token
         if (st.status === 'denied' || st.status === 'expired') {
-          render(`<h3 style="margin:0 0 8px">${st.status === 'denied' ? '对方拒绝了连接' : '配对超时'}</h3><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重新配对</button>`)
+          render(`<h3 style="margin:0 0 8px">${st.status === 'denied' ? translate('unit.pair.denied') : translate('unit.pair.expired')}</h3><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('unit.pair.again')}</button>`)
           await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
           break
         }
@@ -241,7 +266,12 @@ export async function installUnitShim(): Promise<boolean> {
   const operation = async (channel: string, args: unknown[], key?: string): Promise<unknown> => {
     if (channel === IPC.loadPage) channel = IPC.readPage
     const access = memberDataAccess(channel)
-    if (!member?.data || !access || (member.readOnly && access === 'write')) throw Error('Member storage unavailable')
+    const manage = member?.uiAdmin && ['market.plan', 'market.change', 'market.operation'].includes(channel)
+    if (!member || (!member.data && !manage) || !access || (member.readOnly && access === 'write')) throw Error('Member storage unavailable')
+    if (channel === IPC.pluginDataRead || channel === IPC.pluginDataWrite) {
+      const generation = member.uiGenerations?.get(String(args[0]))
+      if (generation !== undefined) args = [...args, generation]
+    }
     // Freeze the snapshot when a plugin starts a save, before waiting on other saves.
     const pluginRevision = key && channel === IPC.pluginDataWrite ? revisions.get(key) : undefined
     const request = async () => {
@@ -321,11 +351,32 @@ export async function installUnitShim(): Promise<boolean> {
     // 笔记库整个在白名单外(vault/*、asset-token、events 都 403):不挂文件桥,笔记 / 日历 / 插件这些面也就不长出来。
   } else {
     const { createUnitAmadeusBridge } = await import('./amadeus/unitBridge')
+    const calendar = member?.notes && member.calendarGrant
+    const scope = calendar && [calendar.plugin, calendar.generation]
     window.amadeus = await createUnitAmadeusBridge({
+      memberCalendar: scope ? {
+        read: async () => {
+          const row = await operation(CALENDAR_READ, scope) as { status: string; version?: string; data?: unknown }
+          if (row?.status === 'empty') return { status: 'empty' }
+          if (row?.status !== 'ok' || !row.version || !row.data) throw Error('Missing calendar revision')
+          return { status: 'ok', version: row.version, data: row.data as import('@amadeus-shared/db/schema').DbFile }
+        },
+        write: async (data, version) => {
+          const row = await operation(CALENDAR_WRITE, [...scope, data, version]) as { ok: boolean; version?: string }
+          if (row?.ok === false) return { ok: false }
+          if (row?.ok !== true || !row.version) throw Error('Unconfirmed calendar write')
+          return { ok: true, version: row.version }
+        },
+      } : undefined,
       base: base().href,
       browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
       memberNotes: member?.notes ? operation : undefined,
+      memberPluginFiles: member?.uiFiles ? (id, onRecovery) => {
+        if (!member.uiFiles?.has(id)) return
+        const generation = member.uiGenerations?.get(id)
+        return memberFiles(id, generation ?? 0, !!member.notes && !!generation && member.uiFiles.get(id) === true, operation, member.recovery ? { onRecovery } : undefined)
+      } : undefined,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
         token: fixedToken,
@@ -424,6 +475,17 @@ export async function installUnitShim(): Promise<boolean> {
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
     unitPage: true,
+    ...(member?.uiAdmin && !member.readOnly && services?.market ? {
+      unitUiPlan: () => operation('market.plan', []) as Promise<UnitMarketRelease[]>,
+      unitUiChange: async (row: UnitMarketRelease) => {
+        const request = crypto.randomUUID()
+        try {
+          return await operation('market.change', [row.plugin, request, row.releaseId]) as { ok: boolean }
+        } catch {
+          return await operation('market.operation', [row.plugin, request]) as { ok: boolean }
+        }
+      },
+    } : {}),
     ...(member?.releases && !member.readOnly && services?.market ? {
       unitMarketReleases: () => operation('market.releases', []) as Promise<UnitMarketRelease[]>,
       unitMarketApply: (r: UnitMarketRelease) => operation('market.apply',
@@ -439,6 +501,20 @@ export async function installUnitShim(): Promise<boolean> {
     hostFiles: !published && !delegated,
     executionCapabilities: { host: delegated ? false : local ? !!meta.localCapabilities?.host : !published, ...(visitorEngineReady ? { pluginScripts: true } : {}) },
     ...(delegated ? { delegatedAdmin: delegated } : {}),
+    // The owner's own page only. A Unit without this route answers 404, or its page shell: both mean there is nothing to show.
+    ...(!published && !delegated && !member ? {
+      notesLink: async (details?: boolean) => {
+        const r = await fetch(new URL(`unit/notes-link${details ? '?details=1' : ''}`, base()), { headers: authHeaders(), signal: AbortSignal.timeout(20_000) })
+        if (r.status >= 500) throw new Error(`Notes HTTP ${r.status}`)
+        return r.ok ? (await r.json().catch(() => null))?.link ?? null : null
+      },
+      connectNotes: async () => {
+        const r = await fetch(new URL('unit/notes-link', base()), { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: '{"action":"connect"}', signal: AbortSignal.timeout(60_000) })
+        const body = await r.json().catch(() => null)
+        if (!r.ok || !body?.link) throw Object.assign(new Error(`Notes HTTP ${r.status}`), { code: body?.code })
+        return body.link
+      },
+    } : {}),
     ...(cloud ? { cloudWeb: true } : {}),
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。

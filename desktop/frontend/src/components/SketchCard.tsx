@@ -17,8 +17,8 @@ import {
   buildSketchDoc, buildSketchShell, readSketchTheme, subscribeThemeChange,
   sketchCsp, SKETCH_SANDBOX, SKETCH_MIN_H, SKETCH_MAX_H, SKETCH_INITIAL_H,
 } from './sketchWrapper'
-import { useI18n } from '../i18n'
-import { readSketchState, saveSketchState, serializeSketchState, sketchStateKey } from './sketchState'
+import { registerMessages, useI18n } from '../i18n'
+import { adoptSketchState, widgetSketchKey, readSketchState, saveSketchState, serializeSketchState, sketchStateKey } from './sketchState'
 import { draftHtml } from './sketchDraft'
 import { sketchReadableText } from './sketchReadable'
 import { reportSketchReceipt, sketchReceiptKey } from './sketchReceipts'
@@ -26,6 +26,13 @@ import { reportSketchReceipt, sketchReceiptKey } from './sketchReceipts'
 // 直引 sketchReceipts 会多出一个宿主依赖。热更新的 Tangu 包跑在没有这几个导出的旧宿主上时拿到 undefined,调用方先判再调。
 export { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from './sketchReceipts'
 import type { SketchItem } from '../types'
+
+registerMessages({
+  'sketch.stateUnsaved': {
+    zh: '这次操作未保存。其他位置可能已有修改，重新加载会放弃这里未保存的操作。',
+    en: 'This change was not saved. Another copy may have changed. Reloading discards unsaved changes here.',
+  },
+})
 
 /** 卡内 ask() 的接口:把这句话当用户的下一条消息发出去(对话给 onSuggest;笔记里的交互块不给 → 不接)。 */
 type SketchAsk = (text: string) => void
@@ -62,12 +69,16 @@ export function userTouchedFrame(frame: HTMLIFrameElement | null): boolean {
 const frameCsp = () => ({ csp: sketchCsp() }) as React.IframeHTMLAttributes<HTMLIFrameElement>
 const newNonce = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
 
-type SketchFrameProps = { item: SketchItem; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }
+type SketchFrameProps = { item: SketchItem; head?: React.ReactNode; widgetId?: string; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }
 
-const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => void }> = ({ item, actions, stateScope, onAsk, rev, onReload }) => {
+const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => void }> = ({ item, head, widgetId, actions, stateScope, onAsk, rev, onReload }) => {
   const { t } = useI18n()
   // 草稿不存状态(半截 html 的 key 没有意义,也不该被恢复);终稿到达时 key 才成立。
-  const stateKey = useMemo(() => stateScope && !item.draft ? sketchStateKey(stateScope, item.callId, item.html) : null, [stateScope, item.callId, item.html, item.draft])
+  const chatKey = useMemo(() => stateScope && !item.draft ? sketchStateKey(stateScope, item.callId, item.html) : null, [stateScope, item.callId, item.html, item.draft])
+  const stateKey = useMemo(() => widgetId && !item.draft ? widgetSketchKey(widgetId, item.html) : chatKey, [widgetId, item.html, item.draft, chatKey])
+  useEffect(() => {
+    if (widgetId && stateKey && chatKey) adoptSketchState(stateKey, chatKey)
+  }, [widgetId, stateKey, chatKey])
   // 渲染回执按「这张卡在哪条消息」+ 调用 id 认(sketchReceipts.sketchReceiptKey);没有 stateScope 的卡(笔记里的块)不回报
   const receiptKey = stateScope ? sketchReceiptKey(stateScope, item.callId) : ''
   const askRef = useRef<SketchAsk | undefined>(onAsk)
@@ -78,7 +89,9 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
   // ⚠️srcdoc 只按**挂载那一刻**定:html 与本地状态都冻在 ref 里。之后的草稿增量 / 终稿全部走 postMessage 原地打补丁,
   //    任何一处让 doc 重算 = iframe 重载 = 闪 + 丢交互状态(草稿→终稿时 stateKey 从 null 变成有值,也不许触发重建)。
   const mountHtml = useRef(item.draft ? draftHtml(item.html) : item.html)
-  const mountState = useRef<unknown>(stateKey ? readSketchState(stateKey) : null)
+  const mountState = useRef<unknown>(stateKey ? readSketchState(stateKey, chatKey ?? undefined) : null)
+  const lastSaved = useRef(JSON.stringify(mountState.current))
+  const [unsaved, setUnsaved] = useState(false)
   const nonce = useRef(newNonce())
   const rootRef = useRef<HTMLDivElement>(null)
   const clipRef = useRef<HTMLDivElement>(null)
@@ -164,7 +177,11 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
       const d: any = e.data
       if (d?.type === 'sketch-state' && stateKey) {
         const next = serializeSketchState(d.state)
-        if (next !== undefined) {
+        if (widgetId && next !== undefined) {
+          const ok = saveSketchState(stateKey, d.state, lastSaved.current)
+          if (ok) lastSaved.current = next
+          setUnsaved(!ok)
+        } else if (next !== undefined) {
           pending = next
           if (!timer) timer = setTimeout(flush, 200)
         }
@@ -237,6 +254,7 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
           {headActions?.(item)}
         </div>
       )}
+      {head}
       <div ref={clipRef} className={`sketch-clip${open ? ' open' : ''}${over && !open ? ' faded' : ''}`}>
         {/* webhost-ok: sketch 卡的能力包络就是规格本身(JS 可跑、无网络无宿主 API,内层 CSP default-src 'none' 收口,
             见 sketchWrapper.ts 实证注);webview 反而错配:Electron-only(web/mobile 没有)且每卡一个 OS 进程。 */}
@@ -248,9 +266,9 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
         </button>
       )}
       {/* 错误只留在这张卡里:iframe 照旧在上面(能看见的、填过的都还在),下面一行说明 + 重新加载 */}
-      {failed && (
+      {(failed || unsaved) && (
         <>
-          <div className="sketch-card-note" role="status" data-sketch-error="">{t('sketch.loadError')}</div>
+          <div className="sketch-card-note" role="status" data-sketch-error="">{t(unsaved ? 'sketch.stateUnsaved' : 'sketch.loadError')}</div>
           <button type="button" className="sketch-card-toggle" data-sketch-reload="" onClick={() => { flushRef.current?.(); onReload() }}>{t('sketch.reload')}</button>
         </>
       )}
@@ -277,9 +295,9 @@ const SketchUnavailable: React.FC<{ item: SketchItem; actions?: SketchActions }>
   )
 }
 
-export const SketchCards: React.FC<{ items: SketchItem[]; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }> = ({ items, actions, stateScope, onAsk }) => {
+export const SketchCards: React.FC<Omit<SketchFrameProps, 'item'> & { items: SketchItem[] }> = ({ items, head, widgetId, actions, stateScope, onAsk }) => {
   // 原生壳内一律拒渲染 iframe(桥暴露);普通浏览器/Electron 正常画。整批同判,不逐卡重算。
   const native = isCapacitorNative()
   const Card = native ? SketchUnavailable : SketchLive
-  return <>{items.map((s) => <Card key={`${stateScope || ''}:${s.callId}`} item={s} actions={native ? undefined : actions} stateScope={stateScope} onAsk={native ? undefined : onAsk} />)}</>
+  return <>{items.map((s) => <Card key={`${stateScope || ''}:${s.callId}`} item={s} head={head} widgetId={widgetId} actions={native ? undefined : actions} stateScope={stateScope} onAsk={native ? undefined : onAsk} />)}</>
 }

@@ -7,17 +7,15 @@
  * 话题能改名、这一段能挪到别的话题;列表里分出去的大活和聊天里的话题排在一起。
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import type { AgentConfig, SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { useApp } from '../../stores/appStore'
+import { isAgentDm, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { rowStatus, type RowStatus } from './sessionTree'
 import { listDmTopicTags, type DmTopicTag } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
-/** Agent 私聊(本机 Agent 轨道,含卜算子、Tangu 自己的私聊)。外部引擎私聊 / 项目对话 / 团队 / 编码都不是。 */
-export function isAgentDm(cfg: Pick<AgentConfig, 'soloAgentSlug' | 'soloEngineId'> | null | undefined): boolean {
-  return !!cfg?.soloAgentSlug && !cfg.soloEngineId
-}
+export { isAgentDm }
 
 export function useIsAgentDm(sessionId: string | null | undefined): boolean {
   return useApp((s) => !!sessionId && isAgentDm(s.configBySession[sessionId]))
@@ -27,30 +25,53 @@ const GAP_MS = 5 * 60_000
 const OLDER_MS = 30 * 24 * 3600_000
 const dayKey = (at: number): string => { const d = new Date(at); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` }
 
-/** 时间行:第一条、隔 5 分钟以上、或换了话题才出一行。一天里的第一行带日子(今天 / 昨天 / 周几 / 日期),同一天后面的只写时刻。
+/** 时间行:第一条、隔 5 分钟以上、换了话题、或从这里交出去一件后台任务才出一行。一天里的第一行带日子(今天 / 昨天 / 周几 / 日期),同一天后面的只写时刻。
  *  topicOf 给了时:话题和上一行不同的那一行带上话题名(没分的消息不算换话题,沿用上一段);ids = 这一行管到下一行之前的消息(「这一段挪到」用)。
+ *  tasks 给了时:每件任务在它的起点那一行写上名字,起点规则见 taskStarts。
  *  返回 message id → 行;只看可见的用户 / 助手消息。 */
-export interface DmTimeRowInfo { at: number; withDay: boolean; topic?: string; ids: string[] }
-export function dmTimeRows(messages: Array<Pick<UiMessage, 'id' | 'role' | 'timestamp'>>, topicOf?: (id: string) => string | undefined): Map<string, DmTimeRowInfo> {
+export interface DmTaskStart { id: string; title: string }
+export interface DmTimeRowInfo { at: number; withDay: boolean; topic?: string; tasks?: DmTaskStart[]; ids: string[] }
+
+type DmTimed = Pick<UiMessage, 'id' | 'role' | 'timestamp'>
+
+/** 任务的起点 = 用户提出这件事的那条消息:任务建好之前最后一条消息,是助手的回答就退到它前面那条提问。
+ *  任务比手上最早的消息还早(在没拉下来的分页里,或「从头开始」过户来的)就没有起点,不出行。 */
+function taskStarts(shown: DmTimed[], tasks: Array<DmTaskStart & { createdAt: number }>): Map<string, DmTaskStart[]> {
+  const out = new Map<string, DmTaskStart[]>()
+  for (const x of [...tasks].sort((a, b) => a.createdAt - b.createdAt)) {
+    let i = shown.length - 1
+    while (i >= 0 && shown[i].timestamp! > x.createdAt) i--
+    if (i < 0) continue
+    if (i > 0 && shown[i].role === 'assistant' && shown[i - 1].role === 'user') i--
+    const at = shown[i].id
+    out.set(at, [...(out.get(at) ?? []), { id: x.id, title: x.title }])
+  }
+  return out
+}
+
+export function dmTimeRows(messages: DmTimed[], topicOf?: (id: string) => string | undefined, tasks?: Array<DmTaskStart & { createdAt: number }>): Map<string, DmTimeRowInfo> {
   const out = new Map<string, DmTimeRowInfo>()
+  const shown = messages.filter((m) => m.role !== 'system' && !!m.timestamp)
+  const starts = taskStarts(shown, tasks ?? [])
   let prev = 0
   let lastDay = ''
   let topic: string | undefined
   let cur: DmTimeRowInfo | undefined
-  for (const m of messages) {
-    if (m.role === 'system' || !m.timestamp) continue
+  for (const m of shown) {
     const tag = topicOf?.(m.id)
     const switched = !!tag && tag !== topic
-    if (!prev || m.timestamp - prev >= GAP_MS || switched) {
-      const day = dayKey(m.timestamp)
-      cur = { at: m.timestamp, withDay: day !== lastDay, ids: [] }
+    const begun = starts.get(m.id)
+    if (!prev || m.timestamp! - prev >= GAP_MS || switched || begun) {
+      const day = dayKey(m.timestamp!)
+      cur = { at: m.timestamp!, withDay: day !== lastDay, ids: [] }
       if (switched) cur.topic = tag
+      if (begun) cur.tasks = begun
       out.set(m.id, cur)
       lastDay = day
     }
     if (tag) topic = tag
     cur?.ids.push(m.id)
-    prev = m.timestamp
+    prev = m.timestamp!
   }
   return out
 }
@@ -172,7 +193,7 @@ const ms = (iso: string | null | undefined): number => { const n = iso ? Date.pa
 export function dmTopicsOf(sessionId: string, sessions: SessionRecord[], status: (s: SessionRecord) => RowStatus, now = Date.now()): DmTopic[] {
   const rank = (s: RowStatus): number => (s === 'wait' ? 0 : 1)
   return sessions
-    .filter((x) => x.parent_session_id === sessionId && !x.fork_message_id && !(x.agent_config as { handoffFrom?: unknown } | null)?.handoffFrom)
+    .filter((x) => x.parent_session_id === sessionId && isDmTaskRow(x))
     .map((x) => {
       const at = ms(x.updated_at) || ms(x.created_at)
       return { id: x.id, title: x.title, status: status(x), at, createdAt: ms(x.created_at), older: now - at > OLDER_MS }

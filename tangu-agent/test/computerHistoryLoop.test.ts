@@ -7,6 +7,7 @@
  * 真内存 SQLite + fake brain 抓 wire(同 ephemeralHintPersistence.test.ts)。
  * 跑:cd Forsion-Genesis/tangu-agent && npx vitest run test/computerHistoryLoop.test.ts
  */
+import { summaryReply } from './summaryReply.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,7 +77,7 @@ beforeEach(async () => {
       streamProviderCompletion: async (o: any) => {
         if (isSummaryCall(o.payload)) {
           summaryPayloads.push(o.payload);
-          return { content: `## Goal\nECHO\n${o.payload.messages[1]?.content ?? ''}`, reasoning: '', toolCalls: [], usage: { prompt_tokens: 50, completion_tokens: 20 }, finishReason: 'stop' };
+          return { content: summaryReply(`ECHO\n${String(o.payload.messages[1]?.content ?? '').split('\n\n[End of the conversation')[0]}`), reasoning: '', toolCalls: [], usage: { prompt_tokens: 50, completion_tokens: 20 }, finishReason: 'stop' };
         }
         llmPayloads.push(o.payload);
         if (llmScript) return llmScript(o.payload);

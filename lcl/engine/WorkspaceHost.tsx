@@ -16,7 +16,8 @@ import {
   type DockviewTheme,
 } from 'dockview-react'
 import { SpaceFloatLayer } from './SpaceFloatLayer'
-import { X, Plus, PanelLeft, PanelRight, PanelBottom, RotateCcwSquare, AppWindow, PictureInPicture2, Columns2, Rows2, ListX, ArrowRightToLine, CopyX, SquareArrowOutUpRight } from 'lucide-react'
+import { releaseDockviewPositionCache } from './dockviewPositionCache'
+import { X, Plus, Ellipsis, PanelLeft, PanelRight, PanelBottom, RotateCcwSquare, AppWindow, PictureInPicture2, Columns2, Rows2, ListX, ArrowRightToLine, CopyX, SquareArrowOutUpRight } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import 'dockview-react/dist/styles/dockview.css'
 import type { Leaf, ViewDefinition } from './types'
@@ -28,6 +29,8 @@ import { allViews, getView, subscribeViews } from './viewRegistry'
 import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, markSelfTitled, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
+import type { SheetMenuItem } from './nativeSheetMenu'
+import { MenuSurface } from './objectMenu'
 import { useEdgeAccessory } from './edgeAccessory'
 import { useCommandStore, commandHotkeyText } from './commandRegistry'
 import { useEngineI18n } from './i18nSeam'
@@ -227,7 +230,6 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
     const extra = loc === 'left' || loc === 'right' ? [] : extraTabItems({ id: api.id, type, params: user })
     setMenu({ x: e.clientX, y: e.clientY, closeAll: c.all, others: c.others, right: c.right, copy: copiedParams(type, user), extra })
   }
-  const run = (fn: () => void) => (): void => { setMenu(null); fn() }
   const closeMany = (ids: string[]): void => { const ws = useWorkspace.getState(); for (const id of ids) ws.closeLeaf(id) }
   const split = (dir: 'right' | 'down', copy: Record<string, unknown>): void => {
     const ws = useWorkspace.getState()
@@ -238,6 +240,14 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
     const ref = viewRefFromParams(params as Record<string, unknown> | undefined, (api as { component?: string }).component)
     const d = getDetachApi()
     if (!ref || !d) return
+    const handingOff = move && d.move?.(api.id, ref, false)
+    if (handingOff) {
+      const panel = useWorkspace.getState().api?.getPanel(api.id)
+      void handingOff.then(ok => {
+        if (ok && panel && useWorkspace.getState().api?.getPanel(api.id) === panel) releaseLeaf(api.id)
+      }).catch(() => {})
+      return
+    }
     d.detach([copy && !move ? { type: ref.type, params: copy } : ref])
     if (move) releaseLeaf(api.id)
   }
@@ -247,13 +257,9 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
   const copy = menu?.copy ?? null
   const canWindow = can.window // 占位(视图没注册)不给:对面窗口开不出它、这边又先关了源面板,面板就没了(Codex 3a 评审)
   const tabRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!menu) return
-    const close = (): void => setMenu(null)
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
-  }, [menu])
+  const tabRows = (items: Array<SheetMenuItem | false | null>) => ({
+    items: items.filter((item): item is SheetMenuItem => !!item).map(item => ({ ...item, act: item.id })),
+  })
   // 原生 dragstart(非 React prop):须先于祖先 .dv-tab 的 Dockview 监听截断,见 onTabDragStart 注释。
   useEffect(() => {
     const el = tabRef.current
@@ -265,6 +271,7 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
   return (
     <div
       ref={tabRef}
+      tabIndex={-1}
       className={`wb-tab${iconOnly ? ' wb-tab--icon' : ''}${loc === 'left' ? ' wb-tab--left' : ''}${type === 'sidebar-empty' || type === 'home' ? ' wb-tab--empty' : ''}`}
       title={api.title}
       data-view-type={type} // 台架按类型认标签(标题会被视图自己改成会话名 / 笔记名)
@@ -291,24 +298,24 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
         </button>
       )}
       {menu && createPortal(
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-          {/* 宿主的项在最前(方案图:「放到 Human Desk」是标签右键第一项),和后面隔一条线 */}
-          {menu.extra.map((x) => <button key={x.id} data-act={`host-${x.id}`} onClick={run(x.run)}>{x.icon} {x.label}</button>)}
-          {menu.extra.length > 0 && (closable || menu.others.length > 0 || menu.right.length > 0 || menu.closeAll.length > 1 || (copy && canSplit) || canWindow) && <div className="ctx-separator" />}
-          {/* 关闭一组 → 拆分一组 → 窗口一组;按当下能不能做逐项出现,一组都没有就不画那条分隔线。 */}
-          {closable && <button data-act="close" onClick={run(() => useWorkspace.getState().closeLeaf(api.id))}><X size={13} /> {t('lcl.tab.close')}</button>}
-          {menu.others.length > 0 && <button data-act="close-others" onClick={run(() => closeMany(menu.others))}><ListX size={13} /> {t('lcl.tab.closeOthers')}</button>}
-          {menu.right.length > 0 && <button data-act="close-right" onClick={run(() => closeMany(menu.right))}><ArrowRightToLine size={13} /> {t('lcl.tab.closeRight')}</button>}
-          {menu.closeAll.length > 1 && <button data-act="close-all" onClick={run(() => closeMany(menu.closeAll))}><CopyX size={13} /> {t('lcl.tab.closeAll')}</button>}
-          {copy && canSplit && (closable || menu.closeAll.length > 0) && <div className="ctx-separator" />}
-          {/* 侧栏只许上下分(与拖放 / splitActive 同一铁律),所以侧栏标签没有「向右拆分」。 */}
-          {copy && canSplit && !iconOnly && <button data-act="split-right" onClick={run(() => split('right', copy))}><Columns2 size={13} /> {withHotkey(t, t('lcl.tab.splitRight'), 'split-right')}</button>}
-          {copy && canSplit && <button data-act="split-down" onClick={run(() => split('down', copy))}><Rows2 size={13} /> {t('lcl.tab.splitDown')}</button>}
-          {canWindow && ((copy && canSplit) || closable || menu.closeAll.length > 0) && <div className="ctx-separator" />}
-          {/* 「移到新窗口」:确定性撕出路径(不依赖跨窗拖拽);仅桌面(getDetachApi 有真身)显示。固定 View 移走后原处补一个新的(releaseLeaf)。 */}
-          {canWindow && copy && <button data-act="open-window" onClick={run(() => toWindow(false, copy))}><SquareArrowOutUpRight size={13} /> {t('lcl.tab.openInWindow')}</button>}
-          {canWindow && <button data-act="move-window" onClick={run(() => toWindow(true, copy))}><AppWindow size={13} /> {t('lcl.tab.moveToWindow')}</button>}
-        </OverlayAt>,
+        <MenuSurface x={menu.x} y={menu.y} returnFocus={tabRef.current} onClose={() => setMenu(null)}
+          menu={{ sections: [
+            tabRows(menu.extra.map(item => ({ ...item, id: 'host-' + item.id }))),
+            tabRows([
+              closable && { id: 'close', label: t('lcl.tab.close'), icon: <X size={13} />, run: () => useWorkspace.getState().closeLeaf(api.id) },
+              menu.others.length > 0 && { id: 'close-others', label: t('lcl.tab.closeOthers'), icon: <ListX size={13} />, run: () => closeMany(menu.others) },
+              menu.right.length > 0 && { id: 'close-right', label: t('lcl.tab.closeRight'), icon: <ArrowRightToLine size={13} />, run: () => closeMany(menu.right) },
+              menu.closeAll.length > 1 && { id: 'close-all', label: t('lcl.tab.closeAll'), icon: <CopyX size={13} />, run: () => closeMany(menu.closeAll) },
+            ]),
+            tabRows([
+              copy && canSplit && !iconOnly && { id: 'split-right', label: withHotkey(t, t('lcl.tab.splitRight'), 'split-right'), icon: <Columns2 size={13} />, run: () => split('right', copy) },
+              copy && canSplit && { id: 'split-down', label: t('lcl.tab.splitDown'), icon: <Rows2 size={13} />, run: () => split('down', copy) },
+            ]),
+            tabRows([
+              canWindow && copy && { id: 'open-window', label: t('lcl.tab.openInWindow'), icon: <SquareArrowOutUpRight size={13} />, run: () => toWindow(false, copy) },
+              canWindow && { id: 'move-window', label: t('lcl.tab.moveToWindow'), icon: <AppWindow size={13} />, run: () => toWindow(true, copy) },
+            ]),
+          ] }} />,
         document.body,
       )}
     </div>
@@ -358,7 +365,7 @@ function makeSuffixActions(): React.FC<IDockviewHeaderActionsProps> {
 
 // ── 宿主往标签右键菜单里加的项(最前面一组,如 Human Desk 的「放到 Human Desk」)──
 // 引擎不认识这些项:宿主按标签(类型 + 参数)决定给不给,文案也由宿主翻好。按当下能不能做逐项给,做不到的不给(同其余各项)。
-export interface TabMenuItem { id: string; label: string; icon?: React.ReactNode; run(): void }
+export type TabMenuItem = SheetMenuItem
 export type TabMenuProvider = (tab: { id: string; type: string; params: Record<string, unknown> }) => TabMenuItem[]
 const tabMenuProviders = new Set<TabMenuProvider>()
 /** 登记一组标签右键项;返回撤销。 */
@@ -594,7 +601,7 @@ export const WorkspaceHost: React.FC<{
   soft: boolean
   buildDefault?: () => void
 }> = ({ dark, soft, buildDefault }) => {
-  // 底部面板展开态:只用来给折叠钮上高亮(底部可能被拖得很矮,不像左右栏一眼看得出开合)。
+  // 底部面板展开态:用来标记菜单项(底部可能被拖得很矮,不像左右栏一眼看得出开合)。
   // ⚠️曾经还拿它给 dockview 根打 .wb-has-bottom,好把状态栏让位从主区移交给底部组(省掉主区
   // 那 18px 的 --sb-h 空当)。**已撤**:那个类是随 panel 增删翻转的**阶跃**,而收起是 200ms 补间 ——
   // 补间平滑走完之后类才掉,主区纸卡底边在收尾那一帧瞬跳 19px = 用户实报的「收起时还是会闪一下」。
@@ -606,6 +613,8 @@ export const WorkspaceHost: React.FC<{
   const rightVisible = useWorkspace((s) => s.rightVisible)
   const { t } = useEngineI18n()
   useShortcuts((s) => s.overrides) // 浮钮 tooltip 里的快捷键跟着设置走
+  const [more, setMore] = useState<HTMLButtonElement | null>(null)
+  const moreRect = more?.getBoundingClientRect()
   const edgeRef = useRef<HTMLDivElement>(null)
   const leftEdgeRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -632,7 +641,56 @@ export const WorkspaceHost: React.FC<{
         }
         const leftRect = leftEdge?.getBoundingClientRect()
         let stackingChanged = false
-        host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container').forEach((el) => {
+        const headers = [...host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container')]
+        const top = headers.filter(h => {
+          const r = h.parentElement!.getBoundingClientRect()
+          return r.width && r.top < er.bottom && r.bottom > er.top
+        }).sort((a, b) => b.parentElement!.getBoundingClientRect().left - a.parentElement!.getBoundingClientRect().left)
+        const [side, main] = top
+        const nativeCaption = document.documentElement.hasAttribute('data-tab-titlebar')
+        // Measure the unchanged group boundaries, never the extended header.
+        let borrow = 0
+        let compact = false
+        if (side && main && side.querySelector('.wb-tab--icon:not(.wb-tab--left)') && main.querySelector('.dv-new-tab')) {
+          const sr = side.parentElement!.getBoundingClientRect()
+          const mr = main.parentElement!.getBoundingClientRect()
+          const z = zoomOf(side)
+          const tabs = [...side.querySelectorAll<HTMLElement>('.dv-tab')]
+          // Leave 4 px leading padding, 20 px before More and rounding room at fractional zoom.
+          const needed = tabs.reduce((w, tab) => w + tab.offsetWidth, 0) + 24 + (nativeCaption ? 2 : 0)
+          const free = (er.left - sr.left) / z
+          const deficit = Math.ceil(needed - free)
+          const used = [...main.children].reduce((w, node) => node.classList.contains('dv-void-container') ? w : w + node.scrollWidth, 0)
+            + (parseFloat(getComputedStyle(main).paddingLeft) || 0)
+          if (Math.abs(mr.right - sr.left) <= 8 * z + 1 && sr.right <= er.right + 6 * z + 1 && deficit > 0) {
+            const room = mr.width / z - deficit - 12
+            const dropdown = main.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
+            if (!dropdown && used <= room) borrow = deficit
+            else if (nativeCaption) {
+              // Let Dockview scroll crowded main tabs before adding a second Windows title row.
+              // Budget for the overflow button even before it mounts so it cannot flip the layout back.
+              const strip = main.querySelector<HTMLElement>(':scope > .dv-scrollable')
+              const widest = Math.max(0, ...Array.from(main.querySelectorAll<HTMLElement>('.dv-tab'), tab => tab.offsetWidth))
+              const fixed = used - (strip?.scrollWidth ?? 0) - (dropdown?.offsetWidth ?? 0)
+              const overflowWidth = Math.max(48, dropdown?.offsetWidth ?? 0)
+              if (strip && widest) {
+                const available = Math.floor(mr.width / z - fixed - widest - overflowWidth - 12)
+                if (available >= deficit) borrow = deficit
+                else if (available > 0 && free + available >= 4 + tabs[0].offsetWidth + overflowWidth + 8 + 2) {
+                  // Keep at least one icon and let the sidebar's own menu expose the rest.
+                  borrow = available
+                  compact = true
+                }
+              }
+            }
+          }
+        }
+        headers.forEach((el) => {
+          const extend = borrow && el === side ? borrow : 0
+          const reserve = borrow && el === main ? borrow + 10 : 0
+          el.classList.toggle('dv-edge-extended', !!extend)
+          el.style.marginLeft = extend ? `-${extend}px` : ''
+          el.style.paddingRight = reserve ? `${reserve}px` : ''
           // 标签头自己也盯着:侧栏开合是补间出来的,store 变的那一帧量到的还是旧位置(实测:左栏展开后主区标签头仍带着让位)。
           if (!watched.has(el)) { watched.add(el); ro.observe(el) }
           // Dockview 在下一帧才加溢出菜单，标签头大小可能没变。
@@ -652,14 +710,18 @@ export const WorkspaceHost: React.FC<{
           if (under) {
             const width = el.offsetWidth
             const zoom = width > 0 ? r.width / width : 1
-            const rightInset = `${(r.right - er.left) / zoom + 4}px`
-            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
+            // The compact menu has its own padding. Keep its hit target clear of the resize sash.
+            const gap = el === side && el.querySelector('.wb-tab--icon') ? (compact ? 8 : 20) : 4
             const dropdown = el.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
+            // A transient overflow button must not keep the fully extended strip clipped.
+            const overflowCredit = nativeCaption && extend && !compact ? dropdown?.offsetWidth ?? 0 : 0
+            const rightInset = `${(r.right - er.left) / zoom + gap - overflowCredit}px`
+            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
             const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
               + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
             const available = (er.left - r.left) / zoom
-            stacked = available < need + 8
-            if (!stacked) {
+            stacked = !extend && available < need + gap + 4
+            if (!stacked && !extend) {
               const forcedAt = Number(el.dataset.edgeForcedAt)
               const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
               const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
@@ -798,7 +860,7 @@ export const WorkspaceHost: React.FC<{
       if (id && view && d?.drop && outside && getView(view.type)) {
         const api = useWorkspace.getState().api
         const params = api?.getPanel(id)?.params
-        void d.drop(view).then((routed) => {
+        void (d.move?.(id, view, true) ?? d.drop(view)).then((routed) => {
           if (routed && api?.getPanel(id)?.params === params) releaseLeaf(id)
         }).catch(() => {})
       }
@@ -857,6 +919,7 @@ export const WorkspaceHost: React.FC<{
   useEffect(() => () => coordinatorRef.current?.dispose(), [])
 
   const onReady = (e: DockviewReadyEvent): void => {
+    releaseDockviewPositionCache(e.api) // 放在摆布局之前:切 Space 换下来的面板才能被回收
     const ws = useWorkspace.getState()
     ws.setApi(e.api)
     const viewport = viewportRef.current!
@@ -928,29 +991,37 @@ export const WorkspaceHost: React.FC<{
           </button>
         </div>
       )}
-      {/* 右上角浮钮组:恢复默认布局 → 小窗(仅桌面)→ 底部面板 → 右栏(用户指定的次序);折叠钮收起后都仍在原处,可重开。 */}
       <div className="dv-edge-actions" ref={edgeRef}>
         {edgeAccessory && <div className="dv-edge-accessory">{edgeAccessory}</div>}
         <button
-          className="dv-edge-toggle dv-edge-reset"
-          title={t('lcl.edge.reset')}
-          onClick={() => useWorkspace.getState().resetLayout({ undoable: true })}
+          type="button"
+          className="dv-edge-toggle dv-edge-more"
+          aria-haspopup="menu"
+          aria-expanded={!!more}
+          data-bottom-open={bottomVisible}
+          title={t('lcl.edge.more')}
+          onClick={(e) => setMore(more ? null : e.currentTarget)}
         >
-          <RotateCcwSquare size={15} />
+          <Ellipsis size={15} />
         </button>
-        {miniCmd && (
-          <button className="dv-edge-toggle dv-edge-mini" title={t('lcl.withHotkey', { label: label(miniCmd.title), key: formatHotkey('mod+shift+m', isMacPlatform()) }) /* 全局快捷键(主进程注册),不在命令表里 */} onClick={() => void miniCmd.run()}>
-            <PictureInPicture2 size={15} />
-          </button>
+        {more && moreRect && createPortal(
+          <MenuSurface
+            className="dv-edge-menu"
+            x={moreRect.right} y={moreRect.bottom + 4}
+            trigger={more} returnFocus={more}
+            onClose={() => { setMore(null); more.focus({ preventScroll: true }) }}
+            menu={{ sections: [{ items: [
+              { id: 'reset', act: 'edge-reset', label: t('lcl.edge.reset'), icon: <RotateCcwSquare size={13} />,
+                run: () => useWorkspace.getState().resetLayout({ undoable: true }) },
+              ...(miniCmd ? [{ id: 'mini', act: 'edge-mini', icon: <PictureInPicture2 size={13} />,
+                label: t('lcl.withHotkey', { label: label(miniCmd.title), key: formatHotkey('mod+shift+m', isMacPlatform()) }),
+                run: () => void miniCmd.run() }] : []),
+              { id: 'bottom', act: 'edge-bottom', checked: bottomVisible, icon: <PanelBottom size={13} />,
+                label: withHotkey(t, t('lcl.edge.bottom'), 'toggle-bottom'),
+                run: () => useWorkspace.getState().toggleSidebar('bottom') },
+            ] }] }}
+          />, document.body
         )}
-        <button
-          className={`dv-edge-toggle dv-edge-bottom${bottomVisible ? ' is-on' : ''}`}
-          aria-pressed={bottomVisible}
-          title={withHotkey(t, t('lcl.edge.bottom'), 'toggle-bottom')}
-          onClick={() => useWorkspace.getState().toggleSidebar('bottom')}
-        >
-          <PanelBottom size={15} />
-        </button>
         {!IS_VIEW_WINDOW && (
           <button
             className={`dv-edge-toggle dv-edge-right${rightVisible ? ' is-on' : ''}`}

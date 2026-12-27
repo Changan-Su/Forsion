@@ -132,7 +132,7 @@ public class UnitPlugin extends Plugin {
     }
 
     /** 「这台手机」:包里带了启动器才接上(没带 → 保留 id 的请求 bad_path)。 */
-    private static UnitRelay.Local localEngineRoute(Context ctx) {
+    static UnitRelay.Local localEngineRoute(Context ctx) {
         final com.forsion.tangu.localengine.LocalEngine engine = com.forsion.tangu.localengine.LocalEngine.get(ctx);
         if (!engine.available()) return null;
         return new UnitRelay.Local() {

@@ -13,11 +13,11 @@ import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 import {
   DEFAULT_AGENTS, DSH_AGENT_SLUG, DSH_AGENT_PRESET, stockDshConfig, builtinAgentDef, buildAgentDef, parseAgentConfig, serializeAgentConfig, isValidSlug,
-  AVATAR_MIME_EXT, AVATAR_EXT_MIME, AVATAR_MAX_BYTES, KEEP_APPROVAL_MODE, AgentNotFoundError, AgentExistsError, mergeAgentPatch,
+  AVATAR_MIME_EXT, resolveAgentAvatar, AVATAR_MAX_BYTES, KEEP_APPROVAL_MODE, AgentNotFoundError, AgentExistsError, mergeAgentPatch,
   isRetiredBuiltin, normalizeAgentsMeta, sortAgentDefs, upgradeAriosoPersona, resolveMemorySlug,
   type NormalAgentDef, type SaveAgentInput, type AgentsMeta, type AgentPatch,
 } from './agentRegistry.js';
-import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, isLegacyBuiltinAvatar, uploadedAvatarName } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, uploadedAvatarName } from './builtinAvatars.js';
 import { parseHarness, type HarnessEntry } from './harnessStore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isMemoryTombstoneActive, memoryContentVersion, memoryFactFingerprint, normalizeMemoryFact, validateMemoryTombstones, MemoryRepositoryError, type MemoryEntry, type MemorySnapshot, type MemoryTombstone } from '../services/memoryRepository.js';
@@ -355,12 +355,9 @@ export async function cloudReadAgentAvatar(userId: string, slug: string): Promis
   const f = await files().getFile(userId, slug, rel).catch(() => undefined);
   if (f === undefined) return cur.avatar === BUILTIN_AVATAR_FILENAME ? builtinAgentAvatar(slug) : null;
   // 虚拟头像零落库(含老版本写入配置的 avatar.jpg 虚拟引用);显式删除的墓碑不回退。
-  if (!f && (cur.avatar === BUILTIN_AVATAR_FILENAME || cur.avatar === 'avatar.jpg')) return builtinAgentAvatar(slug);
-  if (!f || f.deleted || !f.isBinary || !f.contentBase64) return null;
-  const data = Buffer.from(f.contentBase64, 'base64');
-  if (cur.avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, data)) return builtinAgentAvatar(slug);
-  const ext = (cur.avatar.split('.').pop() || '').toLowerCase();
-  return { data, mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
+  if (!f) return resolveAgentAvatar(cur, null);
+  if (f.deleted || !f.isBinary || !f.contentBase64) return null;
+  return resolveAgentAvatar(cur, Buffer.from(f.contentBase64, 'base64'));
 }
 
 /** 删除头像:清空 config.avatar(其余字段取锁内现读、审批档 KEEP),config 写成之后再墓碑头像文件。 */

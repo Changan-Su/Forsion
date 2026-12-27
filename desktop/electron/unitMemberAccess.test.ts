@@ -239,6 +239,15 @@ it('isolates device member data, rejects stale or revoked saves and never resets
   const device = open('one')
   try {
     await expect(assertMemberWorkspace(dir, join(dir, 'accounts'))).rejects.toThrow()
+    const noSpaces = memberData(join(dir, 'headless'), 'headless', async ticket => ({ spaces: [],
+      memberUi: ticket === 'expired' ? [] : [{ plugin: 'library', generation: 1 }] }), () => undefined)
+    const state = await noSpaces(read, signal)
+    expect(state.status).toBe(200)
+    const patch = { ...read, channel: 'preferences.patch', args: [{ notesDailyFolder: 'Weekly' }],
+      revision: (state.body as { revision: string }).revision }
+    expect((await noSpaces({ ...patch, commit: 'expired' }, signal)).status).toBe(403)
+    expect((await noSpaces({ ...patch, commit: 'fresh' }, signal)).status).toBe(200)
+    expect((await noSpaces(read, signal)).body).toMatchObject({ result: { notesDailyFolder: 'Weekly' } })
     const first = await device(read, signal)
     expect(first.body).toMatchObject({ exists: false, result: {} })
     const save = { ...read, channel: 'preferences.patch', commit: 'fresh', ticket: 'write',
@@ -438,5 +447,362 @@ it('requires a fresh operator grant and exact staged bytes before changing a sha
     expect(failed).toMatchObject({ phase: 'verifying-release', state: 'failed' })
     await expect(apply('operator')).rejects.toThrow()
     expect(version).toBe('1.0.0')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('switches approved UI pairs, preserving personal data, receipts and generation fences across restart', async () => {
+  const { memberUi } = await import('../../unit/memberUi')
+  const { createManagement } = await import('../../unit/management')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const { randomUUID } = await import('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(), 'member-ui-'))
+  const keys = testKeyPair()
+  const plugin = 'member-clock'
+  const signal = new AbortController().signal
+  try {
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [] }) })
+    const grants: import('../../unit/memberUi').Grant[] = []
+    for (const version of ['1.0.0', '2.0.0']) {
+      const source = join(dir, version)
+      await mkdir(join(source, 'spaces', plugin), { recursive: true })
+      await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: plugin, version, apiVersion: 1, main: 'main.js' }))
+      await writeFile(join(source, 'main.js'), 'throw Error("never execute staged code")')
+      await writeFile(join(source, 'spaces', plugin, 'space.json'), JSON.stringify({ id: plugin }))
+      await signDir(source, keys.privateKey)
+      const staged = await stageRelease(dir, source, '2.15.0')
+      grants.push({ plugin, item: 'clock', version, unitDigest: staged.sha256, webDigest: version[0].repeat(64),
+        format: 'notes', latest: version === '1.0.0', rollback: true })
+    }
+    const items = { clock: { plugin, digests: Object.fromEntries(grants.map(g => [g.version, g.unitDigest])) } }
+    const options: Parameters<typeof memberUi>[0] = { dir, unit: 'a', version: '2.15.0', items, releases: management.releases,
+      available: () => true, authorize: async (ticket, user) => user === 'alice' && ticket === 'ok' ? grants : undefined }
+    let ui = memberUi(options)
+    const catalog = () => ui.catalog(grants, { packages: 'published', entitlements: [] })
+    const data = () => memberData(dir, 'a', async ticket => ticket === 'ok' ? {
+      spaces: (await catalog()).map(g => ({ id: g.plugin, plugin: g.plugin })) } : null, () => undefined, signal, undefined, ui)
+    const invoke = (channel: string, args: unknown[], user = 'alice', revision?: string, commit = 'ok') =>
+      data()({ channel, args, user, revision, ticket: 'ok', commit }, signal)
+    const select = async (action: string) => {
+      const reply = await invoke('market.plan', [])
+      const rows = (reply.body as { result: { action: string; releaseId: string }[] }).result
+      return rows.find(r => r.action === action)?.releaseId
+    }
+    const change = async (action: string) => {
+      const choice = await select(action)
+      expect(choice).toBeTruthy()
+      expect((await invoke('market.change', [plugin, randomUUID(), choice])).status).toBe(200)
+    }
+    expect((await invoke('market.plan', [], 'bob')).status).toBe(403)
+    const install = [plugin, randomUUID(), await select('install')]
+    expect((await invoke('market.change', install, 'alice', undefined, 'revoked')).status).toBe(403)
+    expect(await catalog()).toEqual([])
+    const concurrent = await Promise.all([invoke('market.change', install), invoke('market.change', [plugin, randomUUID(), install[2]])])
+    expect(concurrent.map(r => r.status)).toEqual([200, 409])
+    expect(await ui.catalog(grants, { packages: [], entitlements: [] })).toEqual([])
+    const read = (n: number, user = 'alice') => invoke(IPC.pluginDataRead, [plugin, n], user)
+    const revision = async (n: number) => ((await read(n)).body as { revision: string }).revision
+    const save = (n: number, rev: string) => invoke(IPC.pluginDataWrite, [plugin, '{"new":true}', n], 'alice', rev)
+    const old = await revision(1)
+    grants[0].latest = false
+    grants[1].latest = true
+    grants[1].format = 'other'
+    expect(await select('update')).toBeUndefined()
+    grants[1].format = 'notes'
+    await change('update')
+    expect((await save(1, old)).status).toBe(409)
+    expect((await save(2, await revision(2))).status).toBe(200)
+    grants[0].rollback = false
+    expect(await select('rollback')).toBeUndefined()
+    grants[0].rollback = true
+    await change('rollback')
+    ui = memberUi(options)
+    expect((await invoke('market.operation', install.slice(0, 2))).body).toMatchObject({ result: { ok: true, generation: 1 } })
+    expect((await invoke('market.change', install)).status).toBe(200)
+    expect(await catalog()).toMatchObject([{ generation: 3, version: '1.0.0' }])
+    expect((await save(1, await revision(3))).status).toBe(409)
+    expect((await read(3)).body).toMatchObject({ result: '{"new":true}' })
+    expect((await read(3, 'bob')).body).toMatchObject({ exists: false })
+    await change('disable')
+    expect(await catalog()).toEqual([])
+    expect((await read(3)).status).toBe(409)
+    grants[0].rollback = false
+    await change('update')
+    expect(await catalog()).toEqual([])
+    expect(await select('rollback')).toBeUndefined()
+    grants[0].rollback = true
+    await change('rollback')
+    expect(await catalog()).toEqual([])
+    await change('enable')
+    expect((await read(7)).body).toMatchObject({ result: '{"new":true}' })
+    const state = join(dir, 'member-ui', plugin + '.json')
+    await writeFile(state, '{')
+    expect(await catalog()).toEqual([])
+    expect((await invoke('market.change', install)).status).not.toBe(200)
+    expect(await readFile(state, 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('projects approved packages independently of the navigation list and preserves their original entry', async () => {
+  const { projectWebCatalog } = await import('../shared/unitProduct')
+  const { packageMemberUi } = await import('../../unit/memberPackage')
+  const { readPackage } = await import('../../unit/packages')
+  const dir = await mkdtemp(join(tmpdir(), 'package-ui-'))
+  const plugin = { id: 'reader', version: '1.0.0', packagedSetup: () => undefined }
+  const code = 'throw Error("only the renderer calls this")'
+  try {
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify({ ...plugin, apiVersion: 1, main: 'main.js' }))
+    await writeFile(join(dir, 'main.js'), code)
+    const pack = await readPackage(dir)
+    const first = packageMemberUi(pack)
+    expect(first.source).toContain(code)
+    expect(first.webDigest).not.toEqual(packageMemberUi(pack, true).webDigest)
+    const approved = [{ plugin: plugin.id, version: plugin.version, profile: first.profile }]
+    const catalog = { spaces: [], memberUi: approved, activeSpace: null }
+    expect(projectWebCatalog(catalog, [{ plugin, spaces: [] }]).plugins).toEqual([plugin])
+    expect(() => projectWebCatalog({ ...catalog, memberUi: [] }, [{ plugin, spaces: [] }])).toThrow()
+    for (const name of ['reader-list', 'reader-page']) {
+      await mkdir(join(dir, 'spaces', name), { recursive: true })
+      await writeFile(join(dir, 'spaces', name, 'space.json'), JSON.stringify({ id: name }))
+    }
+    const multi = await readPackage(dir)
+    const next = packageMemberUi(multi)
+    expect(next.profile.spaces).toEqual(['reader-list', 'reader-page'])
+    const rows = next.profile.spaces.map(id => ({ id, plugin: plugin.id, version: plugin.version }))
+    const bundle = { plugin, spaces: multi.spaces }
+    const both = { spaces: rows, activeSpace: 'reader-page', memberUi: [{ ...approved[0], profile: next.profile }] }
+    expect(projectWebCatalog(both, [bundle], 'reader-page').plugins).toEqual([plugin])
+    expect(() => projectWebCatalog({ ...both, spaces: rows.slice(1) }, [bundle])).toThrow()
+    for (const id of ['amadeus', 'forsion-extend', 'home']) {
+      expect(() => packageMemberUi({ ...multi, manifest: { ...multi.manifest, id } })).toThrow()
+      expect(() => packageMemberUi({ ...multi, spaceIds: new Set([id]) })).toThrow()
+    }
+    expect(() => packageMemberUi({ ...multi, entitlement: 'private' })).toThrow()
+    expect(() => packageMemberUi({ ...multi, manifest: { ...multi.manifest, requires: ['missing'] } })).toThrow()
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('checks package provenance, work file baselines, seat permissions and old pages against the real notes runtime', async () => {
+  const { createRuntime } = await import('../../unit/plugins/amadeus/runtime')
+  const { memberUi } = await import('../../unit/memberUi')
+  const { packageMemberUi } = await import('../../unit/memberPackage')
+  const { memberFiles } = await import('../../web/src/memberFiles')
+  const { WORK_READ, WORK_WRITE, CALENDAR_READ, CALENDAR_WRITE } = await import('../shared/memberData')
+  const { createManagement } = await import('../../unit/management')
+  const { readPackage } = await import('../../unit/packages')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const { randomUUID } = await import('node:crypto')
+  const { symlink } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'member-work-'))
+  const keys = testKeyPair(), plugin = 'library', version = '1.0.0', signal = new AbortController().signal
+  const notes = await createRuntime({ dataDir: join(dir, 'state'), workspaceDir: join(dir, 'owner'), packageDir: dir, log() {}, config: {} })
+  try {
+    const source = join(dir, 'source')
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: plugin, apiVersion: 1, version, main: 'main.js' }))
+    await writeFile(join(source, 'main.js'), 'return () => {}')
+    const { addonFolderDigest } = await import('./addonDigest')
+    const packageDigest = await addonFolderDigest(source)
+    expect(packageDigest).toMatch(/^ft1:/)
+    await signDir(source, keys.privateKey)
+    const { profile, webDigest } = packageMemberUi(await readPackage(source), true)
+    const staged = await stageRelease(dir, source, '2.15.0')
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [] }) })
+    const grant = { item: 'book', plugin, version, unitDigest: staged.sha256, profile, webDigest, packageDigest, format: 'v1', latest: true, rollback: false }
+    let ready = false
+    const ui = memberUi({ dir, unit: 'one', workFilesAvailable: () => ready, items: { book: { plugin, digests: { [version]: staged.sha256 } } },
+      version: '2.15.0', releases: management.releases, available: () => true, authorize: async () => [grant] })
+    const plan = async () => (await ui.handle('market.plan', [], 'admin', 'yes', undefined, signal)).body as { result: { releaseId: string }[] }
+    expect((await plan()).result).toEqual([])
+    ready = true
+    grant.packageDigest = undefined
+    expect((await plan()).result).toEqual([])
+    grant.packageDigest = 'ft1:' + '0'.repeat(64)
+    expect((await plan()).result).toEqual([])
+    grant.packageDigest = packageDigest
+    grant.webDigest = 'a'.repeat(64)
+    expect((await plan()).result).toEqual([])
+    grant.webDigest = webDigest
+    const change = async () => ui.handle('market.change', [plugin, randomUUID(), (await plan()).result[0].releaseId], 'admin', 'yes', 'yes', signal)
+    expect((await change()).status).toBe(200)
+    let enabled = true
+    const data = memberData(dir, 'one', async ticket => ticket !== 'yes' ? null : {
+      spaces: [{ plugin: 'amadeus', id: 'amadeus' }],
+      memberUi: await ui.catalog(enabled ? [grant] : [], { packages: 'published', entitlements: [] }),
+    }, () => notes, signal, undefined, ui)
+    const call = (channel: string, args: unknown[], user = 'alice', commit = 'yes') =>
+      data({ channel, args, user, ticket: 'yes', commit }, signal)
+    const view = () => memberFiles(plugin, 1, true, async (channel, args) => {
+      const result = await call(channel, args)
+      if (result.status !== 200) throw Error('conflict')
+      return (result.body as { result: unknown }).result
+    })
+    const a = view(), b = view(), path = 'Plugins/library/.index.json'
+    const raw = (file: string) => [plugin, 1, file]
+    expect((await call(IPC.pluginDataRead, [plugin, 1])).status).toBe(200)
+    expect((await call(CALENDAR_READ, [plugin, 1])).status).toBe(403)
+    expect((await call(CALENDAR_WRITE, [plugin, 1, {}, ''])).status).toBe(403)
+    expect((await call(WORK_WRITE, [...raw(path), '[1]', null, randomUUID()], 'alice', 'revoked')).status).not.toBe(200)
+    expect((await call(WORK_READ, [plugin, 1, null])).body).toEqual({ result: null })
+    expect(await a.write(path, '[1]', true)).toBe(true)
+    expect(await a.write(path, '[]', true)).toBe(false)
+    expect((await call(WORK_READ, raw(path), 'bob')).body).toEqual({ result: null })
+    expect(await a.read(path)).toBe('[1]')
+    expect(await a.read(path)).toBe('[1]')
+    expect(await b.read(path)).toBe('[1]')
+    await a.write(path, '[2]', false)
+    await expect(a.write(path, '[3]', false)).rejects.toThrow()
+    await expect(b.write(path, '[4]', false)).rejects.toThrow()
+    expect(await view().read(path)).toBe('[2]')
+    const page = 'Plugins/library/Note.md'
+    expect((await call(WORK_WRITE, [...raw(page), '# text', null], 'alice', 'revoked')).status).not.toBe(200)
+    expect(await view().read(page)).toBeNull()
+    expect(await a.write(page, '# text', true)).toBe(true)
+    expect((await call(IPC.listPages, [])).body).toMatchObject({ result: [page] })
+    for (const bad of ['../outside.md', 'Plugins/library/../file.md', 'Plugins/other/a.md', 'Plugins/library/bin.js']) {
+      expect((await call(WORK_WRITE, [...raw(bad), 'x', null])).status).not.toBe(200)
+    }
+    const base = join(dir, 'accounts', 'members')
+    const files = (await readdir(base)).map(name => join(base, name, 'notes', 'Plugins', plugin))
+    const folder = (await Promise.all(files.map(async f => (await readFile(join(f, '.index.json'), 'utf8').catch(() => '')) ? f : undefined))).find(Boolean)!
+    await writeFile(join(folder, '.index.json'), '{')
+    await expect(view().read(path)).rejects.toThrow()
+    expect(await readFile(join(folder, '.index.json'), 'utf8')).toBe('{')
+    if (process.platform !== 'win32') {
+      await symlink(dir, join(folder, 'link'))
+      expect((await call(WORK_WRITE, [...raw('Plugins/library/link/file.md'), 'no', null])).status).not.toBe(200)
+    }
+    enabled = false
+    expect((await call(WORK_READ, raw(page))).status).toBe(403)
+    enabled = true
+    // An existing pin predating store digests remains usable and reversible.
+    grant.packageDigest = undefined
+    grant.latest = false
+    expect(await ui.catalog([grant], { packages: 'published', entitlements: [] })).toHaveLength(1)
+    expect((await change()).status).toBe(200)
+    expect((await call(WORK_READ, raw(page))).status).toBe(409)
+    expect((await plan()).result).toMatchObject([{ action: 'enable' }])
+    expect((await change()).status).toBe(200)
+    expect(await ui.catalog([grant], { packages: 'published', entitlements: [] })).toHaveLength(1)
+    expect((await call(WORK_READ, raw(page))).status).toBe(409)
+  } finally { await notes.close(); await rm(dir, { recursive: true, force: true }) }
+}, 20000)
+
+it('resumes only the accepted file after interruption and never replays a sequence', async () => {
+  const { recoverableMemberFile } = await import('../../unit/memberRecovery')
+  const { memberFiles } = await import('../../web/src/memberFiles')
+  const { memberFile } = await import('../../unit/plugins/amadeus/memberFiles')
+  const { createLocalVault } = await import('../../unit/localVault')
+  const { WORK_READ, WORK_WRITE } = await import('../shared/memberData')
+  const { randomUUID } = await import('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(), 'work-resume-'))
+  const start = () => createLocalVault({ root: join(dir, 'notes'), stateDir: join(dir, 'state') })
+  let vault = await start()
+  const plugin = 'library', gen = 7
+  const paths = ['entry.md', '.items/entry.json', '.index.json'].map(f => 'Plugins/library/' + f)
+  const bodies = ['# First', '{"file":"entry.md"}', '["entry"]']
+  let crash = '', commits = 0
+  const invoke = async (ch: string, args: unknown[], check: () => Promise<void>) => {
+    const result = await memberFile(vault, ch, args, async () => {
+      await check()
+      if (ch === WORK_WRITE && crash === 'prepared') throw Error('process stopped')
+    })
+    if (ch === WORK_WRITE) {
+      commits++
+      if (crash === 'committed') throw Error('receipt lost')
+    }
+    return result
+  }
+  const run = (ch: string, args: unknown[]) => {
+    let used = false
+    return recoverableMemberFile(dir, ch, args, async () => {
+      if (used) throw Error('Commit ticket already consumed')
+      used = true
+    }, invoke, () => {})
+  }
+  const events: boolean[] = []
+  const mount = () => memberFiles(plugin, gen, true, run, { onRecovery: result => events.push(result) })
+  try {
+    for (const [i, path] of paths.entries()) {
+      const request = [plugin, gen, path, bodies[i], null, randomUUID()]
+      crash = i === 1 ? 'committed' : 'prepared'
+      await expect(run(WORK_WRITE, request)).rejects.toThrow()
+      await vault.close()
+      vault = await start()
+      crash = ''
+      expect(await run(WORK_READ, [plugin, gen + 1, null])).toBeNull()
+      const file = join(dir, 'work-library.7.json')
+      const original = await readFile(file, 'utf8')
+      const damaged = JSON.parse(original)
+      damaged.record.pending.text = '[]'
+      await writeFile(file, JSON.stringify(damaged))
+      await expect(mount().read(path)).rejects.toThrow(/checksum/)
+      expect(events.pop()).toBe(false)
+      await writeFile(file, original)
+      await expect(recoverableMemberFile(dir, WORK_WRITE, [plugin, gen, null, request[5]],
+        async () => { throw Error('Permission changed') }, invoke, () => {})).rejects.toThrow('Permission changed')
+      expect(await readFile(file, 'utf8')).toBe(original)
+      expect(await mount().read(path)).toBe(bodies[i])
+      expect(await run(WORK_WRITE, request)).toBe(true)
+      await expect(run(WORK_WRITE, [...request.slice(0, 3), '{}', ...request.slice(4)])).rejects.toThrow()
+      expect(commits).toBe(i + 1)
+      for (let j = 0; j < paths.length; ++j) expect(await mount().read(paths[j])).toBe(j <= i ? bodies[j] : null)
+    }
+    expect(events).toEqual([true, true, true])
+    const duplicate = [plugin, gen, paths[0], bodies[0], null, randomUUID()]
+    crash = 'prepared'
+    expect(await run(WORK_WRITE, duplicate)).toBe(false)
+    expect(await run(WORK_READ, [plugin, gen, null])).toBeNull()
+    expect(await run(WORK_WRITE, [plugin, gen, null, duplicate[5]])).toBe(false)
+    expect(commits).toBe(3)
+    crash = ''
+    const detached = memberFiles(plugin, gen, true, async (ch, args) => {
+      const value = await run(ch, args)
+      if (ch === WORK_WRITE && args[2] !== null) throw Error('response dropped')
+      return value
+    }, {})
+    expect(await detached.write('Plugins/library/another.md', '# Second', true)).toBe(true)
+    expect(commits).toBe(4)
+    const index = paths[2], before = await mount().read(index)
+    const { textFingerprint } = await import('../shared/amadeus/writeConflict')
+    crash = 'prepared'
+    await expect(run(WORK_WRITE, [plugin, gen, index, '[]', textFingerprint(before!), randomUUID()])).rejects.toThrow()
+    crash = ''
+    await writeFile(join(dir, 'notes', index), '["newer"]')
+    await expect(mount().read(index)).rejects.toThrow()
+    expect(events.at(-1)).toBe(false)
+    expect(await readFile(join(dir, 'notes', index), 'utf8')).toBe('["newer"]')
+  } finally { await vault.close(); await rm(dir, { recursive: true, force: true }) }
+}, 20000)
+
+it('checks the personal calendar grant and rejects stale, corrupt or revoked calendar writes', async () => {
+  const { memberCalendar } = await import('../../unit/memberCalendar')
+  const { memberCore, memberCores } = await import('../shared/memberCores')
+  const { CALENDAR_READ, CALENDAR_WRITE } = await import('../shared/memberData')
+  const core = memberCores[0]
+  const approved = { ...core, profile: { spaces: core.spaces, workFolder: false } }
+  expect(memberCore(approved)).toBe(core)
+  expect(memberCore({ ...approved, webDigest: '0'.repeat(64) })).toBeUndefined()
+  expect(memberCore({ ...approved, profile: { ...approved.profile, spaces: core.spaces.slice(0, 1) } })).toBeUndefined()
+  const dir = await mkdtemp(join(tmpdir(), 'calendar-member-'))
+  const key = [core.plugin, 1], db = { version: 2, name: 'Home', columns: [{ id: 'title', type: 'text', name: 'Title' }], rows: [] }
+  const guard = async () => {}
+  const read = () => memberCalendar(dir, CALENDAR_READ, key, guard)
+  const save = (rev: string, check = guard) => memberCalendar(dir, CALENDAR_WRITE, [...key, db, rev], check)
+  try {
+    expect(await read()).toEqual({ status: 'empty' })
+    await expect(save('', async () => { throw Error('revoked') })).rejects.toThrow()
+    expect(await read()).toEqual({ status: 'empty' })
+    const wrote = await save('')
+    expect(wrote).toMatchObject({ ok: true })
+    expect(await save('')).toEqual({ ok: false })
+    expect(await read()).toMatchObject({ status: 'ok', data: db })
+    await writeFile(join(dir, 'CALENDAR.db'), '{')
+    await expect(read()).rejects.toThrow()
+    await expect(save('')).rejects.toThrow()
+    expect(await readFile(join(dir, 'CALENDAR.db'), 'utf8')).toBe('{')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

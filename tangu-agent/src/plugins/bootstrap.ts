@@ -49,6 +49,7 @@ import { createAiStudioProfile, createTanguProfile } from '../profiles/index.js'
 import { currentRunUserId } from '../seams/runContext.js';
 import { activeRunCount } from '../services/agentLoop.js';
 import { createThinWorker } from '../adapters/httpWorkerHost.js';
+import { remoteSandbox } from '../sandbox/remoteSettings.js';
 import { createProfileStore } from '../profiles/profileStore.js';
 import {
   activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, inspectPluginDisk, loadPlugin, orderByRequires,
@@ -59,6 +60,7 @@ import { addonNominationSupport, addonPackagesWithEngineHalf, bundleEffectiveId,
 import { createOfficialCloud, inspectOfficialEnginePlugin, officialBundleId } from './official.js';
 import { attachPluginMcp, pluginMcpNameHolder, sanitizePluginMcpServers } from '../mcp/pluginServers.js';
 import { attachPluginHooks } from '../hooks/pluginHooks.js';
+import { attachPluginModes } from '../services/pluginModes.js';
 import type {
   PluginCommand,
   PluginRouters,
@@ -66,6 +68,8 @@ import type {
   TanguPluginContext,
   TanguSdk,
 } from './types.js';
+import { inspectWorkspaceFolder } from '../workspace/tasks.js';
+import { workspaceShellCapability } from '../sandbox/workspaceSandbox.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { HostServices } from '../seams/hostServices.js';
 import type { CloudBrainServices } from '../seams/cloudBrain.js';
@@ -83,6 +87,7 @@ const sdk: Omit<TanguSdk, 'runs' | 'engines' | 'workspaces' | 'automation'> = {
   activeRunCount,
   createThinWorker,
   createProfileStore,
+  remoteSandbox,
   pluginStore,
   sendWechatMedia: (userId, sessionId, buffer, opts, signal) => wechatRemote.sendMediaForSession(userId, sessionId, buffer, opts, signal),
   channelSettings,
@@ -174,6 +179,9 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
   const translateTool = (name: string) => { ownedToolNames(); return toolAliases.get(name) || name; };
   const runs = createPluginRuns(id, () => !inst.disposed, off => inst.runtimeDisposers.push(off), ownedToolNames);
   const automation = createPluginAutomation(id, () => !inst.disposed, () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().filter(t => t.capabilities?.automationSafe).map(t => t.name)));
+  /** 本条目注册的通道 kind;通道撤了 service() 会抛,用时先看还在不在。 */
+  const ownKinds = new Set<string>();
+  const ownTasks = () => channelHub.kinds().filter((kind) => ownKinds.has(kind)).map((kind) => channelHub.service(kind).tasks);
   const live = (what: string): boolean => {
     if (!inst.disposed) return true;
     console.warn(`[tangu] 插件 ${id} 已停用,忽略迟到的${what}注册`);
@@ -281,9 +289,21 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     },
     registerChannel: (spec) => {
       // owner 取发现目录(同 registerScopedRoutes),不信插件自报。停用时 stopEntry 跑 runtimeDisposers 摘掉。
-      if (live('通道')) inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null }));
+      if (live('通道')) { ownKinds.add(spec.driver.kind); inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null })); }
     },
-    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true },
+    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true, remoteWorkspace: true },
+    channelWorkspace: {
+      capabilities: () => workspaceShellCapability(),
+      inspect: async (folder) => { const r = await inspectWorkspaceFolder(String(folder)); return { path: r.root, folder: r.folder, git: r.git, ...(r.dirty === undefined ? {} : { dirty: r.dirty }) }; },
+      cancelTask: async (key) => {
+        const found = await Promise.all(ownTasks().map((tasks) => tasks.cancel(String(key))));
+        return found.find((x) => x === 'stopped') ?? found.find((x) => x === 'over') ?? 'unknown';
+      },
+      continueTask: async (key) => {
+        const found = ownTasks().map((tasks) => tasks.continue(String(key)));
+        return found.find((x) => x === 'continued') ?? found.find((x) => x === 'not_waiting') ?? 'unknown';
+      },
+    },
     toolCapabilities: { approvalEdit: true },
     sdk: { ...sdk, runs: { ...runs, start: p => runs.start({ ...p, ...(p.toolNames ? { toolNames: p.toolNames.map(translateTool) } : {}) }) }, engines: pluginEngines,
       automation: {
@@ -676,6 +696,8 @@ function attachManifestExtras(): void {
     for (const off of [
       attachPluginMcp(id, String(name || id), e.d.dir, mcpServers),
       attachPluginHooks(id, String(name || id), e.d.dir, hooks),
+      // 插件模式(闸关着时什么都不登记);拓展包不走这里,第一版不许加模式。
+      attachPluginModes(id, e.d.dir, e.d.manifest.modes, { version: String(e.d.manifest.version || ''), official: inst.official === true }),
     ]) if (off) inst.runtimeDisposers.push(off);
   }
   attachAddonExtras();
@@ -817,6 +839,7 @@ export async function activateAllPlugins(onActivate?: (id: string) => void): Pro
       onActivate?.(id); // 启动阶段标记:某个插件的 import/activate 吊死时,standalone 能说出是谁
       await startEntry(e);
     }
+    onActivate?.('(reconcile)'); // 收敛不属于最后激活的那个插件,单独记一段
     await reconcile();
   });
   return attachHostRouters;

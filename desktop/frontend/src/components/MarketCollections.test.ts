@@ -17,12 +17,14 @@ import { addonOfCard, resetMarketAddonsSupport } from '../services/marketAddons'
 import { collectionRecords, listSubscribedCollections, rememberCollection } from '../services/marketCollections'
 import { resetSubscriptionsForTest } from '../services/marketSubscriptions'
 
-type Req = { path: string; method?: string; body?: unknown }
+type Req = { path: string; method?: string; body?: unknown; expectAccountId?: string }
 let routes: Record<string, (req: Req) => { status: number; json?: any }>
 const cloudFetch = vi.fn(async (req: Req) => {
   const key = `${req.method || 'GET'} ${req.path.split('?')[0]}`
   const r = routes[key]
-  return r ? r(req) : { status: 404, json: { detail: 'Not found' } }
+  if (req.expectAccountId && req.expectAccountId !== 'acc-1') return { status: 0, error: 'account_changed' }
+  const response = r ? await r(req) : { status: 404, json: { detail: 'Not found' } }
+  return { ...response, accountChecked: !!req.expectAccountId }
 })
 let host: HTMLDivElement
 let root: Root

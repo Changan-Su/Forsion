@@ -26,7 +26,7 @@
  * 真 Electron 冒烟(开关关着 / 开着两半,第 7 步的总检查在它上面接着加):`npm run build && npm run check:addons`;
  * 加 `-- --baseline <main 检出>/desktop`(那边先 build)把关着那半和主线逐项比。见 scripts/addon-smoke.electron.cjs。
  */
-import type { AddonCommandsMembers } from './commands'
+import type { AddonCommandsMembers, AddonCommandStepOptions, AddonReplaceStep } from './commands'
 import type { AddonSignalsMembers } from './signals'
 import type { AddonDataMembers } from './data'
 import type { AddonViewMembers } from './view'
@@ -54,10 +54,12 @@ export type AddonHookKind =
   | 'menu-add'
   /** 圈在原插件视图里的样式。 */
   | 'style'
+  | 'point'
+  | 'replace'
 
 export const ADDON_HOOK_KINDS: readonly AddonHookKind[] = [
   'command-before', 'command-after', 'command-overlay', 'signal', 'data-read',
-  'view-insert', 'view-on', 'view-text', 'menu-add', 'style',
+  'view-insert', 'view-on', 'view-text', 'menu-add', 'style', 'point', 'replace',
 ]
 
 /** 一条挂接此刻的状态(方案 4.5 的状态表,落到单条上)。正常运行时界面上不显示任何标签,只有不是 'ok' 才出现。 */
@@ -83,7 +85,7 @@ export type AddonHookStatus =
 /**
  * 一个拓展整体此刻的状态(方案 4.4「每一种没在跑都有一句话」+ 4.5 体检的状态表)。第 2 期第 1 步起由 state.ts 的
  * `deriveAddonState` 按一张优先级表算(那里写着先后和理由),设置页、提示、体检的信、上次体检的记录都读它。
- * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked' / 'data-changed'。'confirm' 在类型里留位,还不计算;'merged' 第 3 期 C5 起计算。
+ * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked' / 'data-changed'。'confirm' 只用于深改的整体状态。'merged' 第 3 期 C5 起计算。
  */
 export type AddonState =
   /** 读不到拓展或原插件的声明、或判断要用的记录:当「不知道」,不启用、不改记录。 */
@@ -98,6 +100,8 @@ export type AddonState =
   | 'faulted'
   /** 这次装载 setup 出错(加载失败)。 */
   | 'failed'
+  /** The author of a base plugin disabled add-ons in its manifest. */
+  | 'author-closed'
   /** 原插件版本太低(低于 extends.minVersion)。 */
   | 'base-too-old'
   /** 原插件没装。 */
@@ -125,7 +129,7 @@ export type AddonState =
   | 'running'
   /** 数据格式变了 · 等你确认(第 2 期第 2 步):只停它读原插件 JSON 的那几条,别的照跑;用户点「仍然启用」放行。 */
   | 'data-changed'
-  /** (留位,第 4 期)已暂停 · 用了不稳定改法,等你确认。 */
+  /** 已暂停 · 等你确认深改。 */
   | 'confirm'
   /** 已并入原版(第 3 期 C5,absorbs.ts):原插件这一版声明已含这个拓展、本机这份没改过,宿主停着它(不卸载、不拨用户的开关)。 */
   | 'merged'
@@ -139,6 +143,7 @@ export interface AddonHookTarget {
   name: string
   /** 界面锚点:视图根里的 CSS 选择器(`:scope` = 视图根)。 */
   selector?: string
+  pointKind?: import('@amadeus-shared/ipc').PluginExtensionPoint['kind']
 }
 
 /** 登记一条挂接时交给挂接表的东西(状态、id、哪一次装载由表补)。 */
@@ -151,7 +156,7 @@ export interface AddonHookInput {
   target: AddonHookTarget
   /** 拓展自己给的名字(view.insert 的 `{ id }`、菜单项 id),详情页「它碰了什么」用。 */
   label?: string
-  /** 命令前后那一步在 Agent 调用时也生效(方案 4.3:缺省 Agent 调用只跑原动作)。 */
+  /** 命令前后步骤或接管在 Agent 调用时也生效。 */
   agent?: boolean
   /** 可有可无:没对上时只跳过这一条(4.5「少一处」),不停整个拓展。代码那扇门:各成员的 `{ optional: true }`
    *  (命令前后 / 改样子、听事、界面锚点、菜单);清单那扇门:manifest `overlay.commands.<id>.optional: true`。 */
@@ -165,6 +170,33 @@ export interface AddonHookRecord extends AddonHookInput {
   /** 登记它的那一次装载(拓展那本账的 generation):迟到的回调按它作废。 */
   readonly generation: number
   status: AddonHookStatus
+}
+
+export type AddonPointHook = AddonHookRecord & { kind: 'point' }
+export type AddonReplaceHook = AddonHookRecord & { kind: 'replace' }
+
+export interface AddonPointMenuItem {
+  id: string
+  label: import('../types').PluginText
+  icon?: string
+  run(subject: unknown): void | Promise<void>
+}
+
+export type AddonPointContribution = Element | ((subject: unknown) => Element) | AddonPointMenuItem | { id: string; value: unknown }
+
+export interface AddonPoint {
+  /** Pass a new element or factory for a mount, a menu item for a menu, or { id, value } for a collection. */
+  add(item: AddonPointContribution, opts?: { id?: string; optional?: boolean }): () => void
+  read<T = unknown>(): Promise<Readonly<{ version: number; data: T }>>
+}
+
+export interface AddonPointMembers {
+  point(name: string): AddonPoint
+}
+
+export interface AddonReplaceMembers {
+  /** 登记清单 uses.replace 里的命令，返回撤销函数。只有用户选中的拓展可以接管。 */
+  replace(commandId: string, step: AddonReplaceStep, opts?: AddonCommandStepOptions): () => void
 }
 
 /** 挂接表的变化(订阅者据此重算:命令表重新同步、详情页刷新、体检)。 */
@@ -187,7 +219,7 @@ export interface AddonBaseInfo {
  * 拓展拿到的 `ctx.base`(只有拓展的 ctx 上有,而且只在「插件拓展」开着的桌面上)。每次调用都落成挂接表里的一条,
  * 都返回撤销函数;拓展停用时宿主一并撤。还没轮到的那几步,成员调用会抛「还没实现」(code `addon-not-implemented`)。
  */
-export interface AddonBase extends AddonBaseInfo, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
+export interface AddonBase extends AddonBaseInfo, AddonPointMembers, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
 
 /** `ctx.bases`:extends 里每个原插件一份门面,按 extends 里写的包名索引(第 2 期第 5 步)。 */
 export type AddonBases = Readonly<Record<string, AddonBase>>
@@ -195,7 +227,7 @@ export type AddonBases = Readonly<Record<string, AddonBase>>
 /** 各门面工厂拿到的环境(context.ts 组装)。 */
 export interface AddonFacadeEnv {
   addonId: string
-  base: AddonBaseInfo
+  base: AddonBaseInfo & { readonly replaceCommands?: readonly string[]; readonly previousPoints?: readonly import('@amadeus-shared/ipc').PluginExtensionPoint[] }
   /** 按原插件分开记的记录用哪把 key(数据格式的基线 / 放行、读过的字段):单原插件 = 拓展的运行身份;适配拓展 =
    *  `<拓展>~<原插件运行身份>`(adapter.ts addonPairKey)。没给 = addonId。 */
   recordKey?: string

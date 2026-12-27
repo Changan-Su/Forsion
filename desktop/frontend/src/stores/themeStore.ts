@@ -1,5 +1,5 @@
 /**
- * 主题 store(语言 lovable|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
+ * 主题 store(语言 genesis-2|soft|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
  * cream/coral/teal/lavender/zhi/custom 这张表,各取一半 token)。
  * 包 theme/loader.applyTheme(已 FOUC 安全 + 自持久化)。Shell 据 mode/lang 派生 dark/soft。
  * glass 只是 documentElement 上的 data 属性(+localStorage),对齐 App.tsx 的 onGlassChange。
@@ -11,10 +11,11 @@ import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../th
 import {
   resolveInitialLang, resolveInitialSkin, resolveInitialBg, resolveInitialEffectiveMode, resolveInitialModePref, systemMode,
   forcedSchemeForLanguage, listSkins, listLanguages, hasLanguage, hasSkin, mergeDiskThemes, clearDiskThemes, getLanguage,
-  DEFAULT_SEED, FALLBACK_LANG,
+  DEFAULT_SEED, DEFAULT_LANG,
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
+import { storeUnitLook } from '../../../shared/unitSwitch'
 import { applyPrefs } from '../uiPrefsApply'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from './spaceAppearanceStore'
@@ -88,6 +89,8 @@ interface ThemeState {
   /** 强调色(--signal):'' = 跟随主题色 / registry SIGNALS 的 id / '#rrggbb' 自定义。全局一份,Space 不单独覆盖。 */
   signal: string
   glass: boolean
+  /** 侧栏透出桌面:主题要原生窗口玻璃时真开(mac vibrancy / Windows 11 Acrylic)。缺省开;用户拨过就存 'on' / 'off'。 */
+  glassWindow: boolean
   flat: boolean
   /** 外壳随内容取色(Genesis + 毛玻璃下才有意义)。缺省开(12-13 起;旧版误存的 'off' 由 migrateLegacyAmbient 清一次)。 */
   ambient: boolean
@@ -108,6 +111,7 @@ interface ThemeState {
   setBgSeedValue(bg: string): void
   setSignal(signal: string): void
   setGlass(on: boolean): void
+  setGlassWindow(on: boolean): void
   setFlat(on: boolean): void
   setAmbient(on: boolean): void
   /** 快捷明暗翻转;resolve = 已落地(同 setModePref)。 */
@@ -130,6 +134,10 @@ function readBgSeed(): string {
 }
 function readSignal(): string {
   try { return localStorage.getItem('forsion_theme_signal') || '' } catch { return '' }
+}
+/** 侧栏透出桌面:存过 'off' 才关;没存过、读不到都按开(它还受毛玻璃总开关和平台能力管着)。 */
+function readGlassWindow(): boolean {
+  try { return localStorage.getItem('forsion_glass_window') !== 'off' } catch { return true }
 }
 function readGlass(): boolean {
   // 读不到 ≠ 用户选了关:按平台缺省走,也不写回(规则见 theme/glassDefault.ts)。
@@ -200,11 +208,13 @@ export const useTheme = create<ThemeState>((set, get) => {
    * 收方走 syncFromWindow(不回吼),故不会来回弹。web/移动无 host → 天然 no-op。
    * 字体/缩放/光标/语言那半走 uiPrefsBus.broadcastPrefs(挂在各自的 setter 里)。
    */
-  const notify = (ambient?: boolean): void => {
+  // glassWindow 只随它自己的开关动作广播:每次换外观都带上的话,别的窗口拿着旧值(或读失败落的缺省)会把刚关掉的开关拨回去。
+  const notify = (ambient?: boolean, glassWindow?: boolean): void => {
     const s = get()
     try {
       window.tangu?.broadcastUi?.({ theme: { lang: s.lang, skin: s.skin, bg: s.bg, modePref: s.modePref,
-        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, flat: s.flat, ...(ambient === undefined ? {} : { ambient }) } })
+        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, flat: s.flat, ...(ambient === undefined ? {} : { ambient }),
+        ...(glassWindow === undefined ? {} : { glassWindow }) } })
     } catch { /* 无 preload */ }
   }
   // glass 只是 <html> 上的属性;抽出来给「本窗动作」和「跨窗重放」共用(后者不能带 notify)。
@@ -215,6 +225,13 @@ export const useTheme = create<ThemeState>((set, get) => {
     if (persist) { try { localStorage.setItem('forsion_glass', on ? 'on' : 'off') } catch { /* ignore */ } }
     syncWindowMaterial()
     set({ glass: on })
+  }
+  // 同 applyGlass:跨窗重放不写存储(同源 localStorage 归发方写)。
+  const applyGlassWindow = (on: boolean, persist = true): void => {
+    try { document.documentElement.dataset.glassWindow = on ? 'on' : 'off' } catch { /* ignore */ }
+    if (persist) { try { localStorage.setItem('forsion_glass_window', on ? 'on' : 'off') } catch { /* ignore */ } }
+    syncWindowMaterial()
+    set({ glassWindow: on })
   }
   const applyFlat = (on: boolean): void => {
     try { document.documentElement.dataset.flat = on ? '1' : '0' } catch { /* ignore */ }
@@ -234,7 +251,7 @@ export const useTheme = create<ThemeState>((set, get) => {
    *  发方已写进同源 localStorage。也不走 View Transition:那是本窗用户动作的观感,不是被动跟随的。 */
   const replayFromWindow = (p: ThemeAxes): void => {
     const s = get()
-    // 退役语言(genesis-glass)的载荷:磁盘重扫之后注册表里仍没有它,才按接手的语言重放。
+    // 退役语言的载荷:磁盘重扫之后注册表里仍没有它,才按接手的语言重放。
     const retired = typeof p?.lang === 'string' && !hasLanguage(p.lang) ? retiredLanguageTarget(p.lang) : undefined
     const lang = typeof p?.lang === 'string' && hasLanguage(p.lang) ? p.lang : retired && hasLanguage(retired) ? retired : s.lang
     const skin = typeof p?.skin === 'string' && hasSkin(p.skin) ? p.skin : s.skin
@@ -245,6 +262,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     const bgSeed = typeof p?.bgSeed === 'string' ? p.bgSeed : s.bgSeed
     set({ bgSeed })
     apply(lang, skin, bg, pref, seed, bgSeed)
+    if (typeof p?.glassWindow === 'boolean' && p.glassWindow !== s.glassWindow) applyGlassWindow(p.glassWindow, false)
     if (typeof p?.glass === 'boolean') applyGlass(p.glass, false)
     if (typeof p?.flat === 'boolean') applyFlat(p.flat)
     if (typeof p?.signal === 'string') set({ signal: p.signal }) // 发方已写同源 localStorage
@@ -253,6 +271,17 @@ export const useTheme = create<ThemeState>((set, get) => {
   // 在设置里换肤只有设置窗自己变色(2.11.1 实报)。主进程只转给其余窗口,故收到的必是别处的改动。
   // 订阅落在 store 工厂里 = 每个窗口开一次,三端自动继承(不碰 main.tsx / Root.tsx)。
   try { window.tangu?.onUiChanged?.((payload) => get().syncFromWindow(payload)) } catch { /* 无 preload */ }
+  // 从「个人」或组织那边切过来:外观和语言两边共用。那是另一份 Forsion,localStorage 不通,先写进自己的再按跨窗那套重放。
+  try {
+    window.tangu?.localUnits?.onLook?.((look) => {
+      if (!storeUnitLook(look, localStorage)) return
+      get().syncFromWindow({
+        theme: { lang: resolveInitialLang(), skin: resolveInitialSkin(), bg: resolveInitialBg(), modePref: resolveInitialModePref(),
+          seed: readSeed(), bgSeed: readBgSeed(), signal: readSignal(), glass: readGlass(), glassWindow: readGlassWindow(), flat: readFlat(), ambient: readAmbient() },
+        prefs: Object.fromEntries(Object.entries(look).filter(([k]) => !k.startsWith('forsion_theme') && !k.startsWith('forsion_glass'))),
+      })
+    })
+  } catch { /* 无 preload */ }
   // 偏好=system(或被主题强制 system)时,跟随 OS 明暗实时切换。监听器只装一次(store 工厂只跑一次)。
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
@@ -276,6 +305,8 @@ export const useTheme = create<ThemeState>((set, get) => {
   // 免得 Windows 上设置显示「关」而界面在磨砂。只落 DOM,不写存储。
   const initialGlass = readGlass()
   try { document.documentElement.dataset.glass = initialGlass ? 'on' : 'off' } catch { /* ignore */ }
+  const initialGlassWindow = readGlassWindow()
+  try { document.documentElement.dataset.glassWindow = initialGlassWindow ? 'on' : 'off' } catch { /* ignore */ }
   return {
     lang: initialLang,
     skin: resolveInitialSkin(),
@@ -289,6 +320,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     bgSeed: readBgSeed(),
     signal: readSignal(),
     glass: initialGlass,
+    glassWindow: initialGlassWindow,
     flat: readFlat(),
     ambient: (migrateLegacyAmbient(), readAmbient()),
     themesVersion: 0,
@@ -349,6 +381,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       notify()
     },
     setGlass: (on) => { applyGlass(on); notify() },
+    setGlassWindow: (on) => { applyGlassWindow(on); notify(undefined, on) },
     setFlat: (on) => { applyFlat(on); notify() },
     setAmbient: (on) => {
       applyAmbient(on)
@@ -371,7 +404,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       refreshVisualTheme() // Apply bundled Space overrides before the first React frame.
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到 lovable),现重应用其结构。
+      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到缺省语言),现重应用其结构。
       // 走 apply(而非裸 applyTheme):磁盘 manifest 此刻才可见,借它按 colorScheme 强制/解锁明暗
       //(如锁了 colorScheme 的磁盘主题,首屏还不知道要锁,合并后这里才补上——配合 forced_scheme 首屏 hint 防闪)。
       const persisted = persistedLang && hasLanguage(persistedLang) ? persistedLang : get().lang
@@ -387,7 +420,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       removeInjectedThemeStyles() // 清掉旧注入,让编辑过的 CSS 能重建
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      const target = hasLanguage(get().lang) ? get().lang : FALLBACK_LANG // 当前语言被删 → 回退基底 Genesis(不是缺省 Genesis 2.0)
+      const target = hasLanguage(get().lang) ? get().lang : DEFAULT_LANG // 当前语言被删 → 回退缺省语言
       // 同样走 apply:用户编辑了 theme.json 的 colorScheme 后重载即生效。
       apply(target, get().skin, get().bg, get().modePref, get().seed)
       set({ themesVersion: get().themesVersion + 1 })

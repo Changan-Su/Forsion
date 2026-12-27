@@ -633,4 +633,101 @@ describe('local Units in the panel', () => {
     api.open.mockResolvedValueOnce(undefined as any)
     expect(await localUnitCall((a) => a.open('lab'))).toEqual({ ok: false, code: 'io' })
   })
+
+  // ── 「个人」和组织:原地切换 ──
+  describe('an organization on this computer', () => {
+    const org = { id: 'o1', accountId: 'a1' }
+    const paired = () => {
+      rows = [{ ...mk('acme', 'stopped'), org } as Row, mk('lab', 'running')]
+      Object.assign(api, {
+        switchTo: vi.fn(async () => ({ ok: true })),
+        rebuildOrg: vi.fn(async () => ({ ok: true })),
+        onLook: vi.fn(() => () => {}),
+      })
+    }
+    const row = (id: string) => q(`[data-switch-unit="${id}"]`)!
+
+    it('puts Personal and the organization on top; ordinary folder Units keep their own section', async () => {
+      paired()
+      await mount()
+      expect(Array.from(document.querySelectorAll('[data-switch-unit]')).map((el) => el.getAttribute('data-switch-unit'))).toEqual(['default', 'acme'])
+      expect(row('default').getAttribute('aria-current')).toBe('true')
+      expect(row('acme').getAttribute('aria-current')).toBeNull()
+      expect(q('[data-unit-local]')).toBeNull()
+      expect(Array.from(document.querySelectorAll('[data-local-unit]')).map((el) => el.getAttribute('data-local-unit'))).toEqual(['lab'])
+      expect(Array.from(document.querySelectorAll('.ap-sec')).map(text)).toEqual(['这台电脑'])
+    })
+
+    it('writes how many are waiting on the organization\'s row, not on the one being looked at', async () => {
+      paired()
+      const badge = () => row('acme').querySelector('.ap-unit-unread')
+      rows[0] = { ...rows[0], unread: 120 } as Row
+      await mount()
+      expect([badge()!.textContent, badge()!.getAttribute('aria-label')]).toEqual(['99+', '120 条未读'])
+      expect(row('default').querySelector('.ap-unit-unread')).toBeNull()
+    })
+
+    it('says there is something when the count is not known', async () => {
+      paired()
+      rows[0] = { ...rows[0], unread: true } as Row
+      await mount()
+      const badge = row('acme').querySelector('.ap-unit-unread')!
+      expect([badge.textContent, badge.getAttribute('aria-label'), badge.classList.contains('rb-dot')]).toEqual(['', '有未读', true])
+    })
+
+    it('the row switches in place and carries the look; the arrow opens a separate window', async () => {
+      paired()
+      const { UNIT_LOOK_KEYS } = await import('../../../shared/unitSwitch')
+      const key = UNIT_LOOK_KEYS[0]
+      localStorage.setItem(key, 'x')
+      await mount()
+      await click(row('acme'))
+      expect(api.switchTo).toHaveBeenCalledWith('acme', expect.objectContaining({ [key]: 'x' }))
+      expect(api.open).not.toHaveBeenCalled()
+      expect(onClose).toHaveBeenCalled()
+      await click(row('acme').parentElement!.querySelector('.ap-unit-newwin'))
+      expect(api.open).toHaveBeenCalledWith('acme', expect.objectContaining({ [key]: 'x' }))
+      expect(api.switchTo).toHaveBeenCalledTimes(1)
+      expect(row('default').parentElement!.querySelector('.ap-unit-newwin')).toBeNull()
+    })
+
+    it('stays and says why when the switch fails', async () => {
+      paired()
+      api.switchTo.mockResolvedValueOnce({ ok: false, code: 'io', message: 'no answer' })
+      await mount()
+      await click(row('acme'))
+      expect(onToast).toHaveBeenCalledWith(expect.stringContaining('acme'), true)
+    })
+
+    it('in the organization, Personal is the way back', async () => {
+      paired()
+      self = { kind: 'folder', id: 'acme', name: 'acme', icon: '', path: '/x', displayPath: '~/x' }
+      rows[0] = { ...rows[0], state: 'running', current: true }
+      await mount()
+      expect(row('acme').getAttribute('aria-current')).toBe('true')
+      await click(row('default'))
+      expect(api.switchTo).toHaveBeenCalledWith('default', expect.anything())
+    })
+
+    it('an ordinary folder Unit cannot switch in place', async () => {
+      paired()
+      self = { kind: 'folder', id: 'lab', name: 'lab', icon: '', path: '/x', displayPath: '~/x' }
+      rows[1] = { ...rows[1], current: true }
+      await mount()
+      expect(q('[data-switch-unit]')).toBeNull()
+      await click(local('acme'))
+      expect(api.open).toHaveBeenCalledWith('acme')
+    })
+
+    it('a deleted folder can be created again from the row menu', async () => {
+      paired()
+      rows[0] = { ...rows[0], state: 'missing' }
+      await mount()
+      expect(row('acme')).toBeNull()
+      await rightClick(local('acme'))
+      await click(q('[data-unit-act="rebuild"]'))
+      expect(api.rebuildOrg).toHaveBeenCalledWith('acme')
+      expect(api.remove).not.toHaveBeenCalled()
+    })
+  })
 })

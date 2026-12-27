@@ -27,6 +27,9 @@ const KEYS: Record<string, string> = {
   'not-user-plugin': 'ipcerr.notUserPlugin',
   'plugin-not-found': 'ipcerr.pluginNotFound',
   'mcp-name-reserved': 'ipcerr.mcpNameReserved',
+  // 从其他 AI 导入 MCP(electron/discovery/importer.ts):原有的 MCP 配置读不了 / 内容坏了,没写盘;细节 = 文件路径
+  'mcp-config-unreadable': 'ipcerr.mcpConfigUnreadable',
+  'mcp-config-corrupt': 'ipcerr.mcpConfigCorrupt',
   // 电脑历史:有记录用这会儿取不到的密钥加密(词条在 components/computerHistoryMessages.ts)
   'ch-records-locked': 'computerHistory.recordsLocked',
 }

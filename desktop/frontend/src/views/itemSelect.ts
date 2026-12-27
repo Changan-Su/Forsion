@@ -67,19 +67,20 @@ export interface ItemSelect {
   /** 右键/操作的「作用集合」:id 已在多选里 → 整批;否则就它自己。 */
   batch(id: string): string[]
   /** 改成只选 id(右键落在未选中项上时用)。 */
+  selectVisible(): void
   only(id: string): void
   clear(): void
 }
 
 /** scope = 装着这些行的容器 ref;行上打 data-sel-id 即可(range 顺序、清选都靠它)。 */
-export function useItemSelect(scope: RefObject<HTMLElement | null>): ItemSelect {
+export function useItemSelect(scope: RefObject<HTMLElement | null>, selector = '[data-sel-id]'): ItemSelect {
   const [ids, setIds] = useState<string[]>([])
   const anchor = useRef<string | null>(null)
   const cur = useRef(ids)
   cur.current = ids
 
   const visible = (): string[] =>
-    Array.from(scope.current?.querySelectorAll<HTMLElement>('[data-sel-id]') ?? [])
+    Array.from(scope.current?.querySelectorAll<HTMLElement>(selector) ?? [])
       .map((el) => el.dataset.selId ?? '')
       .filter(Boolean)
 
@@ -95,6 +96,10 @@ export function useItemSelect(scope: RefObject<HTMLElement | null>): ItemSelect 
       return act
     },
     batch: (id) => (cur.current.length > 1 && cur.current.includes(id) ? [...cur.current] : [id]),
+    selectVisible: () => {
+      const all = [...new Set(visible())]
+      set(all, all[0] ?? null)
+    },
     only: (id) => set([id], id),
     clear: () => set([], null),
   }

@@ -121,6 +121,9 @@ for (const dir of resources) {
   for (const file of ['launch.js', 'overlay.js', 'signingKey.js']) {
     check(fs.existsSync(path.join(boot, file)), `Engine launcher file missing: tangu-server/dist/boot/${file}`)
   }
+  for (const file of ['standalone.js', 'LICENSES.txt']) {
+    check(fs.existsSync(path.join(dir, 'tangu-server', 'dist', 'bundle', file)), `Single-file engine missing: tangu-server/dist/bundle/${file}`)
+  }
   try {
     const pem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(fs.readFileSync(path.join(boot, 'signingKey.js'), 'utf8'))
     check(!!pem && crypto.createPublicKey(pem[0]).asymmetricKeyType === 'ed25519', 'Engine update signing key is not an ed25519 public key')

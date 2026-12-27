@@ -296,12 +296,13 @@ async function main() {
       check('E3c 筛选框挡住了丁时「在左栏中定位」:筛选清空,丁那一行看得见并闪一下', !filtered.row && q3c === '' && e3c.st.visible && e3c.st.flash, JSON.stringify({ 筛选后: filtered, 定位后: e3c.st, 筛选框: q3c }))
       // E4 复制为双链:按目标生成;不碰系统剪贴板(页面里替换 writeText,只记下传进来的字)
       await win.evaluate(() => { window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied.push(t); return Promise.resolve() } }) })
-      const copyFrom = async (text) => { await menuOf(text); await win.click('.amx-link-menu [data-act="copywikilink"]'); await win.waitForTimeout(150); return win.evaluate(() => window.__copied.at(-1)) }
+      const branch = async (id) => win.click(`.amx-link-menu [data-act="${id}"]`)
+      const copyFrom = async (text) => { await menuOf(text); if (await win.locator('.amx-link-menu [data-act="links"]').count()) await branch('links'); await win.click('.amx-link-menu [data-act="copywikilink"], [data-menu-branch] [data-act="copywikilink"]'); await win.waitForTimeout(150); return win.evaluate(() => window.__copied.at(-1)) }
       const c1 = await copyFrom('丙笔记'), c2 = await copyFrom('Forsion'), c3 = await copyFrom('预算')
       check('E4「复制为双链」:笔记 [[丙笔记]]、未创建的 [[Forsion]]、多维表 [[预算.db]]', c1 === '[[丙笔记]]' && c2 === '[[Forsion]]' && c3 === '[[预算.db]]', JSON.stringify({ c1, c2, c3 }))
       // E5 在 Mini Panel 中打开:有一扇 Mini 显示丙(同一篇已开时主进程会复用那一扇,所以不数窗口)
       const e5items = await menuOf('丙笔记')
-      await win.click('.amx-link-menu [data-act="mini"]')
+      await branch('open-as'); await win.click('[data-menu-branch] [data-act="mini"]')
       let mini5 = null
       for (let i = 0; i < 200 && !mini5; i++) {
         for (const w of app.windows().filter((x) => !x.isClosed() && x.url().includes('window=mini'))) {
@@ -310,11 +311,11 @@ async function main() {
         if (!mini5) await win.waitForTimeout(100)
       }
       const view5 = mini5 ? await mini5.evaluate(() => document.querySelector('.mini-panel-view')?.getAttribute('data-view')) : null
-      check('E5「在 Mini Panel 中打开」:开出一扇 Mini,里面是丙(Mini 的笔记那一格)', e5items.includes('mini') && view5 === 'mini-amadeus', JSON.stringify({ 菜单: e5items, view: view5 }))
+      check('E5「在 Mini Panel 中打开」:开出一扇 Mini,里面是丙(Mini 的笔记那一格)', e5items.includes('open-as') && view5 === 'mini-amadeus', JSON.stringify({ 菜单: e5items, view: view5 }))
       // E5b Mini 已开着(丙)时再从菜单开乙:笔记 Mini 按 Space 认同一扇(miniEntityKey 刻意窄),那一扇换成乙;丙用后退回得去
       if (mini5) {
         await menuOf('乙笔记')
-        await win.click('.amx-link-menu [data-act="mini"]')
+        await branch('open-as'); await win.click('[data-menu-branch] [data-act="mini"]')
         let yi = false
         for (let i = 0; i < 100 && !yi; i++) { yi = await mini5.evaluate(() => (document.querySelector('.mini-panel-view .ProseMirror')?.textContent || '').includes('乙的正文')).catch(() => false); if (!yi) await win.waitForTimeout(100) }
         const minis = app.windows().filter((x) => !x.isClosed() && x.url().includes('window=mini')).length
@@ -395,19 +396,21 @@ async function main() {
     }
     // ── D 双链右键「重命名…」──────────────────────────────────────────────
     const menu = win.locator('.amx-link-menu:not([data-lcl-exit])')
-    const menuItem = (act) => menu.locator(`[data-act="${act}"]`)
+    const menuItem = (act) => win.locator(`[data-menu-branch]:not([data-lcl-exit]) [data-act="${act}"]`)
     const openLinkMenu = async (label) => {
       await link(label).click({ button: 'right' })
       await menu.waitFor()
     }
     const closeLinkMenu = async () => {
       await win.keyboard.press('Escape')
+      if (await menu.isVisible()) await win.keyboard.press('Escape')
       await menu.waitFor({ state: 'hidden' })
     }
     if (want('W')) {
       await openFromTree('甲笔记')
       for (const [name, selector] of [['乙的段落', '.amx-pane .ProseMirror'], ['第二页', '.pdfa-container .page[data-page-number="2"]']]) {
         await openLinkMenu(name)
+        await menu.locator('[data-act="open-as"]').click()
         const action = menuItem('open-window')
         if (!await action.count()) {
           check(`W 在新窗口中打开 ${name}`, false, '菜单缺少入口')
@@ -434,16 +437,18 @@ async function main() {
         }
       }
       await openLinkMenu('附件.zip')
-      check('W 系统应用处理的附件保留系统打开入口', await menuItem('system').count() === 1 && await menuItem('open-window').count() === 0)
+      await menu.locator('[data-act="open-as"]').click()
+        check('W 系统应用处理的附件保留系统打开入口', await menuItem('system').count() === 1 && await menuItem('open-window').count() === 0)
       await closeLinkMenu()
     }
     if (want('D')) {
       await openFromTree('甲笔记')
       await win.waitForSelector('.amx-pane .wikilink[data-wiki]', { timeout: 20_000 })
       await link('乙笔记').click({ button: 'right' })
-      await win.waitForSelector('.amx-link-menu [data-act="rename"]', { timeout: 5000 })
-      const items = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
-      await win.click('.amx-link-menu [data-act="rename"]')
+      await menu.locator('[data-act="file-actions"]').click()
+        await win.waitForSelector('[data-menu-branch] [data-act="rename"]', { timeout: 5000 })
+      const items = await win.evaluate(`[...document.querySelectorAll('[data-menu-branch] button')].map((b) => b.dataset.act)`)
+      await win.click('[data-menu-branch] [data-act="rename"]')
       await win.waitForSelector('.dialog .dialog-input', { timeout: 5000 })
       const initial = await win.inputValue('.dialog .dialog-input')
       await win.fill('.dialog .dialog-input', '乙改了名')
@@ -474,6 +479,7 @@ async function main() {
         ['第二页', '报告', '资料/报告.pdf', '资料/新报告.pdf', '[[资料/新报告.pdf#page=2|第二页]]'],
       ]) {
         await openLinkMenu(label)
+        await menu.locator('[data-act="file-actions"]').click()
         const action = menuItem('rename')
         if (!await action.count()) {
           check(`D4 ${label} 右键重命名`, false, '菜单缺少入口')
@@ -496,8 +502,9 @@ async function main() {
       }
       // 多维表 .db:走 renameDb,文件、内部 name、指向它的链接一起改
       await link('预算').click({ button: 'right' })
-      await win.waitForSelector('.amx-link-menu [data-act="rename"]', { timeout: 5000 })
-      await win.click('.amx-link-menu [data-act="rename"]')
+      await menu.locator('[data-act="file-actions"]').click()
+        await win.waitForSelector('[data-menu-branch] [data-act="rename"]', { timeout: 5000 })
+      await win.click('[data-menu-branch] [data-act="rename"]')
       await win.waitForSelector('.dialog .dialog-input', { timeout: 5000 })
       const dbInitial = await win.inputValue('.dialog .dialog-input')
       await win.fill('.dialog .dialog-input', '预算改名')

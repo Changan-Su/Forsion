@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readUIDraft, UI_DOCUMENT_LIMIT } from './intelligentUi.js'
-import { createUIDraftParser } from './intelligentUiDraft.js'
+import { createUIDraftParser, createUITitleReader, readUIDraftTitle } from './intelligentUiDraft.js'
 
 const block = (id: string, markdown: string) => ({ kind: 'text', id, markdown })
 const lead = block('lead', 'Café 🍜 "blocks": [ {} ] \\ \\"\n中文')
@@ -38,6 +38,8 @@ describe('incremental Intelligent UI draft matches readUIDraft', () => {
   for (const [name, text] of [
     ['chart, slider and actions', budget('slider')],
     ['timeline after text', timeline],
+    ['slider start off the step grid', budget('slider').replace('"initial":8000', '"initial":8030')],
+    ['controls block naming its list "controls"', budget('slider').replace('"inputIds"', '"controls"')],
     ['short form after text', doc(lead, { id: 'trip', kind: 'form', fields: [{ id: 'day', kind: 'date', label: 'Day' }] })],
     ['legacy option property with timeline', JSON.stringify({ ...JSON.parse(timeline), inputs: [{ id: 'pick', kind: 'choice', label: 'Pick', multiple: 'old', initial: 'a', options: [{ id: 'a', label: 'A' }] }] })],
     ['legacy control rejected by the data reader', budget('stepper')],
@@ -78,5 +80,31 @@ describe('incremental Intelligent UI draft matches readUIDraft', () => {
     for (const text of [valid, valid, before, before + '{', before + 'bad', valid, valid.replace('More', 'Less'), '', valid]) {
       expect(parse(text)).toStrictEqual(readUIDraft(text))
     }
+  })
+})
+
+describe('the title of a document whose blocks have not started', () => {
+  const card = (title: unknown, extra = {}) => JSON.stringify({ version: 1, ...extra, id: 'card', title, inputs: [{ id: 'n', title: 'Input title' }], resources: [], blocks: [lead] })
+  it('appears at its closing quote, never partly, and equals the final title', () => {
+    const title = 'Café "title": \\ 🍜 中文', text = card(title).replace('é', '\\u00e9')
+    const end = text.indexOf('","inputs"') + 1, read = createUITitleReader()
+    for (let cut = 0; cut <= text.length; cut++) {
+      expect(readUIDraftTitle(text.slice(0, cut)), `cut ${cut}`).toBe(cut < end ? undefined : title)
+      expect(read(text.slice(0, cut)), `cut ${cut}`).toBe(cut < end ? undefined : title)
+    }
+  })
+  it('ignores a nested title, a value that says title, and a title the reader would reject', () => {
+    expect(readUIDraftTitle('{"resources":[{"title":"Nested"}],"state":{"title":"Nested"},"id":"title","version":1,')).toBeUndefined()
+    expect(readUIDraftTitle(card('Root', { resources: [{ title: 'Nested' }], note: 'title' }))).toBe('Root')
+    for (const title of [' ', 7, null, 'x'.repeat(201)]) expect(readUIDraftTitle(card(title))).toBeUndefined()
+    expect(readUIDraftTitle('{"version":1,"blocks":[{"id":"a"}],"title":"Late"')).toBeUndefined()
+  })
+  it('survives a shorter replay and drops out when the text is replaced', () => {
+    const read = createUITitleReader(), text = card('First')
+    expect(read(text)).toBe('First')
+    expect(read('')).toBe('First')
+    expect(read(text.slice(0, 12))).toBe('First')
+    expect(read('{"version":2,')).toBeUndefined()
+    expect(read('{"version":2,"title":"Second"')).toBe('Second')
   })
 })

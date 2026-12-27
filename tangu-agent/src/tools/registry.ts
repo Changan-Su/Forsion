@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, outsideStrictList, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -58,11 +58,18 @@ import { museSpaceToolProvider } from './builtin/museSpaceTool.js';
 import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
+import { videoProvider } from './builtin/videoTools.js';
+import { storyboardProvider } from './builtin/storyboardTool.js';
 import { imageGenProvider } from './builtin/imageTools.js';
+import { imageSearchProvider } from './builtin/imageSearch.js';
 import { agentMailProvider } from './builtin/agentMail.js';
+import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
+import { isTableWrite, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
+import { WIDGET_LINK_TOOLS, type DbCardParams, type TableChange } from '../contracts/tableChange.js';
+import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import { readActivityProvider } from './builtin/readActivity.js';
 import { readComputerHistoryProvider } from './builtin/readComputerHistory.js';
 import { readSessionProvider } from './builtin/readSession.js';
@@ -88,6 +95,7 @@ import { viewVideoProvider } from './builtin/viewVideo.js';
 import { uiCommandsProvider } from './builtin/uiCommands.js';
 import { pluginSettingsProvider } from './builtin/pluginSettings.js';
 import { phoneToolsProvider } from './builtin/phoneTools.js';
+import { phoneUiToolsProvider } from './builtin/phoneUiTools.js';
 import { pluginSandboxProvider } from './builtin/pluginSandbox.js';
 import { reviewLoadoutProvider } from './builtin/reviewLoadout.js';
 import { manageScheduleProvider } from './builtin/manageSchedule.js';
@@ -109,6 +117,9 @@ const DEFAULT_TOOL_CAPABILITIES: Record<string, ToolCapabilities> = {
   get_datetime: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   calculator: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   inbox_read: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 10_000 },
+  propose_muse_config: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
+  propose_muse_routine: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
+  propose_muse_cloud: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   propose_muse_settings: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   search_marketplace: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
   get_marketplace_plugin: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 65_000 },
@@ -240,6 +251,7 @@ registerToolProvider(museWakeProvider); // 仅 Muse 周期(ctx.muse,子代理除
 registerToolProvider(readComputerHistoryProvider); // 电脑历史开着 ∧ 本机客户端 ∧ 非通道/团队/子代理:读用户在 Forsion 之外的电脑活动(默认关,append 末尾;快照两侧剔除,见 dump-tooldefs)
 registerToolProvider(sessionSettingsProvider); // host-only 前台 run:session_settings 读 / update_session_settings 改本会话模型与思考档(写走 command 审批档;审批档不开放;append 末尾,保前缀缓存)
 registerToolProvider(phoneToolsProvider); // 手机端限定(clientCapability 'phone.intents' 中央闸;与 uiCommandsProvider 同属「发起端能力面」):phone_* 五件经 client_cmd 让手机原生执行(全 deferred,append 末尾;无能力的 run 不可见,快照不变)
+registerToolProvider(phoneUiToolsProvider); // T2 屏幕操作(clientCapability 'phone.ui',伴随包无障碍健康时才声明)
 registerToolProvider(reviewLoadoutProvider); // 仅 Muse(周期或手聊):review_loadout 只读用量报告,供每周装备巡检(append 末尾;普通 run 不可见,快照不变)
 registerToolProvider(manageWidgetProvider); // 客户端握手 widget.v1 ∧ 本机执行才可见(deferred,append 末尾;别的 run 不可见,快照不变)
 registerToolProvider(manageMcpProvider);
@@ -247,7 +259,7 @@ registerToolProvider(appSettingsProvider); // host-only 前台 run:app_settings 
 registerToolProvider(sessionStatusProvider); // both 前台 run:session_status 读本会话的上下文占用 / 已花 token / 步数 / 用时(只读;deferred,append 末尾,快照不变)
 registerToolProvider(forsionAccountProvider); // both 前台 run、且 brain 有账号面(cloud)时:forsion_account 读额度 / 积分 / 套餐 / 用量,forsion_account_action 代办三件(每次都问;全 deferred,append 末尾,快照不变)
 registerToolProvider(marketplaceProvider); // both 前台 run、且 brain 有商店面时:search_marketplace 查商店条目(chat 常驻)、get_marketplace_plugin 按 ID 取详情(chat 按需;append 末尾,保前缀缓存)
-registerToolProvider(museSettingsProvider); // 仅 Muse:propose_muse_settings 只出设置变更卡,写配置走用户点的那一下
+registerToolProvider(museSettingsProvider); // 设置提议只发卡，用户确认后才写配置。
 registerToolProvider(museInboxProvider); // 仅 Muse(周期与手聊,子代理除外):inbox_read 读收件箱、inbox_mark 标用户点过头的类别
 registerToolProvider(museMessageProvider); // 仅 Muse 周期(ctx.muse,子代理除外):message_user 往 Muse 私聊发一条(要用户回话 / 拍板的;append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(webPublishProvider); // both 前台 run、且 brain 有账号面(cloud)时:publish_web_page 把工作区的网页 / 静态文件夹发成 Forsion Connect 链接或下线(每次都问;deferred,append 末尾,快照不变)
@@ -311,6 +323,8 @@ interface ToolBinding {
   source: object;
   signature: string;
   execute?: ToolDef['execute'];
+  /** 自动化授权只认与执行函数同一次解析得到的声明。 */
+  automation?: { provider: ToolProvider; capabilities?: ToolDef['capabilities'] };
   guarded: boolean;
 }
 export interface ToolStep {
@@ -375,7 +389,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
   // 自定义/MCP 工具按 PRESET_TABLE.externalTools 在此再拒一次:主 loop 对 chat 本就不构造这两个 Map,
   // 这里让 getToolDefinitions/executeTool 自身也满足默认拒(内部调用方带 Map 也绕不过;creview 09-07 E8)。
   // 多账号模式:自定义工具与 MCP 一律不给(tools/multiAccountTools.ts 的白名单只认审过的内置工具)。
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount();
+  const externalOk = presetOf(ctx.preset).externalTools && !ctx.modeFace && !isHostSandboxRestricted(ctx) && !isMultiAccount();
   if (externalOk && ctx.customTools && ctx.customTools.size) {
     for (const t of ctx.customTools.values()) {
       if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -409,6 +423,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     const caps = mergeCapabilities(name, tool);
     bindings.set(name, {
       source, signature: bindingSignature(definition, tool), execute: tool?.execute,
+      ...(ctx.automationOrigin && provider && { automation: { provider, capabilities: tool?.capabilities } }),
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
     });
   }
@@ -554,7 +569,7 @@ export const NOT_STARTED = {
   undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
-type DispatchBlock = Exclude<NotStartedReason, 'progress'>;
+type DispatchBlock = Exclude<NotStartedReason, 'progress' | 'command_running'>;
 
 /** Re-resolve through the live visibility gates. A newly unlocked tool, another
  * registration of the same name or a changed schema cannot inherit the old call. */
@@ -584,7 +599,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const name = canonicalToolName(call.function.name);
   // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
   if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
-  if (ctx.toolsStrict && !ctx.toolsList?.includes(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
+  if (outsideStrictList(ctx, name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
   // 硬调」那条路(defs 不是能力边界)。按归一后的名字判,旧别名 muse_watch 两种拼写都覆盖;
@@ -643,7 +658,9 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
   const binding = step?.bindings.get(name);
   const notStarted = (reason: DispatchBlock): ToolResult => ({
-    toolCallId: call.id, name, result: NOT_STARTED[reason], isError: true, metadata: { notStarted: reason },
+    toolCallId: call.id, name, isError: true, metadata: { notStarted: reason },
+    // 每一步都带工具绑定,模型照旧历史叫一件私聊主对话没有的工具时,走的是这里而不是末尾那句「不可用」
+    result: reason === 'undeclared' && withheldFromDirectChat(currentProfile(ctx), ctx, name) ? directChatRefusal(name) : NOT_STARTED[reason],
   });
   if (step) {
     if (!binding) return notStarted('undeclared');
@@ -665,9 +682,11 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
+    let tableResult: { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let shellRunning = false;
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
@@ -678,6 +697,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
           shellTimedOut ||= !!failure.timedOut;
+        } else if (failure.reason === 'shell_still_running') {
+          shellRunning = true;
         } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
@@ -692,7 +713,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       if (reportOpen && !boundCtx.signal?.aborted && !reportedOutcome) reportedOutcome = sanitizeComputerUseOutcome(receipt);
     };
     const scopedCtx: ToolContext = computerUseOwner ? { ...boundCtx, reportComputerUseOutcome }
-      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
+      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } }
+      : TABLE_CARD_TOOLS.has(name) || WIDGET_LINK_TOOLS.has(name) ? { ...boundCtx, noteTableResult: (d) => { tableResult = d; } } : boundCtx;
     const executionMetadata = (other?: ToolResult['metadata']): Pick<ToolResult, 'metadata' | 'resolvedToolOrigin'> => {
       const metadata = computerUseOwner && reportedOutcome && !scopedCtx.signal?.aborted && !ctx.userTurnSignal?.aborted
         ? { ...other, computerUse: reportedOutcome } : other;
@@ -762,11 +784,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
       const isError = shellTimedOut || text.startsWith('Error:');
-      if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
+      if (!isError && (name === 'amadeus_write_note' || isTableWrite(name))) ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
-        : !isError && webSources?.length ? { sources: webSources } : undefined;
+        : shellRunning ? { shellRunning: true as const }
+        : !isError && webSources?.length ? { sources: webSources }
+        : !isError && tableResult ? tableResult : undefined;
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
@@ -784,7 +808,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     }
   }
 
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
+  const externalOk = presetOf(ctx.preset).externalTools && !ctx.modeFace && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};
@@ -818,6 +842,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   if (computerUseHiddenNames(currentProfile(ctx), ctx, [name]).length) {
     return { toolCallId: call.id, name, result: `Tool "${name}" was not run. ${computerUseUnavailableReason(ctx.computerUseUnavailable)}`, isError: true };
   }
+  if (withheldFromDirectChat(currentProfile(ctx), ctx, name)) return { toolCallId: call.id, name, result: directChatRefusal(name), isError: true };
   // 目录提示只在本 ctx 真有可解锁目录时给(delegate 无 unlockTools、Muse/自动化全量豁免,这些场景
   // 没有 load_tools,瞎指会把「出路」变成第二次失败——Codex 评审 #4);plan 模式下 custom/MCP 工具
   // 根本不进 ctx、无法逐名识别 → 补一句模式级说明兜底(Codex 评审 #3)。
@@ -862,6 +887,7 @@ function editDistance(a: string, b: string): number {
 
 registerToolProvider(intelligentUiProvider); // Native document renderer, explicit client capability.
 registerToolProvider(childSessionsProvider); // host-only:start_session + send_to_session(deferred)(父子会话;append 末尾,保前缀缓存)
+registerToolProvider(workspaceToolsProvider); // host-only, only in runs of a workspace task
 registerToolProvider(museStartersProvider); // Muse 的新对话开场建议;仅 ctx.muse 且 muse.chatStarters 开着可见(append 末尾,保前缀缓存)
 registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代理与远程除外):muse_space 读 / 改今日简报布局、建自己的小组件(append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(homeToolProvider);
@@ -871,3 +897,7 @@ registerToolProvider(readOnlyCodeProvider);
 registerToolProvider(readToolOutputProvider);
 registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)
 registerToolProvider(documentRevisionProvider);
+registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)
+registerToolProvider(imageSearchProvider); // both:image_search 按文字搜图,有能搜图的源才可见(deferred;append 末尾,保前缀缓存)
+registerToolProvider(storyboardProvider); // 仅点了名的官方插件模式:edit_storyboard 改分镜的次序和引用,不拍(append 末尾,普通 run 不可见)
+registerToolProvider(tablesProvider); // host-only:多维表 找表 / 查 / 加 / 改 / 删行(整组按需装载;append 末尾,保前缀缓存)

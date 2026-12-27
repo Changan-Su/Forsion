@@ -68,7 +68,7 @@ async function drag(page, zone, fromId, y, { onGap = false, dropAt = null } = {}
 /** 让位预览下用户**眼睛看到的**顺序:按屏幕上的实际位置排(rect 已含 transform)。必须等于提交后的持久顺序。 */
 const previewOrder = (preview) => [...preview].sort((a, b) => a.top - b.top).map((s) => s.id)
 
-/** 12-18 方案 C 起两区按窗口高度扩展(上区 ≤9、命令区 ≤7,起点 5 / 5)。测「5 个一窗」的滚轮 / 「+N」机制时,
+/** 两区按窗口高度扩展(上区 ≤9、命令区 ≤7,起点 5 / 5)。测「5 个一窗」的滚轮 / 「+N」机制时,
  *  把视口调到指定各区正好露 5 个 + 「+N」的高度(从高往低扫,12px 一步,槽距 36 不会跳过一档)。找不到就抛错。 */
 async function fitFive(page, zones = ['top', 'bottom']) {
   for (let h = 1000; h >= 400; h -= 12) {
@@ -102,7 +102,8 @@ async function main() {
   }
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   try {
-    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 900, height: 800 } })
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 900, height: 800 } })
+    const page = await context.newPage()
     page.on('pageerror', (e) => console.log('[pageerror]', e.message))
     // ribbon 顺序/展开态/收纳夹都落 localStorage → 每次导航前清掉,用例之间才互不串味。
     await page.addInitScript(() => localStorage.clear())
@@ -175,7 +176,7 @@ async function main() {
     // I. 收纳夹自己被拖(codex#1):夹钮的 dragover 拒收「夹拖夹」→ 走组级画了让位预览,
     //    但它的 drop 以前无条件吃掉再被 dropIntoFolder 拒收 = 预览骗人、松手不动。
     await fresh(page)
-    await page.evaluate(() => { window.__rb.getState().addFolder('top', 'F1'); window.__rb.getState().addFolder('top', 'F2') })
+    await page.evaluate(async () => { await window.__rb.getState().addFolder('top', 'F1'); await window.__rb.getState().addFolder('top', 'F2') })
     // 6 项也遵守常驻 5 项:两个夹挪到最前,保证都露在条上
     await page.evaluate(() => { const s = window.__rb.getState(), o = s.order; s.setZoneOrder('top', [...o.slice(-2), ...o.slice(0, -2)]) })
     await page.waitForTimeout(300)
@@ -230,8 +231,8 @@ async function main() {
     // L6:收纳夹成员表里残留**解析不出来的 id**(图标退役 / 插件卸载 / 命令消失都会留下)。
     //     计数与空态必须按活成员算 —— 否则就是「标着 (1) 打开一片空白,连空态提示都不给」。
     await fresh(page)
-    await page.evaluate(() => {
-      window.__rb.getState().addFolder('top', 'FDEAD') // getState() 的快照是旧的,加完必须重取
+    await page.evaluate(async () => {
+      await window.__rb.getState().addFolder('top', 'FDEAD') // getState() 的快照是旧的,加完必须重取
       const fs = window.__rb.getState().folders
       window.__rb.getState().setFolderItems(fs[fs.length - 1].id, ['tA', 'rb-retired-ghost'])
     })
@@ -275,7 +276,7 @@ async function main() {
     await page.waitForTimeout(250)
     const ks = await keysOf(page)
     const hasMore = !!(await page.$('.rb-top .rb-more'))
-    // 12-18 方案 C:够高时上区最多露 9 个(原「只常驻 5 个」),第 10 个起进「+N」
+    // 够高时上区最多露 9 个(原「只常驻 5 个」),第 10 个起进「+N」
     check('M5 补到 10 个、窗口够高:上区露 9 个(标 ⌘1..9),第 10 个进「+N」', ks.join() === '⌘1,⌘2,⌘3,⌘4,⌘5,⌘6,⌘7,⌘8,⌘9' && hasMore, `${ks.length} 个 ｜ ${ks.join('|')} ｜ more=${hasMore}`)
     await fitFive(page, ['top']) // 以下 M5b / W 组测 5 个一窗的机制:调到上区正好露 5 个的高度
     // 号按整条上区排序分,不按「露在外面的」:收进「…」的第 6 个照样 mod+6 直达(序 = tD,tA,tB,tC,tE,tF…)。
@@ -301,7 +302,7 @@ async function main() {
     const top1 = await idsIn('top'), k1 = await keysOf(page)
     check('W1 上区往下滚一下:窗口后移一格,提示标真实位置(⌘2..⌘6)', top1[0] === top0[1] && top1.length === 5 && k1.join() === '⌘2,⌘3,⌘4,⌘5,⌘6', `${top1.join()} ｜ ${k1.join('|')}`)
     // 快捷键不跟着滚动变(10-02 用户确认):滚过以后 mod+1 仍是整区第一个(tD,已滚出窗口)。
-    await page.evaluate(() => { window.__rbHits.length = 0 })
+    await page.evaluate(() => { window.__rbHits.length = 0; localStorage.setItem('forsion_ribbon_auto_home', '0') })
     await page.keyboard.press('Meta+1')
     await page.waitForTimeout(80)
     const hit1 = await page.evaluate(() => window.__rbHits.join())
@@ -342,7 +343,7 @@ async function main() {
     check('W4 往上滚回来:窗口复原', (await idsIn('top')).join() === top0.join(), (await idsIn('top')).join())
     await page.evaluate(() => {
       const s = window.__rb.getState()
-      // 方案 C:命令区刚好 6 个时「+N」那格直接放第 6 个(上限 7,同 model.js plan()),要溢出得 7 个
+      // 命令区刚好 6 个时「+N」那格直接放第 6 个(上限 7),要溢出得 7 个
       for (const n of ['D', 'E', 'F', 'G']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} })
     })
     await page.waitForTimeout(200)
@@ -372,7 +373,7 @@ async function main() {
     await page.waitForTimeout(250)
     const isOpen = () => page.evaluate(() => ({ top: !!document.querySelector('.rb.rb-open-top'), bottom: !!document.querySelector('.rb.rb-open-bottom') }))
     const pinBottom = () => page.$eval('.rb-pinned', (e) => Math.round(e.getBoundingClientRect().bottom))
-    await fitFive(page) // 方案 C:两区按高度扩展,调到各露 5 个 + 「+N」再测浮层
+    await fitFive(page) // 两区按高度扩展,调到各露 5 个 + 「+N」再测浮层
     const pin0 = await pinBottom()
     const OPEN = 700, CLOSE = 500
     await page.click('.rb-top .rb-more')
@@ -584,7 +585,7 @@ async function main() {
     const plain = await page.$eval('.rb-bottom .rb-slot[data-id="bA"] .rb-btn', (e) => e.hasAttribute('aria-pressed'))
     check('O8 非开关项不带 aria-pressed(不然读屏报「未按下」)', !plain)
 
-    // P. 置顶(12-18 方案 C):置顶的排上区最前、和其余之间一条线(占 9px);拖过线 = 置顶 / 取消置顶,落点即位置;
+    // P. 置顶:置顶的排上区最前、和其余之间一条线(在槽间距内);拖过线 = 置顶 / 取消置顶,落点即位置;
     //    让位预览跨线也和提交一致;⌘ 号从第一个置顶起。harness 不播种(不跑 bootstrap),这里直接设 pinnedTop。
     const pinsOf = () => page.evaluate(() => window.__rb.getState().pinnedTop.join())
     const barOf = async () => (await slots(page, 'top')).map((x) => x.id).join()
@@ -593,11 +594,10 @@ async function main() {
     s = await slots(page, 'top')
     const sepBox = await page.$eval('.rb-top .rb-sep', (e) => { const r = e.getBoundingClientRect(); return { top: r.top, h: r.height, w: r.width } }).catch(() => null)
     const pPitch = s[1].top - s[0].top
-    // 线占 9px = 线 1px + 上下各 4px(其中一道本来就是槽间距,所以线下各格只多下移 5px)
-    check('P1 置顶的按置顶顺序排最前(tC,tA | tB,tD),线在两组之间:线 1px、离上下两格各 4px', s.map((x) => x.id).join() === 'tC,tA,tB,tD' && !!sepBox && sepBox.h === 1 &&
-      Math.round(sepBox.top - (s[1].top + s[1].h)) === 4 && Math.round(s[2].top - (sepBox.top + sepBox.h)) === 4 && Math.round(s[2].top - s[1].top - pPitch) === 5,
-      `${s.map((x) => x.id).join()} ｜ sep ${JSON.stringify(sepBox)} ｜ 上 ${sepBox && sepBox.top - (s[1].top + s[1].h)} 下 ${sepBox && s[2].top - (sepBox.top + sepBox.h)} ｜ Δ ${s[2].top - s[1].top - pPitch}`)
-    // 让位预览的像素位置 = 提交后的位置(跨线时线两侧差的那 5px 也要对上)
+    check('P1 置顶的按置顶顺序排最前(tC,tA | tB,tD),线在两组之间且不改变槽距', s.map((x) => x.id).join() === 'tC,tA,tB,tD' && !!sepBox && sepBox.h === 1 &&
+      sepBox.top >= s[1].top + s[1].h && sepBox.top + sepBox.h <= s[2].top && Math.abs(s[2].top - s[1].top - pPitch) < 0.5,
+      `${s.map((x) => x.id).join()} ｜ sep ${JSON.stringify(sepBox)}`)
+    // 让位预览的像素位置 = 提交后的位置
     const samePx = async (pv) => {
       await page.waitForTimeout(300)
       const now = await slots(page, 'top')
@@ -648,7 +648,7 @@ async function main() {
     s = await slots(page, 'top')
     await drag(page, 'top', fid, s[0].top)
     check('P9 收纳夹拖到置顶格:不置顶,落在线下第一格', !(await pinsOf()).includes('folder:') && (await barOf()).split(',')[1] === fid, `${await pinsOf()} ｜ ${await barOf()}`)
-    // 置顶 + 溢出 + 滚轮(全新 profile 在 ~700px 高就是这个局面):滚一下只挪线下那段,置顶的位置不动、⌘1/⌘2 仍是它们、不进「+N」
+    // 置顶 + 溢出 + 滚轮(全新 profile 在 ~700px 高就是这个局面):滚动整列,⌘1/⌘2 仍然指向置顶的全局顺序
     await pinSetup(['tC', 'tA'])
     await page.evaluate(() => {
       const s = window.__rb.getState()
@@ -659,10 +659,10 @@ async function main() {
     const w0 = await slots(page, 'top')
     await wheelAt('top', 10)
     const w1 = await slots(page, 'top')
-    check('P10 有置顶时滚一下:置顶两格 id 与位置不动,线下那段后移一格', w0.slice(0, 2).map((x) => x.id).join() === 'tC,tA' && w1.slice(0, 2).map((x) => x.id).join() === 'tC,tA' &&
-      w0.slice(0, 2).every((x, i) => Math.abs(x.top - w1[i].top) < 0.5) && w1[2].id === w0[3].id,
+    check('P10 有置顶时滚一下:整列后移一格,首个置顶滚出窗口,第二个移到首格', w0.slice(0, 2).map((x) => x.id).join() === 'tC,tA' &&
+      w1.slice(0, -1).map((x) => x.id).join() === w0.slice(1).map((x) => x.id).join() && Math.abs(w0[0].top - w1[0].top) < 0.5,
       `${w0.map((x) => x.id).join()} → ${w1.map((x) => x.id).join()}`)
-    await page.evaluate(() => { window.__rbHits.length = 0 })
+    await page.evaluate(() => { window.__rbHits.length = 0; localStorage.setItem('forsion_ribbon_auto_home', '0') })
     await page.keyboard.press('Meta+1')
     await page.waitForTimeout(60)
     await page.keyboard.press('Meta+2')
@@ -671,9 +671,60 @@ async function main() {
     await page.click('.rb-top .rb-more')
     await page.waitForTimeout(700)
     const pFly = await flyIds('top')
-    check('P10c 「+N」浮层不列置顶的', pFly.length > 0 && !pFly.includes('tC') && !pFly.includes('tA'), pFly.join())
+    check('P10c 「+N」浮层包含滚出窗口的置顶,不重复可见项', pFly[0] === 'tC' && pFly.every((id) => !w1.some((slot) => slot.id === id)), pFly.join())
     await page.keyboard.press('Escape')
     await page.waitForTimeout(500)
+    await wheelAt('top', 10)
+    check('P10d 再滚一格:所有置顶都可滚出,分隔线离开窗口', !(await slots(page, 'top')).some((x) => ['tC', 'tA'].includes(x.id)) && !(await page.locator('.rb-top .rb-sep').count()), await barOf())
+    await wheelAt('top', -10, 2)
+    check('P10e 回到起点:原置顶顺序恢复', await barOf() === w0.map((x) => x.id).join(), await barOf())
+    // 窗口外的置顶项仍是置顶项,从条上拖到它所在行可重排置顶组。
+    await wheelAt('top', 10)
+    await page.click('.rb-top .rb-more')
+    await page.waitForTimeout(700)
+    const dt = await page.evaluateHandle(() => new DataTransfer())
+    const source = (await slots(page, 'top'))[0]
+    const dest = await center('.rb-more-fly .rb-fly-row[data-id="tC"]')
+    await page.dispatchEvent('.rb-top .rb-slot[data-id="tA"]', 'dragstart', { dataTransfer: dt, clientX: 22, clientY: source.top + source.h / 2 })
+    await page.dispatchEvent('.rb-more-fly .rb-fly-row[data-id="tC"]', 'dragover', { dataTransfer: dt, clientX: dest.x, clientY: dest.y })
+    await page.waitForTimeout(80)
+    await page.dispatchEvent('.rb-more-fly .rb-fly-row[data-id="tC"]', 'drop', { dataTransfer: dt, clientX: dest.x, clientY: dest.y })
+    await page.waitForTimeout(280)
+    check('P10f 拖到滚出窗口的置顶项:置顶组内重排,保留两项置顶', await pinsOf() === 'tA,tC', await pinsOf())
+    // 反向拖动:滚出窗口的首个置顶项落到可见的后续项之后,插入线必须画在目标下沿。
+    if (!(await page.locator('.rb-more-fly[data-rb-more-fly="top"]').count())) {
+      await page.click('.rb-top .rb-more')
+      await page.waitForTimeout(700)
+    }
+    const dtBack = await page.evaluateHandle(() => new DataTransfer())
+    const hidden = await center('.rb-more-fly .rb-fly-row[data-id="tA"]')
+    const visible = await center('.rb-top .rb-slot[data-id="tC"]')
+    await page.dispatchEvent('.rb-more-fly .rb-fly-row[data-id="tA"]', 'dragstart', { dataTransfer: dtBack, clientX: hidden.x, clientY: hidden.y })
+    await page.dispatchEvent('.rb-top .rb-slot[data-id="tC"]', 'dragover', { dataTransfer: dtBack, clientX: visible.x, clientY: visible.y })
+    await page.waitForTimeout(140)
+    const lowerLine = await page.locator('.rb-top .rb-slot[data-id="tC"]').evaluate((el) => el.classList.contains('drag-over') && el.classList.contains('below') && parseFloat(getComputedStyle(el, '::before').top) >= el.offsetHeight)
+    await page.dispatchEvent('.rb-top .rb-slot[data-id="tC"]', 'drop', { dataTransfer: dtBack, clientX: visible.x, clientY: visible.y })
+    await page.waitForTimeout(280)
+    check('P10g 滚出窗口的置顶项拖回后续格:插入线在目标下沿,提交位置一致', lowerLine && await pinsOf() === 'tC,tA', `${lowerLine} ｜ ${await pinsOf()}`)
+
+    // 两个窗口先在同一个写锁后排队,释放后各自追加一项,验证整段读改写都在锁内。
+    const second = await context.newPage()
+    await fresh(second)
+    await page.evaluate(() => new Promise((ready) => {
+      void navigator.locks.request('forsion_tangu_ribbon_v3', () => new Promise((release) => {
+        window.releaseRibbon = release
+        ready()
+      }))
+    }))
+    await Promise.all([page, second].map((p, i) => p.evaluate((id) => {
+      window.pinDone = window.__rb.getState().pinTop(id)
+    }, i ? 'tE' : 'tF')))
+    const queued = await page.evaluate(async () => (await navigator.locks.query()).pending.filter(l => l.name === 'forsion_tangu_ribbon_v3').length)
+    await page.evaluate(() => window.releaseRibbon())
+    await Promise.all([page, second].map(p => p.evaluate(() => window.pinDone)))
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).pinnedTop)
+    check('P11 两个窗口同时追加置顶,写锁保护两份修改', queued === 2 && saved.length === 4 && ['tC', 'tA', 'tE', 'tF'].every(id => saved.includes(id)), JSON.stringify({ queued, saved }))
+    await second.close()
   } finally {
     await browser.close()
     if (vite) vite.kill()

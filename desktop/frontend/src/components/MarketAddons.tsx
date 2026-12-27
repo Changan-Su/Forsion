@@ -23,6 +23,7 @@ import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
+import '../amadeus/plugins/addons/messages'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
@@ -40,7 +41,7 @@ import { MarketCollections, SubscribedCollections } from './MarketCollections'
 import { ContentConfirmNotes, ContentConfirmRows, ContentUnsubscribeDialog, placeAndReport, useContentState, useContentTarget } from './MarketContent'
 import { marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
-import { PluginPermissionNote } from './MarketLabels'
+import { AddonEngineNote, PluginPermissionNote } from './MarketLabels'
 import { pluginRunsCode, storeUnreviewed } from '../services/marketCollected'
 import { UninstallDialog, type UninstallRow } from './UninstallDialog'
 import './MarketAddons.css'
@@ -58,6 +59,9 @@ registerMessages({
   'market.addons.tag.feature': { zh: '功能拓展', en: 'Feature add-on' },
   'market.addons.tag.adapter': { zh: '适配拓展', en: 'Adapter add-on' },
   'market.addons.tag.other': { zh: '拓展', en: 'Add-on' },
+  'market.addons.baseOf': { zh: '挂在「{names}」上', en: 'For {names}' },
+  'market.addons.baseFact': { zh: '原插件', en: 'Base plugin' },
+  'market.addons.baseFactMany': { zh: '原插件', en: 'Base plugins' },
   'market.addons.sortLabel': { zh: '排序', en: 'Sort' },
   'market.addons.sort.default': { zh: '推荐', en: 'Recommended' },
   'market.addons.sort.new': { zh: '最新上架', en: 'Newest' },
@@ -631,6 +635,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
       const decision = data && slug && Object.keys(data).length
         ? { account, itemId: card.id, slug, parents, data, mode, subscription, initialData, caps,
+            epoch: visibleGrants.status === 'ok' ? visibleGrants.epochs?.[slug] ?? 0 : 0,
             seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} } : null
       const saved = decision ? await confirmGrant(decision).catch(() => {
         throw new Error(t('market.subs.saveFailed'))
@@ -697,6 +702,9 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
               : dataAccess ?? (dataRowsOn && <AddonDataRows rows={bases.map((b) => ({ packageId: b.p.packageId, name: b.name }))} value={readData} undecided={undecided} onChange={(next) => setTouched((t0) => ({ ...t0, ...Object.fromEntries(Object.entries(next).filter(([k, v]) => readData[k] !== v)) }))} disabled={busy} />)}
           </div>
           {codeNote && <PluginPermissionNote id={card.id} />}
+          {!content && (card.capabilities?.includes('internals-raw') || plugins.some(p => p.dir === slug && p.deep && !!slug)) &&
+            <p className="mk-permission-note" data-market-addon-deep={card.id}>{t('addon.deep.install')}</p>}
+          {!content && <AddonEngineNote card={card} id={card.id} />}
           {absorbed && <p className="mk-addon-confirm-note" data-addon-confirm-note="absorbed">{absorbed.version ? t('market.subs.absorbed', { version: absorbed.version }) : t('market.subs.absorbedNoVersion')}</p>}
           {content && <ContentConfirmNotes target={target} />}
           {!switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}
@@ -767,7 +775,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     let alive = true
     // a data choice that did not reach the account before goes first, so the list (and an "Install here" card) shows it.
     // Nothing noted, or "Plugin add-ons" off: no request at all (the list is asked as before)
-    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions()).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
+    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions(addonsEnabled() ? account : undefined)).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
       // the server switch went off (a remembered "on" was stale): nothing here, collections included
@@ -828,6 +836,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
       try {
         if (await currentAccount() !== account) throw new Error(t('market.subs.accountMoved'))
         await confirmGrant({ account, itemId: s.itemId, slug, mode: 'removedParent', subscription: s,
+          epoch: grants.status === 'ok' ? grants.epochs?.[slug] ?? 0 : 0,
           seen: grants.status === 'ok' ? grants.gens?.[slug] ?? {} : {},
           parents: [{ id, packageId: pkg }], data: { [pkg]: false } })
       } catch (error) { panelToast(ipcErrorText(error), true) }

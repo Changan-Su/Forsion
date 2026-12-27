@@ -33,6 +33,8 @@
  *
  * 测试:data.test.ts。
  */
+import { authorAllowsAddonData } from '@amadeus-shared/ipc'
+import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { dataFor } from '../hostRuntime'
 import { amadeus } from '../../api'
 import { windowKind } from '../../../windowKind'
@@ -72,7 +74,7 @@ export { SEALED_BASES }
  *  data-changed = 原插件换版后这份 JSON 的格式变了,读它停着、等用户在设置里点「仍然启用」(第 2 期第 2 步)。 */
 export class AddonDataError extends Error {
   readonly code = 'addon-data-denied'
-  constructor(readonly reason: 'not-local' | 'not-allowed' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed' | 'data-changed', detail: string) {
+  constructor(readonly reason: 'not-local' | 'not-allowed' | 'sealed' | 'author-closed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed' | 'data-changed', detail: string) {
     super(detail)
     this.name = 'AddonDataError'
   }
@@ -94,7 +96,8 @@ export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'de
  *  那份(baseDataBy)就只认它对这个原插件的那一项;没有时单原插件的拓展看 baseData,适配拓展一律不给(别拿一边的结论放行另一边)。
  *  这两个字段只认自有属性(沙箱里的插件代码改得了 Object.prototype,继承来的不算)。
  *  不按开发副本算「本机做的」—— 样例的结论要和用户那份里一样;那个沙箱里别的拓展一律不给。 */
-export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled' | 'extends'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[], basePackageId?: string): boolean {
+export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled' | 'extends'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId' | 'extensible'>[], basePackageId?: string): boolean {
+  if (basePackageId && !authorAllowsAddonData(pluginDependencyIndex(plugins).get(basePackageId)?.extensible)) return false
   const sbx = sampleSandboxSelf()
   if (sbx) {
     if (!self || self.id !== sbx.pluginId) return false
@@ -120,10 +123,15 @@ export function addonDataGrant(addonId: string, basePackageId: string): boolean 
   return addonDataChoice(addonId, basePackageId)
 }
 
+function authorDenial(pkg: string): AddonDataError {
+  return new AddonDataError('author-closed', `The author of "${pkg}" disabled add-on access to its saved data`)
+}
+
 /** 只认完整的拒绝消息(含 Electron 的 invoke 包装),不把 I/O 错误中出现的文件名当原因码。 */
 function mainDenial(e: unknown, pkg: string): AddonDataError | null {
   const m = /^(?:Error invoking remote method '[^']+': )?(?:Error: )?addon-data-denied: ([a-z-]+)$/.exec(e instanceof Error ? e.message : String(e))
   if (!m) return null
+  if (m[1] === 'author-closed') return authorDenial(pkg)
   if (m[1] === 'sealed') return new AddonDataError('sealed', `"${pkg}" keeps credentials in its data (or can't be identified); add-ons can't read it`)
   if (m[1] === 'not-allowed') return new AddonDataError('not-allowed', `This add-on is not allowed to read the saved data of "${pkg}" (Settings › Plugins › ${pkg} › Add-ons)`)
   return new AddonDataError('not-allowed', `The host refused to read the saved data of "${pkg}" for this add-on (${m[1]})`)
@@ -338,6 +346,31 @@ const pluginCatalog = async (): Promise<readonly AmadeusPlugin[]> => (await impo
 
 const PAUSED: ReadonlySet<string> = new Set(['paused', 'faulted', 'mismatch', 'data-changed'])
 
+function assertPrivateRead(env: AddonFacadeEnv, plugins: readonly AmadeusPlugin[], base: AmadeusPlugin, what: string): void {
+  if (!authorAllowsAddonData(base.extensible)) throw authorDenial(base.packageId ?? base.id)
+  if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
+  const self = plugins.find((p) => p.id === env.addonId)
+  if (!addonBaseDataAllowed(self, plugins, env.base.packageId)) {
+    // 商店来的(market-<条目 id>):看用户在订阅卡 / 设置里给没给这一边
+    if (self && MARKET_ITEM_ID.test(self.id)) throw new AddonDataError('not-allowed', `This add-on is not allowed to read the base plugin's ${what} (Settings › Plugins › ${env.base.packageId} › Add-ons)`)
+    throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
+  }
+}
+
+/** A provider runs in the renderer. Check the current owner and grant in the same turn as the call and again before delivery. */
+export async function pointReadGuard(env: AddonFacadeEnv): Promise<() => AmadeusPlugin> {
+  await loadAddonDataChoices()
+  const { usePluginStore } = await import('../pluginStore')
+  return () => {
+    if (!env.scope.alive()) throw new AddonDataError('disposed', 'The add-on was turned off')
+    const { plugins } = usePluginStore.getState()
+    const base = pluginDependencyIndex(plugins).get(env.base.packageId)
+    if (!base || base.id !== env.base.id || base.blocked) throw new AddonDataError('base-missing', 'The base plugin is unavailable')
+    assertPrivateRead(env, plugins, base, 'data')
+    return base
+  }
+}
+
 export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   const alive = (): boolean => env.scope.alive()
   /** 数据格式的基线 / 放行、读过的字段记在哪把 key 上(适配拓展按原插件分开,context.ts 给)。 */
@@ -364,13 +397,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     const plugins = settled(await pluginCatalog())
     const base = plugins.find((p) => p.id === env.base.id)
     if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
-    if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
-    const self = plugins.find((p) => p.id === env.addonId)
-    if (!addonBaseDataAllowed(self, plugins, env.base.packageId)) {
-      // 商店来的(market-<条目 id>):看用户在订阅卡 / 设置里给没给这一边
-      if (self && MARKET_ITEM_ID.test(self.id)) throw new AddonDataError('not-allowed', `This add-on is not allowed to read the base plugin's ${what} (Settings › Plugins › ${env.base.packageId} › Add-ons)`)
-      throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
-    }
+    assertPrivateRead(env, plugins, base, what)
     touch(what)
     return base
   }

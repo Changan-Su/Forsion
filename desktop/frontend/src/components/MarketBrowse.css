@@ -148,3 +148,18 @@
 .mk-page .mk-full-summary { color: var(--text-muted); margin-block: 12px; }
 .mk-page .mk-full-summary summary { cursor: pointer; font-size: var(--ui-font-meta); }
 .mk-page .mk-detail-section-title { margin-block: 18px 10px; }
+.mk-shared {
+  padding: 12px clamp(16px, 4cqi, 38px);
+  border-bottom: 1px solid var(--border);
+}
+.mk-shared-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mk-shared-row > span {
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+}

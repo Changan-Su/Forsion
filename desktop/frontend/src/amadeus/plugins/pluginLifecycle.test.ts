@@ -303,3 +303,24 @@ describe('windowPluginStatus', () => {
   })
 
 })
+
+it('maps a member accent in both modes and only lets its own disposer restore it', async () => {
+  const { memberAccent } = await import('./memberAccent')
+  const theme = { id: 'palette', label: 'Example', swatch: '#123456',
+    css: "[data-theme='palette'][data-mode='light']{--primary:#123456}[data-theme='palette'][data-mode='dark']{--primary:#abcdef}" }
+  const one = memberAccent(theme)!, two = memberAccent(theme)!
+  expect(memberAccent({ ...theme, css: '' })).toBeUndefined()
+  one.toggle()
+  expect(one.active()).toBe(true)
+  expect(document.head.textContent).toContain('#123456')
+  expect(document.head.textContent).toContain('#abcdef')
+  two.toggle()
+  one.clear()
+  expect(two.active()).toBe(true)
+  expect(document.head.textContent).toContain('--action-fill:var(--accent-ink)')
+  expect(document.head.textContent).toContain('--on-action:var(--on-accent-ink)')
+  document.documentElement.style.setProperty('--accent', '#998877')
+  await vi.waitFor(() => expect(two.active()).toBe(false))
+  document.documentElement.style.removeProperty('--accent')
+  expect(document.head.textContent).not.toContain('#abcdef')
+})

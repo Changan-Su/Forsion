@@ -5,6 +5,7 @@ import './spaceWindowLanding'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
+import { IcsSaveToast } from './amadeusOverlays'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
@@ -75,14 +76,15 @@ if (platform === 'win32') document.documentElement.dataset.platform = 'win'
 let initSeed: string | undefined
 let persistedLang: string | null = null
 try { initSeed = localStorage.getItem('forsion_theme_seed') || undefined } catch { /* private mode */ }
-// 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到 lovable,
+// 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到缺省语言,
 // initThemes 据此把它接回来。
 try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* private mode */ }
 // Tangu 入口:打包版从引擎选中的目录取界面包(界面热更新 4b,coreTangu/load.ts),其余动态 import 编进宿主的那份。
 // 拿到之后再装主题 / 引擎、挂 React:dev 里 Tangu 的 <style> 是在 import 求值时插进去的、早于主题样式,打包版照这个先后。
 // ⚠️别写成顶层 await:Tangu 的 chunk 和共享表要从本入口的 chunk 里取宿主模块,入口等它们、它们等入口求值完 = 死锁,
 // 白屏且一个报错都没有(4b 实测)。
-void loadTanguEntry().then(async (activateTangu) => {
+// A disposable trial has only the private sample listener. Never bootstrap the installed plug-in inventory.
+if (!window.tangu?.sandbox?.self.deepTrial) void loadTanguEntry().then(async (activateTangu) => {
   if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
   boot(activateTangu)
 }, (err) => {
@@ -135,6 +137,7 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
         <ErrorBoundary>
           {!isPreview && kind === 'main' && <SyncFocusCapability />}
           {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : <Root />}
+          {!isPreview && <IcsSaveToast />}
         </ErrorBoundary>
       </HostMotionConfig>
     </LocaleProvider>,

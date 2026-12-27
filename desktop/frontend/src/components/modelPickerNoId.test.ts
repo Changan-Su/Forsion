@@ -165,7 +165,7 @@ describe('手机原生呈现(半屏选择器 / 合并菜单)不出现 pr- 哈希
   const pill = (over: Partial<ComponentProps<typeof ModelPill>> = {}) => createElement(ModelPill, {
     modelId: RETIRED, groups: [{ key: 'f', label: 'GPT', source: 'forsion', options: CATALOG.filter((m) => m.source === 'forsion').map((m) => ({ ...m, description: `${m.provider} · ${m.id}` })) }],
     onSelect: vi.fn(), onThinkingChange: vi.fn(), thinkingLevel: 'medium', onDefaultModelChange: vi.fn(), defaultModelIds: { backgroundModelId: RETIRED, imageModelId: NO_NAME },
-    modelsResponse: { models: CATALOG, directProviders: [], defaultModelId: NAMED, visionModelId: RETIRED }, icon: null, ...over,
+    modelsResponse: { models: CATALOG, directProviders: [], defaultModelId: NAMED, backgroundModelId: NAMED, visionModelId: RETIRED }, icon: null, ...over,
   } as ComponentProps<typeof ModelPill>)
 
   it('半屏选择器:每个字段带当前值的显示名;下架的当前值写「已下架的模型」;退场文案随请求给原生端', async () => {
@@ -182,6 +182,7 @@ describe('手机原生呈现(半屏选择器 / 合并菜单)不出现 pr- 哈希
       const byId = Object.fromEntries(request.fields.map((f) => [f.id, f]))
       expect(byId.model).toMatchObject({ value: RETIRED, valueLabel: '已下架的模型' })
       expect(byId.backgroundModelId).toMatchObject({ value: RETIRED, valueLabel: '已下架的模型' })
+      expect(byId.backgroundModelId.groups[0].options[0].label).toBe('跟随云端默认 · GPT 6.2 SOL')
       expect(byId.imageModelId.valueLabel).toMatch(/^未命名模型/)
       expect(byId.visionModelId.valueLabel).toBe('跟随云端默认')
       expect(byId.thinking.valueLabel).toBeTruthy()

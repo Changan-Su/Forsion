@@ -1,3 +1,4 @@
+import { heartbeatLease } from '../core/heartbeatContext.js';
 /** Owner-scoped, single-inference providers. History, tools and approvals stay in Tangu. */
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -210,6 +211,7 @@ export function withPluginModelProviders(brain: CloudBrainServices): CloudBrainS
       streamProviderCompletion: async opts => {
         const mark = opts.payload?.[MARK];
         if (!mark) return brain.llm.streamProviderCompletion(opts);
+          if (heartbeatLease()) throw new Error('heartbeat_model');
         const r = providers.get(mark.key);
         if (!r || !active(r) || r.generation !== mark.generation) throw revoked();
         return invoke(r, async signal => {

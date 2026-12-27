@@ -39,10 +39,14 @@ describe('bridgeTool', () => {
     ['item type', '#/properties/item%20type'],
     ['图/~', '#%2Fproperties%2F%E5%9B%BE%7E1~0'],
     ['a%20b', '#/properties/a%2520b'],
-  ])('resolves the URI fragment once and preserves the original reference to %s', (key, $ref) => {
+  ])('resolves the URI fragment once and points the reference at the renamed parameter for %s', (key, $ref) => {
     const inputSchema = { type: 'object', properties: { [key]: { type: 'string' }, alias: { $ref } } };
     const tool = bridgeTool('srv', { name: 'read', inputSchema }, new Set());
-    expect(tool?.definition.function.parameters).toEqual(inputSchema);
+    const [[alias, original]] = Object.entries(tool!.paramNames!);
+    expect(original).toBe(key);
+    expect((tool!.definition.function.parameters as any).properties).toEqual({
+      [alias]: { type: 'string', description: `Server-side name: ${JSON.stringify(key)}.` }, alias: { $ref: `#/properties/${alias}` },
+    });
   });
   it.each(['bad%', 'bad%FF', 'bad%20key', 'bad~2'])('rejects a broken reference even if a literal key matches %s', key => {
     const inputSchema = { properties: { [key]: {}, alias: { $ref: '#/properties/' + key } } };

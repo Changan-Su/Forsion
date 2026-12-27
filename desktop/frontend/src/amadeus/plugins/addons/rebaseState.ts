@@ -15,7 +15,7 @@ import type { AddonRebaseChanges, AddonRebaseHook } from '../../../../../../tang
 
 export type RebasePhase =
   | 'running' | 'waiting-approval' | 'verifying' | 'ready' | 'failed' | 'interrupted' | 'void' | 'expired' | 'swapped' | 'restored' | 'dismissed'
-export type RebaseReason = 'mismatch' | 'data-changed' | 'sample-failed' | 'partial'
+export type RebaseReason = 'mismatch' | 'data-changed' | 'sample-failed' | 'partial' | 'confirm'
 
 /** 主进程作业(electron/addonRebase.ts RebaseJob)的镜像;只用到的几项。 */
 export interface RebaseJobView {
@@ -23,7 +23,8 @@ export interface RebaseJobView {
   addon: { id: string; packageId: string; name: string; version: string }
   source: { kind: 'dev' | 'plain' | 'market'; dir: string; folder?: string }
   copyDir: string
-  bases: { id: string; version: string; dir: string }[]
+  installedDigest?: string
+  bases: { id: string; version: string; dir: string; changelog?: string; entryHash?: string }[]
   reason: RebaseReason
   createdAt: number
   updatedAt: number
@@ -33,6 +34,7 @@ export interface RebaseJobView {
   sessionId?: string
   failure?: { code: string; detail?: string; tangu?: string }
   verify?: {
+    copyDigest?: string
     at: number
     pass: boolean
     problems: { key: string; detail: string }[]
@@ -136,6 +138,7 @@ export function addonStoreOrigin(addonId: string): { version: string; digest: st
 export function addonRebaseReason(a: AmadeusPlugin, s: Pick<AddonStatus, 'state' | 'mismatched' | 'dataChanges'>): RebaseReason | null {
   if (!a.extends?.length || a.builtin || (!a.dev && !a.dir)) return null
   switch (s.state) {
+    case 'confirm': return a.deep ? 'confirm' : null
     case 'mismatch': return 'mismatch'
     case 'data-changed': return 'data-changed'
     case 'sample-failed': return 'sample-failed'

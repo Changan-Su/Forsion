@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { publishNew } from './publishNew'
 
 type Owner = { pid: number; token: string }
 const readOwner = async (file: string): Promise<Owner | null> => {
@@ -18,6 +19,8 @@ const isDead = (pid: number): boolean => {
 /** Trash transactions can take arbitrarily long (recursive deletes, slow disks).
  * Never steal a live owner based on wall-clock age. Publish complete ownership
  * with an exclusive hard link, so termination cannot leave an ownerless lock.
+ * A volume without hard links gets an exclusive copy: one that is still being
+ * written reads as ownerless, and contenders wait for it like for a live owner.
  * PID reuse fails closed rather than risking two live transaction owners. */
 export async function withTrashLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const lock = path.join(root, '.trash-transaction.lock')
@@ -27,7 +30,7 @@ export async function withTrashLock<T>(root: string, fn: () => Promise<T>): Prom
   const deadline = Date.now() + 5000
   try {
     for (;;) {
-      try { await fs.link(prepared, lock); break }
+      try { await publishNew(prepared, lock); break }
       catch (error: any) { if (error?.code !== 'EEXIST') throw error }
       const previous = await readOwner(lock)
       if (previous && isDead(previous.pid)) {
@@ -36,7 +39,7 @@ export async function withTrashLock<T>(root: string, fn: () => Promise<T>): Prom
         const claim = `${lock}.${previous.token}.recover`
         let claimed = false
         try {
-          await fs.link(prepared, claim)
+          await publishNew(prepared, claim)
           claimed = true
           if ((await readOwner(lock))?.token === previous.token) await fs.unlink(lock)
         } catch (error: any) {

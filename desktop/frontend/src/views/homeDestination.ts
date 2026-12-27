@@ -1,7 +1,8 @@
 // 当前生效的主页目的地(桌面端 HomeWorkspace 画的那一份):默认项偏好 + 本窗口里的显式选择。
 // 从 HomeWorkspace 原样搬出,让对话卡头的「放到主页」不必静态导入整个主页工作区(会成环、拖大对话包)。
 import { useSyncExternalStore } from 'react'
-import { create } from 'zustand'
+import { useSelection } from './homeSelection'
+export { useSelection } from './homeSelection'
 import { useHomepageClaimed } from '../builtins/homepage'
 import { useBuiltins } from '../builtins'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
@@ -16,8 +17,10 @@ export const homeChangedEvent = 'forsion-home-changed'
 
 export type Destination = { vault?:boolean; automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
 
-// Missing is the only state eligible for initialization. An explicit classic
-// choice, an unreadable preference and an unavailable provider must never seed.
+// No saved home means Daily planner. A stored JSON null reads the same: it is what un-starring a home
+// writes, and what choosing the removed classic home left behind. A preference that cannot be read or
+// parsed is unknown, not empty: it never seeds and is never overwritten.
+export const isUnset = (raw: string | null | undefined): boolean => raw === null || raw === 'null'
 const defaultEvent = 'forsion-home-default'
 export function subscribeDefault(update: () => void) {
   window.addEventListener(defaultEvent, update)
@@ -44,10 +47,14 @@ export function readDefault(raw: string | null | undefined): Destination | null 
 
 // Both native panels can unmount independently. Only an explicit selection changes
 // the current home; pinning a default is a separate, persistent preference.
-export const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
+
 
 export function homeScopeKeys(account: string, vault: string | null | undefined, identity: string) {
   return { scope: JSON.stringify([account, identity]), pref: 'forsion.home.default.' + JSON.stringify([account, vault]) }
+}
+
+const wantsMuse = (raw: string | null | undefined): boolean => {
+  try { return JSON.parse(raw || 'null')?.owner === 'muse' } catch { return false }
 }
 
 export function useDestination(scope: string, pref: string) {
@@ -58,24 +65,32 @@ export function useDestination(scope: string, pref: string) {
   const choice = local !== undefined ? local : saved
   const selected = claimed && choice?.automatic ? null : choice
   const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
-  return { muse, saved, needsDefault: raw === null && !claimed && local === undefined, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
+  const current = !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected
+  return {
+    muse, saved, claimed, current,
+    needsDefault: isUnset(raw) && !claimed && !local,
+    // Muse is this home's owner but is off here: show Daily planner without touching the preference
+    museAway: !claimed && !current && (local ? local.owner === 'muse' : local === undefined && wantsMuse(raw)),
+  }
 }
 
-/** 「放到主页」该往哪写。layout = 内置主页的本机摆放(homeLayout);vault = 智库里的仪表盘文件;
- *  object = 引擎对象库里人的主页(human);readonly = Muse / Agent 的主页(这里写不进去);pending = 主页还没定下来。 */
+/** 「放到主页」该往哪写。layout = 主页插件的本机摆放(homeWidgets,只有它接管主页时才有人画);vault = 智库里的仪表盘文件;
+ *  object = 引擎对象库里人的主页(human);readonly = Muse / Agent 的主页(这里写不进去);pending = 主页还没定下来;
+ *  none = 这个端的主页收不了小组件(网页 / 手机的今日安排只存在本机)。 */
 export type HomePlace =
   | { kind: 'layout' }
   | { kind: 'vault'; path: string }
   | { kind: 'object'; name: string }
   | { kind: 'readonly' }
   | { kind: 'pending' }
+  | { kind: 'none' }
 
 /** 纯分流,和 builtins/homepage 的 HomepageSlot + HomeWorkspace 画什么一一对应。desktop = 走 HomeWorkspace(不是 PortableHome)。
  *  known = 账号身份已定;还没定时主页只画骨架(选目的地用的是上次的账号提示),文件型落点一律 pending,不写。 */
-export function homePlaceOf(desktop: boolean, d: { current: Destination | null; needsDefault: boolean }, known = true): HomePlace {
-  if (!desktop) return { kind: 'layout' }
+export function homePlaceOf(desktop: boolean, d: { current: Destination | null; claimed: boolean }, known = true): HomePlace {
+  if (!desktop) return { kind: d.claimed ? 'layout' : 'none' }
   const { current } = d
-  if (!current) return d.needsDefault ? { kind: 'pending' } : { kind: 'layout' }
+  if (!current) return { kind: d.claimed ? 'layout' : 'pending' }
   if (current.owner === 'human' && !current.slug && !known) return { kind: 'pending' }
   if (current.vault) return { kind: 'vault', path: current.name }
   if (current.owner !== 'human' || current.slug) return { kind: 'readonly' }

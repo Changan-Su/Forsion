@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type DragEventHandler } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { OverlayAt } from '@lcl/engine'
+import { OverlayAt, moveMenuFocus, useMenuSession } from '@lcl/engine'
 import { isCoarsePointer } from '../touch'
 import './capabilityMenu.css'
 
@@ -22,6 +22,7 @@ export function CapabilityMenu({ label, children, items, className = 'capability
   const [anchor, setAnchor] = useState<{ x: number; y: number; top: number } | null>(null)
   const [query, setQuery] = useState('')
   const close = (restore = true) => { setAnchor(null); setQuery(''); if (restore && trigger.current?.isConnected) trigger.current.focus() }
+  useMenuSession(!!anchor, () => close(false))
   const open = () => { const r = trigger.current?.getBoundingClientRect(); if (r) setAnchor({ x: r.left, y: r.bottom + 4, top: r.top }) }
   useEffect(() => {
     if (!anchor) return
@@ -59,13 +60,7 @@ export function CapabilityMenu({ label, children, items, className = 'capability
       onKeyDown={(event) => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
         if (event.key === 'Tab') { close(); return }
-        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-        if (event.target instanceof HTMLInputElement && ['Home', 'End'].includes(event.key)) return
-        event.preventDefault(); event.stopPropagation()
-        const buttons = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || [])
-        const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
-        buttons[next]?.focus()
+        moveMenuFocus(event)
       }}>
       {searchLabel && <label className="capability-menu-search"><Search size={14} /><input aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={(e) => setQuery(e.target.value)} /></label>}
       <div className="capability-menu-items">{visible.map((item) => <button key={item.id} type="button" role={multiple ? 'menuitemcheckbox' : selection ? 'menuitemradio' : 'menuitem'} aria-label={item.label} aria-checked={multiple || selection ? !!item.selected : undefined} disabled={item.disabled} className={`${item.danger ? 'danger' : ''}${item.dropActive ? ' capability-menu-drop' : ''}`}

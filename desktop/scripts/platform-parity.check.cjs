@@ -82,6 +82,7 @@ const SKIP = {
   homeTarget: 'Root 仅为桌面 dev 命令的 listSkills 预取使用;Web/mobile 收件箱拉取已收口到共享 inboxStore,MobileRoot 不再直接调用',
   SyncQuitCard: '退出卡问的是桌面主进程的退出门禁(window.remoteSync.quitGate,智库同步第 2 步 5C);手机不落盘、没有本机同步引擎,退出不用等',
   SyncSetupHost: '首登同步卡片管的是本地库远程同步(window.remoteSync,桌面专属);手机没有同步引擎、直接读云端(云同步开启方案 2026-10-20 第六节)',
+  openAsideSpace: '商业版归组织的 Unit 以后,桌面快捷方式等还指着个人这边的入口时切过去;只在桌面主进程的 mainAction open-space 里用。手机没有 window.tangu.localUnits,商业版的入口从不收起',
   pluginOfSpace: '只给 mainAction open-plugin 用(插件沙箱「在我的 Forsion 打开」):这条只由桌面主进程从沙箱安装流程发出,手机没有插件沙箱',
   DesktopWidgetHost: '给 macOS 系统桌面小组件(WidgetKit 扩展)写今日待办快照,经 Electron 主进程的原生助手写进 App Group;手机没有这个扩展,安卓 / iOS 的系统小组件另走原生外壳',
   revealHere: '只给 mainAction reveal-in-tree 用(商店浮窗放好内容拓展后「在文件树里看看」,C7):放内容拓展只在桌面(手机商店只读,写不了本机智库)',
@@ -158,6 +159,7 @@ const KNOWN_GATES = {
   'window.tangu?.mobile': '移动端标志',
   'window.tangu?.cloudWeb': 'web 云壳标志(cloudWeb shim 注入)— 端判定单源 services/agentRunService.ts 的 currentPlatform();web 有、desktop/mobile 天然无。新会话现已全端默认 Work，此标志用于工作区落点等端差异，不是功能门控',
   'window.tangu?.spacesList': 'Space 配方读盘(用户自建 + 各插件包里带的)— 桌面 = Electron IPC;Android App 自 2026-10-09 起也有(mobile/src/plugins/pluginHost.ts 的 listSpaces,由 mobile/src/main.tsx 在启动模块求值前挂上):只有插件包里带的那一半,装了带 Space 的插件,它的 Space 才进底部导航栏(此前装上只有命令 / 视图,Space 不出现);设备页 = 对端主机的清单(unitShim);web 无此方法 → 不装载',
+  'window.tangu?.spacesUserExists': '桌面用户 Space 删除中断后核对本机目录,移动端与设备页无自建目录',
   'window.tangu?.spacesSave': '用户自定义 Space 写盘 — 仅桌面',
   'window.tangu?.marketList': '应用市场入口(ribbon 图标 + open-market 命令)— 桌面 = Electron IPC;Android App 自 2026-10-02 起也有(mobile/src/plugins/mobileMarket.ts,只装 Forsion 插件,由 mobile/src/main.tsx 在启动模块求值前挂上 → rb-market 经「⋯」菜单可点,MobileRoot 挂了 MarketModal)。web / 设备页无此方法 → 不注册',
   'window.tangu?.submitFeedback': '反馈入口(ribbon 图标 rb-feedback + 命令面板 open-feedback + 输入框 /feedback)— 桌面 = Electron IPC,启动时就在;网页主入口 / Android App 自 2026-11-09 起由 Forsion Extend 装好后经 ctx.app.provideFeedbackChannel 交来(feedbackChannel.ts 把它挂成这个键并补注册入口),MobileRoot 渲染 FeedbackModal 全屏页。没有 Extend 的宿主(开源版网页 / 设备页)照旧没有',
@@ -178,7 +180,7 @@ const KNOWN_GATES = {
   'window.tangu?.unitCallerHeaders': 'unit 目标(手机 / 网页版经 hub 打「我的电脑」)的调用方头接缝(INTEGRATION R-05),读在 services/engine/targets.ts:每个请求现取、只放行 X-Forsion-Caller、抛错即失败关闭不发请求。只有 K8 手机原生**桥模式**实现它;K8 缺省中继模式(原生层自己附头)与 web 都不实现 → 不带头(hub 眼里的账号级未识别调用方),桌面 / 设备页根本没有 unit 目标。缺席是设计,不是移动端漏了功能',
   'window.tangu?.unitRelay': '桌面作为调用方(2026-10-14):把新会话建到「我的另一台电脑」上时,unit 目标的基址换成主进程的本机中转口(electron/unitRelay.ts),云端凭据与调用方票由主进程盖,渲染层只拿本次启动的口令。读在 services/engine/targets.ts 的 refreshDesktopRelay — **仅 Electron 主窗口**:手机 / 网页版手里本来就有 forsion_token,直接打 hub(手机另有原生中继);设备页显式不取(§4.7 b6:不得经 A 的隧道再驱动 B)。缺席是设计,不是移动端漏了功能',
   // P1-DL
-  'window.tangu?.saveDownload': '工作区文件下载的落盘分流(services/nativeDownload.ts,downloadWorkspaceFile / InlineFiles / FilesPanel / RightPanel 共用)— **只有移动端 native 有**(mobileShim → 原生 DownloadsPlugin 写 MediaStore.Downloads):Capacitor WebView 没有 DownloadListener,`<a download>` 在 App 里是哑弹。desktop / web / 移动端 dev 缺席 → 照旧 `<a download>`(真浏览器 / Electron 会存)。反向的缺席:多维表导出 CSV(下面 exportCsv)在移动端仍不渲染,日后可改走本接缝',
+  'window.tangu?.saveDownload': '工作区文件下载的落盘分流(services/nativeDownload.ts,downloadWorkspaceFile / InlineFiles / FilesPanel / RightPanel 共用)— **只有移动端 native 有**(mobileShim → 原生 DownloadsPlugin:安卓写 MediaStore.Downloads,iOS 弹系统面板让用户选位置):Capacitor WebView 没有 DownloadListener,`<a download>` 在 App 里是哑弹。desktop / web / 移动端 dev 缺席 → 照旧 `<a download>`(真浏览器 / Electron 会存)。反向的缺席:多维表导出 CSV(下面 exportCsv)在移动端仍不渲染,日后可改走本接缝',
   'window.amadeus?.exportCsv': '多维表「导出 CSV」的落盘通道(保存对话框)— 仅 Electron 桌面。web 无此 IPC → 降级成浏览器 Blob 下载;移动端(window.tangu?.mobile)WebView 里 `<a download>` 不落盘 → **整个按钮不渲染**(留个点了没反应的按钮比没有更糟)。判据单源 blocks/database/csvExport.ts 的 csvExportMode()',
 }
 

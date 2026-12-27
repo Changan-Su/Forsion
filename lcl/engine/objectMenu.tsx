@@ -9,12 +9,14 @@
  * 焦点还给发起处;按下菜单外面、在别处右键、窗口失焦都关。条目的标签是裸文本节点(台架按 `button:text-is(…)` 认行)。
  * 点了先关菜单再执行(执行里弹对话框时菜单已经收了)。
  */
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Check } from 'lucide-react'
+import { rectAnchor } from './textAnchor'
 import { OverlayAt } from './menuAnchor'
 import { nativeSheetPresenter } from './nativeSheet'
-import { runNativeSheetMenu, type SheetMenu, type SheetMenuSection } from './nativeSheetMenu'
+import { MenuBranch, claimMenuSession, useMenuSession, moveMenuFocus, inMenu } from './menuController'
+import { pickSheetItem, runNativeSheetMenu, type SheetMenu, type SheetMenuSection } from './nativeSheetMenu'
 import { buildObjectMenu, menuHasItems, type ObjectMenuRequest, type ObjectRef, type Place } from './objects'
 
 export interface MenuAt {
@@ -26,10 +28,18 @@ export interface MenuAt {
   returnFocus?: Element | null
   /** 额外的 class(给台架 / 个别样式认)。 */
   className?: string
+  /** 从一个按钮弹出:菜单贴着它走(滚动、窗口变化都跟),下面放不下翻到上面;x / y 不再用。按它自己不算「点在外面」。 */
+  trigger?: HTMLElement
+  /** 和 trigger 对齐哪一边。缺省 end(「⋯」往左展开);start = 左缘对齐(药丸、下拉)。 */
+  align?: 'start' | 'end'
+  /** 先往哪边开,那边放不下翻到另一边。缺省 below;贴着输入框的按钮用 above,免得菜单盖住输入框。 */
+  prefer?: 'below' | 'above'
 }
 
-export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose }: MenuAt & { menu: SheetMenu; onClose: () => void }): React.ReactElement {
+export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, align = 'end', prefer, managed }: MenuAt & { managed?: boolean; menu: SheetMenu; onClose: () => void }): React.ReactElement {
+  useMenuSession(!managed, onClose)
   const ref = useRef<HTMLDivElement | null>(null)
+  const anchor = useMemo(() => trigger ? rectAnchor(trigger, () => trigger.getBoundingClientRect()) : null, [trigger])
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -38,7 +48,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       ? returnFocus.closest<HTMLElement>('button, [tabindex]') ?? returnFocus
       : active instanceof HTMLElement && active !== document.body ? active : null
     ref.current?.querySelector<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
-    const outside = (t: EventTarget | null): boolean => !(t instanceof Node) || !ref.current?.contains(t)
+    const outside = (t: EventTarget | null): boolean => !inMenu(ref.current, t)
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' && e.key !== 'Tab') return
       e.preventDefault()
@@ -46,7 +56,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       close.current()
       if (back?.isConnected) back.focus({ preventScroll: true })
     }
-    const onDown = (e: PointerEvent): void => { if (outside(e.target)) close.current() }
+    const onDown = (e: PointerEvent): void => { if (outside(e.target) && !(e.target instanceof Node && trigger?.contains(e.target))) close.current() }
     const onCtx = (e: MouseEvent): void => { if (outside(e.target)) close.current(); else e.preventDefault() }
     const onBlur = (): void => close.current()
     document.addEventListener('keydown', onKey, true)
@@ -59,28 +69,25 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       document.removeEventListener('contextmenu', onCtx, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [returnFocus])
-  const move = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-    e.preventDefault()
-    e.currentTarget.setAttribute('data-kbd', '')
-    const list = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)'))
-    if (!list.length) return
-    const i = list.indexOf(document.activeElement as HTMLButtonElement)
-    const n = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length
-    list[i < 0 && e.key === 'ArrowUp' ? list.length - 1 : n].focus({ preventScroll: true })
-  }
+  }, [returnFocus, trigger])
   return (
     <OverlayAt
       className={className ? `ctx-menu ${className}` : 'ctx-menu'}
       role="menu"
+      aria-label={menu.title}
       x={x}
       y={y}
+      anchor={anchor}
+      gap={4}
+      prefer={prefer}
+      alignEnd={!!trigger && align === 'end'}
       style={zIndex != null ? { zIndex } : undefined}
       innerRef={(el) => { ref.current = el }}
       data-kbd=""
       data-lcl-menu=""
-      onKeyDown={move}
+      onKeyDown={moveMenuFocus}
+      onClick={e => e.stopPropagation()}
+      onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseMove={(e) => {
         e.currentTarget.removeAttribute('data-kbd')
@@ -102,19 +109,23 @@ export function MenuRows({ menu, onPick, leadingSeparator }: { menu: SheetMenu; 
         <React.Fragment key={si}>
           {(si > 0 || leadingSeparator) && <div className="ctx-separator" role="separator" />}
           {s.title && <div className="ctx-head">{s.title}</div>}
-          {s.items.map((it) => (
+          {s.items.map((it) => it.children?.some(group => group.items.length) ? (
+            <MenuBranch key={it.id} label={it.label} icon={it.icon} act={it.act ?? it.id} disabled={it.disabled} title={it.detail}>
+              <MenuRows menu={{ sections: it.children }} onPick={onPick} />
+            </MenuBranch>
+          ) : (
             <button
               key={it.id}
               type="button"
               role={it.checked !== undefined ? 'menuitemradio' : 'menuitem'}
               aria-checked={it.checked}
               className={it.danger ? 'danger' : undefined}
-              disabled={it.disabled || !it.run}
+              disabled={it.disabled || (!it.run && !it.prepare)}
               title={it.detail}
-              data-act={it.act}
-              onClick={() => { onPick(); it.run?.() }}
+              data-act={it.act ?? it.id}
+              onClick={() => pickSheetItem(it, onPick)}
             >
-              {it.icon}{it.label}{it.checked ? <Check size={12} className="ctx-check" aria-hidden="true" /> : null}
+              {it.icon}{it.label}{it.checked ? <Check size={12} className="ctx-check" aria-hidden="true" /> : null}{it.aside ? <span className="ctx-shortcut">{it.aside}</span> : null}
             </button>
           ))}
         </React.Fragment>
@@ -154,21 +165,27 @@ export interface OpenMenuRequest extends MenuAt { menu: SheetMenu; onClose?: () 
 
 /** 弹一个菜单(先关掉开着的那个)。没有条目就什么都不做。返回关闭函数。 */
 export function openMenu(req: OpenMenuRequest): () => void {
-  closeMenu()
-  if (!menuHasItems(req.menu)) return () => {}
+  if (!menuHasItems(req.menu)) { closeMenu(); return () => {} }
   const id = ++seq
+  closeMenu()
+  if (seq !== id) { req.onClose?.(); return () => {} }
+  let release = () => {}
+  const onClose = () => { release(); req.onClose?.() }
+  current = { id, onClose }
+  release = claimMenuSession(() => closeById(id))
+  if (current?.id !== id) { release(); return () => {} }
   const renderWeb = (): void => {
-    ensureRoot().render(<MenuSurface key={id} {...req} onClose={() => closeById(id)} />)
+    ensureRoot().render(<MenuSurface managed key={id} {...req} onClose={() => closeById(id)} />)
   }
   if (nativeSheetPresenter()) {
     const abort = new AbortController()
-    current = { id, onClose: req.onClose, abort }
+    current = { id, onClose, abort }
     void runNativeSheetMenu(req.menu, {
       signal: abort.signal,
-      onClose: () => { if (current?.id === id) { current = null; req.onClose?.() } },
+      onClose: () => { if (current?.id === id) { current = null; onClose() } },
     }).then((handled) => { if (!handled && current?.id === id && !abort.signal.aborted) renderWeb() })
   } else {
-    current = { id, onClose: req.onClose }
+    current = { id, onClose }
     renderWeb()
   }
   return () => closeById(id)

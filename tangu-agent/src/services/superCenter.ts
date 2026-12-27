@@ -143,6 +143,7 @@ export async function center(user: string): Promise<SuperCenter> {
         slug,
         paused: !!s.pauses?.[slug],
         source,
+        model: models[i]?.id,
         blocked: restriction(source, protection, q),
         task: task?.slice(0, 160),
         release: holds.length ? holds.reduce((n, c) => Math.max(n, c.at), 0) + windowMs + 1 : undefined,

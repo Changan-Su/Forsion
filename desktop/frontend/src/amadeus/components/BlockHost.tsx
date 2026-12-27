@@ -157,12 +157,15 @@ export const BlockHost = memo(function BlockHost({
   blockId,
   autoFocus,
   readOnly,
+  webEmbedMenuLocked,
   gutterLead,
 }: {
   blockId: string
   autoFocus?: boolean
   /** 只读呈现(Dashboard 的「编辑锁定」浏览态):文字不可改、无斜杠菜单,但双链可点、嵌入照常活。 */
   readOnly?: boolean
+  /** 网格锁定布局时仍允许操作正文，网页嵌入菜单的两项操作都会增删卡片。 */
+  webEmbedMenuLocked?: boolean
   /** 塞进左侧手柄槽的额外按钮(现只有标题折叠箭头)。⚠️必须进 .block-gutter 这条 flex ——
    *  行壳(.amx-hfold-wrap)与块的左缘差着一个 .edge-zone(14px,且「大杂烩行」还不渲染),
    *  在行壳里绝对定位怎么算都会压到 ⠿ 上(2026-08-08 实测)。 */
@@ -342,9 +345,15 @@ export const BlockHost = memo(function BlockHost({
   ) : null
 
   // Notion 式块菜单:点 ⠿(不动即点击,动 5px 起才是拖拽)或块上右键呼出;替代原右侧悬浮小图标列。
-  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menuAnchor, setBlockMenu] = useState<{ x: number; y: number; webNonce?: object } | null>(null)
+  const webNonce = usePageStore((s) => webUrl ? s.loadNonce : undefined)
+  const webMenuDisabled = !!webUrl && (readOnly || webEmbedMenuLocked || !!surface)
+  const blockMenu = !webMenuDisabled && menuAnchor?.webNonce === webNonce ? menuAnchor : null
   useEffect(() => {
-    if (!blockMenu) return
+    if (!blockMenu) {
+      if (menuAnchor) setBlockMenu(null)
+      return
+    }
     // 捕获相 pointerdown/contextmenu:打开路径的 stopPropagation(止于 React 根)与 dnd-kit
     // 拖后吞 click(document 捕获)都拦不住它 → 别的块开菜单/起拖时旧菜单必被关(防同屏残留+拖拽期错位)。
     const close = (e: Event): void => {
@@ -357,7 +366,7 @@ export const BlockHost = memo(function BlockHost({
       window.removeEventListener('pointerdown', close, { capture: true })
       window.removeEventListener('contextmenu', close, { capture: true })
     }
-  }, [blockMenu])
+  }, [blockMenu, menuAnchor])
   // 定位统一走 OverlayAt(菜单节点自己量测夹取):不能在这里 useClampedMenu —— OverlayPortal 的宿主
   // 在被动 effect 里才解析,外层 hook 的 layout effect 跑在菜单 DOM 存在之前,量测早退、哨兵坐标
   // 直接上屏 = 菜单永远钉在视口左上角(2026-08-06 实案)。
@@ -379,10 +388,10 @@ export const BlockHost = memo(function BlockHost({
     // ⚠️ readOnly 不只是「文字打不进去」:块菜单里有 删除 / 复制块 / 移到新列 —— 全是结构写操作。
     // Dashboard 的「编辑锁定」此前只把 .block-gutter 用 CSS 藏了,右键照样能删卡片(Codex 评审实证,
     // 而 check:dashboard 只断言了 contenteditable=false,是假绿)。真只读必须连菜单一起关。
-    if (readOnly) return
+    if (readOnly || webMenuDisabled) return
     e.preventDefault()
     e.stopPropagation()
-    setBlockMenu({ x: e.clientX, y: e.clientY })
+    setBlockMenu({ x: e.clientX, y: e.clientY, webNonce })
   }
 
   // 焦点进入块 → 清块选中 / 退出嵌入源码编辑;但源码编辑器自身获焦除外(否则一聚焦就退出)。
@@ -462,8 +471,9 @@ export const BlockHost = memo(function BlockHost({
           // 点未选块 = 单选；已在多选组内则保持整组。拖拽松手可能生成尾随 click，
           // 无条件 select(blockId) 会让布局虽整组搬完，高亮却只剩主动块。
           if (!selection.ids.has(blockId)) selection.select(blockId)
+          if (webMenuDisabled) return
           const r = e.currentTarget.getBoundingClientRect()
-          setBlockMenu({ x: r.left, y: r.bottom + 4 })
+          setBlockMenu({ x: r.left, y: r.bottom + 4, webNonce })
         }}
         title={t('blockhost.dragHandle')}
         aria-label="block menu / drag"
@@ -485,6 +495,9 @@ export const BlockHost = memo(function BlockHost({
     </div>
   )
 
+  // 整页重载可能复用块 ID，旧菜单卸载前收到的点击也要核对打开时的文档。
+  const menuTargetCurrent = () => !webUrl || blockMenu?.webNonce === ps.getState().loadNonce
+
   /** 块菜单(fixed .ctx-menu):普通块四个动作;嵌入块只有 移到新列/移除。
    *  传送到最近的 .am-app:祖先有 transform(思维导图画布)时 fixed 会以它为包含块 → 菜单跑偏。 */
   const blockMenuNode = blockMenu && !readOnly && (
@@ -501,9 +514,19 @@ export const BlockHost = memo(function BlockHost({
       {!embedTarget && !surface && (
         <button onClick={() => { duplicateBlock(blockId); setBlockMenu(null) }}><Copy size={13} /> {t('blockhost.duplicate')}</button>
       )}
-      {!surface && <button onClick={() => { splitToColumn(blockId, 'right'); setBlockMenu(null) }}><Columns2 size={13} /> {t('blockhost.moveToColumn')}</button>}
       {!surface && (
-        <button className="danger" onClick={() => { setBlockMenu(null); deleteBlock(blockId) }}>
+        <button onClick={() => {
+          if (menuTargetCurrent()) splitToColumn(blockId, 'right')
+          setBlockMenu(null)
+        }}>
+          <Columns2 size={13} /> {t('blockhost.moveToColumn')}
+        </button>
+      )}
+      {!surface && (
+        <button className="danger" onClick={() => {
+          setBlockMenu(null)
+          if (menuTargetCurrent()) deleteBlock(blockId)
+        }}>
           <Trash2 size={13} /> {embedTarget ? t('blockhost.removeEmbed') : t('blockhost.delete')}
         </button>
       )}
@@ -558,6 +581,7 @@ export const BlockHost = memo(function BlockHost({
 
   // --- 裸 URL 块 → 书签卡(✎ 就地改地址;删除走块菜单) ---
   if (webUrl) {
+    // 画布在宿主上监听原生冒泡事件。可操作的网页块先接管右键，只读时留给卡片。
     return (
       <div
         ref={setNodeRef}
@@ -568,7 +592,7 @@ export const BlockHost = memo(function BlockHost({
         data-menu={blockMenu ? '' : undefined}
         data-dragging={isDragging || undefined}
         style={{ transform: CSS.Translate.toString(transform), transition }}
-        onContextMenu={onCtxMenu}
+        onContextMenuCapture={onCtxMenu}
         onFocusCapture={onBlockFocus}
       >
         {isDropTarget && <div className="drop-line" />}
@@ -578,6 +602,7 @@ export const BlockHost = memo(function BlockHost({
         <div className="block-body">
           <WebEmbed url={webUrl} toCard={() => setBlockContent(blockId, webUrl)} />
         </div>
+        {blockMenuNode}
       </div>
     )
   }
