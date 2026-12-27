@@ -8,7 +8,7 @@
  *   处理路径,开着的哪篇笔记都能收到自己那条);重放窗口不够(日志被剪)→ 服务端发 reset → 兜底:结构刷新 +
  *   开着的笔记逐篇 external-change(lastLoadedPage ∪ openPages:v4 笔记主要经 readTextFile 打开,**不保证**设
  *   lastLoadedPage(web 原地打开那条分支会设;移动端单列导航、分屏里的其余实例都不设)—— 只补它就漏补 v4,
- *   下一击键 409 后强写,盖掉别处的修改;评审 G2-01)。
+ *   下一击键 409 后强写,盖掉别处的修改)。
  *   首连不带 since(restoreVault 刚拉过全量树),hello 只记起点。
  *
  * change 事件体(与服务端约定,宽容解析):{ path?, seq?, op?/kind?, origin?: { client? } }。
@@ -33,7 +33,7 @@ export interface CloudEventsCfg {
   onDbChange(path: string): void
   onFileChange?(path: string): void
   /** 别处把文件改名/移走(op=move,带 newPath)。桥据此把开着的编辑器改指新路径,
-   *  否则它下一次自动保存会按旧路径 404→baseSeq 0 把旧名文件**重新造出来**(2026-09-05 幽灵旧名空白页的真因)。 */
+   *  否则它下一次自动保存会按旧路径 404→baseSeq 0 把旧名文件重新造出来。 */
   onPageMoved?(from: string, to: string, fileSeq: number | null, own?: boolean): void
   /** 别处删掉了文件(op=delete)。桥据此拒绝再往该路径写(编辑胜删除只对本端有未保存改动才成立,
    *  而那一步由用户显式重建,不该由自动保存偷偷完成)。 */
@@ -45,23 +45,33 @@ export interface CloudEventsCfg {
   /** 已在此处 300ms 防抖。 */
   onStructureChange(): void
   /** Structural event details, before the debounced subscriber notification. */
-  onStructuralEvent?(event: { path: string | null; newPath: string | null; op: string; kind: string; seq: number | null; fileSeq: number | null; size: number | null }): void
+  onStructuralEvent?(event: {
+    path: string | null
+    newPath: string | null
+    op: string
+    kind: string
+    seq: number
+    fileSeq: number | null
+    size: number | null
+    own: boolean
+  }): void
   /** A live event sequence skipped ahead. The caller must discard its tree cache. */
   onSequenceGap?(): void
-  /** P2 presence(可选):增量事件 / 连上时的全量名册。 */
+  /** Presence events and the full roster sent on connection. */
   onPresence?(p: unknown): void
   onPresenceRoster?(list: unknown): void
   /** 服务端路径 → 视图里的路径(桥以原位置库 `X/` 为根、或整库视图排除某些前缀时给);null = 不在这个视图里,事件整条不管。
    *  不给 = 原样。改名 / 移动的两端各自换算:挪出视图 = 删除,挪进视图 = 新建(只刷树)。 */
   mapPath?(path: string): string | null
-  /** 第 3 步 S3b:声明了 vault-moves 的流在分库后收到 `vault-moved {prefix:'X/', vaultId}`(紧跟在一条 reset 后面)。 */
+  /** A stream that supports vault moves receives `vault-moved {prefix:'X/', vaultId}` after a reset. */
   onVaultMoved?(e: { prefix: string; vaultId: string }): void
-  /** 第 3 步 S3a:库被删进回收站,主人的流收到 `vault-deleted {purgeAt}` 再断开。收到以后这条循环就停了(重连只会拿 410)。 */
+  /** The owner stream receives `vault-deleted {purgeAt}` before it closes. No reconnect follows. */
   onVaultDeleted?(e: { purgeAt: string | null }): void
   onHandshakeFailure?(): void
 }
 
 interface ChangeRecord {
+  type?: unknown
   path?: unknown
   seq?: unknown
   op?: unknown
@@ -73,6 +83,8 @@ interface ChangeRecord {
 }
 
 const STRUCTURAL_RE = /structure|create|delete|remove|move|rename|mkdir|rmdir|folder|binary|upload/
+const KNOWN_TYPES = new Set(['page', 'db', 'binary', 'structure'])
+const KNOWN_OPS = new Set(['write', 'modify', 'create', 'delete', 'move', 'mkdir', 'rename', 'rename-folder', 'move-folder', 'delete-folder', 'rmdir', 'remove'])
 
 /** 启动 SSE 循环;返回停止函数。 */
 export function startCloudEvents(cfg: CloudEventsCfg): () => void {
@@ -104,51 +116,72 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
   const handleChange = (raw: string): void => {
     if (stopped) return
     let c: ChangeRecord
-    try { c = JSON.parse(raw) as ChangeRecord } catch { return }
-    const seq = typeof c.seq === 'number' ? c.seq : null
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid change')
+      c = parsed as ChangeRecord
+    } catch {
+      recoverGap()
+      return
+    }
+    const seq = typeof c.seq === 'number' && Number.isSafeInteger(c.seq) && c.seq >= 0 ? c.seq : null
     const previousSeq = lastSeq
-    if (seq !== null && previousSeq !== null && (seq > previousSeq + 1 || seq < previousSeq)) cfg.onSequenceGap?.()
+    if (seq === null) {
+      recoverGap()
+      return
+    }
+    if (previousSeq !== null && (seq > previousSeq + 1 || seq < previousSeq)) recoverGap()
     if (seq !== null) lastSeq = Math.max(lastSeq ?? 0, seq)
     const rawPath = typeof c.path === 'string' ? c.path : ''
     const rawNew = typeof c.newPath === 'string' && c.newPath ? c.newPath : null
+    const typeValue = typeof c.type === 'string' ? c.type.toLowerCase() : ''
+    const opValue = typeof c.op === 'string' ? c.op.toLowerCase() : ''
+    const kindValue = typeof c.kind === 'string' ? c.kind.toLowerCase() : typeValue
+    if (!KNOWN_TYPES.has(typeValue) || !KNOWN_OPS.has(opValue)) {
+      recoverGap()
+      return
+    }
+    if (!rawPath) {
+      recoverGap()
+      return
+    }
     // 视图换算(原位置库 X/ 为根 / 整库视图排除的前缀):两端都不在视图里 → 与这个视图无关,整条不管(不刷树、不回灌)。
     const path = rawPath && cfg.mapPath ? cfg.mapPath(rawPath) ?? '' : rawPath
     const mappedNew = rawNew && cfg.mapPath ? cfg.mapPath(rawNew) : rawNew
     if (rawPath && !path && !mappedNew) return
-    const opValue = typeof c.op === 'string' ? c.op : ''
-    const kindValue = typeof c.kind === 'string' ? c.kind : ''
-    const opRaw = `${opValue} ${kindValue}`.toLowerCase()
-    const structural = !path || STRUCTURAL_RE.test(opRaw)
+    const opRaw = `${opValue} ${kindValue} ${typeValue}`
+    const structural = typeValue === 'structure' || STRUCTURAL_RE.test(opRaw)
+    const own = typeof c.origin?.client === 'string' && c.origin.client === cfg.clientId
     // 结构事件:永不回声抑制(自己 move/delete 也要让别的面板刷树;防抖+缓存去重兜底)。
     if (structural) {
       fireStructure()
       cfg.onStructuralEvent?.({
         path: path || null,
         newPath: mappedNew || null,
-        op: opValue.toLowerCase(),
-        kind: kindValue.toLowerCase(),
+        op: opValue,
+        kind: kindValue,
         seq,
         fileSeq: typeof c.fileSeq === 'number' ? c.fileSeq : null,
         size: typeof c.size === 'number' ? c.size : null,
+        own,
       })
     }
     if (!path) return // 挪进这个视图的(旧位置不在视图里):对这里就是新建,刷树就够
     // 改名/删除的明细(同样不做回声抑制:自己这端别的面板也可能开着旧路径)。
-    let op = typeof c.op === 'string' ? c.op : ''
+    let op = opValue
     const newPath = mappedNew
     // 挪出这个视图 = 对这里就是删了(不能当改名跟过去:新路径在视图外,写不到)
     if (rawNew && !newPath) op = op === 'move' ? 'delete' : op === 'rename-folder' || op === 'move-folder' ? 'delete-folder' : op
     // 改名/删除/文件夹事件到此为止,**不**再往下走旧路径的内容回灌:回灌 = reconcilePage → loadOrCreate 404 →
-    // 重建 = 把别处刚挪走/删掉的页原地造回云端(v3 页「删了/改名了还会出现」的路径;Codex 终审 P0)。
+    // 重建 = 把别处刚挪走/删掉的页原地造回云端。
     // 树刷新已由上面的结构事件负责;开着旧路径的编辑器由桥的 movedTo/everKnown 接管。
-    // own = 本端(本标签页)发起的:别名 / seq 账照记,但桥不再把它当「别处改名」转给编辑器(本端早已自己改指,评审 G2-03)。
-    const ownMove = typeof c.origin?.client === 'string' && c.origin.client === cfg.clientId
+    // 本端发起的移动仍更新别名和序号,但不把它当成别处改名转给编辑器。
+    const ownMove = own
     if (op === 'move' && newPath) { cfg.onPageMoved?.(path, newPath, typeof c.fileSeq === 'number' ? c.fileSeq : null, ownMove); return }
     if (op === 'delete') { cfg.onPageDeleted?.(path); return }
     if ((op === 'rename-folder' || op === 'move-folder') && newPath) { cfg.onFolderMoved?.(path, newPath, ownMove); return }
     if (op === 'delete-folder') { cfg.onFolderDeleted?.(path); return }
     // 内容事件回声抑制:自己写的 / 已知 seq 之前的旧事件 → 丢弃。
-    const own = typeof c.origin?.client === 'string' && c.origin.client === cfg.clientId
     const known = cfg.knownSeq(path)
     const stale = seq !== null && known !== undefined && seq <= known
     if (own || stale) return
@@ -237,7 +270,7 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
       if (stopped || es !== src) return
       es = null
       if (!opened) cfg.onHandshakeFailure?.()
-      if (cfg.relaySource) recoverGap()
+      recoverGap()
       scheduleRetry()
     }
   }

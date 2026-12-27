@@ -7,6 +7,9 @@ export interface CloudTreeEntry {
   path: string
   kind: string
   seq: number
+  hash?: string | null
+  size?: number
+  updatedAt?: string | null
 }
 
 export interface CloudTreeSnapshot {
@@ -20,9 +23,9 @@ export interface CloudTreeSnapshot {
 }
 
 export type CloudTreePatch =
-  | { kind: 'move-file'; from: string; to: string; seq?: number }
-  | { kind: 'add-page'; path: string; seq?: number }
-  | { kind: 'add-file'; path: string; size: number; seq?: number; fileKind?: string }
+  | { kind: 'move-file'; from: string; to: string; seq?: number; vaultSeq?: number }
+  | { kind: 'add-page'; path: string }
+  | { kind: 'add-file'; path: string; size: number }
   | { kind: 'add-folder'; path: string }
   | { kind: 'move-folder'; from: string; to: string }
   | { kind: 'delete-file'; path: string }
@@ -48,10 +51,25 @@ const cloneTree = (tree: CloudTreeSnapshot): CloudTreeSnapshot => ({
 })
 
 const hasPath = (tree: CloudTreeSnapshot, path: string): boolean =>
-  tree.pages.includes(path) || tree.files.some((file) => file.path === path) || tree.folders.includes(path)
+  tree.pages.includes(path) || tree.files.some((file) => file.path === path) ||
+  tree.folders.includes(path) || tree.entries?.some((entry) => entry.path === path) === true
 
-function moveFile(tree: CloudTreeSnapshot, from: string, to: string, seq?: number): CloudTreeSnapshot | null {
-  if (!from || !to || from === to || hasPath(tree, to)) return null
+const parentPath = (path: string): string => {
+  const slash = path.lastIndexOf('/')
+  return slash < 0 ? '' : path.slice(0, slash)
+}
+
+const hasMaterializedParents = (tree: CloudTreeSnapshot, path: string): boolean => {
+  let parent = parentPath(path)
+  while (parent) {
+    if (!tree.folders.includes(parent)) return false
+    parent = parentPath(parent)
+  }
+  return true
+}
+
+function moveFile(tree: CloudTreeSnapshot, from: string, to: string, seq?: number, vaultSeq?: number): CloudTreeSnapshot | null {
+  if (!from || !to || from === to || hasPath(tree, to) || !hasMaterializedParents(tree, to)) return null
   const page = tree.pages.includes(from)
   const file = tree.files.find((item) => item.path === from)
   const entry = tree.entries?.find((item) => item.path === from)
@@ -65,11 +83,12 @@ function moveFile(tree: CloudTreeSnapshot, from: string, to: string, seq?: numbe
       ? { ...item, path: to, ...(seq === undefined ? {} : { seq }) }
       : item))
   }
+  if (vaultSeq !== undefined) next.seq = vaultSeq
   return next
 }
 
 function moveFolder(tree: CloudTreeSnapshot, from: string, to: string): CloudTreeSnapshot | null {
-  if (!from || !to || from === to || isUnder(to, from) || !tree.folders.some((path) => isUnder(path, from))) return null
+  if (!from || !to || from === to || isUnder(to, from) || !hasMaterializedParents(tree, to) || !tree.folders.some((path) => isUnder(path, from))) return null
   if (tree.folders.some((path) => !isUnder(path, from) && isUnder(path, to)) ||
       tree.pages.some((path) => !isUnder(path, from) && isUnder(path, to)) ||
       tree.files.some((file) => !isUnder(file.path, from) && isUnder(file.path, to))) return null
@@ -96,21 +115,19 @@ function addFolder(tree: CloudTreeSnapshot, path: string): CloudTreeSnapshot | n
   return next
 }
 
-function addPage(tree: CloudTreeSnapshot, path: string, seq?: number): CloudTreeSnapshot | null {
+function addPage(tree: CloudTreeSnapshot, path: string): CloudTreeSnapshot | null {
   if (!path || hasPath(tree, path)) return null
-  if (tree.entries && (seq === undefined || tree.entries.some((entry) => entry.path === path))) return null
+  if (tree.entries) return null
   const next = cloneTree(tree)
   next.pages = byName([...next.pages, path])
-  if (next.entries) next.entries = byPath([...next.entries, { path, kind: 'page', seq }])
   return next
 }
 
-function addFile(tree: CloudTreeSnapshot, path: string, size: number, seq?: number, fileKind = 'binary'): CloudTreeSnapshot | null {
+function addFile(tree: CloudTreeSnapshot, path: string, size: number): CloudTreeSnapshot | null {
   if (!path || !Number.isFinite(size) || size < 0 || hasPath(tree, path)) return null
+  if (tree.entries) return null
   const next = cloneTree(tree)
   next.files = byPath([...next.files, { path, size }])
-  if (next.entries && seq !== undefined) next.entries = byPath([...next.entries, { path, kind: fileKind, seq }])
-  else if (next.entries) return null
   return next
 }
 
@@ -135,11 +152,11 @@ function deleteFolder(tree: CloudTreeSnapshot, path: string): CloudTreeSnapshot 
 
 export function patchCloudTree(tree: CloudTreeSnapshot, patch: CloudTreePatch): CloudTreeSnapshot | null {
   switch (patch.kind) {
-    case 'move-file': return moveFile(tree, patch.from, patch.to, patch.seq)
+    case 'move-file': return moveFile(tree, patch.from, patch.to, patch.seq, patch.vaultSeq)
     case 'move-folder': return moveFolder(tree, patch.from, patch.to)
     case 'add-folder': return addFolder(tree, patch.path)
-    case 'add-page': return addPage(tree, patch.path, patch.seq)
-    case 'add-file': return addFile(tree, patch.path, patch.size, patch.seq, patch.fileKind)
+    case 'add-page': return addPage(tree, patch.path)
+    case 'add-file': return addFile(tree, patch.path, patch.size)
     case 'delete-file': return deleteFile(tree, patch.path)
     case 'delete-folder': return deleteFolder(tree, patch.path)
   }

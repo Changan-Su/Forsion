@@ -6,11 +6,11 @@ const source = (): CloudTreeSnapshot => ({
   files: [{ path: 'Work/image.png', size: 4 }, { path: 'Work/Sub/data.bin', size: 8 }],
   folders: ['Work', 'Work/Sub'],
   entries: [
-    { path: 'A.md', kind: 'page', seq: 1 },
-    { path: 'Work/Nested.md', kind: 'page', seq: 2 },
-    { path: 'Work/Readme.md', kind: 'page', seq: 3 },
-    { path: 'Work/image.png', kind: 'binary', seq: 4 },
-    { path: 'Work/Sub/data.bin', kind: 'binary', seq: 5 },
+    { path: 'A.md', kind: 'page', seq: 1, hash: 'a', size: 1, updatedAt: '2026-12-27T00:00:00.000Z' },
+    { path: 'Work/Nested.md', kind: 'page', seq: 2, hash: 'nested', size: 6, updatedAt: '2026-12-27T00:00:00.000Z' },
+    { path: 'Work/Readme.md', kind: 'page', seq: 3, hash: 'readme', size: 6, updatedAt: '2026-12-27T00:00:00.000Z' },
+    { path: 'Work/image.png', kind: 'binary', seq: 4, hash: 'image', size: 4, updatedAt: '2026-12-27T00:00:00.000Z' },
+    { path: 'Work/Sub/data.bin', kind: 'binary', seq: 5, hash: 'data', size: 8, updatedAt: '2026-12-27T00:00:00.000Z' },
   ],
   seq: 8,
 })
@@ -22,14 +22,15 @@ describe('cloud tree path patches', () => {
       ...source(),
       pages: ['A.md', 'Work/Readme.md', 'Work/Renamed.md'],
       entries: [
-        { path: 'A.md', kind: 'page', seq: 1 },
-        { path: 'Work/image.png', kind: 'binary', seq: 4 },
-        { path: 'Work/Readme.md', kind: 'page', seq: 3 },
-        { path: 'Work/Renamed.md', kind: 'page', seq: 9 },
-        { path: 'Work/Sub/data.bin', kind: 'binary', seq: 5 },
+        { path: 'A.md', kind: 'page', seq: 1, hash: 'a', size: 1, updatedAt: '2026-12-27T00:00:00.000Z' },
+        { path: 'Work/image.png', kind: 'binary', seq: 4, hash: 'image', size: 4, updatedAt: '2026-12-27T00:00:00.000Z' },
+        { path: 'Work/Readme.md', kind: 'page', seq: 3, hash: 'readme', size: 6, updatedAt: '2026-12-27T00:00:00.000Z' },
+        { path: 'Work/Renamed.md', kind: 'page', seq: 9, hash: 'nested', size: 6, updatedAt: '2026-12-27T00:00:00.000Z' },
+        { path: 'Work/Sub/data.bin', kind: 'binary', seq: 5, hash: 'data', size: 8, updatedAt: '2026-12-27T00:00:00.000Z' },
       ],
       files: [{ path: 'Work/image.png', size: 4 }, { path: 'Work/Sub/data.bin', size: 8 }],
     })
+    expect(patchCloudTree(source(), { kind: 'move-file', from: 'A.md', to: 'Moved.md', seq: 10, vaultSeq: 9 })?.seq).toBe(9)
   })
 
   it('moves every nested path and preserves file metadata', () => {
@@ -50,5 +51,6 @@ describe('cloud tree path patches', () => {
       .toEqual(['Work', 'Work/New', 'Work/Sub'])
     expect(patchCloudTree(source(), { kind: 'move-file', from: 'missing.md', to: 'New.md', seq: 1 })).toBeNull()
     expect(patchCloudTree(source(), { kind: 'add-page', path: 'New.md' })).toBeNull()
+    expect(patchCloudTree(source(), { kind: 'move-file', from: 'A.md', to: 'Missing/New.md', seq: 2 })).toBeNull()
   })
 })

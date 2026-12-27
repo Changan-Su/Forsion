@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCloudAmadeusBridge, type CloudBridgeCfg } from './cloudBridge'
 
-type Row = { content: string; seq: number; kind: 'page' | 'binary' }
-type RequestLog = { method: string; path: string; body?: Record<string, unknown> }
+type Row = { content: string; seq: number; kind: 'page' | 'binary' | 'db' }
+type RequestLog = { method: string; path: string; body?: Record<string, unknown>; client?: string | null }
 
 class FakeEventSource {
   static all: FakeEventSource[] = []
@@ -24,8 +24,10 @@ function fakeCloud() {
   const rows = new Map<string, Row>()
   const folders = new Set<string>()
   const requests: RequestLog[] = []
+  let lastClient: string | null = null
   let vaultSeq = 0
   let omitMoveSeq = false
+  let wrongMovePath = false
   const seed = (path: string, content: string, kind: Row['kind'] = 'page'): void => {
     rows.set(path, { content, kind, seq: 1 })
     const bits = path.split('/')
@@ -40,21 +42,27 @@ function fakeCloud() {
       folders.delete(path)
       folders.add(`${to}${path.slice(from.length)}`)
     }
+    const bits = to.split('/')
+    for (let i = 1; i < bits.length; i++) folders.add(bits.slice(0, i).join('/'))
     folders.add(to)
   }
   const tree = () => {
-    const pages = [...rows].filter(([, row]) => row.kind === 'page').map(([path]) => path).sort()
-    const files = [...rows].filter(([, row]) => row.kind !== 'page').map(([path, row]) => ({ path, size: row.content.length })).sort((a, b) => a.path.localeCompare(b.path))
-    const entries = [...rows].map(([path, row]) => ({ path, kind: row.kind, seq: row.seq })).sort((a, b) => a.path.localeCompare(b.path))
+    const pages = [...rows].filter(([path, row]) => row.kind === 'page' && !/\.excalidraw\.md$/i.test(path)).map(([path]) => path).sort()
+    const files = [...rows].filter(([path, row]) => row.kind !== 'page' || /\.excalidraw\.md$/i.test(path)).map(([path, row]) => ({ path, size: row.content.length })).sort((a, b) => a.path.localeCompare(b.path))
+    const entries = [...rows].map(([path, row]) => ({ path, kind: row.kind, seq: row.seq, hash: 'hash', size: row.content.length, updatedAt: '2026-12-27T00:00:00.000Z' })).sort((a, b) => a.path.localeCompare(b.path))
     return { pages, files, folders: [...folders].sort(), entries, seq: vaultSeq }
   }
-  const emit = (event: unknown): void => { for (const es of FakeEventSource.all.filter((item) => !item.closed)) es.emit('change', event) }
+  const emit = (event: Record<string, unknown>): void => {
+    const withOrigin = { ...event, origin: { client: lastClient } }
+    for (const es of FakeEventSource.all.filter((item) => !item.closed)) es.emit('change', withOrigin)
+  }
   const request = async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input)
     const route = url.pathname.replace(/^\/api\/amadeus\/vaults\/[^/]+/, '') || url.pathname.replace(/^\/api\/amadeus/, '')
     const method = (init?.method ?? 'GET').toUpperCase()
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined
-    requests.push({ method, path: route, body })
+    lastClient = new Headers(init?.headers).get('X-Amadeus-Client')
+    requests.push({ method, path: route, body, client: lastClient })
     if (url.pathname.endsWith('/libraries')) return json(404, {})
     if (url.pathname.endsWith('/vaults')) return json(200, { vaults: [{ id: 'vault', name: 'Vault' }] })
     if (route === '/tree') return json(200, tree())
@@ -76,7 +84,7 @@ function fakeCloud() {
       const next = { content: String(body?.content), kind: 'page' as const, seq: (row?.seq ?? 0) + 1 }
       rows.set(path, next)
       vaultSeq++
-      emit({ seq: vaultSeq, op: 'write', path, fileSeq: next.seq, origin: { client: 'other' } })
+      emit({ seq: vaultSeq, type: 'page', op: 'write', path, fileSeq: next.seq })
       return json(200, { seq: next.seq, hash: 'hash' })
     }
     if (route === '/move' && method === 'POST') {
@@ -87,15 +95,16 @@ function fakeCloud() {
       rows.delete(from)
       rows.set(to, row)
       vaultSeq++
-      emit({ seq: vaultSeq, op: 'move', path: from, newPath: to, fileSeq: row.seq, origin: { client: 'other' } })
-      return json(200, omitMoveSeq ? { path: to } : { path: to, seq: row.seq })
+      emit({ seq: vaultSeq, type: row.kind, op: 'move', path: from, newPath: to, fileSeq: row.seq })
+      const responsePath = wrongMovePath ? `${to}.unexpected` : to
+      return json(200, omitMoveSeq ? { path: responsePath } : { path: responsePath, seq: row.seq })
     }
     if (route === '/folders' && method === 'POST') {
       const path = [body?.parent, body?.name].filter(Boolean).join('/')
       if (folders.has(path)) return json(409, { code: 'EXISTS' })
       folders.add(path)
       vaultSeq++
-      emit({ seq: vaultSeq, op: 'create', kind: 'folder', path, origin: { client: 'other' } })
+      emit({ seq: vaultSeq, type: 'structure', op: 'mkdir', path })
       return json(200, { path })
     }
     if (route === '/folders/rename' && method === 'POST') {
@@ -104,7 +113,7 @@ function fakeCloud() {
       if (folders.has(to)) return json(409, { code: 'EXISTS' })
       movePrefix(from, to)
       vaultSeq++
-      emit({ seq: vaultSeq, op: 'rename-folder', kind: 'folder', path: from, newPath: to, origin: { client: 'other' } })
+      emit({ seq: vaultSeq, type: 'structure', op: 'rename-folder', path: from, newPath: to })
       return json(200, { path: to })
     }
     if (route === '/folders/move' && method === 'POST') {
@@ -114,12 +123,23 @@ function fakeCloud() {
       if (folders.has(to)) return json(409, { code: 'EXISTS' })
       movePrefix(from, to)
       vaultSeq++
-      emit({ seq: vaultSeq, op: 'move-folder', kind: 'folder', path: from, newPath: to, origin: { client: 'other' } })
+      emit({ seq: vaultSeq, type: 'structure', op: 'move-folder', path: from, newPath: to })
       return json(200, { path: to })
     }
     return json(404, {})
   }
-  return { rows, folders, requests, seed, tree, request, emit, nextSeq: () => ++vaultSeq, setOmitMoveSeq: (value: boolean) => { omitMoveSeq = value } }
+  return {
+    rows,
+    folders,
+    requests,
+    seed,
+    tree,
+    request,
+    emit,
+    nextSeq: () => ++vaultSeq,
+    setOmitMoveSeq: (value: boolean) => { omitMoveSeq = value },
+    setWrongMovePath: (value: boolean) => { wrongMovePath = value },
+  }
 }
 
 let cloud: ReturnType<typeof fakeCloud>
@@ -216,20 +236,82 @@ describe('cloud bridge incremental structure updates', () => {
     cloud.seed('A.md', 'a')
     const { bridge, stop, events } = await boot()
     const initialGets = treeGets()
-    cloud.seed('B.md', 'b')
+    cloud.rows.delete('A.md')
+    cloud.rows.set('B.md', { content: 'a', kind: 'page', seq: 1 })
     const seq = cloud.nextSeq()
-    events().emit('change', { seq, op: 'create', kind: 'page', path: 'B.md', fileSeq: 1 })
-    expect(await bridge.listPages()).toEqual(['A.md', 'B.md'])
+    events().emit('change', { seq, type: 'page', op: 'move', path: 'A.md', newPath: 'B.md', fileSeq: 1 })
+    expect(await bridge.listPages()).toEqual(['B.md'])
     expect(treeGets()).toBe(initialGets)
 
-    events().emit('change', { seq: seq + 2, op: 'create', kind: 'page', path: 'C.md', fileSeq: 1 })
+    events().emit('change', { seq: seq + 2, type: 'page', op: 'create', path: 'C.md', fileSeq: 1 })
     cloud.seed('C.md', 'c')
     await bridge.listPages()
     expect(treeGets()).toBe(initialGets + 1)
     stop()
   })
 
-  it('refreshes after a dropped event stream reconnects with a reset', async () => {
+  it('refreshes when a move response disagrees with the requested target', async () => {
+    cloud.seed('A.md', 'a')
+    const first = await boot()
+    const initialGets = treeGets()
+    cloud.setWrongMovePath(true)
+    await first.bridge.renamePageFile('A.md', 'Renamed')
+    await first.bridge.listPages()
+    expect(treeGets()).toBe(initialGets + 1)
+    first.stop()
+  })
+
+  it('refreshes when a move target needs parents missing from the mounted tree', async () => {
+    cloud.seed('A.md', 'a')
+    const { bridge, stop } = await boot()
+    const initialGets = treeGets()
+    await bridge.movePage('A.md', 'New/Sub')
+    expect(await bridge.listPages()).toEqual(['New/Sub/A.md'])
+    expect(treeGets()).toBe(initialGets + 1)
+    stop()
+  })
+
+  it('keeps whiteboards and databases in files when a path event moves them', async () => {
+    cloud.seed('Board.excalidraw.md', 'board', 'page')
+    cloud.seed('Table.db', 'table', 'db')
+    const { bridge, stop, events } = await boot()
+    const initialGets = treeGets()
+    cloud.rows.delete('Board.excalidraw.md')
+    cloud.rows.delete('Table.db')
+    cloud.rows.set('Renamed.excalidraw.md', { content: 'board', kind: 'page', seq: 1 })
+    cloud.rows.set('Renamed.db', { content: 'table', kind: 'db', seq: 1 })
+    events().emit('change', { seq: 1, type: 'page', op: 'move', path: 'Board.excalidraw.md', newPath: 'Renamed.excalidraw.md', fileSeq: 1 })
+    events().emit('change', { seq: 2, type: 'db', op: 'move', path: 'Table.db', newPath: 'Renamed.db', fileSeq: 1 })
+    expect(await bridge.listPages()).toEqual([])
+    expect(await bridge.listFiles()).toEqual(['Renamed.db', 'Renamed.excalidraw.md'])
+    expect(treeGets()).toBe(initialGets)
+    stop()
+  })
+
+  it('refreshes for incomplete and unknown structural events instead of guessing', async () => {
+    cloud.seed('A.md', 'a')
+    const { bridge, stop, events } = await boot()
+    const initialGets = treeGets()
+    cloud.seed('Created.md', 'created')
+    events().emit('change', { seq: 1, type: 'page', op: 'create', path: 'Created.md', fileSeq: 1 })
+    await bridge.listPages()
+    expect(treeGets()).toBe(initialGets + 1)
+
+    events().emit('change', { type: 'structure', op: 'mkdir', path: 'MissingSeq' })
+    await bridge.listFolders()
+    expect(treeGets()).toBe(initialGets + 2)
+
+    events().emit('change', { seq: 3, type: 'unknown', op: 'mystery', path: 'A.md' })
+    await bridge.listPages()
+    expect(treeGets()).toBe(initialGets + 3)
+
+    events().emit('change', { seq: 4, type: 'structure', op: 'mkdir', newPath: 'NoPath' })
+    await bridge.listFolders()
+    expect(treeGets()).toBe(initialGets + 4)
+    stop()
+  })
+
+  it('refreshes after a dropped event stream reconnects', async () => {
     cloud.seed('A.md', 'a')
     const { bridge, stop, events } = await boot()
     const initialGets = treeGets()
@@ -238,7 +320,6 @@ describe('cloud bridge incremental structure updates', () => {
     await new Promise((resolve) => setTimeout(resolve, 1500))
     const reconnected = FakeEventSource.all.at(-1)
     expect(reconnected).toBeDefined()
-    reconnected!.emit('reset', {})
     await bridge.listPages()
     expect(await bridge.listPages()).toContain('Offline.md')
     expect(treeGets()).toBe(initialGets + 1)
