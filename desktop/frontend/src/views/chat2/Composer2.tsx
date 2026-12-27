@@ -2527,6 +2527,7 @@ export const Composer2: React.FC<{
                 <button
                   className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
                   data-danger={dangerPill || undefined}
+                  data-stale={pluginModeStale || undefined}
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
                   onClick={(e) => {
