@@ -1579,7 +1579,7 @@ let localUnitsHost: LocalUnitsHost | null = null
 let isQuitting = false
 // 新同步的冲刷时机(electron/contentSyncFlush.ts):切走窗口 1 秒后 / 合盖前 / 退出前,让还在静默期里的改动立刻推
 const contentFlush = createContentFlush({ focused: () => !!BrowserWindow.getFocusedWindow(), log: (m) => console.warn(m) })
-// Workspace .md tabs still holding typed text (electron/editorQuitSave.ts): before quitting, the windows that have one save it
+// Windows with workspace .md tabs or unsaved drawing or database changes save before quit.
 const editorQuitSave = createEditorQuitSave({ events: ipcMain, log: (m) => console.warn(m) })
 // 退出门禁(electron/syncQuitGate.ts;智库同步第 2 步):新 Extend 经 CloudHost.addQuitCheck 登记了检查才生效,没登记 = 下面的退出链一字不变。
 // 放在任何不可逆清理之前:先存编辑器、冲刷,再问引擎还有没有没同步的;有就把结果推给订阅了门禁卡的窗口,等「直接退出 / 取消退出」
@@ -4837,8 +4837,8 @@ app.whenReady().then(async () => {
       isQuitting = true
       // Stop before relaunch/quitAndInstall so before-quit cannot bypass either with app.exit.
       try {
-        // 还在静默期里的改动先推上去(最多等 5 秒);工作区 .md 标签里还没存的字先存。两样都是一次退出只做一次:
-        // 紧跟着的 before-quit 拿到 null,不会把这次退出改走 app.exit;停引擎期间再打的字由关窗时的 pagehide 存
+        // 推送静默期里的改动(最多等 5 秒),并保存工作区 .md 标签、白板和多维表。一次退出只做一次,
+        // 紧跟着的 before-quit 拿到 null,不会把退出改走 app.exit。停引擎期间 .md 标签再打的字由 pagehide 存。
         await Promise.all([contentFlush.quit(), editorQuitSave.quit()])
         await flushSyncRecords().catch(() => {}) // 冲刷那一轮刚交上来的同步记录也落盘
         deferredEngineRestart.cancel()
@@ -5497,8 +5497,8 @@ app.whenReady().then(async () => {
     void unloadWrite({ write: writeHostTextFile, read: (p) => readFile(p, 'utf8') }, filePath, content, expectedMtimeMs, createNew)
       .then((r) => { e.returnValue = r })
   })
-  // How many workspace .md tabs a window has open: quit only waits for windows that have one (editorQuitSave).
-  // A reload or a closed window takes its editors with it.
+  // Quit only waits for windows reporting open workspace .md tabs or pending store changes.
+  // A reload or a closed window retires the whole count.
   const editorWindows = new WeakSet<Electron.WebContents>()
   ipcMain.on(OPEN_EDITORS, (e, count: unknown) => {
     if (!isTrustedSender(e)) return
@@ -8367,6 +8367,21 @@ app.on('before-quit', (e) => {
     })
     return
   }
+  const engineState = backend.getStatus().state
+  if (engineState !== 'ready' && engineState !== 'starting') {
+    const savingEditors = editorQuitSave.quit()
+    if (savingEditors) {
+      e.preventDefault()
+      exitChain = savingEditors.then(() => {
+        exitChain = null
+        app.quit()
+      })
+      return
+    }
+    // app.quit() re-enters before-quit synchronously. New sync records can defer it again.
+    // Reset only after the call that reaches teardown returns, in case beforeunload cancels quit.
+    queueMicrotask(() => editorQuitSave.reset())
+  }
   isQuitting = true // 放行 window close 拦截(否则 hide 会吞掉退出)
   unitCompanion?.quitting() // 组织的 Unit 跟着个人一起退
   pluginDesktop?.persistNow() // 插件桌面小窗的位置(去抖里还没写的)
@@ -8396,8 +8411,8 @@ app.on('before-quit', (e) => {
   void computerHistory?.dispose() // 电脑历史:断订阅、缓冲同步落盘、state 改成非录制态(同步部分当场做完,不等返回的 promise)
   // 新同步还在静默期里的改动先推上去(最多等 5 秒;没有要推的 = null,不等)。要在停后端之前:合并、通知引擎都要它在
   const flushing = contentFlush.quit()
-  // Workspace .md tabs save what is still typed (null = none open). The exit below is app.exit, which destroys the windows
-  // without unload events, and a plain quit never runs React cleanup either: without this the last ~1s of typing is lost.
+  // Save workspace .md tabs and pending drawing or database changes. app.exit skips unload events,
+  // and even a plain quit skips React cleanup.
   const saving = editorQuitSave.quit()
   deferredEngineRestart.cancel() // 等着空闲再重启的那次作废:引擎这就停了
   // 优雅停后端(SIGTERM→5s→SIGKILL);停完再真正退出。发信号前写下 app_quit:在途任务记成 interrupted,下次打开接着做。

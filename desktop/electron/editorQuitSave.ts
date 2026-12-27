@@ -1,12 +1,11 @@
 /**
- * Quit waits for the workspace `.md` tabs to save what is still typed.
+ * Quit waits for open workspace `.md` tabs and stores with unsaved changes.
  *
  * A workspace file tab (WsFileView → MdFileEditor) holds the last edits for up to ~1s (the editor's 200ms listener
  * window, then an 800ms save debounce) and saves them from the renderer. Quitting never runs React cleanup, and the
  * usual exit route (`before-quit` prevented, engine stopped, then `app.exit(0)`) destroys the windows without unload
- * events, so the renderer gets no chance to save on its own. Renderers report how many such editors they have open;
- * before quitting, the host asks each of those to save and waits for its answer, capped so a hung window cannot keep
- * the app from quitting.
+ * events. Renderers report a single count covering these tabs and any drawing or database store with pending work.
+ * The host asks each window with a positive count to save and caps the wait so a hung window cannot block quit.
  * Pure logic, no electron dependency (renderers and the IPC events are injected); vitest covers it directly.
  */
 export interface QuitSaveRenderer {
@@ -22,11 +21,11 @@ export interface QuitSaveEvents {
   removeListener(channel: string, listener: AckListener): unknown
 }
 
-/** Host → renderer: save every open workspace editor now; payload { requestId }. */
+/** Host → renderer: save tabs and pending store changes now. Payload { requestId }. */
 export const QUIT_SAVE_ASK = 'wsfile:quit-save'
-/** Renderer → host: done (whatever the outcome: a conflict or a failure has gone to a sidecar by then); args requestId. */
+/** Renderer → host: finished trying to save, including on failure. Argument: requestId. */
 export const QUIT_SAVE_DONE = 'wsfile:quit-saved'
-/** Renderer → host: how many workspace editors this window has open now. */
+/** Renderer → host: total open workspace .md tabs plus stores with pending work in this window. */
 export const OPEN_EDITORS = 'wsfile:open-editors'
 
 export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?: number; newId?: () => string; log?: (m: string) => void }) {
@@ -37,7 +36,7 @@ export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?:
   let quitDone = false
   let inflight: Promise<void> | null = null
   return {
-    /** A renderer reported its open editor count. */
+    /** A renderer reported its combined count. */
     report(renderer: QuitSaveRenderer, count: unknown): void {
       if (typeof count === 'number' && count > 0) open.set(renderer.id, renderer)
       else open.delete(renderer.id)
@@ -46,7 +45,7 @@ export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?:
     forget(id: number): void {
       open.delete(id)
     },
-    /** Before quitting: null = nothing to wait for. Otherwise resolves once every window with a workspace editor open
+    /** Before quitting: null = nothing to wait for. Otherwise resolves once every window with a positive count
      *  answered, went away, or the cap passed; never rejects (quitting must not get stuck).
      *  Once per quit, like contentFlush.quit(): the restart / install path asks before stopping the engine, and the
      *  before-quit that follows gets null — it must not turn that quit into app.exit (relaunch / quitAndInstall).
