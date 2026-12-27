@@ -25,6 +25,9 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { extname, normalize, sep } from 'node:path'
 import { readFile, realpath, type FileHandle } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { createGzip } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { IPC } from '../shared/amadeus/ipc'
@@ -359,6 +362,7 @@ const MIME: Record<string, string> = {
   '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
   '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.md': 'text/markdown; charset=utf-8',
 }
+const GZIP_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.cjs', '.css', '.svg', '.json', '.map', '.txt', '.md', '.xml', '.webmanifest'])
 
 /** 远程下载主机文件的单文件上限(与手机原生中继 UnitRelay.MAX_RESPONSE_BYTES 同档)。超了回 413,不开流。 */
 export const HOST_DOWNLOAD_MAX_BYTES = 256 * 1024 * 1024
@@ -534,6 +538,49 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     res.end(buf)
   }
 
+  const acceptsGzip = (value: string | string[] | undefined): boolean => {
+    if (Array.isArray(value)) value = value.join(',')
+    if (typeof value !== 'string') return false
+    return value.split(',').some((part) => {
+      const [coding, ...params] = part.trim().toLowerCase().split(';')
+      if (coding.trim() !== 'gzip') return false
+      const q = params.find((p) => /^\s*q\s*=/.test(p))
+      return !q || Number(q.replace(/^\s*q\s*=\s*/, '')) > 0
+    })
+  }
+
+  const directResponse = (req: http.IncomingMessage): boolean => {
+    const via = authInfo(req).via
+    return via !== 'tunnel' && via !== 'p2p'
+  }
+
+  const sendPluginManifest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
+    const body = Buffer.from(JSON.stringify({ appVersion: deps.meta.version, plugins: await deps.readPlugins() }))
+    const etag = `"${createHash('sha256').update(body).digest('hex')}"`
+    const direct = directResponse(req)
+    const negotiated = direct && req.method !== 'HEAD' && req.headers.range === undefined
+    const h: Record<string, string | number> = { 'Content-Type': 'application/json' }
+    if (negotiated) {
+      h.ETag = etag
+      h.Vary = 'Accept-Encoding'
+      const ifNoneMatch = req.headers['if-none-match']
+      const matches = typeof ifNoneMatch === 'string'
+        ? ifNoneMatch.split(',').some((tag) => tag.trim() === etag)
+        : Array.isArray(ifNoneMatch) && ifNoneMatch.some((value) => value.split(',').some((tag) => tag.trim() === etag))
+      if (matches) { res.writeHead(304, { ETag: etag, Vary: 'Accept-Encoding' }); res.end(); return }
+    }
+    const gzip = negotiated && acceptsGzip(req.headers['accept-encoding'])
+    if (gzip) {
+      h['Content-Encoding'] = 'gzip'
+      res.writeHead(200, h)
+      await pipeline(Readable.from([body]), createGzip(), res).catch(() => {})
+      return
+    }
+    h['Content-Length'] = body.length
+    res.writeHead(200, h)
+    res.end(req.method === 'HEAD' ? undefined : body)
+  }
+
   const readBody = (req: http.IncomingMessage, limit = 64 * 1024): Promise<string> =>
     new Promise((resolve, reject) => {
       let n = 0
@@ -686,7 +733,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
   }
 
   /** baseHref:index.html 的 <base>;缺省 = 投影的绝对基址(本机 / 局域网来路,与改版前逐字节一致),隧道来路传相对基址。 */
-  const serveStatic = async (res: http.ServerResponse, urlPath: string, baseHref?: string): Promise<void> => {
+  const serveStatic = async (res: http.ServerResponse, urlPath: string, baseHref?: string, method = 'GET', direct = true, acceptEncoding?: string | string[], range = false): Promise<void> => {
     const dist = deps.webDistDir()
     if (!dist) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
@@ -701,9 +748,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     try {
       const [rootReal, fileReal] = await Promise.all([realpath(dist), realpath(`${dist}/${norm}`)])
       if (!fileReal.startsWith(rootReal + sep)) { json(res, 404, { detail: 'not found' }); return }
-      let buf = await readFile(fileReal)
       const ext = extname(norm)
+      let buf: Buffer | undefined
       if (norm === 'index.html') {
+        buf = await readFile(fileReal)
         // 注入 unit 标记 + 元数据:同一份 web 构建两用,web/src/main.tsx 据此在登录跳转之前改装 unitShim。
         const encode = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
         if (deps.projection?.mode === 'public') await deps.visitorEngine?.tasks?.refresh()
@@ -733,7 +781,16 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
           }))
         buf = Buffer.from(html)
       }
-      const h: Record<string, string | number> = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Content-Length': buf.length }
+      const compressibleType = GZIP_EXTENSIONS.has(ext)
+      const compressible = direct && method !== 'HEAD' && !range && compressibleType && acceptsGzip(acceptEncoding)
+      const h: Record<string, string | number> = { 'Content-Type': MIME[ext] || 'application/octet-stream' }
+      if (direct && method !== 'HEAD' && !range && compressibleType) h.Vary = 'Accept-Encoding'
+      if (compressible) {
+        h['Content-Encoding'] = 'gzip'
+      } else {
+        if (!buf) buf = await readFile(fileReal)
+        h['Content-Length'] = buf.length
+      }
       // index(含 SPA 回退)必须每次回源验新:CSP 修复等都烙在注入后的 HTML 里,复用旧页面=修复永不生效。
       // assets/* 带内容 hash,放心长缓存。
       if (norm === 'index.html') h['Cache-Control'] = 'no-cache'
@@ -741,7 +798,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       // Intelligent UI 卡的随包库(build/copy-iui-libs.cjs):卡是无源沙箱 iframe,里面的 module 脚本按 CORS 取
       else if (/^iui-lib[\\/]/.test(norm)) { h['Access-Control-Allow-Origin'] = '*'; h['Cache-Control'] = 'public, max-age=86400' }
       res.writeHead(200, h)
-      res.end(buf)
+      if (method === 'HEAD') { res.end(); return }
+      if (compressible && norm !== 'index.html') await pipeline(createReadStream(fileReal), createGzip(), res).catch(() => {})
+      else if (compressible) await pipeline(Readable.from([buf!]), createGzip(), res).catch(() => {})
+      else res.end(buf!)
     } catch {
       json(res, 404, { detail: 'not found' })
     }
@@ -896,7 +956,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (await deps.account?.handle(path, req, res)) return
       if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { detail: 'Read-only projection' }); return }
       if (path === '/unit/whoami') { json(res, 200, { ok: true, scope: 'shell' }); return }
-      if (path === '/unit/plugins') { json(res, 200, { appVersion: deps.meta.version, plugins: await deps.readPlugins() }); return }
+      if (path === '/unit/plugins') { await sendPluginManifest(req, res); return }
       if (path === '/unit/spaces') { json(res, 200, { spaces: await deps.readSpaces() }); return }
       if (path === '/unit/config') { json(res, 200, { config: {} }); return }
       if (path === '/unit/providers') { json(res, 200, { providers: [] }); return }
@@ -1009,7 +1069,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       // ctx.assets.url 返回 null。要补时在这里加一条只读路由(/unit/plugin-assets/<id>/<版本>/<路径>),
       // 复用 pluginAssetProtocol.ts 的 servePluginAsset(签名、作用域、同版本都在那里),渲染层的资产根换成这条路由。
       if (!authed(req)) { json(res, 401, { detail: '未配对', code: 'UNPAIRED' }); return }
-      json(res, 200, { appVersion: deps.meta.version, plugins: await deps.readPlugins() })
+      await sendPluginManifest(req, res)
       return
     }
     // 只读 Space 配方面(纯数据布局,无 shell 面):设备页 loadUserSpaces 的数据源,缺了它插件 view 无入口。
@@ -1230,7 +1290,8 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { detail: 'method not allowed' }); return }
-    await serveStatic(res, path, deps.projection && authInfo(req).via === 'tunnel' ? relativeBaseHref((req.url || '/').split('?')[0], deps.projection.basePath) : undefined)
+    const staticVia = authInfo(req).via
+    await serveStatic(res, path, deps.projection && staticVia === 'tunnel' ? relativeBaseHref((req.url || '/').split('?')[0], deps.projection.basePath) : undefined, req.method || 'GET', staticVia !== 'tunnel' && staticVia !== 'p2p', req.headers['accept-encoding'], req.headers.range !== undefined)
   }
 
   const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
