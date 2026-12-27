@@ -81,6 +81,7 @@ export interface EngineOverlayControl {
 
 export interface ManagedBackendSettings {
   cloudUrl: string
+  requireSavedProviders?: boolean
   modelId?: string
   sandbox: 'auto' | 'docker' | 'none'
   browserEnabled?: boolean
@@ -230,6 +231,7 @@ export class BackendManager {
   private lastError: string | null = null
   private logs: string[] = []
   private restartCount = 0
+  private readyAt = 0
   private stopping = false
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   /** 拉起链的代号:stop() 一律 +1,拉起链每个 await 之后核对,不一致就放弃 —— 被作废的链绝不再 spawn。 */
@@ -249,6 +251,7 @@ export class BackendManager {
   /** 最近一次就绪时引擎在 /health 里报的版本号;没报 = null。 */
   private healthVersion: string | null = null
   private healthHostShutdown = false
+  private healthProviderReload = false
   /** Overridden in tests only. */
   healthTimeoutMs = HEALTH_TIMEOUT_MS
   /** 本机引擎令牌(TANGU_LOCAL_TOKEN):每个 App 进程(= 每次启动)一枚,引擎重启沿用 —— 渲染层缓存的
@@ -293,6 +296,37 @@ export class BackendManager {
       stdin.write(`${JSON.stringify(msg)}\n`)
       return true
     } catch { return false }
+  }
+
+  /** A successful pipe write does not mean the engine installed the new table. */
+  async reloadProviders(): Promise<boolean> {
+    const child = this.child
+    const output = child?.stdout
+    if (!child || !output || !this.healthProviderReload || this.state !== 'ready') return false
+    const id = randomBytes(16).toString('hex')
+    const prefix = `\nTANGU_PROVIDERS ${id} `
+    return new Promise<boolean>((resolve) => {
+      let tail = ''
+      const finish = (ok: boolean) => {
+        clearTimeout(timer)
+        output.off('data', read)
+        child.off('exit', fail)
+        child.stdin?.off('error', fail)
+        resolve(ok)
+      }
+      const fail = () => finish(false)
+      const read = (chunk: Buffer) => {
+        const text = tail + String(chunk)
+        if (text.includes(prefix + 'ok\n')) finish(true)
+        else if (text.includes(prefix + 'failed\n')) fail()
+        else tail = text.slice(-(prefix.length + 'failed'.length))
+      }
+      const timer = setTimeout(fail, 2000)
+      output.on('data', read)
+      child.once('exit', fail)
+      child.stdin?.once('error', fail)
+      if (!this.sendHostMessage(child, { reloadProviders: id })) fail()
+    })
   }
 
   onStatus(cb: (st: BackendStatus) => void): () => void {
@@ -504,6 +538,8 @@ export class BackendManager {
       env.TANGU_REMOTE_MARK_SECRET = this.remoteMark
       // stdin 是主进程独占的私有通道(电脑历史和开拍凭证的钥匙,见 sendHostMessage);引擎读完这个开关就从自己的 env 删掉
       env.FORSION_HOST_STDIN = '1'
+      if (s.requireSavedProviders) env.FORSION_REQUIRE_SAVED_PROVIDERS = '1'
+      else delete env.FORSION_REQUIRE_SAVED_PROVIDERS
       const cloudToken = this.cloudToken()
       env.TANGU_TOKEN = cloudToken ?? ''
       // 渲染层直接起的 run 会在请求体自报 desktop/<版本>;微信/TG/QQ 则由引擎后台起 run,
@@ -605,6 +641,7 @@ export class BackendManager {
       this.spawnedEntry = entry
       this.spawnedAt = Date.now()
       this.healthHostShutdown = false
+      this.healthProviderReload = false
       this.child = child
       child.stdout?.on('data', (d) => this.pushLog(String(d)))
       child.stderr?.on('data', (d) => this.pushLog(String(d)))
@@ -614,7 +651,7 @@ export class BackendManager {
       if (gen !== this.gen) return // 等待期间被 stop() 作废:子进程已归 stop() 收尾
       // 答过 /health 又在这之前退了(onExit 在 starting 期不排重启)→ 不能标 ready,按失败换端口重来
       if (ok && this.child === child && child.exitCode === null && child.signalCode === null) {
-        this.restartCount = 0
+        this.readyAt = Date.now()
         // 实际跑起来的是哪一版,以引擎自己报的为准:拉起前的判断是「启动器会挑中谁」,而启动器可能在重试之间
         // 把新版记成坏的、退回了别的。报的是自带引擎的版本 = 跑的是自带的(桌面与引擎已各自编号,别再和 App 版本比:
         // 2.13.7 带的是引擎 2.13.8,比 App 版本会把退回自带误记成「在跑热更新 2.13.8」)。
@@ -643,11 +680,12 @@ export class BackendManager {
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1000) })
         if (r.ok) {
-          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown }) => b, () => undefined)
+          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown; hostProviderReload?: unknown }) => b, () => undefined)
           if (this.child !== child || gen !== this.gen) return false
           const version = health?.version
           this.healthVersion = typeof version === 'string' && version ? version : null
           this.healthHostShutdown = health?.hostShutdown === true
+          this.healthProviderReload = health?.hostProviderReload === true
           return true
         }
       } catch { /* not yet */ }
@@ -670,9 +708,10 @@ export class BackendManager {
     // 还在 spawnOnce 的就绪等待里:它自己会换端口重试。这里再排一次重启 = 两条 spawn 链并行,
     // 后起的顶掉 this.child,先起的那个成了没人管的孤儿引擎(2.11.2 反馈日志里 5 行启动对 1 行退出就是它)。
     if (this.state === 'starting') return
-    // 就绪之后又意外退出(每次就绪都会把重启额度清零,所以「能起来、一用就崩」的引擎会一直重启下去):
-    // 跑的若是热更新的那一版,同一次 App 运行里第 3 次就停用它,下面这次重启退回去。
-    if (this.overlayVersion && ++this.overlayExits >= 3) this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)
+    // 健康检查通过时 MCP 可能还在连接。稳定运行满一个健康检查周期，或实际退回另一版，才重新给重启额度。
+    if (Date.now() - this.readyAt >= HEALTH_TIMEOUT_MS) this.restartCount = 0
+    if (this.overlayVersion && ++this.overlayExits >= 3 &&
+        this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)) this.restartCount = 0
     this.scheduleRestart()
   }
 

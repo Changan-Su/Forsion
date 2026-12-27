@@ -36,6 +36,8 @@ export interface XuanAgentCore {
  *  opens each page as a plain whiteboard, so callers feature-detect `pages?.version === 1`. */
 export interface XuanPages {
   version: 1
+  /** Renderer capability: vertical notebook scrolling is available only when this flag is present. */
+  vertical?: 1
   /** Always light; the caller applies the canvas's dark filter. null = no paper. lines: draw the ruled lines too. */
   image(scene: SceneLike, settings: BoardSettings, options: { width: number; lines?: boolean }): Promise<Blob | null>
 }
@@ -96,6 +98,10 @@ export function loadedXuanAgent(): XuanAgentCore | null | undefined {
 /** Loads the renderer; null = this Xuan build cannot turn pages, or it failed to load. */
 export function loadXuanPages(): Promise<XuanPages | null> {
   return loadXuan().then((r) => (r.pages?.version === 1 ? r.pages : null), () => null)
+}
+/** Whether this renderer can draw a vertically scrolling notebook. Failed and old renderers report false. */
+export function xuanCanScroll(): Promise<boolean> {
+  return loadXuan().then((r) => r.pages?.version === 1 && r.pages.vertical === 1, () => false)
 }
 /** What a PDF page is drawn from: the ink as SVG paths, and the page picture (it also loads the fonts the page's text uses).
  *  null = this Xuan build has no notebook pages, or it failed to load. */

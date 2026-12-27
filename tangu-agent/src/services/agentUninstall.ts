@@ -35,6 +35,12 @@ async function teamsOf(slug: string): Promise<Array<{ slug: string; name: string
     .map((t) => ({ slug: t.slug, name: t.name, dissolve: t.members.length - 1 < 2 })); // 团队至少两人:只剩一人的一起进回收站
 }
 
+// 卸载路由会把错误消息返回给调用方，不能带出读盘错误中的本机路径。
+async function readUninstallRules() {
+  try { return await loadTriggers(); }
+  catch { throw new Error('Automation rules file is unreadable'); }
+}
+
 export async function agentUninstallPreview(userId: string, appId: string, slug: string): Promise<AgentUninstallPreview | null> {
   const def = await getAgent(slug);
   if (!def) return null;
@@ -46,7 +52,7 @@ export async function agentUninstallPreview(userId: string, appId: string, slug:
     chats: (await soloSessionIds(userId, appId, 'agent', slug)).length,
     cloud: agentSyncedScopes(slug).length > 0,
     teams: await teamsOf(slug),
-    automations: (await loadTriggers()).filter((t) => t.enabled && triggerUsesAgent(t, slug)).map((t) => ({ id: t.id, desc: t.desc })),
+    automations: (await readUninstallRules()).filter((t) => t.enabled && triggerUsesAgent(t, slug)).map((t) => ({ id: t.id, desc: t.desc })),
   };
 }
 
@@ -62,6 +68,8 @@ export async function uninstallAgent(userId: string, appId: string, slug: string
     const index = team?.members.findIndex((m) => m.slug === slug) ?? -1;
     if (team && index >= 0) seats.push({ slug: t.slug, member: team.members[index], index, lead: team.lead === slug });
   }
+  // 预览可能没成功，也可能已经过期。移走文件后才发现无法确认关联规则，就不能中止卸载了。
+  await readUninstallRules();
   const r = await trashAgent(slug, { alsoTrash: dissolve.map((t) => ({ path: teamDirOf(t.slug), role: `team:${t.slug}` })) });
   if (!r.ok) return r;
   // 文件已经进回收站 = 删成了;后面几步尽力做,哪步失败记一笔接着做(不能让界面报「删除失败」而 Agent 其实已经没了)。

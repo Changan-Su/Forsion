@@ -5,6 +5,7 @@ import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
 import { pluginFrames } from '../../../../shared/legacyCaller'
 import type { HandoffCall } from '../../../../shared/pluginHandoff'
+import type { PluginSitesAdmin, PluginSitesCall } from '../../../../shared/pluginSites'
 import { getBridgeShell } from '../bridgeShell'
 import { registerMessages, translate } from '../../i18n'
 import { recordDevLog } from './devRecords'
@@ -124,6 +125,20 @@ export function hostHandoff(): HandoffCall | null {
     if (op === 'start') moving.add(args[0])
     return shell ? shell.runLocal(() => send(op, ...args)) : send(op, ...args)
   }) as HandoffCall
+}
+
+/** ctx.sites 的主进程半边,签着这次启用的印章。没领到印章(网页、手机、设备页、旧外壳)→ null。 */
+export function sitesFor(scope: EffectScope): PluginSitesCall | null {
+  return activations.get(scope)?.issued?.sites ?? null
+}
+/** 设置 → 插件里看和收回允许过的网站。插件拿不到这一份。 */
+export const hostSites = (): PluginSitesAdmin | null => factory?.sites ?? null
+
+const siteWatchers = new Set<(pluginId: string) => void>()
+try { factory?.watchSites?.((id) => { for (const cb of [...siteWatchers]) try { cb(id) } catch { /* 一个听众抛错不挡别的 */ } }) } catch { /* 旧外壳 */ }
+export function watchSites(cb: (pluginId: string) => void): () => void {
+  siteWatchers.add(cb)
+  return () => { siteWatchers.delete(cb) }
 }
 
 /** 一次按下能签多久。比「拍剩下的」一批(videoBoard.ts 的 BATCH_MS)长一点。 */

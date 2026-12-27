@@ -15,7 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => {
   const sent: Array<{ win: number; channel: string; payload: unknown }> = []
-  const win = (id: number) => ({ isDestroyed: () => false, webContents: { id, send: (channel: string, payload: unknown) => sent.push({ win: id, channel, payload }) } })
+  const win = (id: number) => ({ isDestroyed: () => false, webContents: { id, mainFrame: {}, send: (channel: string, payload: unknown) => sent.push({ win: id, channel, payload }) } })
   return { root: '', handlers: new Map<string, (...args: any[]) => any>(), sent, wins: [win(1), win(2)] }
 })
 vi.mock('electron', () => ({
@@ -31,7 +31,8 @@ vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() })
 vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
 
 // 渲染层 invoke 的 sender 是窗口 1 的 webContents(D 包的 notifyPeers 按对象身份排除发起窗口)。
-const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: env.wins[0].webContents }, ...args)
+const fromWindow = (sender: typeof env.wins[number]['webContents']) => ({ sender, senderFrame: sender.mainFrame })
+const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!(fromWindow(env.wins[0].webContents), ...args)
 let runtime: Awaited<ReturnType<typeof import('./ipc')['registerIpc']>>
 let remote: Array<{ channel: string; payload: unknown; origin: string | null }>
 let local: string
@@ -53,13 +54,59 @@ beforeEach(async () => {
   })
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  runtime = registerIpc(() => null)
+  runtime = registerIpc(e => env.wins.some(w => Object.is(w.webContents, e.sender) && e.senderFrame === w.webContents.mainFrame), () => null)
   await invoke(IPC.restoreVault)
   remote = []
   runtime.vaultFace.onEvent((channel, payload, origin) => { remote.push({ channel, payload, origin }) })
   env.sent.length = 0
 })
 afterEach(async () => { await runtime?.stopSync(); vi.restoreAllMocks(); await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('refuses embedded vault writes before changing files or notifying peers, and accepts both windows', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const main = env.wins[0].webContents
+  const write = env.handlers.get(IPC.saveVaultBytes)!
+  const file = path.join(local, 'A.bin')
+  await fs.writeFile(file, 'base')
+  const guest = { ...main, id: 3, getType: () => 'webview', mainFrame: {} }
+  for (const event of [fromWindow(guest), { sender: main, senderFrame: {} }, { sender: main, senderFrame: null }]) {
+    await expect(write(event, 'A.bin', Buffer.from('changed'))).rejects.toThrow('forbidden')
+  }
+  expect(await fs.readFile(file, 'utf8')).toBe('base')
+  expect(remote).toEqual([])
+  expect(env.sent).toEqual([])
+  for (const w of env.wins) {
+    const text = 'window ' + w.webContents.id
+    await write(fromWindow(w.webContents), 'A.bin', Buffer.from(text))
+    expect(await fs.readFile(file, 'utf8')).toBe(text)
+  }
+})
+
+it('saves the last note, board and table edits of a page whose frame is already gone', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { emptyDb } = await import('@amadeus-shared/db/schema')
+  const gone = { sender: env.wins[0].webContents, senderFrame: null }
+  const save = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!(gone, ...args)
+  const read = (file: string) => fs.readFile(path.join(local, file), 'utf8')
+  await save(IPC.writeTextFile, 'A.md', 'last words')
+  expect(await read('A.md')).toBe('last words')
+  await save(IPC.drawingWrite, 'Board.excalidraw.md', 'last strokes')
+  expect(await read('Board.excalidraw.md')).toBe('last strokes')
+  await save(IPC.dbWrite, 'T.db', emptyDb('First'))
+  const { version } = await invoke(IPC.dbRead, 'T.db', 'T.db')
+  await expect(save(IPC.dbWriteCas, 'T.db', emptyDb('Last'), version)).resolves.toMatchObject({ ok: true })
+  expect(JSON.parse(await read('T.db')).name).toBe('Last')
+})
+
+it('checks the local vault registry separately from remote dispatch', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const frame = { sender: env.wins[0].webContents, senderFrame: {} }
+  for (const ch of [IPC.listVaults, IPC.listVaultsForMenu, IPC.pluginVaults, IPC.forgetVault, IPC.revealVault]) {
+    await expect(env.handlers.get(ch)!(frame), ch).rejects.toThrow('forbidden')
+    await expect(runtime.vaultFace.call(ch, [], 'peer'), ch).rejects.toThrow('unknown vault channel')
+  }
+  await expect(invoke(IPC.listVaults)).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ root: local })]))
+})
 
 it('另一台设备经 Unit RPC 写 v4 笔记 → 本机每个窗口收到 externalChange(开着的编辑器回灌),不是只进插件 watchFile 的 fileChange', async () => {
   const { IPC } = await import('@amadeus-shared/ipc')

@@ -41,7 +41,7 @@ export function quotaExhaustedUntil(modelId: string): number | null {
   return until;
 }
 
-/** 测试用:清掉进程内的「已用完」表。 */
+/** 清掉进程内的「已用完」表:重读渠道配置成功后调用,测试也用它复位。 */
 export const __resetQuotaRelay = (): void => exhausted.clear();
 
 /** 「换之前先问我」开着时这一轮停下的报错尾巴:界面认它画「等重置 / 改用 X」两颗按钮。 */

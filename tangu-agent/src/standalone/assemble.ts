@@ -7,7 +7,7 @@ import { hostSpawnDenied } from '../core/hostSpawn.js';
 import { execFile } from 'node:child_process';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { query } from '../core/db.js';
-import { providersFile as homeProvidersFile, pgdataDir, stateDbPath } from '../core/tanguHome.js';
+import { configFile, providersFile as homeProvidersFile, pgdataDir, stateDbPath } from '../core/tanguHome.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
 import type { HostServices } from '../seams/hostServices.js';
 import type { CloudBrainServices } from '../seams/cloudBrain.js';
@@ -27,23 +27,25 @@ import { setSyncSources } from '../services/memorySyncService.js';
 import { installForsionGit } from '../services/forsionGit.js';
 import { installGithubGit } from '../services/githubGit.js';
 import { createProviderRegistry, type DirectProvider } from '../llm/providerRegistry.js';
+import { readSubscriptionProviders } from '../llm/providerOAuth.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { getRawSection } from '../core/config.js';
 import type { StandaloneConfig } from './config.js';
 import { setCloudTokenSource } from '../services/cloudAccount.js';
 
-/** 读一个 providers JSON(裸数组或 { providers: [...] } 包装);失败/缺失返回 []。 */
-function readProvidersJson(path: string, label: string, warnMissing: boolean): DirectProvider[] {
+function readProvidersJson(path: string, label: string, warnMissing: boolean, strict = false): DirectProvider[] {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'));
     const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.providers) ? parsed.providers : null;
     if (!arr) {
+      if (strict) throw new Error('Invalid provider list');
       console.warn(`[tangu] ${label} 既不是数组也不是 { providers: [...] },已忽略: ${path}`);
       return [];
     }
     return arr;
-  } catch (e: any) {
-    if (warnMissing) console.warn(`[tangu] 读取 ${label} 失败,已忽略: ${e?.message || e}`);
+  } catch {
+    if (strict) throw new Error('Cannot read provider list');
+    if (warnMissing) console.warn(`[tangu] 读取 ${label} 失败,已忽略`);
     return []; // home providers.json 不存在是常态,静默
   }
 }
@@ -55,18 +57,30 @@ function configProviders(): DirectProvider[] {
   return readProvidersJson(homeProvidersFile(), '~/.tangu/providers.json', false);
 }
 
+// Desktop writes the section even when the last provider is deleted. A missing section is
+// therefore a failed reload. Reading here must not restore a backup or consult a legacy file.
+function savedProviders(): DirectProvider[] {
+  let list: unknown;
+  try { list = JSON.parse(readFileSync(configFile(), 'utf8'))?.providers; }
+  catch { throw new Error('Cannot read provider list'); }
+  if (!Array.isArray(list)) throw new Error('Missing provider list');
+  return list;
+}
+
 /**
  * 合并直连 provider 各来源,优先级(同 providerId 先到先得):
  *   CLI/env inline > --providers-file > config.json providers 段(desktop Providers 页写入)> OAuth 登录派生。
- * 显式配置永远压过订阅登录;文件读失败仅告警,不阻断启动。
+ * 显式配置永远压过订阅登录。重读和回退启动都要求能读到已保存的列表。
  */
-export function loadProviders(cfg: StandaloneConfig): DirectProvider[] {
-  const merged: DirectProvider[] = [
+export function loadProviders(cfg: StandaloneConfig, reload = false): DirectProvider[] {
+  const explicit: DirectProvider[] = [
     ...cfg.providers,
-    ...(cfg.providersFile ? readProvidersJson(cfg.providersFile, 'providers-file', true) : []),
-    ...configProviders(),
-    ...(cfg.oauthProviders ?? []),
+    ...(cfg.providersFile ? readProvidersJson(cfg.providersFile, 'providers-file', true, reload) : []),
+    ...(reload ? savedProviders() : configProviders()),
   ];
+  // Only the subscription loader can pair a renewable credential with its official endpoint.
+  const merged = explicit.map(p => p?.oauth ? { ...p, oauth: false } : p)
+    .concat(reload ? readSubscriptionProviders() : cfg.oauthProviders ?? []);
   const seen = new Set<string>();
   return merged.filter((p) => {
     if (!p?.providerId || !p?.baseUrl) return false;
@@ -130,18 +144,24 @@ export async function setupHost(
  *     out-of-band 的 memorySync 服务负责(见 services/memorySync.ts),不在热路径。
  * httpBrain 仍构造(供同步服务调用云端 memory/log 端点),但不再是运行时 memory 来源。
  */
-export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean } = {}): { brain: CloudBrainServices; providers: DirectProvider[] } {
+export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean; requireSavedProviders?: boolean } = {}): {
+  brain: CloudBrainServices; providers: DirectProvider[]; readProviderBrain?: () => CloudBrainServices;
+} {
   const credential = cloudCredential(cfg);
   const amadeusToken = opts.managedByDesktop && !cfg.tokenFile ? managedAmadeusCredential(cfg.cloudUrl, cfg.token) : undefined;
   const httpBrain = createHttpBrain({ cloudUrl: cfg.cloudUrl, token: credential, amadeusToken,
     desktopRouteFile: opts.managedByDesktop ? process.env.FORSION_DESKTOP_SERVICE_ROUTES : undefined });
   // 建 run 时记下当时的云端账号、恢复时核对(换了账号的不续、旧账号排队的不跑):services/cloudAccount.ts
   setCloudTokenSource(typeof credential === 'function' ? credential : () => credential);
-  const providers = loadProviders(cfg);
-  const base = withPluginModelProviders(providers.length ? createMultiBrain(httpBrain, createProviderRegistry(providers)) : httpBrain);
+  const providers = loadProviders(cfg, opts.managedByDesktop && opts.requireSavedProviders);
   const localMemory = createLocalMemoryBrain();
-  // 发给模型前脱敏:包在出站唯一的口子上,直连 / 订阅 / Forsion 云端一视同仁(llm/outboundMask.ts)
-  const brain = { ...base, llm: withOutboundMasking(base.llm), assets: createLocalAssets(base.assets), memory: localMemory };
+  const assets = createLocalAssets(httpBrain.assets);
+  const forProviders = (list: DirectProvider[]): CloudBrainServices => {
+    const base = withPluginModelProviders(list.length ? createMultiBrain(httpBrain, createProviderRegistry(list)) : httpBrain);
+    // 发给模型前脱敏:包在出站唯一的口子上,直连 / 订阅 / Forsion 云端一视同仁(llm/outboundMask.ts)
+    return { ...base, llm: withOutboundMasking(base.llm), assets, memory: localMemory };
+  };
+  const brain = forProviders(providers);
   // 同步源:云端 httpBrain(有 agentFiles 每-agent 镜像 + memory 旧全局端点)。每-agent 桶在 syncNow 内
   // 按 cloudSync + 固定 baseDir 解析,不再依赖单 store/ALS(根治「只同步 xyra」bug)。
   setSyncSources({ brain: httpBrain });
@@ -150,7 +170,7 @@ export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boo
   installForsionGit(httpBrain.git);
   // 绑定的 GitHub 账号:远端在 github.com 时用它推拉(同一个接缝上的另一个提供方)。没登录 / 云端没开绑定 → 照现状。
   installGithubGit(httpBrain.github);
-  return { brain, providers };
+  return { brain, providers, ...(opts.managedByDesktop ? { readProviderBrain: () => forProviders(loadProviders(cfg, true)) } : {}) };
 }
 
 /**

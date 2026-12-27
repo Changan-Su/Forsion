@@ -23,6 +23,8 @@ Cards are your own `ctx.summary.registerCard` cards, written `plugin:<your id>:<
 
 `ctx.tangu.startChatMode(shortId, { draft })` opens a new chat in your own mode with a draft that is never sent; it returns `{ ok: false, error }` when the mode is unavailable.
 
+`ctx.tangu.mountChat(el, { mode: shortId, onSession })` puts a chat in your own view that only uses your mode (hosts from 2026-12-27; check `ctx.tangu.chatModeLock === true`). No way to change mode, plan or team in its input box. `onSession(sessionId)` runs on every attach; the handle's `renew()` starts a new chat in place. Mode unavailable = `ready` gives `ok: false` and the view shows an error, never an ordinary chat. After a plugin update the old chat is read-only and its mode button starts a new one. Without the flag the host ignores `mode` and mounts a chat with every tool: fall back to `startChatMode`.
+
 ## Video and pictures: `ctx.media` (desktop with a local engine, after 2.15.15; feature-detect it)
 
 `videoModels()`, `listVideos(sessionId)`, `createVideo(sessionId, draft)`, `updateVideo(sessionId, id, patch)`, `dismissVideo(sessionId, id)`, `videoFile(id, { clip } | { frame })`, `subscribeVideos(sessionId, cb)`, `mountVideo(el, { sessionId, id }, { look })`, `listPictures(sessionId)`, `pictureFile(sessionId, id)`, `mountPicture(el, { sessionId, references, onSent })`, and for storyboards `changeStoryboard`, `settleStoryboard`, `mountStoryboardBar`. Types: `PluginMediaApi`.

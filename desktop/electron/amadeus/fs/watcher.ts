@@ -56,7 +56,10 @@ export class VaultWatcher {
     // Files/folders added or removed (pages AND attachments — the vault tree shows all files)
     // → let the app refresh its tree + index. Debounced by the caller.
     for (const ev of ['add', 'unlink', 'addDir', 'unlinkDir'] as const) {
-      this.watcher.on(ev, () => this.onStructureChange())
+      this.watcher.on(ev, () => {
+        this.vault.bareAttachments.invalidate()
+        this.onStructureChange()
+      })
     }
     if (this.onDocEntry) {
       for (const ev of ['add', 'unlink'] as const) {

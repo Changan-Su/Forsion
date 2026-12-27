@@ -9,7 +9,7 @@ import { useI18n } from '../i18n'
 import type { SyncRoundRecord } from '../../../shared/vaultSync'
 import { useSyncRecords } from './useSyncRecords'
 import { formatDateTime, formatTime } from '../format/time'
-import { failureDetail, failureText, recordFeedLabel, recordSummary } from './vaultSyncText'
+import { failureDetail, failureText, movePlaces, recordFeedLabel, recordSummary } from './vaultSyncText'
 
 /** 今天的只写时刻「14:32」;别的日子带上日期「11月25日 14:32」(日期时间只走 format/time.ts)。 */
 function timeText(at: number, locale: string, withDate: boolean): string {
@@ -62,6 +62,13 @@ function RecordLine({ r, locale }: { r: SyncRoundRecord; locale: string }) {
       </button>
       {open && (
         <div className="vsr-detail">
+          {!!r.followed?.length && (
+            <>
+              <div className="vsr-detail-head">{t('vsync.rec.followedHead')}</div>
+              {r.followed.map((m) => { const p = movePlaces(m); return <div key={m.id} className="vsr-fail" title={`${m.from} → ${m.to}`}>{t('vsync.rec.followed', { ...p, n: m.files })}</div> })}
+              {(r.followedTotal ?? 0) > r.followed.length && <div className="vsp-faint">{t('vsync.rec.followedMore', { n: r.followedTotal! - r.followed.length })}</div>}
+            </>
+          )}
           {r.failed.length ? (
             <>
               <div className="vsr-detail-head">{t('vsync.all.failedHead')}</div>
@@ -73,7 +80,7 @@ function RecordLine({ r, locale }: { r: SyncRoundRecord; locale: string }) {
               ))}
               {r.failedCount > r.failed.length && <div className="vsp-faint">{t('vsync.all.moreFailed', { n: r.failedCount - r.failed.length })}</div>}
             </>
-          ) : <div className="vsp-faint">{t('vsync.all.noFailures')}</div>}
+          ) : !r.followed?.length && <div className="vsp-faint">{t('vsync.all.noFailures')}</div>}
         </div>
       )}
     </div>
