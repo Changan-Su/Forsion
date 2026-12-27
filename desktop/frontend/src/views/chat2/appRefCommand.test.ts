@@ -34,3 +34,19 @@ describe('全局双 ⌘ 的落点:屏上没有输入卡', () => {
     expect((await Promise.all(shots))?.map((x) => x?.data).sort()).toEqual([btoa('A'), btoa('B')])
   })
 })
+
+describe('屏上有两张输入卡', () => {
+  it('焦点在第二张上方的按钮上时,进第二张', async () => {
+    const got: string[] = []
+    ;(window as unknown as { tangu: unknown }).tangu = { appRefs: { snapshot: async () => null } }
+    document.body.innerHTML = ['a', 'b'].map((id) => `<div class="t2c-inner"><button id="${id}-row"></button><div id="${id}" ${APPREF_TARGET_ATTR}=""></div></div>`).join('')
+    for (const id of ['a', 'b']) {
+      const card = document.getElementById(id)!
+      card.getClientRects = () => [{}] as unknown as DOMRectList
+      card.addEventListener(APPREF_EVENT, () => got.push(id))
+    }
+    document.getElementById('b-row')!.focus()
+    await captureFrontWindow({ kind: 'window', id: 'x', name: 'X' })
+    expect(got).toEqual(['b'])
+  })
+})

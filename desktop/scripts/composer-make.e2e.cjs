@@ -157,6 +157,12 @@ async function main() {
     })
     const at = await above()
     check('这一行在输入卡外面、紧贴上沿、左边对齐,不压到卡沿上的小人', !at.inside && at.gap >= 4 && at.gap <= 12 && at.left === 0 && !at.hit, JSON.stringify(at))
+    const used = await row().evaluate((el) => {
+      const card = el.parentElement.querySelector('[data-element-target]')
+      card.removeAttribute('data-element-used-at'); el.querySelector('[data-video-param="ratio"]').focus()
+      const at = !!card.getAttribute('data-element-used-at'); document.activeElement.blur(); return at
+    })
+    check('焦点在参数上也算在用这张输入框', used)
     await sleep(300); await shot('1-picture')
 
     // ② 切换与记住

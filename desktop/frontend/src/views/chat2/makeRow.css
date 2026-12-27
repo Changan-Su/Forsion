@@ -1,14 +1,17 @@
-/* 输入卡上方的图片 / 视频参数行(MakeRow.tsx)。菜单用视频单那一套(videoCards.css);这里管一行怎么摆、胶囊的底、类型切换和图上的位置名。
-   这一行浮在正文上面(输入区整簇悬浮),对话会从它底下滚过去:每颗胶囊都用不透明的卡片底 + 浅投影,不用半透明的 --overlay-*。
-   左缘对齐输入卡,形状和同一位置的项目胶囊一样是圆的。 */
-.mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
-/* 卡沿右端的小人(.t2-xyra-snowman)占 128 + 18,跟项目胶囊那一栏一样让出 136 */
-.mk-row[data-perch] { padding-right: 136px; }
-.mk-row > .t2v-chips { min-width: 0; flex: 0 1 auto; gap: 6px; }
-.mk-row > :is(.mk-kinds, .mk-verbatim, .mk-note), .mk-row > .t2v-chips > .t2v-btn { border-radius: var(--radius-pill); background: var(--bg-card); box-shadow: var(--card-shadow-low); }
+/* 输入卡上方的图片 / 视频参数行(MakeRow.tsx)。菜单用视频单那一套(videoCards.css);这里管怎么摆、胶囊的底、类型切换和图上的位置名。
+   这一行浮在正文上面(输入区整簇悬浮),对话会从它底下滚过去:胶囊看着和同一位置的项目胶囊一样,但底下垫一层页面色,不透字。
+   左缘对齐输入卡,跟卡的间隔由 .t2c-inner 的 gap 给;一排放不下就折行。 */
+.mk-row { --mk-pill: linear-gradient(var(--overlay-light) 0 0), var(--bg); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* 卡沿右端的小人(.t2-xyra-snowman)占 128 + 18,再留 2 */
+.mk-row[data-perch] { padding-right: 148px; }
+/* 参数和两边的胶囊排在同一串里折行,窄列里少占一行 */
+.mk-row > .t2v-chips { display: contents; }
+.mk-row > :is(.mk-kinds, .mk-verbatim, .mk-note), .mk-row > .t2v-chips > .t2v-btn { border-radius: var(--radius-pill); background: var(--mk-pill); }
 .mk-row > .t2v-chips > .t2v-btn { height: 28px; padding: 0 8px 0 11px; color: var(--text); }
-.mk-row > .t2v-chips > .t2v-btn:is(:hover:not(:disabled), [aria-expanded='true']) { background: linear-gradient(var(--overlay-light) 0 0), var(--bg-card); }
+.mk-row > .t2v-chips > .t2v-btn:is(:hover:not(:disabled), [aria-expanded='true']) { background: linear-gradient(var(--overlay-medium) 0 0), var(--bg); }
 .mk-row > .t2v-chips > .t2v-btn[data-fixed] { padding-right: 11px; color: var(--text-muted); }
+/* 停用时只淡字,不淡底:底淡了就透出后面的对话 */
+.mk-row > .t2v-chips > .t2v-btn:disabled { opacity: 1; color: var(--text-faint); }
 .mk-kinds { display: inline-flex; flex: none; padding: 2px; }
 .mk-kinds > button {
   height: 24px; padding: 0 11px; border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-muted);
@@ -42,9 +45,11 @@
 .mk-switch[aria-checked='true'] > span { translate: 13px 0; background: var(--bg-card); }
 .mk-switch:disabled { opacity: .5; cursor: default; }
 .mk-switch:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-line); outline-offset: 1px; }
-/* 手机:跟视频单在窄列里一样高,好点 */
+/* 窄列:跟视频单在窄列里一样高 */
 @container (max-width: 520px) {
   .mk-row > .t2v-chips > .t2v-btn, .mk-verbatim { height: 34px; }
   .mk-kinds > button { height: 30px; }
 }
+/* 再窄就让不出小人的宽度:整行抬到她头顶上面(她高出卡沿 48) */
+@container (max-width: 460px) { .mk-row[data-perch] { padding-right: 0; margin-bottom: 44px; } }
 @media (prefers-reduced-motion: reduce) { .mk-switch, .mk-switch > span { transition: none; } }
