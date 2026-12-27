@@ -1464,10 +1464,29 @@ export function createStore(home) {
     await replace(owner.root, 'profile.json', JSON.stringify(data), invalidate);
     return { uid: owner.uid, revision: data.revision };
   }
-  async function list(a, profile) {
+  // The feed asks for one page of its current order. Every other caller leaves
+  // page out and gets all posts. ranked always covers the whole feed, so the
+  // reader can tell a post that is not loaded yet from one that is gone.
+  async function list(a, { profile, page, pageSize = 36, sort = 'latest' }) {
+    const paged = page !== undefined && profile === undefined;
+    check(
+      !paged ||
+        (Number.isSafeInteger(page) &&
+          page > 0 &&
+          Number.isSafeInteger(pageSize) &&
+          pageSize > 0 &&
+          ['ranked', 'following', 'latest'].includes(sort)),
+    );
     const cat = await catalogue(),
       s = await readState(a.root);
     const ranked = recommend(cat.posts, s, a.uid);
+    let posts = cat.posts;
+    if (paged) {
+      if (sort === 'ranked') posts = ranked.map((x) => x.p);
+      if (sort === 'following') posts = posts.filter((p) => s.following.includes(p.author));
+    }
+    const total = posts.length;
+    if (paged) posts = posts.slice((page - 1) * pageSize, page * pageSize);
     return {
       version,
       viewer: a.uid,
@@ -1489,7 +1508,10 @@ export function createStore(home) {
               files: p.files.length,
             }))
           : [],
-      posts: cat.posts.map((p) => item(cat, p)),
+      ...(paged
+        ? { page, pageSize, sort, total, topics: [...new Set(cat.posts.flatMap((p) => p.tags))].slice(0, 12) }
+        : {}),
+      posts: posts.map((p) => item(cat, p)),
       ranked: ranked.map((x) => x.p.id),
       reasons: Object.fromEntries(ranked.map(({ p, reason, tag }) => [p.id, { reason, tag }])),
       drafts:
@@ -1536,7 +1558,7 @@ export function createStore(home) {
     }
     if (input.op === 'list') {
       if (input.refresh) invalidate();
-      return list(await actor(input.viewer || human, false), input.profile);
+      return list(await actor(input.viewer || human, false), input);
     }
     if (input.op === 'detail') {
       const p = await find(input.target, true);

@@ -234,15 +234,27 @@ function whileReading(next) {
   if (section !== 'home' || sort !== 'ranked' || !snapshot) return next;
   const order = new Set(snapshot.ranked);
   const visible = new Set(next.ranked);
+  keepShown(next, listing().slice(0, more));
   next.ranked = [
     ...snapshot.ranked.filter((id) => visible.has(id)),
     ...next.ranked.filter((id) => !order.has(id)),
   ];
   return next;
 }
-async function pageData(args) {
+// The feed loads only the posts on screen. A lower score can move one of them
+// past that point, so keep it for as long as the feed still ranks it.
+function keepShown(next, shown) {
+  if (next.total === undefined) return;
+  const loaded = new Set(next.posts.map((p) => p.id));
+  const visible = new Set(next.ranked);
+  next.posts.push(...shown.filter((p) => visible.has(p.id) && !loaded.has(p.id)));
+}
+// The feed reads as many posts as it shows. Other sections filter or look up
+// posts here and need all of them.
+async function pageData(args, view = { section, sort, more }) {
   try {
-    return await api('list', args);
+    const paged = view.section === 'home' && args.profile === undefined;
+    return await api('list', paged ? { ...args, page: 1, pageSize: view.more, sort: view.sort } : args);
   } catch (e) {
     // A deleted author or unreadable profile must not leave the old list
     // on screen or make the previous page unreachable.
@@ -252,23 +264,38 @@ async function pageData(args) {
     return next;
   }
 }
-function adopt(next, refresh) {
-  snapshot = panel === 'detail' && !refresh ? whileReading(next) : next;
+function adopt(next, refresh, keep = panel === 'detail' && !refresh) {
+  snapshot = keep ? whileReading(next) : next;
   notifiedVersion = next.version;
   pendingUnread = undefined;
   waiting = false;
   if (mine()) layout = next.state.layout;
 }
-async function load(refresh = false) {
+async function load(refresh = false, keep) {
   const ticket = ++serial;
   const next = await pageData({ viewer, refresh, ...profileRequest() });
   if (ticket !== serial) return;
-  adopt(next, refresh);
+  adopt(next, refresh, keep);
   if (panel === 'detail') {
     const { id, reason } = detail;
     detail = { ...(await api('detail', { target: id })), reason, photo: detail.photo };
+    // A post kept from an earlier read may predate the edit or reply just made.
+    const { body, source, replies, ...latest } = detail;
+    const post = snapshot.posts.find((p) => p.id === id);
+    if (post) Object.assign(post, latest);
   }
   draw();
+}
+async function loadMore() {
+  const shown = more;
+  more += 36;
+  if (section !== 'home' || !(snapshot.total > snapshot.posts.length)) return draw();
+  try {
+    await load(false, true);
+  } catch (e) {
+    more = shown;
+    throw e;
+  }
 }
 function pressed(field, target) {
   if (field === 'subscription')
@@ -287,7 +314,9 @@ function paintToggle(b, field, target, label, key, compact) {
   else {
     b.classList.toggle('ls-mark', on);
     if (field === 'liked') {
-      const count = snapshot.posts.find((p) => p.id === target)?.likes;
+      // An open thread may be a post the feed has not loaded.
+      const count = (snapshot.posts.find((p) => p.id === target) || (detail?.id === target ? detail : null))
+        ?.likes;
       if (count) el(b, 'span', '', count);
     }
   }
@@ -367,6 +396,11 @@ async function state(field, target, value) {
   ) {
     if (!panel) return load();
     if (surface) surface.snapshot = null;
+    if (field === 'following' && snapshot.total !== undefined) {
+      const next = await pageData({ viewer });
+      if (snapshot !== current || root !== here || !here?.isConnected) return;
+      snapshot = next;
+    }
     if (field === 'less') {
       snapshot.ranked = value ? snapshot.ranked.filter((id) => id !== target) : result.ranked;
       side();
@@ -469,6 +503,11 @@ async function go(next = 'home', value = '') {
     }))
   )
     return;
+  const all =
+    snapshot?.total !== undefined && !['home', 'introductions', 'drafts'].includes(next)
+      ? await api('list', { viewer })
+      : null;
+  if (!root) return;
   panel = '';
   detail = null;
   profileTrail.length = 0;
@@ -477,7 +516,12 @@ async function go(next = 'home', value = '') {
   more = 36;
   scrollTop = 0;
   error = '';
-  if (next === 'messages' || next === 'personal') {
+  if (all) adopt(all, true);
+  else if (
+    next === 'messages' ||
+    next === 'personal' ||
+    (next === 'home' && snapshot?.total !== undefined && snapshot.sort !== sort)
+  ) {
     draw();
     return load();
   }
@@ -553,10 +597,12 @@ function side() {
     el(sidebar, 'small', 'ls-label', tr('正在关注', 'Following'));
     for (const uid of following) author(sidebar, uid, 'ls-nav');
   }
-  const topics = [...new Set([...snapshot.state.interests, ...snapshot.posts.flatMap((p) => p.tags)])].slice(
-    0,
-    12,
-  );
+  const topics = [
+    ...new Set([
+      ...snapshot.state.interests,
+      ...(snapshot.topics || snapshot.posts.flatMap((p) => p.tags)),
+    ]),
+  ].slice(0, 12);
   if (topics.length) {
     el(sidebar, 'small', 'ls-label', tr('话题', 'Topics'));
     const list = row(sidebar, 'ls-wrap');
@@ -663,7 +709,10 @@ async function returnFromProfile() {
   const prev = profileTrail.at(-1);
   if (!prev) return go();
   const here = root;
-  const next = await pageData({ viewer, ...(prev.section === 'author' ? { profile: prev.filter } : {}) });
+  const next = await pageData(
+    { viewer, ...(prev.section === 'author' ? { profile: prev.filter } : {}) },
+    prev,
+  );
   let thread = null;
   if (prev.thread) {
     try {
@@ -677,6 +726,11 @@ async function returnFromProfile() {
   profileTrail.pop();
   if (prev.ranked) {
     const visible = new Set(next.ranked);
+    const shown = new Set(prev.ranked);
+    keepShown(
+      next,
+      snapshot.posts.filter((p) => shown.has(p.id)),
+    );
     next.ranked = [...prev.ranked.filter((id) => visible.delete(id)), ...visible];
   }
   snapshot = next;
@@ -1016,16 +1070,20 @@ async function openPost(p, reply) {
     const next = await pageData(profileRequest());
     if (root !== here || !here?.isConnected) return;
     const previous = snapshot;
+    // The feed may load different posts below the fold, so compare what it shows.
+    const wall = () => (section === 'home' ? listing().slice(0, more) : snapshot.posts);
+    const before = wall();
     snapshot = whileReading(next);
+    const after = wall();
     // The read receipt and the subsequent list fetch may straddle a post,
     // edit or reaction from another window. Don't restore an obsolete wall.
     reusable =
       section !== 'history' &&
       JSON.stringify(previous.profile) === JSON.stringify(next.profile) &&
       previous.issues === next.issues &&
-      previous.posts.length === next.posts.length &&
-      previous.posts.every((post, i) => {
-        const fresh = next.posts[i];
+      before.length === after.length &&
+      before.every((post, i) => {
+        const fresh = after[i];
         return (
           post.id === fresh.id &&
           post.checksum === fresh.checksum &&
@@ -1739,6 +1797,7 @@ function feed(scroll) {
       (section === 'home' &&
         sort === 'ranked' &&
         !snapshot.posts.length &&
+        !snapshot.state.less.length &&
         !snapshot.trash?.length &&
         !snapshot.issues &&
         !snapshot.state.hideWelcome));
@@ -1843,7 +1902,7 @@ function feed(scroll) {
         tr('还没有关注的动态', 'No posts from followed authors'),
         tr('关注作者后，他们的帖子会出现在这里。', 'Follow an author to see their posts here.'),
       );
-    const first = !snapshot.posts.length && section === 'home';
+    const first = !snapshot.posts.length && !snapshot.state.less.length && section === 'home';
     empty(
       scroll,
       first ? tr('写下第一篇小洛书', 'Your first Luoshu post') : tr('这里还没有帖子', 'No posts here yet'),
@@ -1890,17 +1949,8 @@ function renderPosts(scroll, posts) {
     observer = new ResizeObserver(arrange);
     observer.observe(scroll);
   } else for (const p of posts.slice(0, more)) tile(list, p, false);
-  if (posts.length > more)
-    button(
-      scroll,
-      tr('加载更多', 'Load more'),
-      () => {
-        more += 36;
-        draw();
-      },
-      '',
-      'ls-more',
-    );
+  if (posts.length > more || (section === 'home' && snapshot.total > snapshot.posts.length))
+    button(scroll, tr('加载更多', 'Load more'), loadMore, '', 'ls-more');
 }
 // Recipients are selected explicitly. Quoted Markdown, copied names and
 // pasted @ strings are ordinary text, never delivery instructions.
@@ -3201,7 +3251,19 @@ function draw() {
           ['following', tr('关注', 'Following')],
           ['latest', tr('最新', 'Latest')],
         ],
-        (v) => {
+        async (v) => {
+          if (snapshot.total !== undefined) {
+            let next;
+            try {
+              next = await pageData({ viewer }, { section, sort: v, more: 36 });
+            } catch (e) {
+              draw();
+              throw e;
+            }
+            if (!scroll.isConnected) return;
+            adopt(next, true);
+            side();
+          }
           sort = v;
           more = 36;
           scrollTop = 0;
