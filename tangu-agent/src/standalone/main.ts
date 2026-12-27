@@ -138,9 +138,14 @@ async function main(): Promise<void> {
   const { brain, providers, readProviderBrain } = buildBrain(cfg, { managedByDesktop: hostShutdown, requireSavedProviders });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
-  const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });
+  // 缺省不等连接建好就往下走,第一轮对话取工具表时最多等一秒。TANGU_LISTEN_FIRST=0 则等首批连接都有结果再继续启动。
+  const listenFirst = process.env.TANGU_LISTEN_FIRST !== '0';
+  const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0, firstRunWaitMs: listenFirst ? 1_000 : 0 });
   enterPhase(`mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`); // 唯一全由用户配置决定的启动步骤,点名是哪几个
-  await mcp.start();
+  // start 同步登记用户配置里的名字,之后激活的插件抢不走
+  const mcpStarting = mcp.start();
+  if (listenFirst) mcpStarting.catch((e) => console.warn('[tangu] MCP 启动失败:', e?.message ?? e));
+  else await mcpStarting;
   bindPluginMcp(mcp); // 插件自带的 MCP server(manifest mcpServers)随插件启停加进 / 移出这个 manager
 
   // 外部 agent 引擎(~/.tangu/engines.json + 内置 claude-code):host-only,云端 microserver 不装配。
@@ -228,10 +233,12 @@ async function main(): Promise<void> {
     if (providers.length) {
       console.log(`[tangu] 直连 provider: ${providers.map((p) => p.providerId).join(', ')}(其余 LLM 走 Forsion 托管面)`);
     }
-    const mcpStatus = mcp.listStatus();
-    if (mcpStatus.length) {
-      console.log(`[tangu] MCP: ${mcpStatus.map((s) => `${s.name}(${s.status},${s.toolCount}工具)`).join(', ')}`);
-    }
+    void mcpStarting.then(() => {
+      const mcpStatus = mcp.listStatus();
+      if (mcpStatus.length) {
+        console.log(`[tangu] MCP: ${mcpStatus.map((s) => `${s.name}(${s.status},${s.toolCount}工具)`).join(', ')}`);
+      }
+    }, () => {});
     const engineList = engines.list();
     if (engineList.length) {
       console.log(`[tangu] 外部引擎: ${engineList.map((e) => `${e.name}(${e.id})`).join(', ')}`);

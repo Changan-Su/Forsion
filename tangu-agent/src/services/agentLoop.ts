@@ -3466,10 +3466,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // agent_config.enabledMcpServers(string[],缺省=全部已连接 server)做会话级过滤。
       // 取在门禁字段之前(11-06):MCP 缺省按需加载,下面拼「Additional Tools」目录时就要知道有哪些 MCP 工具。
       let mcpTools: Map<string, import('../mcp/toolBridge.js').LoadedMcpTool> | undefined;
-      if (deps().mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
+      const mcp = deps().mcp;
+      if (mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
         const enabledMcp = Array.isArray(agentConfig.enabledMcpServers) ? agentConfig.enabledMcpServers : undefined;
-        await deps().mcp!.reloadConfig?.();
-        const snapshot = deps().mcp!.toolsForRun(enabledMcp);
+        await mcp.waitForStartup?.(enabledMcp, ac.signal);
+        await mcp.reloadConfig?.();
+        const snapshot = mcp.toolsForRun(enabledMcp);
         if (snapshot.size) {
           mcpTools = snapshot;
           console.log(`[agent-core] run=${runId} mcp tools: ${[...snapshot.keys()].join(', ')}`);

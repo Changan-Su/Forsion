@@ -231,6 +231,7 @@ export class BackendManager {
   private lastError: string | null = null
   private logs: string[] = []
   private restartCount = 0
+  private readyAt = 0
   private stopping = false
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   /** 拉起链的代号:stop() 一律 +1,拉起链每个 await 之后核对,不一致就放弃 —— 被作废的链绝不再 spawn。 */
@@ -650,7 +651,7 @@ export class BackendManager {
       if (gen !== this.gen) return // 等待期间被 stop() 作废:子进程已归 stop() 收尾
       // 答过 /health 又在这之前退了(onExit 在 starting 期不排重启)→ 不能标 ready,按失败换端口重来
       if (ok && this.child === child && child.exitCode === null && child.signalCode === null) {
-        this.restartCount = 0
+        this.readyAt = Date.now()
         // 实际跑起来的是哪一版,以引擎自己报的为准:拉起前的判断是「启动器会挑中谁」,而启动器可能在重试之间
         // 把新版记成坏的、退回了别的。报的是自带引擎的版本 = 跑的是自带的(桌面与引擎已各自编号,别再和 App 版本比:
         // 2.13.7 带的是引擎 2.13.8,比 App 版本会把退回自带误记成「在跑热更新 2.13.8」)。
@@ -707,9 +708,10 @@ export class BackendManager {
     // 还在 spawnOnce 的就绪等待里:它自己会换端口重试。这里再排一次重启 = 两条 spawn 链并行,
     // 后起的顶掉 this.child,先起的那个成了没人管的孤儿引擎(2.11.2 反馈日志里 5 行启动对 1 行退出就是它)。
     if (this.state === 'starting') return
-    // 就绪之后又意外退出(每次就绪都会把重启额度清零,所以「能起来、一用就崩」的引擎会一直重启下去):
-    // 跑的若是热更新的那一版,同一次 App 运行里第 3 次就停用它,下面这次重启退回去。
-    if (this.overlayVersion && ++this.overlayExits >= 3) this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)
+    // 健康检查通过时 MCP 可能还在连接。稳定运行满一个健康检查周期，或实际退回另一版，才重新给重启额度。
+    if (Date.now() - this.readyAt >= HEALTH_TIMEOUT_MS) this.restartCount = 0
+    if (this.overlayVersion && ++this.overlayExits >= 3 &&
+        this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)) this.restartCount = 0
     this.scheduleRestart()
   }
 
