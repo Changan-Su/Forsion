@@ -1017,7 +1017,7 @@ export const Composer2: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[data-keep-menus]')) return
       const surface = openMenu === 'mode' ? modeFix.ref.current : openMenu === 'ctx' ? ctxPopFix.ref.current : null
-      if (!cardRef.current?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
+      if (!cardRef.current?.closest('.t2c-inner')?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
       const trigger = openMenu === 'ctx' && layout.tight ? addAnchorRef.current?.querySelector('button') : cardRef.current?.querySelector<HTMLElement>('.t2c-row button[aria-expanded="true"]')
       capsule.dismiss(); trigger?.focus({ preventScroll: true })
     }
@@ -1993,7 +1993,7 @@ export const Composer2: React.FC<{
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- addRefChips 的写入口是稳定的(useDraftField 按当前草稿键写)
 
   // 内置浏览器点选的元素(elementPick.ts):浏览器视图找到落点输入卡,把元素送到这里挂成磁贴。截图超过附件上限就只留文字。
-  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。
+  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。听整个输入区:卡上方的图片 / 视频参数也算在用这张。
   useEffect(() => {
     const card = cardRef.current
     if (!card) return
@@ -2007,9 +2007,10 @@ export const Composer2: React.FC<{
       markComposerUsed(card)
       requestAnimationFrame(() => taRef.current?.focus())
     }
-    card.addEventListener('focusin', onUse)
+    const area = card.closest<HTMLElement>('.t2c-inner') ?? card
+    area.addEventListener('focusin', onUse)
     card.addEventListener(ELEMENT_EVENT, onPick)
-    return () => { card.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
+    return () => { area.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
   }, [])
 
   const addContentReference = (ref: AddContentReference): void => {
@@ -2277,6 +2278,8 @@ export const Composer2: React.FC<{
             )}
           </div>
         )}
+        {/* 图片 / 视频参数在输入卡上方、卡的外面;参考图和首尾帧是附件,在卡里 */}
+        {mk && <MakeRow {...mk.row} off={!!disabled || carding} perched={!!perch} />}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {perch}
           {advisory}
@@ -2564,7 +2567,6 @@ export const Composer2: React.FC<{
             </div>
           )}
 
-          {mk && <MakeRow {...mk.row} off={!!disabled || carding} />}
           <ChatBoxToolbar data-compact={layout.compact || undefined} data-tight={layout.tight || undefined}>
             <AddContentMenu
               triggerRef={addAnchorRef}

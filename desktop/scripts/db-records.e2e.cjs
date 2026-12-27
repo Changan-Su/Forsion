@@ -83,10 +83,12 @@ async function untouchedCells() {
   const table = win.locator('.unified-embed .amx-db').first()
   const memo = (row) => table.locator(`[data-row="${row}"] [data-db-cell="memo"]`)
   const stored = () => disk().rows.map((row) => row.cells.memo)
-  const retype = async (type, label) => {
+  const retype = async (type, label, preview = false) => {
     await table.locator('.amx-db-thbtn').filter({ hasText: 'Memo' }).click()
     await win.locator('.amx-db-type-trigger').click()
     await win.locator('.amx-db-type-menu .amx-db-opt').filter({ hasText: new RegExp(`^${label}$`) }).click()
+    // 有格子换不过去时先列出预览,点了才换。
+    if (preview) await win.locator('.amx-db-conv-foot .btn.primary').click()
     await until(() => disk().columns.find((col) => col.id === 'memo').type === type)
     await win.keyboard.press('Escape')
     await win.locator('.amx-db-type-trigger').waitFor({ state: 'detached' })
@@ -97,7 +99,7 @@ async function untouchedCells() {
     await win.getByText('Before the database.').click()
     await memo(row).locator('.amx-db-input').waitFor({ state: 'detached' })
   }
-  await retype('number', '数字')
+  await retype('number', '数字', true)
   await leaveByClick('r1')
   await leaveByClick('r2')
   await win.screenshot({ path: path.join(shots, 'retyped-number.png') })

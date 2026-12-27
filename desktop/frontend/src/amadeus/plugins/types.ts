@@ -3736,7 +3736,7 @@ export interface PluginContext {
      *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
      *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
      *  shows one, and has them at its end again when the view is closed or hidden), `composer.make` (an array of `'picture'` and/or `'video'`:
-     *  the host draws a settings row in the input box for them, the first one being the default; what the user picks is sent with each
+     *  the host draws a settings row above the input box for them, the first one being the default; what the user picks is sent with each
      *  message and fills the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`, for the kinds whose
      *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
