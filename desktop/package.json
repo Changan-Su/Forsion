@@ -220,6 +220,7 @@
     "check:onboardinghistory": "node scripts/onboarding-history.check.cjs",
     "check:browserext": "node scripts/e2e-editor.cjs --check=browserext-settings",
     "check:synchumanrow": "node scripts/sync-human-row.check.cjs",
+    "check:syncdecide": "node scripts/sync-decide.check.cjs",
     "check:attention": "node scripts/e2e-editor.cjs --check=attention-save",
     "check:rtcorpus": "node scripts/e2e-editor.cjs --check=rtcorpus",
     "check:cjk": "node scripts/e2e-editor.cjs --check=cjk-flanking",

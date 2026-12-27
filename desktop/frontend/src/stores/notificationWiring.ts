@@ -16,11 +16,12 @@ import type { MdMark } from '@amadeus-shared/mdMarks'
 import type { SyncFeedReport } from '../../../shared/vaultSync'
 import { translate } from '../i18n'
 import { claimLegacyStopNotice, ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { newLegacyStopMemo, takeFollowed, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
 import { isFullSync } from '../sync/v2/mode'
+import type { StatusBindingExtras } from '../sync/v2/feed'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
-import { failureCodeKey, failureText } from '../sync/vaultSyncText'
+import { failureCodeKey, failureText, followedText } from '../sync/vaultSyncText'
 import { openPenzorSync, penzorSyncReady } from '../services/syncSetup'
 import { checkQuotaAlerts } from './quotaAlerts'
 import { sessionOnScreen } from './childChatStore'
@@ -151,7 +152,21 @@ export function installNotificationWiring(): void {
     }, isFullSync)
   }
   onLegacyStop()
+  // 应用内改名、云端已经自动跟过去的:只告知,点开是同步记录
+  const followedSeen = new Set<string>(), openedAt = Date.now()
+  const onFollowed = (): void => {
+    const v2 = useVaultSyncRaw.getState().v2
+    if (!v2?.decideV1) return
+    const moves = v2.bindings.flatMap((b) => (b as StatusBindingExtras).review?.decide?.followed ?? [])
+    for (const m of takeFollowed(followedSeen, moves, openedAt)) {
+      notifyApp({
+        event: 'sync.moved', level: 'success', title: translate('vsync.ntf.followed'), text: followedText(m), dedupeKey: `sync.moved:${m.id}`,
+        action: { label: translate('vsync.ntf.records'), run: () => { void import('../sync/SyncRecordList').then((x) => x.openSyncRecords()) } },
+      })
+    }
+  }
   useVaultSyncRaw.subscribe((st, prev) => {
+    if (st.v2 !== prev.v2) onFollowed()
     // A binding's first status and its retry can both arrive without a content update.
     const v2Only = st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot
     if (!v2Only || st.v2 !== prev.v2) onFeeds(v2Only)
