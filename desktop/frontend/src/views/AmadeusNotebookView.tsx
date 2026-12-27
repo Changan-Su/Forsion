@@ -2,7 +2,7 @@
  *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。
  *  `params.page` 是「打开时停在这一页」(链接预览、拆分、新窗口给的),翻过去就清掉,不然重开会一直回到它。 */
 import { useCallback, useEffect, useState } from 'react'
-import { FileDown, Notebook } from 'lucide-react'
+import { ArrowDownUp, FileDown, Notebook } from 'lucide-react'
 import { type ViewProps } from '@lcl/engine'
 import { notebookName, notebookPagePath } from '@amadeus-shared/notebook'
 import { openDrawing, openNotebook } from '../amadeusNav'
@@ -15,6 +15,7 @@ import { addPage, useNotebooks } from '@amadeus/store/notebookStore'
 import { PAPERS } from '@amadeus-shared/excalidraw/board'
 import { NotebookPages } from '@amadeus/notebook/NotebookPages'
 import { PageOverview } from '@amadeus/notebook/PageOverview'
+import { useViewSwitch } from '@amadeus/notebook/viewSwitch'
 import { askExportPdf } from '@amadeus/notebook/exportPdf'
 import { BoardHead, useBoardShell } from './boardShellHost'
 import { useVaultRelParam } from './vaultRelParam'
@@ -36,11 +37,15 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   const { t } = useI18n()
   const vault = usePageStore((s) => s.vaultRoot)
   const book = useNotebooks((s) => s.books[path])
+  const turning = useViewSwitch(path)
   // Desk 磁贴:只看上次停的那一页,要写就「在笔记本中打开」(同白板)
   const preview = leaf.params.preview === true
   const { shellHost, shell, canvas, root } = useBoardShell({
     leaf, extendView, preview,
-    rows: () => (book?.pages.length ? [{ id: 'notebook-pdf', label: t('notebook.pdf'), icon: FileDown, run: () => askExportPdf(path) }] : []),
+    rows: () => (book?.pages.length ? [
+      ...(turning.can ? [{ id: 'notebook-scroll', label: t('pageOverview.vertical'), icon: ArrowDownUp, on: turning.view === 'vertical', run: () => turning.change(turning.view === 'vertical' ? 'flip' : 'vertical') }] : []),
+      { id: 'notebook-pdf', label: t('notebook.pdf'), icon: FileDown, run: () => askExportPdf(path) },
+    ] : []),
   })
   const at = useNotebooks((s) => s.at[path])
   const asked = typeof leaf.params.page === 'string' ? leaf.params.page : ''

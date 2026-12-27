@@ -205,6 +205,43 @@ it('deleting saves a stroke that was still waiting, so undo brings it back', asy
   expect(h.disk.get(page)!.includes('"late"')).toBe(true)
 })
 
+it('collects ink a canvas still holds before a page is deleted, copied, or shown another way', async () => {
+  const two = (await s.addPage(PATH, PAPER))!
+  const page = `${DIR}/${two}`
+  await s.draw.getState().load(page, page)
+  const { appendInk, registerInkHolder } = await import('./drawingStore')
+  const held: string[] = []
+  const off = registerInkHolder(() => { for (const id of held.splice(0)) appendInk(page, [{ id, type: 'freedraw', version: 1, versionNonce: 1 }]) })
+  held.push('one')
+  const copy = (await s.duplicatePage(PATH, two))!
+  expect(h.disk.get(`${DIR}/${copy}`)).toContain('"one"')
+  held.push('two')
+  expect(await s.setNotebookView(PATH, 'vertical')).toBe(true)
+  expect(h.disk.get(page)).toContain('"two"')
+  held.push('three')
+  await (await s.removePages(PATH, [two]))!()
+  expect(h.disk.get(page)).toContain('"three"')
+  held.push('four')
+  await s.draw.getState().flushAll(true)
+  expect(h.disk.get(page)).toContain('"four"')
+  off()
+  held.push('five')
+  await s.draw.getState().flushAll(true)
+  expect(held).toEqual(['five'])
+})
+
+it('switching vaults while the last ink is being saved leaves the notebook of the same name in the new vault alone', async () => {
+  const [one] = s.pages()
+  const page = `${DIR}/${one}`
+  await s.draw.getState().load(page, page)
+  s.draw.getState().save(page, JSON.stringify({ elements: [{ id: 'late', version: 1, versionNonce: 1 }], files: {} }))
+  const text = h.disk.get(PATH)
+  const switching = s.setNotebookView(PATH, 'vertical')
+  usePageStore.getState().vaultRoot = '/other'
+  expect(await switching).toBe(false)
+  expect(h.disk.get(PATH)).toBe(text)
+})
+
 it('a page whose last strokes cannot be saved is neither deleted nor copied', async () => {
   const two = (await s.addPage(PATH, PAPER))!
   const page = `${DIR}/${two}`

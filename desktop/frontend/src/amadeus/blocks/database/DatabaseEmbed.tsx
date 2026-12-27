@@ -78,7 +78,7 @@ import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
-import { registerMessages, translate, useI18n } from '../../../i18n'
+import { registerMessages, translate, translateFor, useI18n } from '../../../i18n'
 import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
@@ -178,11 +178,12 @@ registerMessages({
   'dbembed.folderPick': { zh: '选择数据来源文件夹（行 = 该文件夹里的笔记）', en: 'Choose the source folder (each row is a note inside it)' },
   'dbembed.wholeVault': { zh: '整库', en: 'Whole vault' },
   'dbembed.rowCount': { zh: '{n} 行', en: '{n} rows' },
-  'dbembed.viewTabHint': { zh: '再次点击配置视图（改名/分组/删除）', en: 'Click again to configure this view (rename, group, delete)' },
+  'dbembed.viewTabHint': { zh: '再次点击配置视图（改名/布局/分组/删除）', en: 'Click again to configure this view (rename, layout, group, delete)' },
   'dbembed.addView': { zh: '添加视图', en: 'Add view' },
   'dbembed.filter': { zh: '筛选', en: 'Filter' },
   'dbembed.filterThisView': { zh: '筛选（本视图）', en: 'Filter (this view)' },
   'dbembed.layout': { zh: '布局', en: 'Layout' },
+  'dbembed.changeLayout': { zh: '更改布局', en: 'Change layout' },
   'dbembed.backToSettings': { zh: '返回表格设置', en: 'Back to view settings' },
   'dbembed.autoSize': { zh: '自适应', en: 'Auto size' },
   'dbembed.autoSizeOn': { zh: '自适应列宽已开启：按表头与主内容计算，副内容不参与', en: 'Auto-size is on: widths follow headers and primary content; secondary text is ignored' },
@@ -473,6 +474,22 @@ const VIEW_META: Record<DbViewType, { icon: ReactNode; labelKey: string }> = {
 }
 /** 未知视图类型(前向兼容)回退表格观感的元数据。 */
 const viewMeta = (type: string): { icon: ReactNode; labelKey: string } => VIEW_META[type as DbViewType] ?? VIEW_META.table
+/** 同一个视图能互相换的布局。表单不在内:它发布出去是问卷链接,换进换出会让发过的链接失效。 */
+const LAYOUTS = (Object.keys(VIEW_META) as DbViewType[]).filter((type) => type !== 'form')
+const canChangeLayout = (view: DbView): boolean => (LAYOUTS as string[]).includes(view.type)
+/** 换布局后的视图名:名字还是旧布局的缺省名(任一语言,可带序号)才跟着换,用户起的名字不动。 */
+const layoutName = (views: DbView[], view: DbView, type: DbViewType): string => {
+  const key = viewMeta(view.type).labelKey
+  const auto = (['zh', 'en'] as const).some((locale) => {
+    const label = translateFor(locale, key)
+    return view.name === label || (view.name.startsWith(label + ' ') && /^\d+$/.test(view.name.slice(label.length + 1)))
+  })
+  if (!auto) return view.name
+  const base = translate(VIEW_META[type].labelKey)
+  let name = base
+  for (let i = 2; (resolveViewSelector(views, name)?.id ?? view.id) !== view.id; i++) name = `${base} ${i}`
+  return name
+}
 const CHART_KIND_KEY: Record<string, string> = { bar: 'dbembed.chartKind.bar', line: 'dbembed.chartKind.line', donut: 'dbembed.chartKind.donut' }
 const CHART_AGG_KEY: Record<string, string> = { count: 'dbembed.chartAgg.count', sum: 'dbembed.chartAgg.sum', avg: 'dbembed.chartAgg.avg' }
 /** 日历可用的日期列:primitive/自定义 baseType=date,或内置 calendarDate / created(baseType=text 需点名;
@@ -569,7 +586,7 @@ function PopLayer({ children }: { children: ReactNode }): ReactNode {
 }
 
 interface Pop {
-  kind: 'options' | 'colmenu' | 'folder' | 'viewmenu' | 'addview' | 'row' | 'filters' | 'stat' | 'calendar' | 'groups' | 'fold' | 'sorts'
+  kind: 'options' | 'colmenu' | 'folder' | 'viewmenu' | 'addview' | 'row' | 'filters' | 'stat' | 'calendar' | 'groups' | 'fold' | 'sorts' | 'layout'
   colId?: string
   rowId?: string
   viewId?: string
@@ -883,8 +900,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     pickView(copy)
     setPop(null)
   }
-  const patchView = (id: string, patch: Partial<DbView>): void => {
-    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, patch) }))
+  /** rebase:冲突重放时按最新的视图列表重算 patch;缺 = 原样套上。 */
+  const patchView = (id: string, patch: Partial<DbView>, rebase?: (latest: DbView[]) => Partial<DbView>): void => {
+    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, rebase ? rebase(viewsOf(d)) : patch) }))
     const previous = views.find(v => v.id === id)
     if (!patch.name || !previous || previous.name === patch.name) return
     const updated = patchDbView(views, id, patch)
@@ -893,6 +911,18 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (!viewsLocal && vault && resolveViewSelector(views, previous.name)?.id === id) {
       void propagateDbViewRename(vault, dbPath, id, previous.name)
     }
+  }
+  /** 只换布局(和跟着它走的缺省名);筛选、排序、隐藏列和各布局自己的配置都留着,换回来照旧。 */
+  const changeLayout = (type: DbViewType): void => {
+    if (readOnly || view.type === type || !canChangeLayout(view)) return
+    const was = view.name
+    const name = layoutName(views, view, type)
+    patchView(view.id, { type, name }, (latest) => {
+      const now = latest.find((v) => v.id === view.id)
+      if (!now || now.name === was) return { type, name }
+      // 别处刚改过名:留它的名字。嵌入可能已经写成 name,记进曾用名才找得到
+      return name === was || resolveViewSelector(latest, name) ? { type } : { type, previousNames: [...(now.previousNames ?? []), name] }
+    })
   }
   const delView = (id: string): void => {
     if (readOnly) return
@@ -2269,6 +2299,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             onToggleOwnCols={draftMode ? undefined : () => toggleOwnCols(popView.id)}
             onOpenFilters={() => setPop({ kind: 'filters', x: pop.x, y: pop.y })}
             onOpenGroups={() => { pickView(popView); setPop({ kind: 'groups', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
+            onOpenLayout={readOnly || !canChangeLayout(popView) ? undefined : () => { pickView(popView); setPop({ kind: 'layout', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
             onOpenFold={() => { pickView(popView); setPop({ kind: 'fold', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
             onAutoSizingChange={setAutoSizing}
             onOpenCalendar={() => setPop({ kind: 'calendar', x: pop.x, y: pop.y })}
@@ -2279,6 +2310,21 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           />
         </PopShell>
       )}
+      {pop?.kind === 'layout' && <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
+        <button className="amx-db-opt amx-db-menu-back" onClick={() => setPop({ kind: 'viewmenu', viewId: view.id, x: pop.x, y: pop.y, anchorTop: pop.anchorTop })}>
+          {dbIcon('moveLeft')}{t('dbembed.backToSettings')}
+        </button>
+        <div className="amx-db-pop-sec">{t('dbembed.changeLayout')}</div>
+        <div className="amx-db-pop-list">
+          {LAYOUTS.map((type) => (
+            <button key={type} className="amx-db-opt" data-layout={type} aria-pressed={view.type === type} onClick={() => changeLayout(type)}>
+              <span className="amx-db-th-icon" aria-hidden>{VIEW_META[type].icon}</span>
+              {t(VIEW_META[type].labelKey)}
+              {view.type === type && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
+            </button>
+          ))}
+        </div>
+      </PopShell>}
       {pop?.kind === 'groups' && <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
         <button className="amx-db-opt amx-db-menu-back" onClick={() => setPop({ kind: 'viewmenu', viewId: view.id, x: pop.x, y: pop.y, anchorTop: pop.anchorTop })}>
           {dbIcon('moveLeft')}{t('dbembed.backToSettings')}
@@ -3738,7 +3784,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
 }
 
 /** 视图 tab 菜单:改名 + 按类型的配置(看板/表格分组列/日历日期列)+ 列显隐 + 多列排序 + 删除。 */
-function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
+function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenLayout, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
   view: DbView
   columns: DbColumn[]
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>
@@ -3760,6 +3806,8 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   /** 没给 = 这一档里每份视图本来就各有列序列宽,开关不出。 */
   onToggleOwnCols?: () => void
   onOpenFilters: () => void
+  /** 没给 = 这个视图不能换布局。 */
+  onOpenLayout?: () => void
   onOpenGroups: () => void
   onOpenFold: () => void
   onAutoSizingChange: (enabled: boolean) => void
@@ -3799,6 +3847,12 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
         onBlur={(e) => { const n = e.target.value.trim(); if (n && n !== view.name) onRename(n) }}
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
       />
+      )}
+      {onOpenLayout && (
+        <button className="amx-db-opt amx-db-layoutbtn" onClick={onOpenLayout}>
+          <span className="amx-db-th-icon" aria-hidden>{viewMeta(view.type).icon}</span>{t('dbembed.changeLayout')}
+          <span className="amx-db-opt-check">{dbIcon('submenu')}</span>
+        </button>
       )}
       {view.type !== 'combined' && <>
       {['table', 'list'].includes(view.type) && <>

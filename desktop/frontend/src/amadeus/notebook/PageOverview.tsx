@@ -1,7 +1,7 @@
 /** 笔记本的页面总览。两种摆法:电脑右栏的「页面」标签(side),手机 / 平板盖满整页(full)。
  *  点一下打开;拖动排序;每页「⋯」或右键:前后插页、复制、换纸、选择、删除(可撤销)。 */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Check, CheckSquare, Copy, FileDown, FileText, MoreHorizontal, Notebook, PanelBottomClose, PanelTopClose, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDownUp, BookOpen, Check, CheckSquare, Copy, FileDown, FileText, MoreHorizontal, Notebook, PanelBottomClose, PanelTopClose, Plus, Trash2, X } from 'lucide-react'
 import { DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
 import { openMenu, zoomOf, type SheetMenuItem } from '@lcl/engine'
@@ -13,6 +13,7 @@ import { useItemSelect } from '../../views/itemSelect'
 import { trashVaultFiles, usePageStore } from '../store/pageStore'
 import { addPage, duplicatePage, looseIn, movePages, paperOfPage, removePages, setPagePaper, takeInPage, useNotebooks } from '../store/notebookStore'
 import { useDrawStore } from '../store/drawingStore'
+import { useViewSwitch } from './viewSwitch'
 import { usePagePicture } from './pagePictures'
 import { askExportPdf } from './exportPdf'
 import './paperNames'
@@ -47,6 +48,10 @@ registerMessages({
   'pageOverview.looseHint': { zh: '这些页在本子的文件夹里，目录里没有它们。', en: "These pages are in the notebook's folder but not in its page list." },
   'pageOverview.takeIn': { zh: '放到最后', en: 'Add at the end' },
   'pageOverview.unreadable': { zh: '读不出这一页', en: 'This page cannot be read' },
+  'pageOverview.scrollMode': { zh: '笔记本滚动方式', en: 'Notebook scrolling' },
+  'pageOverview.turn': { zh: '左右翻页', en: 'Turn pages' },
+  'pageOverview.vertical': { zh: '上下滚动', en: 'Vertical scrolling' },
+  'pageOverview.deviceFixed': { zh: '这台设备固定了翻法，去设置里改', en: 'Fixed on this device. Change it in settings' },
 })
 
 const failed = (): void => { notifyApp({ text: translate('pageOverview.failed'), level: 'error', receipt: true, sticky: false }) }
@@ -106,6 +111,14 @@ export function PageOverview({ path, layout, onClose }: {
   const picked = sel.ids.filter((f) => pages.includes(f))
   // 别的页还没量到纸的比例时,照正看着的那一页摆
   const like = useDrawStore((s) => (at ? s.entries[notebookPagePath(path, at)]?.settings : undefined))
+  const turning = useViewSwitch(path)
+  const askView = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    const row = (id: 'flip' | 'vertical', label: string) => ({ id: `notebook-${id}`, label: t(label), checked: turning.view === id, disabled: turning.fixed, run: () => turning.change(id) })
+    openMenu({ x: 0, y: 0, trigger: event.currentTarget, menu: { sections: [
+      { items: [row('flip', 'pageOverview.turn'), row('vertical', 'pageOverview.vertical')] },
+      ...(turning.fixed ? [{ items: [{ id: 'notebook-device-fixed', label: t('pageOverview.deviceFixed'), run: turning.openSetting }] }] : []),
+    ] } })
+  }
 
   useLayoutEffect(() => {
     const cell = at && grid.current?.querySelector(`[data-sel-id="${CSS.escape(at)}"]`)
@@ -183,6 +196,7 @@ export function PageOverview({ path, layout, onClose }: {
         <span className="amx-pages-title">{picking ? t('pageOverview.selected', n(picked.length)) : layout === 'full' ? t('pageOverview.title') : t('pageOverview.count', n(pages.length))}</span>
         {layout === 'full' && !picking && <span className="amx-pages-n">{t('pageOverview.count', n(pages.length))}</span>}
         <span className="amx-pages-gap" />
+        {turning.can && <button type="button" className="amx-mode-btn" title={t('pageOverview.scrollMode')} aria-label={t('pageOverview.scrollMode')} onClick={askView}>{turning.view === 'vertical' ? <ArrowDownUp size={15} /> : <BookOpen size={15} />}</button>}
         <button type="button" className="amx-mode-btn" data-pages-pdf disabled={picking && !picked.length} title={picking ? t('pageOverview.pdfSome', n(picked.length)) : t('pageOverview.pdf')} aria-label={picking ? t('pageOverview.pdfSome', n(picked.length)) : t('pageOverview.pdf')}
           onClick={() => askExportPdf(path, picking || picked.length > 1 ? picked : [])}><FileDown size={15} /></button>
         {picking && <>
