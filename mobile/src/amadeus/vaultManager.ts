@@ -38,21 +38,34 @@ export class VaultManager {
     return abs
   }
 
-  private async collectFiles(pred: (name: string) => boolean): Promise<string[]> {
+  /** 从库根走一遍,收下全部文件与文件夹(相对路径,未排序)。读不了的目录跳过:它自己仍在 folders 里,里面的不列。 */
+  private async scanTree(): Promise<{ files: string[]; folders: string[] }> {
     const root = this.requireRoot()
-    const out: string[] = []
+    const files: string[] = []
+    const folders: string[] = []
     const walk = async (dir: string): Promise<void> => {
       let entries: Dirent[]
       try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         const abs = path.join(dir, e.name)
-        if (e.isDirectory()) await walk(abs)
-        else if (e.isFile() && pred(e.name)) out.push(path.relative(root, abs))
+        if (e.isDirectory()) { folders.push(path.relative(root, abs)); await walk(abs) }
+        else if (e.isFile()) files.push(path.relative(root, abs))
       }
     }
     await walk(root)
-    return out.sort()
+    return { files, folders }
+  }
+
+  private scan: ReturnType<VaultManager['scanTree']> | undefined
+  /** 一次刷新并行要笔记、文件、文件夹三份清单,同一轮微任务里发起的共用一次遍历。
+   *  遍历一开始就排好清空,清空先于任何后续的 fs 结果:等过改名、移动、删除再来要清单的,一定另走一遍。 */
+  private sharedScan(): ReturnType<VaultManager['scanTree']> {
+    if (!this.scan) {
+      this.scan = this.scanTree()
+      queueMicrotask(() => { this.scan = undefined })
+    }
+    return this.scan
   }
 
   /** 「这条路径算不算一篇笔记」的单一判据(desktop vaultManager.isPagePath 同款):白板(.excalidraw.md)与插件声明的
@@ -63,9 +76,10 @@ export class VaultManager {
     const lower = n.toLowerCase()
     return n.endsWith('.md') && !isDrawingPath(n) && !this.pluginExts().some((ext) => lower.endsWith(ext))
   }
-  async listPages(): Promise<string[]> { return this.collectFiles((n) => this.isPagePath(n)) }
+  async listPages(): Promise<string[]> { return (await this.sharedScan()).files.filter((p) => this.isPagePath(p)).sort() }
   /** 笔记以外的全部文件(附件 / .db / 白板 / 插件文件类型),给文件树用:插件文件挪出 pages 之后还得在树上看得见。 */
-  async listFiles(): Promise<string[]> { return this.collectFiles((n) => !this.isPagePath(n)) }
+  async listFiles(): Promise<string[]> { return (await this.sharedScan()).files.filter((p) => !this.isPagePath(p)).sort() }
+  async listFolders(): Promise<string[]> { return [...(await this.sharedScan()).folders].sort() }
 
   wasSelfWrite(abs: string, content: string): boolean { return this.lastWritten.get(abs) === content }
 
@@ -180,21 +194,6 @@ export class VaultManager {
       return null
     }
     return walk(root)
-  }
-
-  async listFolders(): Promise<string[]> {
-    const root = this.requireRoot()
-    const out: string[] = []
-    const walk = async (dir: string): Promise<void> => {
-      let entries: Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
-      for (const e of entries) {
-        if (e.name.startsWith('.') || e.name === 'node_modules') continue
-        if (e.isDirectory()) { const abs = path.join(dir, e.name); out.push(path.relative(root, abs)); await walk(abs) }
-      }
-    }
-    await walk(root)
-    return out.sort()
   }
 
   async listChildren(relDir: string): Promise<string[]> {

@@ -6,7 +6,8 @@
  *  · 白名单只从磁盘上的 manifest 读(`patternsFor` 由调用方按插件 id 自己定位目录),绝不信渲染层递来的清单 ——
  *    插件代码跑在渲染层主世界,能直接调这条 IPC。也因此任何插件都能冒用别的插件的 id:真正的边界是「所有已装插件
  *    声明过的域名之并」,这些域名都给用户看过。
- *  · 只走 https、只走默认端口 443,不带 userinfo;IP 字面量一律拒(白名单只收主机名)。
+ *  · ctx.net requires HTTPS on port 443. Only media reads can opt into higher ports (1024+).
+ *    All requests reject credentials in URLs and IP literals.
  *  · DNS 在**连接那一刻**解析并逐个判(guardedLookup 挂进 https.request 的 lookup):回环 / 私网 / 链路本地 / CGNAT /
  *    组播 / 保留段(v4、v6、v4 映射形)只要出现一个就整次拒 —— 先解析、再 fetch 会解析两次,中间可以被 DNS rebinding 换掉。
  *  · 重定向自己跟(最多 5 跳),每一跳重判协议 / 端口 / 白名单 / IP;换主机时摘掉 Authorization / Cookie。
@@ -135,16 +136,18 @@ const flattenHeaders = (h: Record<string, string | string[] | undefined>): Recor
   return out
 }
 
-/** 生产传输:Node https,每跳一条新连接(agent:false,不复用、不共享任何会话状态),正文按 content-encoding 解压。
- *  参数只给集成测试连本机自签证书的 TLS 服务用;生产恒用缺省(443、系统 CA、校验证书)。 */
+/** Node https: a fresh connection per hop (no shared state), bodies decoded by content-encoding, certificates checked against
+ *  the system CAs. The parameters exist for local tests only. Production uses the port in the address. */
 export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: boolean; port?: number } = {}): NetTransport {
   return (hop) => new Promise<NetHopResponse>((resolve, reject) => {
     const headers: Record<string, string> = { ...hop.headers, 'accept-encoding': hop.wholeFile ? 'identity' : 'gzip, deflate, br' }
+    // Keep the original Host when a test remaps the connection.
+    if (tls.port != null) headers.host = hop.url.host
     if (hop.body) headers['content-length'] = String(hop.body.byteLength)
     const req = https.request({
       protocol: 'https:',
       hostname: hop.url.hostname,
-      port: tls.port ?? 443,
+      port: tls.port ?? Number(hop.url.port || 443),
       path: `${hop.url.pathname}${hop.url.search}`,
       method: hop.method,
       headers,
@@ -198,12 +201,14 @@ export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: bo
 const defaultTransport = createHttpsTransport()
 
 /** URL 一跳的闸:返回规范化后的 URL(去掉主机名末尾的点)或抛 NetError。 */
-function checkUrl(raw: string | URL, patterns: HostRule): URL {
+function checkUrl(raw: string | URL, { patterns, allowMediaPorts }: Pick<FollowOptions, 'patterns' | 'allowMediaPorts'>): URL {
   let url: URL
   try { url = new URL(String(raw)) } catch { throw new NetError('net_bad_url', 'not a valid absolute URL') }
   if (url.protocol !== 'https:') throw new NetError('net_bad_url', 'only https URLs are allowed')
   if (url.username || url.password) throw new NetError('net_bad_url', 'URLs with credentials are not allowed')
-  if (url.port && url.port !== '443') throw new NetError('net_bad_url', 'only the default https port (443) is allowed')
+  if (url.port && (!allowMediaPorts || Number(url.port) < 1024)) {
+    throw new NetError('net_bad_url', allowMediaPorts ? 'media requires port 443 or a port above 1023' : 'only the default https port (443) is allowed')
+  }
   const bare = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(bare)) throw new NetError('net_blocked_address', 'IP address targets are not allowed; declare and use a host name')
   if (url.hostname.endsWith('.')) url.hostname = url.hostname.slice(0, -1)
@@ -262,6 +267,8 @@ export interface FollowOptions {
   headers: Record<string, string>
   body: Uint8Array | null
   patterns: HostRule
+  /** Only the host's media reader may opt in. */
+  allowMediaPorts?: boolean
   signal: AbortSignal
   /** DNS 闸拒过一次就置真,供 netFailure 归类。 */
   state: { blocked: boolean }
@@ -274,7 +281,7 @@ export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 're
   if (typeof o.rawUrl !== 'string' || o.rawUrl.length > 8192) throw new NetError('net_bad_url', 'url must be a string')
   const transport = deps.transport ?? defaultTransport
   const lookup = guardedLookup(deps.resolve ?? systemResolver, deps.isBlockedIp ?? isPrivateIp, o.state)
-  let url = checkUrl(o.rawUrl, o.patterns)
+  let url = checkUrl(o.rawUrl, o)
   let { method, body } = o
   const headers: Record<string, string> = { 'user-agent': deps.userAgent ?? 'Forsion', ...o.headers }
   for (let hop = 0; ; hop++) {
@@ -289,7 +296,7 @@ export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 're
     if (hop >= NET_MAX_REDIRECTS) throw new NetError('net_failed', `too many redirects (more than ${NET_MAX_REDIRECTS})`)
     let next: URL
     try { next = new URL(location, url) } catch { throw new NetError('net_bad_url', 'redirect to an invalid URL') }
-    next = checkUrl(next, o.patterns)
+    next = checkUrl(next, o)
     if (next.hostname !== url.hostname) for (const h of CREDENTIAL_HEADERS) delete headers[h]
     // fetch 同款:303 一律改 GET;301 / 302 上的 POST 改 GET。改了就丢正文与描述正文的头
     if (res.status === 303 ? method !== 'GET' && method !== 'HEAD' : (res.status === 301 || res.status === 302) && method === 'POST') {
