@@ -13,6 +13,7 @@ import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
 import { getRawSection } from '../core/config.js';
 import { modelSupportsVision } from '../llm/modelCapabilities.js';
+import { DIRECT_MARK } from '../llm/openaiCompat.js';
 import { toImageParts } from './imageAttachments.js';
 import type { ChatMessage } from '../core/types.js';
 import { PLUGIN_MODEL_PREFIX, resolvePluginModel } from '../llm/pluginModels.js';
@@ -204,14 +205,17 @@ export async function describeImages(
     throw new Error(`一次最多识别 ${MAX_IMAGES_PER_CALL} 张图(收到 ${imgs.length} 张)`);
   }
 
-  const billing = deps().billing;
-  const user = (await deps().brain.users.getUserById(opts.userId).catch(() => null))
+  const { billing, brain } = deps();
+  // A plugin can also appear in the direct model catalog. Only skip the lookup after resolution.
+  const direct = billing.localUserForDirectModels && brain.models.hasDirectModel?.(modelId)
+    ? await brain.llm.resolveModelAndKey(modelId) : undefined;
+  const user = (direct?.model[DIRECT_MARK] === true ? null : await brain.users.getUserById(opts.userId).catch(() => null))
     ?? { id: opts.userId, username: 'local' };
   const estCost = await billing.calculateCost(modelId, EST_TOKENS_PER_IMAGE * imgs.length, DESCRIBE_MAX_TOKENS);
   const pre = await billing.canConsumeTokenPoints(user.id, estCost);
   if (!pre.ok) throw new Error('token_quota_exceeded');
 
-  const { model, apiKey, baseUrl, apiModelId } = await deps().brain.llm.resolveModelAndKey(modelId);
+  const { model, apiKey, baseUrl, apiModelId } = direct ?? await brain.llm.resolveModelAndKey(modelId);
   const payload = await deps().brain.llm.buildProviderPayload({
     model,
     apiModelId,

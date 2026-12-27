@@ -26,7 +26,7 @@ async function get(path: string, query = {}, headers = {}) {
 it.each(['open', 'archived'])('shows an %s pairing letter only on the computer itself', async place => {
   h.db = new Database(':memory:');
   h.db.exec(`CREATE TABLE inbox_messages (id TEXT, user_id TEXT, title TEXT, body TEXT, title_en TEXT, body_en TEXT, sender_kind TEXT, sender_id TEXT,
-    origin_broadcast_id TEXT, thread TEXT, read_at TEXT, read_by TEXT, archived_at TEXT, deleted_at TEXT, deliver_at TEXT, attachments TEXT, expires_at TEXT,
+    origin_broadcast_id TEXT, thread TEXT, delivery TEXT, read_at TEXT, read_by TEXT, archived_at TEXT, deleted_at TEXT, deliver_at TEXT, attachments TEXT, expires_at TEXT,
     broadcast_kind TEXT, revised_at TEXT, created_at TEXT)`);
   const add = h.db.prepare('INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   const archived = place === 'archived' ? '2026-01-01 00:00:00' : null;

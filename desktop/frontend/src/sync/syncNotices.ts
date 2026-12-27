@@ -7,7 +7,7 @@
  * 远程服务那一路的通知按它的报告另弹(额度满 / 冲突副本 / 删除闸),这里跳过。
  * 状态源每秒都可能变:判定和记账放同一个纯函数,单测在 syncNotices.test.ts。
  */
-import type { SyncFailure, SyncFeedPhase, SyncFeedReport, SyncTarget } from '../../../shared/vaultSync'
+import type { FollowedMove, SyncFailure, SyncFeedPhase, SyncFeedReport, SyncTarget } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 
 export interface FeedMemo {
@@ -95,4 +95,16 @@ export async function takeLegacyStopNotice(
   if (!won) return false
   deliver(id)
   return true
+}
+
+/**
+ * 应用内改名、云端已经自动跟过去的(review.decide.followed):一次动了好几个文件才说;单个文件、用户自己点的「跟过去」只进同步记录。
+ * since = 这个窗口打开的时刻:之前就跟完的不补说。seen 由调用方留着,一处只说一次。
+ */
+export function takeFollowed(seen: Set<string>, moves: FollowedMove[], since: number): FollowedMove[] {
+  return moves.filter((m) => {
+    if (m.by !== 'app' || m.kind === 'file' || m.files <= 1 || m.at <= since || seen.has(m.id)) return false
+    seen.add(m.id)
+    return true
+  })
 }

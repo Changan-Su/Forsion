@@ -47,7 +47,7 @@ beforeEach(async () => {
   await writeConfig({ localVault: local, lastVault: local })
   const { registerIpc } = await import('./ipc')
   IPC = (await import('@amadeus-shared/ipc')).IPC
-  runtime = registerIpc(() => null)
+  runtime = registerIpc(() => true, () => null)
   await invoke(IPC.restoreVault)
   env.sent.length = 0
 })

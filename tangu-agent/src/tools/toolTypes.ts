@@ -2,6 +2,7 @@
  * 工具系统共享类型(从 registry.ts 抽出,供 toolRegistry/builtin providers/hostExec 共用,
  * 避免值模块间的循环依赖——本文件零运行时依赖)。
  */
+import type { ComposerMake } from '../contracts/composerMake.js';
 import type { DbCardParams, TableChange } from '../contracts/tableChange.js';
 import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import type { Tool } from '../core/types.js';
@@ -197,6 +198,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** Settings the composer sent with the message being answered (contracts/composerMake.ts): fill what the model leaves out. */
+  make?: ComposerMake;
   /** 有能搜图的源 → image_search 可见(run 起点定一次,见 services/imageSearch.imageSearchReady)。 */
   imageSearch?: boolean;
   /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */

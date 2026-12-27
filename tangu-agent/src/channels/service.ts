@@ -49,6 +49,8 @@ import { setPluginEnabled, setScopeSettings } from '../plugins/settingsStore.js'
 import { channelSettings, channelWorkspaceDir, saveChannelSettings } from './config.js';
 import { isPairedOwner, newPairingCode, pairingDigits, replaceOwner, type PairingCode } from './pairing.js';
 import { isGroupPeer } from './groupPeer.js';
+import { APPROVAL_CARD_MAX_PARTS, CHANNEL_APPROVAL_TIMEOUT_MS, PREVIEW_PART_MAX, inquiryAnswerFor, previewHead, splitPreview } from './cardText.js';
+import { ComputerPrompts } from './computerPrompts.js';
 import { ChannelCommandCenter, normalizeChannelText, parseChannelCommand, stopReply, type ChannelCommandRuntime, type ChannelUsage } from './commands.js';
 import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelLocale, type ChannelLocale } from './messages.js';
 import { channelApprovalLadder, tightenChannelApprovalForAgent } from './runApproval.js';
@@ -62,6 +64,8 @@ import { WorkspaceTasks } from '../workspace/tasks.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
 
+export { APPROVAL_CARD_MAX_PARTS, CHANNEL_APPROVAL_TIMEOUT_MS, PREVIEW_PART_MAX, inquiryAnswerFor, splitPreview };
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const RUN_REPLY_TIMEOUT_MS = 180_000;
 const NOTICE_INTERVAL_MS = 10 * 60_000;
@@ -73,7 +77,6 @@ const SETTLE_RETRY_MAX_MS = 60_000;
 const RECOVERED_EVENTS = new Set(['plan', 'plan_approved', 'approval_request', 'approval_result', 'inquiry_request', 'inquiry_result', 'done', 'error']);
 
 /** 通道审批无人应答的超时(之后按拒绝兑现)。hermes 5 分钟;通道消息常被手机通知延后,放宽到 10 分钟。 */
-export const CHANNEL_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 const APPROVAL_TIMEOUT_MIN = Math.round(CHANNEL_APPROVAL_TIMEOUT_MS / 60_000);
 // 给模型看的拒绝原因(英文):与「用户拒绝」区分开,模型才不会把沉默当成用户的意见。
 export const APPROVAL_TIMEOUT_REASON = `No one answered this approval request in the chat channel within ${APPROVAL_TIMEOUT_MIN} minutes, so the action was not run.`;
@@ -98,15 +101,6 @@ export function approvalTooLongReason(chars: number): string {
 const STOP_RE = /^(stop|停止|取消|中止)$/i;
 const APPROVE_RE = /^(批准|同意|确认|可以|好的?|是的?|yes|y|ok|approve|👍)$/i;
 const REJECT_RE = /^(拒绝|不同意|不行|否|不|no|n|reject)$/i;
-/**
- * 审批卡里的 preview **不截断**(批准后执行的是完整参数,旧版截到 1200 字,长命令末尾的删除 / 外传在卡上根本看不到):
- * 超过单条能放的就分条发,每条带 (i/n);超过条数上限就不在通道里批(按拒绝兑现,让用户去桌面端看全文)。
- * 每条 preview 片段 ≤ PREVIEW_PART_MAX,加上抬头 / 回复提示 / 排队提示 / 序号仍 < CHANNEL_REPLY_MAX。
- */
-export const PREVIEW_PART_MAX = 1400;
-export const APPROVAL_CARD_MAX_PARTS = 5;
-/** 超时通知 / 过长拒绝里只引开头,提醒是哪个操作(不需要全文)。 */
-const PREVIEW_HEAD_MAX = 300;
 const PLAN_MAX = 1100;
 /**
  * 询问卡里问题正文的上限(超出截断并注明去桌面端看全文,同 PLAN_MAX 的口径)。选项与回复提示**从不截**:
@@ -274,38 +268,8 @@ export function channelRunApprovalMode(settingsMode: unknown, binding: Pick<Bind
   return tightenChannelApprovalForAgent(APPROVAL_RANK[s] <= APPROVAL_RANK[b] ? s : b, agentModes);
 }
 
-/** 按行切 preview(尽量在换行处断,不拆代理对),每段 ≤ size。只切不删:各段拼回去就是原文。 */
-export function splitPreview(text: string, size = PREVIEW_PART_MAX): string[] {
-  const parts: string[] = [];
-  let rest = text;
-  while (rest.length > size) {
-    let cut = rest.lastIndexOf('\n', size);
-    if (cut < size / 2) cut = size; // 附近没有换行:硬切
-    else cut += 1; // 换行留在前一段末尾
-    const c = rest.charCodeAt(cut - 1);
-    if (c >= 0xd800 && c <= 0xdbff) cut -= 1; // 不把代理对劈成两半
-    parts.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
-  }
-  parts.push(rest);
-  return parts;
-}
-
 /** 驱动钉的 Agent(ChannelInbound.agentSlug):写法不合法当没钉。isValidSlug 只在真钉了才调。 */
 const pinnedAgent = (slug: unknown): string | undefined => (typeof slug === 'string' && slug && isValidSlug(slug) ? slug : undefined);
-
-function previewHead(text: string): string {
-  return text.length > PREVIEW_HEAD_MAX ? `${text.slice(0, PREVIEW_HEAD_MAX)}…` : text;
-}
-
-/** 询问的答复:纯序号且在范围内 → 对应选项原文;否则原样当自由文本。 */
-export function inquiryAnswerFor(answers: string[], text: string): string {
-  if (/^\d{1,2}$/.test(text)) {
-    const n = Number(text);
-    if (n >= 1 && n <= answers.length) return answers[n - 1];
-  }
-  return text;
-}
 
 /** P1 · K3:受保护路径的审批只能在电脑上批准(方案 §6.3)。通道没有语言设置 → 双语同一条。 */
 /** P1-K2:锁定时通道的回执。通道没有语言设置(引擎无 locale)→ 双语同一条。 */
@@ -396,14 +360,17 @@ export class ChannelService {
   #pairing?: PairingCode & { bindingId: string; accountId: string; attempts: number };
   /** The code that last succeeded. A driver may deliver the same message twice, and the repeat must not reach the agent. */
   #spent?: { code: string; peerId: string; until: number };
-  private ownerReminder?: { bindingId: string; reply: string; pending: () => boolean };
+  private readonly computer = new ComputerPrompts(lockedNow, REMOTE_LOCKED_CHANNEL_REPLY);
 
   hasPendingCard(accountId: string, peerId: string): boolean {
     return !!this.prompts.get(this.peerKey(accountId, peerId))?.length;
   }
 
+  /** Invalidate the computer task currently shown in this channel chat before an agent-written message arrives. */
+  dropComputerView(): void { this.computer.dropView(); }
+
   rememberNotice(bindingId: string, reply: string, pending: () => boolean): void {
-    this.ownerReminder = { bindingId, reply, pending };
+    this.computer.noticed(bindingId, reply, pending);
   }
   private refusesGroup(peerId: string): boolean { return !this.multiPeer && isGroupPeer(this.kind, peerId); }
 
@@ -450,6 +417,7 @@ export class ChannelService {
   releasePending(): void {
     this.epoch += 1;
     this.#pairing = undefined;
+    this.computer.clear();
     this.stopSettling();
     this.ledger(dropChannelReplies(this.kind)); // 还没接回来的也作废:停用过的通道重新打开后不翻旧账
     const all = [...this.prompts.values()].flat();
@@ -475,6 +443,7 @@ export class ChannelService {
   detachForExit(): void {
     this.epoch += 1;
     this.#pairing = undefined;
+    this.computer.clear();
     this.tasks.detach();
     this.stopSettling();
     for (const st of this.runs.values()) { st.ended = true; st.off(); st.sink?.close(); }
@@ -498,6 +467,7 @@ export class ChannelService {
    */
   releasePendingFor(accountId: string): void {
     if (this.#pairing?.accountId === accountId) this.#pairing = undefined;
+    this.computer.clear();
     this.accountGen.set(accountId, (this.accountGen.get(accountId) ?? 0) + 1); // 分派中途的该账号入站随之作废
     const dropped: Prompt[] = [];
     for (const [key, q] of [...this.prompts]) {
@@ -803,7 +773,6 @@ export class ChannelService {
     this.#pairing = undefined;
     this.#spent = { code: digits, peerId, until: pairing.expiresAt };
     if (replacing) {
-      this.ownerReminder = undefined;
       this.releasePendingFor(accountId);
       // Only this acknowledgement belongs to the new owner. Queued messages retain the previous generation.
       gen.accGen++;
@@ -1129,11 +1098,16 @@ export class ChannelService {
     const cmd = this.multiPeer && parsed?.name !== '/stop' ? null : parsed;
     const isVerdict = !cmd && (APPROVE_RE.test(text) || REJECT_RE.test(text));
     const head = this.prompts.get(key)?.[0];
-    const reminder = this.ownerReminder;
-    if (!head && reminder?.bindingId === binding.id) {
-      if (isVerdict && !attachments.length && reminder.pending()) return lockedNow() ? REMOTE_LOCKED_CHANNEL_REPLY : reminder.reply;
-      // Any other message moves the chat on, so a later "OK" answers the agent, not the reminder.
-      this.ownerReminder = undefined;
+    if (!this.multiPeer) {
+      const handled = this.computer.handle({
+        bindingId: binding.id, paired: isPairedOwner(this.kind, binding, false), text, hasFiles: !!(attachments.length || msg.files?.length),
+        command: !!cmd, stop: STOP_RE.test(text), casualVerdict: isVerdict, ownCard: () => !!this.prompts.get(key)?.length, gone: channelGone,
+        locale: L, send: (t) => this.send(msg.accountId, msg.peerId, t),
+      });
+      if (handled !== null) {
+        const reply = await handled;
+        return channelGone() ? '' : reply;
+      }
     }
 
     // Channel Session 关闭时不驱动 agent 会话(收件箱转发独立于此,仍可能在推送)。
@@ -1677,6 +1651,7 @@ export class ChannelService {
   // ── 卡片(审批 / 询问)队列 ──
 
   private enqueuePrompt(p: Prompt): void {
+    this.computer.dropView();
     this.expiredApprovalAt.delete(p.key); // 有新卡了:之前作废的那张不再是「批准 / 拒绝」的对象
     const q = this.prompts.get(p.key);
     if (q?.length) {

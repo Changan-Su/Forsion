@@ -43,7 +43,7 @@ export interface CloudEventsCfg {
   /** 别处删了整个文件夹(op=delete-folder)。 */
   onFolderDeleted?(path: string): void
   /** 已在此处 300ms 防抖。 */
-  onStructureChange(): void
+  onStructureChange(reason?: 'replay-gap'): void
   /** P2 presence(可选):增量事件 / 连上时的全量名册。 */
   onPresence?(p: unknown): void
   onPresenceRoster?(list: unknown): void
@@ -79,18 +79,25 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
   /** 已**收到**的最大事件序号(change.seq;hello.seq 只在没有待重放的缺口时计入)—— 重连的 since 就用它。 */
   let lastSeq: number | null = null
 
+  let gapPending = false
+  let relayDisconnected = false
   const fireStructure = (): void => {
     if (structTimer) return
     structTimer = setTimeout(() => {
       structTimer = null
       if (stopped) return
-      cfg.onStructureChange()
+      // A reset may arrive while an ordinary tree refresh is already queued.
+      const gap = gapPending
+      gapPending = false
+      if (gap) cfg.onStructureChange('replay-gap')
+      else cfg.onStructureChange()
     }, 300)
   }
 
   /** 兜底补课(重放不可用):结构刷一次 + 开着的笔记逐篇走 external-change(既有回灌通道)。 */
   const recoverGap = (): void => {
     if (stopped) return
+    gapPending = true
     fireStructure()
     for (const p of new Set([cfg.lastLoadedPage(), ...(cfg.openPages?.() ?? [])])) if (p) cfg.onPageChange(p)
   }
@@ -161,7 +168,16 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
     }
     es = src
     let opened = false
-    src.onopen = () => { if (!stopped) { opened = true; backoff = 1000 } }
+    src.onopen = () => {
+      if (stopped || es !== src) return
+      opened = true
+      backoff = 1000
+      // The desktop relay has no since parameter. Read once it is reachable again.
+      if (relayDisconnected) {
+        relayDisconnected = false
+        recoverGap()
+      }
+    }
     src.addEventListener('hello', (e) => {
       if (stopped) return
       let seq: number | null = null
@@ -215,7 +231,7 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
       if (stopped || es !== src) return
       es = null
       if (!opened) cfg.onHandshakeFailure?.()
-      if (cfg.relaySource) recoverGap()
+      if (cfg.relaySource) relayDisconnected = true
       scheduleRetry()
     }
   }

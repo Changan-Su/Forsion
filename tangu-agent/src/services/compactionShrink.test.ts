@@ -8,11 +8,12 @@ import { LlmError, type ChatMessage } from '../core/types.js';
 
 const fake = vi.hoisted(() => ({
   query: vi.fn(), resolve: vi.fn(), build: vi.fn(), stream: vi.fn(), publish: vi.fn(), cost: vi.fn(),
+  replacement: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock('../core/db.js', () => ({ query: fake.query, messageTimeOrder: (dir: string) => `timestamp ${dir}` }));
 vi.mock('./eventBus.js', () => ({ publish: fake.publish }));
 vi.mock('../seams/runtime.js', () => ({ deps: () => ({
-  brain: { llm: { resolveModelAndKey: fake.resolve, buildProviderPayload: fake.build, streamProviderCompletion: fake.stream } },
+  brain: { llm: fake.replacement ?? { resolveModelAndKey: fake.resolve, buildProviderPayload: fake.build, streamProviderCompletion: fake.stream } },
   billing: { calculateCost: fake.cost },
 }) }));
 import { compactSession, compactWorkingMessages, summarizeTopicRows, summaryMessage, tagMessageSource } from './compaction.js';
@@ -42,12 +43,13 @@ let maxChars = Infinity;
 let error = () => new LlmError(400, 'context_length_exceeded: prompt is too long');
 beforeEach(() => {
   vi.clearAllMocks();
+  fake.replacement = undefined;
   resetContextWindowStoreForTest();
   ts = 0; maxChars = Infinity;
   error = () => new LlmError(400, 'context_length_exceeded: prompt is too long');
   fake.query.mockResolvedValue([]);
   fake.cost.mockResolvedValue(0);
-  fake.resolve.mockResolvedValue({ model: { id: 'm' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' });
+  fake.resolve.mockReset().mockResolvedValue({ model: { id: 'm' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' });
   fake.build.mockImplementation(async (o) => o);
   fake.stream.mockImplementation(async ({ payload }) => {
     if (payload.messages[1].content.length > maxChars) throw error();
@@ -248,6 +250,27 @@ describe('要落库的两路(/compact、话题记忆)只缩前缀、不截工具
   }));
   const seed = (list: any[]) => fake.query.mockImplementation(async (sql: string) => (/FROM chat_messages/.test(sql) ? list : []));
   const inserted = () => fake.query.mock.calls.filter(([sql]) => String(sql).startsWith('INSERT INTO session_summaries'));
+
+  it.each(['history', 'resolve'])('/compact keeps the original adapter for every retry and batch after reload during %s', async phase => {
+    const other = { resolveModelAndKey: vi.fn(), buildProviderPayload: vi.fn(), streamProviderCompletion: vi.fn() };
+    maxChars = 70_000;
+    fake.query.mockImplementation(async (sql: string) => {
+      if (!/FROM chat_messages/.test(sql)) return [];
+      if (phase === 'history') fake.replacement = other;
+      return rows(12);
+    });
+    fake.resolve.mockImplementationOnce(async () => {
+      fake.replacement = other;
+      return { model: { id: 'm' }, apiKey: '', baseUrl: 'https://local.invalid', apiModelId: 'm' };
+    });
+    const result = await compactSession('s', 'm');
+    expect(other.resolveModelAndKey).not.toHaveBeenCalled();
+    expect(other.buildProviderPayload.mock.calls.length).toBe(0);
+    expect(other.streamProviderCompletion.mock.calls.length).toBe(0);
+    expect(result).toMatchObject({ ok: true, throughTimestamp: 1_011 });
+    expect(fake.stream.mock.calls.length).toBeGreaterThan(2);
+    expect(inserted()).toHaveLength(1);
+  });
 
   it('/compact:缩小后分批走完全部行,后面的批沿用试出来的大小,检查点落在最后一行', async () => {
     maxChars = 70_000;

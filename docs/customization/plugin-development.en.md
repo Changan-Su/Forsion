@@ -125,7 +125,7 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 
 | API | Reads | Side effects | Sandbox / stage | Managed engine? |
 |---|---|---|---|---|
-| `ctx.tangu.mountChat(el, { agent, folder, title })` | an **engine session**, one per (plugin, absolute working folder). The slot → session id map is in localStorage `tangu.pluginChats`. On mount it resumes that session; if it was deleted (404) or archived it **creates a new real session** (`FE/views/pluginChat.tsx:35-103`) | creates sessions that appear in the user's chat list; writes localStorage. **You cannot inject messages**: the handle only has `quote()` (the app-wide quote slot) and `prefill()` (the draft); the user sends. To write history use `ctx.tangu.importSessions` (capability `agentImport`), which makes separate sessions | sandbox: no engine → after 15 s `engine is not connected`. Stage with `engine: 'scripted'`: works without `folder`; sessions live in the replay engine's memory, and it does not reproduce the deleted-session recovery (an unknown id gets a 200 without a session, not a 404). With `folder` it fails (no host path) | engine: yes; managed engine: only with `folder` |
+| `ctx.tangu.mountChat(el, { agent, folder, title, mode, onSession })` | an **engine session**, one per (plugin, absolute working folder, mode). The slot → session id map is in localStorage `tangu.pluginChats`. On mount it resumes that session; if it was deleted (404) or archived it **creates a new real session** (`FE/views/pluginChat.tsx:35-103`) | creates sessions that appear in the user's chat list; writes localStorage. **You cannot inject messages**: the handle can add a quote with `quote()` (the app-wide quote slot), fill the draft with `prefill()` and start another chat with `renew()`; the user sends. To write history use `ctx.tangu.importSessions` (capability `agentImport`), which makes separate sessions | sandbox: no engine → after 15 s `engine is not connected`. Stage with `engine: 'scripted'`: works without `folder`; sessions live in the replay engine's memory, and it does not reproduce the deleted-session recovery (an unknown id gets a 200 without a session, not a 404). With `folder` it fails (no host path) | engine: yes; managed engine: only with `folder` |
 | `ctx.tangu.mountComposer` | Tangu's new-chat composer; `prefill` fills the new-chat draft only if empty (`FE/tanguProbe.ts:467-492`) | the host sends, your `draft()` is read-only | unverified | no |
 | `ctx.tangu.startChat` | host app state; opens a visible new chat; `send: true` only for an Agent your plugin seeded, otherwise it prefills (PS:3114-3143) | changes what the user sees in the main area; an allowed `send: true` sends the prompt and **starts a run** (`FE/tanguProbe.ts:405`) | `folder` dropped (see the gate) | only for `folder` |
 | `ctx.ui.mountChatBox` | with `modelPicker: false` it **still subscribes** to the host's default model and the Agent list, then ignores them: the model you get is `options.modelId ?? ''` (`FE/amadeus/plugins/chatBoxSurface.tsx:235-260`). `@page` mentions read the vault's page list | none; `onSubmit` is yours | works wherever there is a DOM | no |
@@ -150,6 +150,8 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
 | `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
+| `ctx.sites` | the main process; websites the user allowed one by one in a window of Forsion's own, kept per plugin on this computer, not synced. Needs `userSites` in the manifest; desktop only | opens the permission window and hidden pages, network requests | asks again inside the sandbox | no |
+| `ctx.ui.mountVideoPlayer` | video read by the main process, which checks the `ctx.sites` permission on every read | plays; stores no progress | asks again inside the sandbox | no |
 
 ### Identity and routes
 
@@ -486,7 +488,7 @@ When a tab goes to the background the host detaches the view's DOM from the docu
 
 To "Ask Tangu" about selected text, call `ctx.tangu.askInChat(text)` first (from 2026-11-15): the quote is attached above the composer of the native side chat, the same panel notes use for Ask Tangu, without sending it or touching the draft. Append the source yourself; write a vault file as `[[path]]` (optionally with `#page=N`). It returns `false` when this window has no side chat (detached windows, Mini, floating panels); then fall back to `file.extendView` + `mountChat` or copy to the clipboard. Older hosts lack the method: `ctx.tangu?.askInChat?.(text)`.
 
-Plugins that need a full, persistent chat inside a view (for example the right panel of a creative Space) use `ctx.tangu.mountChat`; the host pins the native chat to one session per plugin and folder, and files the Agent generates land in that folder. See [Reusable UI components](./ui-components.md).
+Plugins that need a full, persistent chat inside a view (for example the right panel of a creative Space) use `ctx.tangu.mountChat`; the host pins the native chat to one session per plugin and folder (and `mode`), and files the Agent generates land in that folder. See [Reusable UI components](./ui-components.md). To keep the chat in one of your own modes, pass `mode`; see [Chat modes](./chat-modes.en.md).
 
 A plugin that wants a "type here, send to a new Tangu chat" box, as Home has, uses `ctx.tangu.mountComposer`: the host mounts the full new-chat composer from Home (attachments, modes, projects, run location, voice and calls included), and when the user presses Send the host creates the session, switches to Tangu and sends it; the plugin can read the draft (`draft()`) but cannot change what is sent. From 2026-11-09 a plugin can put a sentence into an empty composer and focus it (`prefill(text)`); a half-written draft is left alone, and the user still presses Enter.
 
@@ -829,6 +831,61 @@ if (ctx.net?.download) {
 - Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
 
 The web and mobile versions have different CSPs; test there separately.
+
+## Websites the user adds, and playing video from them: `ctx.sites`, `ctx.ui.mountVideoPlayer` (2026-12-27+)
+
+When you know the hosts in advance, `network` is enough. A plugin whose websites are added by the user while using it (subscriptions, rules, a self-hosted service) puts `"userSites": true` in its manifest and asks for each one with `ctx.sites`. Desktop only, so check `if (ctx.sites)`.
+
+```js
+const { allowed, refused } = await ctx.sites.request([{ host: 'www.example.com', reason: 'Search and episodes' }])
+if (allowed.includes('www.example.com')) {
+  const res = await ctx.net.request('https://www.example.com/search?q=…')
+}
+```
+
+- Forsion's main process draws the permission window, out of the plugin's reach. It lists each host with your `reason` (one line, up to 80 characters), and the user can allow only some of them. Ask for up to 20 at a time.
+- Hosts already answered are not asked about again, so call `request` before every use. Closing the window is not a refusal, but the same host is not asked about again during this run; after 3 windows in a row without a yes no more open until the plugin restarts.
+- Permission is for the exact host name, not its subdomains. Once allowed, `ctx.net.request` reaches it under the rules above: https only, no private addresses, every redirect checked. A redirect to a host that was not allowed fails with `net_domain_not_declared`, and `err.host` names it so you can ask the user.
+- In Settings → Plugins → your plugin the user sees every website they answered about and can take each one back. That applies to the next request at once and cuts video that is playing. `ctx.sites.subscribe(cb)` tells you when answers change, `list()` reads them, and `forget(hosts)` gives up websites you no longer need (refusals stay).
+- Permission belongs to this plugin on this computer and is removed when the plugin is uninstalled.
+
+### Finding the video of a page: `ctx.sites.findVideo`
+
+On many websites the video address only appears after the page's scripts ran. `findVideo` opens the page in a hidden, separate browser session and reports the video addresses it asked for, playlists first:
+
+```js
+const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20000, signal })
+// { id, url, referer, kind: 'hls' | 'file' }
+```
+
+- You get addresses, never the page's content or cookies. The page starts signed out; only when the user completed an `openCheck` on that website does it use what the check left behind. It cannot open windows, download or ask for permissions, and is destroyed afterwards. As in a browser, it may load scripts and frames from other public hosts. It waits 25 seconds by default, 45 at most; 2 pages at a time per plugin.
+- On failure read `err.code`: `sites_not_allowed` (`err.hosts` are the hosts the user still has to allow), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed` (the website answered 401, 403, 429 or 503), `sites_bad_request`, `sites_unreadable` (the saved permissions cannot be read, so nothing counts as allowed), `sites_failed`.
+- When a website wants to check that a person is there, `ctx.sites.openCheck(page)` shows the page in a window. The user completes the check and closes the window, then you try again. What the check left behind is used only for this plugin's later access to that website and goes away when the plugin stops. Forsion never completes a check for the user.
+
+### Playing it: `ctx.ui.mountVideoPlayer`
+
+```js
+const player = ctx.ui.mountVideoPlayer(el, {
+  source: { found: video.id },            // or { url, referer }; the host must be allowed
+  startAt: 312,
+  next: { label: 'Next episode', run: playNext },
+  onState: ({ phase, position, duration }) => {},
+  onError: async (e) => {
+    if (e.reason === 'not-allowed') {
+      const { allowed } = await ctx.sites.request(e.hosts, { videosFrom: 'www.example.com' })
+      if (allowed.length) player.update({ source: { found: video.id }, startAt: e.position })
+    }
+  },
+})
+```
+
+- This is Forsion's own player and controls. It plays HLS (m3u8) and single files the browser supports (mp4, webm and so on). Give `el` a height.
+- The main process reads the video and sends the Referer the website's own player used. It checks permission for every address and every redirect, including the segments of a playlist.
+- Video is often stored on another host, and that host changes. Ask with `videosFrom` and the window also offers to play this website's videos from other addresses later without asking. That covers only videos `findVideo` saw on that website's pages, and a host the user refused stays refused. With `videosFrom`, every host must be one that `findVideo` or the player's `not-allowed` reported; anything else rejects with `sites_bad_request`.
+- `reason` in `onError`: `not-allowed` (see `hosts`), `expired` (the website answered 401, 403, 404 or 410; call `findVideo` again), `unsupported` (the format or its encryption), `network`. `position` is where it stopped; pass it back as `startAt`. Without `onError` the player shows the reason itself.
+- `phase` is `opening`, `playing`, `paused`, `buffering` or `ended`, reported about once a second while playing. Storing the position is up to the plugin.
+- `update({ source })` switches to another video, or retries the same one; `play()`, `pause()`, `seek(seconds)`, `state()` and `dispose()` do what they say.
+- No DRM, no downloads.
 
 ## Secrets and translation services: `ctx.secrets`, `ctx.registerTranslationEngine` (2026-11-24+)
 
@@ -2257,7 +2314,7 @@ When you subscribe to the calendar, `myCalendar` in the snapshot tells you how t
 
 ### Shared account
 
-Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens.
+Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens. `login()` resolving does not mean the user signed in: on desktop it also resolves when they close the dialog, and on mobile it resolves as soon as the dialog opens. It rejects when another sign-in, an account switch or a sign-out takes over. `subscribe` tells you when the account really changed; read `status()` then.
 
 On desktop, `request` is sent by the main process, which brings a few limits: request bodies must be JSON strings (FormData and Blob throw; use a presigned URL for large files), responses are JSON only, custom headers do not travel, each call has a 120-second cap, and DELETE sends no body. `abort` rejects at once, but a request already sent runs to completion and its result is dropped. Desktop `status()` has no `userId`. Paths are always relative to `/api`.
 

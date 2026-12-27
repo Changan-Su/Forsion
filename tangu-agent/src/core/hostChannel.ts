@@ -10,7 +10,7 @@
  * 引擎自己起的子进程默认各有各的 stdin 管道(没有 stdio:'inherit' 的服务端路径),拿不到这条。
  *
  * 消息:{"computerHistoryKey":"<64 位 hex>"} 下发电脑历史的钥匙;{"shootKey":"<64 位 hex>"} 下发开拍凭证的钥匙(contracts/shootPermit.ts);
- * {"shutdown":true} 请求关停。认不出的行忽略。
+ * {"shutdown":true} 请求关停。{"reloadProviders":"<32 位 hex>"} 请求重读渠道，stdout 只回请求号和结果。认不出的行忽略。
  */
 import { setComputerHistoryKey } from '../services/computerHistoryCrypto.js';
 import { requireShootPermits, setShootKey } from '../services/shootPermit.js';
@@ -21,7 +21,7 @@ const MAX_LINE = 16 * 1024;
 
 type Input = NodeJS.ReadableStream & { unref?: () => void; setEncoding?: (e: BufferEncoding) => unknown };
 
-export function handleHostMessage(line: string, onShutdown?: () => void): void {
+export function handleHostMessage(line: string, onShutdown?: () => void, onReloadProviders?: () => boolean): void {
   let msg: unknown;
   try { msg = JSON.parse(line); } catch { return; }
   if (!msg || typeof msg !== 'object') return;
@@ -31,10 +31,15 @@ export function handleHostMessage(line: string, onShutdown?: () => void): void {
   }
   if ('shootKey' in m && !setShootKey(m.shootKey)) console.warn('[tangu] host channel: ignored a malformed shoot key');
   if (m.shutdown === true) onShutdown?.();
+  if (onReloadProviders && typeof m.reloadProviders === 'string' && /^[0-9a-f]{32}$/.test(m.reloadProviders)) {
+    let ok = false;
+    try { ok = onReloadProviders(); } catch { /* JSON parse errors can contain credentials. */ }
+    process.stdout.write(`\nTANGU_PROVIDERS ${m.reloadProviders} ${ok ? 'ok' : 'failed'}\n`);
+  }
 }
 
 /** 启用了就开始读并返回 true。env 里的开关读完即删:引擎再起的子进程(外部 ACP 引擎、另一个 tangu)不该去读它们自己的 stdin。 */
-export function startHostChannel(input: Input = process.stdin as Input, env: NodeJS.ProcessEnv = process.env, onShutdown?: () => void): boolean {
+export function startHostChannel(input: Input = process.stdin as Input, env: NodeJS.ProcessEnv = process.env, onShutdown?: () => void, onReloadProviders?: () => boolean): boolean {
   if (env[HOST_STDIN_ENV] !== '1') return false;
   delete env[HOST_STDIN_ENV];
   requireShootPermits();
@@ -45,7 +50,7 @@ export function startHostChannel(input: Input = process.stdin as Input, env: Nod
     const lines = buf.split('\n');
     buf = lines.pop() ?? '';
     if (buf.length > MAX_LINE) buf = '';
-    for (const line of lines) if (line.trim()) handleHostMessage(line, onShutdown);
+    for (const line of lines) if (line.trim()) handleHostMessage(line, onShutdown, onReloadProviders);
   });
   input.on('error', () => { /* 主进程那头关了:钥匙已在内存里,不影响 */ });
   input.unref?.(); // 不靠 stdin 撑住事件循环(启动诊断看 beforeExit;主进程退出时管道 EOF 也不该拖住关停)

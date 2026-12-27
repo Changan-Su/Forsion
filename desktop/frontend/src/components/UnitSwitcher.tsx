@@ -258,6 +258,8 @@ export function UnitRemoteSurface(): React.ReactElement | null {
   const okUrl = useRef<string | null>(null)
   /** 保活在暗处时加载失败了:回落留到用户回到这台再做。 */
   const deferredFallback = useRef(false)
+  // 错误页也会发 did-finish-load。同一张 webview 被重新选中时保留主框架的判定。
+  const httpErr = useRef(false)
   /** 共享 Unit 唤醒中:已经自动重载了几次、从什么时候开始等、下一次重载的定时器。
    *  三样都绑在**这一张** webview 上(换 webview 才清):同一台再点一次只是换了 target 对象,webview 没换、也不会重新导航,
    *  定时器要是跟着加载事件的 effect 一起清掉,「正在唤醒」就永远停在那儿。 */
@@ -267,7 +269,8 @@ export function UnitRemoteSurface(): React.ReactElement | null {
   // 中转设备页:主进程只给**绑定过的** webview、只给那台设备自己的路径补登录头(electron/unitAuthScope.ts)。
   // 先挂一张空白页,把它的 webContentsId 和设备 id 报给主进程(主进程自己核名册),绑上了才换成真地址;
   // 重试 / 回落中转 / 换目标都是新的一张 webview,各自重新绑。局域网 / P2P / 手输地址不经这里。
-  const webKey = target ? `${target.url}#${nonce}` : ''
+  // 不同设备可能报同一个局域网地址，不能沿用上一台的页面或回落记录。
+  const webKey = target ? JSON.stringify([target.key, target.url, nonce]) : ''
   const isShared = !!target?.shared
   const needsBind = !!target?.unitId && (target.via === 'tunnel' || isShared) && !!window.tangu?.unitsBindFrame
   // 就绪状态绑在**这一张** webview 上:webKey 一变(换通路 / 重试 / 卸掉)就换一个实例记号。
@@ -312,7 +315,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     bind()
     return () => { cancelled = true; el.removeEventListener('did-attach', bind); el.removeEventListener('dom-ready', bind) }
   }, [instanceKey, needsBind]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setFail(null) }, [target?.url])
+  useEffect(() => { setFail(null) }, [instanceKey])
   // 共享过来的,但这一端没有绑定桥(主进程不给地址):直接画失败态
   useEffect(() => { if (isShared && !window.tangu?.unitsBindFrame) setFail('unreachable') }, [isShared, instanceKey])
   // 正看着(或保活着)的共享 Unit 被撤了(名册里没了 / 不能进了)→ 卸掉页面、退回这台电脑,人在里面时说一句。名册读失败不算被撤。
@@ -348,7 +351,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     useUnitRemote.setState({ target: null, active: false })
     useUnitRoster.getState().clear()
   }), [])
-  useEffect(() => { okUrl.current = null; deferredFallback.current = false }, [target?.url, nonce])
+  useEffect(() => { okUrl.current = null; deferredFallback.current = false; httpErr.current = false }, [instanceKey])
   // 人切回本机后,自己的云端 Unit 的网页还开着:离开一段时间、那边没任务在跑,就让主进程把这张网页的请求标成后台,那台才睡得了(cloudUnitIdle)。
   // 网页一直留着;回来先取消标记,再从网页里发一条普通请求把那台叫醒。
   const cloudPageUrl = target?.cloud && ready ? loadUrl : undefined
@@ -377,7 +380,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     wakeSince.current = null
   }, [instanceKey])
   // 切进来把键盘直接交给对方页面(不点一下打不了字)。
-  useEffect(() => { if (active) webRef.current?.focus() }, [active, target?.url, nonce])
+  useEffect(() => { if (active) webRef.current?.focus() }, [active, instanceKey])
   // 旧形态:点了本机 ribbon 的视图槽(视图图标 / Space)= 用户要回本机 —— Space 切换语义,自动退场。
   // 胶囊自己与尾部账号/设置不算:它们开的是浮层,盖在远程面之上,关掉还该在设备页里。
   // ⚠️ 10-02 起胶囊住进命令区,自己也在 .rb-slot 里 —— 不排除它,点胶囊想换设备就先被踢回本机(check:unitswitcher 勾选态那条)。
@@ -412,18 +415,32 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     // 同一张已经加载成功的页面,又被用户在设置页明确点了一次:地址没变、webview 不重载,等不来 did-finish-load,就地记。
     if (target.remember && target.unitId && target.via && okUrl.current === target.url) rememberVia(target.unitId, target.via)
     let failed = false
-    /** 共享 Unit 主框架这一次加载回的是错误状态码(did-frame-navigate 先于 did-finish-load 到)。 */
-    let httpErr = false
-    // 绑定之前那张空白页的加载事件不算(见上:中转设备页先挂空白页)
-    const onStart = (): void => { if (readyRef.current) failed = false }
-    // 共享过来的 Unit:主框架回 503 唤醒中 / 403 / 404 / 其它错误码时宿主自己画状态,服务端回的 JSON 不露出来
+    const current = (): boolean => readyRef.current && webRef.current === el && useUnitRemote.getState().target === target
+    const onStart = (): void => { if (current()) failed = false }
+    const connectionFailed = (): void => {
+      failed = true
+      okUrl.current = null
+      if (!useUnitRemote.getState().active) {
+        // 回落会重新激活远程面。保活页等用户回到这台时再回落。
+        deferredFallback.current = true
+        setFail('unreachable')
+        return
+      }
+      if (!fallBackToRelay(target)) setFail('unreachable')
+    }
     const onFrameNav = (e: Event): void => {
-      if (!target.shared || !readyRef.current) return
+      if (!current()) return
       const ev = e as Event & { isMainFrame?: boolean; httpResponseCode?: number; url?: string }
       if (!ev.isMainFrame || ev.url === 'about:blank') return
       const status = typeof ev.httpResponseCode === 'number' ? ev.httpResponseCode : -1
-      httpErr = status >= 400
-      if (!httpErr) { wakeTries.current = 0; wakeSince.current = null; return }
+      if (!target.shared) {
+        // 名册里的设备遇到 5xx 时复用断线处理。手输地址没有可用的中转。
+        httpErr.current = !!target.unitId && !!target.via && status >= 500 && status < 600
+        if (httpErr.current) connectionFailed()
+        return
+      }
+      httpErr.current = status >= 400
+      if (!httpErr.current) { wakeTries.current = 0; wakeSince.current = null; return }
       setFail('pending') // 先盖住:错误回包画出来之前就不让它露
       // 暂停、停用或不再归这个账号:重读目录,确认进不去就退回这台电脑(onCloudUnitRoster)
       if (target.cloud && (status === 409 || status === 403 || status === 404)) { setFail('forbidden'); void useUnitRoster.getState().refresh(); return }
@@ -445,20 +462,13 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     }
     const onFail = (e: Event): void => {
       const ev = e as Event & { errorCode?: number; isMainFrame?: boolean }
-      if (!readyRef.current || ev.isMainFrame === false || ev.errorCode === -3) return
-      failed = true
-      okUrl.current = null
-      if (!useUnitRemote.getState().active) {
-        // 保活在暗处:只记失败,不回落(回落会把远程面重新激活)。用户回到这台时再回落,见下一个 effect。
-        deferredFallback.current = true
-        setFail('unreachable')
-        return
-      }
-      if (!fallBackToRelay(target)) setFail('unreachable')
+      if (!current() || ev.isMainFrame === false || ev.errorCode === -3) return
+      connectionFailed()
     }
     const onFinish = (): void => {
-      if (failed || httpErr || !readyRef.current) return
+      if (failed || httpErr.current || !current()) return
       try { if ((el as WebviewEl & { getURL?: () => string }).getURL?.() === 'about:blank') return } catch { /* 还没挂上 */ }
+      deferredFallback.current = false
       setFail(null)
       okUrl.current = target.url
       const cur = useUnitRemote.getState().target

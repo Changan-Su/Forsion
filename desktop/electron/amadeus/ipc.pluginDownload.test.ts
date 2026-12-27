@@ -75,10 +75,10 @@ beforeEach(async () => {
   await fs.writeFile(path.join(plugin, 'main.js'), '')
   ;({ IPC } = await import('@amadeus-shared/ipc'))
   const { registerIpc } = await import('./ipc')
-  runtime = registerIpc(() => null, null, undefined, undefined, {
+  runtime = registerIpc(() => true, () => null, null, undefined, undefined, {
     commitGuard: vi.fn(), committed: vi.fn(), localMounted: vi.fn(), waitForLocalMount: () => undefined,
     blocksLocalWrite: (_root: string | null, wc?: unknown) => !!sealed && wc === sealed,
-  } as unknown as Parameters<typeof registerIpc>[4])
+  } as unknown as Parameters<typeof registerIpc>[5])
   page = new Page()
   await call(IPC.restoreVault, page)
 })

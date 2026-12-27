@@ -48,6 +48,11 @@ export interface PendingPrompt {
   /** epoch ms */
   createdAt: number;
 }
+/** What the prompt asks. Read only by the paired owner's chat (channels/computerPrompts.ts); never part of PendingPrompt, a route, a log or a tool. */
+export type PromptContent =
+  | { kind: 'approval'; tool: string; args: string; preview: string; /** Never approved from chat. */ computerOnly: boolean }
+  | { kind: 'inquiry'; question: string; options: string[] }
+  | { kind: 'plan'; plan: string; options: string[] };
 export type PromptOutcome = 'approved' | 'rejected' | 'answered' | 'expired';
 export type PromptChange =
   | { type: 'added'; rev: string; item: PendingPrompt }
@@ -59,7 +64,7 @@ const BOOT_ID = randomUUID().slice(0, 8);
 let seq = 0;
 
 interface Tracked {
-  input: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo };
+  input: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo; content?: PromptContent };
   createdAt: number;
   /** 解析完成、已发 added 的条目;未解析 = null。 */
   item: PendingPrompt | null;
@@ -136,7 +141,7 @@ async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' 
 }
 
 /** 登记一条正在等人的提示(approvals.ts / inquiries.ts 在发出请求事件之后调)。解析是异步的,完成后才发 added。 */
-export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo }): void {
+export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo; content?: PromptContent }): void {
   if (!p?.id || entries.has(p.id)) return;
   const t: Tracked = { input: p, createdAt: Date.now(), item: null, ...(isMultiAccount() ? { account: currentAccountId() } : {}) };
   entries.set(p.id, t);
@@ -169,6 +174,12 @@ export function listPrompts(): PendingPrompt[] {
   const out: PendingPrompt[] = [];
   for (const t of entries.values()) if (t.item && visible(t)) out.push({ ...t.item, remote: t.item.remote ? { ...t.item.remote } : null });
   return out.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** 还在等的那一条问的是什么。随条目一起删。 */
+export function promptContent(id: string, runId: string): PromptContent | null {
+  const t = entries.get(id);
+  return t && t.input.runId === runId && visible(t) ? t.input.content ?? null : null;
 }
 
 /** 按可见会话聚合的计数(角标用):不带任何 id / 工具名 / 内容。会话未知的条目不进聚合。 */

@@ -45,7 +45,7 @@ it('cold boot never adopts an unowned legacy cloud mirror as the local vault', a
   env.creds = {}
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  registerIpc(() => null)
+  registerIpc(() => true, () => null)
   const restored = await invoke(IPC.restoreVault)
   expect(restored.root).toBe(path.join(env.root, 'workspace', 'Amadeus'))
   expect(restored.pages).not.toContain('LegacyPrivate.md')
@@ -67,7 +67,7 @@ it('without the Extend sync factory a saved cloud root of the current account is
   await writeConfig({ lastVault: mirror, localVault: local })
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  const runtime = registerIpc(() => null) // 没递工厂 = 没装 Extend
+  const runtime = registerIpc(() => true, () => null) // 没递工厂 = 没装 Extend
   const restored = await invoke(IPC.restoreVault)
   expect(restored.root).toBe(local)
   expect(runtime.getVaultRoot()).toBe(local)

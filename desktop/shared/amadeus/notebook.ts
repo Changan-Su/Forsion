@@ -13,6 +13,7 @@
 
 const SUFFIX = /\.notebook\.md$/i
 const KEY = 'forsion-notebook'
+const VIEW_KEY = 'forsion-notebook-view'
 const PAGE_EXT = '.excalidraw.md'
 /** 整行只有一枚白板嵌入(允许列表记号、尺寸或别名)。组 1 = 引用。 */
 const PAGE_LINE = /^\s*(?:[-*+]\s+)?!\[\[([^\]|#]+?\.excalidraw(?:\.md)?)\s*(?:[|#][^\]]*)?\]\]\s*$/i
@@ -29,6 +30,8 @@ export const notebookName = (p: string): string => baseOf(p).replace(SUFFIX, '')
 export const notebookFolder = (p: string): string => slash(p).replace(/\.md$/i, '.fd')
 
 export const notebookPagePath = (notebook: string, file: string): string => `${notebookFolder(notebook)}/${file}`
+
+export type NotebookView = 'flip' | 'vertical'
 
 /** 这条路径是不是某本笔记本的页(只看直接放在页文件夹里的)。 */
 export function notebookOfPage(path: string): { notebook: string; file: string } | null {
@@ -64,6 +67,67 @@ function hasKey(text: string): boolean {
 }
 
 const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n')
+
+interface FrontmatterLine { line: string; start: number; end: number; after: number }
+const VIEW_LINE = /^(forsion-notebook-view[ \t]*:[ \t]*)(?:"([^"]*)"|([^\s#]*))(.*)$/
+function frontmatterLines(text: string): FrontmatterLine[] {
+  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/.exec(text)
+  if (!match) return []
+  const start = match.index + match[0].indexOf(match[1])
+  const lines: FrontmatterLine[] = []
+  let offset = 0
+  for (const raw of match[1].match(/[^\r\n]*(?:\r\n|\n|$)/g) ?? []) {
+    if (!raw) break
+    const line = raw.replace(/\r?\n$/, '')
+    const at = start + offset
+    const end = at + line.length
+    let after = at + raw.length
+    if (after === end) after += text.startsWith('\r\n', end) ? 2 : text.startsWith('\n', end) ? 1 : 0
+    lines.push({ line, start: at, end, after })
+    offset += raw.length
+  }
+  return lines
+}
+
+interface NotebookViewInfo { lines: FrontmatterLine[]; line: FrontmatterLine | null; raw: string | null; view: NotebookView; match: RegExpExecArray | null }
+
+function notebookViewInfo(text: string): NotebookViewInfo {
+  const lines = frontmatterLines(text)
+  const line = lines.find((entry) => VIEW_LINE.test(entry.line)) ?? null
+  const match = line && VIEW_LINE.exec(line.line)
+  const raw = line?.line ?? null
+  const value = match?.[2] ?? match?.[3]
+  return { lines, line, raw, view: value === 'vertical' ? 'vertical' : 'flip', match }
+}
+
+function insertViewLine(text: string, lines: readonly FrontmatterLine[], line: string): string {
+  const key = lines.find((entry) => /^forsion-notebook\s*:\s*1\s*$/.test(entry.line))
+  return key ? text.slice(0, key.after) + line + eolOf(text) + text.slice(key.after) : text
+}
+
+function setNotebookViewText(text: string, view: NotebookView): string {
+  const info = notebookViewInfo(text)
+  if (info.view === view) return text
+  if (info.line && info.match) {
+    const quote = info.match[2] === undefined ? '' : '"'
+    const line = `${info.match[1]}${quote}${view}${quote}${info.match[4]}`
+    return text.slice(0, info.line.start) + line + text.slice(info.line.end)
+  }
+  return insertViewLine(text, info.lines, `${VIEW_KEY}: ${view}`)
+}
+
+function applyNotebookViewLine(text: string, raw: string | null): string {
+  const info = notebookViewInfo(text)
+  if (!raw) return info.line ? text.slice(0, info.line.start) + text.slice(info.line.after) : text
+  if (info.line) return info.raw === raw ? text : text.slice(0, info.line.start) + raw + text.slice(info.line.end)
+  return insertViewLine(text, info.lines, raw)
+}
+
+/** Effective view stored in the notebook directory. Unknown or absent values use the legacy flip view. */
+export function readNotebookView(text: string): NotebookView | null {
+  if (!hasKey(text)) return null
+  return notebookViewInfo(text).view
+}
 
 /** 页序(文件名)。同一页写了两行的只算第一行。不是笔记本目录 → null。 */
 export function readNotebook(text: string): string[] | null {
@@ -119,6 +183,7 @@ export type NotebookEdit =
   | { op: 'insert'; files: readonly string[]; after?: string | null }
   | { op: 'remove'; files: readonly string[] }
   | { op: 'move'; files: readonly string[]; after?: string | null }
+  | { op: 'view'; view: NotebookView }
 
 const place = (rest: readonly string[], files: readonly string[], after: string | null | undefined): string[] => {
   const at = after === null ? 0 : rest.findIndex((f) => f.toLowerCase() === after?.toLowerCase()) + 1 || rest.length
@@ -130,6 +195,7 @@ const place = (rest: readonly string[], files: readonly string[], after: string 
 export function editNotebook(text: string, edit: NotebookEdit): string | null {
   const pages = readNotebook(text)
   if (!pages) return null
+  if (edit.op === 'view') return setNotebookViewText(text, edit.view)
   const named = new Set(edit.files.map((f) => f.toLowerCase()))
   const has = new Set(pages.map((f) => f.toLowerCase()))
   const rest = pages.filter((f) => !named.has(f.toLowerCase()))
@@ -170,10 +236,29 @@ export function mergeNotebooks(ours: string, base: string | null, theirs: string
     }
     pages.splice(at, 0, f)
   })
-  const prose = (text: string): string => text.split(/\r?\n/).filter((l) => !pageOfLine(l)).join('\n').trim()
-  const [po, pt, pb] = [prose(ours), prose(theirs), base === null ? null : prose(base)]
+  const [vo, vt, vb] = [notebookViewInfo(ours), notebookViewInfo(theirs), base === null ? null : notebookViewInfo(base)]
+  const prose = (text: string, info: NotebookViewInfo): string => {
+    const viewLines = new Set(info.lines.filter((line) => VIEW_LINE.test(line.line)).map((line) => line.line))
+    let inFrontmatter = false
+    let firstLine = true
+    return text.split(/\r?\n/).filter((line) => {
+      const plain = firstLine ? line.replace(/^\uFEFF/, '') : line
+      firstLine = false
+      if (plain === '---' && !inFrontmatter) inFrontmatter = true
+      else if (plain === '---' && inFrontmatter) inFrontmatter = false
+      return !pageOfLine(line) && !(inFrontmatter && viewLines.has(line))
+    }).join('\n').trim()
+  }
+  const [po, pt, pb] = [prose(ours, vo), prose(theirs, vt), base === null ? null : prose(base, vb!)]
   if (po !== pt && pb !== po && pb !== pt) return null
-  return withPages(po === pt || pb === pt ? ours : theirs, pages)
+  const merged = withPages(po === pt || pb === pt ? ours : theirs, pages)
+  if (merged === null) return null
+  const raw = base === null
+    ? vo.raw ?? vt.raw
+    : vo.raw !== vb!.raw && vt.raw === vb!.raw ? vo.raw
+    : vt.raw !== vb!.raw && vo.raw === vb!.raw ? vt.raw
+    : vo.raw
+  return applyNotebookViewLine(merged, raw)
 }
 
 /** 页文件夹里有、目录里没有的页(中断的加页、别处拷进来的文件)。 */

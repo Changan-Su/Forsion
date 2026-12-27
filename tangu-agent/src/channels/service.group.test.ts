@@ -693,7 +693,7 @@ describe('single-contact pairing', () => {
     sent.length = 0;
     expect(await claim()).toBe(paired);
     expect(binding().is_active).toBe(0);
-    expect((svc as any).ownerReminder).toBeUndefined();
+    expect((svc as any).computer.notice).toBeUndefined();
     expect(svc.hasPendingCard('acc', 'dm:42')).toBe(false);
     expect(state.abort).toHaveBeenCalledWith(run);
     expect(state.approve).toHaveBeenCalledWith('a', expect.objectContaining({ action: 'reject' }));

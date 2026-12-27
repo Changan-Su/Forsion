@@ -26,12 +26,8 @@ import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, 
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
 import { resolveRenderReceipt } from '../services/renderReceipts.js';
-import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
-
-/** 远端回执落到插件模式会话的 run 上:统一准入按「远端」判(拒绝原因;内置模式放行 = null)。 */
-async function remoteModeDenied(run: { session_id?: unknown }): Promise<string | null> {
-  return modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'remote');
-}
+import { remoteModeDenied } from '../services/remotePromptPolicy.js';
+import { registerPresenceSink } from '../services/presenceQuery.js';
 
 const router = Router();
 
@@ -156,6 +152,7 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     if (ended || res.writableEnded) return;
     try { res.write(s); (res as any).flush?.(); } catch { /* socket closed */ }
   };
+  const offPresence = registerPresenceSink((frame) => safeWrite(`data: ${JSON.stringify(frame)}\n\n`));
   const unsub = onPromptChange((c) => {
     safeWrite(`data: ${JSON.stringify(c.type === 'added' ? { type: 'added', rev: c.rev, item: wireOf(c.item) } : c)}\n\n`);
   });
@@ -166,6 +163,7 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     ended = true;
     unsub();
     offNotice();
+    offPresence();
     clearInterval(heartbeat);
   });
   safeWrite(': open\n\n');

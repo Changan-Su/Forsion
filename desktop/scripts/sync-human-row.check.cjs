@@ -258,4 +258,5 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+module.exports = { startServer, findChromium }
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1) })

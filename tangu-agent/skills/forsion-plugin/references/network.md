@@ -1,4 +1,4 @@
-# Network requests: CSP, CORS and ctx.net
+# Network requests: CSP, CORS, ctx.net, and websites the user adds (ctx.sites)
 
 SKILL.md, section 库内二进制资源 + 第三方库进包, has the short version: the desktop CSP blocks scripts from other sites, not requests; an https API that sends CORS headers works with plain `fetch`; one without fails because of CORS. This file is the `ctx.net` contract for the second case.
 
@@ -36,3 +36,22 @@ try {
 - At most 3 at once per plugin, 6 for all plugins; the next one rejects with `net_failed` (no `status`) → run your own queue.
 - Any non-file answer (4xx, 5xx, 204, 206) → `net_failed` with `err.status`. `contentType` is the raw header or null; use it to choose an extension before the next download, not as proof of what the bytes are.
 - Disabling the plugin or opening another vault stops its downloads.
+
+## ctx.sites and ctx.ui.mountVideoPlayer (2026-12-27+)
+
+For websites that are **not known in advance** because the user adds them (subscriptions, rules, a self-hosted service). Known hosts stay in `network`. Manifest `"userSites": true`; desktop only → `if (ctx.sites)`. Don't ship a list of video websites, and say in your own UI that the user judges whether they may use a site.
+
+```js
+const { allowed } = await ctx.sites.request([{ host: 'www.example.com', reason: 'Search and episodes' }])  // Forsion's own window; ≤ 20 hosts; exact host names
+if (allowed.length) await ctx.net.request('https://www.example.com/search?q=…')                              // allowed hosts work here
+const [v] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20_000, signal })     // { id, url, referer, kind: 'hls' | 'file' }
+const player = ctx.ui.mountVideoPlayer(el, { source: { found: v.id }, startAt: 312, onState, onError })      // give el a height
+```
+
+- `request` skips hosts already answered, so call it before every use. Three windows in a row without a yes: no more until the plugin restarts. Never loop on it.
+- A redirect to a host that was not allowed: `ctx.net.request` rejects `net_domain_not_declared` with `err.host`. Ask for that host, then retry.
+- The user takes sites back in Settings → Plugins → the plugin; it applies to the next request and cuts playing video. `subscribe(cb)` + `list()` keep your UI in step; `forget(hosts)` when the user removes a site from your plugin.
+- `findVideo` loads the page signed out (after an `openCheck` on that site: with what the check left behind) in a hidden window and reports addresses only, never content or cookies. ≤ 2 pages at a time, 25 s default, 45 s max. Codes on `err.code`: `sites_not_allowed` (`err.hosts`), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed`, `sites_bad_request`, `sites_unreadable`, `sites_failed`.
+- `sites_check_needed`: offer a button that calls `ctx.sites.openCheck(page)` (a visible window; resolves when the user closes it), then retry once. Don't try to fill captchas in.
+- Player `onError.reason`: `not-allowed` → `ctx.sites.request(e.hosts, { videosFrom: pageHost })` (only hosts reported by `findVideo` or the player; others reject `sites_bad_request`), then `player.update({ source, startAt: e.position })`; `expired` → `findVideo` again; `unsupported` / `network` → tell the user, offer the page in the browser. Without `onError` the player shows the reason.
+- `onState` reports `{ phase, position, duration }` about once a second; store the position yourself. `next: { label, run }` adds a button. `dispose()` when the view goes away. HLS and single files; no DRM, no downloads.

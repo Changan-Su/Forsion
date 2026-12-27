@@ -274,13 +274,15 @@ export function createHttpStateStore(cfg: HttpStateStoreConfig): StateStore {
 
   return {
     compaction: {
-      async latest(sessionId) {
+      async latest(sessionId, opts) {
         const key = historyKey(sessionId);
-        historyStamps.delete(key);
+        if (!opts?.preserveHistory) historyStamps.delete(key);
         const r = await reqJson<any>('GET', `/sessions/${encodeURIComponent(sessionId)}/compaction`, tokenForSession(sessionId));
         if (!r?.history) throw new Error('Gateway does not support cloud compaction');
-        if (historyStamps.size >= 1_000) historyStamps.delete(historyStamps.keys().next().value!);
-        historyStamps.set(key, { ...r.history, entries: [] });
+        if (!opts?.preserveHistory) {
+          if (historyStamps.size >= 1_000) historyStamps.delete(historyStamps.keys().next().value!);
+          historyStamps.set(key, { ...r.history, entries: [] });
+        }
         return r.checkpoint ?? null;
       },
       async persist(sessionId, summary, through) {
