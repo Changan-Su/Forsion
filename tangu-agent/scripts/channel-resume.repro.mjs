@@ -10,7 +10,8 @@
 //   noresume :SIGTERM、没有意图(不会自动续)→ 发一句「没有继续」的说明
 //   stopped  :联系人发过「停止」再重启 → 除了停止的回执,什么都不发
 //   unbound  :crash 后、起新引擎前把绑定作废 → 不发
-//   rebind   :crash,续跑那一轮还没回完时重新接入通道、换成另一个联系人认领 → 结果谁也不发
+//   rebind   :crash,续跑那一轮还没回完时重新接入通道、换成另一个联系人认领 → 任务停下,结果谁也不发
+//   takeover :同上,但不重新接入,另一个联系人直接用新配对码换成主人 → 任务停下,结果谁也不发
 //   stoplate :crash,续跑那一轮还没回完时联系人发「停止」→ 任务真停下,只有一条停止的回执
 //   locked   :crash,续跑完成、通道连上时远程访问锁着 → 不发;解锁后补发
 //   approval :crash,续跑那一轮要写一个需要批准的文件 → 卡片发到原联系人,回「批准」后收到结果
@@ -31,7 +32,7 @@ const TOKEN = 'repro-token';
 const KIND = 'fakechan';
 const PEER = 'peer-1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const ALL = ['crash', 'intent', 'queued', 'late', 'again', 'fail', 'noresume', 'stopped', 'unbound', 'rebind', 'stoplate', 'locked', 'approval'];
+const ALL = ['crash', 'intent', 'queued', 'late', 'again', 'fail', 'noresume', 'stopped', 'unbound', 'rebind', 'takeover', 'stoplate', 'locked', 'approval'];
 const scenarios = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 function startMock(kind) {
@@ -69,7 +70,7 @@ function startMock(kind) {
       if (resumed) {
         stats.resume++;
         if (kind === 'approval' && !msgs.some((m) => m.role === 'tool' && m.tool_call_id === 'call_resume')) { call('call_resume', 'write_file', { path: 'approved.txt', content: 'hi' }); return; }
-        if (kind === 'rebind' || kind === 'stoplate') held.push(() => reply('RESUMED-DONE'));
+        if (['rebind', 'takeover', 'stoplate'].includes(kind)) held.push(() => reply('RESUMED-DONE'));
         else reply('RESUMED-DONE');
         return;
       }
@@ -185,8 +186,9 @@ async function scenario(kind) {
   writeFileSync(configFile, JSON.stringify({ channels: { [KIND]: { enabled: true, modelId: 'mock/test-model', approvalMode: kind === 'approval' ? 'readonly' : 'full-auto', locale: 'zh' } } }));
   const offline = (on) => (on ? writeFileSync(join(home, 'offline'), '') : rmSync(join(home, 'offline'), { force: true }));
   const chan = writeFixture(home);
-  const pair = async (engine, peer) => {
-    const { pairing } = await api(engine, 'POST', 'connect', { showsPairingCode: true });
+  const pair = async (engine, peer, via = 'connect') => {
+    const r = await api(engine, 'POST', via, { showsPairingCode: true });
+    const pairing = r.pairing ?? r; // connect wraps the code, /pairing returns it bare
     const before = chan.sent().length;
     engine.child.send({ type: 'pair', peer, code: pairing.code });
     await waitFor(() => chan.sent().slice(before).some(m => m.peer === peer && /配对好了|Paired\./.test(m.text)), 10_000, '配对回执');
@@ -242,12 +244,12 @@ async function scenario(kind) {
       await sleep(6000);
       if (fresh().length) fails.push(`不该发却发了 ${JSON.stringify(fresh())}`);
       if (kind === 'unbound' && !runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'done')) fails.push('续跑没跑完,这条没测到东西');
-    } else if (kind === 'rebind') {
+    } else if (kind === 'rebind' || kind === 'takeover') {
       await waitFor(() => mock.stats.resume >= 1, 20_000, '续跑那一轮发出请求');
       await sleep(3000); // 等通道把它接回来
-      await pair(B, 'peer-2');
+      await pair(B, 'peer-2', kind === 'rebind' ? 'connect' : 'pairing');
       mock.release();
-      await waitFor(() => runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'done'), 20_000, '续跑完成');
+      await waitFor(() => runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'aborted'), 20_000, '续跑停下');
       await sleep(5000);
       if (fresh().some((m) => m.peer === PEER || m.text.includes('RESUMED'))) fails.push(`旧绑定的结果被发出去了 ${JSON.stringify(fresh())}`);
     } else if (kind === 'stoplate') {
