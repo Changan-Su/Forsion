@@ -225,7 +225,7 @@ async function startJob(addonId: string): Promise<void> {
 async function cancelJob(job: RebaseJobView): Promise<void> {
   const b = rebaseBridge()
   if (!b || !REBASE_ACTIVE.includes(job.phase)) return
-  if (job.sessionId && useApp.getState().runningBySession[job.sessionId]) await useApp.getState().stop(job.sessionId).catch(() => false)
+  if (job.sessionId && useApp.getState().runningBySession[job.sessionId]) await useApp.getState().stop(job.sessionId, 'automatic').catch(() => false)
   try {
     await b.dismiss(job.id)
   } catch (e) {
@@ -272,7 +272,7 @@ async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running:
     if (finishing.has(j.id)) return
     finishing.add(j.id)
     try {
-      if (j.sessionId && useApp.getState().runningBySession[j.sessionId]) await useApp.getState().stop(j.sessionId).catch(() => false)
+      if (j.sessionId && useApp.getState().runningBySession[j.sessionId]) await useApp.getState().stop(j.sessionId, 'automatic').catch(() => false)
       await b.report(j.id, { phase: 'failed', failure: { code: 'timeout' } })
     } finally { finishing.delete(j.id) }
     return

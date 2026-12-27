@@ -1,6 +1,35 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { discussProvider } from '../src/tools/builtin/discuss.js';
-import { formatConclusion } from '../src/services/discussion.js';
+import { formatConclusion, waitDiscussion } from '../src/services/discussion.js';
+import * as bus from '../src/services/eventBus.js';
+import * as store from '../src/services/runStore.js';
+import * as db from '../src/core/db.js';
+
+it('skips the subscription when the parent stops during the initial status read', async () => {
+  const ac = new AbortController();
+  const subscribe = vi.spyOn(bus, 'subscribe');
+  const run = { user_id: 'u', session_id: 's', status: 'running' };
+  vi.spyOn(store, 'getRun').mockImplementationOnce(async () => {
+    ac.abort();
+    return run as any;
+  }).mockResolvedValue({ ...run, status: 'done' } as any);
+  vi.spyOn(db, 'query').mockResolvedValue([{ content: 'saved' }]);
+  try {
+    expect(await waitDiscussion('d', 'u', ac.signal)).toBe('saved');
+    expect(subscribe).not.toHaveBeenCalled();
+  } finally { vi.restoreAllMocks(); }
+});
+
+it('keeps a failed conclusion read distinct from an empty discussion after Stop', async () => {
+  const ac = new AbortController();
+  ac.abort();
+  vi.spyOn(store, 'getRun').mockResolvedValue({ user_id: 'u', session_id: 's', status: 'aborted' } as any);
+  vi.spyOn(db, 'query').mockRejectedValueOnce(new Error('read failed')).mockResolvedValueOnce([]);
+  try {
+    await expect(waitDiscussion('d', 'u', ac.signal)).rejects.toThrow('Could not read the discussion output');
+    await expect(waitDiscussion('d', 'u', ac.signal)).resolves.toBe('(discussion aborted with no output)');
+  } finally { vi.restoreAllMocks(); }
+});
 
 const hostProfile: any = { capabilities: { hostExec: true } };
 const cloudProfile: any = { capabilities: { hostExec: false } };

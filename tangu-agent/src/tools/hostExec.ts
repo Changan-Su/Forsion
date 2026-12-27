@@ -39,7 +39,7 @@ import { amadeusVaultPath } from './builtin/amadeus.js';
 import { contentFingerprint, noteAgentWrite, noteRead, readFingerprint } from './readState.js';
 import { pageInstructionsForFile } from '../services/pageInstructions.js';
 import { imageMimeFromBytes } from '../services/imageFormat.js';
-import { fitImageForModel } from '../services/imageShrink.js';
+import { fitViewedImage } from '../services/imageShrink.js';
 import { killProcessTree } from '../utils/boundedProcess.js';
 import { adoptForegroundProcess, backgroundSlotFree, handoffMaxMs } from './processRegistry.js';
 import type { ChildProcess } from 'node:child_process';
@@ -857,11 +857,13 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         const stat = await io.stat(abs);
         if (!stat.isFile()) return 'Error: expected a regular image file.';
         if (stat.size > VIEW_IMAGE_MAX_BYTES) return 'Error: image too large (limit 5MB). Compress or crop it first.';
-        buf = await io.readFile(abs);
+        buf = await io.readFile(abs, { signal: ctx.signal });
       } catch (e: any) {
+        ctx.signal?.throwIfAborted();
         if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
         return `Error: file not found: ${rawPath}`;
       }
+      ctx.signal?.throwIfAborted();
       if (buf.length > VIEW_IMAGE_MAX_BYTES) {
         return `Error: image too large (${(buf.length / 1024 / 1024).toFixed(1)}MB, limit ${Math.round(VIEW_IMAGE_MAX_BYTES / 1024 / 1024)}MB). Compress or crop it first (e.g. with sips/ImageMagick via run_bash), then view the smaller copy.`;
       }
@@ -875,9 +877,12 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       }
       // 大图先缩再进上下文(imageShrink.ts);缩不了 / 不值得缩的照旧原样送。尺寸变了必须告诉模型:
       // 它从图上读出来的位置是缩后那张的,和原图、和别的工具自己的截图坐标都对不上。
-      const fit = fitImageForModel(buf);
+      const fit = await fitViewedImage(buf, ctx.signal);
+      ctx.signal?.throwIfAborted();
       const sent = fit ?? { buf, mime };
-      ctx.collectImage({ url: `data:${sent.mime};base64,${sent.buf.toString('base64')}`, name: path.basename(abs) });
+      const url = `data:${sent.mime};base64,${sent.buf.toString('base64')}`;
+      ctx.signal?.throwIfAborted();
+      ctx.collectImage({ url, name: path.basename(abs) });
       const resized = fit && (fit.width !== fit.fromWidth || fit.height !== fit.fromHeight)
         ? `It is ${fit.fromWidth}x${fit.fromHeight} px on disk and was downscaled to ${fit.width}x${fit.height} px for you, so positions you read off it are in the downscaled image. ` +
           'If you need finer detail than this, crop the region of interest into its own file and view that. '
