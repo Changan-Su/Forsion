@@ -9,6 +9,7 @@ import { listPrompts } from '../services/pendingPromptIndex.js';
 import { remoteLocked } from '../services/remoteLock.js';
 import { noticeReply, noticeText, selectNoticeTargets, type NoticeRequest } from './ownerNotice.js';
 import { deps } from '../seams/runtime.js';
+import { isPairedOwner } from './pairing.js';
 import { ChannelService } from './service.js';
 import { WechatChannel } from './wechat.js';
 import { TelegramChannel } from './telegram.js';
@@ -324,6 +325,9 @@ class ChannelHub {
         // 活跃绑定的账号 id:断开连接必须用它(iLink 可存多账号,runtime[0] 未必是活跃绑定那个)。
         accountId: binding?.account_id || null,
         peerBound: !!binding?.peer_id,
+        paired: isPairedOwner(kind, binding, svc.multiPeer),
+        pairingSupported: svc.pairingSupported,
+        pairingExpiresAt: svc.pairingExpiry(binding?.id),
         groupReleased,
         workspace: svc.workspaceDir(),
         // 插件通道:设置卡按它画(名称 / 提示 / 凭据字段);内置通道没有这项。

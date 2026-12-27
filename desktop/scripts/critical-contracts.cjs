@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'src/channels/service.group.test.ts',
+    'src/channels/service.group.test.ts', 'src/channels/service.multipeer.test.ts', 'src/db/migrate.standalone.test.ts',
     'src/channels/ownerNotice.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
     'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts', 'test/widgetTable.test.ts',
@@ -42,7 +42,7 @@ const suites = {
     'src/services/dmTurnGates.test.ts',
     // 私聊主对话只聊天和派活:哪些工具留下、派不了时工具照旧、调了收起的工具指到后台任务
     'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
-    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts', 'test/museQuotaPause.test.ts',
+    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts', 'test/museQuotaPause.test.ts', 'test/memoryQuotaFallback.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs', 'test/unitTestShards.test.mjs',
     'src/contracts/accountRoutes.test.ts',
     // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
@@ -60,7 +60,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
-    'frontend/src/components/ChannelsTab.test.tsx',
+    'frontend/src/services/backendService.target.test.ts', 'frontend/src/components/ChannelsTab.test.tsx', 'frontend/src/amadeus/plugins/connectChannelCtx.test.ts',
     'electron/awayReminder.test.ts', 'electron/approvalDelivery.test.ts',
     'frontend/src/media/runtime.test.ts',
     'frontend/src/media/resilience.test.ts',

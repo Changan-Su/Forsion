@@ -10,6 +10,7 @@
 - **Failed tasks and questions now show in Activity** — When a task has failed and you have not looked at it yet, or ends by asking you something, it gets a row under All and Unread in Activity. A failed task says why, for example out of quota or a network error, and a question shows the question itself. These only light a small dot on the bell; the number still counts just the approvals and question cards waiting for you. Expand Activity and click a row to read and reply on the right while the list stays put. Rows you have read fade in place, and are cleared when you change the filter or leave Activity. Chats and letters no longer drop down the list the moment you read them either. On your phone, Quick access → Activity shows a Tasks section when there are any; tap a row to open that conversation. Questions from tasks on your connected computers are listed there too.
 - **Conversations run by Claude Code, Codex and other engines** — When a reply to something you sent ends with a question, the conversation is now marked as waiting for you too.
 - **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
+- **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
 
 ## 2.15.16 (2026-12-26)
 

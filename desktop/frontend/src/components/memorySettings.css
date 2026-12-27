@@ -7,3 +7,7 @@
 }
 /* 「用的模型」行说明里的后台额度小标签:和文字同一行,别撑高行距 */
 .memory-settings .settings-control-copy .bgq-tag { vertical-align: 1px; }
+/* 模型额度用完时补的一行状态:单独一行,接在模型名下面 */
+.memory-settings .memory-model-out { display: block; margin-top: 2px; color: var(--warning); }
+/* 前面的「用的模型」是自成一块的行,零件只在同一块里画分隔线,这一条要自己补 */
+.memory-settings [data-setting-anchor="memory-fallback"] { border-top: var(--border-width) solid var(--border); }

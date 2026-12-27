@@ -481,6 +481,7 @@ export const CLASSIFICATION = {
   'POST /agent/channels/owner-notice': [D, 'only the local desktop may send an owner reminder'],
   'PUT /agent/channels/:kind/config': [D, 'channel config is local-only'],
   'POST /agent/channels/:kind/connect': [D, 'channel binding is local-only (design appendix C)'],
+  'POST /agent/channels/:kind/pairing': [D, 'only the local desktop may issue owner pairing codes'],
   'POST /agent/channels/:kind/disconnect': [D, 'channel binding is local-only'],
   'POST /agent/channels/:kind/connect-session': [D, 'channel binding is local-only (design appendix C)'],
   'POST /agent/channels/:kind/sessions/new': [D, 'channel binding is local-only (design appendix C)'],

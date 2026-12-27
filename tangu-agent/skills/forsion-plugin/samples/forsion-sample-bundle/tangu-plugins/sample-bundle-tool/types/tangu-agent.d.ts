@@ -438,7 +438,7 @@ export interface ChannelText { zh: string; en: string }
 export interface PluginChannelSpec {
   driver: ChannelDriver;
   /**
-   * 一个账号服务多个 peer:每个 peer 一条绑定 + 一个会话 + 一个工作目录。缺省 = 第一个发消息的 peer 认领,其余拒绝。
+   * 一个账号服务多个 peer:每个 peer 一条绑定 + 一个会话 + 一个工作目录。缺省 = 私聊发对 6 位配对码的 peer 成为主人，别的 peer 发对新码就换主人，其余拒绝。
    * 准入归驱动:它交上来的 peer 都会开会话。这些 peer 不是通道主人:只有 /stop 算命令,收件箱不转发。peerId ≤ 128 字符。
    * 老引擎静默忽略这个键,先判 ctx.channelCapabilities?.multiPeer。
    */
