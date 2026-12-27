@@ -19,6 +19,7 @@ import { isImageGeometryPart } from './imageAttachments.js';
 import { v4 as uuidv4 } from 'uuid';
 import { messageTimeOrder, query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
+import type { CloudBrainServices } from '../seams/cloudBrain.js';
 import { publishBackgroundUsage } from './backgroundUsage.js';
 import { withLlmRetry } from '../llm/retry.js';
 import {
@@ -612,6 +613,7 @@ function summaryModelId(ctx: SummarizeContext): string {
 
 /** 解析好的摘要目标:模型对象 + 真实窗口 + 按窗口算出的转写预算 / 输出上限。 */
 interface SummaryTarget {
+  llm: CloudBrainServices['llm'];
   modelId: string;
   model: any;
   apiKey: string;
@@ -643,17 +645,17 @@ class SummaryTruncatedError extends Error {
  * summaryMaxTokens 调大也越不过它,长会话的摘要连同推理 token 一起撞上限就只剩机械兜底(10-26 生产反馈)。
  * resolve 结束后复查取消,不再启动后续请求。
  */
-async function resolveSummaryTarget(ctx: SummarizeContext, runWindowTokens: number | undefined, signal?: AbortSignal): Promise<SummaryTarget> {
+async function resolveSummaryTarget(ctx: SummarizeContext, runWindowTokens: number | undefined, signal?: AbortSignal, llm = deps().brain.llm): Promise<SummaryTarget> {
   signal?.throwIfAborted();
   const modelId = summaryModelId(ctx);
-  const { model, apiKey, baseUrl, apiModelId } = await deps().brain.llm.resolveModelAndKey(modelId);
+  const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(modelId);
   signal?.throwIfAborted();
   const windowTokens = ctx.settings.model || !runWindowTokens ? modelContextWindow(modelId, model) : runWindowTokens;
   // 刻意不传 thresholdPercent:这里算的是摘要模型**吃得下**多少转写,不是「何时触发」。按用户的百分比收紧只会让
   // 转写从最旧处多丢内容(老会话首次越线时上下文可以远超那条线),换不来任何东西。
   const threshold = compactionThreshold(windowTokens, ctx.settings.reserveTokens);
   const maxTokens = Math.max(256, Math.min(ctx.settings.summaryMaxTokens, Math.floor(windowTokens / 4)));
-  return withMaxTokens({ modelId, model, apiKey, baseUrl, apiModelId, windowTokens, threshold, budgetTokens: 0, maxTokens }, maxTokens);
+  return withMaxTokens({ llm, modelId, model, apiKey, baseUrl, apiModelId, windowTokens, threshold, budgetTokens: 0, maxTokens }, maxTokens);
 }
 
 function withMaxTokens(target: SummaryTarget, maxTokens: number): SummaryTarget {
@@ -847,7 +849,7 @@ async function summarizeMessages(state: SummaryState, msgs: ChatMessage[], ctx: 
 async function summarizeWith(target: SummaryTarget, transcript: string, incremental: boolean, ctx: SummarizeContext, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   const thinking = ctx.settings.thinking === 'inherit' ? ctx.runThinking : ctx.settings.thinking;
-  const payload = await deps().brain.llm.buildProviderPayload({
+  const payload = await target.llm.buildProviderPayload({
     model: target.model, apiModelId: target.apiModelId,
     messages: [
       { role: 'system', content: compactSystemPrompt(incremental, ctx.settings, ctx.focus) },
@@ -864,7 +866,7 @@ async function summarizeWith(target: SummaryTarget, transcript: string, incremen
     async () => {
       if (ctx.beforeRequest) await ctx.beforeRequest(target.model, signal);
       signal?.throwIfAborted();
-      return deps().brain.llm.streamProviderCompletion({ apiKey: target.apiKey, baseUrl: target.baseUrl, payload, signal });
+      return target.llm.streamProviderCompletion({ apiKey: target.apiKey, baseUrl: target.baseUrl, payload, signal });
     },
     undefined, signal,
   );
@@ -1081,6 +1083,8 @@ export async function compactSession(
 ): Promise<CompactResultPersisted> {
   signal?.throwIfAborted();
   if (!sessionId || !modelId) return { ok: false, reason: 'missing session or model' };
+  // Channel commands can run outside an HTTP request or run. Pin the adapter before reading history.
+  const llm = deps().brain.llm;
   const settings = opts.settings ?? DEFAULT_COMPACTION_SETTINGS;
   const revision = historyRevision(sessionId); // 摘要期间历史被删改 → 落库前复核,丢弃陈旧结果
   // Capture the remote history fingerprint before loading/summarizing its rows.
@@ -1157,7 +1161,7 @@ export async function compactSession(
 
   let summary = '';
   try {
-    const state = summaryState(await resolveSummaryTarget(ctx, undefined, signal));
+    const state = summaryState(await resolveSummaryTarget(ctx, undefined, signal, llm));
     // Stage batches in memory. A later failure, cancellation or edit invalidates
     // the whole candidate, including the file list and same-ms peer set.
     let remaining = messages;
