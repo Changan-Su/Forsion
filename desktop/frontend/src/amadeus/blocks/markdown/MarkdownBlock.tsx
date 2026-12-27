@@ -20,6 +20,8 @@ import { requestLink } from '@amadeus/lib/linkRequest'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Editor,
+  EditorStateReady,
+  ParserReady,
   commandsCtx,
   defaultValueCtx,
   editorViewCtx,
@@ -717,6 +719,7 @@ export function MilkdownInner({
   const wikiOpenRef = useRef(false)
   const mentionOpenRef = useRef(false)
   const [loading, getInstance] = useInstance()
+  const parsedAt = useRef<number | undefined>(undefined)
   const ps = useScopedPageStore() // 本面板那份文档 store(撤销/重做、库存订阅都必须对着自己那篇)
 
   /** 用 Milkdown 自己的序列化器把任意节点转成 markdown(自定义 mark / 待办 attrs 一并认)。 */
@@ -1167,8 +1170,19 @@ export function MilkdownInner({
       return true
     }
 
-    const editor = Editor.make()
+    return Editor.make()
       .config((ctx) => {
+        if (unified && switchTiming) {
+          // Observe Milkdown's existing signals without making creation wait for the probe.
+          void (async () => {
+            try {
+              await ctx.wait(ParserReady)
+              markNoteSwitchTiming(switchTiming, 'editorConstructed')
+              await ctx.wait(EditorStateReady)
+              parsedAt.current = switchTiming.now()
+            } catch { /* Leave unavailable timestamps unset. */ }
+          })()
+        }
         ctx.set(rootCtx, root)
         ctx.set(defaultValueCtx, initial)
         ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -1424,8 +1438,6 @@ export function MilkdownInner({
       // ProseMirror 按注册序问 handleKeyDown/handleTextInput,内置行为先说了算,插件只捡没人处理的。
       .use(pluginEditorExtensions('normal', { pagePath: () => pagePathRef.current }))
       .use(extraPlugins ?? [])
-    if (unified) markNoteSwitchTiming(switchTiming, 'editorConstructed')
-    return editor
   }, [])
 
   // slash 选中 → 由外部(applySlash)驱动编辑器:consume 消费触发 '/',transform 原地转换。
@@ -1458,11 +1470,14 @@ export function MilkdownInner({
   }, [slashOpsRef, getInstance])
 
   useLayoutEffect(() => {
-    if (!unified || loading) return
-    markNoteSwitchTiming(switchTiming, 'bodyParsed')
-    const frame = requestAnimationFrame(() => markNoteSwitchTiming(switchTiming, 'firstPaint'))
-    return () => cancelAnimationFrame(frame)
-  }, [loading, switchTiming, unified])
+    // State is ready before view creation. Publish its time only on success, since rejection also clears loading.
+    if (!unified || !switchTiming || loading || !getInstance()) return
+    if (parsedAt.current != null) markNoteSwitchTiming(switchTiming, 'bodyParsed', parsedAt.current)
+    try {
+      const frame = requestAnimationFrame(() => markNoteSwitchTiming(switchTiming, 'firstPaint'))
+      return () => { try { cancelAnimationFrame(frame) } catch { /* best effort */ } }
+    } catch { /* The frame timestamp stays unknown. */ }
+  }, [getInstance, loading, switchTiming, unified])
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {

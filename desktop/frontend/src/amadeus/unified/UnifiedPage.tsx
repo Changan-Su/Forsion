@@ -143,7 +143,7 @@ import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
 import { claimMoveHandoff, hasMoveHandoff, registerMoveHandoff, type MoveHandoff, type MoveSnapshot } from './moveHandoff'
-import { beginNoteSwitchTiming, markNoteSwitchTiming, type NoteSwitchTiming } from './noteSwitchTiming'
+import { markNoteSwitchTiming, type NoteSwitchTiming } from './noteSwitchTiming'
 
 registerMessages({
   'selbar.speakFailedNote': { zh: '朗读没有完成：{e}', en: 'Read aloud did not finish: {e}' },
@@ -1396,11 +1396,6 @@ function mainCardTitle(path: string): string | null {
 export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): ReactElement | null {
   const root = useScopedPageStore().getState().vaultRoot
   const scope = useContext(PageScopeCtx)
-  const switchTimingRef = useRef<NoteSwitchTiming | null>(null)
-  if (!switchTimingRef.current || switchTimingRef.current.path !== props.path) {
-    switchTimingRef.current = beginNoteSwitchTiming(props.path)
-  }
-  const switchTiming = switchTimingRef.current!
   const [needsHandoff] = useState(() => !props.readOnly && hasMoveHandoff(root, scope, props.path))
   const [prepared, setPrepared] = useState<{ initial: string; diskRaw: string; inheritedMove: boolean; moveCaret?: MoveSnapshot['caret'] } | null>(null)
   const preparedRef = useRef<typeof prepared>(null)
@@ -1416,9 +1411,7 @@ export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): Reac
     setPrepared(next)
   }, [needsHandoff, prepared, props, root, scope])
   if (needsHandoff && !prepared) return null
-  // `initial` and `diskRaw` only arrive after the route has finished its file read.
-  markNoteSwitchTiming(switchTiming, 'routeRead')
-  return <UnifiedPageInner {...props} {...prepared} switchTiming={switchTiming} />
+  return <UnifiedPageInner {...props} {...prepared} />
 }
 
 function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret, switchTiming }: {
@@ -3318,7 +3311,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
 
   // 外部回灌:等静默 → 重读 → fm 换状态 + 正文同实例最小差异。回灌期间冻结保存。
   useEffect(() => {
-    const reconcile = async (): Promise<void> => {
+    switchTiming?.commit()
+    const reconcile = async (mountTiming?: NoteSwitchTiming): Promise<void> => {
       pipe.reconcileBusy++
       try {
         await awaitTypingQuiet()
@@ -3330,7 +3324,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         try {
           rawDisk = await amadeus.readTextFile(path)
         } finally {
-          markNoteSwitchTiming(switchTiming, 'secondRead')
+          if (mountTiming) markNoteSwitchTiming(mountTiming, 'secondRead')
         }
         if (rawDisk == null || pipe.dead || pipe.retired) return // 读失败/已卸载:保持现状,绝不清空
         const read = fromDisk(rawDisk) // D-19:内存一律 LF,行尾跟盘上走
@@ -3407,7 +3401,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     })
     // 路由读文件 → 本效应装订阅之间有一扇空窗(Codex P1):装完补读一次,
     // 空窗里若有外部写入,走同一条回灌路径;无变化则 raw===lastSaved 直接返回。
-    void reconcile()
+    void reconcile(switchTiming)
     return () => {
       reconcileRef.current = null
       off?.()

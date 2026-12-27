@@ -10,15 +10,15 @@ import {
 
 afterEach(() => clearRecentNoteSwitchTimings())
 
-function markAll(timing: ReturnType<typeof createNoteSwitchTiming>): void {
-  for (const stage of NOTE_SWITCH_STAGES.slice(1)) markNoteSwitchTiming(timing, stage)
-}
-
 describe('note switch timing', () => {
   it('records each phase once, in order, and reports segment milliseconds', () => {
     let now = 100
     const timing = createNoteSwitchTiming('Notes.md', () => now)
     now = 108; markNoteSwitchTiming(timing, 'routeRead')
+    expect(getRecentNoteSwitchTimings()).toEqual([])
+    timing.commit()
+    timing.commit()
+    expect(getRecentNoteSwitchTimings()).toHaveLength(1)
     now = 116; markNoteSwitchTiming(timing, 'editorConstructed')
     now = 141; markNoteSwitchTiming(timing, 'bodyParsed')
     now = 158; markNoteSwitchTiming(timing, 'firstPaint')
@@ -31,19 +31,11 @@ describe('note switch timing', () => {
     expect(sample.segments).toEqual({ routeRead: 8, editorConstructed: 8, bodyParsed: 25, firstPaint: 17, secondRead: 13 })
   })
 
-  it('keeps one group for each of three switches and exposes it to developer tools', () => {
-    for (const path of ['Notes.md', 'Work.md', 'Notes.md']) {
-      const timing = createNoteSwitchTiming(path, (() => {
-        let n = 0
-        return () => ++n
-      })())
-      markAll(timing)
-    }
-
-    const samples = getRecentNoteSwitchTimings(3)
-    expect(samples).toHaveLength(3)
-    expect(samples.map((sample) => sample.path)).toEqual(['Notes.md', 'Work.md', 'Notes.md'])
-    expect((window as unknown as { __amadeusNoteSwitchTimings: () => unknown }).__amadeusNoteSwitchTimings()).toEqual(samples)
+  it('keeps only the last eight committed samples', () => {
+    for (let i = 0; i < 9; i++) createNoteSwitchTiming(`Notes-${i}.md`).commit()
+    expect(getRecentNoteSwitchTimings()).toHaveLength(8)
+    expect(getRecentNoteSwitchTimings()[0].path).toBe('Notes-1.md')
+    expect(getRecentNoteSwitchTimings(1)[0].path).toBe('Notes-8.md')
   })
 
   it('swallows a timing failure without affecting the switch caller', () => {

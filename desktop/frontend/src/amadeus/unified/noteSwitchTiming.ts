@@ -17,57 +17,55 @@ export type NoteSwitchTimingSnapshot = {
 }
 
 export type NoteSwitchTiming = {
-  readonly path: string
-  mark: (stage: NoteSwitchStage) => void
+  readonly now: Clock
+  commit: () => void
+  mark: (stage: NoteSwitchStage, observedAt?: number) => void
 }
 
 type Clock = () => number
-type Sample = { path: string; marks: Partial<Record<NoteSwitchStage, number>>; order: NoteSwitchStage[] }
+type Sample = { path: string; marks: Map<NoteSwitchStage, number> }
 
 const MAX_RECENT_SAMPLES = 8
 const recentSamples: Sample[] = []
 
-const defaultClock: Clock = () => {
-  try {
-    if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now()
-  } catch {
-    // A missing or broken clock must never affect note switching.
-  }
-  return Date.now()
-}
-
 const rounded = (value: number): number => Math.round(value)
 
-function snapshotOf(sample: Sample): NoteSwitchTimingSnapshot {
-  const start = sample.marks.switchStart
+function snapshotOf({ path, marks }: Sample): NoteSwitchTimingSnapshot {
+  // A concurrent read may finish between parsing and confirmation that the editor mounted.
+  const order = [...marks.keys()].sort((a, b) => marks.get(a)! - marks.get(b)!)
+  const start = marks.get('switchStart')
   const stages = Object.fromEntries(NOTE_SWITCH_STAGES.map((stage) => [
     stage,
-    start != null && sample.marks[stage] != null ? rounded(sample.marks[stage]! - start) : null,
+    start != null && marks.has(stage) ? rounded(marks.get(stage)! - start) : null,
   ])) as Record<NoteSwitchStage, number | null>
-  const segments = Object.fromEntries(NOTE_SWITCH_STAGES.slice(1).map((stage, index) => {
-    const previous = NOTE_SWITCH_STAGES[index]
-    const currentAt = sample.marks[stage]
-    const previousAt = sample.marks[previous]
-    return [stage, currentAt != null && previousAt != null ? rounded(currentAt - previousAt) : null]
-  })) as Record<Exclude<NoteSwitchStage, 'switchStart'>, number | null>
-  return { path: sample.path, order: [...sample.order], stages, segments }
+  const segments = Object.fromEntries(NOTE_SWITCH_STAGES.slice(1).map(stage => [stage, null])) as NoteSwitchTimingSnapshot['segments']
+  for (let i = 1; i < order.length; i++) {
+    const stage = order[i]
+    if (stage !== 'switchStart') segments[stage] = rounded(marks.get(stage)! - marks.get(order[i - 1])!)
+  }
+  return { path, order, stages, segments }
 }
 
-/** Create a local-only timing sample. The sample is intentionally kept in memory and never reported. */
-export function createNoteSwitchTiming(path: string, clock: Clock = defaultClock): NoteSwitchTiming {
-  const sample: Sample = { path, marks: {}, order: [] }
-  recentSamples.push(sample)
-  if (recentSamples.length > MAX_RECENT_SAMPLES) recentSamples.shift()
+/** Only committed unified pages enter the renderer's local history. Nothing is sent externally. */
+export function createNoteSwitchTiming(path: string, clock: Clock = () => performance.now()): NoteSwitchTiming {
+  const sample: Sample = { path, marks: new Map() }
+  let committed = false
 
   const timing: NoteSwitchTiming = {
-    path,
-    mark: (stage) => {
+    now: clock,
+    commit: () => {
+      if (committed) return
+      committed = true
       try {
-        if (sample.marks[stage] != null) return
-        const at = clock()
-        if (!Number.isFinite(at)) return
-        sample.marks[stage] = at
-        sample.order.push(stage)
+        recentSamples.push(sample)
+        if (recentSamples.length > MAX_RECENT_SAMPLES) recentSamples.shift()
+      } catch { /* Recording is optional. */ }
+    },
+    mark: (stage, observedAt) => {
+      try {
+        if (sample.marks.has(stage)) return
+        const at = observedAt ?? clock()
+        if (Number.isFinite(at)) sample.marks.set(stage, at)
       } catch {
         // Instrumentation failure must not interrupt rendering or file reads.
       }
@@ -80,8 +78,8 @@ export function createNoteSwitchTiming(path: string, clock: Clock = defaultClock
 export const beginNoteSwitchTiming = createNoteSwitchTiming
 
 /** Mark a phase through a failure boundary so a broken probe cannot change the switch path. */
-export function markNoteSwitchTiming(timing: NoteSwitchTiming | null | undefined, stage: NoteSwitchStage): void {
-  try { timing?.mark(stage) } catch { /* local timing is best effort */ }
+export function markNoteSwitchTiming(timing: Pick<NoteSwitchTiming, 'mark'> | null | undefined, stage: NoteSwitchStage, observedAt?: number): void {
+  try { timing?.mark(stage, observedAt) } catch { /* local timing is best effort */ }
 }
 
 export function getRecentNoteSwitchTimings(limit = MAX_RECENT_SAMPLES): NoteSwitchTimingSnapshot[] {
@@ -98,7 +96,7 @@ export function clearRecentNoteSwitchTimings(): void {
 }
 
 if (typeof window !== 'undefined') {
-  Object.assign(window as unknown as Record<string, unknown>, {
-    __amadeusNoteSwitchTimings: getRecentNoteSwitchTimings,
-  })
+  try {
+    Object.assign(window, { __amadeusNoteSwitchTimings: getRecentNoteSwitchTimings })
+  } catch { /* The host may reserve this property. */ }
 }

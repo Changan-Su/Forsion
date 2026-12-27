@@ -1,22 +1,218 @@
-import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { Editor } from '@milkdown/kit/core'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as timing from './noteSwitchTiming'
+import * as router from './router'
+import { writeNoteLocked } from './viewMemory'
 
-const unifiedSource = readFileSync(new URL('./UnifiedPage.tsx', import.meta.url), 'utf8')
-const markdownSource = readFileSync(new URL('../blocks/markdown/MarkdownBlock.tsx', import.meta.url), 'utf8')
+const { read, write, onExternalChange } = vi.hoisted(() => ({
+  read: vi.fn<(path: string) => Promise<string | null>>(),
+  write: vi.fn(),
+  onExternalChange: vi.fn<(notify: (path: string) => void) => () => void>(() => () => {}),
+}))
+vi.mock('../api', () => ({ amadeus: { readTextFile: read, writeTextFile: write, onExternalChange, listPages: async () => [] } }))
+vi.mock('../../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
-const marker = (source: string, stage: string): number =>
-  source.match(new RegExp(`markNoteSwitchTiming\\(switchTiming, '${stage}'\\)`, 'g'))?.length ?? 0
+const { MAIN_SCOPE, usePageStore } = await import('../store/pageStore')
+const { AmadeusEditorView } = await import('../../amadeusViews')
+const { UnifiedPage } = await import('./UnifiedPage')
+let host: HTMLElement
+let root: Root
 
-describe('note switch timing wiring', () => {
-  it('connects each production phase exactly once', () => {
-    expect(marker(unifiedSource, 'routeRead')).toBe(1)
-    expect(marker(markdownSource, 'editorConstructed')).toBe(1)
-    expect(marker(markdownSource, 'bodyParsed')).toBe(1)
-    expect(marker(markdownSource, 'firstPaint')).toBe(1)
-    expect(marker(unifiedSource, 'secondRead')).toBe(1)
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  read.mockReset().mockResolvedValue('Draft')
+  write.mockReset()
+  onExternalChange.mockClear()
+  usePageStore.setState({ vaultRoot: 'Notes', activePage: null, pages: ['Work.md', 'Notes.md'] })
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
 
-    expect(markdownSource.indexOf("'bodyParsed'")).toBeGreaterThan(markdownSource.indexOf("'editorConstructed'"))
-    expect(markdownSource.indexOf("'firstPaint'")).toBeGreaterThan(markdownSource.indexOf("'bodyParsed'"))
-    expect(unifiedSource.indexOf("'secondRead'")).toBeGreaterThan(unifiedSource.indexOf("'routeRead'"))
+afterEach(async () => {
+  await act(async () => { root.unmount() })
+  host.remove()
+  localStorage.clear()
+  timing.clearRecentNoteSwitchTimings()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+async function open(notePath: string) {
+  const params = { notePath, miniSurface: true }
+  const leaf = { id: MAIN_SCOPE, type: 'amadeus-editor', loc: 'main' as const, params, setTitle: vi.fn(), setParams: vi.fn(), close: vi.fn() }
+  await act(async () => { root.render(createElement(AmadeusEditorView, { leaf, params })) })
+}
+
+async function frame() {
+  await act(async () => { vi.advanceTimersToNextFrame() })
+}
+
+it('starts before the route read and records each milestone once through the mounted editor', async () => {
+  const begin = vi.spyOn(timing, 'beginNoteSwitchTiming')
+  const mark = vi.spyOn(timing, 'markNoteSwitchTiming')
+  const classify = vi.spyOn(router, 'routeNote')
+  const first = deferred<string>()
+  const second = deferred<string>()
+  read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  await open('Work.md')
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(begin).toHaveBeenCalledBefore(read)
+  expect(mark).not.toHaveBeenCalled()
+  await act(async () => { first.resolve('Draft') })
+  expect(mark).toHaveBeenCalledBefore(classify)
+  expect(mark.mock.calls[0][1]).toBe('routeRead')
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  expect(timing.getRecentNoteSwitchTimings()[0].order).toEqual(['switchStart', 'routeRead', 'editorConstructed', 'bodyParsed'])
+  await frame()
+  expect(timing.getRecentNoteSwitchTimings()[0].order.at(-1)).toBe('firstPaint')
+  await act(async () => { onExternalChange.mock.calls[0][0]('Work.md') })
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(timing.getRecentNoteSwitchTimings()[0].stages.secondRead).toBeNull()
+  await act(async () => { second.resolve('Draft') })
+  await frame()
+  expect(timing.getRecentNoteSwitchTimings().map(s => s.order)).toEqual([timing.NOTE_SWITCH_STAGES])
+  expect(begin).toHaveBeenCalledTimes(1)
+  expect(mark.mock.calls.map(([, stage]) => stage)).toEqual(timing.NOTE_SWITCH_STAGES.slice(1))
+})
+
+it('keeps three routed switches separate, including a return to the first path', async () => {
+  const paths = ['Notes.md', 'Work.md', 'Notes.md']
+  for (const path of paths) {
+    await open(path)
+    await frame()
+  }
+  expect(read).toHaveBeenCalledTimes(6)
+  const samples = (window as unknown as { __amadeusNoteSwitchTimings: typeof timing.getRecentNoteSwitchTimings }).__amadeusNoteSwitchTimings()
+  expect(samples.map(s => s.path)).toEqual(paths)
+  for (const sample of samples) {
+    expect(sample.order).toHaveLength(6)
+    expect(new Set(sample.order)).toEqual(new Set(timing.NOTE_SWITCH_STAGES))
+  }
+})
+
+it('keeps the actual order and nonnegative intervals when the mount read finishes before creation', async () => {
+  const gate = deferred<void>()
+  const editor = Editor.make()
+  const create = editor.create
+  vi.spyOn(editor, 'create').mockImplementationOnce(async () => { await gate.promise; return create() })
+  vi.spyOn(Editor, 'make').mockReturnValueOnce(editor)
+  await open('Work.md')
+  expect(read).toHaveBeenCalledTimes(2)
+  const [pending] = timing.getRecentNoteSwitchTimings()
+  expect(pending.order).toEqual(['switchStart', 'routeRead', 'secondRead'])
+  expect(pending.stages.bodyParsed).toBeNull()
+  await frame()
+  await act(async () => { gate.resolve() })
+  await frame()
+  const [done] = timing.getRecentNoteSwitchTimings()
+  expect(done.order.at(-1)).toBe('firstPaint')
+  expect(done.order.indexOf('secondRead')).toBeLessThan(done.order.indexOf('bodyParsed'))
+  expect(Object.values(done.segments).every(ms => ms !== null && ms >= 0)).toBe(true)
+})
+
+it('timestamps parsing before the view finishes mounting, but only publishes it after success', async () => {
+  const gate = deferred<void>()
+  const second = deferred<string>()
+  read.mockResolvedValueOnce('Draft').mockReturnValueOnce(second.promise)
+  const editor = Editor.make()
+  const create = editor.create
+  vi.spyOn(editor, 'create').mockImplementationOnce(async () => {
+    const instance = await create()
+    await gate.promise
+    return instance
   })
+  vi.spyOn(Editor, 'make').mockReturnValueOnce(editor)
+  await open('Work.md')
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  expect(timing.getRecentNoteSwitchTimings()[0].stages.bodyParsed).toBeNull()
+  await frame()
+  await act(async () => { second.resolve('Draft') })
+  await act(async () => { gate.resolve() })
+  await frame()
+  expect(timing.getRecentNoteSwitchTimings()[0].order).toEqual([
+    'switchStart', 'routeRead', 'editorConstructed', 'bodyParsed', 'secondRead', 'firstPaint',
+  ])
+})
+
+it('does not report parsing or a frame when editor creation rejects', async () => {
+  const failure = new Error('Creation failed')
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const editor = Editor.make()
+  vi.spyOn(editor, 'create').mockRejectedValueOnce(failure)
+  vi.spyOn(Editor, 'make').mockReturnValueOnce(editor)
+  await open('Work.md')
+  await frame()
+  expect(error).toHaveBeenCalledWith(failure)
+  const [sample] = timing.getRecentNoteSwitchTimings()
+  expect(sample.stages.bodyParsed).toBeNull()
+  expect(sample.stages.firstPaint).toBeNull()
+  expect(host.querySelector('.ProseMirror')).toBeNull()
+})
+
+it('still displays the note if the timing probe throws', async () => {
+  const mark = vi.fn(() => { throw new Error('Timing failed') })
+  vi.spyOn(timing, 'beginNoteSwitchTiming').mockImplementation(path => ({ ...timing.createNoteSwitchTiming(path), mark }))
+  await open('Work.md')
+  await frame()
+  expect(mark).toHaveBeenCalled()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+})
+
+it('leaves the frame unknown if scheduling the timing callback fails', async () => {
+  const fail = vi.fn(() => { throw new Error('Frame unavailable') })
+  vi.spyOn(timing, 'beginNoteSwitchTiming').mockImplementation(path => {
+    const sample = timing.createNoteSwitchTiming(path)
+    return { ...sample, mark(stage, at) {
+      sample.mark(stage, at)
+      if (stage === 'bodyParsed') vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementationOnce(fail)
+    } }
+  })
+  await open('Work.md')
+  await frame()
+  expect(fail).toHaveBeenCalledTimes(1)
+  expect(timing.getRecentNoteSwitchTimings()[0].stages.firstPaint).toBeNull()
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+})
+
+it('drops superseded and unreadable routes and preserves the body on a null mount read', async () => {
+  const first = deferred<string>()
+  read.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('Read failed'))
+  await open('Work.md')
+  await open('Notes.md')
+  await act(async () => { first.resolve('Draft') })
+  expect(timing.getRecentNoteSwitchTimings()).toEqual([])
+  expect(host.querySelector('.ProseMirror')).toBeNull()
+  read.mockResolvedValueOnce('Draft').mockResolvedValueOnce(null)
+  await open('Work.md')
+  await frame()
+  expect(timing.getRecentNoteSwitchTimings().map(s => s.path)).toEqual(['Work.md'])
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('does not count a standalone preview or a lock remount as a switch', async () => {
+  await act(async () => { root.render(createElement(UnifiedPage, { path: 'Work.md', initial: 'Draft', compact: true, readOnly: true })) })
+  await frame()
+  expect(timing.getRecentNoteSwitchTimings()).toEqual([])
+  await open('Work.md')
+  await frame()
+  const editor = host.querySelector('.ProseMirror')
+  expect(editor).toBeTruthy()
+  await act(async () => { writeNoteLocked('Notes', 'Work.md', true) })
+  await frame()
+  expect(host.querySelector('.ProseMirror')).not.toBe(editor)
+  expect(timing.getRecentNoteSwitchTimings()).toHaveLength(1)
 })

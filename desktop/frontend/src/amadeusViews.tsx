@@ -49,6 +49,7 @@ import { SEG_SLOT } from '@amadeus/unified/CanvasModeSeg'
 import { NoteFloatingToc } from '@amadeus/unified/NoteFloatingToc'
 import { NoteCover, CoverPicker, IconPicker, randomEmoji, useActiveCover, UNTITLED_RE } from '@amadeus/chrome/pageChrome'
 import { readVerdict, routeNote, type RouteDecision } from '@amadeus/unified/router'
+import { beginNoteSwitchTiming, markNoteSwitchTiming, type NoteSwitchTiming } from '@amadeus/unified/noteSwitchTiming'
 import { upgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { cursorFromSource, setModeCursor, sourceOffsetFor, takeModeCursor } from '@amadeus/lib/modeCursor'
 import { importToPage, importToFolder, pasteImagesToPage, filesFromHostPaths, folderUploadKey, useFolderUploads } from './amadeusImport'
@@ -2837,7 +2838,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // UnifiedPage(统一实例),v3 标记文件 → 下面的 PageView 老路。分类必须**先于** effect ①:
   // 外来 md 一旦进了 pageStore,首次防抖保存就会把它改写成 v3(注 amadeus_page+标记)= 毁档类。
   // route 以 forPath 配对防陈旧:快速切换笔记时,旧文件的分类绝不套在新路径上。
-  const [route, setRoute] = useState<{ forPath: string; decision: RouteDecision; root: string | null; unreadable?: boolean } | null>(null)
+  const [route, setRoute] = useState<{ forPath: string; decision: RouteDecision; root: string | null; unreadable?: boolean; switchTiming?: NoteSwitchTiming } | null>(null)
   const [retryTick, setRetryTick] = useState(0)
   const cloudPreview = vaultKind === 'online' && currentPlatform() !== 'desktop'
   const [openProgress, setOpenProgress] = useState<FileOpenProgress>(null)
@@ -2886,6 +2887,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     // 库根换了(Local↔Cloud / 换 vault):先退休旧根上这篇的实例 —— 同一相对路径两侧都有时判定仍是 unified,
     // 不退休的话旧实例继续活着,它下一次写盘就把旧库正文落进新库的同名文件(Codex 终审 P0)。
     if (done && done.path === notePath) retireUnifiedPath(notePath)
+    const switchTiming = leaf.preview ? undefined : beginNoteSwitchTiming(notePath)
     const request = new AbortController()
     setOpenProgress(null)
     if (cloudPreview) setRoute((previous) => previous?.unreadable ? null : previous)
@@ -2916,6 +2918,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         raw = await read()
       }
       if (!alive) return
+      markNoteSwitchTiming(switchTiming, 'routeRead')
       const decision = routeNote(notePath, raw, upgradeV4Enabled(), new Date().toISOString())
       if (cloudPreview && decision.editor === 'block') setOpenProgress('preparing')
       if (readVerdict({ raw, failed }, myPs().pages.includes(notePath)) === 'unreadable') {
@@ -2934,7 +2937,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
       } else {
         routedFor.current = { path: notePath, root: myPs().vaultRoot }
       }
-      setRoute({ forPath: notePath, decision, root: myPs().vaultRoot })
+      setRoute({ forPath: notePath, decision, root: myPs().vaultRoot, switchTiming })
     })()
     return () => { alive = false; request.abort() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2983,7 +2986,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         return
       }
       const decision = routeNote(notePath, r.raw, upgradeV4Enabled(), new Date().toISOString())
-      if (decision.editor === 'unified') setRoute((cur) => (cur && cur.forPath === notePath ? { ...cur, decision } : cur))
+      if (decision.editor === 'unified') setRoute((cur) => (cur && cur.forPath === notePath ? { ...cur, decision, switchTiming: undefined } : cur))
       setLockApplied({ path: notePath, on: lockWanted })
     })()
     return () => { alive = false }
@@ -3380,6 +3383,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           path={notePath}
           initial={unifiedRoute.initial}
           diskRaw={unifiedRoute.diskRaw}
+          switchTiming={route?.switchTiming}
           onCanvasMode={setCanvasSeg}
           historyRef={unifiedHistRef}
           filesRef={unifiedFilesRef}
