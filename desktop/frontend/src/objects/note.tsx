@@ -1,4 +1,4 @@
-import { vaultKindOf } from '@amadeus/store/vaultKind'
+import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 /**
  * 库内文件这类对象(LCL 对象层第一期,正典:仓根 docs/ToBeImproved/LCL对象动作统一方案_2026-11-07)。
  *
@@ -326,8 +326,13 @@ export function installNoteObject(): void {
     },
     run: async (refs, cx): Promise<ActionResult[]> => {
       const store = storeOf(cx)
+      const start = store()
+      const scope = vaultScopeKey(start)
+      const changed = (ref: ObjectRef): ActionResult => ({ ref, ok: false, reason: translate('objects.file.otherVault') })
+      if (!start.vaultRoot || refs.some(r => r.scope !== start.vaultRoot)) return refs.map(changed)
       const out: ActionResult[] = []
       for (const r of refs) {
+        if (vaultScopeKey(store()) !== scope) return out.concat(refs.slice(out.length).map(changed))
         try {
           if (deletesAsNote(r.id)) {
             const done = await deleteNoteFlow(r.id, store, { confirmed: true })

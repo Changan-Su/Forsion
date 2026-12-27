@@ -77,7 +77,7 @@ it('refreshes ordered page and file snapshots, unresolved names and aliases whil
     { name: 'Topical', count: 1, from: ['Other.md'] },
     { name: 'TopSecret', count: 1, from: ['a/Host.md'] },
   ])
-  vi.spyOn(aliases, 'useVaultAliases').mockReturnValue({ aliases: { 'a/Topic.md': ['Alias'] }, pending: false })
+  vi.spyOn(aliases, 'useVaultAliases').mockReturnValue({ aliases: { 'a/Topic.md': ['Alias'] }, pending: false, failed: false })
   let pages = ['a/Topic.md', 'b/Topic.md']
   let files = ['cover.png']
   const extra = { getPageNames: () => pages, getFiles: () => files, sourcePath: 'a/Host.md' }

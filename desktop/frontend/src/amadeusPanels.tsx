@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type MutableR
 import { Copy, ChevronLeft, ChevronRight, Replace, Search } from 'lucide-react'
 import { AnimatedCollapse } from '@lcl/components'
 import { usePageStore } from '@amadeus/store/pageStore'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { amadeus } from '@amadeus/api'
 import type { SearchHit, TagCount } from '@amadeus-shared/ipc'
 import { decodeCharRefs, resolvePageName } from '@amadeus-shared/links'
@@ -34,6 +35,7 @@ registerMessages({
   'amxpanel.saveCollectionHint': { zh: '集合会出现在左栏，点击即重放这次搜索。', en: 'The collection shows up in the sidebar — click it to replay this search.' },
   'amxpanel.noVault': { zh: '先打开一个智库。', en: 'Open a vault first.' },
   'amxpanel.searchEmpty': { zh: '输入关键词，搜遍全部笔记内容。', en: 'Type a keyword to search the contents of every note.' },
+  'amxpanel.searchFailed': { zh: '搜索失败，请重新输入关键词。', en: 'Search failed. Enter your search again.' },
   'amxpanel.noResults': { zh: '无结果', en: 'No results' },
   'amxpanel.tagHitsHead': { zh: '{files} 个文件 · {lines} 处', en: 'Files: {files} · Matches: {lines}' },
   'amxpanel.tagsHead': { zh: '标签 · {n} 组', en: 'Tags · {n}' },
@@ -96,8 +98,10 @@ export function AmadeusSearchView({ onBack, innerBack }: { onBack?: () => void; 
     setQuery(seed.q)
     if (inList && !seed.q && seed.n !== listSearchFocused) { listSearchFocused = seed.n; inputRef.current?.focus() }
   }, [seed, inList])
-  const [hits, setHits] = useState<SearchHit[]>([])
-  const seq = useRef(0)
+  const scope = usePageStore(vaultScopeKey)
+  const [result, setResult] = useState<{ scope: string; query: string; hits: SearchHit[] | null } | null>(null)
+  const current = result?.scope === scope && result.query === query ? result : null
+  const hits = current?.hits ?? []
   const parsed = useMemo(() => parseSearchQuery(query), [query])
   const tagged = hasTagFilter(parsed)
   // 普通查询这串就是输入框原文;带 tag 条件时只留关键词,定位和高亮找的是它们,不是 `tag:#x`。
@@ -107,11 +111,16 @@ export function AmadeusSearchView({ onBack, innerBack }: { onBack?: () => void; 
   useEffect(() => { void ps().flushSave() }, [])
   useEffect(() => {
     const q = query.trim()
-    if (replacing || !q) { setHits([]); return }
-    const id = ++seq.current
-    const timer = setTimeout(() => { void amadeus.search(q).then((r) => { if (id === seq.current) setHits(r) }) }, 120)
-    return () => { clearTimeout(timer); seq.current++ }
-  }, [query, vaultRoot, replacing])
+    setResult(null)
+    if (replacing || !q || !vaultRoot) return
+    let live = true
+    const timer = setTimeout(async () => {
+      let hits: SearchHit[] | null
+      try { hits = await amadeus.search(q) } catch { hits = null }
+      if (live) setResult({ scope, query, hits })
+    }, 120)
+    return () => { clearTimeout(timer); live = false }
+  }, [query, scope, vaultRoot, replacing])
 
   // v3 笔记的定位:首个含 needle 的块滚到中间并短暂高亮。找不到块 / 块不在 DOM 里 → false。
   // 与索引同口径解字符引用:`**注意：**&#x540E;面` 能被「后面」搜到,就也得能滚到。
@@ -196,6 +205,8 @@ export function AmadeusSearchView({ onBack, innerBack }: { onBack?: () => void; 
         <div className="amx-panel-empty">{t('amxpanel.noVault')}</div>
       ) : !query.trim() ? (
         <div className="amx-panel-empty">{t('amxpanel.searchEmpty')}</div>
+      ) : !current ? null : current.hits === null ? (
+        <div className="amx-panel-empty">{t('amxpanel.searchFailed')}</div>
       ) : hits.length === 0 ? (
         <div className="amx-panel-empty">{t('amxpanel.noResults')}</div>
       ) : (

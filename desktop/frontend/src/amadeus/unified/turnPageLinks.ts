@@ -3,6 +3,7 @@
 // 放手并通知同窗开着它的实例回灌。这篇手里还有没落盘的字、被锁定、或期间被改过 → 不写,记进 failed 交给调用方提示。
 // 一串写到一半换了库:后面的一篇都不碰(同一相对路径在新库里是另一篇笔记);能声明库根的宿主,写盘时再由主进程核一次。
 import { textFingerprint } from '@amadeus-shared/writeConflict'
+import type { BacklinkRef } from '@amadeus-shared/ipc'
 import { linkNameFrom, restoreReplacedTokens, retargetMovedAnchors, type MovedAnchors } from '@amadeus-shared/movedAnchors'
 import { amadeus } from '../api'
 import { flushNoteForReplace, holdLegacyForReplace, usePageStore } from '../store/pageStore'
@@ -53,12 +54,9 @@ async function rewriteNotes(paths: readonly string[], fn: (raw: string, path: st
   return out
 }
 
-/** 正向:按链接索引找引用了 parent 的笔记,把指向搬走锚的链接改指 child。pages = 转换后的页表(含 child)。
+/** refs 来自替换原文前的查询，pages 是转换后包含 child 的页表。
  *  root = 转换发起时的库根(期间换了库就一篇都不写)。 */
-export async function retargetBacklinks(parent: string, child: string, moved: MovedAnchors, pages: readonly string[], root: string | null): Promise<{ notes: RetargetedNote[]; failed: string[] }> {
-  if (!moved.headings.size && !moved.ids.size) return { notes: [], failed: [] }
-  const refs = await amadeus.backlinks(parent).catch(() => null)
-  if (!refs) return { notes: [], failed: [] }
+export async function retargetBacklinks(parent: string, child: string, moved: MovedAnchors, pages: readonly string[], root: string | null, refs: readonly BacklinkRef[]): Promise<{ notes: RetargetedNote[]; failed: string[] }> {
   const paths = [...new Set(refs.map((r) => r.path))].filter((p) => p !== parent && p !== child && /\.md$/i.test(p)).sort()
   const pairsOf = new Map<string, Array<[string, string]>>()
   const r = await rewriteNotes(paths, (raw, p) => {

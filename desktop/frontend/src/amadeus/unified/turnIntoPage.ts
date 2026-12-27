@@ -13,6 +13,7 @@ import { FOLD_HEAD_RE, readCalloutToken } from '@amadeus-shared/calloutToken'
 import { sectionEnd } from './headingFold'
 import { carryFolds } from './foldCarry'
 import { movedMarkdown } from './blockLinks'
+import type { BacklinkRef } from '@amadeus-shared/ipc'
 import { normAnchor, type MovedAnchors } from '@amadeus-shared/movedAnchors'
 import type { RetargetedNote } from './turnPageLinks'
 import { trailingBlockId } from '@amadeus-shared/pdfLink'
@@ -23,6 +24,7 @@ registerMessages({
   'turnpage.done': { zh: '已转成页面「{name}」', en: 'Turned into page “{name}”' },
   'turnpage.open': { zh: '打开', en: 'Open' },
   'turnpage.failed': { zh: '没能转成页面，原文没动', en: 'Couldn’t turn this into a page — nothing was changed' },
+  'turnpage.backlinksFailed': { zh: '无法读取反链，原文已保留', en: 'Couldn’t load backlinks. The original text was kept.' },
   'turnpage.keptSource': { zh: '已建好页面「{name}」，但这几块期间被改过，原文先留着', en: 'Created page “{name}”, but these blocks changed meanwhile, so they were kept here too' },
   'turnpage.childKept': { zh: '子页面「{name}」已改过，留下了', en: 'The subpage “{name}” was edited, so it was kept' },
   'turnpage.unavailable': { zh: '这里不能转成页面', en: 'This can’t be turned into a page here' },
@@ -363,7 +365,8 @@ export interface TurnDeps {
   /** 还是不是转换时那个库(换了库,撤销 / 重做 / 改链接一律不再碰盘)。 */
   alive: () => boolean
   /** 别处指向搬走锚的链接改指新页 / 按记录改回来(读写在宿主那边,turnPageLinks.ts)。 */
-  retarget: (child: string, moved: MovedAnchors) => Promise<{ notes: RetargetedNote[]; failed: string[] }>
+  backlinks: () => Promise<BacklinkRef[]>
+  retarget: (child: string, moved: MovedAnchors, refs: BacklinkRef[]) => Promise<{ notes: RetargetedNote[]; failed: string[] }>
   restore: (notes: RetargetedNote[]) => Promise<{ rewritten: string[]; failed: string[] }>
 }
 
@@ -371,7 +374,7 @@ const baseOf = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i
 const sameText = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n')
 const namesOf = (paths: string[]): string => paths.slice(0, 3).map(baseOf).join('、') + (paths.length > 3 ? '…' : '')
 
-/** 走一遍:序列化 → 建子页面(带内容)→ 核对原处没变 → 换成页面行 → 记撤销 → 改别处的链接。返回是否换成了。 */
+/** 转换前先查搬走的锚点有哪些引用。子页面落盘后才替换原文，返回是否换成了。 */
 export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   const { view, plan } = d
   const doc0 = view.state.doc
@@ -387,6 +390,18 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   const written = md ? `${md}\n` : ''
   const name = cleanPageTitle(plan.title, TITLE_MAX) || translate('amadeus.default.note')
   const tracked = trackRange(view, plan.from, plan.to)
+  const hasAnchors = anchors.moved.headings.size > 0 || anchors.moved.ids.size > 0
+  let refs: BacklinkRef[] = []
+  if (hasAnchors) {
+    let found: BacklinkRef[] | null
+    try { found = await d.backlinks() } catch { found = null }
+    if (!Array.isArray(found) || !d.alive() || view.isDestroyed) {
+      tracked.drop()
+      if (!Array.isArray(found)) d.notify(translate('turnpage.backlinksFailed'))
+      return false
+    }
+    refs = found
+  }
   let child: string
   try {
     child = await d.createChild(name, written)
@@ -404,7 +419,7 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   // 前面插进来一段一模一样的,换的仍是原来那几块。
   const at = view.isDestroyed ? null : tracked.get()
   tracked.drop()
-  if (!at || at.to - at.from !== plan.to - plan.from || at.to > view.state.doc.content.size || !view.state.doc.slice(at.from, at.to).content.eq(content0)) return kept()
+  if (!d.alive() || !at || at.to - at.from !== plan.to - plan.from || at.to > view.state.doc.content.size || !view.state.doc.slice(at.from, at.to).content.eq(content0)) return kept()
   const before = view.state.doc
   if (replaceWithPageLink(view, { ...plan, from: at.from, to: at.to }, linkName) == null) return kept()
   d.changed()
@@ -412,9 +427,9 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   let ops: Promise<void> = Promise.resolve()
   const enqueue = (fn: () => Promise<void>): void => { ops = ops.then(fn).catch(() => {}) }
   let links: RetargetedNote[] = []
-  const relink = async (rec: TurnRecord): Promise<void> => {
+  const relink = async (rec: TurnRecord, sources: BacklinkRef[]): Promise<void> => {
     if (!d.alive()) return
-    const { notes, failed } = await d.retarget(rec.child, anchors.moved)
+    const { notes, failed } = await d.retarget(rec.child, anchors.moved, sources)
     links = notes
     if (failed.length) d.notify(translate('turnpage.linksFailed', { n: String(failed.length), names: namesOf(failed) }))
   }
@@ -458,11 +473,11 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
         d.notify(translate('turnpage.redoFailed', { name: baseOf(rec.child) }))
         return
       }
-      await relink(rec)
+      if (hasAnchors && d.alive()) await relink(rec, await d.backlinks())
     }) },
   }
   rememberTurn(view, rec)
-  enqueue(() => relink(rec))
+  if (hasAnchors) enqueue(() => relink(rec, refs))
   d.notify(translate('turnpage.done', { name: linkName }), { label: translate('turnpage.open'), run: () => d.open(child) })
   return true
 }

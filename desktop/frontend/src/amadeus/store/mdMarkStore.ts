@@ -45,7 +45,7 @@ interface State {
 const markKey = (m: Pick<MdMark, 'path' | 'line'>): string => `${m.path}:${m.line}`
 
 const timers = new Map<string, number>()
-let inflight = 0
+const inflight = new Map<string, { mark: MdMark; patch: MarkPatch; refreshing: boolean }>()
 let loadedVault: string | null = null
 
 let seq = 0
@@ -72,6 +72,15 @@ export const useMdMarkStore = create<State>((set, get) => ({
     } catch {
       if (id === seq) { loadedVault = null; set({ ready: false }) }
     }
+    // 同文行序号会随勾选改变，代码围栏里的行也计数。只有最新一次加载能给下一笔提供原文和序号。
+    for (const [key, write] of inflight) {
+      if (id !== seq) break
+      if (!write.refreshing) continue
+      inflight.delete(key)
+      if (timers.has(key)) continue
+      if (get().ready && get().overlay[key] !== write.patch) void flush(key, write.mark, vault)
+      else clearOverlay(key)
+    }
   },
 
   patch(m, p) {
@@ -93,62 +102,61 @@ usePageStore.subscribe((next, previous) => {
   loadedVault = null
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  inflight.clear()
   useMdMarkStore.setState({ marks: [], overlay: {}, ready: false })
 })
+
+function clearOverlay(key: string): void {
+  useMdMarkStore.setState(s => {
+    const rest = { ...s.overlay }
+    delete rest[key]
+    return { overlay: rest }
+  })
+}
 
 /** 把覆盖表里那条改动真正写回 markdown。失败**只报不猜** —— 退回「去笔记里改」。 */
 async function flush(key: string, fallback: MdMark, vault: string | null): Promise<void> {
   const st = useMdMarkStore.getState()
   const o = st.overlay[key]
-  if (!o || !amadeus?.patchMark) return
+  if (!o || !amadeus?.patchMark || inflight.has(key)) return
   // 改动是在别的库里排的队:key 只是「路径:行号」,换库后同一个 key 指向另一条任务 —— 丢掉,别写过去。
-  if (usePageStore.getState().vaultRoot !== vault) {
-    useMdMarkStore.setState((s) => { const rest = { ...s.overlay }; delete rest[key]; return { overlay: rest } })
+  if (!st.ready || usePageStore.getState().vaultRoot !== vault) {
+    clearOverlay(key)
     return
   }
-  // 用**最近一次 load 的**那一行原文当基准:它才是磁盘上此刻的样子。
-  const cur = st.marks.find((x) => markKey(x) === key) ?? fallback
+  const cur = st.marks.find((x) => markKey(x) === key)
   // 排队期间笔记重排过(插 / 删 / 换了行):这个「路径:行号」上已经是别的任务了 → 丢掉这笔,别写到别人头上。
-  if (resolveMark([cur], fallback) !== cur) {
-    useMdMarkStore.setState((s) => { const rest = { ...s.overlay }; delete rest[key]; return { overlay: rest } })
+  if (!cur || resolveMark([cur], fallback) !== cur) {
+    clearOverlay(key)
     notifyApp({ event: 'system.generic', level: 'warning', text: translate('mdmark.patchFailed', { name: fallback.text }) })
     return
   }
   let next = cur.raw
   if (o.checked !== undefined) next = withChecked(next, o.checked) ?? next
   if (o.due !== undefined) next = withDue(next, o.due) ?? next
+  const write = { mark: cur, patch: o, refreshing: false }
+  inflight.set(key, write)
   if (next !== cur.raw) {
-    inflight++
-    try {
-      // 先把编辑中的内容落盘:不然我们读到的是旧文本,回写完还会被那发防抖保存整份盖掉。
-      await usePageStore.getState().flushSave().catch(() => {})
-      if (usePageStore.getState().vaultRoot !== vault) return
-      const ok = await amadeus.patchMark(cur.path, cur.raw, cur.occ, next).catch(() => false)
-      if (!ok) {
-        notifyApp({
-          event: 'system.generic', level: 'warning',
-          text: translate('mdmark.patchFailed', { name: cur.text }),
-          action: {
-            label: translate('mdmark.openNote'),
-            // 动态 import:store 层不静态依赖导航层,免得绕出模块环。
-            run: () => { void import('../../amadeusNav').then((n) => n.openNoteAtHeading(cur.path, cur.heading)) },
-          },
-        })
-      }
-    } finally {
-      inflight--
+    // 先把编辑中的内容落盘:不然我们读到的是旧文本,回写完还会被那发防抖保存整份盖掉。
+    await usePageStore.getState().flushSave().catch(() => {})
+    if (inflight.get(key) !== write) return
+    let ok: boolean
+    try { ok = await amadeus.patchMark(cur.path, cur.raw, cur.occ, next) } catch { ok = false }
+    if (inflight.get(key) !== write) return
+    if (!ok) {
+      notifyApp({
+        event: 'system.generic', level: 'warning',
+        text: translate('mdmark.patchFailed', { name: cur.text }),
+        action: {
+          label: translate('mdmark.openNote'),
+          // 动态 import:store 层不静态依赖导航层,免得绕出模块环。
+          run: () => { void import('../../amadeusNav').then((n) => n.openNoteAtHeading(cur.path, cur.heading)) },
+        },
+      })
     }
   }
+  write.refreshing = true
   await useMdMarkStore.getState().load()
-  // ⚠️ 只有「这条没有待发防抖、且没有别的回写在飞」才收覆盖:否则第二笔拖动会被第一笔的
-  // load 清掉覆盖 → 事件闪回原位一帧。
-  if (!timers.has(key) && inflight === 0) {
-    useMdMarkStore.setState((s) => {
-      const rest = { ...s.overlay }
-      delete rest[key]
-      return { overlay: rest }
-    })
-  }
 }
 
 /** 订阅全库标记(**已叠加乐观覆盖**);挂载 / 换库 / 换页时自动刷新。 */

@@ -295,7 +295,7 @@ function QuickFindInner() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const { lookup, pending } = useNameDictionary()
-  const { aliases, pending: aliasesPending } = useVaultAliases()
+  const { aliases, pending: aliasesPending, failed: aliasesFailed } = useVaultAliases()
 
   // 全部候选(名称快切)。open 内构建 → 只在面板打开时加载 .db。
   const allItems = useMemo<Item[]>(() => {
@@ -443,8 +443,10 @@ function QuickFindInner() {
     if (it) openItem(it, opts)
   }
 
-  const waitingForNames = (pending && /[a-zü]/i.test(q)) || (!!q.trim() && aliasesPending && (cat === 'all' || cat === 'note'))
-  const confirmSelection = useNameConfirmation(`${vaultRoot}\0${cat}\0${q}`, waitingForNames,
+  const needsAliases = !!q.trim() && (cat === 'all' || cat === 'note')
+  const waitingForNames = (pending && /[a-zü]/i.test(q)) || (needsAliases && aliasesPending)
+  // 别名失败时让排队的回车失效，即使拼音字典还在加载。
+  const confirmSelection = useNameConfirmation(`${vaultRoot}\0${cat}\0${q}\0${needsAliases && aliasesFailed}`, waitingForNames,
     (newTab: boolean) => chooseAt(0, { newTab }), () => {
       const input = inputRef.current
       const start = input?.selectionStart, end = input?.selectionEnd
@@ -472,6 +474,7 @@ function QuickFindInner() {
     else if (e.key === 'Enter') {
       e.preventDefault()
       const newTab = e.metaKey || e.ctrlKey
+      if (selectedKey === null && needsAliases && aliasesFailed && (waitingForNames || selCreate)) return
       if (selectedKey === null) confirmSelection(newTab)
       else chooseAt(sel, { newTab })
     }

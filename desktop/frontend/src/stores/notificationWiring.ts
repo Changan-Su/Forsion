@@ -265,9 +265,11 @@ export function installNotificationWiring(): void {
   /** 判一次当前这批标记。⚠️ 必须同时挂在 store 订阅上:装配发生在 Root 挂载,那一刻 vault 往往还没开,
    *  首跑 load() 拿回空数组 —— 只靠 60s 轮询的话,启动时就该响的那条要等一整轮。 */
   const sweep = (): void => {
+    const { ready, marks } = useMdMarkStore.getState()
+    if (!ready) return
     const now = Date.now()
     const vault = usePageStore.getState().vaultRoot ?? ''
-    for (const m of pendingReminders(useMdMarkStore.getState().marks, now, fired, vault)) {
+    for (const m of pendingReminders(marks, now, fired, vault)) {
       fired = { ...fired, [remindKey(vault, m)]: now }
       try { localStorage.setItem(FIRED_KEY, JSON.stringify(fired)) } catch { /* 满了就当没记,顶多重复弹一次 */ }
       notifyApp({

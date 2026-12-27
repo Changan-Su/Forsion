@@ -1615,7 +1615,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
             if (!ok) return
           }
         } catch {
-          /* backlink check is best-effort */
+          return
         }
       }
       // 二次读取:上面的 backlink 查询是 await,期间可能有别的结构操作改了 manifest / fmExtra;仍按最初

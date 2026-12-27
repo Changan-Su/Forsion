@@ -34,7 +34,7 @@ vi.mock('../noteDelete', () => ({
   deleteNoteMsg: (p: string) => `删除笔记「${p}」？`, deleteFileMsg: (p: string) => `删除文件「${p}」？`,
 }))
 
-import { buildObjectMenu, executeAction, freezeRefs, setObjectHost, type ObjectCaps, type Place } from '@lcl/engine'
+import { buildObjectMenu, executeAction, freezeRefs, getObjectAction, setObjectHost, type ObjectCaps, type Place } from '@lcl/engine'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { installNoteObject, noteRef, noteSheetRows } from './note'
 
@@ -107,6 +107,29 @@ describe('库内文件的菜单', () => {
 })
 
 describe('删除', () => {
+  it('refuses the entire batch if any original scope differs before the first item', async () => {
+    const refs = [noteRef('A.md'), { ...noteRef('B.md'), scope: 'Work' }]
+    const results = await getObjectAction('note.delete')!.run(refs, { place: TREE, caps })
+    expect(h.deleteNoteFlow).not.toHaveBeenCalled()
+    expect(results).toMatchObject([{ ok: false }, { ok: false }])
+  })
+
+  it('stops before deleting the next file when the account changes under the same root', async () => {
+    const del = vi.fn(async () => {})
+    const original = usePageStore.getState()
+    const vault = { kind: 'online' as const, account: 'first', vaultId: 'Notes', libraryId: 'Library', prefix: 'Notes/', name: 'Notes' }
+    usePageStore.setState({ deletePage: del, onlineVault: vault })
+    h.deleteNoteFlow.mockImplementationOnce(async () => {
+      usePageStore.setState({ onlineVault: { ...vault, account: 'second' } })
+      return false
+    })
+    try {
+      const results = await executeAction('note.delete', [noteRef('A.md'), noteRef('doc.pdf')], { place: TREE, caps })
+      expect(results.map(r => r.ok)).toEqual([false, false])
+      expect(del).not.toHaveBeenCalled()
+    } finally { usePageStore.setState({ deletePage: original.deletePage, onlineVault: original.onlineVault }) }
+  })
+
   it('有回收站的单个删除不问;笔记走 deleteNoteFlow 且告诉它「已确认」,用「⋯」所在面板那份 store', async () => {
     const [r] = await executeAction('note.delete', [noteRef('A.md')], { place: { kind: 'note-more', container: 'leaf-1' }, caps })
     expect(r).toMatchObject({ ok: true })

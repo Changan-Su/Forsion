@@ -2539,7 +2539,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       open: (p) => { void store.getState().loadPage(p) },
       changed: () => { syncFromEditor(); schedule() },
       alive: () => store.getState().vaultRoot === root0,
-      retarget: (child, moved) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort(), root0),
+      backlinks: () => amadeus.backlinks(path),
+      retarget: (child, moved, refs) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort(), root0, refs),
       restore: (notes) => restoreBacklinks(notes, root0),
     })
     view.focus()

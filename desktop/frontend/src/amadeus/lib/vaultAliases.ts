@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { amadeus } from '../api'
 import { usePageStore } from '../store/pageStore'
 
-type Snapshot = { key: string; map: Record<string, string[]> }
+type Snapshot = { key: string; map: Record<string, string[]> | null }
 const empty: Record<string, string[]> = {}
 let cache: Snapshot | null = null
 
@@ -20,12 +20,16 @@ export function useVaultAliases() {
     if (!supported) return
     if (cache?.key === key) { setSnapshot(cache); return }
     let live = true
-    void amadeus.pageAliases!().then((m) => {
+    const read = async () => {
+      let map: Snapshot['map']
+      try { map = await amadeus.pageAliases!() } catch { map = null }
       if (!live) return
-      cache = { key, map: m ?? empty }
-      setSnapshot(cache)
-    }).catch(() => { if (live) setSnapshot({ key, map: empty }) })
+      const next = { key, map }
+      if (map) cache = next
+      setSnapshot(next)
+    }
+    void read()
     return () => { live = false }
   }, [key, supported])
-  return { aliases: supported ? source?.map ?? empty : empty, pending: supported && !source }
+  return { aliases: supported ? source?.map ?? empty : empty, pending: supported && !source, failed: supported && source?.map === null }
 }
