@@ -8,12 +8,13 @@
  *  · 先写智库根目录里的临时文件,收完、fsync 之后才建目标目录、用 link 一步变成目标文件;目标已经存在就是 net_exists,绝不覆盖。
  *    临时文件不放目标目录:下载要好几分钟,用户中途给那个文件夹改名,临时文件会跟着走,清理时就找不到了。
  *    (智库里某个文件夹另挂了一个卷时,link 和 rename 都过不去,按 net_write_failed 报。)
- *  · 没成功就什么都不留:临时文件删掉,自己新建的空目录也收回。正常返回失败时已经清理完。
+ *  · 没成功就清理临时文件,并收回身份还能确认的空目录。目录里有了用户文件就留着。
  *  · 进程中途没了来不及清理的,下次打开这个智库、或下次下载时由 sweep 清。
  *  · 智库换了、窗口没了、插件停用了:断开连接,按失败清理。
  */
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { directoryId, removeCreatedDirectory } from './pluginCreatedDirectory'
 import { followHops, NetError, netFailure, PLUGIN_ID, type NetHopResponse, type PluginNetDeps, type PluginNetErrorCode } from './pluginNet'
 
 export type PluginNetDownloadResult =
@@ -243,17 +244,30 @@ export function createPluginDownloads(deps: DownloadDeps) {
   async function putInPlace(root: string, temp: string, abs: string, assertWanted: () => void): Promise<void> {
     assertWanted()
     await assertInside(root, abs) // 建目录之前判:下载已经过了很久,途中的目录可能变了
-    const dir = path.dirname(abs)
-    const first = await fs.mkdir(dir, { recursive: true })
+    const created: Array<{ path: string; id: string }> = []
     try {
+      const parent = path.relative(root, path.dirname(abs))
+      let at = root
+      for (const part of parent ? parent.split(path.sep) : []) {
+        at = path.join(at, part)
+        await assertInside(root, at)
+        try { await fs.mkdir(at) } catch (error) {
+          if (codeOf(error) !== 'EEXIST') throw error
+          if (!(await fs.stat(at)).isDirectory()) throw new NetError('net_bad_request', 'a file is in the way')
+          continue
+        }
+        const st = await fs.lstat(at, { bigint: true })
+        if (!st.isDirectory()) throw new NetError('net_write_failed', 'the new folder was replaced')
+        created.push({ path: at, id: directoryId(st) })
+      }
       await assertInside(root, abs)
       assertWanted()
       await linkIntoPlace(temp, abs, io)
     } catch (e) {
-      // 收回自己新建的目录;rmdir 只删得掉空的,里面有了别人的东西就停
-      // Windows 上 mkdir 返回的路径带 \\?\ 前缀,两边都转成那种写法再比长度
-      const long = (p: string): number => path.toNamespacedPath(p).length
-      if (first) for (let d = dir; long(d) >= long(first); d = path.dirname(d)) if (!(await fs.rmdir(d).then(() => true, () => false))) break
+      for (const mark of created.reverse()) {
+        const result = await removeCreatedDirectory(mark.path, mark.id, () => deps.vault.resolvesInside(root, mark.path))
+        if (result === 'left') break
+      }
       throw e
     }
   }

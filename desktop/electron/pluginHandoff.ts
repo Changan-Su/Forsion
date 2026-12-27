@@ -20,6 +20,7 @@ import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { DEVICE_NAME, HANDOFF_MAX_FILES, plainName, type HandoffCode, type HandoffInterrupted, type HandoffReply, type HandoffSource } from '../shared/pluginHandoff'
 import { writePrivateJson } from './configWrite'
+import { directoryId, removeCreatedDirectory, sameDirectory } from './pluginCreatedDirectory'
 import { linkIntoPlace, type DownloadVault } from './pluginNetDownload'
 
 export interface HandoffDeps {
@@ -59,21 +60,31 @@ function failure(e: unknown): HandoffError {
 const TEMP_NAME = /^\.forsion-handoff\.tmp-\d+-\d+-\d+$/
 /** 我们写下的一样东西,和认它用的记号。'temp' 按名字认:名字里有进程号和时刻,只有这里会起;它的 inode 不可靠(exFAT 上空文件一写就变)。 */
 interface Mark { path: string; kind: 'folder' | 'temp' | 'file'; id: string }
-const idOf = (st: BigIntStats, kind: Mark['kind']): string => kind === 'temp' ? '' : [st.dev, st.ino, ...(kind === 'file' ? [st.size, st.mtimeNs] : [])].join(':')
+const idOf = (st: BigIntStats, kind: Mark['kind']): string => kind === 'folder' ? directoryId(st) : kind === 'temp' ? '' : [st.dev, st.ino, st.size, st.mtimeNs].join(':')
 const markOf = (at: string, kind: Mark['kind'], st: BigIntStats): Mark => ({ path: at, kind, id: idOf(st, kind) })
 /** null = 不在了;undefined = 读不出来。 */
 const look = (at: string): Promise<BigIntStats | null | undefined> => fs.lstat(at, { bigint: true }).catch((e) => (missing(e) ? null : undefined))
-const same = (st: BigIntStats | null | undefined, m: Mark, root: string): boolean => !!st && idOf(st, m.kind) === m.id && (m.kind !== 'temp' || (path.dirname(m.path) === path.resolve(root) && TEMP_NAME.test(path.basename(m.path)))) && (m.kind === 'folder' ? st.isDirectory() : st.isFile())
+function same(st: BigIntStats | null | undefined, m: Mark, root: string): boolean {
+  if (!st) return false
+  if (m.kind === 'folder') return sameDirectory(st, m.id)
+  return st.isFile() && idOf(st, m.kind) === m.id && (m.kind !== 'temp' || (path.dirname(m.path) === path.resolve(root) && TEMP_NAME.test(path.basename(m.path))))
+}
 
 /** 收回自己写的。文件夹只删得掉空的。返回可能还剩没剩东西;那个新文件夹自己不见了也算:多半是被用户挪走了,片子跟着它。 */
-async function tidy(marks: readonly Mark[], folder: string | null, root: string): Promise<boolean> {
+async function tidy(marks: readonly Mark[], folder: string | null, root: string, vault: DownloadVault): Promise<boolean> {
   const dir = folder && path.join(root, ...folder.split('/'))
   let left = false
   for (const m of [...marks].reverse()) {
+    if (m.kind === 'folder') {
+      const result = await removeCreatedDirectory(m.path, m.id, () => vault.resolvesInside(root, m.path))
+      if (result === 'left' || (result === 'missing' && m.path === dir && marks.some((x) => x.kind === 'file'))) left = true
+      continue
+    }
+    if (!(await vault.resolvesInside(root, m.path).catch(() => false))) { left = true; continue }
     const now = await look(m.path)
-    if (now === null) { if (m.path === dir && marks.some((x) => x.kind === 'file')) left = true; continue }
+    if (now === null) continue
     if (!same(now, m, root)) { left = true; continue }
-    await (m.kind === 'folder' ? fs.rmdir(m.path) : fs.rm(m.path, { maxRetries: 3, retryDelay: 100 })).catch((e) => { if (!missing(e)) left = true })
+    await fs.rm(m.path, { maxRetries: 3, retryDelay: 100 }).catch((e) => { if (!missing(e)) left = true })
   }
   return left
 }
@@ -355,7 +366,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
     j.ctl.abort(new HandoffError(j.why, 'the handoff was stopped'))
     await j.turn
     if (!jobs.has(j.id)) return null // 停的时候文档已经落了名
-    const left = (await tidy(j.marks, j.folder, j.root)) ? j.folder : null
+    const left = (await tidy(j.marks, j.folder, j.root, deps.vault)) ? j.folder : null
     const { id, pid, at, root, from, to, scope, titles, folder: dir } = j
     await (cut ? writePrivateJson(fileOf(id), { id, pid, at, root, from, to, scope, titles, folder: dir, marks: [], cut: { left } } satisfies Pending) : fs.rm(fileOf(id), { force: true }))
       .catch((e) => deps.warn?.(`[handoff] record not updated: ${String(e)}`))
@@ -382,9 +393,9 @@ export function createPluginHandoffs(deps: HandoffDeps) {
           // 文档在了就是做完了,片子一个都不动;不拿记号卡它:有的卷落名之后 inode 会变
           const doc = await look(p.closing.path)
           if (doc === undefined) continue
-          if (doc && doc.size > 0n) { await tidy(p.marks.filter((m) => m.kind === 'temp'), null, p.root); await fs.rm(file, { force: true }); continue }
+          if (doc && doc.size > 0n) { await tidy(p.marks.filter((m) => m.kind === 'temp'), null, p.root, deps.vault); await fs.rm(file, { force: true }); continue }
         }
-        const left = (await tidy(p.marks, p.folder, p.root)) ? p.folder : null
+        const left = (await tidy(p.marks, p.folder, p.root, deps.vault)) ? p.folder : null
         const { closing: _c, ...rest } = p
         await writePrivateJson(file, { ...rest, marks: [], cut: { left } } satisfies Pending)
       } catch (e) { deps.warn?.(`[handoff] unfinished record ${name} left alone: ${String(e)}`) }

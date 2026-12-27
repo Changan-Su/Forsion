@@ -283,6 +283,30 @@ describe('④ 断在一半', () => {
     expect(await op('stop')).toEqual({ left: 'Work/Video/Tide' })
     expect(snapshot()).toMatchObject({ 'Work/Video/Tide/media/1.mp4': 'edited by the user', 'Work/Video/Tide/mine.txt': 'x' })
   })
+  it.each(['transient', 'persistent', 'replaced'] as const)('cleans up directories after an EPERM: %s', async (scenario) => {
+    const { op } = await second({ body: 'more' })
+    const media = path.join(root, 'Work/Video/Tide/media')
+    const moved = path.join(root, 'Moved')
+    const rmdir = fs.rmdir
+    let attempts = 0
+    const spy = vi.spyOn(fs, 'rmdir').mockImplementation(async (target, options) => {
+      if (target === media && (++attempts === 1 || scenario === 'persistent')) {
+        if (scenario === 'replaced') {
+          await fs.rename(media, moved)
+          await fs.mkdir(media)
+        }
+        throw Object.assign(new Error('directory is busy'), { code: 'EPERM' })
+      }
+      return rmdir(target, options)
+    })
+    try {
+      expect(await op('stop')).toEqual({ left: scenario === 'transient' ? null : 'Work/Video/Tide' })
+      expect(attempts).toBe({ transient: 2, persistent: 3, replaced: 1 }[scenario])
+      if (scenario === 'transient') expect(snapshot()).toEqual(clean)
+      else expect(await fs.readdir(media)).toEqual([])
+      if (scenario === 'replaced') expect(await fs.readdir(moved)).toEqual([])
+    } finally { spy.mockRestore() }
+  })
   it('窗口没了:收拾干净,回来时说一次', async () => {
     const half = gate()
     const { h, op } = await second({ stream: async (send) => { send('half'); half.open(); await new Promise(() => {}) } })
@@ -311,6 +335,16 @@ describe('④ 断在一半', () => {
     const next = setup({ pending: await quit() }).h
     expect(await next.call(1, 'interrupted', 'studio', 's1')).toEqual({ to: 'editor', titles: ['a', 'x'], left: 'Work/Video/Tide' })
     expect(snapshot()).toEqual({ ...clean, Work: null, 'Work/Video': null, 'Work/Video/Tide': null, 'Work/Video/Tide/mine.txt': 'x' })
+  })
+  it('recovers handoffs whose directory records predate birthtime checks', async () => {
+    await second({ body: 'more' })
+    const later = await quit(), [name] = records(), file = path.join(later, name)
+    const record = JSON.parse(readFileSync(file, 'utf8'))
+    for (const mark of record.marks) if (mark.kind === 'folder') mark.id = mark.id.split(':').slice(0, 2).join(':')
+    writeFileSync(file, JSON.stringify(record))
+    const next = setup({ pending: later }).h
+    expect(await next.call(1, 'interrupted', 'studio', 's1')).toMatchObject({ left: null })
+    expect(snapshot()).toEqual(clean)
   })
   it('退出时文档已经在了:是做完的,一个都不收', async () => {
     const stuck = gate()

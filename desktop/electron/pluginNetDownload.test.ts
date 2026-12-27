@@ -358,6 +358,42 @@ describe('⑥ concurrency and leftovers', () => {
     expect(snapshot()).toEqual({ 'note.md': 'mine', New: null, 'New/two': 'x' })
   })
 
+  it.each(['transient', 'user file', 'replaced before rollback', 'replaced during retry'])('rolls back only the directories created by a failed download: %s', async (scenario) => {
+    const keep = path.join(root, 'Keep')
+    const fresh = path.join(keep, 'New', 'Deep')
+    mkdirSync(keep)
+    const replace = async (): Promise<void> => {
+      await fs.rename(fresh, path.join(keep, 'Moved'))
+      await fs.mkdir(fresh)
+    }
+    const { get } = setup(fake(() => ({ body: [Buffer.from('x')] })), {
+      io: { link: async () => {
+        if (scenario === 'replaced before rollback') await replace()
+        throw Object.assign(new Error('could not place file'), { code: 'ENOENT' })
+      } },
+    })
+    let attempts = 0
+    const rmdir = fs.rmdir
+    const spy = vi.spyOn(fs, 'rmdir').mockImplementation(async (target, options) => {
+      if (target === fresh && ++attempts === 1) {
+        if (scenario === 'replaced before rollback') return rmdir(target, options)
+        if (scenario === 'replaced during retry') await replace()
+        if (scenario === 'user file') await fs.writeFile(path.join(fresh, 'mine.txt'), 'keep me')
+        throw Object.assign(new Error('directory is busy'), { code: 'EBUSY' })
+      }
+      return rmdir(target, options)
+    })
+    try {
+      expect(await get('Keep/New/Deep/a.bin')).toMatchObject({ ok: false, code: 'net_write_failed' })
+      const expected: Record<string, string | null> = { 'note.md': 'mine', Keep: null }
+      if (scenario !== 'transient') Object.assign(expected, { 'Keep/New': null, 'Keep/New/Deep': null })
+      if (scenario.startsWith('replaced')) expected['Keep/Moved'] = null
+      if (scenario === 'user file') expected['Keep/New/Deep/mine.txt'] = 'keep me'
+      expect(snapshot()).toEqual(expected)
+      expect(attempts).toBe(scenario === 'replaced before rollback' ? 0 : scenario === 'replaced during retry' ? 1 : 2)
+    } finally { spy.mockRestore() }
+  })
+
   it('a cancel is honoured up to the last step, and reported as saved after it', async () => {
     const late: { act: () => void } = { act: () => {} }
     const io = { link: async (from: string, to: string) => { late.act(); return fs.link(from, to) } } as unknown as DownloadDeps['io']

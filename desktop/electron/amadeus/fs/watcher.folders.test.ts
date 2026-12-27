@@ -38,6 +38,16 @@ describe('watcher: folders', () => {
     await fs.rm(path.join(root, 'A'), { recursive: true })
     await expect.poll(() => [...seen], { timeout: 4000 }).toContain('unlink:A/B2/C/n.docx')
     expect(await fs.readdir(root)).toEqual([])
+
+    seen.clear()
+    await fs.mkdir(path.join(root, 'A/B2/C'), { recursive: true })
+    const recreated = path.join(root, 'A/B2/C/n.docx')
+    await fs.writeFile(recreated, 'new')
+    await expect.poll(() => [...seen], { timeout: 4000 }).toContain('add:A/B2/C/n.docx')
+
+    seen.clear()
+    await fs.writeFile(recreated, 'edited')
+    await expect.poll(() => [...seen], { timeout: 4000 }).toContain('A/B2/C/n.docx')
   })
 
   it('reports files up to 12 folders deep', async () => {
