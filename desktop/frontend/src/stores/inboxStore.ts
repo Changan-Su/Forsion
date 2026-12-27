@@ -176,14 +176,14 @@ export const useInbox = create<InboxState>((set, get) => ({
       if (lastLatestId !== undefined && (latestChanged || r.count !== had || r.revision !== lastRevision)) {
         try {
           const held = get().messages
-          const msgs = await (referencedLetter ? listInbox(homeTarget(), 'all', referencedLetter) : listInbox(homeTarget(), 'all'))
+          const msgs = await listInbox(homeTarget(), 'all', referencedLetter, 'poll')
+          if (generation !== inboxGeneration) return
+          const archived = r.revision !== lastRevision && get().archivedLoaded
+            ? await listInbox(homeTarget(), 'archived', referencedLetter, 'poll') : undefined
           // 拉列表这会儿本地又动过(点开 / 标记 / 删除,或别处刚刷过):这份快照是旧的,盖回去会吃掉那次改动 —— 丢掉,重跑一遍。
           if (generation !== inboxGeneration) return
           if (get().messages !== held) { unreadAgain = true; return }
-          set({ messages: msgs, listLoaded: true })
-          if (r.revision !== lastRevision && get().archivedLoaded) await get().refreshArchived()
-          // 等归档列表时换了账号:这份快照是旧账号的,别拿它弹提醒(普通来信 12-19 起也会弹,旧账号的信标题会冒出来;Codex 12-19 第 12 条)
-          if (generation !== inboxGeneration) return
+          set({ messages: msgs, listLoaded: true, ...(archived && { archived }) })
           const latest = msgs.find((x) => x.id === r.latestId)
           // 停摆那封信改写后再弹一次:手上有旧的那份就比它的时间,没有就比上次轮询到的
           const before = held.find((x) => x.id === r.latestId)?.created_at ?? (latestChanged ? null : lastLatestAt)
@@ -205,9 +205,7 @@ export const useInbox = create<InboxState>((set, get) => ({
             })
           }
         } catch {
-          // Do not acknowledge a revision whose list failed: the next poll must retry it.
-          setBadge(r.count)
-          set({ unreadCount: r.count })
+          // The unread count is part of the baseline too. Advancing it here would suppress the next notification.
           return
         }
       }

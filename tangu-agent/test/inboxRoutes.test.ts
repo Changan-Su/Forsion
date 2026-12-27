@@ -130,15 +130,16 @@ describe('/agent/inbox', () => {
        VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
       ['filter-archived', USER, 'archived', '归档正文', null, null, utc(1_000), null, utc(2_003)],
     );
+    const latestAt = utc(4_000);
     await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
        VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
-      ['filter-attachment', USER, 'attachment', '附件正文', null, null, null, JSON.stringify({ items: [{ kind: 'file' }], claimed: false }), utc(2_004)],
+      ['filter-attachment', USER, 'attachment', '附件正文', null, null, null, JSON.stringify({ items: [{ kind: 'file' }], claimed: false }), latestAt],
     );
     await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
        VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
-      ['filter-other', 'other-user', 'other', '别的账号', null, null, null, null, utc(2_005)],
+      ['filter-other', 'other-user', 'other', '别的账号', null, null, null, null, utc(5_000)],
     );
     try {
       const old = await api('/agent/inbox/unread-count');
@@ -146,7 +147,8 @@ describe('/agent/inbox', () => {
       const currentFrontendView = await api('/agent/inbox?filter=all');
       expect(old.supportsExcludeCloudOrigin).toBeUndefined();
       expect(Object.keys(old).sort()).toEqual(['count', 'latestAt', 'latestId']);
-      expect(old).toEqual({ count: 5, latestId: 'filter-attachment', latestAt: expect.any(String) });
+      expect(old).toEqual({ count: 5, latestId: 'filter-attachment', latestAt });
+      expect(filtered).toMatchObject({ latestId: old.latestId, latestAt });
       expect(Object.keys(filtered).sort()).toEqual(['count', 'latestAt', 'latestId', 'legacy', 'revision', 'supportsExcludeCloudOrigin']);
       expect(filtered.supportsExcludeCloudOrigin).toBe(true);
       expect(filtered.count).toBe(old.count - 1);

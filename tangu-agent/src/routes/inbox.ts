@@ -334,8 +334,32 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
     const userId = req.user!.userId;
     const now = nowUtc();
     await archiveExpired(userId, now); // 15s 轮询顺手扫:过期件不用等用户开列表就消失于未读
-    const excludeCloudOrigin = req.query.excludeCloudOrigin === '1';
-    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${excludeCloudOrigin ? ' AND origin_broadcast_id IS NULL' : ''}${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}`;
+    const shown = parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : '';
+    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${shown}`;
+    if (req.query.excludeCloudOrigin === '1') {
+      // 分开查会把投递前的未读数和投递后的最新 ID 拼在一起，桌面会漏掉这封信的提醒。
+      const rows = await query<any[]>(
+        `SELECT id, title, read_at, archived_at, created_at
+         FROM inbox_messages WHERE ${visible} AND origin_broadcast_id IS NULL ORDER BY created_at DESC, id DESC`,
+        [userId, now],
+      );
+      const count = rows.reduce((n, row) => row.read_at == null ? n + 1 : n, 0);
+      const revision = createHash('sha256').update(JSON.stringify(rows.map((row) => [row.id, row.title, row.read_at, row.archived_at, row.created_at]))).digest('hex');
+      const legacyRows = await query<any[]>(
+        `SELECT id, title, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, created_at
+         FROM inbox_messages
+         WHERE user_id = ? AND deleted_at IS NULL AND origin_broadcast_id IS NOT NULL
+           AND (read_at IS NOT NULL OR archived_at IS NOT NULL)
+           AND (read_by IS NULL OR read_by <> 'cloud')
+           AND (archived_at IS NOT NULL OR deliver_at IS NULL OR deliver_at <= ?)${shown}
+         ORDER BY id`,
+        [userId, now],
+      );
+      return res.json({
+        count, latestId: rows[0]?.id || null, latestAt: ts(rows[0]?.created_at), revision,
+        supportsExcludeCloudOrigin: true, legacy: legacyRows.map(serializeLegacyState),
+      });
+    }
     const cntRows = await query<any[]>(
       `SELECT COUNT(*) AS n FROM inbox_messages WHERE ${visible} AND read_at IS NULL`,
       [userId, now],
@@ -345,38 +369,9 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
       `SELECT id, created_at FROM inbox_messages WHERE ${visible} ORDER BY created_at DESC, id DESC LIMIT 1`,
       [userId, now],
     );
-    // revision:无参数沿用改写时间;排除云端镜像时覆盖本机可见行的列表字段,归档或改写同一秒也能触发重拉。
-    // latestAt:同一封信改写后重新排到最前、变回未读,id 没变,靠它再提醒一次。
+    // revision:有一封发出后改写过,列表要重拉。latestAt:同一封信改写后重新排到最前、变回未读,id 没变,靠它再提醒一次。
     const revised = await query<any[]>(`SELECT MAX(revised_at) AS at FROM inbox_messages WHERE user_id = ?`, [userId]);
-    let revision: string | undefined;
-    let legacy: ReturnType<typeof serializeLegacyState>[] | undefined;
-    if (excludeCloudOrigin) {
-      const revisionRows = await query<any[]>(
-        `SELECT id, title, read_at, archived_at, created_at
-         FROM inbox_messages WHERE ${visible} AND origin_broadcast_id IS NULL ORDER BY id`,
-        [userId, now],
-      );
-      revision = createHash('sha256').update(JSON.stringify(revisionRows.map((row) => [row.id, row.title, row.read_at, row.archived_at, row.created_at]))).digest('hex');
-      const legacyRows = await query<any[]>(
-        `SELECT id, title, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, created_at
-         FROM inbox_messages
-         WHERE user_id = ? AND deleted_at IS NULL AND origin_broadcast_id IS NOT NULL
-           AND (read_at IS NOT NULL OR archived_at IS NOT NULL)
-           AND (read_by IS NULL OR read_by <> 'cloud')
-           AND (archived_at IS NOT NULL OR deliver_at IS NULL OR deliver_at <= ?)${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}
-         ORDER BY id`,
-        [userId, now],
-      );
-      legacy = legacyRows.map(serializeLegacyState);
-    }
-    res.json({
-      count: Number(cntRows?.[0]?.n) || 0,
-      latestId: latestRows?.[0]?.id || null,
-      latestAt: ts(latestRows?.[0]?.created_at),
-      ...(excludeCloudOrigin
-        ? { revision, supportsExcludeCloudOrigin: true, legacy }
-        : (revised?.[0]?.at ? { revision: ts(revised[0].at) } : {})),
-    });
+    res.json({ count: Number(cntRows?.[0]?.n) || 0, latestId: latestRows?.[0]?.id || null, latestAt: ts(latestRows?.[0]?.created_at), ...(revised?.[0]?.at ? { revision: ts(revised[0].at) } : {}) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'unread-count failed' });
   }

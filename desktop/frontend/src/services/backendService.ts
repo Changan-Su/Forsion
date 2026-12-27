@@ -2074,15 +2074,12 @@ const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, includ
   const channel = readInboxChannel()
   const messages: InboxMessage[] = []
   let offset = 0
-  try { do {
+  do {
     const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${!channel && include ? '&include=' + encodeURIComponent(include) : ''}${offset ? `&offset=${offset}` : ''}`)
     messages.push(...page.messages)
     if (!channel || page.messages.length < 200) break
     offset += page.messages.length
-  } while (true) } catch (error) {
-    if (!channel) throw error
-    return nativeInboxSnapshots.get(channel)?.get(filter) ?? []
-  }
+  } while (true)
   if (channel) {
     const snapshots = nativeInboxSnapshots.get(channel) ?? new Map<InboxFilter, InboxMessage[]>()
     snapshots.set(filter, messages)
@@ -2102,7 +2099,7 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: s
     const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
-    if (filter === 'archived' || nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
+    if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
     importedInboxState.set(channel, done)
   }
   return messages
@@ -2158,9 +2155,15 @@ export async function readInboxHeaders(t: EngineTarget, live: () => boolean) {
     .sort((a,b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
 }
 
-export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string): Promise<InboxMessage[]> => {
+export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string, purpose: 'display' | 'poll' = 'display'): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
-  const native = await engineInboxList(t, filter, include)
+  let native: InboxMessage[]
+  try { native = await engineInboxList(t, filter, include) }
+  catch (error) {
+    // An offline snapshot can populate the view, but cannot confirm an import or a new polling revision.
+    if (!channel || purpose === 'poll') throw error
+    native = nativeInboxSnapshots.get(channel)?.get(filter) ?? []
+  }
   let cloud: InboxMessage[] = []
   if (channel) {
     try {
@@ -2183,8 +2186,18 @@ export const getInboxUnreadCount = async (t: EngineTarget): Promise<InboxUnreadC
   if (!channel) return usesClientInbox()
     ? legacyClientInbox() ? localInbox.unreadCount() : { count: 0, latestId: null }
     : request(t, '/agent/inbox/unread-count')
-  const counted = usesClientInbox() ? null : await request<InboxUnreadCount>(t, '/agent/inbox/unread-count?excludeCloudOrigin=1')
-  if (counted?.supportsExcludeCloudOrigin && channel.importLegacy && counted.legacy) {
+  // Public Unit account tasks accept list filters but reject the count option.
+  const publicTasks = window.tangu?.unitPublicEntry && window.tangu.engineInbox
+  let counted = usesClientInbox() || publicTasks ? null : await request<InboxUnreadCount>(t, '/agent/inbox/unread-count?excludeCloudOrigin=1')
+  if (!counted?.supportsExcludeCloudOrigin) {
+    const local = localMessages(await engineInboxList(t, 'all'), true)
+    counted = {
+      count: local.filter((m) => !m.read_at && !m.archived_at).length,
+      latestId: local[0]?.id ?? null,
+      latestAt: local[0]?.created_at,
+      revision: local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|'),
+    }
+  } else if (channel.importLegacy && counted.legacy) {
     const legacy = counted.legacy.map((m) => ({
       ...m,
       body: '',
@@ -2207,15 +2220,6 @@ export const getInboxUnreadCount = async (t: EngineTarget): Promise<InboxUnreadC
   let cloud
   try { cloud = await channel.unreadCount(); cloudUnreadSnapshots.set(channel, cloud) }
   catch (error) { if (usesClientInbox()) throw error; cloud = cloudUnreadSnapshots.get(channel) ?? { count: 0, latestId: null } }
-  if (!counted?.supportsExcludeCloudOrigin) {
-    const native = await engineInboxList(t, 'all')
-    const local = localMessages(native, true)
-    const localFirst = !!local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? ''))
-    return { count: cloud.count + local.filter((m) => !m.read_at && !m.archived_at).length,
-      latestId: localFirst ? local[0].id : cloud.latestId,
-      latestAt: localFirst ? local[0].created_at : cloud.latestCreatedAt,
-      revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|')}` }
-  }
   const localFirst = !!counted.latestId && (!cloud.latestId || (counted.latestAt ?? '') > (cloud.latestCreatedAt ?? ''))
   return { count: cloud.count + counted.count,
     latestId: localFirst ? counted.latestId : cloud.latestId,

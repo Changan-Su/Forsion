@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { validTaskRequest } from '../../../../tangu-agent/src/contracts/accountRoutes'
 import { provideInboxChannel, type InboxChannel } from './inboxChannel'
-import { readInboxHeaders, listInbox, getInboxUnreadCount, patchInboxMessage, claimInboxAttachment } from './backendService'
+import { readInboxHeaders, listInbox, getInboxUnreadCount, patchInboxMessage, claimInboxAttachment, type InboxMessage } from './backendService'
 
-const h = vi.hoisted(() => ({ fetch: vi.fn() }))
+const h = vi.hoisted(() => ({ fetch: vi.fn(), notify: vi.fn() }))
 vi.mock('./http', () => ({ authFetch: h.fetch }))
+vi.mock('../stores/notificationStore', () => ({ notifyApp: h.notify }))
 const target = { key: 'home', base: 'http://engine.test', headers: async () => ({ Authorization: 'Bearer fixture' }) } as any
 const message = (id: string, cloud = false): any => ({ id, title: id, body: '', sender_kind: cloud ? 'server' : 'agent', sender_id: 'test',
   origin_broadcast_id: cloud ? id : null, created_at: '2026-11-12 10:00:00', read_at: null, archived_at: null })
@@ -12,6 +14,209 @@ const channel = (): InboxChannel => ({ list: vi.fn(async () => [message('cloud:o
   patch: vi.fn(async () => ({})), readAll: vi.fn(async () => ({})), remove: vi.fn(async () => ({})),
   claim: vi.fn(async () => ({ ok: true, alreadyClaimed: false })), importLegacy: vi.fn(async () => ({})) })
 afterEach(() => { provideInboxChannel('test', null); vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+describe('archived broadcasts on engines without filtered counts', () => {
+  function mailbox() {
+    vi.stubGlobal('window', { tangu: {} })
+    const cloud = channel()
+    const archived = { ...message('official', true), archived_at: '2026-11-12 11:00:00' }
+    const page = vi.fn(async (_offset: number) => [archived])
+    let imported = false
+    vi.mocked(cloud.importLegacy!).mockImplementation(async rows => {
+      await Promise.resolve()
+      imported = rows.some(m => m.origin_broadcast_id === 'official' && m.archived_at === archived.archived_at)
+    })
+    vi.mocked(cloud.list).mockImplementation(async filter => imported || filter === 'archived' ? [] : [message('cloud:official', true)])
+    vi.mocked(cloud.unreadCount).mockImplementation(async () => imported
+      ? { count: 0, latestId: null } : { count: 1, latestId: 'cloud:official' })
+    provideInboxChannel('test', cloud)
+    h.fetch.mockImplementation(async (url: string) => {
+      const { pathname, searchParams } = new URL(url)
+      if (pathname.endsWith('/unread-count')) return Response.json({ count: 0, latestId: null })
+      const messages = searchParams.get('filter') === 'archived' ? await page(Number(searchParams.get('offset'))) : []
+      return Response.json({ messages })
+    })
+    return { cloud, page, archived }
+  }
+
+  it('rechecks the archive before listing cloud mail after a first archive read failed without a snapshot', async () => {
+    const { page, cloud, archived } = mailbox()
+    page.mockRejectedValueOnce(Error('offline'))
+    await listInbox(target, 'archived')
+    expect(cloud.importLegacy).not.toHaveBeenCalled()
+    expect(await listInbox(target)).toEqual([])
+    expect(page).toHaveBeenCalledTimes(2)
+    expect(cloud.importLegacy).toHaveBeenCalledWith([archived])
+    await listInbox(target)
+    expect(page).toHaveBeenCalledTimes(2)
+  })
+
+  it('restarts an incomplete archive at the first page on the next poll', async () => {
+    const { page, cloud } = mailbox()
+    const first = Array.from({ length: 200 }, (_, i) => message('row-' + i))
+    page.mockResolvedValueOnce(first).mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(first)
+    await listInbox(target, 'archived')
+    expect(cloud.importLegacy).not.toHaveBeenCalled()
+    await getInboxUnreadCount(target)
+    await getInboxUnreadCount(target)
+    expect(page.mock.calls.map(([offset]) => offset)).toEqual([0, 200, 0, 200])
+    expect(cloud.importLegacy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not use a stale archive to finish a failed import', async () => {
+    const { page, cloud } = mailbox()
+    vi.mocked(cloud.importLegacy!).mockRejectedValueOnce(Error('import failed'))
+    await listInbox(target, 'archived')
+    page.mockRejectedValueOnce(Error('offline'))
+    await listInbox(target, 'archived')
+    expect(cloud.importLegacy).toHaveBeenCalledTimes(1)
+    expect(await listInbox(target)).toEqual([])
+    await listInbox(target)
+    expect(page).toHaveBeenCalledTimes(3)
+    expect(cloud.importLegacy).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for the archive import before counting cloud mail in the same poll', async () => {
+    const { cloud } = mailbox()
+    expect(await getInboxUnreadCount(target)).toMatchObject({ count: 0, latestId: null })
+    expect(h.fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('filter'))).toEqual([null, 'all', 'archived'])
+    expect(cloud.importLegacy).toHaveBeenCalledBefore(vi.mocked(cloud.unreadCount))
+  })
+})
+
+describe('polling with an inbox channel', () => {
+  async function inbox(cloud: InboxChannel) {
+    vi.resetModules()
+    const { useInbox } = await import('../stores/inboxStore')
+    const { useApp } = await import('../stores/appStore')
+    useApp.setState({ agentDefs: [] })
+    const provider = await import('./inboxChannel')
+    provider.provideInboxChannel('test', cloud)
+    onTestFinished(() => { provider.provideInboxChannel('test', null) })
+    return useInbox
+  }
+
+  it('uses only allowed list requests for a public Unit with visitor account tasks and notifies once', async () => {
+    const cloud = channel()
+    const store = await inbox(cloud)
+    vi.stubGlobal('window', { tangu: { cloudWeb: true, unitPage: true, unitPublicEntry: true, engineInbox: true } })
+    const rows = [message('A'), message('official', true)]
+    h.fetch.mockImplementation(async (url: string) => {
+      const { pathname, search, searchParams } = new URL(url, target.base)
+      if (!validTaskRequest(pathname + search)) return new Response(null, { status: 403 })
+      return Response.json({ messages: searchParams.get('filter') === 'archived' ? [] : rows })
+    })
+    await store.getState().refreshUnread()
+    expect(store.getState().unreadCount).toBe(2)
+    expect(h.notify).not.toHaveBeenCalled()
+    rows.unshift({ ...message('B'), sender_id: 'automation:reminder', created_at: '2026-11-13 10:00:00' })
+    await store.getState().refreshUnread()
+    await store.getState().refreshUnread()
+    expect(store.getState().unreadCount).toBe(3)
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'inbox.message', text: 'B' }))
+    for (const [url] of h.fetch.mock.calls) {
+      expect(url).toContain('/agent/inbox?filter=')
+      expect(url).not.toContain('excludeCloudOrigin')
+    }
+  })
+
+  async function desktop() {
+    const cloud = channel()
+    vi.mocked(cloud.unreadCount).mockResolvedValue({ count: 0, latestId: null })
+    vi.mocked(cloud.list).mockResolvedValue([])
+    const store = await inbox(cloud)
+    const badge = vi.fn()
+    vi.stubGlobal('window', { tangu: { setInboxBadge: badge } })
+    const a = { ...message('A'), read_at: '2026-11-12 11:00:00' }
+    const summary = { supportsExcludeCloudOrigin: true, count: 0, latestId: 'A', revision: 'r1', legacy: [] }
+    const all = vi.fn(async (): Promise<InboxMessage[]> => [a])
+    const archived = vi.fn(async (): Promise<InboxMessage[]> => [])
+    h.fetch.mockImplementation(async (url: string) => {
+      const { pathname, searchParams } = new URL(url, target.base)
+      if (pathname.endsWith('/unread-count')) return Response.json(summary)
+      return Response.json({ messages: await (searchParams.get('filter') === 'archived' ? archived() : all()) })
+    })
+    await store.getState().refreshUnread()
+    return { store, badge, a, summary, all, archived, poll: store.getState().refreshUnread }
+  }
+
+  it.each([false, true])('retries the same approval after the list fails (cached list: %s)', async cached => {
+    const { store, badge, a, summary, all, poll } = await desktop()
+    if (cached) await store.getState().refreshList()
+    else store.setState({ messages: [a], listLoaded: true })
+    const held = store.getState().messages
+    const b = { ...message('B'), body: '```forsion-approval\n{}\n```' }
+    Object.assign(summary, { count: 1, latestId: 'B', revision: 'r2' })
+    all.mockClear().mockRejectedValueOnce(Error('offline')).mockResolvedValue([b, a])
+    await poll()
+    expect(store.getState().messages).toEqual(held)
+    expect(store.getState().unreadCount).toBe(0)
+    expect(badge).toHaveBeenLastCalledWith(0)
+    expect(h.notify).not.toHaveBeenCalled()
+    await poll()
+    expect(store.getState().messages).toEqual([b, a])
+    expect(store.getState().unreadCount).toBe(1)
+    expect(badge).toHaveBeenLastCalledWith(1)
+    await poll()
+    expect(all).toHaveBeenCalledTimes(2)
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'inbox.message', text: 'B' }))
+  })
+
+  it('retries a count-only change without consuming it on a failed read', async () => {
+    const { store, a, summary, all, poll } = await desktop()
+    summary.count = 1
+    all.mockRejectedValueOnce(Error('offline')).mockResolvedValue([{ ...a, read_at: null }])
+    await poll()
+    expect(store.getState().unreadCount).toBe(0)
+    await poll()
+    expect(store.getState().unreadCount).toBe(1)
+    expect(all).toHaveBeenCalledTimes(2)
+    expect(h.notify).not.toHaveBeenCalled()
+  })
+
+  it.each(['all', 'archived'])('retries a revision-only change after the %s list fails', async failed => {
+    const { store, a, summary, all, archived, poll } = await desktop()
+    await store.getState().refreshList()
+    await store.getState().refreshArchived()
+    const held = store.getState()
+    summary.revision = 'r2'
+    all.mockClear().mockResolvedValue([{ ...a, title: 'Updated' }])
+    archived.mockClear().mockResolvedValue([{ ...message('older'), archived_at: a.read_at }])
+    const list = failed === 'all' ? all : archived
+    list.mockRejectedValueOnce(Error('offline'))
+    await poll()
+    expect(store.getState().messages).toEqual(held.messages)
+    expect(store.getState().archived).toEqual(held.archived)
+    await poll()
+    await poll()
+    expect(all).toHaveBeenCalledTimes(2)
+    expect(archived).toHaveBeenCalledTimes(failed === 'archived' ? 2 : 1)
+    expect(store.getState().messages[0].title).toBe('Updated')
+    expect(store.getState().archived[0].id).toBe('older')
+    expect(h.notify).not.toHaveBeenCalled()
+  })
+
+  it('polls a stable snapshot once, announces the next automation once and preserves the badge on count failure', async () => {
+    const { store, a, summary, all, poll, badge } = await desktop()
+    h.fetch.mockClear()
+    await poll()
+    expect(h.fetch).toHaveBeenCalledTimes(1)
+    expect(all).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+    Object.assign(summary, { count: 1, latestId: 'B', revision: 'r2' })
+    all.mockResolvedValue([{ ...message('B'), sender_id: 'automation:reminder' }, a])
+    await poll()
+    await poll()
+    expect(all).toHaveBeenCalledTimes(1)
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'inbox.message', text: 'B' }))
+    expect(badge).toHaveBeenLastCalledWith(1)
+    badge.mockClear()
+    h.fetch.mockRejectedValueOnce(Error('offline'))
+    await poll()
+    expect(store.getState().unreadCount).toBe(1)
+    expect(badge).not.toHaveBeenCalled()
+  })
+})
 
 describe('official/native inbox transport', () => {
   it('uses the engine unread count with cloud mirrors excluded and makes one body-free request', async () => {
