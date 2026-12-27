@@ -113,10 +113,10 @@ import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
 import { nextColumnName, renameKeepingTitles } from './formEditorLogic'
 import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
-import { useFormPublish } from './useFormPublish'
+import { keptOf, useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
-import { keepNewColumnsOut, pinFields } from '@amadeus-shared/db/formView'
+import { keepNewColumnsOut, pinFields, withKeep } from '@amadeus-shared/db/formView'
 import { DbCompact, type CalendarCompact, type CompactCell, type DbCompactSpec, type KanbanCompact } from './DbCompact'
 import { cardDay, staleCondition } from './dbCardParams'
 import { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } from './draftViews'
@@ -894,7 +894,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const view = bound ?? views.find((v) => v.id === (compact ? compact.viewId : viewId)) ?? views[0]
   const formView = view.type === 'form' && !readOnly
   const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
-  const formPublish = useFormPublish(formView && !viewsLocal && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
+  const formPublish = useFormPublish(formView && !viewsLocal ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
     || (initialView && !selected && !bound && !draftView)
@@ -2057,14 +2057,14 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ) : view.type === 'gantt' ? (
         <GanttBody db={db} rows={rows} view={view} openRow={openRow} rowTitle={rowTitle} addDateCol={addDateCol} patchView={(p) => patchView(view.id, p)} colIcon={(ct) => colMeta(ct).icon} />
       ) : formView && formMode === 'edit' && !hideTools && !opts ? (
-        <FormEditor key={`${dbRef}:${view.id}`} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell}
+        <FormEditor key={`${dbRef}:${view.id}`} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell} rows={baseRows} localView={viewsLocal}
           colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
           key={`${dbRef}:${view.id}`}
           db={db}
-          view={view}
+          view={withKeep(view, keptOf(formPublish))}
           colIcon={(ct) => colMeta(ct).icon}
           renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
           renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={p.onClose} />}

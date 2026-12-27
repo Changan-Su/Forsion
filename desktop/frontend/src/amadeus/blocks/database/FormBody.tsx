@@ -9,10 +9,10 @@
 import { Fragment, useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
 import { coerceForDisplay } from '@amadeus-shared/db/coerce'
-import { formLabel, questionOf, submitterCols } from '@amadeus-shared/db/formView'
+import { formColumns, formLabel, questionOf } from '@amadeus-shared/db/formView'
 import { AnimatedCollapse } from '../../../components/AnimatedUI'
 import { FormControl, openFills } from './FormControl'
-import { formDefaults, formFields, onScreen, readyRow } from './formLogic'
+import { currentDraft, formDefaults, formFields, onScreen, readyRow } from './formLogic'
 import { resolveBaseType } from './propertyTypes'
 import { registerMessages, useI18n } from '../../../i18n'
 import './formBody.css'
@@ -48,7 +48,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   onGoTable: () => void
 }) {
   const { t } = useI18n()
-  const fields = formFields(db.columns, view)
+  const columns = formColumns(db), fields = formFields(columns, view)
   const cfg = view.form ?? {}
   /** 一份空白的问卷。默认值照对外那份的口径:换过题型、对不上的不带。 */
   const blank = (): Record<string, CellValue> => {
@@ -56,7 +56,8 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     for (const c of fields) { const q = questionOf(view, c); if (q && q.value === undefined) delete all[c.id] }
     return all
   }
-  const [draft, setDraft] = useState<Record<string, CellValue>>(blank)
+  const [typed, setDraft] = useState<Record<string, CellValue>>(blank)
+  const draft = currentDraft(fields, typed) // 屏幕上、条件里和交上去的,都按题目现在的选项算
   const [errs, setErrs] = useState<Set<string>>(new Set())
   const [done, setDone] = useState(0) // 本次挂载已提交条数(留在表单时给个回执)
   const [opt, setOpt] = useState<{ colId: string; x: number; y: number; anchorTop: number } | null>(null)
@@ -87,7 +88,6 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 
   if (!fields.length) return <div className="amx-db-state">{t('dbform.noFields')}</div>
   const required = new Set(cfg.required ?? [])
-  const secret = submitterCols(db), columns = db.columns.filter((c) => !secret.has(c.id))
   const shown = new Set(onScreen(db, view, draft).fields)
   return (
     <div className="amx-db-form" data-view={view.id}>
