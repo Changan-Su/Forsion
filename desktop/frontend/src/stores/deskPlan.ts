@@ -18,6 +18,9 @@ export interface DeskItem {
   /** 这一格被用户钉住(11-23 方案 A):用户动过手的格子,Agent 的新东西不再进它。只写 true、不写 false;
    *  字段跟着条目走(换位时随条目一起挪)。以后格子有了归属(你的 / Agent 的)就从这里长出来,别改成全局开关。 */
   pin?: true
+  /** 这一格是会话模式的声明(surround.desk)放上来的,用户还没动过它:模式只在带这个记号的格子里换东西。
+   *  用户换内容、挪位置、取消钉住都会去掉它,之后宿主不再替他换。 */
+  by?: 'mode'
 }
 
 /** 编辑类工具:自动上台(tool_result)与流式直播(tool_stream)共用一份名单。 */
@@ -280,6 +283,7 @@ function unpackItem(it: any): DeskItem | null {
     ...(callId ? { tool: { callId } } : {}),
     ...(view ? { view: { type: view.type, ...(view.params && typeof view.params === 'object' && !Array.isArray(view.params) ? { params: view.params } : {}) } } : {}),
     ...(it.pin === true ? { pin: true as const } : {}),
+    ...(it.by === 'mode' ? { by: 'mode' as const } : {}),
   }
 }
 
@@ -356,8 +360,8 @@ export function deskIdentity(it: DeskItem): string {
 }
 const sameThing = (a: DeskItem | undefined, b: DeskItem | undefined): boolean => !!a && !!b && deskIdentity(a) === deskIdentity(b)
 function unpinned(it: DeskItem): DeskItem {
-  if (!it.pin) return it
-  const { pin: _pin, ...rest } = it
+  if (!it.pin && !it.by) return it
+  const { pin: _pin, by: _by, ...rest } = it
   return rest
 }
 const pinnedAs = (it: DeskItem, pin: boolean | undefined): DeskItem => (pin ? { ...it, pin: true } : unpinned(it))
@@ -503,6 +507,9 @@ export type DeskAction =
   | { type: 'remove'; slot: number }
   | { type: 'unpin'; slot: number }
   | { type: 'solo'; slot?: number }
+  /** 会话模式要放的东西(作品 / 分镜)。缺省只换自己那一格(带 by 的),那格没了就只进「最近放过的」。
+   *  place = 还没有自己的格子时占一格;keep = 自己那格已经在演别的就不换;show = 用户点的,一定要看得见。 */
+  | { type: 'mode'; item: DeskItem; place?: boolean; keep?: boolean; show?: boolean }
   /** 打开了 ▾:那颗点算看过了。 */
   | { type: 'seen' }
   | { type: 'clear' }
@@ -585,12 +592,12 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const cur = items[a.slot]
       if (cur?.live) return core // 直播那格写完前不换内容
       const o = items[1 - a.slot]
-      if (cur && sameThing(cur, a.item)) return cur.pin ? core : settle(core, { ...core, items: setAt(items, a.slot, { ...cur, pin: true }) })
+      if (cur && sameThing(cur, a.item)) return cur.pin && !cur.by ? core : settle(core, { ...core, items: setAt(items, a.slot, { ...unpinned(cur), pin: true }) })
       if (cur && o && !o.live && (o.key === a.item.key || sameThing(o, a.item))) {
         // 选的正在另一格 → 对调:这一格钉住,换下去的那样带着它自己的钉住状态
         const next = [...items]
-        next[a.slot] = { ...o, pin: true }
-        next[1 - a.slot] = cur
+        next[a.slot] = { ...unpinned(o), pin: true }
+        next[1 - a.slot] = cur.by ? { ...unpinned(cur), pin: true } : cur
         return settle(core, { ...core, items: next })
       }
       return settle(core, { ...core, items: setAt(items, Math.min(a.slot, items.length), { ...unpinned(a.item), pin: true }) })
@@ -600,8 +607,8 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const o = items[1 - a.slot]
       if (!cur || !o) return core
       const next = [...items]
-      next[1 - a.slot] = cur.live ? cur : { ...cur, pin: true }
-      next[a.slot] = o
+      next[1 - a.slot] = cur.live ? cur : { ...unpinned(cur), pin: true }
+      next[a.slot] = o.by ? { ...unpinned(o), pin: true } : o
       const solo = core.solo === a.slot ? 1 - a.slot : core.solo === 1 - a.slot ? a.slot : core.solo
       return settle(core, { ...core, items: next, solo })
     }
@@ -613,6 +620,22 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const cur = items[a.slot]
       if (!cur?.pin) return core
       return settle(core, { ...core, items: setAt(items, a.slot, unpinned(cur)) })
+    }
+    case 'mode': {
+      const item: DeskItem = { ...unpinned(a.item), pin: true, by: 'mode' }
+      const here = items.findIndex((x) => sameThing(x, item)), mine = items.findIndex((x) => x.by === 'mode' && !x.live)
+      const seen = (next: DeskItem[], at: number): DeskCore =>
+        settle(core, { ...core, items: next, solo: a.show && core.solo !== undefined && core.solo !== at ? undefined : core.solo, fresh: a.show ? core.fresh : noteFresh(core, deskIdentity(item), next) })
+      if (here >= 0) return a.show ? seen(items, here) : core // 已经在演它:名字和记号都不动
+      if (mine >= 0 && !(a.keep && !a.show)) return seen(setAt(items, mine, item), mine)
+      if (mine >= 0 || (!a.place && !a.show)) return settle(core, { ...core, recent: rememberRecent(core.recent, [item]) })
+      // 自己占一格:上格没钉就进上格,原来那样挪到下格(Agent 的下一样也进下格)
+      const [first, second] = items
+      if (!first?.pin && !(first?.live && second?.pin)) return seen(first ? [item, second && (second.pin || second.live) ? second : first] : [item], 0)
+      if (first && !second?.pin && !second?.live) return seen([first, item], 1)
+      if (!a.show) return settle(core, { ...core, recent: rememberRecent(core.recent, [item]), fresh: deskIdentity(item) })
+      const at = first?.live ? 1 : 0
+      return items[at].live ? core : seen(setAt(items, at, item), at)
     }
     case 'solo':
       return settle(core, { ...core, solo: a.slot })

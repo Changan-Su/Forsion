@@ -889,7 +889,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
                 {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                   : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} />
                   : it.key==="home:topics" ? <TopicPanel key={sessionId} sessionId={sessionId} />
-                  : it.view ? <DeskViewPane item={it} />
+                  : it.view ? <DeskLook.Provider value="card"><DeskViewPane item={it} /></DeskLook.Provider>
                     : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
               </div>
             ))

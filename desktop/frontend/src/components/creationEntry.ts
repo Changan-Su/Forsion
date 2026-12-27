@@ -1,3 +1,4 @@
+import type { DisplayFile } from '../types'
 import type { PreviewDevice } from '../views/coding/studioModel'
 import type { StudioImage } from '../views/imageStudio/model'
 import type { Mark } from './imageMarkupModel'
@@ -19,6 +20,16 @@ export function useCreationEntry(sid: string) {
   const entry = useContext(CreationContext)
   return entry?.sid === sid ? entry : null
 }
+/** A chat whose mode keeps its works on Agent Desk: clicking one of its images selects it there.
+ *  Resolves to false when the image is not among the works (the caller shows it the usual way). */
+export interface WorksEntry { sid: string; open(file: DisplayFile): Promise<boolean> }
+export const WorksContext = createContext<WorksEntry | null>(null)
+export function useWorksEntry(sid: string) {
+  const entry = useContext(WorksContext)
+  return entry?.sid === sid ? entry : null
+}
+/** 'card' = this view is drawn in the folded Desk card: picture only, nothing in it takes a click. */
+export const DeskLook = createContext<'full' | 'card'>('full')
 export const localChatImage = (src: string) => /^(blob:|data:image\/)/i.test(src)
 
 export interface ImageWork {

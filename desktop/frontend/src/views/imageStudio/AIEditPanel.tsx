@@ -5,8 +5,8 @@ import { SelectField } from '../../components/SelectField'
 import { useApp } from '../../stores/appStore'
 import { useImageStudio } from '../../stores/imageStudioStore'
 import type { ImageBoard, StudioImage } from './model'
-import { ensureImageSession } from './session'
-import { EDIT_QUALITIES, EDIT_RATIOS, editAttachments, editPrompt, type EditMode } from './aiEditing'
+import { runImageEdit } from './editRun'
+import { EDIT_QUALITIES, EDIT_RATIOS, type EditMode } from './aiEditing'
 import { outputRatioPlan, type ImageSourceMode } from './generation'
 
 export function AIEditPanel({ board, images }: { board: ImageBoard; images: StudioImage[] }) {
@@ -19,23 +19,9 @@ export function AIEditPanel({ board, images }: { board: ImageBoard; images: Stud
   const ratioPlan = outputRatioPlan(images[0], ratio)
   const submit = async () => {
     setBusy(true); setError('')
-    let placeholderIds: string[] = []
     try {
-      const sessionId = await ensureImageSession(board.id)
-      if (useImageStudio.getState().activeId !== board.id) return
-      if (useApp.getState().runningBySession[sessionId]) throw new Error(t('imageStudio.ai.wait'))
-      placeholderIds = useImageStudio.getState().beginGeneration(board.id, sessionId, {
-        count, aspect: ratioPlan.aspect, ratio: ratioPlan.requested, kind: 'edit', sourceIds: images.map(image => image.id),
-      })
-      const sourceMode = mode === 'expand' ? 'current' : source
-      const attachments = await editAttachments(images, mode, ratioPlan.requested, margin, sourceMode)
-      // 不把对话带到前面:它和这块面板现在是同一栏的两个标签,带过去就把正在用的表单盖掉了。进度在画布占位上,
-      // 细节和停止在对话标签里(面板底部那句说明写着),失败的占位上有「查看对话」。
-      const sent = await useApp.getState().send(editPrompt(mode, instruction, ratioPlan, count, sourceMode, quality), attachments, undefined, undefined, undefined, sessionId)
-      if (!sent) throw new Error(t('imageStudio.ai.sendFailed'))
-      useImageStudio.getState().activateGeneration(placeholderIds)
+      await runImageEdit(board.id, images, { mode, instruction, ratio, count, margin, source, quality }, () => useImageStudio.getState().activeId === board.id)
     } catch (e) {
-      if (placeholderIds.length) useImageStudio.getState().failGeneration(board.id, { ids: placeholderIds })
       setError(e instanceof Error ? e.message : String(e))
     }
     finally { setBusy(false) }
