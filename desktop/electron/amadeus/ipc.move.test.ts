@@ -1,20 +1,29 @@
 import { promises as fs } from 'node:fs'
+import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
+const env = vi.hoisted(() => ({
+  root: '', handlers: new Map<string, (...args: any[]) => any>(),
+  listeners: [] as EventEmitter[], send: vi.fn(),
+}))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, once: vi.fn(), removeListener: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [] }, dialog: {}, shell: {},
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: env.send } }] }, dialog: {}, shell: {},
   ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
 }))
 vi.mock('../forsionHome', () => ({
   isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
+  tanguDataDir: () => path.join(env.root, 'data'),
 }))
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
-vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
+vi.mock('chokidar', () => ({ default: { watch: () => {
+  const listener = Object.assign(new EventEmitter(), { close: async () => {} })
+  env.listeners.push(listener)
+  return listener
+} } }))
 
 const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
 let stop: (() => Promise<void>) | undefined
@@ -23,6 +32,8 @@ beforeEach(async () => {
   vi.resetModules()
   env.root = await fs.mkdtemp(path.join(os.tmpdir(), 'amadeus-ipc-move-'))
   env.handlers.clear()
+  env.listeners.length = 0
+  env.send.mockReset()
   local = path.join(env.root, 'notes')
   await fs.mkdir(local)
   await fs.writeFile(path.join(local, 'A.md'), '# A\n\nOriginal content\n')
@@ -34,7 +45,235 @@ beforeEach(async () => {
   stop = runtime.stopSync
   await invoke(IPC.restoreVault)
 })
-afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
+afterEach(async () => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  await stop?.()
+  await fs.rm(env.root, { recursive: true, force: true })
+})
+
+async function structure() {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { VaultIndex } = await import('./fs/vaultIndex')
+  const { VaultManager } = await import('./fs/vaultManager')
+  const build = vi.spyOn(VaultIndex.prototype, 'build')
+  const icons: Promise<Record<string, string>>[] = []
+  env.send.mockImplementation((channel: string) => {
+    if (channel === IPC.structureChange) icons.push(invoke(IPC.pageIcons))
+  })
+  const listener = env.listeners.at(-1)!
+  const emit = (kind: string, rel: string) => listener.emit(kind, path.join(local, rel))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const flush = async () => {
+    await vi.advanceTimersByTimeAsync(300)
+    await vi.waitFor(() => expect(icons).toHaveLength(1))
+    return icons[0]
+  }
+  return { IPC, VaultManager, VaultIndex, build, icons, emit, flush }
+}
+
+const note = (icon: string) => `---\nicon: ${icon}\n---\nBody`
+
+it.each(['Notes', 'A.fd'])('creates a note under a new %s directory with one debounced scan', async dir => {
+  const { IPC, build, emit, flush } = await structure()
+  const page = dir + '/New.md'
+  await invoke(IPC.writeTextFile, page, note('N'), { create: true })
+  expect(build).not.toHaveBeenCalled()
+  expect(await invoke(IPC.pageIcons)).toEqual({ [page]: 'N' })
+  emit('addDir', dir)
+  emit('add', page)
+  expect(await flush()).toEqual({ [page]: 'N' })
+  expect(build).toHaveBeenCalledTimes(1)
+})
+
+it('reindexes an external attachment addition and rereads the notes before broadcasting', async () => {
+  const { build, emit, flush } = await structure()
+  await fs.writeFile(path.join(local, 'A.md'), note('A'))
+  await fs.writeFile(path.join(local, 'image.png'), 'image')
+  emit('add', 'image.png')
+  expect(await flush()).toEqual({ 'A.md': 'A' })
+  expect(build).toHaveBeenCalledTimes(1)
+})
+
+it('does not credit a later external replacement to a missing create echo', async () => {
+  const { IPC, build, emit, flush } = await structure()
+  await invoke(IPC.writeTextFile, 'New.md', note('N'), { create: true })
+  await fs.writeFile(path.join(local, 'New.md'), note('X'))
+  emit('add', 'New.md')
+  expect(await flush()).toEqual({ 'New.md': 'X' })
+  expect(build).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the legacy create operation incremental until the watcher fires', async () => {
+  const { IPC, build, emit, flush } = await structure()
+  await invoke(IPC.newPage, 'New.md')
+  expect(build).not.toHaveBeenCalled()
+  emit('add', 'New.md')
+  await flush()
+  expect(build).toHaveBeenCalledTimes(1)
+})
+
+it('matches a nested move in either event order using the original directory contents', async () => {
+  const { IPC, VaultManager, build, emit, flush } = await structure()
+  await fs.mkdir(path.join(local, 'Notes', 'Sub'), { recursive: true })
+  await fs.writeFile(path.join(local, 'Notes/Sub/New.md'), note('N'))
+  const move = VaultManager.prototype.moveEntry
+  vi.spyOn(VaultManager.prototype, 'moveEntry').mockImplementationOnce(async function (this: InstanceType<typeof VaultManager>, ...args) {
+    await move.apply(this, args)
+    emit('addDir', 'Work')
+    emit('unlink', 'Notes/Sub/New.md')
+    emit('addDir', 'Work/Sub')
+    emit('add', 'Work/Sub/New.md')
+    emit('unlinkDir', 'Notes/Sub')
+    emit('unlinkDir', 'Notes')
+  })
+  await invoke(IPC.renameFolder, 'Notes', 'Work')
+  expect(await flush()).toEqual({ 'Work/Sub/New.md': 'N' })
+  expect(build).toHaveBeenCalledTimes(1)
+})
+
+function gate() {
+  let open!: () => void
+  const wait = new Promise<void>(resolve => { open = resolve })
+  return { wait, open }
+}
+
+it.each(['deletePage', 'renamePageFile', 'movePage'] as const)(
+  'a read started before %s cannot revive the old path', async channel => {
+    const { IPC, VaultIndex, build } = await structure()
+    await fs.writeFile(path.join(local, 'A.md'), note('A'))
+    await invoke(IPC.reindex)
+    const index = build.mock.contexts[0] as InstanceType<typeof VaultIndex>
+    build.mockClear()
+    const started = gate(), release = gate()
+    const read = fs.readFile.bind(fs)
+    vi.spyOn(fs, 'readFile').mockImplementationOnce((async (file: string) => {
+      const old = await read(file, 'utf8')
+      started.open()
+      await release.wait
+      return old
+    }) as never)
+    const pending = index.update('A.md')
+    await started.wait
+    try { await invoke(IPC[channel], 'A.md', channel === 'deletePage' ? undefined : 'Work') }
+    finally { release.open(); await pending }
+    expect(await invoke(IPC.pageIcons)).not.toHaveProperty(['A.md'])
+    expect(build).not.toHaveBeenCalled()
+  },
+)
+
+it('does not assume a missing folder produced an unlink', async () => {
+  const { IPC, build, emit, flush } = await structure()
+  await invoke(IPC.deleteFolder, 'Absent')
+  emit('unlink', 'Absent')
+  await flush()
+  expect(build).toHaveBeenCalledTimes(2)
+})
+
+it('does not suppress a same-path removal if the scan picked up a replacement', async () => {
+  const { IPC, VaultManager, build, emit, flush } = await structure()
+  const file = path.join(local, 'A.md')
+  const trash = VaultManager.prototype.trashEntry
+  vi.spyOn(VaultManager.prototype, 'trashEntry').mockImplementationOnce(async function (this: InstanceType<typeof VaultManager>, ...args) {
+    await trash.apply(this, args)
+    await fs.writeFile(file, note('B'))
+    const read = fs.readFile.bind(fs)
+    vi.spyOn(fs, 'readFile').mockImplementationOnce((async (p: string) => {
+      const text = await read(p, 'utf8')
+      await fs.unlink(file)
+      emit('unlink', 'A.md')
+      return text
+    }) as never)
+  })
+  await invoke(IPC.trashEntry, 'A.md')
+  expect(await invoke(IPC.pageIcons)).toEqual({ 'A.md': 'B' })
+  expect(await flush()).toEqual({})
+  expect(build).toHaveBeenCalledTimes(2)
+})
+
+it('a failed type probe cannot turn a committed trash or restore into a failure', async () => {
+  const { IPC, VaultManager, build, emit, flush } = await structure()
+  vi.spyOn(VaultManager.prototype, 'statEntry').mockRejectedValue(Error('unreadable'))
+  await invoke(IPC.trashEntry, 'A.md')
+  emit('unlink', 'A.md')
+  await flush()
+  const [item] = await invoke(IPC.listTrash)
+  expect(await invoke(IPC.restoreTrash, item.name)).toBe('A.md')
+  expect(build).toHaveBeenCalledTimes(3)
+})
+
+it.each(['echo', 'mixed', 'failed'] as const)('waits for the trash scan before notifying windows (%s)', async mode => {
+  const { IPC, VaultManager, build, emit, flush, icons } = await structure()
+  await fs.writeFile(path.join(local, 'A.md'), note('A'))
+  await invoke(IPC.reindex)
+  build.mockClear()
+  const started = gate(), release = gate()
+  const list = VaultManager.prototype.listPages
+  vi.spyOn(VaultManager.prototype, 'listPages').mockImplementationOnce(async function (this: InstanceType<typeof VaultManager>, ...args) {
+    const pages = await list.apply(this, args)
+    started.open()
+    await release.wait
+    if (mode === 'failed') throw Error('unreadable')
+    return pages
+  })
+  const trash = invoke(IPC.trashEntry, 'A.md')
+  await started.wait
+  try {
+    emit('unlink', 'A.md')
+    if (mode === 'mixed') {
+      await fs.writeFile(path.join(local, 'Other.md'), note('B'))
+      emit('add', 'Other.md')
+    }
+    await vi.advanceTimersByTimeAsync(300)
+    expect(icons).toHaveLength(0)
+  } finally {
+    release.open()
+    await trash
+  }
+  expect(await flush()).toEqual(mode === 'mixed' ? { 'Other.md': 'B' } : {})
+  expect(build).toHaveBeenCalledTimes(mode === 'echo' ? 1 : 2)
+})
+
+it.each(['readFile', 'readdir'] as const)('keeps shared references and rechecks an incomplete %s scan', async method => {
+  const { IPC, build, emit, flush } = await structure()
+  await fs.mkdir(path.join(local, 'Notes'))
+  const shared = '![](image.png)'
+  await fs.writeFile(path.join(local, 'A.md'), shared)
+  await fs.writeFile(path.join(local, 'image.png'), 'image')
+  await fs.writeFile(path.join(local, 'Notes', 'B.md'), '![](../image.png)')
+  await fs.writeFile(path.join(local, 'C.md'), 'C')
+  await invoke(IPC.reindex)
+  expect(await invoke(IPC.exclusiveAssets, 'A.md')).toEqual([])
+  build.mockClear()
+  const target = path.join(local, method === 'readFile' ? 'Notes/B.md' : 'Notes')
+  const original = fs[method]
+  let failed = false
+  vi.spyOn(fs, method).mockImplementation((async (...args: unknown[]) => {
+    if (!failed && args[0] === target) {
+      failed = true
+      emit('unlink', 'C.md')
+      throw Object.assign(Error('unreadable'), { code: 'EIO' })
+    }
+    return Reflect.apply(original, fs, args)
+  }) as never)
+  await invoke(IPC.trashEntry, 'C.md')
+  expect(failed).toBe(true)
+  expect(await invoke(IPC.exclusiveAssets, 'A.md')).toEqual([])
+  await flush()
+  expect(build).toHaveBeenCalledTimes(2)
+  expect(await invoke(IPC.exclusiveAssets, 'A.md')).toEqual([])
+})
+
+it('drops the previous watcher’s queued and late events when mounting another vault', async () => {
+  const { IPC, build, emit, icons } = await structure()
+  emit('add', 'Old.md')
+  await invoke(IPC.createVault, 'Work')
+  build.mockClear()
+  emit('unlink', 'Old.md')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(build).not.toHaveBeenCalled()
+  expect(icons).toHaveLength(0)
+})
 
 it.each(['loadPage', 'reconcilePage'] as const)('a late %s after move must not recreate an empty note at the old path', async (method) => {
   const { IPC } = await import('@amadeus-shared/ipc')

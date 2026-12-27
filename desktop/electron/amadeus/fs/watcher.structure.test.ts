@@ -1,70 +1,70 @@
-import { describe, expect, it } from 'vitest'
-import { StructureEchoLedger, type RootedStructureEvent, type StructureEvent } from './watcher'
+import { describe, expect, it, vi } from 'vitest'
+import { StructureEchoLedger, type StructureEvent } from './watcher'
 
-const root = 'vault'
-const added = (path: string): StructureEvent => ({ path, kind: 'add' })
+const root = 'Notes'
+const removed: StructureEvent = { path: 'A.md', kind: 'unlink' }
 
 describe('structure watcher echo ledger', () => {
-  it('keeps an application-created page at one full rebuild', () => {
+  it('accepts each exact key once and only for its own operation', async () => {
     const ledger = new StructureEchoLedger()
-    let rebuilds = 0
-    const refreshFromApplication = (): void => {
-      rebuilds++
-      ledger.remember(root, [added('Notes/New.md')])
-    }
-
-    refreshFromApplication()
-    const echo: RootedStructureEvent[] = [{ root, event: added('Notes/New.md') }]
-    if (!ledger.consumeBatch(echo)) rebuilds++
-
-    expect(rebuilds).toBe(1)
+    let matched: Promise<boolean> | undefined
+    await ledger.run(root, [removed], async () => {
+      expect(ledger.match('Work', 'A.md', 'unlink')).toBeUndefined()
+      expect(ledger.match(root, 'B.md', 'unlink')).toBeUndefined()
+      expect(ledger.match(root, 'A.md', 'unlinkDir')).toBeUndefined()
+      matched = ledger.match(root, 'A.md', 'unlink')
+      expect(ledger.match(root, 'A.md', 'unlink')).toBeUndefined()
+    }, async () => true)
+    expect(await matched).toBe(true)
+    await ledger.run(root, [removed], async () => {}, async () => true)
+    expect(ledger.match(root, 'A.md', 'unlink')).toBeUndefined()
   })
 
-  it('rebuilds for an external add with a different path', () => {
-    const ledger = new StructureEchoLedger()
-    let rebuilds = 0
-    rebuilds++
-    ledger.remember(root, [added('Notes/New.md')])
-    if (!ledger.consumeBatch([{ root, event: added('Notes/Outside.md') }])) rebuilds++
-
-    expect(rebuilds).toBe(2)
-  })
-
-  it('does not swallow an external event mixed into the application echo batch', () => {
-    const ledger = new StructureEchoLedger()
-    let rebuilds = 0
-    rebuilds++
-    ledger.remember(root, [added('Notes/New.md')])
-    const batch: RootedStructureEvent[] = [
-      { root, event: added('Notes/New.md') },
-      { root, event: added('Notes/Outside.md') },
-    ]
-    if (!ledger.consumeBatch(batch)) rebuilds++
-
-    expect(rebuilds).toBe(2)
-    expect(ledger.consumeBatch([{ root, event: added('Notes/New.md') }])).toBe(false)
-  })
-
-  it('expires an echo that never arrived before a later external event', () => {
+  it('abandons a missed echo and cannot reuse it on failure of a later operation', async () => {
     let now = 0
     const ledger = new StructureEchoLedger(100, () => now)
-    ledger.remember(root, [added('Notes/New.md')])
-    now = 101
-
-    expect(ledger.consumeBatch([{ root, event: added('Notes/New.md') }])).toBe(false)
+    await ledger.run(root, [removed], async () => {
+      now = 101
+      expect(ledger.match(root, 'A.md', 'unlink')).toBeUndefined()
+    }, async () => true)
+    let matched: Promise<boolean> | undefined
+    await expect(ledger.run(root, [removed], async () => {
+      matched = ledger.match(root, 'A.md', 'unlink')
+    }, async () => { throw Error('unreadable') })).rejects.toThrow('unreadable')
+    expect(await matched).toBe(false)
+    expect(ledger.match(root, 'A.md', 'unlink')).toBeUndefined()
   })
 
-  it('requires the vault root, path, and event kind to match exactly', () => {
-    const otherRoot = new StructureEchoLedger()
-    otherRoot.remember(root, [added('Notes/New.md')])
-    expect(otherRoot.consumeBatch([{ root: 'other-vault', event: added('Notes/New.md') }])).toBe(false)
+  it('does not claim an addition that might replace an already scanned file', async () => {
+    const ledger = new StructureEchoLedger()
+    await ledger.run(root, [{ path: 'A.md', kind: 'add' }], async () => {}, async () => {
+      expect(ledger.match(root, 'A.md', 'add')).toBeUndefined()
+      return true
+    })
+  })
 
-    const otherKind = new StructureEchoLedger()
-    otherKind.remember(root, [added('Notes/New.md')])
-    expect(otherKind.consumeBatch([{ root, event: { path: 'Notes/New.md', kind: 'unlink' } }])).toBe(false)
+  it.runIf(process.platform !== 'win32')('keeps a literal backslash distinct from a directory separator', async () => {
+    const ledger = new StructureEchoLedger()
+    await ledger.run(root, [{ path: 'A\\B.md', kind: 'unlink' }], async () => {
+      expect(ledger.match(root, 'A/B.md', 'unlink')).toBeUndefined()
+      expect(ledger.match(root, 'A\\B.md', 'unlink')).toBeDefined()
+    }, async () => true)
+  })
 
-    const exact = new StructureEchoLedger()
-    exact.remember(root, [added('Notes/New.md')])
-    expect(exact.consumeBatch([{ root, event: added('Notes/New.md') }])).toBe(true)
+  it('checks each of the two events per moved page once', async () => {
+    const ledger = new StructureEchoLedger(2_000, () => 1)
+    const events: StructureEvent[] = []
+    for (let i = 0; i < 10_000; i++) {
+      events.push({ path: 'Notes/' + i + '.md', kind: 'unlink' }, { path: 'Work/' + i + '.md', kind: 'add' })
+    }
+    await ledger.run(root, events, async () => {
+      const keys = ledger['active']!.remaining
+      const take = vi.spyOn(keys, 'delete')
+      const matches = new Set(events.map(e => ledger.match(root, e.path, e.kind)))
+      expect(matches.size).toBe(1)
+      expect(matches.has(undefined)).toBe(false)
+      expect(take).toHaveBeenCalledTimes(20_000)
+      expect(keys.size).toBe(0)
+    }, async () => true)
   })
 })

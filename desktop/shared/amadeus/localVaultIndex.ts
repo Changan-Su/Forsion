@@ -4,7 +4,6 @@ import { backlinkHits, mentionHits, noteFmMeta, noteLinkTargets, unresolvedLinkN
 import { resolveSnapshotPage } from './pageLookup'
 import { parseBody, stripFrontmatter } from './compiler'
 import { sliceEmbedSubpath, splitNoteEmbed } from './noteEmbed'
-import { textFingerprint } from './writeConflict'
 import type { BacklinkHit, BacklinkRef, SearchHit, TagCount, UnlinkedMention } from './ipc'
 import { hasTagFilter, parseSearchQuery, tagCounts, tagSearch } from './tagQuery'
 
@@ -12,9 +11,7 @@ interface Entry {
   path: string
   title: string
   key: string
-  /** 原文的逐字指纹。重建仍会读盘，但不必为未变化的页面重复解析。 */
-  rawLength: number
-  rawFingerprint: string
+  raw: string
   /** 剥 frontmatter / 注释后的**原文**:`@` 标记(按原文 raw+occ 回写)、嵌入转写、附件引用读它。 */
   text: string
   /** text 解开数字字符引用后的副本(与 text 逐行对齐):搜索 / 摘要 / 标签 / 双链读它,见 decodeCharRefs。 */
@@ -64,7 +61,7 @@ function embedMatches(rawTarget: string, ownerKey: string | null, id: string): b
 }
 
 interface LocalVault {
-  listPages(): Promise<string[]>
+  listPages(onUnreadable?: (dir: string) => void): Promise<string[]>
   getRoot(): string | null
 }
 
@@ -101,6 +98,19 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   private touched: Set<string> | null = null
   private building: Promise<void> | null = null
   private again = false
+  private indexedRoot: string | null = null
+  private complete = false
+  /** A source can be recreated and removed again while the scan is reading it. */
+  scannedRemoval(source: string, folder: boolean): boolean {
+    if (!this.complete || this.building || this.pending.size || this.indexedRoot !== this.vault.getRoot()) return false
+    const rel = this.relative(source)
+    if (this.entries.has(rel)) return false
+    if (folder) {
+      const prefix = rel + '/'
+      for (const p of this.entries.keys()) if (p.startsWith(prefix)) return false
+    }
+    return true
+  }
   // Only in-flight reads need a token. Removing a path or resetting the index
   // invalidates them without retaining the names of every deleted note.
   private readonly pending = new Map<string, symbol>()
@@ -140,24 +150,45 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   }
 
   private async rebuild(): Promise<void> {
+    this.complete = false
+    const root = this.vault.getRoot()
     const snapshot = this.entries
+    const sameRoot = root !== null && this.indexedRoot === root
+    const unreadable = new Set<string>()
+    let complete = !this.pending.size
     const touched = (this.touched = new Set<string>())
     try {
       let pages: string[]
       try {
-        pages = await this.vault.listPages()
+        pages = await this.vault.listPages(dir => unreadable.add(dir))
       } catch {
-        // 只有「还没开库」会抛(扫描逐目录吞掉 fs 错误),此时空表就是对的
-        if (snapshot === this.entries) this.publish(new Map())
+        if (!sameRoot && snapshot === this.entries && root === this.vault.getRoot()) {
+          this.publish(new Map())
+          this.indexedRoot = root
+        }
         return
       }
-      if (snapshot !== this.entries) return
+      if (snapshot !== this.entries || root !== this.vault.getRoot()) return
       const next = new Map<string, Entry>()
+      // Preserve only the unreadable subtrees of this vault. Other paths can still have been removed.
+      if (sameRoot && unreadable.size) {
+        for (const [p, entry] of snapshot) {
+          let dir = p
+          do {
+            dir = dir.slice(0, Math.max(0, dir.lastIndexOf('/')))
+            if (unreadable.has(dir)) { next.set(p, entry); break }
+          } while (dir)
+        }
+      }
       for (let i = 0; i < pages.length; i += READ_CONCURRENCY) {
         const slice = pages.slice(i, i + READ_CONCURRENCY)
         const read = await Promise.all(slice.map((p) => this.readEntry(p)))
-        if (snapshot !== this.entries) return // mobile discarded this scan and queued a fresh one
-        for (const e of read) if (e) next.set(e.path, e)
+        if (snapshot !== this.entries || root !== this.vault.getRoot()) return
+        for (const [j, entry] of read.entries()) {
+          if (!entry) complete = false
+          const e = entry ?? (sameRoot ? snapshot.get(slice[j]) : undefined)
+          if (e) next.set(e.path, e)
+        }
       }
       for (const p of touched) {
         const e = this.entries.get(p)
@@ -165,6 +196,8 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         else next.delete(p)
       }
       this.publish(next)
+      this.indexedRoot = root
+      this.complete = complete && !unreadable.size && !touched.size
     } finally {
       this.touched = null
     }
@@ -208,8 +241,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     // Always reread the file, including notes beyond the watcher's depth limit.
     // Reuse parsing only on an exact raw-text match; never trust timestamps or a stripped body.
     const old = this.entries.get(p)
-    const rawFingerprint = textFingerprint(raw)
-    if (old && old.rawLength === raw.length && old.rawFingerprint === rawFingerprint) return old
+    if (old?.raw === raw) return old
     const text = stripForIndex(raw) // frontmatter + marker comments stripped → clean content
     const plain = decodeCharRefs(text) // `**注意：**&#x540E;面` → 能搜到「后面」、`#项&#x76EE;` → 标签 `#项目`
     const blocks = parseBody(stripFrontmatter(raw))
@@ -221,8 +253,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       path: p,
       title,
       key: pageKey(p),
-      rawLength: raw.length,
-      rawFingerprint,
+      raw,
       text,
       plain,
       lower: plain.toLowerCase(),

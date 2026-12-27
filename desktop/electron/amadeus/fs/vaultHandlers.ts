@@ -33,7 +33,7 @@ import { vaultRel } from './vaultRel'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { migrateWorkFolder } from './workFolderMigration'
 import type { WorkFolderMigration } from '@amadeus-shared/ipc'
-import type { StructureEvent } from './watcher'
+import type { StructureEchoLedger, StructureEvent } from './watcher'
 
 const nowIso = (): string => new Date().toISOString()
 function dbVersion(text: string): string {
@@ -121,10 +121,7 @@ export interface VaultHandlerDependencies {
   pageHistory?: PageHistory
   /** Document ids and pre-write backups (fs/docStore). Absent = the conditional document write channels are not registered. */
   docStore?: DocStore
-  /** Remember the watcher events caused by an operation that has already refreshed the index. */
-  rememberStructureEcho?: (root: string, events: readonly StructureEvent[]) => void
-  /** Remove a reserved watcher echo when the index refresh fails. */
-  forgetStructureEcho?: (root: string, events: readonly StructureEvent[]) => void
+  structureEchoes?: StructureEchoLedger
 }
 
 export function registerVaultHandlers(deps: VaultHandlerDependencies) {
@@ -155,61 +152,42 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     try { await persistLastPage(page) }
     catch (error) { console.warn('[amadeus] rememberPage failed; file operation is committed', page, error) }
   }
-  const refreshStructure = async (events: readonly StructureEvent[], fallback: () => Promise<void> = () => index.build()): Promise<void> => {
-    if (!deps.rememberStructureEcho) return fallback()
+  const refreshStructure = async (source: string, folder: boolean, events: StructureEvent[], mutate: () => Promise<void>) => {
     const root = vault.getRoot()
-    if (root) deps.rememberStructureEcho?.(root, events)
-    try {
+    if (!deps.structureEchoes || !root || !events.length) {
+      await mutate()
+      return index.build()
+    }
+    await deps.structureEchoes.run(root, events, mutate, async () => {
       await index.build()
-    } catch (error) {
-      if (root) deps.forgetStructureEcho?.(root, events)
-      throw error
-    }
+      return index.scannedRemoval(source, folder)
+    })
   }
-  const fileMoveEvents = (oldPath: string, newPath: string): StructureEvent[] => [
-    { path: oldPath.replace(/\\/g, '/'), kind: 'unlink' },
-    { path: newPath.replace(/\\/g, '/'), kind: 'add' },
-  ]
-  const folderMoveEvents = (oldPath: string, newPath: string, pages: readonly string[] = [], files: readonly string[] = []): StructureEvent[] => {
-    const oldPrefix = `${oldPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`
-    const newPrefix = `${newPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`
-    const events: StructureEvent[] = [
-      { path: oldPath.replace(/\\/g, '/'), kind: 'unlinkDir' },
-      { path: newPath.replace(/\\/g, '/'), kind: 'addDir' },
-    ]
-    for (const p of [...pages, ...files]) {
-      const rel = p.replace(/\\/g, '/')
-      if (!rel.startsWith(oldPrefix)) continue
-      events.push({ path: rel, kind: 'unlink' }, { path: `${newPrefix}${rel.slice(oldPrefix.length)}`, kind: 'add' })
-    }
-    return events
+  const removeAndRefresh = async (rel: string, remove: () => Promise<void>) => {
+    // Missing entries and failed probes cannot identify an echo. Neither should block the operation.
+    const entry = deps.structureEchoes && await vault.statEntry(rel).catch(() => null)
+    const folder = entry?.kind === 'folder'
+    await refreshStructure(rel, folder, entry ? [{ path: rel, kind: folder ? 'unlinkDir' : 'unlink' }] : [], remove)
   }
-  const transferEvents = (mode: 'copy' | 'cut', pairs: Record<string, string>, folder: readonly [string, string] | undefined, pages: readonly string[], files: readonly string[]): StructureEvent[] => {
-    const mapped = new Map(Object.entries(pairs).map(([from, to]) => [from.replace(/\\/g, '/'), to.replace(/\\/g, '/')]))
-    const subtree = folder && [folder[0].replace(/\\/g, '/'), folder[1].replace(/\\/g, '/')] as const
-    const movePath = (raw: string): string => {
-      const rel = raw.replace(/\\/g, '/')
-      if (mapped.has(rel)) return mapped.get(rel)!
-      if (subtree && (rel === subtree[0] || rel.startsWith(`${subtree[0]}/`))) return `${subtree[1]}${rel.slice(subtree[0].length)}`
-      return rel
-    }
+  const moveAndRefresh = async (from: string, to: string, pages: string[], files: string[]) => {
     const events: StructureEvent[] = []
-    const seen = new Set<string>()
-    const addFile = (raw: string): void => {
-      const from = raw.replace(/\\/g, '/'), to = movePath(from)
-      if (from === to) return
-      const sourceKey = `unlink\0${from}`
-      if (mode === 'cut' && !seen.has(sourceKey)) { events.push({ path: from, kind: 'unlink' }); seen.add(sourceKey) }
-      const targetKey = `add\0${to}`
-      if (!seen.has(targetKey)) { events.push({ path: to, kind: 'add' }); seen.add(targetKey) }
+    if (deps.structureEchoes) {
+      const src = vaultRel(from), dest = vaultRel(to)
+      const dirs = new Set([src])
+      for (const list of [pages, files]) for (const p of list) {
+        if (!p.startsWith(src + '/')) continue
+        events.push({ path: p, kind: 'unlink' }, { path: dest + p.slice(src.length), kind: 'add' })
+        let dir = p.slice(0, p.lastIndexOf('/'))
+        while (dir.length > src.length && !dirs.has(dir)) {
+          dirs.add(dir)
+          dir = dir.slice(0, dir.lastIndexOf('/'))
+        }
+      }
+      for (const dir of dirs) {
+        events.push({ path: dir, kind: 'unlinkDir' }, { path: dest + dir.slice(src.length), kind: 'addDir' })
+      }
     }
-    for (const p of [...pages, ...files]) addFile(p)
-    if (subtree) {
-      const oldKey = `unlinkDir\0${subtree[0]}`, newKey = `addDir\0${subtree[1]}`
-      if (mode === 'cut' && !seen.has(oldKey)) { events.push({ path: subtree[0], kind: 'unlinkDir' }); seen.add(oldKey) }
-      if (!seen.has(newKey)) { events.push({ path: subtree[1], kind: 'addDir' }); seen.add(newKey) }
-    }
-    return events
+    await refreshStructure(from, true, events, () => vault.moveEntry(from, to))
   }
   const logActivity = deps.logActivity ?? (() => {})
   const logNoteEdit = deps.logNoteEdit ?? (() => {})
@@ -270,7 +248,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   handle(IPC.newPage, async (_e, pagePath: string) => {
     const page = await newPage(vault.pageIO(pagePath), pagePath, nowIso())
     await rememberPage(pagePath)
-    await refreshStructure([{ path: pagePath, kind: 'add' }], () => index.update(pagePath))
+    await index.update(pagePath)
     return page
   })
 
@@ -364,7 +342,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
       const pagesBefore = await vault.listPages() // 引用重写要的「操作前」快照,须在移动前取
       await withPathLock(oldPath, () => savePage(vault.pageIO(oldPath), oldPath, manifest, { contents }))
       await vault.moveEntry(oldPath, newPath)
-      await refreshStructure(fileMoveEvents(oldPath, newPath), () => index.rename(oldPath, newPath))
+      await index.rename(oldPath, newPath)
       await rememberPage(newPath)
       await propagateRenames({ [oldPath]: newPath }, pagesBefore) // 先重写再 loadPage:自链接也进返回值
       const page = await loadPage(vault.pageIO(newPath), newPath, nowIso())
@@ -600,9 +578,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
           if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw err
           return { ok: false as const, current: await fs.readFile(vault.absPath(filePath), 'utf8').catch(() => null) }
         }
-        if ((expectedRoot === null || vault.getRoot() === expectedRoot) && vault.isPagePath(filePath)) {
-          await refreshStructure([{ path: filePath, kind: 'add' }], () => index.update(filePath))
-        }
+        if ((expectedRoot === null || vault.getRoot() === expectedRoot) && vault.isPagePath(filePath)) await index.update(filePath)
         if (e != null && vault.isPagePath(filePath)) deps.notifyPeers?.(e, IPC.externalChange, filePath)
         return { ok: true as const }
       }
@@ -700,10 +676,8 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     // 原子写照样落到旧路径 = 旧名复活成一篇幽灵笔记。引用重写在锁外(它按页自己拿锁,新路径也在其中,锁不可重入)。
     await withPathLocks([oldPath, newPath], async () => {
       await vault.moveEntry(oldPath, newPath, '目标笔记已存在') // 纯移动:不落 v3,外来 .md 不被收编
-      await refreshStructure(fileMoveEvents(oldPath, newPath), async () => {
-        index.remove(oldPath)
-        await index.update(newPath)
-      })
+      index.remove(oldPath)
+      await index.update(newPath)
     })
     if (rememberOpened) await rememberPage(newPath)
     await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
@@ -846,19 +820,13 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
 
   handle(IPC.deletePage, async (_e, pagePath: string) => {
     await withPathLock(pagePath, () => vault.removeEntry(pagePath)) // v3: a note is a single .md;锁同改名(P0-3)
-    await refreshStructure([{ path: pagePath, kind: 'unlink' }], async () => { index.remove(pagePath) })
+    index.remove(pagePath)
   })
 
-  if (deps.desktopTransfer) handle(IPC.transferEntry, async (_e, request) => {
-    let transferRefreshEvents: StructureEvent[] | null = null
-    return transferEntry(vault, request, withPathLocks, async (pairs, pages, folder, files) => {
+  if (deps.desktopTransfer) handle(IPC.transferEntry, async (_e, request) =>
+    transferEntry(vault, request, withPathLocks, async (pairs, pages, folder, files) => {
       await propagateRenames(pairs, pages, folder, files)
-      transferRefreshEvents = transferEvents(request.mode, pairs, folder, pages, files)
-    }, async () => {
-      if (transferRefreshEvents) await refreshStructure(transferRefreshEvents)
-      else await index.build()
-    })
-  })
+    }, () => index.build()))
 
   handle(IPC.movePage, async (_e, pagePath: string, destFolder: string) => {
     const t0 = Date.now()
@@ -874,10 +842,8 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     const t1 = Date.now()
     // 树里的附件(非 .md)也走本通道移动:不进索引(index.update 会把二进制按 utf8 读成巨串)、不记 lastPage。
     if (newPath.endsWith('.md')) {
-      await refreshStructure(fileMoveEvents(pagePath, newPath), async () => {
-        index.remove(pagePath)
-        await index.update(newPath)
-      })
+      index.remove(pagePath)
+      await index.update(newPath)
       await rememberPage(newPath)
     }
     const t2 = Date.now()
@@ -909,16 +875,13 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     if (await vault.pathExists(newPath)) throw new Error('同名文件夹已存在')
     const pagesBefore = await vault.listPages()
     const filesBefore = await vault.listFiles()
-    await vault.moveEntry(folderPath, newPath)
-    await refreshStructure(folderMoveEvents(folderPath, newPath, pagesBefore, filesBefore))
+    await moveAndRefresh(folderPath, newPath, pagesBefore, filesBefore)
     await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath], filesBefore)
     return newPath
   })
 
   handle(IPC.deleteFolder, async (_e, folderPath: string) => {
-    const kind = (await vault.statEntry(folderPath))?.kind
-    await vault.removeEntry(folderPath)
-    await refreshStructure([{ path: folderPath.replace(/\\/g, '/'), kind: kind === 'folder' ? 'unlinkDir' : 'unlink' }])
+    await removeAndRefresh(folderPath, () => vault.removeEntry(folderPath))
   })
 
   handle(IPC.moveFolder, async (_e, folderPath: string, destFolder: string) => {
@@ -932,17 +895,14 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     if (await vault.pathExists(newPath)) throw new Error('目标位置已存在同名文件夹')
     const pagesBefore = await vault.listPages()
     const filesBefore = await vault.listFiles()
-    await vault.moveEntry(src, newPath)
-    await refreshStructure(folderMoveEvents(src, newPath, pagesBefore, filesBefore))
+    await moveAndRefresh(src, newPath, pagesBefore, filesBefore)
     await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath], filesBefore)
     return newPath
   })
 
   // ── 回收站:移入/列出/恢复/彻底删/清空(.trash 点目录对扫描天然隐身,动索引的只有移入与恢复) ──
   handle(IPC.trashEntry, async (_e, rel: string) => {
-    const kind = (await vault.statEntry(rel))?.kind
-    await withPathLock(rel, () => vault.trashEntry(rel)) // 锁同改名(P0-3):笔记删除走这条;文件夹的键碰不上任何笔记写,无害
-    await refreshStructure([{ path: rel.replace(/\\/g, '/'), kind: kind === 'folder' ? 'unlinkDir' : 'unlink' }])
+    await removeAndRefresh(rel, () => withPathLock(rel, () => vault.trashEntry(rel)))
   })
   // 内容拓展退订(C7,主进程经 vaultFace 调):每个文件还和装的时候一模一样(摘要对得上、是普通文件、路上没有链接)才进回收站。
   // 核对与挪走在同一把路径写锁里:同篇的保存排在它前面或后面,不会夹在「核完」和「挪走」之间。回每个挪没挪。
@@ -966,21 +926,14 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
         return true
       }).catch(() => false))
     }
-    if (out.some(Boolean)) {
-      const events = list.flatMap((it, i) => out[i] && typeof (it as { rel?: unknown } | null)?.rel === 'string'
-        ? [{ path: (it as { rel: string }).rel.replace(/\\/g, '/'), kind: 'unlink' as const }]
-        : [])
-      await refreshStructure(events)
-    }
+    if (out.some(Boolean)) await index.build()
     if (failed) throw new Error('trash: some unchanged files could not be moved to the trash')
     return out
   })
   handle(IPC.listTrash, async () => vault.listTrash())
   handle(IPC.restoreTrash, async (_e, name: string) => {
     const restored = await vault.restoreTrash(name)
-    const kind = (await vault.statEntry(restored))?.kind
-    if (kind) await refreshStructure([{ path: restored.replace(/\\/g, '/'), kind: kind === 'folder' ? 'addDir' : 'add' }])
-    else await index.build()
+    await index.build()
     return restored
   })
   handle(IPC.deleteTrashEntry, async (_e, name: string) => vault.deleteTrashEntry(name))

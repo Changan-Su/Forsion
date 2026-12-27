@@ -23,79 +23,42 @@ export interface StructureEvent {
   kind: StructureEventKind
 }
 
-export interface RootedStructureEvent {
-  root: string
-  event: StructureEvent | null
-}
-
-type EchoRecord = number[]
-
-/**
- * Short-lived ledger for structure events emitted by an in-process operation.
- * The watcher still reports every event. Callers consume only exact root/path/
- * kind matches, so an unrelated external event cannot be hidden by an entry.
- */
+/** The structure queue runs one operation at a time. Its events are evidence only
+ * until the scan finishes. Never leave credit for a later change at the same path. */
 export class StructureEchoLedger {
-  private readonly records = new Map<string, EchoRecord>()
+  private active?: {
+    root: string
+    remaining: Set<string>
+    expires: number
+    scanning: boolean
+    done: Promise<boolean>
+  }
 
   constructor(private readonly ttlMs = 2_000, private readonly now = () => Date.now()) {}
 
-  remember(root: string, events: readonly StructureEvent[]): void {
-    this.prune()
-    const expiresAt = this.now() + this.ttlMs
-    for (const event of events) {
-      const key = this.key(root, event)
-      const current = this.records.get(key)
-      if (current) current.push(expiresAt)
-      else this.records.set(key, [expiresAt])
+  async run(root: string, events: readonly StructureEvent[], mutate: () => Promise<void>, scan: () => Promise<boolean>): Promise<void> {
+    const remaining = new Set(events.map(e => e.kind + '\0' + vaultRel(e.path)))
+    const work = async (): Promise<boolean> => {
+      await mutate()
+      operation.scanning = true
+      return scan()
     }
+    const result = Promise.resolve().then(work)
+    const operation = { root, remaining, expires: this.now() + this.ttlMs, scanning: false, done: result.catch(() => false) }
+    this.active = operation
+    try { await result }
+    finally { if (this.active === operation) this.active = undefined }
   }
 
-  consume(root: string, event: StructureEvent): boolean {
-    this.prune()
-    const key = this.key(root, event)
-    const current = this.records.get(key)
-    if (!current?.length) return false
-    current.shift()
-    if (!current.length) this.records.delete(key)
-    return true
+  match(root: string, path: string, kind: StructureEventKind): Promise<boolean> | undefined {
+    const op = this.active
+    if (!op || op.root !== root || op.expires <= this.now()) return
+    // A late addition can replace a page the scan has already read.
+    if (op.scanning && (kind === 'add' || kind === 'addDir')) return
+    if (op.remaining.delete(kind + '\0' + path)) return op.done
   }
 
-  consumeBatch(events: readonly RootedStructureEvent[]): boolean {
-    if (!events.length) return false
-    for (const { root, event } of events) {
-      if (!event || !this.consume(root, event)) {
-        // Once an external event is in the batch, do not keep another operation's
-        // reservation around for a later event that could be a real change.
-        this.records.clear()
-        return false
-      }
-    }
-    return true
-  }
-
-  forget(root: string, events: readonly StructureEvent[]): void {
-    this.prune()
-    for (const event of events) {
-      const key = this.key(root, event)
-      const current = this.records.get(key)
-      if (!current?.length) continue
-      current.shift()
-      if (!current.length) this.records.delete(key)
-    }
-  }
-
-  private key(root: string, event: StructureEvent): string {
-    return `${root}\0${event.kind}\0${event.path}`
-  }
-
-  private prune(): void {
-    const now = this.now()
-    for (const [key, record] of this.records) {
-      while (record[0] !== undefined && record[0] <= now) record.shift()
-      if (!record.length) this.records.delete(key)
-    }
-  }
+  reset(): void { this.active = undefined }
 }
 
 export class VaultWatcher {
@@ -104,7 +67,7 @@ export class VaultWatcher {
   constructor(
     private readonly vault: VaultManager,
     private readonly onExternalPageChange: (pagePath: string) => void,
-    private readonly onStructureChange: (pagePath?: string, kind?: StructureEventKind, root?: string) => void,
+    private readonly onStructureChange: (pagePath: string, kind: StructureEventKind, root: string) => void,
     /** 外部对 `.db` 文件的内容改动(如 agent 直连磁盘改日历);桌面据此热重载 dbStore。 */
     private readonly onExternalDbChange?: (dbPath: string) => void,
     /** 外部对**其余**文件的内容改动(片段 `.js`、附件…);ctx.app.watchFile 的数据源。
@@ -137,8 +100,10 @@ export class VaultWatcher {
     })
     // Files/folders added or removed (pages AND attachments — the vault tree shows all files)
     // → let the app refresh its tree + index. Debounced by the caller.
+    const source = this.watcher
     for (const ev of ['add', 'unlink', 'addDir', 'unlinkDir'] as const) {
-      this.watcher.on(ev, (abs: string) => {
+      source.on(ev, (abs: string) => {
+        if (source !== this.watcher) return
         this.vault.bareAttachments.invalidate()
         this.onStructureChange(vaultRel(path.relative(root, abs)), ev, root)
       })
