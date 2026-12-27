@@ -872,6 +872,9 @@ const player = ctx.ui.mountVideoPlayer(el, {
 - `onError` 的 `reason`：`not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
 - `phase` 是 `opening`、`playing`、`paused`、`buffering` 或 `ended`；播放中大约每秒通知一次。进度由插件自己存。
 - `update({ source })` 换视频，也用来重试同一个；`play()`、`pause()`、`seek(秒)`、`state()`、`dispose()` 照字面。
+- 先判断 `if (player.capture)`。调用 `await player.capture({ maxWidth: 640 })` 可取得当前视频帧的像素，不含控制条和字幕层。播放器接口不提供播放地址或读取句柄。返回值为 `{ bytes: Uint8Array, mime: 'image/jpeg', width, height, position }`，`position` 是截帧时的秒数。
+- `player.capture()` 的宽度上限默认为 1280 像素，`maxWidth` 限制在 160 到 1920 之间。画面等比缩小，不放大，高度最多 1920 像素。JPEG 质量为 0.85。
+- 跳转时最多等待 3 秒。若超时、尚无画面、播放出错、许可被收回，或截帧完成前换源、重试、卸载（包括 `dispose()`），截帧失败，`err.code` 为 `player_no_frame`。画面读不出或编码失败时，错误码为 `player_capture_failed`。
 - 不支持 DRM，也没有下载。
 
 ## 密钥与翻译服务：`ctx.secrets`、`ctx.registerTranslationEngine`（2026-11-24 起）

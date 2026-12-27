@@ -883,6 +883,9 @@ const player = ctx.ui.mountVideoPlayer(el, {
 - `reason` in `onError`: `not-allowed` (see `hosts`), `expired` (the website answered 401, 403, 404 or 410; call `findVideo` again), `unsupported` (the format or its encryption), `network`. `position` is where it stopped; pass it back as `startAt`. Without `onError` the player shows the reason itself.
 - `phase` is `opening`, `playing`, `paused`, `buffering` or `ended`, reported about once a second while playing. Storing the position is up to the plugin.
 - `update({ source })` switches to another video, or retries the same one; `play()`, `pause()`, `seek(seconds)`, `state()` and `dispose()` do what they say.
+- Check `if (player.capture)` first. `await player.capture({ maxWidth: 640 })` returns `{ bytes: Uint8Array, mime: 'image/jpeg', width, height, position }`. The image contains only the video pixels, without controls or subtitle overlays. `position` is the frame time in seconds. The player exposes neither its source address nor its read handle through this API.
+- `player.capture()` defaults to a width limit of 1280 pixels. The player clamps `maxWidth` to 160–1920, limits height to 1920 pixels and scales down only, preserving the aspect ratio. JPEG quality is 0.85.
+- Capture waits up to 3 seconds for a seek to finish. It rejects with `err.code === 'player_no_frame'` on timeout, missing frame, playback error, permission withdrawal, source change, retry or unmount (including `dispose()`). Unreadable frames and encoding failures reject with `player_capture_failed`.
 - No DRM, no downloads.
 
 ## Secrets and translation services: `ctx.secrets`, `ctx.registerTranslationEngine` (2026-11-24+)

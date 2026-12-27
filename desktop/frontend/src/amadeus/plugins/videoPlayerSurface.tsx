@@ -1,6 +1,6 @@
 /**
- * `ctx.ui.mountVideoPlayer`: Forsion's player and controls in a plugin's view, for video on websites the user allowed.
- * The plugin never gets the element's source or the read handle. The main process checks permission on every read.
+ * `ctx.ui.mountVideoPlayer` gives plugins the pixels of a video frame without exposing the player's source
+ * address or read handle through the API. The main process checks permission on every read.
  */
 import { useEffect, useRef, useState } from 'react'
 import { mountHostReact } from '@lcl/components'
@@ -24,6 +24,62 @@ const TEXT = { expired: 'pluginvideo.expired', unsupported: 'pluginvideo.unsuppo
 const TICK_MS = 1000
 const PAUSED: PluginVideoState = { phase: 'opening', position: 0, duration: null }
 
+type Commands = Required<Omit<PluginVideoPlayerHandle, 'update' | 'dispose'>>
+const captureError = (code: 'player_no_frame' | 'player_capture_failed') => Object.assign(new Error(code), { code })
+const noFrame = () => captureError('player_no_frame')
+
+// During a seek currentTime already points at the target, but drawImage can still read the previous frame.
+function waitForSeek(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function finish(event?: Event) {
+      clearTimeout(timer)
+      video.removeEventListener('seeked', finish)
+      video.removeEventListener('error', finish)
+      video.removeEventListener('emptied', finish)
+      signal.removeEventListener('abort', finish)
+      if (event?.type === 'seeked') resolve()
+      else reject(noFrame())
+    }
+    const timer = setTimeout(() => finish(), 3000)
+    video.addEventListener('seeked', finish)
+    video.addEventListener('error', finish)
+    video.addEventListener('emptied', finish)
+    signal.addEventListener('abort', finish)
+  })
+}
+
+export async function captureVideoFrame(video: HTMLVideoElement, opts: { maxWidth?: number } | undefined, signal: AbortSignal): ReturnType<Commands['capture']> {
+  const requested = opts?.maxWidth
+  const limit = typeof requested === 'number' && !Number.isNaN(requested) ? Math.min(1920, Math.max(160, Math.floor(requested))) : 1280
+  if (signal.aborted || video.error) throw noFrame()
+  if (video.seeking) await waitForSeek(video, signal)
+  const { videoWidth, videoHeight } = video
+  if (signal.aborted || video.error || video.seeking || video.readyState < 2 || !videoWidth || !videoHeight || !Number.isFinite(video.currentTime)) throw noFrame()
+
+  const scale = Math.min(1, limit / videoWidth, 1920 / videoHeight)
+  const width = Math.max(1, Math.round(videoWidth * scale))
+  const height = Math.max(1, Math.round(videoHeight * scale))
+  let position: number, bytes: Uint8Array
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas unavailable')
+    position = video.currentTime
+    context.drawImage(video, 0, 0, width, height)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+    if (signal.aborted || video.error) throw noFrame()
+    if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('JPEG unavailable')
+    bytes = new Uint8Array(await blob.arrayBuffer())
+  } catch {
+    throw signal.aborted || video.error ? noFrame() : captureError('player_capture_failed')
+  }
+  if (signal.aborted || video.error) throw noFrame()
+  if (!bytes.byteLength) throw captureError('player_capture_failed')
+  return { bytes, mime: 'image/jpeg', width, height, position }
+}
+
 /** What went wrong, told apart for the plugin. Reads fail in the main process, so ask there first; decoding fails here. */
 async function reasonOf(call: PluginSitesCall, handle: string, error: MediaFailure): Promise<VideoFailure> {
   if (['decode', 'unsupported', 'unavailable', 'size', 'range'].includes(error)) return { reason: 'unsupported' }
@@ -38,9 +94,8 @@ interface Host {
   /** The user's answers for this plugin changed. */
   watch(cb: () => void): () => void
 }
-type Commands = { play(): void; pause(): void; seek(at: number): void; state(): PluginVideoState }
 
-function Player({ host, options, play, bind }: { host: Host; options: PluginVideoPlayerOptions; play: number; bind(c: Commands): void }) {
+function Player({ host, options, play, bind }: { host: Host; options: PluginVideoPlayerOptions; play: AbortController; bind(c: Commands): void }) {
   const { t } = useI18n()
   const slot = useRef<HTMLDivElement>(null)
   const surface = useRef<HTMLVideoElement | null>(null)
@@ -51,7 +106,7 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
   const [opening, setOpening] = useState(true)
   const last = useRef<PluginVideoState>(PAUSED)
   const told = useRef({ phase: '', at: 0 })
-  const seat = useRef({ handle: '', done: false })
+  const seat = useRef({ handle: '', play })
   const { source } = options
   const key = 'found' in source ? `found ${source.found}` : `url ${source.url} ${source.referer ?? ''}`
 
@@ -80,7 +135,7 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
     setOpening(true)
     void (host.call('openVideo', source) as Promise<{ ok: true; value: OpenedVideo } | { ok: false; failure: VideoFailure } | SitesFailure>).then((r) => {
       if (r.ok) handle = r.value.handle
-      if (life.gone) { if (handle) void host.call('closeVideo', handle).catch(() => {}); return }
+      if (life.gone || play.signal.aborted) { if (handle) void host.call('closeVideo', handle).catch(() => {}); return }
       if (!r.ok) {
         if ('code' in r) console.warn(`[amadeus] video player: ${r.message}`)
         return broke('failure' in r ? r.failure : r.code === 'sites_not_allowed' ? { reason: 'not-allowed', hosts: r.hosts } : { reason: 'network' })
@@ -88,6 +143,7 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
       const client = mediaForOwner({})
       if (!client || !slot.current) return broke({ reason: 'unsupported' })
       const el = document.createElement('video')
+      if (r.value.kind === 'file') el.crossOrigin = 'anonymous'
       el.className = 'embed-video'
       el.controls = el.playsInline = true
       el.preload = 'metadata'
@@ -100,22 +156,22 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
       surface.current = el
       slot.current.replaceChildren(el)
       const opened = client.open({ ref: { source: 'site', resourceId: `${r.value.kind} ${r.value.src}` } }, el)
-      seat.current = { handle, done: false }
+      seat.current = { handle, play }
       release = () => { client.release(); el.remove(); surface.current = null; void host.call('closeVideo', handle).catch(() => {}) }
       setSession(opened)
-    }, () => { if (!life.gone) broke({ reason: 'network' }) })
+    }, () => { if (!life.gone && !play.signal.aborted) broke({ reason: 'network' }) })
     return () => { life.gone = true; setSession(undefined); release?.() }
     // The source is the identity of a playback; startAt and callbacks are read when needed.
   }, [key, play])
 
   const playback = useMediaStatus(session, (s: MediaState) => {
     const at = surface.current
-    if (s.phase === 'closed' || !at) return
+    const { handle, play: current } = seat.current
+    if (!at || current.signal.aborted) return
+    if (s.phase === 'closed') { current.abort(); return }
     if (s.phase === 'failed') {
-      if (seat.current.done) return
-      seat.current.done = true
-      const { handle } = seat.current
-      void reasonOf(host.call, handle, s.error ?? 'load').then((f) => { if (seat.current.handle === handle) broke(f) })
+      current.abort()
+      void reasonOf(host.call, handle, s.error ?? 'load').then((f) => { if (surface.current === at) broke(f) })
       return
     }
     if (s.phase !== 'opening') setOpening(false)
@@ -127,11 +183,11 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
   // A site taken back ends playback now, not when the buffer runs out.
   useEffect(() => {
     if (!session || failure) return
+    const { handle, play: current } = seat.current
     return host.watch(() => {
-      const { handle, done } = seat.current
-      if (!done) void host.call('videoFailure', handle).then((f) => {
-        if ((f as VideoFailure | null)?.reason !== 'not-allowed' || seat.current.handle !== handle || seat.current.done) return
-        seat.current.done = true
+      if (!current.signal.aborted) void host.call('videoFailure', handle).then((f) => {
+        if ((f as VideoFailure | null)?.reason !== 'not-allowed' || current.signal.aborted) return
+        current.abort()
         void session.command({ type: 'pause' }).catch(() => {})
         broke(f as VideoFailure)
       }).catch(() => {})
@@ -144,6 +200,16 @@ function Player({ host, options, play, bind }: { host: Host; options: PluginVide
       pause: () => { void session?.command({ type: 'pause' }).catch(() => {}) },
       seek: (at) => { if (Number.isFinite(at) && at >= 0) void session?.command({ type: 'seek', atMs: at * 1000 }).catch(() => {}) },
       state: () => last.current,
+      capture: async (opts) => {
+        const video = surface.current
+        const { handle, play: current } = seat.current
+        if (!video || !host.alive()) throw noFrame()
+        const frame = await captureVideoFrame(video, opts, current.signal)
+        // A revocation can reach the main process before its notification reaches this player.
+        const failure = await host.call('videoFailure', handle).catch(() => { throw noFrame() })
+        if (failure !== null || current.signal.aborted || video.error || !host.alive()) throw noFrame()
+        return frame
+      },
     })
   }, [session, bind])
 
@@ -177,19 +243,21 @@ function readOptions(raw: PluginVideoPlayerOptions, base?: PluginVideoPlayerOpti
 }
 
 export function mountPluginVideoPlayer(el: HTMLElement, first: PluginVideoPlayerOptions, host: Host): PluginVideoPlayerHandle {
-  let options = readOptions(first), plays = 0
-  let commands: Commands = { play() {}, pause() {}, seek() {}, state: () => PAUSED }
+  let options = readOptions(first), play = new AbortController()
+  let commands: Commands = { play() {}, pause() {}, seek() {}, state: () => PAUSED, capture: () => Promise.reject(noFrame()) }
   const bind = (c: Commands): void => { commands = c }
-  const tree = () => <HostLocaleProvider><Player host={host} options={options} play={plays} bind={bind} /></HostLocaleProvider>
-  const mounted = mountHostReact(el, tree())
+  const tree = () => <HostLocaleProvider><Player host={host} options={options} play={play} bind={bind} /></HostLocaleProvider>
+  const mounted = mountHostReact(el, tree(), () => play.abort())
   return {
     update(patch) {
       // Naming a source starts it, even when it is the one that just failed.
       options = readOptions({ ...(patch.source ? { startAt: 0 } : {}), ...patch } as PluginVideoPlayerOptions, options)
-      if (patch.source) plays++
+      // Invalidate the old frame synchronously, before React releases the video element.
+      if (patch.source) { play.abort(); play = new AbortController() }
       mounted.render(tree())
     },
     play: () => commands.play(), pause: () => commands.pause(), seek: (at) => commands.seek(at), state: () => commands.state(),
+    capture: (opts) => commands.capture(opts),
     dispose: () => mounted.dispose(),
   }
 }

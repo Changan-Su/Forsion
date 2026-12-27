@@ -297,12 +297,25 @@ it('asks for every host a playlist needs before playing, and for nothing the use
 })
 it('serves a file by ranges', async () => {
   grants.save('one', { allow: ['v.example'] })
-  const { net, media, get } = player({ 'v.example': (h): Reply => (h.headers.range === 'bytes=5-9' ? { status: 206, headers: { 'content-range': 'bytes 5-9/20', 'content-length': '5', 'content-type': 'video/mp4', 'set-cookie': 'a=1' }, body: '56789' } : { status: 206, headers: { 'content-type': 'video/mp4' }, body: '0123' }) })
+  const { net, media, get } = player({ 'v.example': (h): Reply => {
+    if (h.headers.range === 'bytes=20-') return { status: 416 }
+    if (h.headers.range === 'bytes=5-9') return { status: 206, headers: { 'content-range': 'bytes 5-9/20', 'content-length': '5', 'content-type': 'video/mp4', 'set-cookie': 'a=1' }, body: '56789' }
+    return { status: 200, headers: { 'content-type': 'video/mp4' }, body: '01234567890123456789' }
+  } })
   const v = opened(await media.open(activation('one').who, { url: 'https://v.example/a.mp4' }))
   const r = await get(v.src, { range: 'bytes=5-9' })
   expect([r.status, r.headers.get('content-range'), r.headers.get('content-type'), r.headers.get('set-cookie'), await r.text()]).toEqual([206, 'bytes 5-9/20', 'video/mp4', null, '56789'])
-  await get(v.src, { range: 'bytes=0-1, 4-5' })
+  expect(r.headers.get('access-control-allow-origin')).toBe('*')
+  expect(r.headers.get('access-control-expose-headers')).toContain('content-range')
+  const badRange = await get(v.src, { range: 'bytes=20-' })
+  expect([badRange.status, badRange.headers.get('access-control-allow-origin')]).toEqual([416, '*'])
+  const full = await get(v.src, { range: 'bytes=0-1, 4-5' })
   expect(net.hops.at(-1)!.headers.range).toBeUndefined()
+  expect([full.status, full.headers.get('access-control-allow-origin')]).toEqual([200, '*'])
+  await full.text()
+  grants.save('one', { refuse: ['v.example'] })
+  const denied = await get(v.src)
+  expect([denied.status, denied.headers.get('access-control-allow-origin')]).toEqual([403, '*'])
 })
 it('tells a refused address, a dead server and a wrong format apart', async () => {
   grants.save('one', { allow: ['v.example', 'lan.example'] })

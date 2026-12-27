@@ -2326,6 +2326,10 @@ export interface PluginVideoPlayerHandle {
   pause(): void
   seek(seconds: number): void
   state(): PluginVideoState
+  /** Video pixels only. `position` is the frame time in seconds. The width limit defaults to 1280 px.
+   * Rejects with `player_no_frame` if playback or the frame is unavailable, or `player_capture_failed`
+   * if the pixels cannot be read or encoded. */
+  capture?(opts?: { maxWidth?: number }): Promise<{ bytes: Uint8Array; mime: 'image/jpeg'; width: number; height: number; position: number }>
   dispose(): void
 }
 
