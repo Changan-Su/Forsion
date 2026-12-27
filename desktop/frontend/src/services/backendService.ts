@@ -724,9 +724,9 @@ export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent
   request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
 
 /** 本机引擎装着的插件模式(闸关 / 老引擎 / 非本机 → 空)。见 views/chatModes.ts。 */
-/** 引擎的插件模式闸开没开(读不到 / 老引擎 = 没开)。 */
-export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean> =>
-  request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, () => false)
+/** 引擎的插件模式闸开没开。null = 没问到(引擎没起、正在重启、口令刚换),该再问;老引擎没有这个接口、或不许这样连 = 没开。 */
+export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean | null> =>
+  request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, (e) => (e?.status === 404 || e?.status === 403 ? false : null))
 
 /** 官方插件升级后,让这条会话改认现在的声明。fingerprint = 用户看到的那份,引擎那边已经不是它就拒。 */
 export const continueSessionMode = (t: EngineTarget, sessionId: string, fingerprint: string) =>

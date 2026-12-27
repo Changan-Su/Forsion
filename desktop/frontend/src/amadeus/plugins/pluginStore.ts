@@ -60,6 +60,20 @@ export async function localEngineTarget(timeoutMs: number): Promise<EngineTarget
   const cfg = (await readTangu()?.waitBackend?.(timeoutMs)) ?? null
   return cfg ? connectionTarget(cfg) : null
 }
+/** 本机引擎的插件模式闸开没开。改设置、登录模型账号都会重启引擎,正好在那一下问就问不到:隔一会儿再问,不当成关着。
+ *  最多等 1 小时(引擎可能起得慢);alive 说插件停了就不问了。 */
+async function modesGate(alive: () => boolean): Promise<boolean> {
+  const until = Date.now() + 60 * 60_000
+  for (let wait = 500; alive(); wait = Math.min(wait * 2, 30_000)) {
+    const t = await localEngineTarget(Math.max(0, until - Date.now()))
+    if (!t || !alive()) return false
+    const open = await pluginModesGateOpen(t)
+    if (open !== null) return open
+    if (Date.now() + wait > until) return false
+    await new Promise((done) => setTimeout(done, wait))
+  }
+  return false
+}
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
 import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
@@ -3820,8 +3834,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
               if (!items.length) return
               // 声明点名的卡先扣下(闸关着就一直扣着),闸开了登记上模式再放开这个插件的全部扣留
               scope.own('registration', holdModeCards(pluginId, items), 'chatMode')
-              // 引擎可能起得慢(机器忙、第一次开):最多等 1 小时。只等十几秒的话,这扇窗口里模式一直没有界面,只能重开
-              void localEngineTarget(60 * 60_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
+              // 只等十几秒、或没问到就算了的话,这扇窗口里模式一直没有界面,只能重开
+              void modesGate(ctxAlive).catch(() => false).then((open) => {
                 if (!open || !ctxAlive()) return
                 scope.own('registration', installChatModeRenders(items), 'chatMode')
                 releaseModeCards(pluginId)
