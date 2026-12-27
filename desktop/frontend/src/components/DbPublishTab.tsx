@@ -5,7 +5,7 @@
  * 指纹(viewGuard),对不上就不发。读不到状态时不画开关:画成「关」会让人以为没有公开。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { Bell, Check, Clock3, Copy, Hash, MessageSquare, QrCode, UserCheck, Users } from 'lucide-react'
+import { Bell, Check, Clock3, Copy, Eye, Hash, MessageSquare, PenLine, QrCode, UserCheck, Users } from 'lucide-react'
 import { useDbStore } from '@amadeus/store/dbStore'
 import { fileReferenceKey } from '@amadeus/store/fileIdentity'
 import { shareStopOf } from '../services/desktopShare'
@@ -55,6 +55,11 @@ registerMessages({
   'dbpub.form.login': { zh: '登录后才能填', en: 'Require sign-in' },
   'dbpub.form.loginHint': { zh: '表里会多一列「提交人」。', en: 'Adds a “Submitted by” column to the database.' },
   'dbpub.form.once': { zh: '每人只能填一次', en: 'One response per person' },
+  'dbpub.form.viewOwn': { zh: '填写人能看自己的回答', en: 'People can view their response' },
+  'dbpub.form.editOwn': { zh: '填写人能修改自己的回答', en: 'People can edit their response' },
+  'dbpub.form.viewOwnHint': { zh: '提交后 30 天内，再打开链接就能看到。', en: 'They can open the link again within 30 days of submitting.' },
+  'dbpub.form.editOwnHint': { zh: '改的是表里原来那一行。你改过的格子不会被盖掉。', en: 'Edits update the same row. Cells you changed are kept.' },
+  'dbpub.form.ownNeedsLogin': { zh: '要先打开「登录后才能填」：不登录认不出是谁交的。', en: 'Turn on “Require sign-in” first. Without it, Forsion cannot tell who responded.' },
   'dbpub.form.closes': { zh: '截止', en: 'Deadline' },
   'dbpub.form.max': { zh: '最多收', en: 'Response limit' },
   'dbpub.form.unit': { zh: '份', en: '' },
@@ -222,7 +227,7 @@ function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onFo
             <button className="amxc-ic" title={t('dbpub.copy')} aria-label={t('dbpub.copy')} onClick={copy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
           </div>
           {qr && <img className="amxc-qr" src={qr} alt={t('dbpub.qr')} />}
-          {onForm && live.kind === 'form' && live.settings && <FormSettings settings={live.settings} onChange={(p) => onForm(live, p)} />}
+          {onForm && live.kind === 'form' && live.settings && <FormSettings settings={live.settings} features={live.features ?? []} onChange={(p) => onForm(live, p)} />}
           <div className="amxc-hint">{t(live.kind === 'form' ? 'dbpub.formHint' : 'dbpub.readHint')}</div>
         </>
       )}
@@ -230,8 +235,14 @@ function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onFo
   )
 }
 
+/** 点一个开关要发的设置。关掉前一个,靠它的几个在同一次请求里一起关:服务端不收「关登录、开着查看」。旧服务端不认得的键不发。 */
+function flagPatch(key: keyof AmadeusFormSettings, on: boolean, features: string[]): Partial<AmadeusFormSettings> {
+  const off = on ? [] : key === 'login' ? ['viewOwn', 'editOwn'] : key === 'viewOwn' ? ['editOwn'] : []
+  return { [key]: on, ...Object.fromEntries(off.filter((k) => features.includes(k)).map((k) => [k, false])) }
+}
+
 /** 问卷的收集设置。改一项存一项,先按改后的显示,按点的先后一个个存;没存成的由上层重取后退回原来的。 */
-function FormSettings({ settings, onChange }: { settings: AmadeusFormSettings; onChange: (patch: Partial<AmadeusFormSettings>) => Promise<void> }): React.ReactElement {
+function FormSettings({ settings, features, onChange }: { settings: AmadeusFormSettings; features: string[]; onChange: (patch: Partial<AmadeusFormSettings>) => Promise<void> }): React.ReactElement {
   const { t } = useI18n()
   const [ahead, setAhead] = useState<Partial<AmadeusFormSettings>>({})
   const queue = useRef<Promise<void>>(Promise.resolve())
@@ -242,15 +253,24 @@ function FormSettings({ settings, onChange }: { settings: AmadeusFormSettings; o
     queue.current = queue.current.then(() => onChange(patch)).then(settle, settle)
   }
   const enter = (e: React.KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur() }
-  const row = (icon: React.ReactNode, key: string, control: React.ReactNode): React.ReactElement => (
-    <div className="amxc-frow amxc-form-row" data-setting={key}><span className="amxc-row-ic">{icon}</span><span className="amxc-row-name">{t(`dbpub.form.${key}`)}</span>{control}</div>
+  const row = (icon: React.ReactNode, key: string, control: React.ReactNode, off = false): React.ReactElement => (
+    <div className="amxc-frow amxc-form-row" data-setting={key} data-off={off || undefined}><span className="amxc-row-ic">{icon}</span><span className="amxc-row-name">{t(`dbpub.form.${key}`)}</span>{control}</div>
   )
-  const flag = (key: 'login' | 'once' | 'notify'): React.ReactElement => <SettingsSwitch checked={s[key]} label={t(`dbpub.form.${key}`)} onChange={(v) => save({ [key]: v })} />
+  type Flag = 'login' | 'once' | 'notify' | 'viewOwn' | 'editOwn'
+  /** 前一个开关没开,这一个用不了:查看要登录,修改要能查看。 */
+  const waits = (key: Flag): boolean => (key === 'viewOwn' ? !s.login : key === 'editOwn' && !(s.login && s.viewOwn))
+  const flag = (key: Flag): React.ReactElement => <SettingsSwitch checked={!!s[key] && !waits(key)} disabled={waits(key)} label={t(`dbpub.form.${key}`)} onChange={(v) => save(flagPatch(key, v, features))} />
+  const views = features.includes('viewOwn'), edits = features.includes('editOwn')
   return (
     <div className="amxc-form">
       {row(<Users size={14} />, 'login', flag('login'))}
       {s.login && <div className="amxc-hint amxc-form-sub">{t('dbpub.form.loginHint')}</div>}
       {s.login && row(<UserCheck size={14} />, 'once', flag('once'))}
+      {views && row(<Eye size={14} />, 'viewOwn', flag('viewOwn'), waits('viewOwn'))}
+      {views && s.login && s.viewOwn && <div className="amxc-hint amxc-form-sub">{t('dbpub.form.viewOwnHint')}</div>}
+      {views && edits && row(<PenLine size={14} />, 'editOwn', flag('editOwn'), waits('editOwn'))}
+      {views && edits && s.editOwn && !waits('editOwn') && <div className="amxc-hint amxc-form-sub">{t('dbpub.form.editOwnHint')}</div>}
+      {views && !s.login && <div className="amxc-hint amxc-form-sub">{t('dbpub.form.ownNeedsLogin')}</div>}
       {row(<Clock3 size={14} />, 'closes', <input key={s.closesAt ?? ''} type="datetime-local" className="amxc-form-in" aria-label={t('dbpub.form.closes')} defaultValue={localStamp(s.closesAt)} data-empty={!s.closesAt || undefined}
         onKeyDown={enter} onBlur={(e) => { if (e.target.validity.badInput) { e.target.value = localStamp(s.closesAt); return } const d = e.target.value ? new Date(e.target.value) : null; const next = d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; if (localStamp(next) !== localStamp(s.closesAt)) save({ closesAt: next }) }} />)}
       {row(<Hash size={14} />, 'max', <><input key={s.max} type="number" min={1} max={10000} className="amxc-form-in amxc-form-num" aria-label={t('dbpub.form.max')} defaultValue={s.max}

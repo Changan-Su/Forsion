@@ -1800,14 +1800,14 @@ export interface AmadeusViewPublish {
   settings?: AmadeusFormSettings
   /** 服务端留的题目清单:表里的被老客户端丢掉时用它补回。 */
   keep?: FormKeep
-  /** 服务端会收的问卷功能:'fill' 选中后填空、'when' 出现条件。缺 = 服务端还不认得。 */
+  /** 服务端会收的问卷功能:'fill' 选中后填空、'when' 出现条件、'viewOwn' 填写人看自己的回答、'editOwn' 填写人改自己的回答。缺 = 服务端还不认得。 */
   features?: string[]
 }
 
 /** 云端的一张多维表:哪个库、库内路径。 */
 export interface CloudTableRef { vaultId: string; path: string }
 export interface CloudTable { id: string; seq: number; hash: string; content: string }
-export interface AmadeusFormSettings { login: boolean; once: boolean; closesAt: string | null; max: number; thanks: string; notify: boolean }
+export interface AmadeusFormSettings { login: boolean; once: boolean; closesAt: string | null; max: number; thanks: string; notify: boolean; /** 填写人能看、能改自己交的那份。旧服务端不带。 */ viewOwn?: boolean; editOwn?: boolean }
 
 export interface AmadeusCollabQuota {
   collab: number
