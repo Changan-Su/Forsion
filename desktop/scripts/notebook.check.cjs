@@ -19,6 +19,14 @@
 //   N18 Desk 磁贴:只读预览,没有页码
 //   N19 导出 PDF:一页对一页,大小和纸一样;画出来和整页图对得上;笔迹和纸纹是路径,不是图片
 //   N20 只导出选中的几页、不带纸纹;有一页读不出就不导出,说是第几页
+//   上下滚动(要 pages.vertical 的 Xuan,没有就整组跳过):
+//   V1 滚过去:页码、右栏、画布跟着,没动过的页文件不变
+//   V2 接缝两边写:一笔归起笔那一页
+//   V3 回来撤销的是那一页自己的
+//   V4 一页页写过去,画布最多三块
+//   V5 别处写进来的:图跟上;正换着画布时写进来的不会被冲掉
+//   V6 换翻法:停在同一页,目录只改那一行;这台设备固定了就不改本子
+//   V7 写完马上滚走:没有空帧,图上有刚写的
 //
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:notebook(要带翻页的 Xuan,npm 上早于它的版本 N1 起全红)
 //   SHOTS=<目录>:顺手拍图。
@@ -64,6 +72,66 @@ const settled = (page) => page.waitForFunction(() => {
   const all = document.querySelectorAll('.amx-book-page')
   return all.length === 1 && !all[0].hasAttribute('data-hidden')
 }, null, { timeout: 15000 }).then(() => page.waitForTimeout(250))
+const verticalSettled = (page) => page.waitForFunction(() => {
+  const active = document.querySelector('.amx-book-page:not([data-under])')
+  return !!active && !active.hasAttribute('data-hidden')
+}, null, { timeout: 15000 }).then(() => page.waitForTimeout(250))
+let skipped = false
+/** 一本缺省上下滚动的。这个 Xuan 不会的话说一声,整组跳过。 */
+async function openVertical(browser, query) {
+  const page = await open(browser, `${query}&view=vertical&side`)
+  if (await page.waitForSelector('.amx-strip-face', { timeout: 5000 }).catch(() => null)) return page
+  await page.context().close()
+  if (!skipped) console.log('SKIP V1-V7  | 这个 Xuan 不支持上下滚动')
+  skipped = true
+  return null
+}
+const UNDO = process.platform === 'darwin' ? 'Meta+z' : 'Control+z'
+const layers = (page) => page.locator('.amx-book-page').count()
+/** 第 i 页的纸现在在屏幕上哪里。 */
+const sheet = (page, i) => page.evaluate((n) => {
+  const front = document.querySelector('.amx-book-page:not([data-under])')
+  const own = window.__notebook.order().indexOf(front.dataset.page) === n
+  const r = (own ? front.querySelector('.amx-grid') : front.querySelector(`.amx-strip-face[data-strip-page="${n}"]`))?.getBoundingClientRect()
+  return r && { x: r.x, y: r.y, width: r.width, height: r.height }
+}, i - 1)
+/** 滚到第 i 页,停下,等它的画布接手。 */
+async function roll(page, i) {
+  await page.mouse.move(640, 420)
+  for (let n = 0; n < 60; n++) {
+    const r = await sheet(page, i)
+    const ahead = await page.evaluate((f) => window.__notebook.order().indexOf(document.querySelector('.amx-book-page:not([data-under])').dataset.page) - f, i - 1)
+    const d = r ? r.y - 90 : ahead < 0 ? 500 : -500
+    if (Math.abs(d) < 30) break
+    await page.mouse.wheel(0, Math.max(-500, Math.min(500, d)))
+    await page.waitForTimeout(30)
+  }
+  await page.waitForFunction((f) => document.querySelector('.amx-book-page:not([data-under])')?.dataset.page === f, pageName(i), { timeout: 10000 })
+  await verticalSettled(page)
+}
+/** 第 1 页的末尾停在屏幕六成高,下面露出第 2 页。 */
+async function seam(page) {
+  await page.mouse.move(640, 420)
+  for (let n = 0; n < 30; n++) {
+    const r = await sheet(page, 1)
+    const d = r.y + r.height - 500
+    if (Math.abs(d) < 8) break
+    await page.mouse.wheel(0, Math.max(-400, Math.min(400, d)))
+    await page.waitForTimeout(30)
+  }
+  await page.waitForTimeout(500)
+  if (await front(page) !== pageName(1)) throw new Error('第 1 页该还在管事')
+  await page.locator('.amx-book-page:not([data-under]) .amx-tool[title^="画笔"], .amx-book-page:not([data-under]) [data-testid="toolbar-freedraw"]').first().click()
+}
+/** 用笔写短短一横。 */
+async function pen(page, x, y, width = 60) {
+  page.cdp ??= await page.context().newCDPSession(page)
+  const send = (type, dx, buttons) => page.cdp.send('Input.dispatchMouseEvent', { type, x: x + dx, y: y + (dx % 3), button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 })
+  await send('mousePressed', 0, 1)
+  for (let dx = 6; dx <= width; dx += 6) await send('mouseMoved', dx, 1)
+  await send('mouseReleased', width, 0)
+}
+const waitCount = (page, i, n) => page.waitForFunction(({ f, n }) => window.__notebook.count(f) === n, { f: pageName(i), n }, { timeout: 8000 }).catch(() => {})
 const at = (page) => page.evaluate(() => window.__notebook.at())
 const order = (page) => page.evaluate(() => window.__notebook.order())
 const count = (page, file) => page.evaluate((f) => window.__notebook.count(f), file)
@@ -363,6 +431,150 @@ const scenarios = {
     await bad.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
     check('N20 手机的返回键关掉对话框', await bad.locator('dialog').count() === 0 || await bad.waitForSelector('dialog', { state: 'detached', timeout: 3000 }).then(() => true, () => false))
     await bad.context().close()
+  },
+  async vertical(browser) {
+    const page = await openVertical(browser, '&pages=5')
+    if (!page) return
+    const texts = () => Promise.all([1, 2, 3, 4, 5].map((i) => file(page, pageName(i))))
+    const counts = () => Promise.all([1, 2, 3, 4, 5].map((i) => count(page, pageName(i))))
+    const blank = await texts()
+    await roll(page, 3)
+    check('V1 滚到第 3 页:页码和右栏跟着,没动过的页文件一个字节不变,没写过的画布不留', await at(page) === pageName(3) && await label(page) === '3 / 5' && (await texts()).every((t, i) => t === blank[i]) && await layers(page) === 1, { at: await at(page), label: await label(page), layers: await layers(page) })
+    await shot(page, 'V1-第三页')
+
+    // 第 1 页的末尾和第 2 页的开头同时在屏上
+    await goTo(page, pageName(1))
+    await seam(page)
+    const before = await counts()
+    const [top, foot] = [await sheet(page, 1), await sheet(page, 2)]
+    await pen(page, top.x + 200, top.y + top.height - 90)
+    await pen(page, foot.x + 200, foot.y + 40)
+    await pen(page, foot.x + 420, foot.y + 40)
+    await shot(page, 'V2-写在接缝两边')
+    await waitCount(page, 2, before[1] + 2)
+    check('V2 接缝两边各写各的:一笔归起笔那一页,写在图片页上也一样', String(await counts()) === String([before[0] + 1, before[1] + 2, ...before.slice(2)]), { before, after: await counts() })
+    await verticalSettled(page)
+    check('V2 写完以后接手的是写字的那一页,原来那页的画布留着', await front(page) === pageName(2) && await layers(page) === 2, { front: await front(page), layers: await layers(page) })
+
+    await page.keyboard.press(UNDO)
+    await waitCount(page, 2, before[1] + 1)
+    await pen(page, top.x + 420, top.y + top.height - 90)
+    await waitCount(page, 1, before[0] + 2)
+    await verticalSettled(page)
+    await page.waitForFunction((f) => document.querySelector('.amx-book-page:not([data-under])')?.dataset.page === f, pageName(1), { timeout: 10000 })
+    await page.waitForTimeout(400)
+    await page.keyboard.press(UNDO)
+    await page.keyboard.press(UNDO)
+    await waitCount(page, 1, before[0])
+    check('V3 回到第 1 页:撤销的是它自己的两笔,不碰第 2 页的', String(await counts()) === String([before[0], before[1] + 1, ...before.slice(2)]), { before, after: await counts() })
+
+    // 一页页写过去
+    let most = 0
+    for (const i of [2, 3, 4, 5]) {
+      await roll(page, i)
+      const at = await sheet(page, i)
+      const was = await count(page, pageName(i))
+      await pen(page, at.x + 300, Math.max(at.y, 0) + 200)
+      await waitCount(page, i, was + 1)
+      most = Math.max(most, await layers(page))
+    }
+    check('V4 一页页写过去,画布最多三块,每页都多一笔', most <= 3 && String((await counts()).slice(2)) === String(before.slice(2).map((n) => n + 1)), { most, counts: await counts() })
+    await page.context().close()
+  },
+  /** 换画布那几百毫秒里从别处写进来的。 */
+  async verticalRemote(browser) {
+    const page = await openVertical(browser, '&pages=4&slow=500')
+    if (!page) return
+    const add = (i, id, y) => page.evaluate(({ p, id, y }) => {
+      const text = window.__notebook.files.get(p)
+      const stroke = JSON.stringify({ id, type: 'freedraw', x: 300, y, width: 60, height: 20, angle: 0, strokeColor: '#e03131', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 5, versionNonce: 9, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false, index: null, points: [[0, 0], [30, 20], [60, 5]], pressures: [], simulatePressure: true, lastCommittedPoint: null })
+      window.__notebook.external(p, text.replace(/"elements":\s*\[/, (m) => `${m}${stroke},`).replace(/,(\s*\])/, '$1'))
+    }, { p: PATH(pageName(i)), id, y })
+    const has = (i, id) => page.evaluate(({ p, id }) => window.__notebook.files.get(p).includes(`"${id}"`), { p: PATH(pageName(i)), id })
+    const picture = (i) => page.evaluate((n) => document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src ?? null, i - 1)
+    await seam(page)
+    const was = await picture(2)
+    await add(2, 'far-a', 200)
+    await page.waitForFunction(({ n, was }) => { const now = document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src; return now && now !== was }, { n: 1, was }, { timeout: 8000 }).catch(() => {})
+    check('V5 另一台设备写了图片页:图换成新的,人不动', await picture(2) !== was && await front(page) === pageName(1), { front: await front(page) })
+    // 新画布取了种子、还没登记上的那一段
+    const race = page.evaluate((f) => new Promise((done) => {
+      const look = () => { if (document.querySelector(`.amx-book-page[data-page="${f}"]`)) done(); else requestAnimationFrame(look) }
+      look()
+    }), pageName(2))
+    const at2 = await sheet(page, 2)
+    await pen(page, at2.x + 200, at2.y + 60)
+    await race
+    await add(2, 'far-b', 400)
+    await verticalSettled(page)
+    await page.waitForTimeout(800)
+    const own = await sheet(page, 2)
+    await pen(page, own.x + 200, own.y + 160)
+    await page.waitForTimeout(1600)
+    check('V5 正换着画布时写进来的也还在,之后接着写不会冲掉', await has(2, 'far-a') && await has(2, 'far-b') && await count(page, pageName(2)) >= 4, { a: await has(2, 'far-a'), b: await has(2, 'far-b'), count: await count(page, pageName(2)) })
+    await page.context().close()
+  },
+  async verticalSwitch(browser) {
+    const page = await openVertical(browser, '&pages=4')
+    if (!page) return
+    const lines = async () => (await page.evaluate(() => window.__notebook.files.get('课/生物.notebook.md'))).split('\n')
+    await roll(page, 2)
+    const vertical = await lines()
+    const choose = async (row) => { await page.getByRole('button', { name: '笔记本滚动方式' }).first().click(); await page.locator('.ctx-menu button', { hasText: row }).first().click(); await page.waitForTimeout(500) }
+    await choose('左右翻页')
+    await settled(page)
+    const flip = await lines()
+    const same = await at(page) === pageName(2)
+    check('V6 换成左右翻:停在同一页,目录只少那一行', same && flip.join() === vertical.filter((l) => !l.startsWith('forsion-notebook-view')).join(), { at: await at(page), flip: flip.slice(0, 6) })
+    await next(page)
+    await choose('上下滚动')
+    await verticalSettled(page)
+    check('V6 换回上下滚动', await at(page) === pageName(3) && await page.locator('.amx-strip-face').count() > 0 && (await lines()).join() === vertical.join(), { at: await at(page) })
+    await page.evaluate(() => { localStorage.setItem('amadeus.notebook.scroll', 'flip'); window.dispatchEvent(new Event('amadeus:notebook-scroll-pref')) })
+    await settled(page)
+    const fixed = await page.locator('.amx-strip-face').count() === 0 && await at(page) === pageName(3)
+    await page.getByRole('button', { name: '笔记本滚动方式' }).first().click()
+    const told = await page.locator('.ctx-menu').innerText()
+    await shot(page, 'V6-这台设备固定了')
+    check('V6 这台设备固定成左右翻:本子的文件不动,菜单说去设置里改', fixed && told.includes('这台设备固定了翻法') && (await lines()).join() === vertical.join(), told)
+    await page.context().close()
+  },
+  /** 写完马上滚走:换手那一刻起,那一页只剩图。 */
+  async verticalBlank(browser) {
+    const page = await openVertical(browser, '&pages=4')
+    if (!page) return
+    await seam(page)
+    const first = await sheet(page, 1)
+    await pen(page, first.x + 300, first.y + first.height - 60, 120)
+    const spot = { x: first.x + 300, y: first.y + first.height - 60 }
+    const watching = page.evaluate(async () => {
+      let [bad, frames] = [0, 0]
+      const end = performance.now() + 2600
+      while (performance.now() < end) {
+        await new Promise(requestAnimationFrame)
+        frames++
+        const now = [...document.querySelectorAll('.amx-book-page')].filter((e) => !e.hasAttribute('data-under'))
+        if (now.length !== 1 || now[0].hasAttribute('data-hidden') || !now[0].querySelector('.excalidraw canvas')) bad++
+      }
+      return { bad, frames }
+    })
+    await page.mouse.move(640, 400)
+    for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 60)
+    const seen = await watching
+    await verticalSettled(page)
+    const [now, front1] = [await sheet(page, 1), await front(page)]
+    const png = await page.screenshot({ clip: { x: Math.round(now.x + (spot.x - first.x)) - 4, y: Math.max(0, Math.round(now.y + (spot.y - first.y)) - 12), width: 130, height: 26 } })
+    const ink = await page.evaluate(async (data) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+      const c = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+      c.drawImage(bitmap, 0, 0)
+      const { data: px } = c.getImageData(0, 0, bitmap.width, bitmap.height)
+      let dark = 0
+      for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] < 300) dark++
+      return dark
+    }, png.toString('base64'))
+    check('V7 写完马上滚走:没有一帧是空的,那一页的图上有刚写的', seen.bad === 0 && front1 === pageName(2) && ink > 30, { ...seen, front: front1, ink })
+    await page.context().close()
   },
   async create(browser) {
     const page = await open(browser, '&pages=1')

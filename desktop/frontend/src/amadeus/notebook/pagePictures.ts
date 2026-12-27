@@ -8,7 +8,7 @@ import { parseDrawing } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, readBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import type { SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
-import { useDrawStore } from '../store/drawingStore'
+import { drawingUnsaved, useDrawStore } from '../store/drawingStore'
 import { onNotePathGone, usePageStore } from '../store/pageStore'
 import { loadXuanPages } from '../blocks/excalidraw/xuanRuntime'
 
@@ -66,8 +66,9 @@ const quiet = async (kind: PictureKind): Promise<void> => {
   }
 }
 
-let line: Promise<unknown> = Promise.resolve()
-const inLine = (job: () => Promise<void>): void => { line = line.then(job, job).catch(() => {}) }
+/** 两种图各排各的:整页图不用排在等着长空当的缩略图后面。 */
+const line: Record<PictureKind, Promise<unknown>> = { face: Promise.resolve(), thumb: Promise.resolve() }
+const inLine = (kind: PictureKind, job: () => Promise<void>): void => { line[kind] = line[kind].then(job, job).catch(() => {}) }
 
 /** 画一张。true = 图换了。 */
 async function draw(kind: PictureKind, path: string, width: number): Promise<boolean> {
@@ -106,7 +107,7 @@ export function usePagePicture(kind: PictureKind, path: string | null, width: nu
   useEffect(() => {
     if (!path || !on || width <= 0) return
     let gone = false
-    inLine(async () => {
+    inLine(kind, async () => {
       if (gone) return
       if (pictures[kind].has(path) || kind === 'face') await quiet(kind)
       if (!gone && await draw(kind, path, width) && !gone) redraw()
@@ -114,6 +115,12 @@ export function usePagePicture(kind: PictureKind, path: string | null, width: nu
     return () => { gone = true }
   }, [kind, path, width, on, rev, generation, entry?.scene, entry?.settings, entry?.status])
   return path ? pictures[kind].get(path) ?? null : null
+}
+
+/** 整页图还没跟上这一页写了的。画布换走以后那里只剩图,换之前先等它。读的是此刻,不触发重画。 */
+export function faceBehind(path: string): boolean {
+  const entry = useDrawStore.getState().entries[path]
+  return entry?.status === 'ok' && (drawingUnsaved(path) || pictures.face.get(path)?.scene !== entry.scene)
 }
 
 amadeus?.onExternalChange?.((p) => {

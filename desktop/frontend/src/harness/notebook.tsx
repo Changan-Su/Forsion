@@ -113,7 +113,9 @@ export function installNotebookHarness(): void {
   if (params.has('rich')) files.set(notebookPagePath(BOOK, names[0]), withRich(files.get(notebookPagePath(BOOK, names[0]))!))
   if (params.has('rich') && names[1]) files.set(notebookPagePath(BOOK, names[1]), withRich(files.get(notebookPagePath(BOOK, names[1]))!, edgeScene()))
   if (params.has('loose')) files.set(notebookPagePath(BOOK, 'zz000000.excalidraw.md'), withInk(pageText({ paper: 'A4', ...PAPERS.lined }), strokes(9, 24)))
-  files.set(BOOK, newNotebookText(names))
+  files.set(BOOK, params.get('view') === 'vertical'
+    ? newNotebookText(names).replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: vertical\n')
+    : newNotebookText(names))
 
   const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, num('slow', 0)))
   const bridge = window.amadeus!

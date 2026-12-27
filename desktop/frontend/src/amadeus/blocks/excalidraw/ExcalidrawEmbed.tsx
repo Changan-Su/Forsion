@@ -16,11 +16,22 @@ import { usePluginStore } from '../../plugins/pluginStore'
 import { XUAN_ID } from './xuanSource'
 import { sendToTanguProps } from './boardSendToTangu'
 import type { ShellProps } from './boardShell'
-import type { BookProps } from '@forsion/xuan/canvas'
+import type { BookFace, BookProps, BookView } from '@forsion/xuan/canvas'
+
+/** 上下滚动用的那几样。Xuan 0.2.7 / 0.2.8 的类型里还没有,旧组件收到也不看;钉上带 `pages.vertical` 的版本以后换成它自己的类型。
+ *  每一项的约定写在 Xuan 的 canvasTypes.ts。 */
+export interface BookStrip {
+  ids: readonly string[]
+  page(i: number): (BookFace & { stale?: boolean }) | null
+  onRange(first: number, last: number): void
+  onGo(i: number, view: BookView): boolean | void | Promise<boolean | void>
+  onInk(i: number, elements: readonly unknown[]): Promise<boolean>
+}
+export type StripBookProps = Omit<BookProps, 'prev' | 'next' | 'onTurn'> & { strip: BookStrip; asleep: boolean; view: BookView | null }
 
 /** 笔记本的一页:只在 AmadeusNotebookView 里给。 */
 export interface BookHost {
-  props: BookProps
+  props: BookProps | StripBookProps
   /** 翻过来的那一刻画面停在哪;null = 按页摆好。 */
   view: { x: number; y: number; z: number } | null
   /** 笔、颜色、粗细整个应用共用一份:翻一页不该换笔,页文件里也不写它。 */
@@ -37,7 +48,7 @@ declare global {
 const ExcalidrawCanvasLazy = lazyRetry(() => import('./ExcalidrawCanvas'))
 /** Xuan 的 `chrome` 档(笔记卡片里的精简工具岛)。Genesis 钉的 npm 版类型里还没有它 —— 放宽类型传;
  *  旧 Xuan 忽略这个 prop,编辑态退回整套界面,照样能用。 */
-type CanvasWithChrome = React.ComponentType<React.ComponentProps<typeof ExcalidrawCanvasLazy> & { chrome?: 'full' | 'embed'; book?: BookProps }>
+type CanvasWithChrome = React.ComponentType<Omit<React.ComponentProps<typeof ExcalidrawCanvasLazy>, 'book'> & { chrome?: 'full' | 'embed'; book?: BookHost['props'] }>
 const ExcalidrawCanvas = ExcalidrawCanvasLazy as unknown as CanvasWithChrome
 
 // 嵌入层(unified/embedLayer)的独立 React 根也渲染本组件 —— 那里靠 HostLocaleProvider 拿到 useI18n(评审 R-15)。
@@ -116,6 +127,8 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
   // 笔记本里没有无限画布:手工排进目录的无限白板按 A4 显示,文件不改
   const settings = useMemo(() => (book && !saved.paper ? { ...saved, paper: 'A4' as const } : saved), [saved, !book])
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
+  /** 画布已经跟上了挂载以后写进这份文件的东西(见 registerApplier)。 */
+  const caughtUp = useRef(false)
   const [initialTools] = useState(() => book ? book.tools.read() : useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
@@ -159,9 +172,20 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
           }}
           onSceneChange={(readScene, penDown) => {
             const store = useDrawStore.getState()
-            if (!readOnly && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
+            if (!readOnly && caughtUp.current && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
           }}
-          registerApplier={(fn) => useDrawStore.getState().gen === generation ? registerDrawingApplier(target, fn) : () => {}}
+          // 从取种子到登记上隔着装引擎的几百毫秒。这中间别处写进来的(图片页上的笔、Agent、另一台设备)画布没见过,
+          // 它照旧种子存一次就把那些冲掉了:登记时先补上,补上之前不存。
+          registerApplier={(fn) => {
+            if (useDrawStore.getState().gen !== generation) return () => {}
+            const off = registerDrawingApplier(target, fn)
+            if (!caughtUp.current) {
+              caughtUp.current = true
+              const now = useDrawStore.getState().seedFor(target)
+              if (now && now !== seed) fn(now)
+            }
+            return off
+          }}
           // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。
           {...sendToTanguProps(path, readOnly)}
         />

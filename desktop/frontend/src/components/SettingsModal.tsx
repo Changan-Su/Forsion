@@ -20,6 +20,7 @@ import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, Rot
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
+import { NotebookScrollSetting } from './NotebookScrollSetting'
 import { openLandingPage } from '../views/tanguPageNav'
 import { getView, useSpaceStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
@@ -678,7 +679,7 @@ export const SettingsModal: React.FC<{
     ...(pluginSettingsEntries.length ? ([['plugin-settings', t('settings.tab.pluginSettings')]] as Array<[Tab, string]>) : []),
     // Forsion 云端(账号 / 云端地址 / 记忆同步 / 笔记在线同步)整页住在 Extend 的桥键后面:停用或没装 Extend 就没有这一页
     ...(cloudAccount && (isDesktop || extendPages) ? ([['forsion', t('settings.tab.forsionCloud')]] as Array<[Tab, string]>) : []),
-    ...(isDesktop && !!window.amadeus ? ([['notes', t('settings.tab.notes')]] as Array<[Tab, string]>) : []),
+    ...(window.amadeus ? ([['notes', t('settings.tab.notes')]] as Array<[Tab, string]>) : []),
     ...(isDesktop && !!window.amadeus && !!window.remoteSync ? ([['sync', t('settings.tab.sync')]] as Array<[Tab, string]>) : []),
     ['spaces', t('settings.tab.spaces')],
     ['theme', t('settings.tab.theme')],
@@ -2365,7 +2366,13 @@ export const SettingsModal: React.FC<{
                   </section>
                 )}
 
-                {tab === 'notes' && stored && (
+                {/* 网页和手机上只有笔记本这一项,别的都是电脑端的配置 */}
+                {tab === 'notes' && !isDesktop && (
+                  <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.tab.notes')}>
+                    <div className="settings-control-list"><NotebookScrollSetting /></div>
+                  </SettingsPanel>
+                )}
+                {tab === 'notes' && isDesktop && stored && (
                   <>
                     <SettingsPanel icon={<FolderOpen size={16} />} title={t('settings.notes.storageTitle')} description={t('settings.notes.storageDescription')}>
                       <div className="settings-control-list">
@@ -2419,6 +2426,7 @@ export const SettingsModal: React.FC<{
                     <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.behaviorTitle')} description={t('settings.notes.behaviorDescription')}>
                       <div className="settings-control-list">
                         <NoteNavigationSettings />
+                        <NotebookScrollSetting />
                         <SettingsRow anchor="notes-link-preview" label={t('settings.notes.openLinks')} description={t('settings.notes.openLinksHint')} control={<SettingsSwitch checked={previewLinks} onChange={(on) => { setPreviewLinks(on); setLinkPreviewEnabled(on) }} label={t('settings.notes.openLinks')} />} />
                         <SettingsRow label={t('settings.notes.previewLabel')} description={t('settings.notes.previewHint')} control={<SettingsSwitch checked={stored.notesImportPreview !== false} onChange={(on) => void window.tangu!.setConfig({ notesImportPreview: on }).then(setStored)} label={t('settings.notes.previewLabel')} />} />
                         <SettingsRow label={t('settings.notes.upgradeV4Label')} description={t('settings.notes.upgradeV4Hint')} control={<SettingsSwitch checked={stored.notesUpgradeV4 !== false} onChange={(on) => { setUpgradeV4Enabled(on); void window.tangu!.setConfig({ notesUpgradeV4: on }).then(setStored) }} label={t('settings.notes.upgradeV4Label')} />} />

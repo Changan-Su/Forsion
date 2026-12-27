@@ -13,7 +13,7 @@ import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdent
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
-import { mergeScenes, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
+import { mergeScenes, type SceneElement, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
 import { onNotePathGone, usePageStore } from './pageStore'
 
@@ -385,6 +385,25 @@ async function persistSettings(ref: string): Promise<void> {
 function scheduleFlush(ref: string): void {
   clearTimeout(saveTimers.get(ref))
   saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
+}
+
+/** 写在这一页上、但那一刻它没有画布的笔(笔记本上下滚动):接在它已有的内容后面。
+ *  当场进「待写」,从此和画布自己画的一笔一样走落盘、合并、退出前冲刷;挂着的画布(睡着的、还在装的)同一刻收到,
+ *  不然它们下次整份存场景会把这几笔冲掉。同一个 id 给两次只算一次。返回 false = 这份文件没读进来或不能写,笔没有收下。 */
+export function appendInk(ref: string, ink: readonly SceneElement[]): boolean {
+  ref = identityOf(ref)
+  if (useDrawStore.getState().entries[ref]?.status !== 'ok') return false
+  const scene = useDrawStore.getState().seedFor(ref)
+  if (!scene) return false
+  const have = new Set((scene.elements ?? []).map((e) => e.id))
+  // index 是另一块画布编的,在这里没有意义;空着 = 排在最后,引擎载入时补上
+  const fresh = ink.filter((e) => !have.has(e.id)).map((e) => ({ ...e, index: null }))
+  if (!fresh.length) return true
+  const next = { ...scene, elements: [...(scene.elements ?? []), ...fresh] }
+  rememberScene(ref, JSON.stringify(next))
+  fanoutRemote(ref, next)
+  void useDrawStore.getState().flush(ref)
+  return true
 }
 
 /** flush 之后还有没写进盘的改动(盘写不了、文件被占着)。 */

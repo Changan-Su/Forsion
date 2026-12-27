@@ -181,6 +181,7 @@ const suites = {
     'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
     'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
+    'frontend/src/amadeus/notebook/stripLayers.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts', 'frontend/src/amadeus/store/pageStore.filestores.test.ts',
     'frontend/src/amadeus/unified/lifecycle.hold.test.ts', '../lcl/engine/pinnedViews.test.ts',
