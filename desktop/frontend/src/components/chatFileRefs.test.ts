@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseMarkdown } from './markdownParse'
 import { remarkWiki } from './wikiChat'
-import { chatFileIndex, citationRoot, remarkFileRefs, type ChatFileSource } from './chatFileRefs'
+import { chatFileIndex, citationRoot, fileReferenceEvents, remarkFileRefs, type ChatFileSource } from './chatFileRefs'
 
 const source: ChatFileSource = {
   sessionId: 'here', local: true, execMode: 'host', cfg: {} as ChatFileSource['cfg'], cwd: '/Users/a/project',
@@ -47,5 +47,14 @@ describe('Assistant file references', () => {
     ] })).toEqual(['/Users/a/project/src/main.ts'])
     expect(links('main.ts')).toHaveLength(1)
     expect(links('main.ts', { toolEvents: [] })).toEqual([])
+  })
+  it('retains eligible calls across deltas but invalidates changed or removed paths', () => {
+    const calls = source.toolEvents!
+    const pending = { id: 'new-file', name: 'read_file', done: false, arguments: '{"path":"Notes.md"}' }
+    expect(fileReferenceEvents([{ ...calls[0] }, pending, calls[1]], calls)).toBe(calls)
+    const changed = { ...calls[0], arguments: '{"path":"Work.md"}' }
+    expect(fileReferenceEvents([changed, calls[1]], calls)).toEqual([changed, calls[1]])
+    expect(fileReferenceEvents([calls[0], pending], calls)).toEqual([calls[0]])
+    expect(fileReferenceEvents(undefined, calls)).toEqual([])
   })
 })

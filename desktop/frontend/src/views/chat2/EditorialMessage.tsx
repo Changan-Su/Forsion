@@ -55,6 +55,7 @@ import { SystemPromptBlock } from '../../components/SystemPromptBlock'
 import './chatAvatars' // 「聊天头像」开关落 <html data-chat-avatars>,见该文件
 import './messageTap' // 手机:点一下消息,它的时间和那排按钮出来(整个文档一组监听),见该文件
 import { quietTokens } from './messageQuiet'
+import { fileReferenceEvents } from '../../components/chatFileRefs'
 
 import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSources'
 import { CITE_HOVER } from './citeHover'
@@ -829,11 +830,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const webCwd = useSessionCwd(runSid)
   // 引擎不在这台电脑上 / 沙箱会话不排(卡画不出来就别动工具组和附件);同一路径又 display_file 了 → 那张归附件区画
   const webHere = webCardsHere(runSid, fileCtx?.execMode)
+  const localFiles = webHere && embedExec === 'host' && !!window.tangu?.readHostFile
+  const fileEventsRef = useRef<ToolEvent[]>([])
+  const fileEvents = useMemo(() => {
+    fileEventsRef.current = fileReferenceEvents(localFiles ? msg.toolEvents : undefined, fileEventsRef.current)
+    return fileEventsRef.current
+  }, [localFiles, msg.toolEvents])
   const fileRefs = useMemo(() => runSid && procCfg ? {
-    sessionId: runSid, cfg: procCfg, execMode: embedExec, cwd: webCwd,
-    local: webHere && embedExec === 'host' && !!window.tangu?.readHostFile,
-    toolEvents: msg.toolEvents, displayFiles: msg.displayFiles,
-  } : undefined, [runSid, procCfg, embedExec, webCwd, webHere, msg.toolEvents, msg.displayFiles])
+    sessionId: runSid, cfg: procCfg, execMode: embedExec, cwd: webCwd, local: localFiles,
+    toolEvents: fileEvents, displayFiles: msg.displayFiles,
+  } : undefined, [runSid, procCfg, embedExec, webCwd, localFiles, fileEvents, msg.displayFiles])
   const webPlan = useMemo(() => {
     if (!webHere) return new Map<string, WebCardSpec>()
     const shown = new Set((msg.displayFiles ?? []).map((f) => f.path).filter(Boolean))

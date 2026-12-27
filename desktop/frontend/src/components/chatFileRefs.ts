@@ -1,5 +1,5 @@
 import type { Root, Nodes, PhrasingContent } from 'mdast'
-import type { AgentConfig, TanguDesktopConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { AgentConfig, TanguDesktopConfig, ToolEvent, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { resolveAgainst } from './wikiChat'
 
@@ -9,6 +9,29 @@ export interface ChatFileSource extends Pick<UiMessage, 'toolEvents' | 'displayF
   execMode: AgentConfig['execMode']
   local: boolean
   cwd?: string
+}
+
+const FILE_REFERENCE_TOOLS = new Set(['read_file', 'read_document', 'write_file', 'edit_file', 'multi_edit', 'view_image', 'display_file'])
+
+const isFileReference = (event: ToolEvent): event is ToolEvent & { arguments: string } =>
+  event.done && event.result != null && !/^Error[:\s]/i.test(event.result) && !event.parked && !event.isError &&
+  !!event.arguments && FILE_REFERENCE_TOOLS.has(event.name)
+
+// tool_stream 只替换正在输出的调用，已完成的参数无需再序列化。
+export function fileReferenceEvents(events: readonly ToolEvent[] | undefined, previous: ToolEvent[]): ToolEvent[] {
+  const all = events ?? []
+  let count = 0
+  for (const event of all) {
+    const prior = previous[count]
+    if (event !== prior) {
+      if (!isFileReference(event)) continue
+      if (!prior || prior.id !== event.id || prior.name !== event.name || prior.arguments !== event.arguments) {
+        return all.filter(isFileReference)
+      }
+    }
+    count++
+  }
+  return count === previous.length ? previous : previous.slice(0, count)
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -41,7 +64,7 @@ export function chatFileIndex(source: ChatFileSource, vault?: string | null) {
   if (source.local && source.execMode === 'host') {
     for (const f of source.displayFiles ?? []) if (!f.dataUrl && (!f.sourceSessionId || f.sourceSessionId === source.sessionId)) add(f.path)
     for (const e of source.toolEvents ?? []) {
-      if (!e.done || e.result == null || /^Error[:\s]/i.test(e.result) || e.parked || e.isError || !e.arguments || !['read_file', 'read_document', 'write_file', 'edit_file', 'multi_edit', 'view_image', 'display_file'].includes(e.name)) continue
+      if (!isFileReference(e)) continue
       try { add(JSON.parse(e.arguments).path) } catch { /* truncated tool input */ }
     }
   }
