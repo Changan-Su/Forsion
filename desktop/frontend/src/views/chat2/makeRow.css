@@ -28,8 +28,8 @@
 .mk-swap:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
 
 /* 跟设置里的开关同一个样子 */
-.mk-switch { flex: none; width: 32px; height: 19px; padding: 3px; border: 0; border-radius: var(--radius-pill); background: var(--overlay-strong); cursor: pointer; transition: background 150ms ease; }
-.mk-switch > span { display: block; width: 13px; height: 13px; border-radius: 50%; background: var(--text-muted); transition: translate 150ms ease, background 150ms ease; }
+.mk-switch { flex: none; width: 32px; height: 19px; padding: 3px; border: 0; border-radius: var(--radius-pill); background: var(--overlay-strong); cursor: pointer; transition: background var(--duration-fast) ease; }
+.mk-switch > span { display: block; width: 13px; height: 13px; border-radius: 50%; background: var(--text-muted); transition: translate var(--duration-fast) ease, background var(--duration-fast) ease; }
 .mk-switch[aria-checked='true'] { background: var(--signal-mark); }
 .mk-switch[aria-checked='true'] > span { translate: 13px 0; background: var(--bg-card); }
 .mk-switch:disabled { opacity: .5; cursor: default; }

@@ -53,6 +53,7 @@ describe('settings', () => {
     expect(makeNote(VIDEO, 2)).toContain('The attached images are the first and last frame, in that order (attached:1, attached:2).');
     expect(makeNote({ kind: 'video' })).toBe('[Composer set to video. These are settings, not a request: when the message does not ask for a video, just reply.]');
     for (const m of [PICTURE, VIDEO]) expect(makeNote(m, 1)).not.toContain('\n');
+    expect(makeNote(PICTURE, 0, new Set(['edit_image']))).toContain('fills these in for edit_image, so');
   });
   it('fills only what the model left out', () => {
     expect(fillPictureArgs({ prompt: 'x', size: '1:1' }, PICTURE)).toEqual({ prompt: 'x', size: '1:1', model: 'img-2', quality: 'high', n: 2 });
@@ -156,7 +157,7 @@ describe('through the engine', () => {
     const same = (m: any) => JSON.stringify(m).replace(/\bs\d+\b/g, 'S').replace(/\d{1,2}:\d{2}(:\d{2})?/g, 'T');
     expect(same(set.filter((m) => m.role === 'system'))).toBe(same(plain.filter((m) => m.role === 'system')));
     expect(same(set.at(-1))).toBe(same(plain.at(-1)));
-    expect(set.filter((m) => m.role === 'user').map(textOf).join('\n')).toContain(makeNote(PICTURE));
+    expect(set.filter((m) => m.role === 'user').map(textOf).join('\n')).toContain(makeNote(PICTURE, 0, new Set(['generate_image'])));
   });
 
   it('fills the picture tool, and the model wins where it says something', async () => {

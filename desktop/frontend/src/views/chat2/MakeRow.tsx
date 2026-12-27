@@ -17,7 +17,7 @@ import { targetForSession, targetKeyOf } from '../../services/engine/targets'
 import { useApp } from '../../stores/appStore'
 import { MAX_REFERENCES, PICTURE_COUNTS, PICTURE_RATIOS, pictures, usePictureModels } from './PictureForm'
 import { Chip, clips, estimateShort, seconds, sharpness } from './VideoCards'
-import { frameRoom, kindOf, remember, remembered, resolutionsOf, useMemoryVersion, verbatimOf, videoParams, videoSettings, type VideoCatalog } from './composerMake'
+import { frameRoom, kindOf, kindsGiven, remember, remembered, resolutionsOf, useMemoryVersion, verbatimOf, videoParams, videoSettings, type VideoCatalog } from './composerMake'
 import { setDraftField } from './composerDrafts'
 import { previewOf, removeDraftFile, uploadIdOf } from './composerUploads'
 import { kept } from './kept'
@@ -73,7 +73,10 @@ export interface ComposerMakeState {
 }
 
 /** 没点名 composer.make 的模式、还没有会话的新对话:null,输入框一处不变。 */
-export function useComposerMake(sessionId: string | null, kinds: readonly ComposerMakeKind[] | undefined, modeId: string, attachments: Attachment[]): ComposerMakeState | null {
+export function useComposerMake(sessionId: string | null, declared: readonly ComposerMakeKind[] | undefined, modeId: string, attachments: Attachment[]): ComposerMakeState | null {
+  // 模式没拿到对应工具的那一类不画:引擎不会用它的设置,视频那类还能照原文建单
+  const grant = useApp((s) => (sessionId ? (s.configBySession[sessionId] as { modeGrant?: { host?: string[] } } | undefined)?.modeGrant?.host : undefined))
+  const kinds = useMemo(() => kindsGiven(declared, grant), [declared, grant])
   const on = !!sessionId && !!kinds?.length
   const id = sessionId ?? ''
   // 重新打开对话时,接着上一条消息的那一类

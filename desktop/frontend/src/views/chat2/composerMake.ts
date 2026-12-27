@@ -1,7 +1,7 @@
 /**
  * 输入框里的图片 / 视频设置(composer.make 点名的模式才有)。
- *   - 记住的选择:图片和视频各记各的,存在这台设备上,下一条对话接着用。只存用户点过的项;选过的模型暂时不在目录里、
- *     或某一档这个模型不收时,这次用别的,记住的值不动。
+ *   - 记住的选择:图片和视频各记各的,存在这台设备上,下一条对话接着用。只存用户点过的项;选过的模型不在目录里、
+ *     或某一档这个模型不收时,发出的那份换成能用的,记住的值不动。
  *   - 图就是输入框的附件:图片模式是参考图,视频模式第一张是首帧、第二张是尾帧。
  *   - 别的界面要往输入框放图、切类型,用下面的 setComposerKind / putComposerImage / putFirstFrame。
  */
@@ -32,7 +32,7 @@ export function remembered(): { picture: ComposerMakePicture; video: ComposerMak
     video: normalizeMake({ kind: 'video', video: value?.video })?.video ?? {},
   }
 }
-/** 改一项就存一项,别的项原样留着(包括这一版不认识的)。读不懂的旧内容先挪到一边再写。 */
+/** 改一项就存一项,别的项原样留着(包括 normalizeMake 不认识的)。读不懂的旧内容先挪到一边再写。 */
 export function remember<K extends ComposerMakeKind>(kind: K, patch: NonNullable<ComposerMake[K]>): void {
   const { text, value } = stored()
   try {
@@ -49,7 +49,13 @@ export const useMemoryVersion = (): number => changed.use('') ?? 0
 export const kindOf = kept<ComposerMakeKind>()
 export const verbatimOf = kept<boolean>()
 
-// ── 算出这次用的一份 ──
+/** 模式声明的类型里,留下这条对话真拿到了工具的。没有授权记录的对话(还没读到配置)照声明画。 */
+export function kindsGiven(declared: readonly ComposerMakeKind[] | undefined, host: readonly string[] | undefined): readonly ComposerMakeKind[] | undefined {
+  if (!host) return declared
+  return declared?.filter((k) => (k === 'video' ? host.includes('generate_video') : host.includes('generate_image') || host.includes('edit_image')))
+}
+
+// ── 算出要发的一份 ──
 export interface VideoCatalog { models: VideoModel[]; defaultModelId: string | null }
 const filmable = (m: VideoModel): boolean => !m.priced || m.priced.length > 0
 export const resolutionsOf = (m: VideoModel): VideoResolution[] => m.capabilities.resolutions.filter((r) => !m.priced || m.priced.includes(r))

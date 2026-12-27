@@ -48,6 +48,8 @@ const suites = {
     // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
     // 插件的视频单:只碰自己模式的会话,只在本机,不能开拍;换版本只本机、只官方
     'src/services/pluginMedia.test.ts', 'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',
+    // 输入框参数行:没点名的模式发给模型的内容逐字节不变,设置不越过模式给的工具
+    'src/services/composerMake.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
     'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
@@ -109,7 +111,7 @@ const suites = {
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
-    'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts',
+    'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts', 'frontend/src/views/chat2/composerMake.test.ts',
     'frontend/src/views/calendarMonthAnchor.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',

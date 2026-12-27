@@ -54,14 +54,14 @@ export function makeForTools(raw: unknown, tools: ReadonlySet<string> | undefine
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 /** One line at the end of the user's message. It never asks for anything to be made. */
-export function makeNote(make: ComposerMake, images = 0): string {
+export function makeNote(make: ComposerMake, images = 0, given?: ReadonlySet<string>): string {
   const video = make.kind === 'video'
   const p = make.picture ?? {}, v = make.video ?? {}
   const settings = video
     ? [v.model && `model ${v.model}`, v.seconds && plural(v.seconds, 'second'), v.ratio, v.resolution, v.count && plural(v.count, 'clip')]
     : [p.model && `model ${p.model}`, p.ratio, p.quality && `${p.quality} quality`, p.count && plural(p.count, 'image')]
   const list = settings.filter(Boolean).join(', ')
-  const tools = video ? 'generate_video' : 'generate_image and edit_image'
+  const tools = video ? 'generate_video' : ['generate_image', 'edit_image'].filter((t) => !given || given.has(t)).join(' and ')
   const attached = !images ? ''
     : video ? ` The attached image${images > 1 ? 's are the first and last frame, in that order' : ' is the first frame'} (attached:1${images > 1 ? ', attached:2' : ''}).`
     : ` The attached image${images > 1 ? 's are references' : ' is a reference'} for the picture.`

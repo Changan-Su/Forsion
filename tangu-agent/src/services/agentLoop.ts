@@ -3946,7 +3946,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
-      if (activeMake) appendToLastUserMessage(makeNote(activeMake, normalizeImageAttachments(input.attachments).length));
+      if (activeMake) appendToLastUserMessage(makeNote(activeMake, normalizeImageAttachments(input.attachments).length, makeTools));
       // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
       if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
         && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
@@ -4074,7 +4074,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
         const made = m.machine ? undefined : makeForTools(m.make, makeTools);
         if (made) {
-          const line = makeNote(made, originals.length);
+          const line = makeNote(made, originals.length, makeTools);
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${line}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: line });
         }

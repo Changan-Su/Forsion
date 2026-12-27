@@ -4,7 +4,7 @@ import type { VideoModel } from '../../../../../tangu-agent/src/contracts/videoT
 const kv = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (k: string) => kv.get(k) ?? null, setItem: (k: string, v: string) => { kv.set(k, v) }, removeItem: (k: string) => { kv.delete(k) } })
 vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }))
-const { MAKE_MEMORY_KEY, frameRoom, kindOf, putComposerImage, putFirstFrame, remember, remembered, videoParams, videoSettings } = await import('./composerMake')
+const { MAKE_MEMORY_KEY, frameRoom, kindOf, kindsGiven, putComposerImage, putFirstFrame, remember, remembered, videoParams, videoSettings } = await import('./composerMake')
 const { useComposerDrafts, setDraftField } = await import('./composerDrafts')
 
 const model = (id: string, over: Partial<VideoModel['capabilities']> = {}, priced?: string[]): VideoModel => ({
@@ -70,4 +70,11 @@ describe('putting pictures into the composer from elsewhere', () => {
     expect(kindOf.get('s')).toBe('video')
     expect(useComposerDrafts.getState().s.text).toBe('slow pan')
   })
+})
+
+it('a kind shows only when the chat was given its tool', () => {
+  expect(kindsGiven(['picture', 'video'], ['read_file', 'edit_image'])).toEqual(['picture'])
+  expect(kindsGiven(['video'], ['generate_image'])).toEqual([])
+  expect(kindsGiven(['picture', 'video'], undefined)).toEqual(['picture', 'video'])
+  expect(kindsGiven(undefined, ['generate_video'])).toBeUndefined()
 })
