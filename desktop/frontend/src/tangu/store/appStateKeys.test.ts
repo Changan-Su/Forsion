@@ -13,7 +13,7 @@ const EXPECTED = [
   'closeFeedback', 'closeMarket', 'closeSettings', 'cloudProjects', 'compact', 'compactingBySession',
   'configBySession', 'connMessage', 'connState', 'connect', 'connectOnce', 'continueRun', 'createInWorkspace', 'ctxInfoBySession',
   'decideApproval', 'defaultAgentSlug', 'defaultWorkspace', 'defaultWsDir', 'deleteSession', 'deskAct', 'deskAutoShow',
-  'deskBySession', 'deskLiveClear', 'deskLiveSync', 'deskPresent', 'deskShowFile', 'desktopConfig', 'desktopMode',
+  'deskBySession', 'deskLiveClear', 'deskLiveSync', 'deskPresent', 'deskShowFile', 'deskShowMode', 'desktopConfig', 'desktopMode',
   'detailWsKey', 'discardFailed', 'dismissUpdate', 'draftRefs', 'editUserMessage', 'engineCaps', 'engineNoticesBySession', 'engines', 'ensureEngineCaps',
   'ensureHistoryDepth', 'ensureProjectSettings', 'ensureSoloSession', 'ensureTeamSession', 'failedBySession', 'feedbackDraft', 'feedbackOpen', 'filePreview',
   'focusDirs', 'focusModelId', 'groupVoting', 'handleAuthExpired', 'historyLoading', 'historyTail', 'homeDir', 'humanDeskAct', 'humanDeskBySession', 'hydrateTeamWork',

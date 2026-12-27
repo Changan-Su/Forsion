@@ -3800,7 +3800,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (opts.open) {
       get().patchDesk(sessionId, { mode: 'open' })
       requestChatRight(sessionId, 'desk')
-    }
+    } else humanSeesAgentNews(sessionId)
     return true
   },
   patchDesk: (sessionId, patch) => {

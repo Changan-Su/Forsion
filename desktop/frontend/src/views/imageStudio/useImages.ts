@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../../stores/appStore'
 import { useImageStudio } from '../../stores/imageStudioStore'
-import { collectImageOutputs, type ImageBoard } from './model'
+import { chatWorks, collectImageOutputs, isChatBoard, type ImageBoard } from './model'
 import { collectImages } from './collect'
 import type { UiMessage } from '../../types'
 import { imageToolRequest } from './generation'
@@ -75,7 +75,7 @@ export function useCollectImages(board: ImageBoard, onError: (message: string) =
     const sessionId = board.sessionId
     if (!sessionId) return
     let alive = true
-    void collectImages(sessionId, collectImageOutputs(messages), null, retry > 0, board.id).then(({ errors }) => { if (alive && errors.length) onError(errors[0]) })
+    void collectImages(sessionId, (isChatBoard(board) ? chatWorks : collectImageOutputs)(messages), null, retry > 0, board.id).then(({ errors }) => { if (alive && errors.length) onError(errors[0]) })
     return () => { alive = false }
-  }, [board.id, board.sessionId, messages, onError, retry])
+  }, [board.id, board.sessionId, messages, onError, retry]) // eslint-disable-line react-hooks/exhaustive-deps
 }

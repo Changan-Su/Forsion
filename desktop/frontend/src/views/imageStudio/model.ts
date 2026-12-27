@@ -76,6 +76,8 @@ export function collectImageOutputs(messages: readonly UiMessage[]): Array<{ key
   }
   return [...found.values()]
 }
+/** The images that count as a chat's works: made there, not found on the web. */
+export const chatWorks = (messages: readonly UiMessage[]): ReturnType<typeof collectImageOutputs> => collectImageOutputs(messages).filter(output => output.file.source !== 'image_search')
 /** The project a chat's works belong to. The host creates it under this fixed id, so two windows that get there at the
  *  same moment name the same project and the versioned save lets only one of them create it. */
 export const chatBoardId = (sessionId: string): string => 'chat:' + sessionId

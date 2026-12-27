@@ -56,6 +56,7 @@ registerMessages({
   'video.theirs.use': { zh: '换成这个', en: 'Use this' },
   'video.theirs.keep': { zh: '留着我写的', en: 'Keep mine' },
   'video.formEmpty': { zh: '描述画面和镜头怎么动', en: 'Describe the scene and how the camera moves' },
+  'video.inStoryboard': { zh: '视频卡 · 在分镜里', en: 'Video card · in the storyboard' },
   'video.inView': { zh: '视频卡 · 在右边', en: 'Video card · on the right' },
   'video.promptEmpty': { zh: '写一写画面和镜头怎么动', en: 'Describe the scene and how the camera moves' },
   'video.frame.first': { zh: '首帧', en: 'First frame' },
@@ -564,17 +565,20 @@ function UsePoints({ onOn, onError }: { onOn: () => void; onError: (e: unknown) 
 
 /** 没拍的单子这会儿摆在模式自己的视图里(`composer.ticket: 'view'`,而且那个视图正看得见):消息里那一行改写「在右边」。ChatView 给。 */
 export const TicketsInModeView = createContext(false)
+/** 模式把分镜放在 Agent Desk 上(surround.desk.storyboard):排进分镜的没拍的单子不在对话末尾,消息里那一行点了打开分镜。ChatView 给。 */
+export const TicketsInStoryboard = createContext<{ cards: ReadonlySet<string>; open(): void } | null>(null)
 
 /** 这条消息下面的单子(videosOf(sid).places 指到它的那几张)。没有就什么都不画。 */
 export function VideoTickets({ messageId, sessionId, onJump }: { messageId: string; sessionId: string; onJump?: () => void }) {
   const { tickets, places } = useSessionVideos(sessionId)
+  const storyboard = useContext(TicketsInStoryboard)
   const mine = tickets.filter((x) => places.get(x.id) === messageId)
   if (!mine.length) return null
-  return <div className="t2v">{mine.map((x) => <VideoTicketView key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} />)}</div>
+  return <div className="t2v">{mine.map((x) => <VideoTicketView key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} inStoryboard={storyboard?.cards.has(x.id) ? storyboard.open : undefined} />)}</div>
 }
 
 /** 一张单子此刻的样子:没拍 = 确认卡(给了 onJump 就只画一行、指到卡片堆),在拍 / 拍好 / 没拍成各画各的。 */
-export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
+export function VideoTicketView({ ticket, sessionId, onJump, inStoryboard }: { ticket: VideoTicket; sessionId: string; onJump?: () => void; inStoryboard?: () => void }) {
   const { t } = useI18n()
   const { canShoot } = useSessionVideos(sessionId)
   const elsewhere = useContext(TicketsInModeView)
@@ -591,6 +595,7 @@ export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTi
   switch (ticket.state) {
     case 'draft':
       if (!isOpen(ticket)) return trace('expired', t('video.expired'), 'video.requote')
+      if (inStoryboard) return <button type="button" className="t2-dim t2-tasktrace t2-tasktrace-jump" data-video-ticket={ticket.id} data-video-state="draft" onClick={inStoryboard}><Clapperboard size={13} /><span>{t('video.inStoryboard')}</span></button>
       if (onJump && elsewhere) return trace('draft', t('video.inView'))
       return onJump
         ? <button type="button" className="t2-dim t2-tasktrace t2-tasktrace-jump" data-video-ticket={ticket.id} data-video-state="draft" onClick={onJump}><Clapperboard size={13} /><span>{t('video.inDeck')}</span><ArrowDown size={12} /></button>

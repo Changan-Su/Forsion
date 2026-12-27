@@ -35,6 +35,14 @@ export function collectImages(sessionId: string, outputs: readonly Output[], nam
   return task
 }
 
+/** Select the image an output became. False = the chat has no project, or the user took the image off it. */
+export function selectCollected(sessionId: string, key: string): boolean {
+  const board = find(sessionId), image = board?.images.find(item => item.sourceKey === key && !item.hidden)
+  if (!board || !image) return false
+  useImageStudio.getState().select(board.id, [image.id])
+  return true
+}
+
 async function run(sessionId: string, outputs: readonly Output[], name: string | null, retry: boolean, target?: string): Promise<Collected> {
   // The account can change while a file loads: keep writing to the store this started with.
   const studio = useImageStudio.getState()
