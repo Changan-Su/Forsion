@@ -37,8 +37,9 @@ function swapInForm(f: DbViewForm, colId: string, from: string, to: string | nul
   let next = f
   const mine = f.fills?.[colId]
   if (mine && Object.hasOwn(mine, from)) {
-    const { [from]: fill, ...rest } = mine
-    next = { ...next, fills: { ...f.fills, [colId]: to === null || Object.hasOwn(rest, to) ? rest : { ...rest, [to]: fill } } }
+    const { [from]: fill, ...rest } = mine, { [colId]: _mine, ...others } = f.fills!
+    const left = to === null || Object.hasOwn(rest, to) ? rest : { ...rest, [to]: fill }
+    next = { ...next, fills: Object.keys(left).length ? { ...f.fills, [colId]: left } : others }
   }
   if (Object.values(f.when ?? {}).some((w) => w.col === colId && w.in.includes(from))) {
     next = { ...next, when: Object.fromEntries(Object.entries(f.when!).flatMap(([id, w]) => {

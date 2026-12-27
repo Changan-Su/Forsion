@@ -157,7 +157,7 @@
   .amx-fe-head { padding-inline-end: 0; }
   .amx-fe-tools { position: static; justify-content: space-between; height: auto; margin: 8px 0 0 -5px; }
 }
-/* 触屏没有悬停,手柄和去掉一直在,点得着 */
+/* 触屏没有悬停,手柄和「更多」一直显示,点得着 */
 @media (hover: none) {
   .amx-fe-grip, .amx-fe-optgrip, .amx-fe-optmore { opacity: 1; }
   .amx-fe-grip { left: -24px; top: 2px; width: 24px; height: 36px; }

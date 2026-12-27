@@ -5,6 +5,7 @@
  * 改过内容再交就是另一把钥匙,不会被当成重复的丢掉。
  */
 import React, { Fragment, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { CircleCheck, Lock } from 'lucide-react'
 import '@/styles/base.css'
@@ -86,7 +87,7 @@ body { margin: 0; }
 .shf-intro { margin: 6px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .shf-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 8px 0 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
 /* 题与题的间隔算在每道题里面:收起一道题时,间隔跟着一起收 */
-.shf-qs { margin-bottom: -24px; }
+.shf-qs { min-width: 0; margin: 0 0 -24px; padding: 0; border: 0; }
 .shf-q { display: flex; flex-direction: column; gap: 7px; padding-bottom: 24px; }
 .shf-label { font-size: var(--ui-font-heading, 15px); font-weight: 600; overflow-wrap: anywhere; }
 .shf-label i { margin-left: 4px; color: var(--danger); font-style: normal; }
@@ -134,6 +135,8 @@ const writeDraft = (token: string, d: Draft | null): void => {
   unsaved = null
   try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { unsaved = d }
 }
+/** 交上去以后清草稿。另一个标签页可能已经在写下一份了:存着的不是刚交的这份就留着。 */
+const dropDraft = (token: string, sent: Draft): void => { if (JSON.stringify(readDraft(token)) === JSON.stringify(sent)) writeDraft(token, null) }
 /** 这道题自己的编号,加上它后面要填空的那几格。 */
 const idsOf = (q: FormQuestion): string[] => [q.id, ...(q.fill ?? []).map((f) => f.id)]
 const defaultsOf = (qs: FormQuestion[]): Record<string, CellValue> => Object.fromEntries(qs.flatMap((q) => (q.value === undefined ? [] : [[q.id, q.value]])))
@@ -228,6 +231,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
   const [busy, setBusy] = useState(false)
   const page = useRef<HTMLFormElement>(null)
   const set = (id: string, v: CellValue | undefined): void => {
+    if (busy) return // 发出去的就是屏幕上这份,结果没回来之前不能改
     const next = { ...draft, answers: { ...draft.answers, [id]: v ?? null } }
     setDraft(next); writeDraft(token, next); setError(null)
     if (bad[id]) setBad(({ [id]: _drop, ...rest }) => rest)
@@ -239,7 +243,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
     const n = wrong.length
     setError(n === 1 ? t('shareform.fix1') : t('shareform.fix', { n }))
     const el = page.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(first.id)}"]`)
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
     // 题目本身没问题,是后面的填空没写:光标落到那一格
     const box = problems[first.id] ? undefined : first.fill?.find((f) => problems[f.id])
     el?.querySelector<HTMLElement>(box ? `[data-fill="${CSS.escape(box.id)}"]` : 'input, textarea, select')?.focus({ preventScroll: true })
@@ -258,9 +262,16 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: `${draft.key}-${fingerprint(JSON.stringify(answers))}`, rev: form.rev, asked, answers }),
       })
-      if (r.ok) { writeDraft(token, null); onDone(await r.json() as { thanks: string }); return }
+      // 收下了就算交上,回执读不出来也一样:说「没有发出去」会让人再交一遍
+      if (r.ok) { dropDraft(token, draft); onDone(await r.json().then((x) => ({ thanks: String(x?.thanks ?? '') }), () => ({ thanks: '' }))); return }
       const err = await r.json().catch(() => ({})) as { code?: string; problems?: Record<string, AnswerProblem> }
-      if (err.code === 'INVALID') { if (err.problems && !Object.keys(err.problems).every((id) => form.questions.some((q) => idsOf(q).includes(id)))) onStale(); else show(err.problems ?? {}) }
+      flushSync(() => setBusy(false)) // 先放开输入框,下面才能把光标落进去
+      if (err.code === 'INVALID') {
+        // 说有错的那题这里没有、或者收着看不到:两边的题目对不上,重新取一遍
+        const live = shownIds(form.questions, draft.answers), seen = new Set(form.questions.flatMap((q) => (live.has(q.id) ? [q.id, ...openFills(q, draft.answers[q.id]).map((f) => f.id)] : [])))
+        if (Object.keys(err.problems ?? {}).every((id) => seen.has(id))) show(err.problems ?? {})
+        else { setError(t('shareform.changed')); onStale() }
+      }
       else if (err.code === 'CLOSED') onStale({ state: 'closed' })
       else if (err.code === 'ALREADY') onStale({ answered: true })
       else if (err.code === 'LOGIN_REQUIRED' || r.status === 401 || r.status === 404) onStale()
@@ -281,7 +292,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
         </p>}
       </header>
       {!form.questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
-      <div className="shf-qs">{form.questions.map((q) => {
+      <fieldset className="shf-qs" disabled={busy}>{form.questions.map((q) => {
         const short = openFills(q, draft.answers[q.id]).find((f) => bad[f.id])
         const wrong = bad[q.id] ? problemText(q, bad[q.id]) : short && t(bad[short.id] === 'required' ? 'dbq.fillMissing' : `shareform.p.${bad[short.id]}`)
         const id = `q-${q.id}`, hint = [q.desc && `${id}-desc`, wrong && `${id}-bad`].filter(Boolean).join(' ')
@@ -295,7 +306,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
           </div>
         )
         return q.when ? <AnimatedCollapse key={q.id} open={shown.has(q.id)}>{body}</AnimatedCollapse> : <Fragment key={q.id}>{body}</Fragment>
-      })}</div>
+      })}</fieldset>
       {form.questions.length > 0 && <div className="shf-foot">
         <button className="shf-btn" type="submit" disabled={busy}>{busy ? t('shareform.submitting') : form.submitText || t('shareform.submit')}</button>
         {error && <span className="shf-bad" role="alert">{error}</span>}

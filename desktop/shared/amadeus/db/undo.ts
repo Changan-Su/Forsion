@@ -208,10 +208,13 @@ export function applyUndo(d: DbFile, patch: UndoPatch, dir: 'undo' | 'redo'): Un
     })
     for (const [id, steps] of cells) if (!seen.has(id)) skipped += steps.length
   }
-  // 新加的列最后才去掉:列改过,或者里面又填了东西(自己那一步填的上面已经退掉),就留着
+  // 新加的列最后才去掉:列改过,里面又填了东西(自己那一步填的上面已经退掉),或者问卷还在用它,就留着。
+  // 重做「删除列」不看问卷用不用:用户当时就是在用着的时候删的
+  const inUse = (id: string): boolean => !!views?.some(({ form: f }) => f && (f.fields?.includes(id) || Object.values(f.when ?? {}).some((w) => w.col === id)
+    || Object.entries(f.fills ?? {}).some(([q, m]) => (q === id && Object.keys(m).length > 0) || Object.values(m).some((x) => x.col === id))))
   for (const s of dropCols) {
     const c = columns.find((x) => x.id === s.column.id)
-    if (hit(s, !!c && same({ ...c, width: 0 }, { ...s.column, width: 0 }) && !rows.some((r) => r.cells[c.id] != null && r.cells[c.id] !== ''))) columns = columns.filter((x) => x.id !== s.column.id)
+    if (hit(s, !!c && !(back && inUse(c.id)) && same({ ...c, width: 0 }, { ...s.column, width: 0 }) && !rows.some((r) => r.cells[c.id] != null && r.cells[c.id] !== ''))) columns = columns.filter((x) => x.id !== s.column.id)
   }
   const done = applied.size
   return { db: done ? { ...d, rows, columns, ...(views ? { views } : {}) } : d, done, skipped, applied: patch.filter((s) => applied.has(s)) }

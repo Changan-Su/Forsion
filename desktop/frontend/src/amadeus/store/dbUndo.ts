@@ -45,6 +45,8 @@ export function withoutUndo(act: () => void): void {
   quiet = true
   try { act() } finally { quiet = was }
 }
+/** 清掉这张表的记录。给退不了的改动用(改笔记属性名会改写整个文件夹的笔记):不清的话,紧接着的 ⌘Z 退掉的是它前面那一步。 */
+export const forgetUndo = (ref: string): void => { stacks.delete(keyOf(ref)) }
 /** 不落在表文件里的改动。run 返回真改回去几处、跳过几处。 */
 export const recordUndo = (on: string, run: (dir: 'undo' | 'redo') => UndoCount, label?: string): void => push(on, { run }, label)
 
