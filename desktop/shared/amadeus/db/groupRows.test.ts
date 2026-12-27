@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupRows, groupValueKey, visibleGroups } from './groupRows'
+import { groupRows, groupValueKey, rowGroupValues, visibleGroups } from './groupRows'
 import { parseDb, type CellValue, type DbColumn, type DbRow, type DbView } from './schema'
 
 const view: DbView = { id: 'v', name: 'Table', type: 'table', groupBy: 'g' }
@@ -42,5 +42,14 @@ describe('property groups', () => {
     const file = { version: 1, name: 'DB', columns: [{ ...col, optionLabels: { a: 'Alpha' } }], rows: rows('a'), views: [configured] }
     const parsed = parseDb(JSON.stringify(file))
     expect(parsed).toMatchObject({ ok: true, data: file })
+  })
+})
+
+describe('换过类型的列', () => {
+  it('按格子显示出来的值分组:没拆的文字、写成文字的数字、多选转单选', () => {
+    expect(rowGroupValues('红、蓝', 'multiselect')).toEqual(['红、蓝'])
+    expect(rowGroupValues('12 天', 'number')).toEqual([12])
+    expect(rowGroupValues(['甲', '乙'], 'select')).toEqual(['甲'])
+    expect([rowGroupValues([], 'select'), rowGroupValues('没有数', 'number'), rowGroupValues('', 'multiselect')]).toEqual([[null], [null], [null]])
   })
 })

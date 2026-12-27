@@ -154,6 +154,8 @@ export interface DbView {
    *  首列(columns[0],标题列)恒在 0 位、不受本字段影响;没提到的列按全局序补在后;已不存在的列 id 忽略。
    *  存在即「拖表头调列序」写这里而不写 columns;与 widths 由同一个开关一起开/关。 */
   order?: string[]
+  /** 横向滚动时留在左边的列:从首列到这一列(含)。缺、或这一列不在了 = 不冻结;手机宽度下不生效。 */
+  freezeCol?: string
   /** 本视图独立列宽(colId → px;缺 = 跟全局 column.width)。**存在即整体替代**全局宽:视图里没条目的列一律弹性,
    *  不回落 column.width(否则独立视图里双击复位又把全局宽请回来)。`{}` 是合法的「开了但没拖过」态,不是空值。 */
   widths?: Record<string, number>
@@ -314,6 +316,7 @@ const dbViewSchema = z.object({
   hidden: z.array(z.string()).optional(),
   // 每视图列序 / 列宽 / 自适应模式(接口 DbView.order / widths / autoSize;strip 陷阱同上,漏这里 = 开关一开保存即丢)
   order: z.array(z.string()).optional(),
+  freezeCol: z.string().optional(),
   widths: z.record(z.string(), z.number().positive()).optional(),
   autoSize: z.boolean().optional(),
   stats: z.record(z.string(), z.string()).optional(),

@@ -93,9 +93,9 @@ async function untouchedCells() {
   }
   const leaveByClick = async (row) => {
     await memo(row).locator('.amx-db-value-display').click()
-    await memo(row).locator('input').waitFor()
+    await memo(row).locator('.amx-db-input').waitFor()
     await win.getByText('Before the database.').click()
-    await memo(row).locator('input').waitFor({ state: 'detached' })
+    await memo(row).locator('.amx-db-input').waitFor({ state: 'detached' })
   }
   await retype('number', '数字')
   await leaveByClick('r1')
@@ -107,7 +107,7 @@ async function untouchedCells() {
   check('switching the type back shows the original text', (await memo('r1').innerText()).trim() === 'abc' && (await memo('r2').innerText()).trim() === '12abc', stored())
   await win.screenshot({ path: path.join(shots, 'retyped-back.png') })
   await memo('r2').locator('.amx-db-value-display').click()
-  await memo('r2').locator('input').fill('edited')
+  await memo('r2').locator('.amx-db-input').fill('edited')
   await win.getByText('Before the database.').click()
   await until(() => stored()[1] === 'edited')
   check('a real edit is still saved', stored()[0] === 'abc' && stored()[1] === 'edited', stored())
@@ -154,7 +154,7 @@ async function visualReview() {
     await win.waitForTimeout(350)
   }
   const cellGeometry = (target) => target.evaluate((el) => {
-    const text = el.querySelector('input, .amx-db-value-text')
+    const text = el.querySelector('.amx-db-input, .amx-db-value-text')
     const row = el.closest('[data-row]')
     const r = el.getBoundingClientRect(), rr = row.getBoundingClientRect(), tr = text.getBoundingClientRect()
     const cs = getComputedStyle(text)
