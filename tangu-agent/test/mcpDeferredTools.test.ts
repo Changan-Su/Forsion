@@ -5,8 +5,9 @@
  *   deferBypass 只管内置,MCP 照样按需;chat 预设 / 严格名单与 defs 同样过滤;历史里用过的跨 run 延续解锁。
  * loop 级 —— 真 agentLoop:首轮工具面没有 MCP 定义、系统提示里有目录行;load_tools 之后下一轮 MCP 定义追加在末尾。
  */
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -23,6 +24,7 @@ import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
 import { enqueueRun } from '../src/services/agentLoop.js';
+import { createMcpManager } from '../src/mcp/manager.js';
 
 const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
 const profile = createTanguProfile({ sandboxMode: 'none' });
@@ -173,16 +175,70 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
     try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
-  it('首轮工具面无 MCP 定义、系统提示有目录行;load_tools 后下一轮定义追加在末尾,调用照常执行', async () => {
+  it('对话准入重载慢服务后，首轮先回答，连接完成后下一轮拿到工具', async () => {
+    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
+    process.env.TANGU_HOME = home;
+    const file = join(home, 'mcp.json');
+    const mcp = createMcpManager(file, { firstRunWaitMs: 50 });
+    const snapshot = vi.spyOn(mcp, 'toolsForRun');
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
+    const sent: string[][] = [];
+    try {
+      db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+      const brain = {
+        llm: {
+          resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiModelId: 'm' }),
+          buildProviderPayload: async (o: any) => ({ tools: o.tools, messages: o.messages }),
+          streamProviderCompletion: async (o: any) => {
+            if (o.onToken) sent.push(o.payload.tools?.map((t: any) => t.function.name) ?? []);
+            return { content: 'done', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
+          },
+        },
+        users: { getUserById: async () => ({ id: 'u1' }) },
+        memory: { getMemory: async () => ({ content: '' }) },
+        models: { hasDirectModel: () => false },
+      };
+      const billing = { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
+      configureTangu({ host, brain, billing, profile, mcp } as any);
+      await runMigration();
+      await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('Notes', 'u1', 'tangu', 'Notes', 'm1', 'user')");
+      const turn = async (id: string) => {
+        await createRun({ id, sessionId: 'Notes', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: id + '-a',
+          input: { message: 'Hello', userMessageId: id + '-u', attachments: [], agentConfig: { execMode: 'host', cwd: home, enabledMcpServers: ['notes'] }, origin: 'client' } });
+        enqueueRun('Notes', id);
+        await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('done'), { timeout: 8000 });
+      };
+      await mcp.start();
+      writeFileSync(file, JSON.stringify({ mcpServers: { notes: {
+        command: process.execPath, args: [fileURLToPath(new URL('./fixtures/fake-mcp-server.mjs', import.meta.url))],
+        env: { FAKE_MCP_INIT_DELAY_MS: '2000' }, deferLoading: false,
+      } } }));
+      await turn('first');
+      expect(mcp.listStatus()[0].status).toBe('connecting');
+      expect(sent[0]).not.toContain('mcp__notes__echo');
+      await vi.waitFor(() => expect(mcp.listStatus()[0].status).toBe('connected'), { timeout: 8000 });
+      await turn('second');
+      expect(sent[1]).toContain('mcp__notes__echo');
+      expect(snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      await mcp.dispose();
+      db.close();
+    }
+  }, 25000);
+
+  it.each([
+    { connected: true, result: '已连接的工具进目录,load_tools 后定义追加在末尾并能执行' },
+    { connected: false, result: '等待结束仍未连接的工具不进目录或模型定义,对话照常结束' },
+  ])('首轮快照中$result', async ({ connected }) => {
     home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
     process.env.TANGU_HOME = home;
     const payloads: any[] = [];
     const calls: string[] = [];
-    const script = [
+    const script = connected ? [
       { content: '', toolCalls: [{ id: 'l1', type: 'function', function: { name: 'load_tools', arguments: JSON.stringify({ names: [SEARCH.name] }) } }], finishReason: 'tool_calls' },
       { content: '', toolCalls: [{ id: 's1', type: 'function', function: { name: SEARCH.name, arguments: '{"q":"x"}' } }], finishReason: 'tool_calls' },
       { content: 'done', toolCalls: [], finishReason: 'stop' },
-    ];
+    ] : [];
     const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
     db.exec(toSqliteDDL(STANDALONE_SCHEMA));
     const fakeBrain: any = {
@@ -201,8 +257,10 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
       models: { hasDirectModel: () => false },
     };
     const fakeBilling: any = { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
+    let available = false;
     const mcp: any = {
-      toolsForRun: () => mcpMap(SEARCH, FETCH),
+      waitForStartup: vi.fn(async () => { await Promise.resolve(); available = connected; }),
+      toolsForRun: vi.fn(() => available ? mcpMap(SEARCH, FETCH) : new Map()),
       callTool: async (t: LoadedMcpTool) => { calls.push(t.name); return { text: 'found 3 pages', isError: false }; },
       listStatus: () => [], start: async () => {}, dispose: async () => {},
     };
@@ -211,7 +269,7 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
     await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', 'u1', 'tangu', 't', 'm1', 'user')`);
     await createRun({
       id: 'R1', sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: 'R1-a',
-      input: { message: 'search my notes', userMessageId: 'R1-u', attachments: [], agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto' }, origin: 'client' },
+      input: { message: 'search my notes', userMessageId: 'R1-u', attachments: [], agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', enabledMcpServers: ['notes'] }, origin: 'client' },
     });
     enqueueRun('S', 'R1');
     const t0 = Date.now();
@@ -221,9 +279,20 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
       if (Date.now() - t0 > 8000) throw new Error('run 未结束');
       await new Promise((res) => setTimeout(res, 25));
     }
+    expect(mcp.waitForStartup).toHaveBeenCalledTimes(1);
+    expect(mcp.waitForStartup).toHaveBeenCalledWith(['notes'], expect.any(AbortSignal));
+    expect(mcp.toolsForRun).toHaveBeenCalledTimes(1);
+    expect(mcp.toolsForRun).toHaveBeenCalledWith(['notes']);
     const toolNames = (p: any): string[] => (p.tools || []).map((t: any) => t.function?.name);
     const sys = String(payloads[0].messages.find((m: any) => m.role === 'system')?.content || '');
     expect(toolNames(payloads[0])).not.toContain(SEARCH.name);
+    if (!connected) {
+      expect(sys).not.toContain(SEARCH.name);
+      expect(sys).not.toContain(FETCH.name);
+      expect(toolNames(payloads[0])).not.toContain(FETCH.name);
+      expect(calls).toEqual([]);
+      return;
+    }
     expect(toolNames(payloads[0])).toContain('load_tools');
     const loader = payloads[0].tools.find((t: any) => t.function.name === 'load_tools').function;
     expect(loader.description).toBe('Call already declared tools directly. Load all needed names from Additional Tools in one call. Wait for the next request and use only definitions actually supplied. If unavailable, use a visible alternative or explain the missing capability.');
