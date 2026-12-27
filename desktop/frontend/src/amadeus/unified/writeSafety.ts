@@ -11,7 +11,7 @@ import { diff3Merge } from 'node-diff3'
 import { amadeus } from '../api'
 import { conflictCopyPath, conflictCopyVariant, textFingerprint } from '@amadeus-shared/writeConflict'
 import { registerMessages, translate, useI18n } from '../../i18n'
-import { cloudWriteWarning, useCloudWriteWarning } from '../lib/cloudLibraryNotice'
+import { cloudWriteWarning, useCloudWriteWarning, type CloudWriteWarning } from '../lib/cloudLibraryNotice'
 import { canvasLineOf, composeFm, layoutLineOf, splitFm } from './fm'
 
 export { clearDraft, peekDraftText, readDraft, stashDraft, type UnsavedDraft } from './draftStorage'
@@ -41,9 +41,10 @@ registerMessages({
   'unisave.failed.unknown': { zh: '未知原因', en: 'unknown reason' },
   'unisave.failed.bar': { zh: '未保存：写入失败，正在自动重试', en: 'Unsaved: the write failed and is being retried' },
   'unisave.failed.vaultToast': {
-    zh: '「{name}」没能保存（{title}）。{text}',
-    en: 'Couldn’t save "{name}" ({title}). {text}',
+    zh: '{text}「{name}」没能保存（{title}）。',
+    en: '{text} Couldn’t save "{name}" ({title}).',
   },
+  'unisave.failed.note': { zh: '「{name}」没能保存。', en: 'Couldn’t save "{name}".' },
   'unisave.failed.vaultBar': { zh: '未保存：{title}。{text}', en: 'Unsaved: {title}. {text}' },
   'unisave.failed.retry': { zh: '立即重试', en: 'Retry now' },
   'unisave.draft.bar': { zh: '这篇笔记有一份上次没保存成功的草稿（{time}）。', en: 'This note has a draft that wasn’t saved last time ({time}).' },
@@ -143,14 +144,26 @@ export function shortWriteError(error: unknown): string {
   return msg.length > 80 ? `${msg.slice(0, 79)}…` : msg
 }
 
+const SAVE_FAILURE_PREFIX = 'amx-savefail:'
+
+export function saveFailureName(key?: string): string | undefined {
+  return key?.startsWith(SAVE_FAILURE_PREFIX) ? noteName(key.slice(SAVE_FAILURE_PREFIX.length)) : undefined
+}
+
+export function stoppedSaveText(name: string, warning: CloudWriteWarning): string {
+  // 手机会把通知正文里的网络错误词替换掉，目标库名只放在智库通知标题和编辑器横幅。
+  const title = warning.kind === 'moved' ? translate('amxbridge.vaultMoved') : warning.title
+  return translate('unisave.failed.vaultToast', { name, title, text: warning.text })
+}
+
 /** D-04:首次写失败的提示(页面上另有常驻的「未保存」条,这条只负责「第一时间让人知道」)。 */
 export function toastSaveFailed(path: string, error: unknown): void {
   const warning = cloudWriteWarning()
   emitAmadeusToast({
     level: 'warning',
-    dedupeKey: `amx-savefail:${path}`,
+    dedupeKey: SAVE_FAILURE_PREFIX + path,
     text: warning
-      ? translate('unisave.failed.vaultToast', { name: noteName(path), ...warning })
+      ? stoppedSaveText(noteName(path), warning)
       : translate('unisave.failed.toast', { name: noteName(path), reason: shortWriteError(error) }),
   })
 }

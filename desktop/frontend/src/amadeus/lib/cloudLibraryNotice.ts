@@ -12,13 +12,17 @@ function libraryNotice(state: CloudLibraryState | null, t = translate) {
     : state.to.name ? t('amxbridge.vaultMovedTo', { name: state.to.name }) : t('amxbridge.vaultMoved')
   const text = state.kind === 'deleted' ? t('amxbridge.vaultUnsaved')
     : redirected ? t('amxbridge.vaultRedirected') : t('amxbridge.vaultReopen')
-  return { title, text, redirected }
+  return { title, text, redirected, kind: state.kind }
+}
+
+// 手机换库时转发壳不变，每个云桥会安装自己的入口，切回本地时会撤掉它。
+export function cloudNoticeOwner() {
+  if (typeof window === 'undefined' || !window.tangu?.cloudWeb) return undefined
+  return (window as { amadeusCloudVaults?: () => Promise<string[]> }).amadeusCloudVaults
 }
 
 function currentCloudLibrary() {
-  // 手机切回本地时会撤掉云桥入口，但仍可能读到上一个云端智库的状态。
-  if (typeof window === 'undefined' || !window.tangu?.cloudWeb || !(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults) return null
-  return cloudLibraryState()
+  return cloudNoticeOwner() ? cloudLibraryState() : null
 }
 
 export function cloudWriteWarning(t = translate, state = currentCloudLibrary()) {
@@ -32,7 +36,13 @@ export function useCloudWriteWarning(t: typeof translate) {
   return cloudWriteWarning(t, useSyncExternalStore(subscribeLibrary, currentCloudLibrary))
 }
 
-export function watchCloudLibraryNotices(refreshBridge: () => void, setFallback: (text: string | null) => void): () => void {
+export type CloudWriteWarning = NonNullable<ReturnType<typeof cloudWriteWarning>>
+
+export function watchCloudLibraryNotices(
+  refreshBridge: () => void,
+  setFallback: (text: string | null) => void,
+  onWriteStopped?: (notice: CloudWriteWarning) => void,
+): () => void {
   if (!window.tangu?.cloudWeb) return () => {}
   const owner = cloudLibraryKeys().library
   let id: string | null = null
@@ -54,6 +64,7 @@ export function watchCloudLibraryNotices(refreshBridge: () => void, setFallback:
     const notice = libraryNotice(state)
     if (!notice) return
     const { title, text, redirected } = notice
+    if (!redirected) onWriteStopped?.(notice)
     id = useNotifications.getState().notify({ title, text, level: redirected ? 'info' : 'error', inAppOnly: true })
     const fallback = () => {
       setFallback(`${title} · ${text}`)
