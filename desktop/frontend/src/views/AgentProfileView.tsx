@@ -1,7 +1,6 @@
 import { canChoosePortrait, displayAccountOf, portraitKey, portraitPreference } from '../services/backendService'
 import { useAgentVisibility } from '../tangu/agentVisibility'
-import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
-import { managedModelRow } from '../components/MuseManaged'
+import { MuseManagedModel, MusePreferences, type MuseGroup } from '../tangu/musePreferences'
 import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
@@ -16,6 +15,7 @@ import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
 import { currentAuthGeneration, defaultModelOf, useApp } from '../stores/appStore'
 import { useI18n } from '../i18n'
+import type { MuseControlView } from '../types'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, readAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, setSkillCatalogEntryDisabled, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
@@ -1223,6 +1223,10 @@ function useMuseBackground(on: boolean) {
   }
   return { data: on ? data : undefined, busy, error, saveModel, reload: load } // 切到别的 Agent 后不带出卜算子的状态
 }
+
+/** 后台管理着卜算子的模型时,换成宿主给的只读行;没有被管理就返回 null。 */
+const managedModelRow = (control: MuseControlView | undefined, label: string) =>
+  MuseManagedModel && control?.fields.includes('model') ? <MuseManagedModel control={control} label={label} /> : null
 
 /** 概览里的「后台模型」:改了立即生效,和 Super 页签那个是同一份。没读到就说没读到,不拿「跟随默认」顶。 */
 function MuseModelField({ bg, models, autoOpen, onOpen }: { bg: ReturnType<typeof useMuseBackground>; models: ModelInfo[]; autoOpen: boolean; onOpen: () => void }) {
