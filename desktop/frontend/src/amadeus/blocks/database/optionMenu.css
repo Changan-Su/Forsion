@@ -1,0 +1,34 @@
+/* Option rows: the reorder handle and "more" sit inside the row's highlight, revealed for the row under the pointer or keyboard cursor. */
+.amx-db-pop .amx-db-opt-row { position: relative; display: flex; }
+.amx-db-pop:not(.amx-coverpick) .amx-db-opt-row > .amx-db-opt { flex: 1; min-width: 0; padding-inline: calc(var(--menu-item-pad-inline) * 2 + 8px) calc(var(--menu-item-pad-inline) * 2 + 20px); }
+.amx-db-pop :is(.amx-db-opt-more, .amx-db-opt-grip) {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.amx-db-pop .amx-db-opt-more { inset-inline-end: var(--menu-shell-padding); width: 22px; cursor: pointer; }
+.amx-db-pop .amx-db-opt-grip { inset-inline-start: 2px; width: 18px; cursor: grab; touch-action: none; }
+.amx-db-pop .amx-db-opt-row:is(:hover, :focus-within, :has(> .amx-db-opt[data-active])) > :is(.amx-db-opt-more, .amx-db-opt-grip) { opacity: 1; }
+.amx-db-pop :is(.amx-db-opt-more, .amx-db-opt-grip):is(:hover, :focus-visible) { background: var(--overlay-medium); color: var(--text); }
+@media (hover: none) { .amx-db-pop :is(.amx-db-opt-more, .amx-db-opt-grip) { opacity: 1; } }
+
+.amx-db-pop [data-dragging], .amx-db-pop [data-dragging] .amx-db-opt-grip { cursor: grabbing; }
+.amx-db-pop .amx-db-opt-row[data-dragged] > .amx-db-opt { opacity: 0.5; }
+.amx-db-pop .amx-db-opt-row[data-drop]::after { content: ''; position: absolute; inset-inline: var(--menu-item-pad-inline); height: 2px; border-radius: 1px; background: var(--signal-line); pointer-events: none; }
+.amx-db-pop .amx-db-opt-row[data-drop='before']::after { top: -1px; }
+.amx-db-pop .amx-db-opt-row[data-drop='after']::after { bottom: -1px; }
+
+.amx-db-pop .amx-db-opt-meta { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; color: var(--text-muted); font-size: var(--db-meta-size); white-space: nowrap; }
+.amx-db-pop .amx-db-opt-meta + .amx-db-opt-check { margin-inline-start: 4px; }
+.amx-db-pop .amx-db-opt-note { margin: 0; padding: var(--db-control-pad-block) var(--menu-item-pad-inline); color: var(--text-muted); font-size: var(--db-meta-size); line-height: var(--db-meta-line-height); }
+.amx-db-pop .amx-db-opt-sep { width: 100%; margin: var(--menu-shell-padding) 0; border: none; border-top: var(--border-width) solid var(--border); }

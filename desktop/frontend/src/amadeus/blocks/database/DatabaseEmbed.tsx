@@ -51,9 +51,12 @@ import './menuSurface.css'
 import { dbIcon } from './databaseIcons'
 import './databaseSurface.css'
 import { RowPeek } from './RowPeek'
-import { OPTION_COLOR_NAMES, optionColorClass, optionColorOf, withOptionColor, type OptionColorName } from './optionColors'
+import { optionColorClass, optionColorOf, withOptionColor, type OptionColorName } from './optionColors'
 import { ListBody } from './ListBody'
 import { CellHint, LeftoverText, leftoverOf, noteCellValue } from './LeftoverText'
+import { OptionMenu, type OptionTools } from './OptionMenu'
+import { optionRanks } from './optionSort'
+import { optionUsage } from '@amadeus-shared/db/options'
 import { TypeChange, convertTarget, isConversion, wantsLook } from './TypeChange'
 import { convertColumn, type ConvertOptions } from '@amadeus-shared/db/convert'
 import { cellDraftValue, nextGridCellIndex, type GridMove } from './cellInteraction'
@@ -259,7 +262,6 @@ registerMessages({
   // 选项弹层
   'dbembed.optMulti': { zh: '多选（点击切换）', en: 'Multi-select (click to toggle)' },
   'dbembed.optSingle': { zh: '选择一项', en: 'Pick one' },
-  'dbembed.optColorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
   'dbembed.optColorAuto': { zh: '自动（按选项顺序）', en: 'Automatic (by option order)' },
   'dbembed.optColor.red': { zh: '红', en: 'Red' },
   'dbembed.optColor.orange': { zh: '橙', en: 'Orange' },
@@ -1241,6 +1243,12 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     m((d) => ({ ...d, columns: d.columns.map((c) => (c.id === colId ? { ...c, optionColors: withOptionColor(c.optionColors, label, color) } : c)) }))
   }
 
+  const optionTools: OptionTools = {
+    usage: (colId) => optionUsage(isNoteView ? { ...db, rows: baseRows } : db, colId),
+    edit: (fn, toast) => { if (toast) withUndoToast(undoRef, t(toast.key, toast.vars), () => m(fn)); else m(fn) },
+    canRename: !isNoteView,
+  }
+
   /** 卡片/事件标题 = 首列(身份列)显示值;待办清单的标题列是行内 Markdown,这里读纯文字(不露 `**`)。 */
   const rowTitle = (r: DbRow): string => (mdTitleCol ? inlineMarkdownToPlain(dbRowTitle(db, r)) : dbRowTitle(db, r)) || t('dbembed.untitled')
   /** 单元格环境(附件/关联表列用);env 身份跟 refDbs 走,目标库更新时 Cell 重渲染。 */
@@ -1422,6 +1430,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       return (Array.isArray(value) ? value.join(' ') : String(value ?? '')).toLocaleLowerCase().includes(needle)
     })) : af
     if (!sorts.length && !foldRule) return filtered
+    const ranks = new Map<string, (row: DbRow) => number>()
     const keyOf = (r: DbRow, colId: string): string | number => {
       const col = db.columns.find((c) => c.id === colId)
       if (!col) return ''
@@ -1436,6 +1445,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       const v = coerceForDisplay(r.cells[col.id], base)
       if (base === 'number') return typeof v === 'number' ? v : Number.NEGATIVE_INFINITY
       if (base === 'checkbox') return v === true ? 1 : 0
+      if (col.type === 'select') {
+        let rank = ranks.get(col.id)
+        if (!rank) ranks.set(col.id, rank = optionRanks(compRows, col, (x) => String(coerceForDisplay(x, 'select') ?? '')))
+        return rank(r)
+      }
       return Array.isArray(v) ? v.join(', ') : String(v ?? '')
     }
     const linkCols = new Map<string, DbColumn>()
@@ -1973,7 +1987,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           view={view}
           colIcon={(ct) => colMeta(ct).icon}
           renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
-          renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={p.onClose} />}
+          renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={p.onClose} />}
           onSubmit={(draft) => addRow(draft)}
           onGoTable={() => { const tv = views.find((v) => !['kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(v.type)); if (tv) pickView(tv) }}
         />
@@ -2297,7 +2311,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         </PopShell>
       )}
       {pop && popCol && popRow && pop.kind === 'options' && (
-        <OptionsPop x={pop.x} y={pop.y} anchorTop={pop.anchorTop} col={popCol} row={popRow} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={() => setPop(null)} />
+        <OptionsPop x={pop.x} y={pop.y} anchorTop={pop.anchorTop} col={popCol} row={popRow} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={() => setPop(null)} />
       )}
       {pop && pop.kind === 'folder' && (
         <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
@@ -2454,7 +2468,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         >
           <RowEditor key={popRow.id} onUndoKey={undoRef === undefined ? undefined : (e) => { handleUndoKey(e, undoRef) }}
             db={db} row={popRow} pagePath={pagePath} env={cellEnv} setCell={setCell}
-            createOption={createOption} setOptionColor={setOptionColor} readOnly={readOnly} titleColId={peekTitleCol}
+            createOption={createOption} setOptionColor={setOptionColor} optionTools={optionTools} readOnly={readOnly} titleColId={peekTitleCol}
             onDelete={() => { delRow(popRow.id); setPop(null) }}
           />
         </RowPeek>
@@ -3230,95 +3244,6 @@ function PopShell({ x, y, anchorTop, alignEnd, onClose, children }: { x: number;
   )
 }
 
-/** select / multiselect 共用:共享 column.options 选项池,底部输入回车就地新增。 */
-function OptionPopover({
-  col,
-  value,
-  multi,
-  onPick,
-  onToggle,
-  onCreate,
-  onColor,
-}: {
-  col: DbColumn
-  value: CellValue
-  multi: boolean
-  onPick: (label: string) => void
-  onToggle: (label: string) => void
-  onCreate: (label: string) => void
-  onColor: (label: string, color?: OptionColorName) => void
-}) {
-  const { t } = useI18n()
-  const [draft, setDraft] = useState('')
-  /** 正在给哪个选项换色(弹层换成颜色列表,与列菜单的「更改类型」同一种子菜单)。 */
-  const [coloring, setColoring] = useState<string | null>(null)
-  const [active, setActive] = useState(0)
-  const list = useRef<HTMLDivElement>(null)
-  const selected = multi ? (value as string[]) : typeof value === 'string' && value ? [value] : []
-  const opts = [...new Set([...(col.options ?? []), ...selected])]
-  const needle = draft.trim()
-  const filtered = opts.filter((option) => option.toLocaleLowerCase().includes(needle.toLocaleLowerCase()))
-  const canCreate = !!needle && !opts.some((option) => option.toLocaleLowerCase() === needle.toLocaleLowerCase())
-  const choices = filtered.length + (canCreate ? 1 : 0)
-  const choose = (index: number): void => {
-    if (index === filtered.length && canCreate) { onCreate(needle); setDraft(''); setActive(0); return }
-    const option = filtered[index]
-    if (option !== undefined) { if (multi) onToggle(option); else onPick(option) }
-  }
-  useEffect(() => { list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' }) }, [active])
-  if (coloring !== null) {
-    const picked = optionColorOf(coloring, col.optionColors)
-    const pick = (color?: OptionColorName): void => { onColor(coloring, color); setColoring(null) }
-    return <div className="amx-db-type-menu" onKeyDown={(event) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setColoring(null) }
-    }}>
-      <button type="button" autoFocus className="amx-db-opt amx-db-menu-back" onClick={() => setColoring(null)}>
-        {dbIcon('moveLeft')}{t('dbembed.backToOptions')}
-      </button>
-      <div className="amx-db-pop-sec">{t('dbembed.optColorOf', { name: coloring })}</div>
-      <div className="amx-db-pop-list">
-        {[undefined, ...OPTION_COLOR_NAMES].map((color) => <button type="button" key={color ?? 'auto'} className="amx-db-opt" aria-pressed={picked === color} data-color={color ?? 'auto'} onClick={() => pick(color)}>
-          <span className={`amx-db-opt-swatch ${color ? optionColorClass(color) : chipClass(coloring, col.options)}`} aria-hidden />
-          {color ? t(`dbembed.optColor.${color}`) : t('dbembed.optColorAuto')}
-          {picked === color && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-        </button>)}
-      </div>
-    </div>
-  }
-  return (
-    <>
-      <input
-        className="amx-db-pop-input amx-db-option-search" autoFocus
-        aria-label={t('dbembed.searchOptions')} placeholder={t('dbembed.searchOptions')}
-        value={draft} onChange={(event) => { setDraft(event.target.value); setActive(0) }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            setActive((current) => choices ? (current + (event.key === 'ArrowDown' ? 1 : choices - 1)) % choices : 0)
-          } else if (event.key === 'Enter') { event.preventDefault(); choose(active) }
-        }} />
-      <div className="amx-db-pop-sec">{multi ? t('dbembed.optMulti') : t('dbembed.optSingle')}</div>
-      <div className="amx-db-pop-list" ref={list} role="listbox" aria-multiselectable={multi}>
-        {filtered.map((option, index) => <div key={option} className="amx-db-opt-row" role="presentation"><button type="button" className="amx-db-opt" role="option"
-          aria-selected={selected.includes(option)} data-active={active === index || undefined}
-          onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
-          {multi && <span className="amx-db-opt-check" aria-hidden>{dbIcon(selected.includes(option) ? 'checked' : 'unchecked')}</span>}
-          <span className={`amx-db-chip ${chipClass(option, col.options, col.optionColors)}`}>{option}</span>
-          {!multi && selected.includes(option) && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-        </button><button type="button" className="amx-db-opt-color" title={t('dbembed.optColorOf', { name: option })} aria-label={t('dbembed.optColorOf', { name: option })}
-          onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => setColoring(option)}>{dbIcon('color')}</button></div>)}
-        {canCreate && <button className="amx-db-opt" data-active={active === filtered.length || undefined}
-          onMouseEnter={() => setActive(filtered.length)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(filtered.length)}>
-          <Plus size={14} />{t('dbembed.createOption', { name: needle })}
-        </button>}
-        {opts.length === 0 && !needle && <div className="amx-db-blank">{t('dbembed.optEmpty')}</div>}
-      </div>
-      {!multi && selected.length > 0 && <button className="amx-db-opt amx-db-opt-clear" onClick={() => onPick('')}>{t('dbembed.clear')}</button>}
-    </>
-  )
-}
-
 function ColMenu({
   col,
   sort,
@@ -3779,7 +3704,7 @@ function FolderPopover({ current, onPick }: { current: string; onPick: (f: strin
 // ── 多视图:选项弹层复用 / 视图菜单 / 行编辑器 / 卡片 / 看板 / 日历 / 画廊 ─────────────
 
 /** select/multiselect 选项弹层连同取值/切换/新增语义:表格单元格与行编辑器两处共用。 */
-function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptionColor, onClose }: {
+function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptionColor, tools, onClose }: {
   x: number
   y: number
   anchorTop?: number
@@ -3788,12 +3713,15 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
   setCell: (rowId: string, colId: string, v: CellValue | undefined) => void
   createOption: (colId: string, label: string) => void
   setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
+  tools: OptionTools
   onClose: () => void
 }) {
   const multi = col.type === 'multiselect'
   return (
     <PopShell x={x} y={y} anchorTop={anchorTop} onClose={onClose}>
-      <OptionPopover
+      <OptionMenu
+        tools={tools}
+        chip={chipClass}
         col={col}
         value={coerceForDisplay(row.cells[col.id], resolveBaseType(col.type))}
         multi={multi}
@@ -4240,7 +4168,7 @@ function FilterRowsEditor({ filters, mode, columns, kindOf, targetOf, onChange, 
 }
 
 /** 行详情编辑:全列纵排,复用表格同款 Cell(看板/日历/画廊点卡即编辑);select 选项开嵌套弹层。 */
-function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, readOnly, titleColId, onDelete, onUndoKey }: {
+function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, optionTools, readOnly, titleColId, onDelete, onUndoKey }: {
   db: DbFile
   row: DbRow
   pagePath: string
@@ -4248,6 +4176,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
   setCell: (rowId: string, colId: string, v: CellValue | undefined) => void
   createOption: (colId: string, label: string) => void
   setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
+  optionTools: OptionTools
   /** 只读挂载:格子换只读渲染 + 砍掉删除行(只读表若没给 onRowOpen,卡片视图仍会开到这里)。 */
   readOnly?: boolean
   /** 记录页(走查续六 6.14):这一列就是页面大标题 —— 排第一、不写列名,标题本身就是它的编辑框(不再在属性里重复一行)。
@@ -4291,7 +4220,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
       ))}
       {!readOnly && <button className="amx-db-opt amx-db-opt-danger" onClick={onDelete}>{t('dbembed.deleteRow')}</button>}
       {opt && optCol && (
-        <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={() => setOpt(null)} />
+        <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={() => setOpt(null)} />
       )}
     </div>
   )
