@@ -105,16 +105,16 @@ export async function videoCardLive({ run, api, cloud, guard }) {
 const DESKTOP_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'desktop', 'scripts');
 /** Scenario `videomode`: installs the signed test plugin (the same one desktop's e2e:plugin-media uses) and returns the entry
  *  of an engine copy that trusts its throwaway key. The checkout's own dist is left alone. */
-export function installVideoMode({ root, shared }) {
+export function installVideoMode({ root, shared, id = 'forsion-mediatest', fixture = 'plugin-media' }) {
   const { testKey, signBundle, trustedEngine } = createRequire(import.meta.url)(join(DESKTOP_SCRIPTS, 'lib', 'official-test-app.cjs'));
   const key = testKey();
-  const dir = join(shared, 'plugins', 'forsion-mediatest');
-  cpSync(join(DESKTOP_SCRIPTS, 'fixtures', 'plugin-media'), dir, { recursive: true });
+  const dir = join(shared, 'plugins', id);
+  cpSync(join(DESKTOP_SCRIPTS, 'fixtures', fixture), dir, { recursive: true });
   signBundle(dir, key.privateKey);
   // outside the run's output, which gets archived
   const copy = mkdtempSync(join(tmpdir(), 'forsion-videomode-engine-'));
   process.on('exit', () => rmSync(copy, { recursive: true, force: true }));
-  return trustedEngine(root, copy, { 'forsion-mediatest': key.pem });
+  return trustedEngine(root, copy, { [id]: key.pem });
 }
 
 /** In a mode of an official plugin the model gets generate_video by name. It must still only write a card. */
