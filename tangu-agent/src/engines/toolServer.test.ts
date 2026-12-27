@@ -11,17 +11,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   gate: vi.fn(),
   exec: vi.fn(),
+  provider: { id: 'test', tools: () => [] },
   seen: [] as Array<{ agent?: string; display?: string; cwd?: string }>,
 }));
 vi.mock('../tools/toolRegistry.js', async (orig) => ({
   ...(await orig<typeof import('../tools/toolRegistry.js')>()),
-  resolveTools: () => new Map([
-    ['remember', { name: 'remember', definition: { function: { name: 'remember', description: 'Remember a fact.', parameters: { type: 'object', properties: { content: { type: 'string' } } } } } }],
-    ['intelligent_ui_html', { name: 'intelligent_ui_html', definition: { function: { name: 'intelligent_ui_html', description: 'Card.', parameters: { type: 'object', properties: {} } } } }],
-    ['not_handed', { name: 'not_handed', definition: { function: { name: 'not_handed', description: 'x', parameters: { type: 'object', properties: {} } } } }],
-    ['cu_click', { name: 'cu_click', definition: { function: { name: 'cu_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
-    ['browser_click', { name: 'browser_click', definition: { function: { name: 'browser_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
-  ]),
+  resolveTools: (_profile: unknown, _ctx: unknown, _origins: unknown, _owners: unknown, sources?: Map<string, typeof h.provider>) => {
+    const tools = new Map([
+      ['remember', { name: 'remember', definition: { function: { name: 'remember', description: 'Remember a fact.', parameters: { type: 'object', properties: { content: { type: 'string' } } } } } }],
+      ['intelligent_ui_html', { name: 'intelligent_ui_html', definition: { function: { name: 'intelligent_ui_html', description: 'Card.', parameters: { type: 'object', properties: {} } } } }],
+      ['not_handed', { name: 'not_handed', definition: { function: { name: 'not_handed', description: 'x', parameters: { type: 'object', properties: {} } } } }],
+      ['cu_click', { name: 'cu_click', definition: { function: { name: 'cu_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
+      ['browser_click', { name: 'browser_click', definition: { function: { name: 'browser_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
+    ]);
+    for (const name of tools.keys()) sources?.set(name, h.provider);
+    return tools;
+  },
 }));
 vi.mock('../tools/registry.js', async (orig) => ({
   ...(await orig<typeof import('../tools/registry.js')>()),
