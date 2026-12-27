@@ -39,11 +39,8 @@ export interface UnitSwitchRequest {
   look: UnitLook | null
 }
 
-const readJson = (file: string): Record<string, unknown> | null | undefined => {
-  try {
-    const j: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    return j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : undefined
-  } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined }
+const readJson = (file: string): Record<string, unknown> | null => {
+  try { const j: unknown = JSON.parse(readFileSync(file, 'utf8')); return j && typeof j === 'object' ? (j as Record<string, unknown>) : null } catch { return null }
 }
 
 export interface UnitSwitchDeps {
@@ -100,25 +97,13 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     writeAtomicSync(requestFile, `${JSON.stringify({ schema: 1, nonce, from: d.self, to, at: now(), place, look: parseUnitLook(look) })}\n`, undefined, 0o600)
     return nonce
   }
-  const take = (early = false): UnitSwitchRequest | null | undefined => {
+  /** 给自己的请求,取走即删;别人的、过期的、看不懂的 = null(别人的不删)。 */
+  const take = (): UnitSwitchRequest | null => {
     const r = readJson(requestFile)
-    if (!r) return r
-    if (r.schema !== 1 || typeof r.nonce !== 'string' || !isRef(r.from) || !isRef(r.to) || typeof r.at !== 'number') return undefined
-    if (r.to !== d.self) return null
-    const expired = Math.abs(now() - r.at) > REQUEST_TTL_MS
-    const place = parseUnitWindowPlace(r.place)
-    if (early && expired) return null
-    if (early && r.place !== null && !place) return undefined
-    try { rmSync(requestFile, { force: true }) } catch { return undefined }
-    if (expired) return null
-    return { nonce: r.nonce, from: r.from, to: d.self, place, look: parseUnitLook(r.look) }
-  }
-  // 请求文件由各个 Unit 共用。已认领的位置和回执编号不能被后来的外观请求替换。
-  let claimed: UnitSwitchRequest | null = null
-  const takeAtLaunch = () => {
-    const request = claimed?.place ? claimed : take() ?? claimed
-    claimed = null
-    return request
+    if (!r || r.schema !== 1 || r.to !== d.self || typeof r.nonce !== 'string' || !isRef(r.from) || typeof r.at !== 'number') return null
+    try { rmSync(requestFile, { force: true }) } catch { return null } // 删不掉就会反复收到:当没有
+    if (Math.abs(now() - r.at) > REQUEST_TTL_MS) return null
+    return { nonce: r.nonce, from: r.from, to: d.self, place: parseUnitWindowPlace(r.place), look: parseUnitLook(r.look) }
   }
   const stay = (): void => { if (peer) clearInterval(peer); peer = null; away = false }
   const arrive = async (r: UnitSwitchRequest): Promise<void> => {
@@ -147,20 +132,11 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   }
 
   return {
-    /** null 表示没有交接。undefined 表示无法确认，先不显示开屏，主窗加载时重试。 */
-    pendingAtLaunch(): UnitSwitchRequest | null | undefined {
-      if (claimed?.place) return claimed
-      const r = take(true)
-      if (r === undefined) return undefined
-      if (r) claimed = r
-      return claimed
-    },
     /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
-    takeAtLaunch,
+    takeAtLaunch: take,
     /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。 */
-    refuseAtLaunch(only?: 'claimed'): void {
-      if (only === 'claimed' && !claimed?.place) return
-      const r = takeAtLaunch()
+    refuseAtLaunch(): void {
+      const r = take()
       if (r?.place) writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid, shown: false })}\n`, undefined, 0o600)
     },
     arrive,

@@ -464,7 +464,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   show: async (place) => {
     if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
-    if (isQuitting || orgLockExit?.leaving()) throw new Error('locked')
+    if (orgLockExit?.leaving()) throw new Error('locked')
     if (!mainWindow || mainWindow.isDestroyed()) {
       if (startupWindowGate === 'prefetch') throw new Error('Main window not ready')
       createWindow()
@@ -597,24 +597,19 @@ else if (LOCAL_UNIT) {
 // 文件夹 Unit 各自一组(与它的桌面快捷方式同一个 id),任务栏上按 Unit 分开
 if (process.platform === 'win32') app.setAppUserModelId(LOCAL_UNIT ? localUnitAppUserModelId(LOCAL_UNIT.id) : app.isPackaged ? PRODUCT.appId : `${PRODUCT.appId}.dev`)
 app.on('second-instance', (_e, argv, cwd) => {
-  const receive = () => {
-    if (startupWindowGate !== 'prefetch' || !unitSwitch) return !!unitSwitch?.receive()
-    const pending = unitSwitch.pendingAtLaunch()
-    return pending === undefined || !!pending?.place
-  }
   if (LOCAL_UNIT) {
     unitSecondInstance(argv, {
       quitArg: LOCAL_UNIT_QUIT_ARG, backgroundArg: LOCAL_UNIT_BACKGROUND_ARG,
       quit: () => { isQuitting = true; app.quit() },
       blocked: () => !!orgLockExit?.blocked(),
       forward: () => forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)]),
-      receive,
+      receive: () => !!unitSwitch?.receive(),
       showMain: () => showMainWindow(),
     })
     return
   }
   // Space 桌面快捷方式(win/linux 带着 forsion://space/<id>?window=standalone 二启):只开那个 Space 的窗,主窗不出来。
-  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a)) && !receive()) showMainWindow()
+  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a)) && !unitSwitch?.receive()) showMainWindow()
   for (const a of argv) if (isForsionUrl(a) && !routeSpaceWindowLink(a)) deliverDeepLink(a) // win/linux:二启的 forsion:// 在 argv 里
   for (const f of filesFromArgv(argv.slice(1), cwd)) deliverOpenFile(f) // win/linux:已开着时双击文件
 })
@@ -2653,7 +2648,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void, splash?: Retu
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (quitCleanupStarted || (splash && orgLockExit?.blocked())) return
+    if (splash && orgLockExit?.blocked()) return
     if (!covered && !presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
     unitCompanion?.windowChanged()
   })
@@ -2814,7 +2809,7 @@ async function readVoiceCallActive(): Promise<boolean | null> {
 }
 
 function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
-  if (quitCleanupStarted || orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
+  if (orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
   orgClosedDuringStartup = false
   unitSwitch?.stay()
   bringBackHidden()
@@ -4626,17 +4621,15 @@ app.whenReady().then(async () => {
   // 只有开屏能在预取期间绘制。主页面的 preload 会同步查询播种后才确定的插件通道。
   const showPrefetchSplash = () => {
     startupWindowGate = 'prefetch'
-    const pending = unitSwitch ? unitSwitch.pendingAtLaunch() : null
-    if (hiddenLaunch() || pending === undefined || pending?.place || isQuitting || orgLockExit?.blocked()) return
+    if (hiddenLaunch() || isQuitting || orgLockExit?.blocked()) return
     let win: BrowserWindow | undefined
     try {
       win = createMainFrame()
       startupSplash = openFirstBootSplash(win, (frame) => {
-        const arriving = unitSwitch ? unitSwitch.pendingAtLaunch() : null
-        if (hiddenLaunch() || arriving === undefined || arriving?.place || isQuitting || orgLockExit?.blocked()) return false
+        if (hiddenLaunch() || isQuitting || orgLockExit?.blocked()) return false
         present(frame)
         return true
-      }, pending?.look)
+      })
       app.on('activate', activateSplash)
     } catch (error) {
       if (win && !win.isDestroyed()) win.destroy()
@@ -7635,7 +7628,7 @@ app.whenReady().then(async () => {
     if (stop) app.once('will-quit', stop)
   }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
-  app.on('activate', () => showMainWindow())
+  app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
   // GPU 进程崩溃(Windows 驱动 TDR / 睡眠恢复常见)会级联拖垮渲染器 → 白屏。监听并自愈。
   app.on('child-process-gone', (_e, d) => {
     console.error('[tangu-desktop] child-process-gone', d.type, d.reason)
@@ -7647,10 +7640,6 @@ app.whenReady().then(async () => {
   startupSplash = undefined
 }).finally(() => {
   app.off('activate', activateSplash)
-  if (startupWindowGate === 'prefetch') {
-    try { unitSwitch?.refuseAtLaunch('claimed') }
-    catch (error) { console.warn('[unit-switch] Could not decline the handoff:', error) }
-  }
   const splash = startupSplash
   startupSplash = undefined
   if (!splash) return
@@ -8189,8 +8178,6 @@ function installHostTelemetry(): void {
 
 // 退出收尾链(冲刷新同步 → 停后端 → app.exit)正在走:再按退出只等它,不重复收尾、不提前退(提前退会掐断还在推的改动)
 let exitChain: Promise<void> | null = null
-// 托盘发起退出时就会设置 isQuitting，确认卡仍要唤起主窗。
-let quitCleanupStarted = false
 app.on('before-quit', (e) => {
   telemetry.flushCounts() // 本小时还没发的计数先交给 Extend(退出被拦下也无妨:之后的照常再攒)
   if (exitChain) { e.preventDefault(); return }
@@ -8232,7 +8219,6 @@ app.on('before-quit', (e) => {
     return
   }
   isQuitting = true // 放行 window close 拦截(否则 hide 会吞掉退出)
-  quitCleanupStarted = true
   unitCompanion?.quitting() // 组织的 Unit 跟着个人一起退
   pluginDesktop?.persistNow() // 插件桌面小窗的位置(去抖里还没写的)
   for (const state of persistedDetached) {

@@ -91,7 +91,7 @@ describe('first-boot splash', () => {
   }
 
   // Execute the startup and window code without importing unrelated services that touch the user's profile.
-  async function boot(org = false, request?: 'look' | 'switch' | 'unreadable', skip?: 'development' | 'sandbox' | 'marked') {
+  async function boot(org = false, request?: 'look' | 'switch', skip?: 'development' | 'sandbox' | 'marked') {
     const source = (await readFile(join(__dirname, 'main.ts'), 'utf8')).replaceAll('\r\n', '\n')
     let offset = 0
     const part = (start: string, end: string) => {
@@ -143,15 +143,15 @@ describe('first-boot splash', () => {
       nonce: 'move', from: org ? 'default' : id, to: org ? id : 'default', look: { forsion_theme: 'dark' },
       place: { bounds: { x: 0, y: 0, width: 1200, height: 820 }, state: 'normal' },
     }
-    const post = (kind: 'look' | 'switch' | 'unreadable') => writeFile(join(mock.dir, 'unit-switch.json'),
-      kind === 'unreadable' ? '{' : JSON.stringify({ schema: 1, at: Date.now(), ...pending, ...(kind === 'look' ? { nonce: 'open', place: null } : {}) }))
+    const post = (kind: 'look' | 'switch') => writeFile(join(mock.dir, 'unit-switch.json'),
+      JSON.stringify({ schema: 1, at: Date.now(), ...pending, ...(kind === 'look' ? { nonce: 'open', place: null } : {}) }))
     if (request) await post(request)
     const target = createUnitSwitch({
       self: pending.to, registryFile: join(mock.dir, 'units.json'), log: vi.fn(), place: () => null,
       spawn: () => false, stopped: () => false, applyLook: vi.fn(), show: vi.fn(async () => {}), hide: vi.fn(), reappear: vi.fn(),
     })
     const unitSwitch = {
-      ...target, pendingAtLaunch: vi.fn(target.pendingAtLaunch), takeAtLaunch: vi.fn(target.takeAtLaunch),
+      ...target, takeAtLaunch: vi.fn(target.takeAtLaunch),
       arrive: vi.fn(target.arrive), listen: vi.fn(), receive: vi.fn(target.receive),
     }
     const companion = { closing: () => false, start: vi.fn(), windowChanged: vi.fn() }
@@ -187,7 +187,7 @@ describe('first-boot splash', () => {
     expect(b.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ show: false }))
     expect(b.create).toHaveBeenCalledBefore(b.check)
     expect(b.web.loadFile).toHaveBeenCalledTimes(1)
-    expect(b.web.executeJavaScript.mock.calls[0][0]).toContain('"forsion_theme":"dark"')
+    expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
     expect(b.win.show).toHaveBeenCalledTimes(1)
     expect(b.seed).not.toHaveBeenCalled()
     expect(b.preload).not.toHaveBeenCalled()
@@ -226,7 +226,6 @@ describe('first-boot splash', () => {
     await b.post('switch')
     b.app.emit('second-instance', {}, [], '')
     expect(b.unitSwitch.receive).toHaveBeenCalledTimes(1)
-    expect(b.unitSwitch.pendingAtLaunch).not.toHaveBeenCalled()
     expect(b.blocked).toHaveBeenCalledTimes(1)
     b.seeded()
     await b.done
@@ -259,7 +258,7 @@ describe('first-boot splash', () => {
     expect(b.host.isQuitting).toBe(state === 'failed')
     b.win.hide()
     b.app.emit('activate')
-    expect(b.win.isVisible()).toBe(state === 'pending')
+    expect(b.win.isVisible()).toBe(true)
   })
 
   it.each(['loadConfig', 'installHostTelemetry'] as const)('releases the visible splash and propagates an error in %s', async stage => {
@@ -291,61 +290,19 @@ describe('first-boot splash', () => {
     }
   })
 
-  it('keeps the splash hidden on an unreadable request and retries at main window startup', async () => {
-    const b = await boot(true, 'unreadable')
-    b.app.emit('second-instance', {}, [], '')
-    expect(b.host.mainRequested).toBe(false)
-    expect(b.win.show).not.toHaveBeenCalled()
-    expect(await readFile(join(mock.dir, 'unit-switch.json'), 'utf8')).toBe('{')
-    await b.post('switch')
-    b.finish(); b.seeded()
-    await b.done
-    b.win.emit('ready-to-show')
-    expect(b.win.show).not.toHaveBeenCalled()
-    expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
-  })
-
-  it('refuses a claimed switch if startup fails before the window can take over', async () => {
+  it('leaves a position handoff on disk until the main window takes over', async () => {
     const b = await boot(true, 'switch')
-    await b.post('look')
-    const error = new Error('unavailable')
-    b.host.loadConfig.mockRejectedValueOnce(error)
-    b.finish(); b.seeded()
-    await expect(b.done).rejects.toBe(error)
-    expect(b.preload).not.toHaveBeenCalled()
-    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'move', shown: false })
-    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch.json'), 'utf8'))).toMatchObject({ nonce: 'open' })
-  })
-
-  it('leaves a pending position handoff hidden until the destination takes over', async () => {
-    const b = await boot(true, 'switch')
-    expect(b.create).not.toHaveBeenCalled()
-    expect(b.web.loadFile).not.toHaveBeenCalled()
-    b.finish(); b.seeded()
-    await b.done
-    b.win.emit('ready-to-show')
-    expect(b.win.show).not.toHaveBeenCalled()
-    expect(b.preload).toHaveReturnedWith(b.pending.look)
-    expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
-  })
-
-  it.each([true, false])('leaves a second-instance switch for the launch preload (organization %s)', async org => {
-    const b = await boot(org)
-    await b.post('switch')
-    b.app.emit('second-instance', {}, [], '')
-    expect(b.unitSwitch.receive).not.toHaveBeenCalled()
+    const file = join(mock.dir, 'unit-switch.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ nonce: 'move' })
+    b.finish()
+    await vi.waitFor(() => expect(b.seed).toHaveBeenCalledTimes(1))
     expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
-    expect(b.unitSwitch.arrive).not.toHaveBeenCalled()
-    await b.post('look')
-    b.app.emit('second-instance', {}, [], '')
-    b.finish(); b.seeded()
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ nonce: 'move' })
+    b.seeded()
     await b.done
-    expect(b.unitSwitch.takeAtLaunch).toHaveBeenCalledTimes(1)
+    expect(b.win.isVisible()).toBe(false)
     expect(b.preload).toHaveReturnedWith(b.pending.look)
     expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
-    expect(b.win.isVisible()).toBe(false)
-    await b.unitSwitch.arrive.mock.results[0].value
-    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'move', shown: true })
   })
 
   it('restores a dismissed splash on activation without loading the application early', async () => {
@@ -545,13 +502,13 @@ describe('first-boot splash', () => {
     page.close()
   })
 
-  it('previews a transferred look without migrating storage and respects disabled artwork', async () => {
+  it('reads the saved theme without migrating storage and respects disabled artwork', async () => {
     vi.useFakeTimers()
     const { document, storage, run, page } = splashPage()
-    const paint = run('window.paintSplash({initial:{version:1, showSplash:false}}, {forsion_theme:"dark"})')
+    const paint = run('window.paintSplash({initial:{version:1, showSplash:false}})')
     await vi.advanceTimersByTimeAsync(64)
     expect(await paint).toBe(true)
-    expect(document.documentElement.dataset).toMatchObject({ mode: 'dark', skin: 'zhi' })
+    expect(document.documentElement.dataset).toMatchObject({ mode: 'light', skin: 'zhi' })
     expect(storage.setItem).not.toHaveBeenCalled()
     expect(document.getElementById('tangu-splash')).toBeNull()
     expect(await run('window.finishSplash()')).toBe(true)

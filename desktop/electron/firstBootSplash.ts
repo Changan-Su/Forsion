@@ -1,10 +1,9 @@
 import { WebContentsView, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { firstBootAppearance } from './startupAppearance'
-import type { UnitLook } from '../shared/unitSwitch'
 
 /** Leave the window's own webContents unloaded until seeding and IPC registration finish. */
-export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWindow) => boolean, look?: UnitLook | null) {
+export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWindow) => boolean) {
   const view = new WebContentsView({
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
@@ -62,7 +61,7 @@ export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWi
     win.once('closed', close)
     await web.loadFile(join(__dirname, '../renderer/firstBoot.html'))
     if (closed) return
-    await web.executeJavaScript(`window.paintSplash(${JSON.stringify(firstBootAppearance())}, ${JSON.stringify(look ?? null)})`)
+    await web.executeJavaScript(`window.paintSplash(${JSON.stringify(firstBootAppearance())})`)
     if (closed || win.isDestroyed() || !present(win)) return close()
     shown = true
     await web.executeJavaScript('window.splashShown?.(Date.now())')

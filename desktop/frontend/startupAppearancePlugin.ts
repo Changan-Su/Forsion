@@ -34,9 +34,9 @@ export function startupAppearanceHtml() {
           };
         </script>${style}<body>${body}
         <script>
-          window.paintSplash = (appearance, look) => {
+          window.paintSplash = (appearance) => {
             window.readSplashTheme({
-              getItem: key => look && Object.prototype.hasOwnProperty.call(look, key) ? look[key] : window.localStorage.getItem(key),
+              getItem: key => window.localStorage.getItem(key),
               setItem: () => {},
             });
             window.tangu = { startupAppearance: { ...appearance, waitForHandoff: true, whenShown: () => new Promise(resolve => { window.splashShown = resolve }) } };
