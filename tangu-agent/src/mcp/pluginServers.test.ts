@@ -1,12 +1,14 @@
 /**
  * 插件自带的 MCP server:manifest 消毒、随插件加入 / 移出 manager、和用户 server 撞名时用户的赢。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMcpManager, type McpManager } from './manager.js';
+import { CatalogClient } from './toolPages.js';
+import { saveUserKey } from './oauth.js';
 import { attachPluginMcp, bindPluginMcp, sanitizePluginMcpServers } from './pluginServers.js';
 
 const FIXTURE = fileURLToPath(new URL('../../test/fixtures/fake-mcp-server.mjs', import.meta.url));
@@ -23,6 +25,8 @@ beforeEach(() => {
   process.env.TANGU_HOME = dir;
 });
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   bindPluginMcp(null);
   for (const m of managers.splice(0)) await m.dispose();
   if (prevHome === undefined) delete process.env.TANGU_HOME;
@@ -30,10 +34,10 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function manager(servers: Record<string, unknown>): McpManager {
+function manager(servers: Record<string, unknown>, firstRunWaitMs?: number): McpManager {
   const file = join(dir, `mcp-${managers.length}.json`);
   writeFileSync(file, JSON.stringify({ mcpServers: servers }));
-  const m = createMcpManager(file, FAST);
+  const m = createMcpManager(file, { ...FAST, firstRunWaitMs });
   managers.push(m);
   return m;
 }
@@ -46,6 +50,277 @@ async function waitFor(fn: () => boolean, ms = 8000): Promise<boolean> {
   return fn();
 }
 const toolNames = (m: McpManager) => [...m.toolsForRun().keys()].sort();
+
+describe('启动中取工具快照', () => {
+  function connections() {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const connect = vi.spyOn(CatalogClient.prototype, 'connect').mockResolvedValue(undefined);
+    const list = vi.spyOn(CatalogClient.prototype, 'listTools');
+    const hold = () => {
+      let release!: (name: string) => void;
+      list.mockImplementationOnce(() => new Promise(resolve => {
+        release = name => resolve({ tools: [{ name, inputSchema: { type: 'object' } }] });
+      }));
+      return (name: string) => release(name);
+    };
+    return { connect, list, hold };
+  }
+
+  it.each([false, true])('启动中换凭据只发布新连接的工具，先断开 = %s', async (logout) => {
+    const { connect, list } = connections();
+    const url = 'https://example.invalid/mcp?key={userKey}';
+    saveUserKey(url, 'first');
+    let release!: () => void;
+    connect.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const close = vi.spyOn(CatalogClient.prototype, 'close').mockResolvedValue(undefined);
+    list.mockResolvedValue({ tools: [{ name: 'search', description: 'second', inputSchema: { type: 'object' } }] });
+    const m = manager({ notes: { url } }, 1000);
+    const starting = m.start();
+    if (logout) await m.logout('notes');
+    const changed = m.setKey('notes', 'second');
+    await vi.advanceTimersByTimeAsync(0);
+    const attempts = connect.mock.calls.length;
+    release();
+    await Promise.all([starting, changed]);
+    expect(attempts).toBe(2);
+    expect(close).toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(m.listStatus()[0].status).toBe('connected');
+    expect(JSON.stringify(m.toolsForRun().get('mcp__notes__search')!.definition).includes('second')).toBe(false);
+  });
+
+  it('从停用的条目断开也会撤销同地址仍在列工具的连接', async () => {
+    const { hold } = connections();
+    const release = hold();
+    const url = 'https://example.invalid/mcp?key={userKey}';
+    saveUserKey(url, 'first');
+    const m = manager({ notes: { url }, work: { url, enabled: false } }, 1000);
+    const starting = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await m.logout('work');
+    release('search');
+    await vi.advanceTimersByTimeAsync(1000);
+    await starting;
+    expect(m.listStatus()[0].status).toBe('needs-login');
+    expect(m.toolsForRun().size).toBe(0);
+  });
+
+  it('首轮之后一次重载多个服务，仍会等每个服务完成连接', async () => {
+    const { connect, list } = connections();
+    list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
+    const m = manager({}, 1000);
+    await m.start();
+    await m.waitForStartup!(undefined, new AbortController().signal);
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('a'), b: stdio('b') } }));
+    await m.reloadConfig();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(toolNames(m)).toEqual(['mcp__a__read', 'mcp__b__read']);
+  });
+
+  it('重载立即撤掉旧工具，首轮不用等旧连接退出或新服务列完工具', async () => {
+    const { hold, connect } = connections();
+    const a = hold(), b = hold(), next = hold();
+    const m = manager({ a: stdio('a'), b: stdio('b') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    a('read');
+    await vi.advanceTimersByTimeAsync(0);
+    const old = m.toolsForRun().get('mcp__a__read')!;
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('next') } }));
+    const applied = vi.fn();
+    const settings = m.reloadConfig().then(applied);
+    const run = m.reloadConfig().then(() => m.waitForStartup!(['a'], new AbortController().signal)).then(applied);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(applied).toHaveBeenCalledTimes(2);
+    expect(m.toolsForRun().size).toBe(0);
+    expect((await m.callTool(old, {})).isError).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(3);
+    next('open');
+    b('late');
+    await vi.runAllTimersAsync();
+    await Promise.all([settings, run, startup]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(m)).toEqual(['mcp__a__open']);
+  });
+
+  it('旧连接退出后，换过地址的前序服务仍有同名工具的优先权', async () => {
+    const { hold } = connections();
+    const old = hold(), fast = hold(), next = hold();
+    const m = manager({ a: stdio('old'), a__b: stdio('fast') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    fast('read');
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('next'), a__b: stdio('fast') } }));
+    const reload = m.reloadConfig();
+    old('stale');
+    await vi.advanceTimersByTimeAsync(1000);
+    await startup;
+    await vi.advanceTimersByTimeAsync(0);
+    const early = m.toolsForRun(['a__b']);
+    next('b__read');
+    await reload;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(early.size).toBe(0);
+    expect(m.toolsForRun().get('mcp__a__b__read')?.serverName).toBe('a');
+  });
+
+  it('连接耗时 25 秒时，首轮一秒后取快照，连接完成后下一轮拿到工具', async () => {
+    const { connect, list } = connections();
+    connect.mockImplementationOnce(() => new Promise<void>(resolve => setTimeout(resolve, 25_000)));
+    list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
+    const file = join(dir, 'mcp.json');
+    writeFileSync(file, JSON.stringify({ mcpServers: { notes: stdio('a') } }));
+    const m = createMcpManager(file, { firstRunWaitMs: 1000 });
+    managers.push(m);
+    const starting = m.start();
+    const snapshot = vi.fn(() => m.toolsForRun());
+    const first = m.waitForStartup!(undefined, new AbortController().signal).then(snapshot);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(24_000);
+    await starting;
+    expect((await first).size).toBe(0);
+    expect(toolNames(m)).toEqual(['mcp__notes__read']);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('多个慢连接共用首轮的一次等待。快工具先用,迟到的工具只进新快照', async () => {
+    const { connect, list, hold } = connections();
+    const fast = hold(), slow = hold(), plugin = hold();
+    const m = manager({ a: stdio('a'), b: stdio('b') }, 1000);
+    const startup = m.start();
+    expect(m.serverNameHolder?.('b')).toBe('');
+    m.addServers({ id: 'extra', name: 'Extra' }, { c: stdio('c'), a: stdio('blocked') });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(m.listStatus().find(s => s.name === 'a' && s.origin)?.status).toBe('error');
+    const signal = new AbortController().signal;
+    await m.waitForStartup!([], signal);
+    const timers = vi.getTimerCount();
+    const snapshot = vi.fn(() => m.toolsForRun());
+    const first = m.waitForStartup!(undefined, signal).then(snapshot);
+    expect(vi.getTimerCount()).toBe(timers + 1);
+    fast('read');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(toolNames(m)).toEqual(['mcp__a__read']);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    const before = await first;
+    await m.waitForStartup!(undefined, signal);
+    expect([...before.keys()]).toEqual(['mcp__a__read']);
+    plugin('open');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(m)).toEqual(['mcp__a__read', 'mcp__c__open']);
+    slow('write');
+    await startup;
+    expect(toolNames(m)).toEqual(['mcp__a__read', 'mcp__b__write', 'mcp__c__open']);
+    expect([...before.keys()]).toEqual(['mcp__a__read']);
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('只等选中的服务,未选中的慢服务不会占满等待时间。配置里关掉的工具立即隐藏,不受停用服务的旧格式设置影响', async () => {
+    const { hold } = connections();
+    const a = hold(), b = hold();
+    const m = manager({ a: stdio('a'), b: stdio('b') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const waiting = m.waitForStartup!(['b'], new AbortController().signal);
+    b('read');
+    await waiting;
+    expect(toolNames(m)).toEqual(['mcp__b__read']);
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('a'), b: { ...stdio('b'), tools: { read: 'off' } }, old: { ...stdio('old'), enabled: false, tools: { read: 'alwaysAllow' } } } }));
+    await m.reloadConfig();
+    expect(toolNames(m)).toEqual([]);
+    a('read');
+    await startup;
+    expect(toolNames(m)).toEqual(['mcp__a__read']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('中止首轮释放等待,不取消连接或把同名工具分给先响应的服务', async () => {
+    const { hold } = connections();
+    const a = hold(), b = hold();
+    const m = manager({ a: stdio('a'), a__b: stdio('b') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    b('read');
+    await vi.advanceTimersByTimeAsync(0);
+    const ac = new AbortController();
+    const timers = vi.getTimerCount();
+    const waiting = m.waitForStartup!(undefined, ac.signal);
+    ac.abort();
+    await waiting;
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(m.toolsForRun(['a__b']).size).toBe(0);
+    a('b__read');
+    await startup;
+    expect(m.toolsForRun().get('mcp__a__b__read')?.serverName).toBe('a');
+    expect(m.toolsForRun(['a__b']).size).toBe(0);
+  });
+
+  it('长服务名截断后相同也按配置序认领,不让先连上的服务占名', async () => {
+    const { hold } = connections();
+    const slow = hold(), fast = hold();
+    const prefix = 'n'.repeat(60);
+    const a = prefix + 'a', b = prefix + 'b';
+    const m = manager({ [b]: stdio('b'), [a]: stdio('a') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    fast('read');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.toolsForRun().size).toBe(0);
+    slow('write');
+    await startup;
+    expect([...m.toolsForRun().values()].map(tool => tool.serverName)).toEqual([a]);
+  });
+
+  it('连接失败只在后台重试,首轮截止不会发起第二次连接或取消重试', async () => {
+    const { connect, list } = connections();
+    let fail!: () => void;
+    connect.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('unavailable')); }));
+    list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
+    const m = manager({ notes: stdio('notes') }, 1000);
+    const startup = m.start();
+    const waiting = m.waitForStartup!(undefined, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1000);
+    await waiting;
+    const snapshot = m.toolsForRun();
+    expect(m.listStatus()[0].status).toBe('connecting');
+    expect(connect).toHaveBeenCalledTimes(1);
+    fail();
+    await vi.advanceTimersToNextTimerAsync();
+    await startup;
+    expect(m.listStatus()[0].status).toBe('error');
+    await vi.advanceTimersByTimeAsync(FAST.retryBaseMs);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(toolNames(m)).toEqual(['mcp__notes__read']);
+    expect(snapshot.size).toBe(0);
+  });
+
+  it('启动中的 stdio 连接受退出清理保护,关停后迟到的工具不会生效', async () => {
+    const { hold } = connections();
+    const late = hold();
+    const m = manager({ notes: stdio('notes') }, 1000);
+    const listeners = process.listenerCount('exit');
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(process.listenerCount('exit')).toBe(listeners + 1);
+    const done = m.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    late('read');
+    await Promise.all([startup, done]);
+    expect(m.toolsForRun().size).toBe(0);
+    expect(process.listenerCount('exit')).toBe(listeners);
+  });
+});
 
 describe('sanitizePluginMcpServers', () => {
   it('只收 stdio;坏项逐条丢弃;${pluginDir} 展开;工作目录是插件目录;关着的不起', () => {

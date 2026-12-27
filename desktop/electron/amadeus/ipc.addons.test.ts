@@ -62,7 +62,7 @@ const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersio
 
 async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
 }
 
@@ -312,7 +312,8 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   await installed('broken-json', { ...ADDON, id: 'broken-json' })
   await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
   await installed('no-read', { ...ADDON, id: 'no-read' })
-  const plugins = path.join(env.root, 'app-data', 'plugins')
+  // resolvePluginMain passes the physical path to readFile even when the temporary directory is a symlink.
+  const plugins = await fs.realpath(path.join(env.root, 'app-data', 'plugins'))
   const noRead = path.join(plugins, 'no-read', 'manifest.json')
   await fs.chmod(noRead, 0o000)
   // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
@@ -375,7 +376,7 @@ it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展�
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
   stop = runtime.stopSync
   const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
   expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })

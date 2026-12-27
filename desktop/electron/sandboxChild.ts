@@ -189,6 +189,7 @@ export function rendererDeepTrial(wc: WebContents): DeepTrialRunner {
 }
 
 export function startSandboxChild(self: SandboxSelf, opts: {
+  isTrustedSender(e: Electron.IpcMainInvokeEvent): boolean
   getWindow(): BrowserWindow | null
   /** 设置窗口(独立的浮动面板,11-15 起 agent 能经 settings 动作打开它、按 window 选它动手);老接线不给 = 没有。 */
   getSettingsWindow?(): BrowserWindow | null
@@ -499,6 +500,7 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       try { callback({} as Electron.Streams) } catch { /* 拒绝必抛(见 main.ts 屏幕共享那段),吞掉 */ }
     })
     ipcMain.handle('pluginSandbox:saveRecording', async (e, bytes: unknown, ext: unknown) => {
+      if (!opts.isTrustedSender(e)) return null
       const w = win()
       // 只收正在收尾的那一段、只收一次(Codex 11-20:舞台里的插件也能调这条,不拦就能一直往盘里写)
       // 只在 recordStop 收尾时收(Codex 11-20:录着的时候先交一份就占掉了名额)、有大小上限
@@ -773,6 +775,7 @@ export function startSandboxChild(self: SandboxSelf, opts: {
 
   // 沙箱条上的按钮:报告问题 / 安装到我的 Forsion / 重置 —— 只转给父进程,决定在那边做
   ipcMain.handle('pluginSandbox:childAction', (_e, action: unknown, note: unknown) => {
+    if (!opts.isTrustedSender(_e)) return false
     if (action === 'report') send({ event: 'report', note: typeof note === 'string' ? note.slice(0, 2000) : '' })
     // 回执卡上的「重新安装」= install + force(装的就是这一份时父进程不再悄悄覆盖)
     else if (action === 'install') send({ event: 'install', ...(note === 'force' ? { force: true } : {}) })

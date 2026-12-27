@@ -392,6 +392,10 @@ export const Composer2: React.FC<{
   /** 只给桌面首页等高意图入口开;触屏不应自动弹软键盘。 */
   autoFocus?: boolean
   disabled: boolean
+  /** disabled 期间仍可打字(本机引擎启动中):只放开编辑区,草稿照存;发送、附件和各个菜单仍按 disabled 锁着。 */
+  editableWhileDisabled?: boolean
+  /** 不能发、只能打字期间,用户往编辑区输入了内容(每次输入都会叫)。 */
+  onTypeWhileDisabled?: () => void
   disabledPlaceholder?: string
   running: boolean
   execConfig: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>
@@ -527,7 +531,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, onTypeWhileDisabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -1766,6 +1770,7 @@ export const Composer2: React.FC<{
     })
   }
   const submitDraft = (opts?: { newTopic: boolean }) => {
+    if (disabled) return // 能打字但不能发时按回车:本地斜杠命令也不执行,草稿原样留着
     void sendReplyOnce(draftKey, () => sendMessage(undefined, opts))
   }
   const send = () => submitDraft()
@@ -2308,8 +2313,9 @@ export const Composer2: React.FC<{
             data-suggestion={showSuggestion || undefined}
             data-tip-fade={(running && !compactCard && tipFade) || undefined}
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
-            disabled={disabled}
+            disabled={disabled && !editableWhileDisabled}
             onChange={(e) => {
+              if (disabled) onTypeWhileDisabled?.()
               setDraft(e.target.value)
               setCursorPos(e.target.selectionStart || 0)
               setSlashDismissed(false)
@@ -2324,10 +2330,11 @@ export const Composer2: React.FC<{
               if (!files?.length) {
                 // 纯文本照常进输入框;太长的(借 Comma,≥5000 字)成一张磁贴,输入框留给你要说的话
                 const pasted = e.clipboardData?.getData('text/plain') ?? ''
-                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); setPastes((prev) => [...prev, pasted]) }
+                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); if (disabled) onTypeWhileDisabled?.(); setPastes((prev) => [...prev, pasted]) }
                 return
               }
               e.preventDefault()
+              if (disabled) return
               const all = Array.from(files)
               const images = all.filter((f) => f.type.startsWith('image/'))
               const others = all.filter((f) => !f.type.startsWith('image/'))
