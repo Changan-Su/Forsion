@@ -111,6 +111,7 @@ import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
+import { FormResults } from './FormResults'
 import { nextColumnName, renameKeepingTitles } from './formEditorLogic'
 import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
 import { keptOf, useFormPublish } from './useFormPublish'
@@ -278,6 +279,7 @@ registerMessages({
   // 选项弹层
   'dbembed.optMulti': { zh: '多选（点击切换）', en: 'Multi-select (click to toggle)' },
   'dbembed.optSingle': { zh: '选择一项', en: 'Pick one' },
+  'dbembed.optColorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
   'dbembed.optColorAuto': { zh: '自动（按选项顺序）', en: 'Automatic (by option order)' },
   'dbembed.optColor.red': { zh: '红', en: 'Red' },
   'dbembed.optColor.orange': { zh: '橙', en: 'Orange' },
@@ -682,6 +684,8 @@ interface DbSurfaceProps {
   /** 一份没存的视图(聊天表格卡「打开原表」停在的条件)。给了 = 排在最前、缺省选中,而且这处挂载里**所有**视图配置只在本地,
    *  格子、行、列照常写回文件(draftViews.ts)。 */
   draftView?: DbView
+  /** 给了 = 只列编号在里面的行,而且只能改格子、删行:加行、加列、改列、改选项的入口和写口都关掉(问卷结果点开的表格)。 */
+  onlyRows?: ReadonlySet<string>
   /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。 */
   compact?: DbCompactSpec
   /** 挂上就打开这一行的记录页(换了值再开一次)。 */
@@ -771,7 +775,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, onRowOpened, openRowId, compact }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, onlyRows, onRowOpened, openRowId, compact }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -800,6 +804,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const draftMode = !!draftView && !localMode
   /** 视图配置只在本地 = 不许把视图名写回嵌入 / 标签参数,也不许去改全库里引用这个视图的地方。 */
   const viewsLocal = localMode || draftMode
+  /** 行和列的结构不许动。 */
+  const fixed = !!readOnly || !!onlyRows
   const onViewChange = draftMode ? undefined : onViewChangeProp
   const viewActions = draftMode ? undefined : viewActionsProp
   const onPublishView = draftMode ? undefined : onPublishViewProp
@@ -894,6 +900,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const view = bound ?? views.find((v) => v.id === (compact ? compact.viewId : viewId)) ?? views[0]
   const formView = view.type === 'form' && !readOnly
   const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
+  /** 结果页自己写着算了几份,页头那个行数的范围不一样,这时不写。 */
+  const resultsOn = formView && formMode === 'results' && !localMode && !hideTools && !opts
   const formPublish = useFormPublish(formView && !viewsLocal ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
@@ -1092,7 +1100,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   /** 新行,可带初值(看板加卡入组/日历日格加行);笔记视图 = 建笔记后逐键写 frontmatter。 */
   const addRow = (initial?: Record<string, CellValue>): void => {
-    if (readOnly) return // ⚠️ 同 setCell:要在下面的 act() 之前
+    if (fixed) return // ⚠️ 同 setCell:要在下面的 act() 之前
     // 活动日志:含 todo 列=任务、日期列=日程,其余=普通行(标题此刻必空,由 setCell 的 task.name 补)
     // created(创建时间)虽算日期列,但一张只有它的表不是日程表 → 不算 event.new
     act(db.columns.some((c) => c.type === 'todo') ? 'task.new' : db.columns.some((c) => isDateish(c) && c.type !== 'created') ? 'event.new' : 'row.new', { db: dbRef })
@@ -1122,7 +1130,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   /** 拖拽重排:把 dragId 挪到 targetId 之前/之后。顺序就是 db.rows 的数组序,直接落盘。 */
   const reorderRow = (dragId: string, targetId: string, after: boolean): void => {
-    if (readOnly) return
+    if (fixed) return
     m((d) => {
       const rows = moveRow(d.rows, dragId, targetId, after)
       return rows === d.rows ? d : { ...d, rows } // 引用没变 = 没动 → 不产生保存/撤销点
@@ -1142,7 +1150,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   /** 加一列(给了 at 就挨着那一列),跟着打开它的菜单、选中列名,接着就能起名和选类型。
    *  笔记视图的列编号 = 笔记里的属性名,要看着最新的列取一个没用过的,只能在函数里定。 */
   const addCol = (e: ReactMouseEvent | null, at?: { colId: string; side: 'left' | 'right' }): void => {
-    if (readOnly) return
+    if (fixed) return
     const r = (e?.currentTarget as HTMLElement | undefined)?.getBoundingClientRect()
     const rid = dbId() // 同 addRow:回调外定 id,重放才是确定的
     let newId = rid
@@ -1162,7 +1170,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   /** 连数据复制一列。笔记视图的数据在各篇笔记里,不给这一项。 */
   const duplicateCol = (col: DbColumn): void => {
-    if (readOnly || isNoteView) return
+    if (fixed || isNoteView) return
     const newId = dbId(), name = t('dbembed.viewCopyName', { name: col.name })
     m((d) => copyColumn(d, view.id, col.id, newId, name))
   }
@@ -1173,7 +1181,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
    *  type==='rowlink' 的列取值,期间显示空、ColMenu 提示「原关联列已失效」;改回关联表即原样恢复。之前一改类型就清是不可逆的
    *  (Codex 评审抓的),真正的 detach 只剩换 refDb 与删列(delCol)两处。 */
   const patchCol = (colId: string, patch: Partial<DbColumn>): void => {
-    if (readOnly) return
+    if (fixed) return
     m((d) => {
       const old = d.columns.find((c) => c.id === colId)
       if (!old) return d
@@ -1184,7 +1192,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     })
   }
   const setColType = (col: DbColumn, type: string, opts: ConvertOptions = {}): void => {
-    if (readOnly || col.type === type) return
+    if (fixed || col.type === type) return
     withUndoToast(undoRef, t('dbundo.typeChanged', { name: col.name, type: t(colMeta(type).labelKey) }), () => {
       if (!isConversion(col.type, type)) { patchCol(col.id, { type }); return }
       // 笔记视图的格子在笔记里:只借它们算出要新加哪些选项,行不写进表文件
@@ -1195,7 +1203,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   // 列改名:笔记视图的属性列 → 跨该文件夹所有笔记重写 frontmatter 键(列 id = 键);其余仅改显示名。
   const renameCol = (col: DbColumn, name: string): void => {
-    if (readOnly) return
+    if (fixed) return
     if (isNoteView && col.type !== 'page' && name !== col.id) {
       // 目标属性已经有了(包括没列出来的):改过去会盖掉笔记里它自己的值
       if (db.columns.some((c) => c.id === name) || nvProps?.some((p) => Object.hasOwn(p.fm, name))) { notifyApp({ text: t('dbembed.propTaken', { name }) }); return }
@@ -1254,7 +1262,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     reorderCol(colId, target.id, dir > 0)
   }
   const delCol = (colId: string): void => {
-    if (readOnly) return
+    if (fixed) return
     if (isIdentity(colId)) return // 首列(Name)不可删除
     const gone = db.columns.find((c) => c.id === colId)?.name ?? ''
     withUndoToast(undoRef, t('dbundo.colDeleted', { name: gone }), () => m((d) => ({
@@ -1270,7 +1278,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     keepFocus(tableRef.current)
   }
   const createOption = (colId: string, label: string): void => {
-    if (readOnly) return
+    if (fixed) return
     m((d) => ({
       ...d,
       columns: d.columns.map((c) =>
@@ -1280,7 +1288,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
 
   const setOptionColor = (colId: string, label: string, color?: OptionColorName): void => {
-    if (readOnly) return
+    if (fixed) return
     m((d) => ({ ...d, columns: d.columns.map((c) => (c.id === colId ? { ...c, optionColors: withOptionColor(c.optionColors, label, color) } : c)) }))
   }
 
@@ -1289,6 +1297,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     edit: (fn, toast) => { if (toast) withUndoToast(undoRef, t(toast.key, toast.vars), () => m(fn, { refs: true })); else m(fn, { refs: true }) },
     group: (act) => { if (undoRef === undefined) act(); else undoGroup(undoRef, undefined, act) },
     canRename: !isNoteView,
+    fixed: !!onlyRows,
   }
 
   /** 卡片/事件标题 = 首列(身份列)显示值;待办清单的标题列是行内 Markdown,这里读纯文字(不露 `**`)。 */
@@ -1342,7 +1351,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   /** 笔记视图列 id 是固定的 frontmatter 键。列名和选项在点击时翻译，保存冲突重放时沿用。 */
   const addStatusCol = (): void => {
-    if (readOnly) return
+    if (fixed) return
     const rid = dbId()
     const baseName = translate('amadeus.default.statusColumn')
     const options = [
@@ -1358,7 +1367,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     })
   }
   const addDateCol = (): void => {
-    if (readOnly) return
+    if (fixed) return
     const rid = dbId()
     const baseName = translate('amadeus.default.dateColumn')
     m((d) => {
@@ -1371,7 +1380,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   // 笔记视图:切换数据来源文件夹 → 并集推导列(导入该文件夹笔记的 frontmatter 键)。
   const setFolder = async (folder: string): Promise<void> => {
-    if (readOnly) return
+    if (fixed) return
     const props = await amadeus.listPageProps(folder)
     m((d) => ({ ...d, source: { folder }, columns: deriveColumns(d.columns, props.map((p) => p.fm)) }), { record: false })
     void nv().refresh(folder)
@@ -1441,7 +1450,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   // 树序更是如此(父子交错),把落点当数组下标会把整棵树打散。
   // 笔记视图的行是文件夹里的笔记,没有数组序可言,一并排除。
   const [drag, setDrag] = useState<{ id: string; overId: string; after: boolean } | null>(null)
-  const canReorder = !opts && !readOnly && !isNoteView && !sorts.length && !q.trim() && !(view.filters ?? []).length && !tableGroupCol && !treeCol && !foldRule
+  const canReorder = !opts && !fixed && !isNoteView && !sorts.length && !q.trim() && !(view.filters ?? []).length && !tableGroupCol && !treeCol && !foldRule
   // 列拖拽:与行不同,**不受排序/筛选/分组影响** —— 列序是 db.columns 的数组序,和呈现出来的行没关系。
   const [colDrag, setColDrag] = useState<{ id: string; overId: string; after: boolean } | null>(null)
 
@@ -1456,7 +1465,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })),
   } : null, [combined, dbPath, db.name, db.columns, isNoteView, compRows, t])
   const rows = useMemo(() => {
-    const base = applyFilters(compRows, view.filters, kindOf, view.filterMode)
+    const base = applyFilters(onlyRows ? compRows.filter((r) => onlyRows.has(r.id)) : compRows, view.filters, kindOf, view.filterMode)
     const af = opts && !combined ? scopedRows(applyFilters(base, resolveDashFilters(pageFilters, db.columns), kindOf), db, opts,
       mine ? undefined : point) : base
     const needle = q.trim().toLowerCase()
@@ -1581,7 +1590,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     })
     return sortRows(heads).flatMap((h) => sortRows(unitOf.get(h.id)!.rows))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- kindOf/rowTitle/groupKind 只依赖 db.columns,targetOf 只依赖 refPaths/refDbs(都已在列)
-  }, [compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule, pageFilters, combined, opts, mine, point])
+  }, [onlyRows, compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule, pageFilters, combined, opts, mine, point])
 
   const tableGroups = tableGroupCol ? groupRows(rows, tableGroupCol, groupKind(tableGroupCol), view, compRows) : []
   const shownGroups = visibleGroups(tableGroups, view)
@@ -1848,7 +1857,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         hidden={!!view.hidden?.includes(col.id)}
         onToggleHidden={() => { const cur = view.hidden ?? [], next = cur.includes(col.id) ? cur.filter((x) => x !== col.id) : [...cur, col.id]; patchView(view.id, { hidden: next.length ? next : undefined }); close() }}
         locked={isIdentity(col.id)}
-        readOnly={readOnly}
+        readOnly={fixed}
         onMove={(dir) => moveColBy(col.id, dir)}
         canMoveLeft={!isIdentity(col.id) && visCols.findIndex((c) => c.id === col.id) > 1}
         canMoveRight={!isIdentity(col.id) && visCols.findIndex((c) => c.id === col.id) < visCols.length - 1}
@@ -1955,7 +1964,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             <FolderIcon /> {noteFolder || t('dbembed.wholeVault')}
           </button>
         )}
-        {!combined && <span className="amx-db-count">{t('dbembed.rowCount', { n: displayRows.length })}</span>}
+        {!combined && !resultsOn && <span className="amx-db-count">{t('dbembed.rowCount', { n: displayRows.length })}</span>}
       </div>
       )}
 
@@ -1986,7 +1995,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         </div>
         {draftMode && <span className="amx-db-draftnote" title={t('dbembed.draftHint')} role={draftStale ? 'alert' : undefined}>{t(draftStale ? 'dbembed.draftStale' : 'dbembed.draftNote')}</span>}
         {!combined && <div className="amx-db-viewtools">
-        {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} /> : <>
+        {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} results={!localMode} /> : <>
         <button
           className="amx-db-filterbtn"
           data-on={(view.filters?.length ?? 0) > 0 || undefined}
@@ -2060,6 +2069,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         <FormEditor key={`${dbRef}:${view.id}`} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell} rows={baseRows} localView={viewsLocal}
           colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
+      ) : resultsOn ? (
+        <FormResults key={`${dbRef}:${db.tableId ?? ''}:${view.id}`} columns={db.columns} view={view} rows={isNoteView ? compRows : db.rows} ofNotes={isNoteView}
+          manyForms={views.filter((v) => v.type === 'form').length > 1} keep={keptOf(formPublish)}
+          renderTable={(draft, ids) => <DatabaseEmbed target={dbPath} pagePath={dbPath} draftView={draft} onlyRows={ids} hideHead hideTools popHost={popHost} />} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
           key={`${dbRef}:${view.id}`}
@@ -2135,7 +2148,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               )
             })}
             {/* ⚠️ 只读也必须留一个末位子元素:`.amx-db-th:nth-last-child(2)` 的「末列不画竖线」靠它数位置 */}
-            {readOnly ? <div /> : <button className="amx-db-addcol" onClick={(e) => addCol(e)} title={t('dbembed.addColumnTitle')}>＋</button>}
+            {fixed ? <div /> : <button className="amx-db-addcol" onClick={(e) => addCol(e)} title={t('dbembed.addColumnTitle')}>＋</button>}
           </div>
 
           {(() => {
@@ -2175,7 +2188,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     手柄单独 draggable、整行不 draggable —— 整行可拖会让单元格里的文字选不中。
                     ⚠️ 只读时这一格照样要在(空着),否则整行的网格轨道相对表头整体左移一格。 */}
                 <div className="amx-db-rowgutter">
-                  {!readOnly && (
+                  {!fixed && (
                   <div
                     className="amx-db-rowdrag"
                     draggable={canReorder}
@@ -2300,7 +2313,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               return (
                 <>
                   {treeNodes.map((n) => renderRow(n.row, n))}
-                  {!readOnly && <button className="amx-db-addrow" onClick={() => addRow()}>{t('dbembed.addRow')}</button>}
+                  {!fixed && <button className="amx-db-addrow" onClick={() => addRow()}>{t('dbembed.addRow')}</button>}
                 </>
               )
             }
@@ -2308,7 +2321,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               return (
                 <>
                   {renderFolded(rows)}
-                  {!readOnly && <button className="amx-db-addrow" onClick={() => addRow()}>{t('dbembed.addRow')}</button>}
+                  {!fixed && <button className="amx-db-addrow" onClick={() => addRow()}>{t('dbembed.addRow')}</button>}
                 </>
               )
             }
@@ -2335,7 +2348,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     <span className="amx-db-lane-count">{g.rows.length}</span>
                   </button>
                   {!collapsed && renderFolded(g.rows)}
-                  {!collapsed && !readOnly && (
+                  {!collapsed && !fixed && (
                     <button className="amx-db-addrow" onClick={() => addRow(add)}>{t('dbembed.addRow')}</button>
                   )}
                 </div>
@@ -2525,7 +2538,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         >
           <RowEditor key={popRow.id}
             db={db} row={popRow} pagePath={pagePath} env={cellEnv} setCell={setCell}
-            createOption={createOption} setOptionColor={setOptionColor} optionTools={optionTools} colMenu={(at, close) => { const col = db.columns.find((c) => c.id === at.colId); return col ? renderColMenu(col, at, close, true) : null }} readOnly={readOnly} titleColId={peekTitleCol}
+            createOption={createOption} setOptionColor={setOptionColor} optionTools={optionTools} colMenu={fixed ? undefined : (at, close) => { const col = db.columns.find((c) => c.id === at.colId); return col ? renderColMenu(col, at, close, true) : null }} readOnly={readOnly} titleColId={peekTitleCol}
             onDelete={() => { delRow(popRow.id); setPop(null) }}
           />
         </RowPeek>
@@ -3474,7 +3487,7 @@ function ColMenu({
       {!inRecord && <>
       <div className="amx-db-pop-sec">{t('dbembed.sortSec')}</div>
       <div className="amx-db-pop-list">
-        <button className="amx-db-opt" onClick={() => onSort('asc')}>
+        <button className="amx-db-opt" autoFocus={readOnly /* 没有列名框时焦点落在这里,按 Esc 才关得掉 */} onClick={() => onSort('asc')}>
           {dbIcon('sortAsc')}{t('dbembed.sortAsc')}{sort === 'asc' && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
         </button>
         <button className="amx-db-opt" onClick={() => onSort('desc')}>
@@ -4302,7 +4315,8 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
   setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
   optionTools: OptionTools
   /** 点属性名打开的列菜单,跟表头那张是同一个。 */
-  colMenu: (at: PropMenu, close: () => void) => ReactNode
+  /** 没有 = 属性名不能点。 */
+  colMenu?: (at: PropMenu, close: () => void) => ReactNode
   /** 只读挂载:格子换只读渲染 + 砍掉删除行(只读表若没给 onRowOpen,卡片视图仍会开到这里)。 */
   readOnly?: boolean
   /** 记录页(走查续六 6.14):这一列就是页面大标题 —— 排第一、不写列名,标题本身就是它的编辑框(不再在属性里重复一行)。
@@ -4321,7 +4335,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
       {cols.map((col) => (
         <div key={col.id} className={col === titleCol ? 'amx-db-rowed-field amx-db-rowed-title' : 'amx-db-rowed-field'} data-coltype={resolveBaseType(col.type)}
           {...(col === titleCol ? { role: 'heading', 'aria-level': 1 } : {})}>
-          {col !== titleCol && (readOnly ? <span className="amx-db-rowed-label">
+          {col !== titleCol && (!colMenu ? <span className="amx-db-rowed-label">
             <span className="amx-db-th-icon" aria-hidden>{colMeta(col.type).icon}</span>
             {col.name}
           </span> : <button type="button" className="amx-db-rowed-label" onClick={(e) => {
@@ -4350,7 +4364,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
         </div>
       ))}
       {!readOnly && <button className="amx-db-opt amx-db-opt-danger" onClick={onDelete}>{t('dbembed.deleteRow')}</button>}
-      {menu && colMenu(menu, () => setMenu(null))}
+      {menu && colMenu?.(menu, () => setMenu(null))}
       {opt && optCol && (
         <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={() => setOpt(null)} />
       )}
