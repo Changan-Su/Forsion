@@ -3,6 +3,7 @@
  * SSE 用 fetch + ReadableStream(EventSource 不能带 Bearer);seq 去重 + 断线重连 + fromSeq 续传。
  * 复刻 apps/Forsion-AI-Studio/client/services/cloudAgentService.ts 的成熟模式。
  */
+import type { ComposerMake } from '../../../../tangu-agent/src/contracts/composerMake'
 import type { AgentConfig, AgentRunEvent, Attachment, StartRunResult } from '../types'
 import { APP_VERSION } from '../changelog'
 import { registerMessages, translate } from '../i18n'
@@ -170,6 +171,8 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
+    /** 输入框参数行(图片 / 视频)发出时的设置;只有声明了 composer.make 的模式才有。 */
+    make?: ComposerMake
   },
 ): Promise<StartRunResult> {
   const platform = currentPlatform()
@@ -207,6 +210,7 @@ export async function startRun(
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
+      ...(params.make ? { make: params.make } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文
@@ -275,11 +279,11 @@ export async function abortRunAndWait(t: EngineTarget, runId: string, sessionId:
 export async function steerRun(
   t: EngineTarget,
   runId: string,
-  params: { message: string; attachments?: Attachment[]; newTopic?: boolean },
+  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake },
 ): Promise<{ ok: boolean; reason?: string; userMessageId?: string }> {
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
     method: 'POST',
-    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}) }),
+    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
   })
   if (r.status === 409) return { ok: false, reason: 'not_active' }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)

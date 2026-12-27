@@ -408,6 +408,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/sessions/:id/video-tickets', access: 'allow', src: 'routes/videoTickets.ts', why: 'video cards of a session (read; own session only)' },
   { method: 'POST', path: '/agent/sessions/:id/video-tickets', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'a plugin writes a video card in a chat of its own mode; plugin modes only run on this computer' },
   { method: 'GET', path: '/agent/video-models', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'video models for the plugin media API; plugin modes only run on this computer' },
+  { method: 'POST', path: '/agent/video-quote', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'price of video settings before a card exists; creates nothing; only the composer row of a plugin mode asks, and those only run on this computer' },
   { method: 'POST', path: '/agent/video-tickets/:id/cancel', access: 'allow', src: 'routes/videoTickets.ts', why: 'cancel a queued video or stop waiting for it (same account only, checked by the engine)' },
   { method: 'GET', path: '/agent/video-tickets/:id/clips/:index', access: 'allow', src: 'routes/videoTickets.ts', why: 'the finished video file of a card (read; own tickets only; path comes from the ticket, not the caller)' },
   { method: 'POST', path: '/agent/video-tickets/:id/derive', access: 'allow', src: 'routes/videoTickets.ts', why: 'make a new video card from a finished one; nothing is filmed (same account only, checked by the engine)' },

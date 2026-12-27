@@ -188,6 +188,7 @@ import { sessionRemoteTainted } from './remoteTaint.js';
 import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remoteTainted),会话级污点判据据此跨重启认得(P1 · M1A)
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
+import { makeForTools, makeNote, type ComposerMake } from '../contracts/composerMake.js';
 import { channelHub } from '../channels/hub.js';
 import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
@@ -228,7 +229,7 @@ const VERIFY_MAX_ROUNDS = 2;
 // 接受注入；排队中的 run 还没 AC → 拒收（前端回退起新 run）。
 /** newTopic = 用户在跑的时候选了「另起话题」(⌘Enter / 发送键菜单):这一句另起一件事,手头没做完的挪到独立会话(hand_off_task)。 */
 /** viaRemote:远端发来的插话(不移交本机前台命令,见 steerHandoff);machine:引擎自己写的结局行(不拼用户刚上传的附件)。 */
-interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean }
+interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake }
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
 interface UserTurnScope { id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
@@ -3767,6 +3768,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Append runtime context after the current user message. Keep durable snapshots
     // separate from revocable/transient inputs and leave original chat rows unchanged.
     const runtimeStart = workingMessages.length;
+    const makeTools = modeSpec ? modeToolFace(modeSpec).host : undefined;
+    const activeMake = makeForTools(input.make, makeTools);
     let tailUserIndex = -1;
     const appendToLastUserMessage = (text: string): void => {
       if (tailUserIndex < 0) {
@@ -3943,6 +3946,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      if (activeMake) appendToLastUserMessage(makeNote(activeMake, normalizeImageAttachments(input.attachments).length, makeTools));
       // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
       if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
         && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
@@ -4048,6 +4052,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           finalizedWithParked.set(finalizedId, { content: finalContent, reasoning: finalReasoning, toolCalls: [...allToolCalls], toolResults: [...allToolResults], displayFiles: files });
         }
       }
+      // Tools called from here on answer the newest of these messages, with the settings it was sent with.
+      if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);
       // The batch has already left the steer queue. Save every message before a
       // photo decoder can reject one, so later accepted messages remain recoverable.
@@ -4065,6 +4071,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
+        }
+        const made = m.machine ? undefined : makeForTools(m.make, makeTools);
+        if (made) {
+          const line = makeNote(made, originals.length, makeTools);
+          if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${line}`;
+          else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: line });
         }
         workingMessages.push(pushed);
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
@@ -4085,7 +4097,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       await publish(runId, 'turn_boundary', {
         finalizedAssistantId: finalizedId,
         finalizedContent,
-        userMessages: msgs.map((m) => ({ id: m.id, content: m.content })),
+        userMessages: msgs.map((m) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) })),
         newAssistantId: currentAssistantId,
       });
     };
@@ -4174,6 +4186,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
       videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
+      make: activeMake,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,
