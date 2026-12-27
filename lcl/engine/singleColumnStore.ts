@@ -1,4 +1,5 @@
 import { singleColumnKey } from './singleColumnKey'
+import { namedTableForWrite } from './layoutPersist'
 import { navigationSig } from './navigationTarget'
 /**
  * 单列 workspace store：桌面 Dockview store(./dockviewStore)的**单列替身**,住在引擎里。
@@ -52,8 +53,8 @@ function makeId(type: string, existing: Iterable<string>): string {
 
 /* ── 布局持久化 ────────────────────────────────────────────────────────────────
  * 桌面靠 Dockview 的 toJSON/fromJSON,单列这边没有 api —— 三桶 leaf 本身就是纯数据,直接序列化。
- * **不与桌面共用键**:两边的 blob 形状互不兼容,而 layoutPersist 的命名表在写入时会把校验不过的
- * 条目顺手丢掉(同源同 origin 的 web 端可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
+ * **不与桌面共用键**:两边的 blob 形状互不兼容,同名的 Space 槽会互相顶掉(同源同 origin 的 web 端
+ * 可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
  */
 /** 卫星窗(mini 悬浮卡 / detached)按 `?window=` 各自命名空间 —— 与 layoutPersist.computeLayoutKey
  *  同一套语义。不隔离的话:主窗切到 mobile UI 预览时和 mini 卡共用一份存档,两个 realm 各 200ms
@@ -98,9 +99,10 @@ export function clearSingleColumnLayouts(only?: { space: string; mainTypes: read
     const mine = !only || (stamp ? stamp === only.space
       : Array.isArray(main) && main.some((leaf) => only.mainTypes.includes((leaf as { type?: string } | null)?.type ?? '')))
     if (mine) localStorage.removeItem(SC_LAYOUT_KEY)
-    const all = readJSON<Record<string, unknown>>(SC_NAMED_KEY)
-    if (!all) return
-    for (const name of Object.keys(all)) if (only ? name === `space:${only.space}` : name.startsWith('space:')) delete all[name]
+    const all = namedTableForWrite(SC_NAMED_KEY)
+    const drop = Object.keys(all ?? {}).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
+    if (!all || !drop.length) return
+    for (const name of drop) delete all[name]
     localStorage.setItem(SC_NAMED_KEY, JSON.stringify(all))
   } catch { /* 私密模式 */ }
 }
@@ -116,6 +118,11 @@ function writeJSON(key: string, value: unknown): void {
   // 出声再吞:配额满 / 私密模式 / 某个 leaf 的 params 塞了循环引用 —— 任一情形都是「布局从此不再持久化」,
   // 静默失败的话下次只会收到一句「进去又是新页」,查无对证。
   try { localStorage.setItem(key, JSON.stringify(value)) } catch (e) { console.warn('[lcl] 单列布局存盘失败', key, e) }
+}
+/** 往命名表里放一条,其余条目原样留着;表读不出来时不写(见 namedTableForWrite)。 */
+function putNamed(name: string, blob: SCBlob): void {
+  const all = namedTableForWrite(SC_NAMED_KEY)
+  if (all) writeJSON(SC_NAMED_KEY, { ...all, [name]: blob })
 }
 
 function isBlob(v: unknown): v is SCBlob {
@@ -209,7 +216,7 @@ export function adoptSingleColumnLayoutCold(fromId: string, toId: string, active
   const named = (): Record<string, unknown> => readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {}
   const mismatch = owner !== fromId
   const archive = !!cur && (!mismatch || !isBlob(named()[slot]))
-  if (archive) writeJSON(SC_NAMED_KEY, { ...named(), [slot]: cur })
+  if (archive) putNamed(slot, cur)
   if (owner === toId) return
   if (mismatch && owner === activeId) return
   if (archive && JSON.stringify(named()[slot]) !== JSON.stringify(cur)) return
@@ -860,9 +867,7 @@ export const useWorkspace = create<WS>((set, get) => {
       // 存它原样,不存空快照(空快照会把冷启动刚归档的现场盖掉)。
       const blob = notLaidOut() ? readJSON<unknown>(SC_LAYOUT_KEY) : snapshot()
       if (!isBlob(blob)) return
-      const all = readJSON<Record<string, SCBlob>>(SC_NAMED_KEY) ?? {}
-      all[name] = blob
-      writeJSON(SC_NAMED_KEY, all)
+      putNamed(name, blob)
     },
     applyNamed(name) {
       return applySCBlob((readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name])

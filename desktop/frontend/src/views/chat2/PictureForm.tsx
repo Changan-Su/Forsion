@@ -33,7 +33,7 @@ registerMessages({
 
 /** 引擎画图工具收的几档(tools/builtin/imageTools.ts 的 size)。 */
 export const PICTURE_RATIOS = ['16:9', '1:1', '9:16', '3:2', '2:3'] as const
-const COUNTS = [1, 2, 3, 4]
+export const PICTURE_COUNTS = [1, 2, 3, 4]
 export const MAX_REFERENCES = 4
 export interface PictureAsk { prompt: string; ratio: string; count: number }
 export interface PictureAt { sessionId: string; references: Attachment[]; onSent?(ask: PictureAsk): void }
@@ -43,15 +43,21 @@ interface Draft { text: string; ratio: string; count: number; model: string | nu
 const drafts = kept<Draft>()
 const FRESH: Draft = { text: '', ratio: '16:9', count: 1, model: null, sending: false, failed: false }
 
+/** 能画图的模型,和这条对话平时用的那个。目录还没读到时 catalog 是空的。 */
+export function usePictureModels(sessionId: string | null) {
+  const catalog = useApp((s) => s.modelsResp)
+  const chosen = useApp((s) => (sessionId ? (s.configBySession[sessionId] as { imageModelId?: string } | undefined)?.imageModelId : '') || s.cfg.imageModelId)
+  const models = (catalog?.models ?? []).filter((m) => m.modelType === 'image_gen')
+  return { catalog, models, usual: models.find((m) => m.id === chosen) ?? models.find((m) => m.id === catalog?.imageModelId) ?? models[0] }
+}
+export const pictures = (n: number, t: (key: string, vars?: Record<string, string | number>) => string): string => (n === 1 ? t('picture.countOne') : t('picture.count', { n }))
+
 function PictureForm({ sessionId, references, onSent }: PictureAt): ReactElement {
   const { t } = useI18n()
   const draft = drafts.use(sessionId) ?? FRESH, { sending: busy, failed } = draft
   const change = (patch: Partial<Draft>): void => drafts.set(sessionId, { ...(drafts.get(sessionId) ?? FRESH), ...patch })
 
-  const catalog = useApp((s) => s.modelsResp)
-  const chosen = useApp((s) => (s.configBySession[sessionId] as { imageModelId?: string } | undefined)?.imageModelId || s.cfg.imageModelId)
-  const models = (catalog?.models ?? []).filter((m) => m.modelType === 'image_gen')
-  const usual = models.find((m) => m.id === chosen) ?? models.find((m) => m.id === catalog?.imageModelId) ?? models[0]
+  const { catalog, models, usual } = usePictureModels(sessionId)
   const model = models.find((m) => m.id === draft.model) ?? usual
   const prompt = draft.text.trim()
   const ready = !!prompt && !busy && !!model
@@ -70,7 +76,7 @@ function PictureForm({ sessionId, references, onSent }: PictureAt): ReactElement
     } catch (e) { console.warn('[picture form] send failed', e); change({ sending: false, failed: true }) }
   }
   const press = useUserPress(() => void send())
-  const count = (n: number): string => (n === 1 ? t('picture.countOne') : t('picture.count', { n }))
+  const count = (n: number): string => pictures(n, t)
   return (
     <div className="t2v-placed is-form">
       <div className="t2v-form" data-picture-form="">
@@ -83,7 +89,7 @@ function PictureForm({ sessionId, references, onSent }: PictureAt): ReactElement
           <div className="t2v-chips">
             {model && <Chip id="picture-model" name={t('picture.param.model')} label={model.name || model.id} disabled={busy} menu={() => ({ title: t('picture.param.model'), sections: [{ items: models.map((m) => ({ id: m.id, label: m.name || m.id, checked: m === model, run: () => change({ model: m.id }) })) }] })} />}
             <Chip id="picture-ratio" name={t('picture.param.ratio')} label={draft.ratio} disabled={busy} menu={() => ({ title: t('picture.param.ratio'), sections: [{ items: PICTURE_RATIOS.map((r) => ({ id: r, label: r, checked: r === draft.ratio, run: () => change({ ratio: r }) })) }] })} />
-            <Chip id="picture-count" name={t('picture.param.count')} label={count(draft.count)} disabled={busy} menu={() => ({ title: t('picture.param.count'), sections: [{ items: COUNTS.map((n) => ({ id: String(n), label: count(n), checked: n === draft.count, run: () => change({ count: n }) })) }] })} />
+            <Chip id="picture-count" name={t('picture.param.count')} label={count(draft.count)} disabled={busy} menu={() => ({ title: t('picture.param.count'), sections: [{ items: PICTURE_COUNTS.map((n) => ({ id: String(n), label: count(n), checked: n === draft.count, run: () => change({ count: n }) })) }] })} />
           </div>
           <span className="t2v-pay">
             <button

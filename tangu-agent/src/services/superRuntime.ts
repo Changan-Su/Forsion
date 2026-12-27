@@ -9,12 +9,12 @@ import { userInvokedOnly } from '../skills/invocation.js';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { admissionPass, unchanged } from './superQuota.js';
-import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
+import { ACCOUNT_MARK, DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { projectEvents, readProject } from './superProject.js';
 import { MASKING_BLOCKED, MASKING_FAILED } from '../llm/outboundMask.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { getAgent, isShippedAgent, listAgents } from '../agents/agentRegistry.js';
-import { deps } from '../seams/runtime.js';
+import { deps, withProviderSnapshot } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
@@ -708,9 +708,12 @@ export async function runSuper(
             !check()
           )
             return;
-          const currentRoute = await llm.resolveModelAndKey(modelId);
-          // Web research or a queued channel may have outlived the initial reading.
-          if (signal.aborted) return;
+          // A queued turn can inherit an older request's snapshot. The table must stay current through admission.
+          const activeBrain = () => withProviderSnapshot(() => deps().brain);
+          const currentBrain = activeBrain();
+          if (currentBrain.llm !== llm && model[DIRECT_MARK] && !currentBrain.models.hasDirectModel?.(modelId)) return;
+          const currentRoute = await currentBrain.llm.resolveModelAndKey(modelId).catch(() => undefined);
+          if (!currentRoute?.model || signal.aborted) return;
           if (!(await admit(s, slug, currentRoute.model, true))) {
             policyDeferred = true;
             return;
@@ -739,12 +742,15 @@ export async function runSuper(
           if (
             !check() ||
             signal.aborted ||
+            currentBrain !== activeBrain() ||
             !!currentRoute.model[DIRECT_MARK] !== !!model[DIRECT_MARK] ||
             currentRoute.apiModelId !== apiModelId ||
             currentRoute.baseUrl !== baseUrl ||
             currentRoute.model[PROTOCOL_MARK] !== model[PROTOCOL_MARK] ||
             currentRoute.model.provider !== model.provider ||
-            channelKeyOf(currentRoute.model, currentRoute.baseUrl, currentRoute.apiKey, modelId) !== channel
+            // One account can keep the same channel slot across key rotations.
+            currentRoute.model[ACCOUNT_MARK] !== model[ACCOUNT_MARK] ||
+            currentRoute.apiKey !== apiKey
           )
             return;
           if (
@@ -754,9 +760,9 @@ export async function runSuper(
             return;
           submitted = true;
           try {
-            return await llm.streamProviderCompletion({
-              apiKey,
-              baseUrl,
+            return await currentBrain.llm.streamProviderCompletion({
+              apiKey: currentRoute.apiKey,
+              baseUrl: currentRoute.baseUrl,
               payload,
               provider: model.provider,
               signal,

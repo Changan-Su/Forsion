@@ -22,6 +22,7 @@ import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
  *     游标不推、下轮重来(与动作链 busy 同款);动作链本身仍是「开跑即 mark」(notify 副作用不可重放)。
  * 由 muse.ts supervisor tick 经 automationDrain 调用(评估在 muse.enabled 闸之前——关 Muse 不灭 agent 自动化)。
  */
+import { isDeepStrictEqual } from 'node:util';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
@@ -38,8 +39,9 @@ import { expandTemplate } from './automationTemplate.js';
 import { applyDbAction, emptyTouch, mergeTouch, type DbTouch } from './automationDbAction.js';
 import { loadSchedule, entriesOf, dueHere, markEntryFired, nextScheduleOccurrence, scheduleTime, type ScheduleEntry } from './agentSchedule.js';
 import { executionRevision as revisionOf, failQueuedSchedule, occurrenceKey, scheduleKey, type ScheduleOccurrence } from './agentScheduleExecution.js';
-import { executeTool } from '../tools/registry.js';
-import { declaredApproval, declaredAutomationSafe } from '../tools/toolRegistry.js';
+import { captureToolStep, executeTool, toolStepBlock } from '../tools/registry.js';
+import { canonicalToolName, declaredApproval, declaredAutomationSafe, declaredPersistPlaceholder, resolveTools, type ToolProvider } from '../tools/toolRegistry.js';
+import { runHooks, type HookInput, type HookRunContext } from '../hooks/index.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { postMuseDm } from './museDm.js';
 import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../contracts/automationMessage.js';
@@ -241,6 +243,8 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
 // ── 动作链执行器(tool_call 白名单=内置 curated 集 + 插件 capabilities.automationSafe 正向声明)──
 
 const AUTOMATION_TOOL_ALLOWLIST = new Set(['run_bash', 'write_file', 'web_fetch', 'web_search']);
+// 同一轮巡检串行处理到期规则。只累计这条链等待 hook 的时间，工具本身有各自的超时。
+const AUTOMATION_HOOK_BUDGET_MS = 10_000;
 
 /** 工具是否可作 tool_call 动作(动作目录端点与执行前校验共用)。 */
 export function isAutomationTool(name: string): boolean {
@@ -434,6 +438,23 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   }
   let error: string | undefined;
   let composeDeadline: number | undefined;
+  let hookRemaining = AUTOMATION_HOOK_BUDGET_MS;
+  const toolHook = async (event: 'PreToolUse' | 'PostToolUse', input: HookInput) => {
+    // 动作链没有独立的 Agent 运行，不能把 execId 作为 runId 发事件。
+    const ctx: HookRunContext = { profile: deps().profile, execMode: 'host', sessionId };
+    if (origin !== 'auto') return runHooks(event, input, ctx);
+    if (hookRemaining <= 0) return;
+    const started = Date.now();
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), hookRemaining);
+    try {
+      const timeout = new Promise<undefined>(resolve => limit.signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+      return await Promise.race([runHooks(event, input, { ...ctx, signal: limit.signal }), timeout]);
+    } finally {
+      clearTimeout(timer);
+      hookRemaining = limit.signal.aborted ? 0 : hookRemaining - Math.max(0, Date.now() - started);
+    }
+  };
   for (const a of actions) {
     try {
       // An asynchronous run can still fail. An old rule must not publish its
@@ -495,7 +516,21 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
             senderId: `automation:${t.id}`,
           });
         };
-        if (!isAutomationTool(a.tool)) {
+        const call = { id: uuidv4(), type: 'function' as const, function: { name: a.tool, arguments: JSON.stringify(a.args || {}) } };
+        const input = { session_id: sessionId, tool_name: call.function.name, tool_input: JSON.parse(call.function.arguments) };
+        const ctx: ToolContext = {
+          userId, sessionId, appId: deps().profile.appId,
+          execMode: 'host', approvalMode: 'full-auto', automationOrigin: t.id,
+          ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => ruleOwnsProvider(t, providerId) } : {}),
+        };
+        const name = canonicalToolName(a.tool);
+        const step = isAutomationTool(a.tool) ? captureToolStep(ctx) : undefined;
+        const bound = step?.bindings.get(name)?.automation;
+        const builtin = bound && bound.provider.origin !== 'plugin' && !deps().profile.toolLoadout.providers?.includes(bound.provider);
+        const eligible = bound && bound.capabilities?.approval !== 'always'
+          && ((builtin && AUTOMATION_TOOL_ALLOWLIST.has(name)) || bound.capabilities?.automationSafe === true);
+        const pre = eligible ? await toolHook('PreToolUse', input) : null;
+        if (!step || !bound || pre === null || !isAutomationTool(input.tool_name)) {
           // 不可恢复(工具被卸载/未声明 automationSafe):停用规则防每轮空转,通知用户人工处理。
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" not available for automation` });
           error = `tool ${a.tool} unavailable`;
@@ -507,16 +542,37 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
           });
           break;
         }
-        const ctx: ToolContext = {
-          userId, sessionId, appId: deps().profile.appId,
-          execMode: 'host', approvalMode: 'full-auto', automationOrigin: t.id,
-          ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => ruleOwnsProvider(t, providerId) } : {}),
-        };
-        const res = await executeTool({ id: uuidv4(), type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.args || {}) } }, ctx);
+        if (ctx.automationToolOwner) {
+          const sources = new Map<string, ToolProvider>();
+          resolveTools(deps().profile, ctx, undefined, undefined, sources);
+          if (!ctx.automationToolOwner(sources.get(name)?.id)) { await notOwned(); break; }
+        }
+        if (toolStepBlock(step, name, ctx)) {
+          error = '工具已更改，此步骤未执行。The tool changed. This step did not run.';
+          steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: error });
+          break;
+        }
+        // 保存规则时只预批了固定参数。无人值守时无法再确认另一组参数。
+        if (!pre || pre.block || (pre.updatedInput && !isDeepStrictEqual(pre.updatedInput, input.tool_input))) {
+          error = !pre ? '等待工具钩子超时，此步骤未执行。Timed out waiting for tool hooks. This step did not run.'
+            : pre.block ? `PreToolUse 拦截了此步骤。PreToolUse blocked this step. ${pre.blockReason || ''}`.trim().slice(0, 300)
+            : 'PreToolUse 改写了预批参数，此步骤未执行。PreToolUse changed the approved arguments. This step did not run.';
+          steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: error });
+          break;
+        }
+        // 执行期间插件可能卸载。后置命令和执行记录都只能看执行前确定的占位文字。
+        const placeholder = bound.capabilities?.persistPlaceholder ?? declaredPersistPlaceholder(name);
+        const res = await executeTool(call, ctx, step);
         if (res.metadata?.automationToolNotOwned) { await notOwned(); break; }
         const failed = res.isError || String(res.result).startsWith('Error');
-        steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary: String(res.result).slice(0, 300) });
-        if (failed) { error = String(res.result).slice(0, 300); break; }
+        const summary = String(res.isError ? res.result : placeholder ?? res.result).slice(0, 300);
+        if (!res.metadata?.notStarted) {
+          try {
+            await toolHook('PostToolUse', { ...input, tool_name: res.name, tool_response: summary, is_error: failed });
+          } catch { /* 工具已返回，后置 hook 失败不改变步骤结果。 */ }
+        }
+        steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary });
+        if (failed) { error = summary; break; }
       } else if (a.type === 'db_row_add' || a.type === 'db_row_edit') {
         const r = await applyDbAction(a, tctx, {
           readDb: (rel) => readDbOrNull(rel, vaultRoot),

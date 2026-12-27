@@ -34,7 +34,8 @@ vi.mock('electron', () => {
 
 import { parsePastedCookie, registerPlatformAccountsIpc } from './platformAccounts'
 
-const call = (ch: string, ...args: unknown[]): Promise<unknown> => Promise.resolve(h.handlers.get(`platformAccounts:${ch}`)!({ sender: {} }, ...args))
+const sender = {}
+const call = (ch: string, ...args: unknown[]): Promise<unknown> => Promise.resolve(h.handlers.get(`platformAccounts:${ch}`)!({ sender }, ...args))
 
 beforeEach(() => {
   h.userData = mkdtempSync(path.join(os.tmpdir(), 'pa-'))
@@ -48,7 +49,7 @@ beforeEach(() => {
 
 async function fresh(): Promise<void> {
   const m = await import('./platformAccounts')
-  m.registerPlatformAccountsIpc()
+  m.registerPlatformAccountsIpc(e => e.sender === sender)
 }
 
 describe('parsePastedCookie', () => {
@@ -60,6 +61,13 @@ describe('parsePastedCookie', () => {
 })
 
 describe('platform account IPC', () => {
+  it.each(['status', 'connect', 'paste', 'disconnect', 'cookie'])('rejects %s from a guest before accessing the session', async name => {
+    await fresh()
+    const guest = { sender: { getType: () => 'webview' } }
+    await expect(h.handlers.get('platformAccounts:' + name)!(guest)).rejects.toThrow('forbidden')
+    expect(h.asked).toBe(0)
+  })
+
   it('reports none, then connected with the account name after a paste', async () => {
     await fresh()
     expect(await call('status', 'bilibili')).toEqual({ platform: 'bilibili', state: 'none' })

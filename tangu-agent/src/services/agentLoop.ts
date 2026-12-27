@@ -48,7 +48,7 @@ import { humanProjectScope } from './humanContext.js';
  */
 import { v4 as uuidv4 } from 'uuid';
 import { usageSessionKeyOf } from '../core/usageSession.js';
-import { deps } from '../seams/runtime.js';
+import { deps, withProviderSnapshot } from '../seams/runtime.js';
 import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
@@ -126,9 +126,9 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
+  getLatestSummary, readLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
   tagMessageSource, messageSource, messageEvidence, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
-  type MessageSource,
+  PEER_IDS_MAX, type Checkpoint, type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
 import { lookbackHint, withLookbackHint } from './sessionLookback.js';
@@ -188,6 +188,7 @@ import { sessionRemoteTainted } from './remoteTaint.js';
 import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remoteTainted),会话级污点判据据此跨重启认得(P1 · M1A)
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
+import { makeForTools, makeNote, type ComposerMake } from '../contracts/composerMake.js';
 import { channelHub } from '../channels/hub.js';
 import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
@@ -228,7 +229,7 @@ const VERIFY_MAX_ROUNDS = 2;
 // 接受注入；排队中的 run 还没 AC → 拒收（前端回退起新 run）。
 /** newTopic = 用户在跑的时候选了「另起话题」(⌘Enter / 发送键菜单):这一句另起一件事,手头没做完的挪到独立会话(hand_off_task)。 */
 /** viaRemote:远端发来的插话(不移交本机前台命令,见 steerHandoff);machine:引擎自己写的结局行(不拼用户刚上传的附件)。 */
-interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean }
+interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake }
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
 interface UserTurnScope { id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
@@ -542,7 +543,7 @@ async function waitMcpAdmission(ready: Promise<void>, signal: AbortSignal): Prom
 }
 
 export function startRun(runId: string): void {
-  if (!isMultiAccount()) return startRunInAccount(runId);
+  if (!isMultiAccount()) return withProviderSnapshot(() => startRunInAccount(runId));
   const owner = runAccount.get(runId);
   if (!owner) {
     // 没登记属主的 run 不起(不该发生:enqueueRun 恒登记)。照「run 行不存在」那条路收拾,别让会话队列卡死。
@@ -1699,13 +1700,24 @@ const HYDRATE_BLOCK = 10; // 窗口起点按块对齐:跨 run 前缀仅每 ~5 �
 // ponytail: edit_image 找自己产出的图只翻最近这么多条带展示文件的消息;更早的图要用户重新附。
 const DISPLAY_FILE_LOOKUP_ROWS = 100;
 const HYDRATE_EXTEND_MAX = 100; // 有检查点但没覆盖到窗口起点时,窗口最多再往前扩这么多行(宁可多回放,不静默丢)
-const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 下个 run 等上一个 run 在飞的惰性检查点的上限
-/** 每会话在飞的惰性检查点(run 收尾后起的 fire-and-forget 摘要);下个 run hydrate 前等它落库。 */
+const FIRST_CHECKPOINT_WAIT_MS = 3_000;
+const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 扩到上限仍无法补齐历史时保留的等待上限
+/** 每会话最新一份在飞的收尾摘要。每轮收尾各起一份，互不等待；下一轮回放接不齐历史时等它落库。 */
 const lazyCheckpoints = new Map<string, Promise<void>>();
 /** 每会话在飞的私聊话题记忆整理(跟在惰性检查点后面);hydrate 只短等它。 */
 const lazyTopicMemory = new Map<string, Promise<void>>();
 const TOPIC_MEMORY_WAIT_MS = 10_000;
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function waitForCheckpoint(task: Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
+  const timer = new AbortController();
+  const waitSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+  try {
+    await Promise.race([task, sleepOrAbort(ms, waitSignal)]);
+  } finally {
+    timer.abort();
+  }
+}
 
 /** 本进程有在飞 / 排队 run 的会话(会话列表的「在跑」、子会话回报的「主会话空闲」判定用;services/childSessions.ts)。 */
 export function activeSessionIds(): Set<string> {
@@ -1727,11 +1739,10 @@ export function sessionHasActiveRun(sessionId: string): boolean {
 }
 
 /**
- * run 收尾后的惰性检查点(借 pi 在 agent_end 时机做压缩):下个 run 的 hydrate 窗口(最近 HYDRATE_MAX 行,
- * 块对齐)之外若还有未被检查点覆盖的老行,先给它们做一份**持久**摘要 —— 此前这些行只是静默不进上下文,
- * 一场几十轮的长对话在第 51 行起就开始「失忆」,除非用户手动 /compact。fire-and-forget,不占下个 run 的
- * 首帧;窗口起点每 HYDRATE_BLOCK 行才挪一次,所以约每 5 个 run 才多一次摘要调用(增量,带上一检查点)。
- * 分步回放(agent_steps)与 hydrate 同源,故窗口算术只数 DB 行。无 run 上下文 → 用量台账静默跳过(与手动 /compact 同)。
+ * 收尾时为下一轮窗口外尚未覆盖的行生成增量摘要。窗口按消息行数对齐，分步回放不另计行数。
+ * 下一轮能用旧摘要和原文接齐历史时直接回放。首份摘要尚未完成且能回放全部原文时最多等 3 秒，
+ * 无法确认能补齐时最多等 45 秒。等过后重新读检查点，回放途中落库的摘要可供轮内压缩或后续轮次使用。
+ * 没有运行上下文时不记用量，与手动 /compact 相同。
  */
 export async function checkpointRowsOutsideWindow(
   sessionId: string, modelId: string, appId: string, settings: CompactionSettings, runThinking: ThinkingLevel,
@@ -1844,7 +1855,7 @@ export async function hydrateHistory(
    *  (historyReplay 文件头 ①)。protocol 只能取模型上的**静态**标记 —— hydrate 发生在 buildProviderPayload
    *  之前,动态改道(思考开 → Responses)那一档此时还没定,故只会判「不匹配」,不会误判匹配。 */
   replayFor?: { apiModelId?: string; protocol?: string; account?: string },
-  /** false = 不等在飞的惰性检查点(旁聊 /btw:一句题外话不值得最多 45s 的等待,窗口外老行少一截可接受)。 */
+  /** false = 旁聊等只看已落库的历史，不等后台任务。 */
   waitCheckpoint = true,
   signal?: AbortSignal,
   recoverDelivery?: (rows: import('../seams/stateStore.js').RawMessageRow[], userId: string) => Promise<void>,
@@ -1857,34 +1868,43 @@ export async function hydrateHistory(
   /** 发给模型的那条带图消息的**原图**(缩图之前):本轮没附件时 edit_image 用它 —— 模型看得见什么就能改什么。 */
   contextImages?: { images: ReturnType<typeof normalizeImageAttachments>; rowId: string; ts: number };
 }> {
-  // 上一个 run 收尾后起的惰性检查点还在跑 → 等它(有界):否则这一轮的窗口起点已经越过那批老行,
-  // 而检查点还没落,老行既没摘要也没回放(Codex 09-15 评审 #2)。等的是已经在飞的任务,不是新起摘要。
   const inflight = waitCheckpoint ? lazyCheckpoints.get(sessionId) : undefined;
-  if (inflight) await Promise.race([inflight, sleepMs(LAZY_CHECKPOINT_WAIT_MS)]);
-  // 私聊话题记忆的整理只短等:没整理完这一轮就走线性摘要,不拖首帧(Codex 12-19 #14)
-  const topicInflight = waitCheckpoint && topicMemory ? lazyTopicMemory.get(sessionId) : undefined;
-  if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
-  // 压缩检查点先读:窗口起点要照着它定 —— 见 session_summaries 则丢弃被覆盖的行、开头注入一条摘要;
-  // 行内切点的那一行只回放切点之后的工具轮(rowCoverage / dropCoveredCalls)。每条回放消息打上来源行标记,
-  // run 内压缩据此判断总结覆盖到了哪一行、能不能立刻落检查点。
-  // fail-safe:无检查点 / 读失败 / 行缺 timestamp(worker) → through=0,行为与未压缩完全一致。
-  const checkpoint = await getLatestSummary(sessionId);
-  const through = checkpoint?.throughTimestamp || 0;
-  const n = await deps().state.countSessionMessages(sessionId);
-  let start = n > HYDRATE_MAX ? Math.ceil((n - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK : 0;
-  // 有检查点时窗口起点不能越过它:起点之前那一行还没被覆盖(惰性检查点失败 / 没跑到),就把窗口往前
-  // 扩到覆盖处,封顶 HYDRATE_EXTEND_MAX —— 宁可多回放,不静默丢。没有检查点(thin worker / 从未压缩)维持原窗口。
-  if (checkpoint && start > 0) {
+  // 窗口起点和逐行去重必须使用同一份检查点。
+  const readWindow = async (checkFloor: boolean) => {
+    const checkpoint = await readLatestSummary(sessionId).catch(() => undefined);
+    const n = await deps().state.countSessionMessages(sessionId);
+    let start = n > HYDRATE_MAX ? Math.ceil((n - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK : 0;
     const floor = Math.max(0, start - HYDRATE_EXTEND_MAX);
-    while (start > floor) {
-      const prev = await deps().state.listSessionMessagesWindow(sessionId, 1, start - 1);
-      // 窗口前那一行与边界同一毫秒时不能凭它一行就停:同一毫秒的几行谁先谁后没有保证,它的邻行可能排在它前面、
-      // 也没进摘要(检查点落下后才在这一毫秒落库的插话)→ 再扩一块,直到窗口前那一行严格早于边界(11-20)。
-      if (!prev[0]) break;
-      if (rowCoverage(prev[0], checkpoint) === 'covered' && Number(prev[0].timestamp) !== checkpoint.throughTimestamp) break;
+    while (checkpoint && start > 0 && (start > floor || checkFloor)) {
+      // 到扩展上限时，除锚点和邻行外多查一行，确认同毫秒里没有更早的未覆盖行。只核对，不扩大回放。
+      const take = start === floor ? Math.min(start, PEER_IDS_MAX + 2, (checkpoint.throughPeerIds?.length ?? 0) + 2) : 1;
+      const before = await deps().state.listSessionMessagesWindow(sessionId, take, start - take);
+      if (before.length !== take) break;
+      const complete = start === take || Number(before[0].timestamp) < checkpoint.throughTimestamp
+        || (start === floor && !checkpoint.throughMessageId);
+      if (complete && before.every(r => Number(r.timestamp) > 0 && Number(r.timestamp) <= checkpoint.throughTimestamp
+        && rowCoverage(r, checkpoint) === 'covered')) {
+        return { checkpoint, n, start, complete: true };
+      }
+      if (start === floor) break;
       start = Math.max(floor, start - HYDRATE_BLOCK);
     }
+    return { checkpoint, n, start, complete: start === 0 };
+  };
+  const snapshot = inflight ? await readWindow(true) : undefined;
+  if (inflight && snapshot && !snapshot.complete && lazyCheckpoints.get(sessionId) === inflight) {
+    const canReplayAll = snapshot.checkpoint === null && snapshot.start <= HYDRATE_EXTEND_MAX;
+    await waitForCheckpoint(inflight, canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, signal);
   }
+  // 话题整理排在线性摘要之后。只有线性任务已结束时才能单独等话题整理。
+  const topicInflight = waitCheckpoint && topicMemory && !lazyCheckpoints.has(sessionId) ? lazyTopicMemory.get(sessionId) : undefined;
+  if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
+  const latest = snapshot?.complete && !topicInflight ? snapshot : await readWindow(false);
+  // null 表示确实没有摘要。读失败时沿用已读到的摘要和对应窗口。
+  const { checkpoint, n, start: windowStart } = latest.checkpoint === undefined && snapshot?.checkpoint ? snapshot : latest;
+  const through = checkpoint?.throughTimestamp || 0;
+  // 仅在回放开始时还有摘要任务、等过仍没有首份摘要时，才尝试从首行补齐。
+  const start = inflight && checkpoint === null && windowStart <= HYDRATE_EXTEND_MAX ? 0 : windowStart;
   // 显式 LIMIT(=窗口剩余条数)而非裸 OFFSET:SQLite 不允许无 LIMIT 的 OFFSET(PG 允许);
   // 取 [start, n) 区间,n/start 已知,两方言皆合法。
   const rows = await deps().state.listSessionMessagesWindow(sessionId, Math.max(0, n - start), start);
@@ -2778,6 +2798,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (approvalTray) setApprovalTray(runId, true);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
+    const started = performance.now();
+    let previousMs = 0;
+    const timed = new Set<string>();
+    const markSend = (stage: 'running' | 'tools_ready' | 'request' | 'first_text') => {
+      if (!deps().host.localSendTiming || timed.has(stage)) return;
+      timed.add(stage);
+      const elapsedMs = Math.round(performance.now() - started);
+      try {
+        deps().host.log(`[agent-send] stage=${stage} elapsedMs=${elapsedMs} segmentMs=${elapsedMs - previousMs}`);
+      } catch { /* A failed log must not interrupt the stream. */ }
+      previousMs = elapsedMs;
+    };
+    markSend('running');
     await publish(runId, 'status', { state: 'running' });
     // Historian 首帧标题:只看用户消息,与模型回复并行;放在群聊分支前,两条路都覆盖。落库后推事件让侧栏立刻刷新。
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
@@ -2816,6 +2849,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, activeAgentSlug));
       return;
     }
+
+    // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。每轮现取,与模型解析并行。
+    // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
+    // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过。
+    const customToolsLoad = !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn // 分身不给自定义工具
+      ? loadCustomTools(appId, agentConfig)
+      : undefined;
+    customToolsLoad?.catch(() => {}); // 模型解析先失败时没人等它;失败在下面 await 处记日志
 
     // 有界重试:这一步在托管面是真实 HTTP,一次秒级 fetch failed 此前会让 run 还没开跑就报废。
     const resolvedModel = await withLlmRetry(
@@ -2964,19 +3005,22 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 导入的旧对话(11-16,POST /agent/sessions/import):正常会话靠每轮收尾的惰性检查点给窗口外老行做摘要,
     // 导入的会话一上来就几十上百条、一份摘要都没有 → 第一次接着聊时窗口(最近 HYDRATE_MAX 行)外的旧内容整段不进上下文
     // (live dsimport 抓到:开头那首诗被切掉,模型说「查不到」)。所以在回放前同步补一份;已覆盖时这里只是几条查询。
-    // 有在飞的惰性检查点就交给 hydrate 去等,别并发压两份。用这一轮的模型与思考档,计费照常记在这一轮上。
+    // 有在飞的惰性检查点就交给 hydrate 处理，别并发压两份。用这一轮的模型与思考档，计费照常记在这一轮上。
     if (importedSession && !lazyCheckpoints.get(sessionId)) {
       const task: Promise<void> = checkpointImportedHistory(sessionId, callModelId, appId, compactionCfg, thinkingLevel, ac.signal)
         .catch((e) => { if (!ac.signal.aborted) console.warn(`[agent-core] session=${sessionId} 导入会话窗口外老行压缩失败:`, e?.message || e) })
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
       lazyCheckpoints.set(sessionId, task);
-      await task; // 不走 hydrate 那道 45 秒的等待上限:导入的历史可能很长,宁可第一句慢一点,也别缺一截上下文就开口
+      await task; // 导入的历史可能很长，首轮要等分段摘要完成。
       ac.signal.throwIfAborted(); // 压摘要时按了停:这一轮到此为止(摘要请求已随 signal 取消)
     }
     // 私聊话题记忆(规矩第 7、8 条):只对 Agent 私聊,设置关掉就是原来的行为
     // 设置页的全局关闭是最终开关:会话 / Agent 层的 true 压不过它(Codex 12-19 #18)
     const topicMemoryGloballyOn = (): boolean => (globalCompactionLayer() as any)?.topicMemory !== false;
     const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory && topicMemoryGloballyOn();
+    // 回放时有后台摘要在途，轮内压缩前要看它落库了没有。
+    let summaryInFlight = lazyCheckpoints.has(sessionId);
+    const replayRevision = historyRevision(sessionId);
     const { messages: history, currentUserIndex, checkpointThrough, contextImages, topicReplay } = await hydrateHistory(
       sessionId, run.assistant_message_id || '', describeUserImages,
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
@@ -3106,6 +3150,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ])) || undefined;
       promptTools = resolvePromptTools(profile, gate as ToolContext);
     }
+    markSend('tools_ready');
     // 私聊主对话这一轮是不是只聊天和派活:契约段、尾部提示、插话与收尾的提醒都看这一个值。它只取决于会话设置和这一轮的来源,
     // 不逐轮变,进稳定前缀不打断缓存。
     const dmDelegates = directChatDelegates(gate, promptTools.tools);
@@ -3421,24 +3466,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // agent_config.enabledMcpServers(string[],缺省=全部已连接 server)做会话级过滤。
       // 取在门禁字段之前(11-06):MCP 缺省按需加载,下面拼「Additional Tools」目录时就要知道有哪些 MCP 工具。
       let mcpTools: Map<string, import('../mcp/toolBridge.js').LoadedMcpTool> | undefined;
-      if (deps().mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
+      const mcp = deps().mcp;
+      if (mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
         const enabledMcp = Array.isArray(agentConfig.enabledMcpServers) ? agentConfig.enabledMcpServers : undefined;
-        await deps().mcp!.reloadConfig?.();
-        const snapshot = deps().mcp!.toolsForRun(enabledMcp);
+        await mcp.waitForStartup?.(enabledMcp, ac.signal);
+        await mcp.reloadConfig?.();
+        const snapshot = mcp.toolsForRun(enabledMcp);
         if (snapshot.size) {
           mcpTools = snapshot;
           console.log(`[agent-core] run=${runId} mcp tools: ${[...snapshot.keys()].join(', ')}`);
         }
       }
 
-      // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。
-      // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
-      // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过:此前该开关无人读。
       // 同 MCP 取在门禁字段之前(11-06):目录 / defs / load_tools 的撞名判定要看同一份自定义工具名。
       let customTools: Map<string, LoadedCustomTool> | undefined;
-      if (!planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn) { // 分身不给自定义工具
+      if (customToolsLoad) {
         try {
-          const loaded = await loadCustomTools(appId, agentConfig);
+          const loaded = await customToolsLoad;
           if (loaded.length) {
             customTools = new Map(loaded.map((t) => [t.name, t]));
             console.log(`[agent-core] run=${runId} custom tools: ${loaded.map((t) => `${t.name}(${t.executor})`).join(', ')}`);
@@ -3655,6 +3699,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         tools: [...promptTools.tools.keys()].filter(name => name !== 'use_skill' || skillLoadout.enabledSkillIds.length) });
     }
     ctxMark('plan');
+    const historyStart = workingMessages.length;
     workingMessages.push(...history);
 
     // ── run 内压缩的检查点账本(09-15 自动压缩持久化)────────────────────────────
@@ -3767,6 +3812,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Append runtime context after the current user message. Keep durable snapshots
     // separate from revocable/transient inputs and leave original chat rows unchanged.
     const runtimeStart = workingMessages.length;
+    const makeTools = modeSpec ? modeToolFace(modeSpec).host : undefined;
+    const activeMake = makeForTools(input.make, makeTools);
     let tailUserIndex = -1;
     const appendToLastUserMessage = (text: string): void => {
       if (tailUserIndex < 0) {
@@ -3943,6 +3990,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      if (activeMake) appendToLastUserMessage(makeNote(activeMake, normalizeImageAttachments(input.attachments).length, makeTools));
       // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
       if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
         && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
@@ -4048,6 +4096,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           finalizedWithParked.set(finalizedId, { content: finalContent, reasoning: finalReasoning, toolCalls: [...allToolCalls], toolResults: [...allToolResults], displayFiles: files });
         }
       }
+      // Tools called from here on answer the newest of these messages, with the settings it was sent with.
+      if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);
       // The batch has already left the steer queue. Save every message before a
       // photo decoder can reject one, so later accepted messages remain recoverable.
@@ -4065,6 +4115,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
+        }
+        const made = m.machine ? undefined : makeForTools(m.make, makeTools);
+        if (made) {
+          const line = makeNote(made, originals.length, makeTools);
+          if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${line}`;
+          else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: line });
         }
         workingMessages.push(pushed);
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
@@ -4085,7 +4141,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       await publish(runId, 'turn_boundary', {
         finalizedAssistantId: finalizedId,
         finalizedContent,
-        userMessages: msgs.map((m) => ({ id: m.id, content: m.content })),
+        userMessages: msgs.map((m) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) })),
         newAssistantId: currentAssistantId,
       });
     };
@@ -4174,6 +4230,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
       videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
+      make: activeMake,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,
@@ -4832,16 +4889,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     };
 
-    // 直连(BYOK/订阅)模型不依赖 Forsion 云端:未登录时 getUserById 打云端会 401,曾把纯本地
-    // 对话整个打挂("brain /api/brain/users/me 401")。命中直连 → 云端用户探针失败降级为本地
-    // 桩用户(standalone 的 billing 本就 no-op,user 只喂 user.id/username);云端部署无
-    // hasDirectModel → 行为不变,用户不存在仍硬失败。
-    const isDirectModel = !!deps().brain.models.hasDirectModel?.(modelId);
-    let user = await getUserById(userId).catch((e) => { if (!isDirectModel) throw e; return null; });
-    if (!user) {
-      if (!isDirectModel) throw new LlmError(404, 'User not found');
-      user = { id: userId, username: 'local' };
-    }
+    // hasDirectModel also covers plugins. Only a resolved direct provider with local billing can skip the lookup.
+    let skippedLookup = false;
+    const billingUser = async () => {
+      const local = { id: userId, username: 'local' };
+      const direct = deps().brain.models.hasDirectModel?.(callModelId);
+      skippedLookup = deps().billing.localUserForDirectModels === true && model[DIRECT_MARK] === true && !!direct;
+      if (skippedLookup) return local;
+      const found = await getUserById(userId).catch((e) => { if (!direct) throw e; return null; });
+      if (found) return found;
+      if (!direct) throw new LlmError(404, 'User not found');
+      return local;
+    };
+    let user = await billingUser();
 
     const estCost = await calculateCost(modelId, estimateMessagesTokens(workingMessages), 500);
     const pre = await canConsumeTokenPoints(user.id, estCost);
@@ -4930,10 +4990,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         void publish(runId, 'status', { phase: 'compaction_skipped', reason: 'hook', iteration });
         return false;
       }
-      const measured = contextUsage.measured(workingMessages);
+      let measured = contextUsage.measured(workingMessages);
       // compactWorkingMessages splices only this detached candidate. Skip may resume the run
       // while an abort-ignoring provider finishes; it never receives the live array.
-      const candidate = workingMessages.slice();
+      let candidate = workingMessages.slice();
+      let reused: Checkpoint | undefined;
       // 私聊话题段先换回线性摘要:压出来的检查点要见过全部话题,不能只见过当前话题(话题记忆规矩第 3 条)
       swapTopicSegmentForLinear(candidate, topicReplay);
       return runCompactionOperation({
@@ -4943,16 +5004,45 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // Persist/forward start before the provider call, so reconnect also sees it.
           if (payload.phase === 'compacting') await drain(runId);
         },
-        prepare: async (signal): Promise<CompactWorkingResult> => compactionCfg.enabled
-          ? compactWorkingMessages(candidate, callModelId, appId, signal, {
+        prepare: async (signal): Promise<CompactWorkingResult> => {
+          if (!compactionCfg.enabled) return { ok: false, reason: 'llm compaction disabled' };
+          if (summaryInFlight) {
+            // 回放之后落库的后台摘要直接复用。没落库或读不到就照常压缩，不等它。
+            const latest = await readLatestSummary(sessionId, { preserveHistory: true }).catch(() => undefined);
+            signal.throwIfAborted();
+            if (latest && !latest.throughToolCallId && historyRevision(sessionId) === replayRevision
+              && latest.throughTimestamp > 0 && latest.throughTimestamp >= checkpoint.throughTs
+              && typeof latest.summary === 'string' && latest.summary.trim()) {
+              // 只替换回放时读到的整行，保留同毫秒的未覆盖行、本轮提问及运行中追加的消息。
+              const replayed = new Set(history);
+              const kept = candidate.filter(m => {
+                const src = messageSource(m);
+                return !src || !replayed.has(m) || src.id === input.userMessageId
+                  || rowCoverage({ id: src.id, timestamp: src.ts }, latest) !== 'covered';
+              });
+              const covered = candidate.length - kept.length;
+              if (covered || latest.throughTimestamp > checkpoint.throughTs) {
+                kept.splice(historyStart, checkpoint.throughTs && isSummaryMessage(kept[historyStart]) ? 1 : 0, summaryMessage(latest.summary));
+                candidate = kept;
+                reused = latest;
+                measured = undefined;
+                const tokens = contextUsage.estimate(candidate, toolsOverhead);
+                if ((reason === 'threshold' && tokens <= compactAt)
+                  || (reason === 'idle' && !idleCompactionDue(candidate, compactionCfg, tokens, Date.now(), input.userMessageId))) {
+                  return { ok: true, summary: latest.summary, summarizedCount: covered };
+                }
+              }
+            }
+          }
+          return compactWorkingMessages(candidate, callModelId, appId, signal, {
             beforeRequest: input.background === 'muse' && !museScheduledOnly
               ? async (model, signal) => (await import('./superQuota.js')).checkMuseSummary(model, signal)
               : undefined,
             settings: compactionCfg, runThinking: thinkingLevel, windowTokens: ctxWindowTokens, force: reason !== 'idle',
             overheadTokens: toolsOverhead,
             measuredTokens: reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured,
-          })
-          : { ok: false, reason: 'llm compaction disabled' },
+          });
+        },
         commit: async (cr): Promise<CompactionCommitResult> => {
           ac.signal.throwIfAborted();
           let changed = false;
@@ -4978,12 +5068,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
             return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;
           };
-          if (cr.ok && cr.summary) {
+          // 候选只在压缩成功时被改写。失败时它仍保有刚核实的摘要，机械裁剪也要从这份历史开始。
+          if (reused || (cr.ok && cr.summary)) {
             // Operation has atomically claimed commit; Skip now reports already_settled.
             workingMessages.splice(0, workingMessages.length, ...candidate);
             changed = true;
             contextUsage.invalidate();
-            const persisted = await recordBoundary(cr.summary, cr.boundary);
+            summaryInFlight = false;
+            if (reused) Object.assign(checkpoint, {
+              throughTs: reused.throughTimestamp, throughRowId: reused.throughMessageId, partial: false, peerIds: reused.throughPeerIds ?? [],
+            });
+          }
+          if (cr.ok && cr.summary) {
+            const persisted = reused && !cr.boundary ? true : await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
             // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
             // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
@@ -4994,11 +5091,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             }
           } else {
             const fell = mechanicalFallback(() => reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt);
-            if (fell) {
-              changed = true;
-              receipt = { phase: 'compacted', changed, ...fell };
-            }
-            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : 'context unchanged'}: ${cr.reason}`);
+            if (fell || changed) receipt = { phase: 'compacted', changed: true, ...fell };
+            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : changed ? 'using saved summary' : 'context unchanged'}: ${cr.reason}`);
           }
           const afterTokens = contextUsage.estimate(workingMessages, toolsOverhead);
           compactionGuard.record(afterTokens, ctxWindowTokens, workingMessages, compactAt);
@@ -5265,6 +5359,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             const {meterMuse}=await import('./superBudget.js');
             metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal,model,museScheduledOnly);
           }
+          markSend('request');
           res = await streamProviderCompletion({
             apiKey,
             baseUrl,
@@ -5279,7 +5374,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => { if (sampling.signal.aborted) return; if (d && !firstTextAt) firstTextAt = Date.now(); emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
+            onToken: (d) => {
+              if (sampling.signal.aborted) return;
+              if (d && !firstTextAt) { firstTextAt = Date.now(); if (!creationFollowUp) markSend('first_text'); }
+              emitted = turnStarted = true;
+              markFrame();
+              partialText += d;
+              if (creationFollowUp) return;
+              inflightText += d;
+              void publish(runId, 'token', { delta: d });
+            },
             onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
             onNotice: (n) => {
@@ -5309,6 +5413,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           heldSlot.release();
           slot = undefined;
           sampling.signal.throwIfAborted();
+          if (!firstTextAt && res.content && !creationFollowUp) markSend('first_text');
           firstResponseMs = firstTextAt ? Math.max(0, firstTextAt - attemptStart) : undefined;
           llmTiming = {
             llmMs: Date.now() - attemptStart,
@@ -5456,6 +5561,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (rs?.fallback && rs.fallback !== callModelId) {
               if (rs.ask) throw Object.assign(new LlmError((err as any).status || 429, `${(err as Error).message}${quotaAskSuffix(rs.fallback)}`), { resetsAt: until });
               if (await relayModel(rs.fallback, until)) {
+                if (skippedLookup) user = await billingUser();
                 // 历史是按原模型 hydrate 的:它签出的 providerItems(加密推理 / 原生条目)不能带给后备;之后的分步落库按后备的身份记
                 for (const m of workingMessages) if ((m as any).providerItems) delete (m as any).providerItems;
                 Object.assign(stepItemBinding, { apiModelId: apiModelId || callModelId, provider: model?.provider,
@@ -6387,8 +6493,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (pendingStop) judgeSignals.unshift(pendingStop);
     const runRemote = !!(remote || effectiveRemote({ runId }));
     if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
-    // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
-    // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
+    // 收尾任务独立于下一轮，是否需要等它由历史覆盖范围决定。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))

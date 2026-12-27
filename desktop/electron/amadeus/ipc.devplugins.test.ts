@@ -73,7 +73,7 @@ const DEV_MANIFEST = { id: 'demo', name: '开发中的插件', version: '0.1.0',
 
 async function boot(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  runtime = registerIpc(() => null) as unknown as typeof runtime
+  runtime = registerIpc(() => true, () => null) as unknown as typeof runtime
   stop = (runtime as unknown as { stopSync: () => Promise<void> }).stopSync
 }
 const list = (): Promise<ExternalPluginSource[]> => invoke('plugins:list') as Promise<ExternalPluginSource[]>

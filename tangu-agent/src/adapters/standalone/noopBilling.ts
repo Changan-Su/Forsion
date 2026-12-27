@@ -5,6 +5,7 @@ import type { BillingServices } from '../../seams/billing.js';
 
 export function createNoopBilling(): BillingServices {
   return {
+    localUserForDirectModels: true,
     canConsumeTokenPoints: async () => ({ ok: true }),
     consumeTokenPoints: async () => ({ ok: true }),
     calculateCost: async () => 0,

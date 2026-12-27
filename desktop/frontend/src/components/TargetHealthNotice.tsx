@@ -59,6 +59,13 @@ export function useComposerReady(sessionId?: string | null): boolean {
   return composerReady({ connState }, sessionId)
 }
 
+/** 本机托管引擎正在启动(还没连上,也没判失败):这时不能发,但可以先打字。崩溃 / 凭据被拒是 err,「我的电脑」和外部后端不算。 */
+export function useComposerStarting(sessionId?: string | null): boolean {
+  const home = useComposerRef(sessionId).kind === 'home'
+  const starting = useApp((s) => s.connState === 'idle' && (s.desktopConfig?.mode ?? s.desktopMode) === 'managed')
+  return home && starting
+}
+
 /** 没连上时输入框的禁用占位。缺省那句「先在设置里连接后端」只适合外部后端模式,其余两种情况各说各的:
  *  对着「我的电脑」→「等待那台连上」;对着本端且引擎由桌面托管 → 正在启动 / 没连上(用户没有要去连接的东西)。
  *  外部后端模式、网页和手机的本端、已连上 → undefined(调用方用它自己的占位)。 */

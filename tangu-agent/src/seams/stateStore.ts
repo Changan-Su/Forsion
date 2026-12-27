@@ -89,7 +89,8 @@ export interface PendingRunRow { id: string; session_id: string; status: string;
 export interface StateStore {
   /** Remote compaction storage. Local engines keep the SQL implementation in compaction.ts. */
   compaction?: {
-    latest(sessionId: string): Promise<import('../services/compaction.js').Checkpoint | null>;
+    /** A checkpoint lookup without a new replay must preserve the original history stamp and appended entries. */
+    latest(sessionId: string, opts?: { preserveHistory?: boolean }): Promise<import('../services/compaction.js').Checkpoint | null>;
     persist(sessionId: string, summary: string, through: import('../services/compaction.js').CheckpointThrough): Promise<boolean>;
     messageTimestamp(messageId: string): Promise<number>;
     messages(sessionId: string): Promise<RawMessageRow[]>;

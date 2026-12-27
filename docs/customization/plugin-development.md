@@ -123,7 +123,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 | 接口 | 读什么 | 副作用 | 沙箱 / 舞台 | 要托管引擎？ |
 |---|---|---|---|---|
-| `ctx.tangu.mountChat(el, { agent, folder, title })` | **引擎会话**，每个（插件, 工作目录绝对路径）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄只有 `quote()`（全应用共用的引用位）和 `prefill()`（草稿），发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
+| `ctx.tangu.mountChat(el, { agent, folder, title, mode, onSession })` | **引擎会话**，每个（插件, 工作目录绝对路径, 模式）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄能放引用 `quote()`（全应用共用的引用位）、填草稿 `prefill()`、另开一条 `renew()`，发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
 | `ctx.tangu.mountComposer` | Tangu 新对话输入区；`prefill` 只在新对话草稿为空时填 | 发送归宿主，`draft()` 只读 | 未核实 | 否 |
 | `ctx.tangu.startChat` | 宿主状态，开一个看得见的新对话；`send: true` 只对本插件播种的 Agent 生效，否则只填进输入框 | 改变用户眼前的主区；允许的 `send: true` 会把话发出去、**开始一轮运行** | `folder` 被丢（见上表） | 只有 `folder` 要 |
 | `ctx.ui.mountChatBox` | 关掉模型选择（`modelPicker: false`）后**照样订阅**宿主的默认模型和 Agent 名册，只是不用：拿到的模型是 `options.modelId ?? ''`。`@` 页面提及读库里的页名 | 无；`onSubmit` 归插件 | 有 DOM 就能用 | 否 |
@@ -473,7 +473,7 @@ View 内需要输入框和模型选择时，使用 `ctx.ui.mountChatBox`；它�
 
 选中一段文字要「问 Tangu」时，先调 `ctx.tangu.askInChat(text)`（2026-11-15 起）：引文挂进原生侧栏对话（和笔记划线「问 Tangu」同一个面板）的输入框上方，不发送、不动草稿；出处自己拼在末尾，库里的文件写成 `[[路径]]`（可带 `#page=N`）。返回 `false` 表示这个窗口没有侧栏对话（独立窗、Mini、浮窗），这时再退回 `file.extendView` + `mountChat` 或复制到剪贴板。旧宿主没有这个方法：`ctx.tangu?.askInChat?.(text)`。
 
-View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。
+View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹（和 `mode`）的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。对话只许用你自己的一个模式时，给 `mode`，见 [聊天模式](./chat-modes.md)。
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区时（主页就是这么用的），使用 `ctx.tangu.mountComposer`：宿主把主页那一整块新对话输入区挂进来（附件、模式、项目、运行位置、语音、通话都在），用户按发送后由宿主建会话、切到 Tangu 并发出，插件只能读到草稿（`draft()`），改不了要发的内容。插件可以往空着的输入框里填一句并聚焦（`prefill(text)`，2026-11-09 起），已经写了一半的草稿原样留着，回车仍由用户按。
 
@@ -2296,7 +2296,7 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 
 ### 共享账号
 
-桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。
+桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。`login()` 返回不等于登录成功：桌面上用户关掉登录框也会正常返回，手机上登录框一打开就返回；被另一次登录、切换账号或退出顶掉时会抛错。账号真的变了由 `subscribe` 通知，到那时再用 `status()` 读新状态。
 
 桌面的 `request` 走主进程代发,有几条限制:请求体只收 JSON 字符串(FormData 和 Blob 直接报错,大文件用预签名地址),响应体只有 JSON,自定义请求头不带过去,单次最长 120 秒,DELETE 不带请求体;`abort` 立刻拒绝,但已经发出的请求会跑完,结果丢弃。桌面的 `status()` 没有 `userId`。路径一律相对 `/api`。
 

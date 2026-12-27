@@ -282,7 +282,7 @@ async function mountPhoneGuideHarness(el: HTMLElement): Promise<void> {
 
   if (pgMode === 'welcome') {
     const { mountSignInWelcome } = await import('./signInWelcome')
-    mountSignInWelcome({ el, returning: q.has('returning'), onSignIn: async () => { pg.signIn++ } })
+    mountSignInWelcome({ el, returning: q.has('returning'), auto: q.has('returning'), onSignIn: async () => { pg.signIn++ } })
     return
   }
 

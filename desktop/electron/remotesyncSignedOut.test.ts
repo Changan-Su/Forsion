@@ -80,7 +80,7 @@ async function bootWith(entrySyncRoot: string | null, where: 'A' | 'B' | 'legacy
   if (where === 'top') { stored.entrySync = entrySync; stored.legacyCloudState = { entrySync: [{ vaultRoot: join(env.root, 'Elsewhere'), cloudName: 'E', entries: [] }] } }
   writeFileSync(join(env.root, 'userData', 'amadeus-config.json'), JSON.stringify(stored))
   const ipc = await import('./remotesyncIpc')
-  ipc.registerRemoteSync()
+  ipc.registerRemoteSync(() => true)
   ipc.legacyRemoteSync.extendLoaded(false)
 }
 
