@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findSensitive, maskPayload, restoreText, restoreArgs, createStreamRestorer, withOutboundMasking, placeholderFor, allowValue, removeAllow, readAllowList, allowHash, maskSpans, readMaskLog, DEFAULT_MASK_SETTINGS, MASKING_FAILED, MASK_SCAN_CACHE_MAX_ENTRIES, MASK_SCAN_CACHE_MAX_BYTES, maskScanCacheStats, resetMaskScanCacheForTests, type MaskSettings } from './outboundMask.js';
+import { findSensitive, maskPayload, restoreText, restoreArgs, createStreamRestorer, createToolCallDeltaRestorer, withOutboundMasking, placeholderFor, allowValue, removeAllow, readAllowList, allowHash, maskSpans, readMaskLog, DEFAULT_MASK_SETTINGS, MASKING_FAILED, MASK_SCAN_CACHE_MAX_ENTRIES, MASK_SCAN_CACHE_MAX_BYTES, maskScanCacheStats, resetMaskScanCacheForTests, type MaskSettings } from './outboundMask.js';
 import { LlmError } from '../core/types.js';
 import type { LlmBrain, StreamOpts } from '../seams/cloudBrain.js';
 import { ENGINE_PAYLOAD_MARKS, SESSION_MARK } from './openaiCompat.js';
@@ -11,6 +11,39 @@ const KEY = 'sk-proj-7fQm2Lx9KpV3nR8sT1wY6bZc4dHj0aEu';
 const PW = 'Xk9vQ2mLp7Rt';
 const ENV = `DATABASE_URL=postgres://app:${PW}@db.internal:5432/app\nOPENAI_API_KEY=${KEY}\nONCALL=ops-oncall@forsion-demo.net\nLOG_LEVEL=debug`;
 const ON: MaskSettings = DEFAULT_MASK_SETTINGS;
+
+type ToolDeltaFixture = { id: string; name: string; argsLen: number; args?: string; argsDelta?: string };
+const legacyToolHoldFrom = (buf: string): number => {
+  const from = Math.max(0, buf.length - 44);
+  for (let i = buf.indexOf('{', from); i >= 0; i = buf.indexOf('{', i + 1)) {
+    if (/^\{\{?\s{0,2}[A-Za-z0-9_]*\s{0,2}\}?$/.test(buf.slice(i))) return i;
+  }
+  return buf.length;
+};
+const legacyJsonEsc = (v: string) => JSON.stringify(v).slice(1, -1);
+// The pre-change callback implementation stays here as the byte-for-byte oracle for the stream cases below.
+const legacyToolCallDeltas = (frames: ToolDeltaFixture[], map: Map<string, string>): ToolDeltaFixture[] => {
+  const argsSeen = new Map<string, string>();
+  const argsRaw = new Map<string, string>();
+  return frames.map((info) => {
+    const raw = typeof info.args === 'string' ? info.args : (argsRaw.get(info.id) ?? '') + (info.argsDelta ?? '');
+    argsRaw.set(info.id, raw);
+    const full = restoreText(raw.slice(0, legacyToolHoldFrom(raw)), map, legacyJsonEsc);
+    const prev = argsSeen.get(info.id) ?? '';
+    argsSeen.set(info.id, full);
+    return { ...info, args: full, argsLen: full.length, argsDelta: full.startsWith(prev) ? full.slice(prev.length) : full };
+  });
+};
+const splitToolText = (text: string, sizes: number[], id = 'call-1', name = 'Notes'): ToolDeltaFixture[] => {
+  const out: ToolDeltaFixture[] = [];
+  let at = 0;
+  for (let i = 0; at < text.length; i++) {
+    const size = Math.min(sizes[i % sizes.length], text.length - at);
+    out.push({ id, name, argsLen: 0, argsDelta: text.slice(at, at + size) });
+    at += size;
+  }
+  return out;
+};
 
 // This reference implementation is kept in the test as a byte-for-byte behavior oracle.
 // It deliberately has its own known-value table so the comparison does not share the new cache or state.
@@ -271,6 +304,106 @@ describe('maskPayload / restore', () => {
     const s = createStreamRestorer(map);
     const out = ['export K={', '{API_KE', 'Y_abcd', 'efgh}} done {not one'].map((d) => s.push(d)).join('') + s.flush();
     expect(out).toBe(`export K=${KEY} done {not one`);
+  });
+});
+
+describe('streaming tool argument restoration', () => {
+  const project = (value: ToolDeltaFixture) => ({ id: value.id, name: value.name, args: value.args, argsLen: value.argsLen, argsDelta: value.argsDelta });
+  const compare = (frames: ToolDeltaFixture[], map: Map<string, string>) => {
+    const expected = legacyToolCallDeltas(frames, map);
+    const restore = createToolCallDeltaRestorer(map);
+    const actual = frames.map((frame) => ({ ...frame, ...restore(frame) }));
+    expect(actual.map(project)).toEqual(expected.map(project));
+  };
+
+  it('keeps every callback field byte-for-byte equal to the old implementation', () => {
+    const escaped = 'Value"' + 'with\\slash\nand newline9';
+    const ph = placeholderFor('API_KEY', KEY);
+    const escapedPh = placeholderFor('SECRET', escaped);
+    const map = new Map([[ph, KEY], [escapedPh, escaped]]);
+    const argsText = JSON.stringify({ command: `echo ${ph}`, note: escapedPh });
+    const first = JSON.stringify({ command: `echo ${ph}` });
+    const second = JSON.stringify({ command: `printf ${escapedPh}` });
+    const cumulativeParts = splitToolText(argsText, [2, 9, 1, 17]);
+    let cumulativeAt = 0;
+    const cumulative = cumulativeParts.map((part) => {
+      cumulativeAt += part.argsDelta!.length;
+      return { ...part, args: argsText.slice(0, cumulativeAt) };
+    });
+    const prefix = '{"command":"';
+    const splitAt = prefix.length + Math.floor(ph.length / 2);
+    const crossFrame = [
+      { id: 'cross', name: 'Notes', argsLen: 0, argsDelta: argsText.slice(0, splitAt) },
+      { id: 'cross', name: 'Notes', argsLen: 0, argsDelta: argsText.slice(splitAt) },
+    ];
+    const a = splitToolText(JSON.stringify({ a: ph }), [1, 4], 'notes', 'Notes');
+    const b = splitToolText(JSON.stringify({ b: escapedPh }), [3, 2, 8], 'work', 'Work');
+    const interleaved: ToolDeltaFixture[] = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if (a[i]) interleaved.push(a[i]);
+      if (b[i]) interleaved.push(b[i]);
+    }
+    let seed = 7;
+    const randomSizes = Array.from({ length: 32 }, () => {
+      seed = (seed * 31 + 17) % 97;
+      return seed % 19 + 1;
+    });
+    const cases: ToolDeltaFixture[][] = [
+      splitToolText(argsText, [1]),
+      splitToolText(argsText, randomSizes),
+      crossFrame,
+      cumulative,
+      splitToolText(argsText, [5, 7, 11]),
+      [
+        { id: 'rewrite', name: 'Notes', argsLen: 0, args: first, argsDelta: first },
+        { id: 'rewrite', name: 'Notes', argsLen: 0, args: second, argsDelta: second },
+      ],
+      interleaved,
+    ];
+    for (const frames of cases) compare(frames, map);
+    compare(splitToolText('{"command":"plain text"}', [1, 5, 2]), new Map());
+  });
+
+  it('only passes newly completed raw argument characters to restoration', () => {
+    const ph = placeholderFor('API_KEY', KEY);
+    const map = new Map([[ph, KEY]]);
+    const size = 60 * 1024;
+    const argsText = 'x'.repeat(size - ph.length) + ph;
+    let restoredChars = 0;
+    const restore = createToolCallDeltaRestorer(map, (part) => {
+      restoredChars += part.length;
+      return restoreText(part, map, (value) => JSON.stringify(value).slice(1, -1));
+    });
+    let at = 0;
+    let last: ReturnType<typeof restore> | undefined;
+    for (let i = 0; i < 10_000; i++) {
+      const remaining = argsText.length - at;
+      const sizeForFrame = i === 9_999 ? remaining : Math.ceil(remaining / (10_000 - i));
+      last = restore({ id: 'long', argsDelta: argsText.slice(at, at + sizeForFrame) });
+      at += sizeForFrame;
+    }
+    expect(at).toBe(argsText.length);
+    expect(last?.argsLen).toBe(last?.args.length);
+    expect(restoredChars).toBeLessThanOrEqual(argsText.length * 2);
+  });
+
+  it('leaves tool callback frames untouched when the mapping table is empty', async () => {
+    const frames: ToolDeltaFixture[] = [
+      { id: 'plain', name: 'Notes', argsLen: 2, argsDelta: '{"' },
+      { id: 'plain', name: 'Notes', argsLen: 8, args: '{"x":1}', argsDelta: 'x":1}' },
+    ];
+    const seen: ToolDeltaFixture[] = [];
+    const llm = {
+      streamProviderCompletion: async (opts: StreamOpts) => {
+        for (const frame of frames) opts.onToolCallDelta?.(frame as any);
+        return { content: '', reasoning: '', toolCalls: [], usage: { prompt_tokens: 0, completion_tokens: 0 } };
+      },
+    } as unknown as LlmBrain;
+    await withOutboundMasking(llm, () => ON).streamProviderCompletion({
+      apiKey: '', baseUrl: '', payload: { messages: [{ role: 'user', content: 'plain text' }] },
+      onToolCallDelta: (frame) => seen.push(frame),
+    });
+    expect(seen).toEqual(frames);
   });
 });
 
