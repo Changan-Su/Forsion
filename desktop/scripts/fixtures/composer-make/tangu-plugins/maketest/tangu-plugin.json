@@ -1,0 +1,84 @@
+{
+  "id": "maketest",
+  "apiVersion": 1,
+  "name": "Make test",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "Test fixture for the composer settings row.",
+  "modes": [
+    {
+      "id": "make",
+      "name": {
+        "zh": "创作台架",
+        "en": "Make bench"
+      },
+      "run": {
+        "contract": "modes/make.md",
+        "tools": {
+          "host": [
+            "read_file",
+            "list_dir",
+            "ask_user",
+            "generate_image",
+            "edit_image",
+            "generate_video"
+          ],
+          "own": []
+        },
+        "memory": {
+          "persona": "agent",
+          "read": [
+            "agent"
+          ],
+          "write": "agent"
+        },
+        "approvalCeiling": "auto-edit",
+        "entry": [
+          "local"
+        ],
+        "facing": [
+          "project",
+          "none"
+        ],
+        "kind": "fact"
+      }
+    },
+    {
+      "id": "plain",
+      "name": {
+        "zh": "普通台架",
+        "en": "Plain bench"
+      },
+      "run": {
+        "contract": "modes/make.md",
+        "tools": {
+          "host": [
+            "read_file",
+            "list_dir",
+            "ask_user",
+            "generate_image",
+            "edit_image",
+            "generate_video"
+          ],
+          "own": []
+        },
+        "memory": {
+          "persona": "agent",
+          "read": [
+            "agent"
+          ],
+          "write": "agent"
+        },
+        "approvalCeiling": "auto-edit",
+        "entry": [
+          "local"
+        ],
+        "facing": [
+          "project",
+          "none"
+        ],
+        "kind": "fact"
+      }
+    }
+  ]
+}

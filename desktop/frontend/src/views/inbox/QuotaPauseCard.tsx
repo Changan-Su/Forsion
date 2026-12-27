@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from 'react'
 import { CardTop, ChoiceRows } from '../../components/ChoiceRows'
-import { backText, openMuseModelMenu, owedText, triedText, useQuotaTry, type QuotaPauseView } from '../../components/museQuotaPause'
+import { backText, openAutomationModel, openMuseModelMenu, owedText, triedText, useQuotaTry, type QuotaPauseView } from '../../components/museQuotaPause'
 import { formatDateTime } from '../../format/time'
 import { registerMessages, useI18n } from '../../i18n'
 import { getMuseQuotaPause } from '../../services/backendService'
@@ -56,8 +56,9 @@ export function QuotaPauseCard({ id, onNavigate }: { id: string; onNavigate?: ()
         <CardTop kind={kind} why={why} whyAttrs={waiting ? { className: 'ibx-approval-wait' } : undefined} />
         {lines.filter(Boolean).map((line) => <div key={line} className="ibx-approval-meta">{line}</div>)}
         {phase === 'stopped' && <ChoiceRows className="t2-taskcard-choices" busy={trying} choices={[
-          { id: 'quota-model', label: t('quotaPause.change'), hint: t(`quotaPause.changeHint.${pause.chatgpt ? 'chatgpt' : 'other'}`), onPick: () => { openMuseModelMenu(); onNavigate?.() } },
-          { id: 'quota-try', label: t(trying ? 'quotaPause.trying' : 'quotaPause.try'), hint: trying ? undefined : t('quotaPause.tryHint'), onPick: tryNow },
+          { id: 'quota-model', label: t('quotaPause.change'), hint: t(`quotaPause.changeHint.${pause.automationOnly ? 'automation' : pause.chatgpt ? 'chatgpt' : 'other'}`), onPick: () => { (pause.automationOnly ? openAutomationModel : openMuseModelMenu)(); onNavigate?.() } },
+          // 「试一次」叫醒的是卜算子:只有自动化停着时没有可叫醒的
+          ...(pause.automationOnly ? [] : [{ id: 'quota-try', label: t(trying ? 'quotaPause.trying' : 'quotaPause.try'), hint: trying ? undefined : t('quotaPause.tryHint'), onPick: tryNow }]),
         ]} />}
         {result?.sessionId && <ChoiceRows className="t2-taskcard-choices" choices={[{ id: 'quota-open', label: t('quotaCard.open'), onPick: () => { openSession(result.sessionId); onNavigate?.() } }]} />}
       </div>

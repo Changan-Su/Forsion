@@ -16,7 +16,7 @@ import { attachCopyButton, attachSourceButton, revealSource } from './sourceTogg
 import { editorFocusKey, editorFocused } from './editorFocus'
 import { registerMessages, translate } from '../../../i18n'
 import { mathDollarInput, mathPairBackspace, mathBracketInput, mathBracketBackspace } from './mathTyping'
-import { clearPreviewPress, dragPreviewEdge, inlinePreviewCaret, inlinePreviewEdgeClick, inlinePreviewEdgeKeyDown, rememberPreviewEdge } from './inlinePreviewCaret'
+import { clearPreviewPress, dragPreviewEdge, inlinePreviewCaret, inlinePreviewEdgeClick, inlinePreviewEdgeKeyDown, previewLineStartKeyDown, rememberPreviewEdge } from './inlinePreviewCaret'
 import { mathSourceHighlights } from './mathSourceHighlight'
 import { UI_ZOOM_EVENT } from '../../lib/clampMenu'
 
@@ -1097,7 +1097,7 @@ export function mathLivePreviewPlugin() {
         state: { init: () => null, apply: localMathEdit },
         props: {
           handleTextInput: (view, from, to, text) => mathDollarInput(view, from, to, text) || mathBracketInput(view, from, to, text),
-          handleKeyDown: (view, event) => mathPairBackspace(view, event) || mathBracketBackspace(view, event) || inlinePreviewEdgeKeyDown(view, event),
+          handleKeyDown: (view, event) => mathPairBackspace(view, event) || mathBracketBackspace(view, event) || inlinePreviewEdgeKeyDown(view, event) || previewLineStartKeyDown(view, event),
           handleDOMEvents: { mousedown: rememberPreviewEdge },
           createSelectionBetween: (view, _anchor, head) => dragPreviewEdge(view, head),
           handleClick: (view, _pos, event) => inlinePreviewEdgeClick(view, event),

@@ -34,6 +34,7 @@ import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { isSummaryInputOverflow, learnFromUpstreamError, parseContextLimit } from './contextWindowStore.js';
 import { NO_VISION_NOTE } from './visionService.js';
 import { TOOL_IMAGE_DESCRIPTION_FAILED } from './toolImages.js';
+import { isPhoneTool, withoutPhoneScreen } from './phoneScreenText.js';
 import type { ChatMessage, LlmError, ThinkingLevel } from '../core/types.js';
 
 // 结构化交接(借 pi 的 checkpoint schema + Codex 的 handoff 框架):压缩摘要的消费者是「接手续做的
@@ -519,7 +520,10 @@ function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, trim?: ToolTri
       prevSummary = defang(prev.stripped.trim());
       continue;
     }
-    const raw = textOf(m.content).trim();
+    // 摘要和派生会话的种子都会落库:手机屏幕文字与截图转写先换占位。用户自己写的话不动。
+    const full = textOf(m.content).trim();
+    const calledTool = m.role === 'tool' ? callNames.get(String(m.tool_call_id ?? '')) : undefined;
+    const raw = (m.role === 'tool' && (calledTool === undefined || isPhoneTool(calledTool))) || (m.role === 'user' && TOOL_IMAGES_UNTRUSTED_OPENINGS.some((o) => full.startsWith(o))) ? withoutPhoneScreen(full) : full;
     const text = defang(raw);
     if (m.role === 'user') {
       // 引擎补的「你看不到图」说明只对当前这个 run、当前这个主模型成立。转写进去会标成 [User],摘要落 session_summaries

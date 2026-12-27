@@ -1,3 +1,8 @@
+---
+title: 笔记阅读渲染器
+description: 用 ctx.registerNoteRenderer 自定义 Amadeus 的笔记阅读界面，编辑和保存仍由宿主负责。
+---
+
 # 笔记阅读渲染器
 
 `ctx.registerNoteRenderer` 替换 Amadeus 的阅读表面，编辑器与写盘仍由宿主持有。支持桌面、Web 和手机；旧宿主请用可选链探测。阅读模式与锁定页面独立，入口在笔记 View 的头行；手机从更多菜单进入，再从顶部返回编辑。

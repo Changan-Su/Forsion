@@ -8,7 +8,7 @@ import { setProtection } from './superCenter.js';
 import { userCalendarEntries, LOADOUT_REVIEW_PROMPT } from './muse.js';
 import type { ScheduleEntry } from './agentSchedule.js';
 import { admitMuse } from './superBudget.js';
-import { admissionPass, allowed, parseBalance, restriction, sourceOf, unchanged } from './superQuota.js';
+import { hostedQuota, admissionPass, allowed, parseBalance, restriction, sourceOf, unchanged } from './superQuota.js';
 import { DIRECT_MARK } from '../llm/openaiCompat.js';
 
 const account = {
@@ -27,13 +27,32 @@ const balance = (change = {}, main = {}) => parseBalance({ ...account, ...main, 
 describe('Super Agent quota protection', () => {
   it('uses actual remaining, handles unlimited, zero, unknown, below one percent, and ignores used percentages', () => {
     expect(balance().main).toEqual({ daily: 65, weekly: 40 });
-    expect(balance({ dailyLimit: -1, weeklyLimit: 0 }).background).toEqual({ daily: 'unlimited', weekly: 0 });
+    expect(balance({ dailyLimit: -1, weeklyLimit: 0 }).background).toEqual({ daily: 'unlimited', weekly: 0, none: true });
     expect(balance({ dailyRemaining: undefined, weeklyRemaining: 0.2 }).background).toEqual({
       daily: null,
       weekly: 0.2,
     });
     expect(parseBalance({}, 1)).toBeUndefined();
     expect(parseBalance({ background: { modelId: false } }, 1)).toBeUndefined();
+  });
+  it('hostedQuota: which bucket pays, whether it is used up and when it resets (Beijing midnight)', () => {
+    const at = Date.parse('2026-12-24T03:00:00Z');
+    const q = (change = {}, main = {}) => parseBalance({ ...account, ...main, weeklyResetAt: '2026-12-28', background: { ...bg, ...change } }, at);
+    const id = q()!.backgroundId!;
+    const weekly = Date.parse('2026-12-27T16:00:00Z');
+    expect(hostedQuota(q(), id, true)).toMatchObject({ background: true, out: false, resetAt: null });
+    expect(hostedQuota(q({ weeklyRemaining: 0 }), id, true)).toEqual({ background: true, out: true, period: 'weekly', resetAt: weekly });
+    expect(hostedQuota(q({ dailyRemaining: 0 }), id, true)).toEqual({ background: true, out: true, period: 'daily', resetAt: Date.parse('2026-12-24T16:00:00Z') });
+    // 同一个模型不带后台标签 / 别的模型带着后台标签:都扣 AI 额度
+    expect(hostedQuota(q({ weeklyRemaining: 0 }), id, false)).toMatchObject({ background: false, out: false });
+    expect(hostedQuota(q({ weeklyRemaining: 0 }), 'other', true)).toMatchObject({ background: false, out: false });
+    // 「用完后改用 AI 额度继续」:两份都空才算用完
+    expect(hostedQuota(q({ weeklyRemaining: 0, autoMain: true }), id, true)).toMatchObject({ out: false });
+    expect(hostedQuota(q({ weeklyRemaining: 0, autoMain: true }, { dailyRemaining: 0 }), id, true)).toMatchObject({ out: true, resetAt: Date.parse('2026-12-24T16:00:00Z') });
+    // 份额是 0:重置日过了也不会有,不报时刻;读不懂 = 不知道
+    expect(hostedQuota(q({ weeklyLimit: 0, weeklyRemaining: 0 }), id, true)).toMatchObject({ out: true, resetAt: null });
+    expect(hostedQuota(q({ dailyRemaining: undefined }), id, true)).toBeUndefined();
+    expect(hostedQuota(undefined, id, true)).toBeUndefined();
   });
   it('stops at either threshold and requires both periods to have recovered', () => {
     for (const daily of [100, 10, 20])

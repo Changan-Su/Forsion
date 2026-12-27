@@ -5,7 +5,7 @@
  *
  * 夹具:临时 HOME 里放一份中性的 Dashboard 主页文件 + 本机默认项(没登录不会自动建),托管模式起本机引擎。
  * 场景与判据(任何一条不过 = 退出码 1):
- *   A  渲染层重载(引擎已起):开屏撤掉后,主区不出现「homeWs 在、grid / 占位 / 经典主页都不在」的帧(下称空帧)
+ *   A  渲染层重载(引擎已起):开屏撤掉后,主区不出现「homeWs 在、grid / 占位都不在」的帧(下称空帧)
  *   B  从 Tangu 切回主页 ×3:点主页后无空帧
  *   D  主页文件请求人为 +300ms,先确认当前是 Dashboard 主页(grid 在),再切回主页 ×2:无空帧
  *   C1 冷启动(先删掉本机缓存):无空帧(引擎没好时画占位),grid 出现后不再消失
@@ -86,19 +86,17 @@ const SAMPLER = () => {
     const ws = vis('.home-workspace')
     const grid = vis('.home-grid')
     const ph = vis('.home-skeleton')
-    const classic = vis('.hp-root')
     const alert = !!content?.querySelector('[role=alert]')
     return [
       splash ? 'SPLASH' : '-',
       vis('.wb-dockview, .dv-groupview') ? 'shell' : '-',
       ws ? 'homeWs' : '-',
       ph ? 'PH' : '-',
-      classic ? 'classicHome' : '-',
       grid ? 'grid' : '-',
       'cards=' + document.querySelectorAll('.dash3-card').length,
       'txt=' + (content ? (content.textContent || '').length : -1),
       'scope=' + (document.querySelector('.home-grid')?.getAttribute('data-home-scope') || '-'),
-      !splash && ws && !grid && !ph && !classic && !alert ? 'BLANK' : '',
+      !splash && ws && !grid && !ph && !alert ? 'BLANK' : '',
     ].join(' ').trim()
   }
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) ht.long.push([Math.round(e.startTime), Math.round(e.duration)]) }).observe({ entryTypes: ['longtask'] }) } catch {}

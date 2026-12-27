@@ -6,6 +6,7 @@
  * 同样能折叠、拖动排序,收起状态和顺序由宿主按卡片记住。卡片按注册顺序排在 Agent Desk 前面。
  * 每个会话的摘要栏各挂一份:换会话 = 卸载重挂(mount 拿到的 sessionId 不会变);同屏两个聊天面板就挂两份。
  */
+export { motionSurface } from './pluginMotion' // 挂载前标成插件界面;Tangu 界面只经这里拿
 import { create } from 'zustand'
 
 export interface SummaryCardHost {

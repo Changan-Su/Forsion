@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { messageIsVisible, trackChatReadReceipt } from './chatReadReceipt'
+import '../../tangu/store/standalone'
 import { useApp } from '../../stores/appStore'
 import { useAttention } from '../../stores/attentionStore'
 let viewport: HTMLDivElement, message: HTMLDivElement
@@ -74,5 +75,56 @@ it('a visible ordinary reply cannot acknowledge an unseen proactive message with
   const off = trackChatReadReceipt(viewport, 's')
   await vi.advanceTimersByTimeAsync(750)
   expect(read).not.toHaveBeenCalled()
+  off()
+})
+
+it('失败那一行看得见才清任务的失败未读', async () => {
+  useAttention.setState({ dm: {} })
+  useApp.setState({ sessions: [{ id: 'task', last_failure: { kind: 'other', error: 'error' } }],
+    unread: new Set(['task', 'other']), messagesBySession: { task: [{ id: 'm1', role: 'assistant' }, { id: 'last', role: 'assistant', status: 'error' }] } } as any)
+  const off = trackChatReadReceipt(viewport, 'task')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(useApp.getState().unread.has('task')).toBe(true)
+  message.id = 'tocmsg-last'
+  vi.mocked(document.hasFocus).mockReturnValue(false)
+  await vi.advanceTimersByTimeAsync(750)
+  expect(useApp.getState().unread.has('task')).toBe(true)
+  vi.mocked(document.hasFocus).mockReturnValue(true)
+  window.dispatchEvent(new Event('focus'))
+  expect(useApp.getState().unread).toEqual(new Set(['other']))
+  off()
+})
+
+it('历史还停在上一轮的回答时不清新的失败', async () => {
+  useAttention.setState({ dm: {} })
+  useApp.setState({ sessions: [{ id: 'task', last_failure: { kind: 'other', error: 'error' } }],
+    unread: new Set(['task']), messagesBySession: { task: [{ id: 'm1', role: 'assistant', status: 'done' }] } } as any)
+  const off = trackChatReadReceipt(viewport, 'task')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(useApp.getState().unread.has('task')).toBe(true)
+  off()
+})
+
+it.each([{ soloAgentSlug: 'agent' }, { soloEngineId: 'engine' }])('私聊失败沿用私聊回执 %o', async agent_config => {
+  useAttention.setState({ dm: {} })
+  useApp.setState({ sessions: [{ id: 'chat', agent_config, last_failure: { kind: 'other', error: 'error' } }],
+    unread: new Set(['chat']), messagesBySession: { chat: [{ id: 'm1', role: 'assistant', status: 'error' }] } } as any)
+  const off = trackChatReadReceipt(viewport, 'chat')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(useApp.getState().unread.has('chat')).toBe(true)
+  off()
+})
+
+it('任务问句按实际消息确认，别的助手消息可见不算', async () => {
+  const read = vi.spyOn(useAttention.getState(), 'markRead').mockImplementation(() => {})
+  useAttention.setState({ dm: {} })
+  useApp.setState({ sessions: [{ id: 'task', awaiting_user: true, last_question: { id: 'q' } }],
+    messagesBySession: { task: [{ id: 'q', role: 'assistant' }, { id: 'm1', role: 'assistant' }] } } as any)
+  const off = trackChatReadReceipt(viewport, 'task')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(read).not.toHaveBeenCalled()
+  message.id = 'tocmsg-q'
+  await vi.advanceTimersByTimeAsync(750)
+  expect(read).toHaveBeenCalledExactlyOnceWith('task', 'q')
   off()
 })

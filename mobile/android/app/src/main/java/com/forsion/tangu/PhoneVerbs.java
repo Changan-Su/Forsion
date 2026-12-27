@@ -129,11 +129,14 @@ final class PhoneVerbs {
         final String runId;
         final String ackId;
         final String body;
+        /** 引擎写进 body 的对话号;缺失 / 不是非空字符串 → null(只有屏幕操作要它,在 uiOp 里拒)。 */
+        final String sessionId;
         final String op;
         final JSONObject args;
 
-        Command(String runId, String ackId, String body, String op, JSONObject args) {
+        Command(String runId, String ackId, String body, String sessionId, String op, JSONObject args) {
             this.runId = runId;
+            this.sessionId = sessionId;
             this.ackId = ackId;
             this.body = body;
             this.op = op;
@@ -162,7 +165,9 @@ final class PhoneVerbs {
             Object args = o.opt("args");
             if (args == null || args == JSONObject.NULL) args = new JSONObject();
             if (!(args instanceof JSONObject)) return null;
-            return new Command(runId, ackId, body, (String) op, (JSONObject) args);
+            Object sid = o.opt("sessionId");
+            String sessionId = sid instanceof String && !((String) sid).isEmpty() ? (String) sid : null;
+            return new Command(runId, ackId, body, sessionId, (String) op, (JSONObject) args);
         } catch (JSONException e) {
             return null;
         }
@@ -641,13 +646,14 @@ final class PhoneVerbs {
     }
 
     /**
-     * T2 租约的**账号键**(契约 §9.5 / §9.7):伴随包的租约认它,另一个账号的第一条 T2 op 一定重新弹同意。
-     * 取当前登录 token 的域分离 sha256,截 32 位 hex —— 伴随包永不见 token 本身(它不联网、不持 token,§9.1)。
-     * 没登录 → null(调用方 fail closed)。token 续期换新也会换键,与 HandsClient 的 tokenWatch 撤租约同一口径。
+     * T2 租约的**授权键**(契约 §9.5 / §9.7):伴随包的租约认它,另一个账号、另一个对话的第一条 T2 op 一定重新弹同意。
+     * 本机引擎与云端各存各的对话,同一个对话号在两边算两个对话。取「登录 token + 哪台引擎 + 对话号」的域分离 sha256,截 32 位 hex —— 伴随包永不见 token 本身(它不联网、不持 token,§9.1)。
+     * 没登录 / 没有对话号 → null(调用方 fail closed)。token 续期换新也会换键,与 HandsClient 的 tokenWatch 撤租约同一口径。
      */
-    static String leaseKey(String token) {
-        if (token == null || token.isEmpty()) return null;
-        return sha256Hex("forsion-hands-lease-v1\n" + token).substring(0, 32);
+    static String leaseKey(String token, boolean local, String sessionId) {
+        if (token == null || token.isEmpty() || sessionId == null || sessionId.isEmpty()) return null;
+        // 先各自摘要再拼:两段都是定长,token 与对话号的边界不会混。
+        return sha256Hex("forsion-hands-lease-v2\n" + sha256Hex(token) + "\n" + (local ? "local" : "cloud") + "\n" + sha256Hex(sessionId)).substring(0, 32);
     }
 
     /**
