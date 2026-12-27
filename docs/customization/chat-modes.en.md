@@ -92,6 +92,7 @@ ctx.tangu?.registerChatMode?.({
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
     // side: { view: 'bench' },                   // open one of your views on the right when a chat is entered, see below
+    // desk: { canvas: true, storyboard: 'bench' }, // put this chat's works on Agent Desk, see below
   },
   empty: { card: 'plugin:forsion-study:start' },
   terms: async (sessionId) => [{ term: 'Light reactions', def: 'Learning · next 12-24' }],
@@ -106,7 +107,11 @@ ctx.tangu?.registerChatMode?.({
 
 - `composer.ticket`: where video cards that have not been filmed sit. Leave it out and they are at the end of the chat. `'above'` puts them above the input box. `'view'` says your view has a place for them: while it is on screen and shows a card of this chat with `ctx.media.mountVideo`, the cards are not repeated at the end of the chat, and the message only says "Video card · on the right". When the view is closed or covered they are at the end of the chat again, so the user always has a Film button.
 - `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. Moving to a chat of another mode closes the one on the right without counting as closed by the user; one the user put in the main area stays. It does not open by itself on phones.
-- Desktop 2.15.15 and earlier ignore both fields; the rest of the mode works as usual.
+- `surround.desk: { canvas?: true, storyboard? }` (desktop 2.15.17 and later): the works of this chat go on Agent Desk.
+  - `canvas: true`: when the chat has its first image, the host makes a canvas for the chat and puts it on the Desk under the name "Works"; images made later are collected into it. Clicking an image in the chat selects it in Works. It is the same project as the one with that name in Image Studio. The Desk opens by itself once per chat; after the user folds it, it stays folded.
+  - `storyboard`: the short id of your view that draws the storyboard. It can only be your own; read the chat from `view.getParams().sessionId`. When the chat gets a storyboard, or the agent edits it, the host puts the view in the place of Works. Once the user changes that place, the host stops doing so. Video cards that are in the storyboard are no longer listed one by one at the end of the chat; one line, "Storyboard · N shots", stands for them. If the storyboard cannot be read, all the cards show as usual.
+  - With `desk`, `side` is ignored. When the Desk is not available (turned off in settings, or the chat is too narrow), clicking an image opens Works in a new tab instead. Phones have no Agent Desk, so this has no effect there.
+- Desktop 2.15.15 and earlier ignore `composer.ticket` and `surround.side`; versions before 2.15.17 ignore `surround.desk`. The rest of the mode works as usual. To cover older versions, give both `desk` and `side`: older versions use `side`, newer ones use `desk`.
 
 ### Cards
 

@@ -92,6 +92,7 @@ ctx.tangu?.registerChatMode?.({
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
     // side: { view: 'bench' },                   // 进入会话时在右侧打开你的一个视图,见下文
+    // desk: { canvas: true, storyboard: 'bench' }, // 这条对话的作品放上 Agent Desk,见下文
   },
   empty: { card: 'plugin:forsion-study:start' },
   terms: async (sessionId) => [{ term: '光反应', def: '在学 · 下次 12-24' }],
@@ -106,7 +107,11 @@ ctx.tangu?.registerChatMode?.({
 
 - `composer.ticket`：还没拍的视频卡放在哪。不写时在对话末尾的卡片堆里。`'above'` 放在输入区上方。`'view'` 表示你的视图里有放卡的地方：视图露在屏上、并且正用 `ctx.media.mountVideo` 摆着这条对话的单子时，对话末尾不再出同一批卡，消息下面只写「视频卡 · 在右边」；视图关着或被挡住时照常出在对话末尾，用户总有地方点「开拍」。
 - `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。换到别的模式的对话时，右侧这份跟着收起，不算用户关的；用户放在主区的不动。手机上不自动打开。
-- 桌面 2.15.15 和更早的版本会忽略这两项，模式的其余部分照常。
+- `surround.desk: { canvas?: true, storyboard? }`（桌面 2.15.17 起）：这条对话的作品放上 Agent Desk。
+  - `canvas: true`：对话里出了第一张图，宿主就给这条对话建一块画布，用「作品」这个名字放上 Desk，之后做的图自动收进来；点对话里的图，会在「作品」里选中它。它和图像工作室里的同名项目是同一份。每条对话只自动展开一次 Desk，用户收起后不再自动展开。
+  - `storyboard`：你画分镜的那个视图的短名，只能是自己的，会话号从 `view.getParams().sessionId` 取。对话有了分镜、或者 Agent 改了分镜，宿主把它换到「作品」那一格；用户自己换过那一格后不再替他换。分镜里的视频卡不再逐张出现在对话末尾，只留一行「分镜 · N 个镜头」；分镜读不出来时照常全部显示。
+  - 写了 `desk` 就不看 `side`。Desk 用不了时（设置里关了、对话列太窄），点图改在新标签里打开「作品」。手机上没有 Agent Desk，这一项不生效。
+- 桌面 2.15.15 和更早的版本会忽略 `composer.ticket` 和 `surround.side`，2.15.17 之前的版本会忽略 `surround.desk`，模式的其余部分照常。要兼顾旧版本就把 `desk` 和 `side` 都写上：旧版本用 `side`，新版本用 `desk`。
 
 ### 卡片
 
