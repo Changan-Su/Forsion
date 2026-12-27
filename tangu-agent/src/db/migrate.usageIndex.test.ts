@@ -79,4 +79,33 @@ describe('usage event index migration', () => {
       db.close();
     }
   });
+
+  it('continues migration and leaves a full-scan fallback when the index cannot be created', async () => {
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'test', userId: 'owner' });
+    let indexFailureInjected = false;
+    const originalQuery = host.query;
+    const failingHost = {
+      ...host,
+      query: async <T = any>(sql: string, params?: any[]): Promise<T> => {
+        if (sql.includes(`CREATE INDEX IF NOT EXISTS ${INDEX_NAME}`)) {
+          indexFailureInjected = true;
+          throw new Error('simulated index creation failure');
+        }
+        return originalQuery<T>(sql, params);
+      },
+    };
+    try {
+      db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+      configureTangu({ host: failingHost, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
+      await expect(runMigration()).resolves.toBeUndefined();
+      expect(indexFailureInjected).toBe(true);
+      seedEvents(db);
+
+      const sql = usageQuery(60);
+      expect(planDetails(db, sql)).toContain('SCAN e');
+      expect(resultPayloads(db, sql)).toHaveLength(500);
+    } finally {
+      db.close();
+    }
+  });
 });
