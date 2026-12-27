@@ -34,6 +34,8 @@ export interface HostServices {
   /** 管理员鉴权中间件(需配合 authMiddleware)。 */
   adminMiddleware: RequestHandler;
 
+  /** Only a local host may opt in to logging send timings. */
+  readonly localSendTiming?: true;
   log(msg: string, ...args: any[]): void;
   warn(msg: string, ...args: any[]): void;
   error(msg: string, ...args: any[]): void;

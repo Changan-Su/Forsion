@@ -638,6 +638,12 @@ export interface UIStateSeenRecord {
   cards: UIStateReceiptCard[]
 }
 
+/** The composer settings a user message was sent with (services/messageMakes.ts); sending it again uses these. */
+export interface MessageMakeRecord {
+  user_message_id: string
+  make: import('./composerMake.js').ComposerMake
+}
+
 export interface ModelInfo {
   groupId?: string | null
   groupName?: string | null
@@ -1285,6 +1291,8 @@ export interface UiMessage {
   /** 本会话任务清单(todo 事件;渲染为 todolist,整单替换)。 */
   todos?: TodoItem[]
   attachments?: Attachment[]
+  /** User rows: the picture / video settings the composer sent with it. */
+  make?: import('./composerMake.js').ComposerMake
   /** agent 在对话区展示的文件(display_file 事件 / 历史 display_files);图片渲染为可点击放大的缩略图。 */
   displayFiles?: DisplayFile[]
   /** sketch 工具画的 HTML 卡片;按 callId 嵌回对应顺序段,旧历史无锚点时才回退到消息末尾。 */

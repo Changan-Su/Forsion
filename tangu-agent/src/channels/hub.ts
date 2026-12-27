@@ -5,9 +5,8 @@
 import { query } from '../core/db.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { withKeyLock } from '../core/keyLock.js';
-import { listPrompts } from '../services/pendingPromptIndex.js';
 import { remoteLocked } from '../services/remoteLock.js';
-import { noticeReply, noticeText, selectNoticeTargets, type NoticeRequest } from './ownerNotice.js';
+import { noticeReply, noticeText, selectNoticeTargets, waitingOnComputer, type NoticeRequest } from './ownerNotice.js';
 import { deps } from '../seams/runtime.js';
 import { isPairedOwner } from './pairing.js';
 import { ChannelService } from './service.js';
@@ -261,14 +260,13 @@ class ChannelHub {
     return withKeyLock('owner-notice', async () => {
       if (this.firstNoticePendingWrite) await this.markFirstNotice();
       const first = !(await query<unknown[]>(`SELECT 1 FROM global_settings WHERE "key" = 'owner_notice_sent'`)).length;
-      const text = noticeText(input, first);
       const tried = new Set<string>();
       for (;;) {
         const { settings, ready } = await this.noticeTargets(userId);
         if (!settings.enabled || remoteLocked() || (tried.size && settings.channel !== 'auto')) return false;
         const target = ready.find(t => !tried.has(t.kind) && !t.svc.hasPendingCard(t.binding.account_id, t.peer));
         if (!target) return false;
-        const pending = listPrompts().filter(p => !p.remote && !p.channel && p.sessionId.trim());
+        const pending = waitingOnComputer();
         const ids = new Set(pending.map(p => p.id));
         for (const id of this.reminded) if (!ids.has(id)) this.reminded.delete(id);
         if (new Set(pending.map(p => p.sessionId)).size !== input.count) return false;
@@ -280,10 +278,11 @@ class ChannelHub {
         const owner = await target.svc.activeBinding(userId);
         if (owner?.id !== target.binding.id || owner.peer_id !== target.peer || remoteLocked()
           || target.svc.hasPendingCard(target.binding.account_id, target.peer)) { tried.add(target.kind); continue; }
+        const text = noticeText(input, first, isPairedOwner(target.kind, owner, target.svc.multiPeer));
         const result = await target.svc.driver.send(target.binding.account_id, target.peer, text);
         if (result.ok === true) {
           for (const id of ids) this.reminded.add(id);
-          target.svc.rememberNotice(target.binding.id, noticeReply(input), () => listPrompts().some(p => ids.has(p.id)));
+          target.svc.rememberNotice(target.binding.id, noticeReply(input), () => waitingOnComputer().some(p => ids.has(p.id)));
           if (first) await this.markFirstNotice().catch(() => console.warn('[channels] Could not record first reminder'));
           return true;
         }

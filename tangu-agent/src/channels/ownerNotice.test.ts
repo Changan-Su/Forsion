@@ -267,6 +267,8 @@ describe('owner messages', () => {
 it('uses fixed bilingual text, device sanitization, singular/plural, and optional phone guidance', () => {
   const zh = { ...input, locale: 'zh' as const, count: 2, deviceName: '书房\n的\x00 Mac', hasPhone: true };
   expect(noticeText(zh, true)).toBe('「书房的 Mac」上有 2 件事在等你处理。\n不想收到，在 设置 → 通道 里关。');
+  expect(noticeText(zh, false, true)).toBe('「书房的 Mac」上有 2 件事在等你处理。回「看看」可以在这里处理。');
+  expect(noticeText(input, false, true)).toBe('1 task on “Study Mac” needs your attention. Reply “show” to handle it here.');
   expect(noticeReply(zh)).toBe('这里批不了：要批的内容没有发到聊天里。请回到「书房的 Mac」，或打开手机上的 Forsion 处理。');
   expect(noticeReply({ ...zh, hasPhone: false })).toBe('这里批不了：要批的内容没有发到聊天里。请回到「书房的 Mac」处理。');
   expect(noticeText({ ...input, count: 2 }, false)).toBe('2 tasks on “Study Mac” need your attention.');

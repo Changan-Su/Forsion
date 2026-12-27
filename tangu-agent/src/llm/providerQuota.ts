@@ -82,19 +82,18 @@ export function quotaSource(p: Pick<DirectProvider, 'baseUrl' | 'apiKey' | 'prot
 
 /** 查一个 provider 的额度;不支持 / 失败返回 null。5 分钟内复用上次结果(失败也缓存,免得每次点开都打一遍上游)。 */
 export async function fetchProviderQuota(p: DirectProvider): Promise<ProviderQuota | null> {
-  // 按凭证分桶:换了订阅账号 / 换了 key 不能拿旧账号的数(只存 key 的摘要,不把明文当 Map 键)
-  const key = `${p.providerId}:${p.accountId ?? ''}:${createHash('sha256').update(p.apiKey ?? '').digest('hex').slice(0, 16)}`;
+  const src = quotaSource(p);
+  if (!src) return null;
+  // A late balance from the previous endpoint must not overwrite the new one.
+  const key = JSON.stringify([p.providerId, src.url, p.protocol, p.accountId, createHash('sha256').update(p.apiKey ?? '').digest('hex')]);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
-  const src = quotaSource(p);
   let value: ProviderQuota | null = null;
-  if (src) {
-    try {
-      const r = await fetch(src.url, { headers: src.headers, signal: AbortSignal.timeout(8_000) });
-      const parsed = r.ok ? src.parse(await r.json()) : null;
-      if (parsed) value = { providerId: p.providerId, ...parsed, fetchedAt: Date.now() };
-    } catch { /* 网络 / 解析失败 → null */ }
-  }
+  try {
+    const r = await fetch(src.url, { headers: src.headers, signal: AbortSignal.timeout(8_000) });
+    const parsed = r.ok ? src.parse(await r.json()) : null;
+    if (parsed) value = { providerId: p.providerId, ...parsed, fetchedAt: Date.now() };
+  } catch { /* 网络 / 解析失败 → null */ }
   cache.set(key, { at: Date.now(), value });
   return value;
 }

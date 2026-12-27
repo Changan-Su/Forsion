@@ -112,7 +112,7 @@ import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLoca
 import { attachHost, withHost } from './hostContext'
 import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
 import { runTrialEntry } from '../../sandbox/deepTrial'
-import { closeHost, dataFor, hostHandoff, openHost, sourceFor } from './hostRuntime'
+import { closeHost, dataFor, hostHandoff, openHost, sitesFor, sourceFor, watchSites } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { registerCalendarSourceOpener } from './calendarSourceOpener'
@@ -204,6 +204,7 @@ import { createStageApi } from './stageCtx'
 import { createHandoffApi } from './handoff'
 import { createMediaApi, mediaError } from './mediaApi'
 import { createClipboardApi } from './clipboardCtx'
+import { createSitesApi } from './sitesCtx'
 import { createFilesApi } from './filesCtx'
 import { CHAT_IMAGE_MAX_COUNT, normalizeChatImages } from '../../../../shared/chatHandoff'
 import { addRibbonAction } from './ribbonAction'
@@ -1228,6 +1229,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,
     network: src.network,
+    userSites: src.userSites,
     readme: src.readme,
     changelog: src.changelog,
     onboarding: src.onboarding,
@@ -1271,6 +1273,7 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && !!p.shadowsInstalled === !!src.shadowsInstalled
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
+    && !!p.userSites === !!src.userSites // ctx.sites is decided at setup
     // ctx.base 及其可接管的命令在 setup 时确定。
     && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
     // Providers belong to the generation that registered their data version. A grant change alone never restarts the base.
@@ -1976,6 +1979,15 @@ let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
 let openAside: ((spaceId: string) => boolean) | null = null
 export const setPluginNoticeGate = (gate: typeof noticeGate, open: typeof openAside): void => { noticeGate = gate; openAside = open }
 
+/** 插件写的模式短名 → 全名候选:只拼本包引擎插件名下的(引擎按安装目录名 / 包内引擎插件 id 认插件),指不到别家的模式。
+ *  写错的名字、没有引擎插件 = 空数组。 */
+function ownModeIds(get: () => { plugins: readonly AmadeusPlugin[] }, pluginId: string, mode: unknown): string[] {
+  if (typeof mode !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(mode)) return []
+  return ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
+    .filter((x): x is string => typeof x === 'string' && !!x)
+    .map((e) => `plugin:${e}/${mode}`).filter((id) => isPluginModeId(id))
+}
+
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
     liveScopes.get(pluginId)?.close() // 防守:没经 teardown 就重建 context 也不留旧账
@@ -2266,6 +2278,26 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dispose,
       }
     }
+    /** 宿主的播放器,放用户允许过的网站上的视频。和 ctx.sites 同在:两样都靠同一枚印章。 */
+    const watchAnswers = (cb: () => void): (() => void) => watchSites((id) => { if (id === pluginId) cb() })
+    const uiMountVideoPlayer = (el: HTMLElement, o: import('./types').PluginVideoPlayerOptions): import('./types').PluginVideoPlayerHandle => {
+      const idle: import('./types').PluginVideoState = { phase: 'opening', position: 0, duration: null }
+      if (!ctxAlive()) return { update() {}, play() {}, pause() {}, seek() {}, state: () => idle, dispose() {} }
+      if (!(el instanceof HTMLElement)) throw new TypeError('mountVideoPlayer needs an HTMLElement')
+      let mounted: import('./types').PluginVideoPlayerHandle | null = null, cancelled = false, pending = o
+      const dispose = scope.own('mount', () => { cancelled = true; mounted?.dispose(); mounted = null }, 'videoPlayer')
+      const mine = claimHostMount(el)
+      void import('./videoPlayerSurface').then((m) => {
+        if (cancelled) return
+        if (!mine()) { dispose(); return }
+        mounted = m.mountPluginVideoPlayer(el, pending, { call: sitesCall!, alive: ctxAlive, watch: watchAnswers })
+      }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" videoPlayer mount failed`, e))
+      return {
+        update(patch) { if (cancelled || !patch || typeof patch !== 'object') return; if (mounted) mounted.update(patch); else pending = { ...pending, ...patch } },
+        play: () => mounted?.play(), pause: () => mounted?.pause(), seek: (at) => mounted?.seek(at), state: () => mounted?.state() ?? idle,
+        dispose,
+      }
+    }
     const uiMountSurface = (el: HTMLElement, options: import('./types').PluginSurfaceOptions): import('./types').PluginSurfaceHandle => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountSurface needs an HTMLElement')
@@ -2489,18 +2521,26 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dropListCache()
       }
     } : undefined
+    // ctx.sites:清单写了 userSites、又领到了启用印章的才有。印章认人,所以允许过的网站只有它自己用得上。
+    const sitesCall = get().plugins.find((p) => p.id === pluginId)?.userSites === true ? sitesFor(scope) : null
+    const sites = sitesCall ? createSitesApi({
+      call: sitesCall, alive: ctxAlive,
+      own: (kind, off) => scope.own(kind, off, 'sites'),
+      watch: watchAnswers,
+    }) : undefined
     const net: PluginNetApi | undefined = netBridge ? {
       request: async (url, init) => {
         const dead = (): Error => Object.assign(new Error('plugin disabled'), { code: 'net_failed' as const })
         if (!ctxAlive()) throw dead()
-        const r = await netBridge(pluginId, String(url), init == null ? undefined : {
+        const send: typeof netBridge = sitesCall ? (_id, u, i) => sitesCall('net', u, i) as ReturnType<typeof netBridge> : netBridge
+        const r = await send(pluginId, String(url), init == null ? undefined : {
           ...(init.method != null ? { method: init.method } : {}),
           ...(init.headers != null ? { headers: init.headers } : {}),
           ...(init.body != null ? { body: init.body } : {}),
           ...(init.timeoutMs != null ? { timeoutMs: init.timeoutMs } : {}),
         })
         if (!ctxAlive()) throw dead()
-        if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginNetError', code: r.code })
+        if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginNetError', code: r.code }, r.host ? { host: r.host } : {})
         const bytes = r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes as ArrayLike<number>)
         let text: string | null = null
         const readText = (): string => (text ??= new TextDecoder().decode(bytes))
@@ -2579,6 +2619,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     app: appApi,
     account: scopedAccount,
     ...(net ? { net } : {}),
+    ...(sites ? { sites } : {}),
     ...(secrets ? { secrets } : {}),
     ...(clipboardApi ? { clipboard: clipboardApi } : {}),
     ...(filesApi ? { files: filesApi } : {}),
@@ -3177,6 +3218,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       mountWebCard: uiMountWebCard,
       // 只有桌面壳有 <webview>(web / 移动端没有):那两端不给这个口,插件按「没有」处理
       ...(isElectronHost() ? { mountWebSurface: uiMountWebSurface } : {}),
+      ...(sites ? { mountVideoPlayer: uiMountVideoPlayer } : {}),
       // 出图 / 录屏(2026-11-19):只有桌面壳的出图桥在时才给(网页 / 手机 / 旧壳 = undefined);只认本插件登记过的表面
       // (pluginSurfaces:视图、浮层、对话框、popover)。参数形状错同步抛,归属 / 可见这些运行期条件走 reject(带 code)。
       ...(captureBridge() ? {
@@ -3789,9 +3831,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                       if (typeof modeId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(modeId)) return { ok: false, error: 'invalid mode id' }
                       const probe = readTangu()
                       if (!probe?.startChatMode) return { ok: false, error: 'startChatMode is not available on this host' }
-                      const engines = ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
-                        .filter((x): x is string => typeof x === 'string' && !!x)
-                      const modes = engines.map((e) => `plugin:${e}/${modeId}`).filter((id) => isPluginModeId(id))
+                      const modes = ownModeIds(get, pluginId, modeId)
                       if (!modes.length) return { ok: false, error: 'this plugin has no engine plugin' }
                       const draft = typeof opts?.draft === 'string' ? opts.draft : undefined
                       return await probe.startChatMode({ modes, ...(draft ? { draft } : {}), alive: ctxAlive })
@@ -3869,21 +3909,27 @@ export const usePluginStore = create<PluginState>((set, get) => {
             //  ③ 禁用 / 重载时宿主把挂载收掉(scope),此后 quote / prefill 不再生效。
             ...(readTangu()?.mountChat
               ? {
-                  mountChat: (el: HTMLElement, o?: { agent?: string; folder?: string; title?: string }): import('./tanguSeam').TanguChatMount => {
+                  chatModeLock: true as const,
+                  mountChat: (el: HTMLElement, o?: { agent?: string; folder?: string; title?: string; mode?: string; onSession?: (sessionId: string) => void }): import('./tanguSeam').TanguChatMount => {
                     if (!(el instanceof HTMLElement)) throw new TypeError('mountChat needs an HTMLElement')
                     const probe = readTangu()
-                    if (!ctxAlive() || !probe?.mountChat) return { ready: Promise.resolve({ ok: false, error: 'plugin disabled' }), quote() {}, prefill() {}, dispose() {} }
+                    if (!ctxAlive() || !probe?.mountChat) return { ready: Promise.resolve({ ok: false, error: 'plugin disabled' }), quote() {}, prefill() {}, renew: async () => ({ ok: false, error: 'plugin disabled' }), dispose() {} }
                     const agent = typeof o?.agent === 'string' ? o.agent.trim() : ''
                     // 去掉尾巴上的分隔符;整个就是分隔符的(`/`)原样留着,交给 hostPath 判不合法 → 接不上,而不是当成「没给文件夹」
                     const given = typeof o?.folder === 'string' ? o.folder.trim() : ''
                     const folder = given.replace(/[\\/]+$/, '') || given
                     const title = typeof o?.title === 'string' ? o.title.trim().slice(0, 120) : ''
+                    // 模式:只拼本包引擎插件名下的完整 id。写了 mode 却拼不出来(写错、本包没有引擎插件)→ 空名单 → ready 给 ok:false,不退成普通对话
+                    const locked = o?.mode != null, onSession = o?.onSession
                     const mounted = probe.mountChat(el, {
                       owner: pluginId, ...(agent ? { agent } : {}), ...(title ? { title } : {}),
+                      ...(locked ? { modes: ownModeIds(get, pluginId, o.mode) } : {}),
+                      ...(typeof onSession === 'function' ? { onSession: (id: string) => { if (ctxAlive()) try { onSession(id) } catch (e) { console.error(`[plugin ${pluginId}] mountChat onSession`, e) } } } : {}),
                       ...(folder ? { folder, resolveCwd: () => appApi.hostPath?.(folder) ?? null } : {}),
                     })
                     const dispose = scope.own('mount', () => mounted.dispose(), 'chat')
-                    return { ready: mounted.ready, quote: (text) => { if (ctxAlive()) mounted.quote(text) }, prefill: (text) => { if (ctxAlive()) mounted.prefill(text) }, dispose }
+                    return { ready: mounted.ready, quote: (text) => { if (ctxAlive()) mounted.quote(text) }, prefill: (text) => { if (ctxAlive()) mounted.prefill(text) },
+                      renew: () => (ctxAlive() ? mounted.renew() : Promise.resolve({ ok: false, error: 'plugin disabled' })), dispose }
                   },
                 }
               : {}),

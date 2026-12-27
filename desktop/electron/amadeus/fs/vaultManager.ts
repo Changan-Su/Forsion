@@ -11,6 +11,7 @@ import { isTrashRecord, trashExpiry, type TrashPolicy } from '@amadeus-shared/tr
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
+import { BareAttachmentIndex } from './bareAttachmentIndex'
 import { vaultRel } from './vaultRel'
 import { publishNew } from './publishNew'
 import { renameAtomic, writeFileDurable } from './renameAtomic'
@@ -40,6 +41,7 @@ export function bareAttachmentKey(ref: string): string | null {
 
 export class VaultManager {
   constructor(private readonly host: VaultManagerHost = {}) {}
+  readonly bareAttachments = new BareAttachmentIndex()
   private root: string | null = null
   private counter = 0
   private rootGeneration = 0
@@ -95,9 +97,10 @@ export class VaultManager {
   }
 
   private emitMutate(abs: string, kind: 'write' | 'remove'): void {
-    if (!this.onMutate || !this.root) return
+    if (!this.root) return
     const rel = path.relative(this.root, abs)
-    if (rel && !rel.startsWith('..')) this.onMutate(rel, kind)
+    if (!rel.split(path.sep).some(part => part.startsWith('.') || part === 'node_modules')) this.bareAttachments.invalidate()
+    if (rel && !rel.startsWith('..')) this.onMutate?.(rel, kind)
   }
 
   /** Notify sync after verified exclusive migration copies. */
@@ -108,7 +111,11 @@ export class VaultManager {
   }
 
   setRoot(p: string | null): void {
-    if (this.root !== p) { this.rootGeneration++; this.lastWritten.clear() }
+    if (this.root !== p) {
+      this.rootGeneration++
+      this.lastWritten.clear()
+      this.bareAttachments.invalidate()
+    }
     this.root = p
   }
 
@@ -515,7 +522,8 @@ export class VaultManager {
 
   /** Create a folder (recursive). */
   async makeDir(rel: string): Promise<void> {
-    await fs.mkdir(this.resolveInVault(rel), { recursive: true })
+    const created = await fs.mkdir(this.resolveInVault(rel), { recursive: true })
+    if (created) this.bareAttachments.invalidate()
   }
 
   /** Move/rename a file or folder within the vault (both ends clamped). */
@@ -552,6 +560,7 @@ export class VaultManager {
     // The hook may write to disk first. Another program can take the target name during that time.
     if ((collisionMessage || wasFree) && !caseAlias && await this.pathExists(dstRel)) throw new Error(collisionMessage ?? 'Name conflict')
     await fs.rename(srcAbs, dstAbs)
+    this.bareAttachments.invalidate()
     this.forgetTree(srcAbs)
     if (this.onMove && this.root) {
       const from = path.relative(this.root, srcAbs)
@@ -561,7 +570,10 @@ export class VaultManager {
         catch (error) {
           // The local registration failed before cloud mutation was queued.
           // Restore the source so the renderer can safely keep its old path.
-          if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
+          if (caseAlias || !(await this.pathExists(srcRel))) {
+            await fs.rename(dstAbs, srcAbs)
+            this.bareAttachments.invalidate()
+          }
           throw error
         }
       }
@@ -713,6 +725,7 @@ export class VaultManager {
     const dstAbs = this.resolveInVault(dstRel)
     await fs.mkdir(path.dirname(dstAbs), { recursive: true })
     await fs.rename(srcAbs, dstAbs)
+    this.bareAttachments.invalidate()
     delete meta[name]
     await this.writeTrashMeta(meta)
     this.emitMutate(dstAbs, 'write')

@@ -22,6 +22,12 @@
 /* 商店安装取代了旧本地安装:一行灰字注记(不是警告色,旧副本已经不跑了) */
 .plugin-card-note { display: flex; align-items: center; gap: 5px; margin-top: 3px; color: var(--text-faint); font-size: var(--ui-font-caption); line-height: 1.45; }
 .plugin-card-note svg { flex: none; }
+/* 用户逐个答过的网站：一行一个，按钮靠右 */
+.plugin-sites { display: flex; flex-direction: column; gap: 4px; color: var(--text-light); font-size: var(--ui-font-meta, 12px); }
+.plugin-site { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.plugin-site-host { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.plugin-site-note { flex: none; color: var(--text-faint); }
+.plugin-site .btn { margin-left: auto; flex: none; }
 
 /* 设置 › 回收站(TrashSettings):按今天 / 更早分组,一行一项:图标、名字 · 类别、大小与附注、剩余天数、恢复 / 彻底删除。 */
 .trash-group { display: flex; flex-direction: column; gap: 6px; }

@@ -25,6 +25,7 @@ import { createTrashJanitor } from './trashJanitor'
 import { recoverNoteMove } from './fs/entryTransfer'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
+import { renameOnce, writeFileDurable } from './fs/renameAtomic'
 import { createDocStore, sha256File } from './fs/docStore'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
@@ -52,7 +53,8 @@ import { cloudSyncLifecycle, type AmadeusSyncFactory } from './cloudSeam'
 import { readPluginIconDataUrl } from '../pluginIcon'
 import { mt } from '../mainI18n'
 import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
-import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
+import { createManifestPatternLookup, createManifestReader, pluginNetRequest } from '../pluginNet'
+import { forgetPluginSites } from '../pluginSites'
 import { createPluginDownloads, VAULT_GONE, type DownloadVault } from '../pluginNetDownload'
 import { createPluginHandoffs, type PluginHandoffs } from '../pluginHandoff'
 import { canonicalRel, resolvesInside } from './fs/docCommit'
@@ -198,15 +200,19 @@ return () => { offTangu?.() }
 
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
-export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
+export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
+  getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
   landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>,
   engine: () => Promise<{ url: string; token: string } | null> = async () => null): {
   getVaultRoot: () => string | null
+  bareAttachments: VaultManager['bareAttachments']
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
   stopSync: () => Promise<void>
   readExternalPlugins: (opts?: { dev: true; addons: true; inspect: true }) => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
+  /** The manifest of the copy of a plugin that is loaded now, read from disk. */
+  pluginManifest: (pluginId: string) => Promise<Record<string, unknown> | null>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
   closeWatcher(): Promise<void>
@@ -263,6 +269,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // A detached renderer may still hold a document from a previous cloud root.
   // Its late relative-path IPC must fail instead of targeting the new root.
   const rendererRoots = new Map<number, string | null>()
+  // A closing or reloading page sends its last edits on these, when its frame may already be gone. No sender check.
+  const UNLOAD_SAVES = new Set<string>([IPC.writeTextFile, IPC.drawingWrite, IPC.dbWrite, IPC.dbWriteCas])
   const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
@@ -279,6 +287,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
     if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
+      if (!UNLOAD_SAVES.has(channel) && !isTrustedSender(e)) throw new Error('forbidden')
       if (channel === IPC.transferEntry && (!vault.getRoot() || isManagedCloudVault(vault.getRoot()!))) throw Error('Local vault required')
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
@@ -520,15 +529,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       exists: await fs.stat(v.root).then((s) => s.isDirectory(), () => false),
     })))
   }
-  ipcMain.handle(IPC.listVaults, async () => listVaultRows(await withVaultRegistry(async (stored) => stored)))
-  ipcMain.handle(IPC.listVaultsForMenu, async () => {
+  ipcMain.handle(IPC.listVaults, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return listVaultRows(await withVaultRegistry(async (stored) => stored))
+  })
+  ipcMain.handle(IPC.listVaultsForMenu, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const { config, degraded } = await readVaultMenuRegistry()
     return { rows: await listVaultRows(config), degraded }
   })
   // 插件 ctx.app.vaults(2026-11-27+):同一份清单 + 当前挂着的根,标出云端镜像。配置读失败或清单待恢复时 reject(readConfigStrict)。
   // ⚠️ 直接 ipcMain.handle、不走 handle():那张派发表会经 /vault/rpc 交给设备页,这里全是本机绝对路径。
-  ipcMain.handle(IPC.pluginVaults, async () => pluginVaultRows(normalizeLocal(await readConfigStrict(), isManagedCloudVault), vault.getRoot(), isManagedCloudVault))
+  ipcMain.handle(IPC.pluginVaults, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return pluginVaultRows(normalizeLocal(await readConfigStrict(), isManagedCloudVault), vault.getRoot(), isManagedCloudVault)
+  })
   ipcMain.handle(IPC.forgetVault, async (_e, root: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     if (typeof root !== 'string') return false
     let ok = false
     try {
@@ -547,6 +564,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return ok
   })
   ipcMain.handle(IPC.revealVault, async (_e, root: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (listed) shell.showItemInFolder(listed.root)
   })
@@ -868,7 +886,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       id?: unknown; name?: unknown; nameEn?: unknown; version?: unknown; description?: unknown; descriptionEn?: unknown
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
-      network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
+      network?: unknown; userSites?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
       extensionPoints?: unknown; extensible?: unknown
     }
     for (const product of products) {
@@ -963,6 +981,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         guide: sanitizeGuide(m?.guide),
         storeSources: declaredSourcesOf(id, m?.storeSources).length ? declaredSourcesOf(id, m?.storeSources) : undefined,
         network: networkOf(m?.network),
+        ...(m?.userSites === true ? { userSites: true } : {}),
         widgets,
         events: sanitizeEvents(m?.events),
         ...extensionFieldsOf(m ?? {}),
@@ -1269,8 +1288,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // (渲染层 pluginLocalData.ts 统一判:读错误 / 不是合法 JSON → ctx.loadData reject,不再当空)。
   // 读不出来的那份记在 unreadablePluginData 里:插件拿到读失败后若自己决定按默认值继续、再 saveData,
   // 写之前先把原件另存成 <id>.json.unreadable-<时间>,原件在旁边留着;连原件都拷不出来就拒绝这次写。
-  // 记号只在「另存过原件的那次写」之后才清:别的窗口 / 设备页之后读成功了也不清 —— 拿到读失败的那个插件
-  // 手里仍是默认值,它下一次写照样要先另存(最多多出一份备份)。
+  // 读不排队。别处读成功时，读失败的窗口手里仍可能是默认值，备份要求要保留。
+  // 开始备份时取走记号，失败再补回。保存期间新增的记号留给下一次写入。
   const unreadablePluginData = new Set<string>()
   // 同一个文件的写排队:两次写挤在同一毫秒时临时文件 / 备份名会撞,后一次要么写坏前一次的临时文件、要么被拒
   const pluginDataWrites = new Map<string, Promise<void>>()
@@ -1319,21 +1338,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const run = async (): Promise<void> => {
       await fs.mkdir(path.dirname(f), { recursive: true })
       const n = ++pluginDataSeq
-      const keep = unreadablePluginData.has(f) ? 'unreadable' : backupFirst ? 'replaced' : null
-      if (keep) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-        try {
-          await fs.copyFile(f, `${f}.${keep}-${stamp}-${n}`, fsConstants.COPYFILE_EXCL)
-        } catch (e) {
-          // 原件已经不在了:没有可留的,照常写。其余(仍读不出来……)不写,原件不能被这次写盖掉。
-          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error(`Saved data of plugin "${id}" could not be read or backed up; not overwriting it`)
+      const keep = unreadablePluginData.delete(f) ? 'unreadable' : backupFirst ? 'replaced' : null
+      try {
+        if (keep) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+          try {
+            await fs.copyFile(f, `${f}.${keep}-${stamp}-${n}`, fsConstants.COPYFILE_EXCL)
+          } catch (e) {
+            // 仅原件不存在时允许跳过备份。
+            if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error(`Saved data of plugin "${id}" could not be read or backed up; not overwriting it`)
+          }
         }
-        unreadablePluginData.delete(f)
+        const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
+        await writeFileDurable(f, tmp, String(text ?? ''), renameOnce)
+      } catch (e) {
+        if (keep === 'unreadable') unreadablePluginData.add(f)
+        throw e
       }
-      // 原子写:直接覆盖会在崩溃/断电时留下半截 JSON,而这里存的是用户手写的片段库。
-      const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
-      await fs.writeFile(tmp, String(text ?? ''), 'utf8')
-      await fs.rename(tmp, f)
     }
     const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
     pluginDataWrites.set(f, next)
@@ -1478,6 +1499,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         if (!(await pluginSecrets().removePlugin(pid).catch(() => false))) secretsLeft = true
       }
     }
+    // 允许过的网站不看「保留设置」:以后同一个 id 装进来的可能是别的东西,要重新问
+    for (const pid of new Set([id, ...superseded.map((x) => x.id)])) forgetPluginSites(pid)
     return { ...(entry ? { trashId: entry.id } : {}), ...(secretsLeft ? { secretsLeft: true } : {}), dirName: path.basename(target), ...(superseded.length ? { superseded: superseded.map((x) => x.dir) } : {}) }
   })
 
@@ -1530,14 +1553,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // ctx.net(2026-11-16+,electron/pluginNet.ts):主进程代插件请求它在 manifest `network` 里声明过的 https 域名。
   // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(pluginSourceDirs)。
   // 直接挂 ipcMain:不走 handle() —— 那条带「库换了就拒」的闸,还会进 Unit 设备页的派发表,联网跟库无关、也不给远端。
-  const pluginNetworkPatterns = createManifestPatternLookup({
-    sourceDir: async (id) => {
+  const pluginSource = {
+    sourceDir: async (id: string) => {
       if (!pluginSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
       return pluginSourceDirs?.get(id) ?? null
     },
-    idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
-    warn: (m) => console.warn(m),
-  })
+    idOf: (dirName: string, manifestId: unknown) => pluginIdOf(dirName, manifestId),
+  }
+  const pluginNetworkPatterns = createManifestPatternLookup({ ...pluginSource, warn: (m) => console.warn(m) })
   /** 只认我们自己窗口的顶层页面(同 main.ts isTrustedSender):webview 访客页 / 子 frame 拿不到联网代理。 */
   const ownTopPage = (e: IpcMainInvokeEvent): boolean => {
     const wc = e.sender
@@ -1668,6 +1691,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   return {
     getVaultRoot: () => vault.getRoot(),
+    bareAttachments: vault.bareAttachments,
     drainLocalWrites,
     /** Before the notes folder is deleted: the watcher holds its folders open, and Windows cannot remove an open folder on exFAT or a network drive. */
     closeWatcher: () => watcher.close(),
@@ -1675,6 +1699,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     /** 登录成功后由 main 调:重读凭据、拉起云端双向同步(修「已登录仍显示登录提示 + 同步没开」)。 */
     ...cloudSyncLifecycle(cloud),
     readExternalPlugins,
+    pluginManifest: createManifestReader(pluginSource),
     /** 开发副本(插件沙箱 / 开发态加载)的根目录:Space 清单据此收它们带的 spaces/,并遮住同 id 的安装版。拒载的不算。 */
     devPluginRoots: async (): Promise<Array<{ id: string; dir: string }>> =>
       (await readDevPlugins(new Set(), pluginAddonsEnabled())).flatMap((s) => (!s.blocked && s.devRoot ? [{ id: s.id, dir: s.devRoot }] : [])),

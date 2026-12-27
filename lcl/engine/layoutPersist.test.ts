@@ -11,6 +11,7 @@ import {
   layoutIsBlank,
   LAYOUT_KEY,
   LEGACY_LAYOUT_KEY,
+  NAMED_LAYOUTS_KEY,
   type KV,
 } from './layoutPersist'
 import { nextPanelId } from './dockviewStore'
@@ -107,5 +108,47 @@ describe('layoutPersist', () => {
     deleteNamedLayout('writing', kv)
     expect(loadNamedLayout('writing', kv)).toBeNull()
     expect(Object.keys(listNamedLayouts(kv))).toEqual(['review'])
+  })
+
+  it('命名表读不出来:存和删都不写原键,原文留底一份且只留第一份', () => {
+    for (const raw of ['{"space:a":{"version":4', '[1]', 'null', '"text"']) {
+      const kv = memKV()
+      const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
+      kv.setItem(NAMED_LAYOUTS_KEY, raw)
+      expect(listNamedLayouts(kv)).toEqual({})
+      saveNamedLayout('space:b', sampleBlob, kv)
+      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe(raw)
+      expect(kv.getItem(backup)).toBe(raw)
+      kv.setItem(NAMED_LAYOUTS_KEY, '{second')
+      deleteNamedLayout('space:a', kv)
+      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{second')
+      expect(kv.getItem(backup)).toBe(raw)
+    }
+  })
+
+  it('命名表读取抛错:不写', () => {
+    const kv = memKV()
+    let writes = 0
+    const broken: KV = { ...kv, getItem: () => { throw new Error('denied') }, setItem: () => { writes++ } }
+    saveNamedLayout('space:b', sampleBlob, broken)
+    deleteNamedLayout('space:b', broken)
+    expect(writes).toBe(0)
+  })
+
+  it('键不存在:正常保存,不留底', () => {
+    const kv = memKV()
+    saveNamedLayout('space:b', sampleBlob, kv)
+    expect(loadNamedLayout('space:b', kv)).toEqual(sampleBlob)
+    expect(kv.getItem(`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`)).toBeNull()
+  })
+
+  it('认不出的条目:存、删另一条之后它还原样在表里', () => {
+    const kv = memKV()
+    const odd = { version: 9, extra: [1, 2] }
+    kv.setItem(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:odd': odd }))
+    saveNamedLayout('space:b', sampleBlob, kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ 'space:odd': odd, 'space:b': sampleBlob })
+    deleteNamedLayout('space:b', kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ 'space:odd': odd })
   })
 })
