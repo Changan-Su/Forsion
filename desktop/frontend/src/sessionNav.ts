@@ -223,6 +223,16 @@ export function openNewChat(): void {
   ws.openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
 }
 
+/** 从一条会话开出空白的任务对话,留在它的项目里。插件模式建会话时定死,输入框模式菜单的「任务」在那种会话里走这里。 */
+export function openTaskChat(sessionId: string): void {
+  const app = useApp.getState()
+  const from = app.sessions.find((x) => x.id === sessionId)
+  app.setSessionMode('work')
+  openNewChat()
+  const path = from?.project_path
+  if (path) app.setNewChatWs({ key: path, name: from.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path })
+}
+
 /** 私聊(Agent 轨道的单人形态)的统一入口 —— 侧栏私聊行 / 引擎行、Agent 选择器的「私聊」都只认这一扇门。
  *  `kind='agent'` 时 id = agent slug,`kind='engine'` 时 id = 外部引擎 id。
  *  P1 只钉签名:真正的「解析该 agent 最新未归档的 soloAgentSlug 会话,没有就经 rotate 端点新建」落在 P2,

@@ -79,6 +79,7 @@ describe('standalone(SQLite)老库列迁移', () => {
     const fresh = await migrateFrom(toSqliteDDL(STANDALONE_SCHEMA)); // 今天新建的库
     const old = await migrateFrom(OLD_SCHEMA); // 存量老库
     expect(old.cols('chat_sessions'), '事故列').toContain('projectless');
+    expect(old.cols('tangu_wechat_bindings'), '主人最近来信时间').toContain('owner_last_inbound_at');
     for (const table of ['chat_sessions', 'chat_messages', 'tangu_wechat_accounts', 'tangu_wechat_bindings']) {
       const migrated = old.cols(table);
       for (const col of fresh.cols(table)) {

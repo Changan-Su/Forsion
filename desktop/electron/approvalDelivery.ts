@@ -44,6 +44,7 @@ export interface PendingPromptWire {
   tool: string | null
   localOnly: boolean
   remote: { via?: string; callerUnit?: string; callerKind?: string; callerName?: string } | null
+  channel?: string
   createdAt: string
 }
 
@@ -64,6 +65,10 @@ export interface ApprovalDeliveryDeps {
   openSession(sessionId: string): void
   /** 本机 run 的待批增减。start() 之后第一份快照里的标 known:它们早就在等,不提醒。 */
   onLocal?(c: WaitingPromptChange): void
+  /** Every prompt after each change. [] = none are waiting. null = the stream broke, so keep what is known until the next snapshot. */
+  onPending?(items: PendingPromptWire[] | null): void
+  onNoticeSettings?(): void
+  onEngineStopped?(): void
   log(msg: string): void
   fetch?: typeof fetch
   now?: () => number
@@ -292,9 +297,12 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
   const handleFrame = (data: string): void => {
     let f: any
     try { f = JSON.parse(data) } catch { return }
+    if (f?.type === 'ownerNoticeChanged') { d.onNoticeSettings?.(); return }
     if (f?.type === 'snapshot' && Array.isArray(f.items)) onSnapshot(f.items)
     else if (f?.type === 'added' && f.item?.id) onAdded(f.item)
     else if (f?.type === 'removed' && typeof f.id === 'string') onRemoved(f.id)
+    else return
+    d.onPending?.([...all.values()])
   }
   const connect = async (): Promise<void> => {
     if (!started || conn || unsupported) return
@@ -328,6 +336,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
     } finally {
       if (conn === c) {
         conn = null
+        d.onPending?.(null)
         if (idleTimer) clearT(idleTimer)
         idleTimer = null
         if (!unsupported) scheduleRetry()
@@ -347,6 +356,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
         } else {
           disconnect()
           clearAll() // 引擎一停,待批全失效;新引擎的快照会补回仍在等的(不会有)
+          d.onEngineStopped?.()
         }
       })
       void connect()
@@ -358,6 +368,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
       offStatus = null
       disconnect()
       clearAll()
+      d.onEngineStopped?.()
     },
     pending: () => [...all.values()],
     localPending: () => [...all.values()].filter(isLocal).map(localOf),

@@ -1076,7 +1076,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     await publish(runId, 'status', { state: 'running' });
     // 起标题(12-04 起只在 run 起点那一路,done 判官不再兜底):跑在引擎上的 Agent 也要有;引擎私聊照旧不碰(没有 Tangu 记忆那一层)。
     if (!engineSolo && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
-      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); }, runId);
     // 工作区:引擎私聊由引擎身份派生;Agent 私聊由 Agent 身份派生(它的 Library,不信 run 值,同 bindSessionFacts);其余取 run 的 cwd,
     // 由 Agent 来跑、对话又没给目录时落在这个 Agent 的 Library(不落在本进程的当前目录)。
     const runCwd = typeof agentConfig.cwd === 'string' && agentConfig.cwd ? agentConfig.cwd : undefined;
@@ -1201,6 +1201,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
       assistantId, sessionId, modelId, finalContent, result.reasoning || '', allCalls, allResults, handoffFiles.length ? handoffFiles : undefined,
     );
     await drain(runId);
+    await markIfAsked(sessionId, userId, input, finalContent).catch(() => {});
     await publish(runId, 'done', { content: finalContent, ...(toolServer && engineAgent ? { toolOffsets: allCalls.map((c: any) => ({ id: c.id, offset: c.ui_content_offset })) } : {}) });
     await updateRunStatus(runId, 'done', { tokensTotal: result.tokensTotal, result: { content: finalContent, externalSessionId: result.externalSessionId, ...(pointer ? { externalSession: pointer } : {}) } });
     // Historian 从会话解析记忆域；文件同步使用已捕获的展示身份，不能拿共享记忆桶替代。
@@ -2782,7 +2783,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
     // 自动续跑那一轮(trigger: recovery)的「用户消息」是续跑行,也不是用户的话
     if (!workRun && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
-      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); }, runId);
     // 经工作区上传进来的附件(手机 / 桌面原生选择器读成工作区附件的文件)落在会话沙箱目录,host 工具的 cwd 是工作区 —— 按桌面本机附件
     // 同一格式(正文第一行的路径 token)把它们的绝对路径拼进**落库**的这条用户消息:模型这一轮与之后每一轮回放都看得见。
     // 只认输入区起的 run(派生 / 后台 run 不吃别人的上传);sandbox 会话也取走(它们有 list_files),只是不拼。

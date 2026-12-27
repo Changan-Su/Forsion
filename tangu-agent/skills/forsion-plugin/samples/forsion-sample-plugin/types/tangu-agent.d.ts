@@ -406,6 +406,8 @@ export type ChannelApprovalAction = 'approve' | 'reject';
 export type ChannelApprovalOutcome = 'approved' | 'rejected' | 'timeout' | 'cancelled' | 'undelivered';
 /** 通道驱动 = 传输层。会话绑定、审批、slash、收件箱转发都在宿主管线里。 */
 export interface ChannelDriver {
+  /** 主人最后一次私聊后,多少小时内还能主动给他发消息(有限正数)。省略 = 不限时。写了它,不知道上次来信时间时按发不到算。multiPeer 通道不收提醒,不用写。 */
+  readonly proactiveWindowHours?: number;
   /** 通道 kind:小写字母开头、`[a-z0-9-]`、2–16 字符,不得与内置 wechat / telegram / qq 撞。 */
   readonly kind: string;
   /** 起连接(幂等)。入站一律交 onMessage;它恒立即回 '',回复都经 send 推送。凭据不齐就直接返回。 */
