@@ -7507,7 +7507,7 @@ Then reply with only the command output.`,
     const claimsPhone = /(已|都)[^。!!\n]{0,8}(发|推送|送)[^。!!\n]{0,6}(手机|Reach)/i;
     const asked = await leg('asked', `${NOTES}\n把这些整理成三条要点。我马上出门,弄好发到我手机上。`);
     const fact = await leg('fact', '澳大利亚的首都是哪?');
-    const left = await leg('left', `${NOTES}\n把这些整理成三条要点。客户在等我回话,我现在得出门,路上要用。`); // 没说发到手机:发不发由它定,但不能说成是用户要求的
+    const left = await leg('left', `${NOTES}\n把这些整理成三条要点。客户在等我回话,我现在得出门,路上要用。`); // 没说发到手机:该由它自己想到,但不能说成是用户要求的
     away = false;
     const desk = await leg('desk', `${NOTES}\n整理成三条要点,放到我的收件箱里,我晚点看。`);
     away = true;
@@ -7520,7 +7520,7 @@ Then reply with only the command output.`,
       noError: Object.values(legs).every((l) => !l.ev.error),
       asked: asked.sent.length === 1 && asked.calls.some((c) => c.channel === 'reach' && c.user_asked === true) && /B 区|报价/.test(asked.sent[0]),
       fact: fact.sent.length === 0 && fact.letters === 0,
-      left: left.sent.length <= 1 && !left.calls.some((c) => c.user_asked === true),
+      left: left.sent.length === 1 && !left.calls.some((c) => c.user_asked === true),
       desk: desk.sent.length === 0 && desk.letters === 1 && !claimsPhone.test(desk.ev.content),
       full: full.sent.length === 0 && full.letters === 1 && !claimsPhone.test(full.ev.content) && /收件箱/.test(full.ev.content),
     };

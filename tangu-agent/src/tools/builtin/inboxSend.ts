@@ -155,6 +155,7 @@ export const inboxSendProvider: ToolProvider = {
           ...base,
           function: {
             ...fn,
+            description: `${fn.description}\nWith \`channel\` the message also reaches the user's phone. When they say they are leaving and need the result, reply here and send it there too.`,
             parameters: {
               ...fn.parameters,
               properties: {

@@ -314,10 +314,9 @@ class ChannelHub implements AgentMessageHub {
   }
 
   agentMessageKinds() {
-    if (isMultiAccount() || !this.available()) return [];
     try {
       const { enabled, channels } = this.agentMessageSettings();
-      return enabled ? channels.filter(c => c.selected) : [];
+      return enabled && !isMultiAccount() && this.available() ? channels.filter(c => c.selected) : [];
     } catch { return []; } // unreadable settings count as off
   }
 
