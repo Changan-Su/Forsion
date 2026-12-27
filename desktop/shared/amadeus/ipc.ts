@@ -79,6 +79,7 @@ export const IPC = {
   trashPolicy: 'trash:policy',
   setTrashDays: 'trash:set-days',
   pageIcons: 'vault:page-icons',
+  indexReady: 'vault:index-ready',
   pageAliases: 'vault:page-aliases',
   unresolvedLinks: 'vault:unresolved-links',
   unlinkedMentions: 'vault:unlinked-mentions',
@@ -1576,6 +1577,8 @@ export interface AmadeusApi {
   restorePageHistory?(pagePath: string, id: string, base: string): Promise<TextWriteResult>
   /** 页面 emoji 图标表(fm icon: 键;可选:桌面索引提供,其余端优雅缺位)。 */
   pageIcons?(): Promise<Record<string, string>>
+  /** The local index is available for this root. The directory tree has not changed. */
+  onIndexReady?(cb: (root: string) => void): () => void
   /** fm `aliases:` 表(path → 别名;只含设置了的)。`[[` 补全用(L-13);可选:缺位端补全不含别名。 */
   pageAliases?(): Promise<Record<string, string[]>>
   /** 全库指向还没建的笔记的双链名(`[[` 补全把它们列成「未创建」候选,Obsidian 同款);可选:缺位端补全不含它们。 */

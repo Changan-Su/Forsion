@@ -197,6 +197,31 @@ it('holds and drains private plugin calls without exposing the issuer on the pro
   expect(call).toHaveBeenCalledOnce()
 })
 
+it('ends local index queries before an online switch but keeps waiting for a save', async () => {
+  let read!: (icons: Record<string, string>) => void, save!: () => void
+  const w: Win = { amadeusLocal: { ...fakeLocal().api,
+    pageIcons: () => new Promise(resolve => { read = resolve }),
+    savePage: () => new Promise(resolve => { save = resolve }),
+  } }
+  installBridgeShell(w)
+  const shell = getBridgeShell(w)!
+  const result = Promise.allSettled([w.amadeus!.pageIcons!()])
+  const writing = w.amadeus!.savePage('Note.md', {} as never, {})
+  const release = shell.hold()
+  const drained = vi.fn()
+  const waiting = shell.drain().then(drained)
+  try {
+    expect(await Promise.race([result, new Promise(resolve => setImmediate(resolve))])).toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ message: 'vault-scope-changed' }) },
+    ])
+    expect(drained).not.toHaveBeenCalled()
+    save()
+    await writing
+    await waiting
+    expect(drained).toHaveBeenCalledOnce()
+  } finally { read({}); save(); release() }
+})
+
 it('ends plugin downloads when draining for a vault switch, and waits for their cleanup', async () => {
   const settle = new Map<string, () => void>()
   const cancelled: unknown[][] = []

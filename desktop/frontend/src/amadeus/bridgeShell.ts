@@ -17,7 +17,11 @@ import type { AmadeusApi } from '@amadeus-shared/ipc'
 type ShellWindow = { amadeus?: AmadeusApi; amadeusLocal?: AmadeusApi }
 
 const subscriptions = new Set<PropertyKey>([
-  'onExternalChange', 'onStructureChange', 'onPathGone', 'onDbExternalChange', 'onFileExternalChange',
+  'onExternalChange', 'onStructureChange', 'onPathGone', 'onDbExternalChange', 'onFileExternalChange', 'onIndexReady',
+])
+const localIndexQueries = new Set<PropertyKey>([
+  'search', 'noteReplaceCandidates', 'backlinks', 'exclusiveAssets', 'listTags', 'listMarks', 'pagesByTag',
+  'resolveEmbed', 'blockBacklinks', 'pageIcons', 'pageAliases', 'unresolvedLinks', 'unlinkedMentions', 'reindex',
 ])
 // These operate on application data or the local vault registry. Vault content APIs never fall through.
 const localOnly = new Set<PropertyKey>([
@@ -54,6 +58,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
   let held = false
   const listeners = new Set<Subscription>()
   const running = new Set<Promise<unknown>>()
+  const indexWaiters = new Set<(error: Error) => void>()
   /** Ids of ctx.net.download calls in flight. They can take many minutes, so a vault switch ends them instead of waiting. */
   const downloads = new Set<string>()
   const stops: Array<() => Promise<unknown>> = []
@@ -109,6 +114,14 @@ export function installBridgeShell(win: ShellWindow): boolean {
           return Promise.resolve(Reflect.apply(original, bridge, args)).finally(() => { downloads.delete(id) })
         })
       }
+      // An online switch leaves the local root mounted. Its index may still be waiting for disk.
+      if (bridge === local && localIndexQueries.has(key)) {
+        const query = Reflect.apply(original, bridge, args)
+        return new Promise((resolve, reject) => {
+          indexWaiters.add(reject)
+          void Promise.resolve(query).then(resolve, reject).finally(() => indexWaiters.delete(reject))
+        })
+      }
       return runLocal(() => Reflect.apply(original, bridge, args))
     }
   }
@@ -142,6 +155,8 @@ export function installBridgeShell(win: ShellWindow): boolean {
     },
     onDrain(stop) { stops.push(stop) },
     async drain() {
+      for (const reject of indexWaiters) reject(new Error('vault-scope-changed'))
+      indexWaiters.clear()
       for (const id of downloads) void local.pluginNetDownloadCancel?.(id, true).catch(() => {}) // each settles once its temporary file is gone
       const stopped = stops.map((stop) => stop())
       await Promise.allSettled([...running, ...stopped])

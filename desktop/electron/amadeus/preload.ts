@@ -151,6 +151,7 @@ const api: AmadeusApi = {
   readPageHistory: (pagePath, id) => ipcRenderer.invoke(IPC.readPageHistory, pagePath, id),
   restorePageHistory: (pagePath, id, base) => ipcRenderer.invoke(IPC.restorePageHistory, pagePath, id, base),
   pageIcons: () => ipcRenderer.invoke(IPC.pageIcons),
+  onIndexReady: (cb) => subscribe(IPC.indexReady, cb),
   pageAliases: () => ipcRenderer.invoke(IPC.pageAliases),
   unresolvedLinks: () => ipcRenderer.invoke(IPC.unresolvedLinks),
   unlinkedMentions: (pagePath) => ipcRenderer.invoke(IPC.unlinkedMentions, pagePath),

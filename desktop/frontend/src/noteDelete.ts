@@ -4,6 +4,7 @@
  */
 import { isNotebookPath, notebookName, notebookOfPage } from '@amadeus-shared/notebook'
 import { usePageStore, trashVaultFiles } from '@amadeus/store/pageStore'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { amadeus } from '@amadeus/api'
 import { askDeleteAssets, deleteAssetsPref } from '@amadeus/components/askDeleteAssets'
 import { fdDirOf } from '@amadeus/lib/fd'
@@ -44,17 +45,19 @@ export const deleteFileMsg = (p: string): string => translate('amxv.confirm.dele
  */
 export async function deleteNoteFlow(p: string, store: typeof ps = ps, opts: { confirmed?: boolean } = {}): Promise<boolean> {
   if (!opts.confirmed && !confirmedDelete('note', p)) return false
+  const scope = vaultScopeKey(store())
   // 笔记本的页不是附件:它们在同名 .fd 里,跟着目录一起进回收站
-  const assets = isNotebookPath(p) ? [] : (await amadeus.exclusiveAssets?.(p).catch(() => [] as string[])) ?? []
+  const assets = isNotebookPath(p) || !amadeus.exclusiveAssets ? [] : await amadeus.exclusiveAssets(p).catch(() => null)
+  if (!assets || vaultScopeKey(store()) !== scope) return false
   let withAssets = assets.length > 0 ? deleteAssetsPref() : false
   if (assets.length > 0 && withAssets === null) {
     const choice = await askDeleteAssets(baseName(p), assets)
-    if (choice === null) return false
+    if (choice === null || vaultScopeKey(store()) !== scope) return false
     withAssets = choice === 'with'
   }
   useRecentViews.getState().remove(`note:${p}`)
   await store().deletePage(p)
-  if (!withAssets) return true
+  if (!withAssets || vaultScopeKey(store()) !== scope) return true
   await trashVaultFiles(assets)
   await store().refreshStructure()
   return true

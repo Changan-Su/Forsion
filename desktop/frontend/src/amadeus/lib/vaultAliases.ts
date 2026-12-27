@@ -5,30 +5,27 @@ import { useEffect, useState } from 'react'
 import { amadeus } from '../api'
 import { usePageStore } from '../store/pageStore'
 
-type Snapshot = { key: string; pages?: string[]; map: Record<string, string[]> }
+type Snapshot = { key: string; map: Record<string, string[]> }
 const empty: Record<string, string[]> = {}
 let cache: Snapshot | null = null
 
 export function useVaultAliases() {
   const root = usePageStore((s) => s.vaultRoot)
   const version = usePageStore((s) => s.linkGraphVersion)
-  // The desktop index can finish with the same root and link version. Its structure event replaces the page list.
-  const pages = usePageStore((s) => typeof window !== 'undefined' && 'amadeusLocal' in window && !s.onlineVault ? s.pages : undefined)
   const key = `${root ?? ''}\u0000${version}`
   const [snapshot, setSnapshot] = useState(cache)
-  const current = (s: Snapshot | null): s is Snapshot => s?.key === key && s.pages === pages
-  const source = current(snapshot) ? snapshot : current(cache) ? cache : null
+  const source = snapshot?.key === key ? snapshot : cache?.key === key ? cache : null
   const supported = !!amadeus?.pageAliases
   useEffect(() => {
     if (!supported) return
-    if (current(cache)) { setSnapshot(cache); return }
+    if (cache?.key === key) { setSnapshot(cache); return }
     let live = true
     void amadeus.pageAliases!().then((m) => {
       if (!live) return
-      cache = { key, pages, map: m ?? empty }
+      cache = { key, map: m ?? empty }
       setSnapshot(cache)
-    }).catch(() => { if (live) setSnapshot({ key, pages, map: empty }) })
+    }).catch(() => { if (live) setSnapshot({ key, map: empty }) })
     return () => { live = false }
-  }, [key, pages, supported])
+  }, [key, supported])
   return { aliases: supported ? source?.map ?? empty : empty, pending: supported && !source }
 }

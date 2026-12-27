@@ -92,16 +92,21 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     else this.entries.delete(path)
     this.legacyBlocks = undefined
     this.touched?.add(path)
+    this.missing?.delete(path)
   }
 
   /** 在途重建期间被增量 update/remove 过的路径:换表时以增量为准(重建更早读到的可能是改前盘面)。 */
   private touched: Set<string> | null = null
   private building: Promise<void> | null = null
+  private detached?: Promise<void>
+  private releaseJoined?: () => void
   private again = false
   private generation = 0
   private indexedRoot: string | null = null
   private complete = false
   private readable = false
+  private missing: Set<string> | null = null
+  private updatesDone?: () => void
   /** A source can be recreated and removed again while the scan is reading it. */
   scannedRemoval(source: string, folder: boolean): boolean {
     if (!this.complete || this.building || this.pending.size || this.indexedRoot !== this.vault.getRoot()) return false
@@ -126,26 +131,33 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     this.publish(kept)
   }
 
-  constructor(protected readonly vault: V) {}
+  /** Hosts that serve reads through a readiness promise only publish fully verified scans. */
+  constructor(protected readonly vault: V, private readonly onBuild?: (ready: Promise<void>) => void) {}
 
   protected abstract readText(path: string): Promise<string>
   protected relative(path: string): string { return path }
   protected terms(q: string): string[] { return [q] }
 
+  /** After a switch is committed, writes must still finish on the old root. Their post-write
+   *  refresh need not wait for the opening scan. A detached scan cannot prove a removal. */
+  releaseJoinedBuilds(): void {
+    this.releaseJoined?.()
+  }
+
   /** Detach the old scan immediately, even if the same root is opened again before its reads finish. */
   resetForRoot(): void {
     this.generation++
+    this.releaseJoinedBuilds()
+    this.releaseJoined = undefined
+    this.detached = undefined
     this.building = this.touched = null
+    this.missing = null
     this.again = this.complete = this.readable = false
     this.pending.clear()
+    this.updatesDone?.()
+    this.updatesDone = undefined
     this.indexedRoot = null
     this.publish(new Map())
-  }
-
-  /** Incremental edits invalidate removal evidence, but still supply valid entries for readers. */
-  async buildForOpen(): Promise<void> {
-    await this.build()
-    if (!this.readable || this.indexedRoot !== this.vault.getRoot()) throw new Error('vault-index-incomplete')
   }
 
   /** Full rebuild from disk. Safe to call before a vault is open (no-ops).
@@ -154,17 +166,28 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
    *  并发调用合并成「在途这遍跑完再来一遍」,await 返回时索引一定反映调用之后的盘面。 */
   build(): Promise<void> {
     this.again = true
+    if (this.building) return this.detached ? Promise.race([this.building, this.detached]) : this.building
     const generation = this.generation
-    this.building ??= (async () => {
+    this.building = (async () => {
       try {
         while (this.again && generation === this.generation) {
           this.again = false
           await this.rebuild()
         }
       } finally {
-        if (generation === this.generation) this.building = null
+        if (generation === this.generation) {
+          this.building = null
+          this.detached = undefined
+          this.releaseJoined = undefined
+        }
       }
     })()
+    // A committed file operation must not fail just because its subsequent scan was incomplete.
+    if (this.onBuild) this.detached = new Promise<void>(resolve => { this.releaseJoined = resolve })
+    this.onBuild?.(this.building.then(() => {
+      if (generation !== this.generation) throw new Error('vault-scope-changed')
+      if (!this.readable || this.indexedRoot !== this.vault.getRoot()) throw new Error('vault-index-incomplete')
+    }))
     return this.building
   }
 
@@ -177,12 +200,13 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     const unreadable = new Set<string>()
     let complete = !this.pending.size
     const touched = (this.touched = new Set<string>())
+    const missing = (this.missing = new Set<string>())
     try {
       let pages: string[]
       try {
         pages = await this.vault.listPages(dir => unreadable.add(dir))
       } catch {
-        if (!sameRoot && snapshot === this.entries && root === this.vault.getRoot()) {
+        if (!this.onBuild && !sameRoot && snapshot === this.entries && root === this.vault.getRoot()) {
           this.publish(new Map())
           this.indexedRoot = root
         }
@@ -190,7 +214,6 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       }
       if (snapshot !== this.entries || root !== this.vault.getRoot()) return
       const next = new Map<string, Entry>()
-      const missing: string[] = []
       // Preserve only the unreadable subtrees of this vault. Other paths can still have been removed.
       if (sameRoot && unreadable.size) {
         for (const [p, entry] of snapshot) {
@@ -208,11 +231,19 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         for (const [j, entry] of read.entries()) {
           if (!entry) {
             complete = false
-            missing.push(slice[j])
+            if (!touched.has(slice[j])) missing.add(slice[j])
           }
           const e = entry ?? (sameRoot ? snapshot.get(slice[j]) : undefined)
           if (e) next.set(e.path, e)
         }
+      }
+      // An edit can start after its batch was read. Only a successful update or explicit removal
+      // can supersede an unreadable edit, even when the scan has an older copy of the page.
+      if (this.onBuild) {
+        while (this.pending.size && snapshot === this.entries) {
+          await new Promise<void>(resolve => { this.updatesDone = resolve })
+        }
+        if (snapshot !== this.entries || root !== this.vault.getRoot() || unreadable.size || missing.size) return
       }
       for (const p of touched) {
         const e = this.entries.get(p)
@@ -221,10 +252,13 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       }
       this.publish(next)
       this.indexedRoot = root
-      this.readable = !unreadable.size && missing.every(p => touched.has(p))
+      this.readable = !unreadable.size && !missing.size
       this.complete = complete && !unreadable.size && !touched.size
     } finally {
-      if (this.touched === touched) this.touched = null
+      if (this.touched === touched) {
+        this.touched = this.missing = null
+        this.updatesDone = undefined
+      }
     }
   }
 
@@ -234,20 +268,26 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     this.pending.set(pagePath, mine)
     const scanning = !!this.touched
     const root = this.vault.getRoot()
-    const e = await this.readEntry(pagePath)
-    // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
-    if (this.pending.get(pagePath) !== mine) return
-    this.pending.delete(pagePath)
-    if (this.vault.getRoot() !== root) return
-    // A failed refresh is not a removal. Let an overlapping scan supply the
-    // entry. Explicit remove() calls still override the scan through touched.
-    if (!e && (scanning || this.touched)) return
-    this.replace(pagePath, e)
+    let e: Entry | null = null
+    try {
+      e = await this.readEntry(pagePath)
+      // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
+      if (this.pending.get(pagePath) !== mine || this.vault.getRoot() !== root) return
+      if (!e && (scanning || this.touched)) return
+      this.replace(pagePath, e)
+    } finally {
+      if (this.pending.get(pagePath) === mine) {
+        if (!e) this.missing?.add(pagePath)
+        this.pending.delete(pagePath)
+        if (!this.pending.size) this.updatesDone?.()
+      }
+    }
   }
 
   remove(pagePathIn: string): void {
     const pagePath = this.relative(pagePathIn)
     this.pending.delete(pagePath)
+    if (!this.pending.size) this.updatesDone?.()
     this.replace(pagePath, null)
   }
 

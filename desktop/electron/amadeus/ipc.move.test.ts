@@ -259,7 +259,7 @@ it.each(['readFile', 'readdir'] as const)('keeps shared references and rechecks 
   }) as never)
   await invoke(IPC.trashEntry, 'C.md')
   expect(failed).toBe(true)
-  expect(await invoke(IPC.exclusiveAssets, 'A.md')).toEqual([])
+  await expect(invoke(IPC.exclusiveAssets, 'A.md')).rejects.toThrow('vault-index-incomplete')
   await flush()
   expect(build).toHaveBeenCalledTimes(2)
   expect(await invoke(IPC.exclusiveAssets, 'A.md')).toEqual([])
@@ -270,8 +270,7 @@ it('drops the previous watcher’s queued and late events when mounting another 
   emit('add', 'Old.md')
   await invoke(IPC.createVault, 'Work')
   await invoke(IPC.pageIcons)
-  expect(icons).toHaveLength(1)
-  icons.length = 0
+  expect(icons).toHaveLength(0)
   build.mockClear()
   emit('unlink', 'Old.md')
   await vi.advanceTimersByTimeAsync(300)

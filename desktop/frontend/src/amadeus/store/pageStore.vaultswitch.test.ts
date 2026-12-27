@@ -3,7 +3,7 @@
  *  旧库活动页就会原样写进新库(云侧凭空复制、再被在线同步推上服务器)。契约:
  *  ① 切根前 flush:待存内容的 savePage 必须发生在 amadeusSync.switchSide 之前;
  *  ② 切根后旧编辑器状态作废(activePage/manifest/blocks 清空),之后不得再有任何 savePage。 */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const calls: string[] = []
 const savePage = vi.fn(async (path: string) => {
@@ -14,6 +14,7 @@ const switchSide = vi.fn(async () => {
   // 空云库:switchVaultSide 走「清编辑器」分支,不涉 loadPage(本测试聚焦保存泄漏)
   return { root: '/cloud-root', pages: [], folders: [], lastPage: null }
 })
+const exclusiveAssets = vi.fn<() => Promise<string[]>>()
 
 async function freshStore() {
   vi.resetModules()
@@ -28,6 +29,7 @@ async function freshStore() {
   vi.stubGlobal('window', {
     amadeus: {
       savePage,
+      exclusiveAssets,
       listPages: async () => [],
       backlinks: async () => [],
     },
@@ -41,6 +43,47 @@ async function freshStore() {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('deleteNoteFlow', () => {
+  let store: typeof import('./pageStore').usePageStore
+  let deleteNoteFlow: typeof import('../../noteDelete').deleteNoteFlow
+  beforeEach(async () => {
+    store = (await freshStore()).usePageStore
+    deleteNoteFlow = (await import('../../noteDelete')).deleteNoteFlow
+  })
+
+  it.each(['changed', 'failed', 'empty'])('checks the vault and the attachment lookup before deleting a note (%s)', async outcome => {
+    const deletePage = vi.fn(async () => {})
+    store.setState({ vaultRoot: 'Notes', deletePage })
+    let done!: (assets: string[]) => void, fail!: (error: Error) => void
+    exclusiveAssets.mockReturnValueOnce(new Promise<string[]>((resolve, reject) => { done = resolve; fail = reject }))
+    const deleting = deleteNoteFlow('Target.md', store.getState, { confirmed: true })
+    if (outcome === 'changed') store.setState({ vaultRoot: 'Work' })
+    if (outcome === 'failed') fail(Error('vault-index-incomplete'))
+    else done([])
+    expect(await deleting).toBe(outcome === 'empty')
+    expect(deletePage).toHaveBeenCalledTimes(outcome === 'empty' ? 1 : 0)
+  })
+
+  it.each(['prompt', 'delete'])('stops before touching the next vault when it changes during the %s', async phase => {
+    const dialog = await import('../components/askDeleteAssets')
+    const pages = await import('./pageStore')
+    const trash = vi.spyOn(pages, 'trashVaultFiles').mockResolvedValue(undefined)
+    const ask = vi.spyOn(dialog, 'askDeleteAssets').mockImplementationOnce(async () => {
+      if (phase === 'prompt') store.setState({ vaultRoot: 'Work' })
+      return 'with' as const
+    })
+    const deletePage = vi.fn(async () => { store.setState({ vaultRoot: 'Work' }) })
+    store.setState({ vaultRoot: 'Notes', deletePage, refreshStructure: async () => {} })
+    exclusiveAssets.mockResolvedValueOnce(['image.png'])
+    try {
+      expect(await deleteNoteFlow('Target.md', store.getState, { confirmed: true })).toBe(phase === 'delete')
+      expect(ask).toHaveBeenCalledOnce()
+      expect(deletePage).toHaveBeenCalledTimes(phase === 'delete' ? 1 : 0)
+      expect(trash).not.toHaveBeenCalled()
+    } finally { ask.mockRestore(); trash.mockRestore() }
+  })
 })
 
 describe('pageStore.switchVaultSide 写入泄漏防线', () => {

@@ -221,7 +221,6 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     },
     logActivity,
   })
-  const index = new VaultIndex(vault)
   const indexReads = new Set<string>([
     IPC.search, IPC.backlinks, IPC.exclusiveAssets, IPC.listTags, IPC.listMarks, IPC.pagesByTag,
     IPC.resolveEmbed, IPC.blockBacklinks, IPC.pageIcons, IPC.pageAliases, IPC.unresolvedLinks, IPC.unlinkedMentions,
@@ -230,18 +229,22 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   const beginIndex = () => {
     let finish!: () => void, fail!: (error: unknown) => void
     const ready = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject })
-    const mount = { ready, finish, fail, failed: false }
-    void ready.catch(() => { mount.failed = true })
-    return mount
+    const wait = { ready, finish, fail, pending: true }
+    const settled = () => { wait.pending = false }
+    void ready.then(settled, settled)
+    return wait
   }
-  let indexMount: ReturnType<typeof beginIndex> | undefined
+  let indexMount: { wait: ReturnType<typeof beginIndex>; started: boolean; notify: boolean; scan?: Promise<void> } | undefined
   const readIndex = async (read: () => unknown) => {
     const mount = indexMount
-    if (mount) await mount.ready
+    const wait = mount?.wait
+    if (wait) await wait.ready
     if (mount !== indexMount) throw new Error('vault-scope-changed')
+    if (mount?.wait !== wait) throw new Error('vault-index-incomplete')
     const result = await read()
     // Attachment lookups can yield to another switch after the index is ready.
     if (mount !== indexMount) throw new Error('vault-scope-changed')
+    if (mount?.wait !== wait) throw new Error('vault-index-incomplete')
     return result
   }
   let structureTimer: ReturnType<typeof setTimeout> | null = null
@@ -249,7 +252,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   let pendingScan: Promise<boolean> | undefined
   let watcherGeneration = 0
   const resetStructure = () => {
-    indexMount?.fail(new Error('vault-scope-changed'))
+    indexMount?.wait.fail(new Error('vault-scope-changed'))
     indexMount = undefined
     watcherGeneration++
     if (structureTimer) clearTimeout(structureTimer)
@@ -279,17 +282,36 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     notifyWindows(channel, payload)
     emitRemote(channel, payload, null)
   }
-  const buildIndex = async (mount: ReturnType<typeof beginIndex>) => {
-    if (mount !== indexMount) return
-    try {
-      await index.buildForOpen()
-      if (mount !== indexMount) return
-      mount.finish()
-      // A detached window can still be bound to the previous vault.
+  const index = new VaultIndex(vault, ready => {
+    const mount = indexMount
+    if (!mount) { void ready.catch(() => {}); return }
+    // Watcher, structure and manual scans can all repair a failed index or invalidate a good one.
+    if (!mount.wait.pending) mount.wait = beginIndex()
+    const wait = mount.wait
+    mount.scan = ready
+    void ready.then(() => {
+      if (!mount.started || mount !== indexMount || mount.scan !== ready) return
+      wait.finish()
+      if (!mount.notify) return
+      mount.notify = false
+      const root = vault.getRoot()
       for (const w of BrowserWindow.getAllWindows()) {
-        if (!w.isDestroyed() && rendererRoots.get(w.webContents.id) === vault.getRoot()) w.webContents.send(IPC.structureChange)
+        if (w.isDestroyed() || rendererRoots.get(w.webContents.id) !== root) continue
+        try { w.webContents.send(IPC.indexReady, root) } catch { /* Window closed during delivery. */ }
       }
-    } catch (error) { mount.fail(error) }
+    }, error => {
+      if (!mount.started || mount !== indexMount || mount.scan !== ready) return
+      mount.notify = true
+      wait.fail(error)
+    })
+  })
+  const buildIndex = (mount: NonNullable<typeof indexMount>) => {
+    mount.started = true
+    if (!mount.wait.pending) mount.wait = beginIndex()
+    const wait = mount.wait
+    try { void index.build().catch(wait.fail) }
+    catch (error) { mount.notify = true; wait.fail(error) }
+    return wait.ready
   }
   // 渲染层的路径广播(树上改名 / 挪走 / 删除)转给**其它**窗口:标签、scope、多维表白板条目的跟随都只在
   // 发起窗口的 realm 里跑,structureChange 又不带路径 → 分离窗 / Mini 卡一直攥着旧路径。发起窗口已处理过,不回发。
@@ -332,12 +354,9 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       const query = fn
       fn = (e, ...args) => readIndex(() => query(e, ...args))
     } else if (channel === IPC.reindex) {
-      const rebuild = fn
-      fn = (e, ...args) => {
-        if (!indexMount?.failed) return rebuild(e, ...args)
-        const mount = indexMount = beginIndex()
-        void buildIndex(mount)
-        return mount.ready
+      fn = () => {
+        if (!indexMount) return index.build()
+        return indexMount.started ? buildIndex(indexMount) : indexMount.wait.ready
       }
     }
     if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
@@ -461,13 +480,26 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   handle(IPC.trashPolicy, () => trashJanitor.policy(), true)
   handle(IPC.setTrashDays, (_e, days: number) => trashJanitor.setDays(days), true)
 
+  const mountedTree = async (root: string, keepLastPage: boolean) => {
+    const mount = indexMount
+    const [{ pages, folders }, { lastPage: stored }] = await Promise.all([vault.listPageTree(), readConfig()])
+    if (mount !== indexMount) throw new Error('vault-scope-changed')
+    const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
+    return {
+      root, pages, folders, strictExistingWrites: true as const,
+      lastPage: keepLastPage && lastPage && pages.includes(lastPage) ? lastPage : undefined,
+    }
+  }
+
   /** 切到某个根:统一收口(setRoot + watcher + index + 返回渲染端所需载荷)。 */
   const activateRoot = async (root: string, keepLastPage: boolean): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string; strictExistingWrites: true }> => {
+    if (root === vault.getRoot() && indexMount?.started && indexMount.wait.pending) return mountedTree(root, keepLastPage)
+    if (root !== vault.getRoot() && pendingVaultWrites.size && indexMount?.notify) index.releaseJoinedBuilds()
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     const switched = vault.getRoot() !== root
     resetStructure()
     vault.setRoot(root)
-    const mount = indexMount = beginIndex()
+    const mount = indexMount = { wait: beginIndex(), started: false, notify: true }
     try {
       if (switched) {
         index.resetForRoot()
@@ -482,22 +514,15 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       watcher.start(root)
       // 只有默认库是我们种过的;失败不挡开库,下次再试
       if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
-      const [{ pages, folders }, { lastPage: stored }] = await Promise.all([vault.listPageTree(), readConfig()])
+      const tree = await mountedTree(root, keepLastPage)
       if (mount !== indexMount) throw new Error('vault-scope-changed')
       // Take a fresh listing after returning the tree. The watcher can still
       // suppress additions made during its initial directory traversal.
-      setImmediate(() => void buildIndex(mount))
+      setImmediate(() => { if (mount === indexMount) void buildIndex(mount) })
       trashJanitor.sweepSoon()
-      const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
-      return {
-        root,
-        pages,
-        folders,
-        strictExistingWrites: true,
-        lastPage: keepLastPage && lastPage && pages.includes(lastPage) ? lastPage : undefined,
-      }
+      return tree
     } catch (error) {
-      mount.fail(error)
+      mount.wait.fail(error)
       throw error
     }
   }
@@ -529,7 +554,6 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     }, undefined, landing && canCommit ? { ref: landing.ref, canCommit } : undefined)
     if (leftOnline) landing?.committed()
     adoptVaultCreation(physicalRoot)
-    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     // 换完根再广播:别的窗口收到就 restoreVault(true),拿到的得是新根
     try { return await activateRoot(root, true) } finally { if (leftOnline) notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null }) } // 同步跑到 vault.setRoot
   }

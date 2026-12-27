@@ -12,12 +12,13 @@ const readDatabase = vi.fn(async (p: string) => (p === 'T.db'
   : { status: 'missing' as const }))
 const writeDatabaseCas = vi.fn(async (_p: string, d: DbFile) => { disk = structuredClone(d); version += '+'; return { ok: true, version } })
 const patchMarkIpc = vi.fn(async () => true)
+const listMarks = vi.fn(async (): Promise<MdMark[]> => [])
 vi.mock('../api', () => ({
   amadeus: {
     get readDatabase() { return readDatabase },
     get writeDatabaseCas() { return writeDatabaseCas },
     writeDatabase: async () => {},
-    listMarks: async () => [],
+    get listMarks() { return listMarks },
     get patchMark() { return patchMarkIpc },
     onDbExternalChange: undefined,
   },
@@ -231,6 +232,31 @@ describe('ctx.databases', () => {
 })
 
 describe('ctx.noteTasks.subscribe', () => {
+  it('withdraws the old tasks and edits on a root change and keeps a failed index unknown', async () => {
+    vi.useFakeTimers()
+    const api = createNoteTasksApi(scope)
+    const received = vi.fn()
+    const off = api.subscribe(received)
+    try {
+      usePageStore.setState({ vaultRoot: 'Notes' })
+      listMarks.mockResolvedValueOnce([{ path: 'Today.md', title: 'Today', heading: '', text: 'Task', isTask: true,
+        checked: false, due: '2026-10-20', line: 1, raw: '- [ ] Task @2026-10-20', occ: 0 }])
+      await useMdMarkStore.getState().load()
+      const old = useMdMarkStore.getState().marks[0]
+      expect(api.update('Today.md:1', { checked: true })).toBe(true)
+      usePageStore.setState({ vaultRoot: 'Work' })
+      expect(received).toHaveBeenLastCalledWith({ ready: false, tasks: [] })
+      expect(useMdMarkStore.getState().overlay).toEqual({})
+      expect(api.update('Today.md:1', { checked: true })).toBe(false)
+      useMdMarkStore.getState().patch(old, { checked: true })
+      listMarks.mockRejectedValueOnce(Error('vault-index-incomplete'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(received).toHaveBeenLastCalledWith({ ready: false, tasks: [] })
+      expect(useMdMarkStore.getState().ready).toBe(false)
+      expect(patchMarkIpc).not.toHaveBeenCalled()
+    } finally { off(); vi.useRealTimers() }
+  })
+
   it('ready 同 ctx.databases:库没恢复时为假(空列表 ≠ 没有任务),订阅自己重拉过当前库才为真,换库那一刻翻回假', async () => {
     vi.useFakeTimers()
     try {
@@ -288,11 +314,27 @@ describe('ctx.noteTasks.update', () => {
     vi.useFakeTimers()
     try {
       usePageStore.setState({ vaultRoot: '/A' })
+      useMdMarkStore.setState({ marks: [mark()], ready: true })
       expect(createNoteTasksApi(scope).update('n.md:3', { checked: true })).toBe(true)
       usePageStore.setState({ vaultRoot: '/B' })
       await vi.advanceTimersByTimeAsync(500)
       expect(patchMarkIpc).not.toHaveBeenCalled()
       expect(useMdMarkStore.getState().overlay['n.md:3']).toBeUndefined()
     } finally { vi.useRealTimers() }
+  })
+
+  it('checks the root again when the editor finishes saving before a task update', async () => {
+    vi.useFakeTimers()
+    const original = usePageStore.getState().flushSave
+    const save = vi.fn(async () => { usePageStore.setState({ vaultRoot: 'Work' }) })
+    patchMarkIpc.mockClear()
+    try {
+      usePageStore.setState({ vaultRoot: 'Notes', flushSave: save })
+      useMdMarkStore.setState({ marks: [mark()], ready: true })
+      expect(createNoteTasksApi(scope).update('n.md:3', { checked: true })).toBe(true)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(patchMarkIpc).not.toHaveBeenCalled()
+      expect(save).toHaveBeenCalledOnce()
+    } finally { usePageStore.setState({ flushSave: original }); vi.useRealTimers() }
   })
 })

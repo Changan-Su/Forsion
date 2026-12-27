@@ -2525,6 +2525,14 @@ export const usePageStore = Object.assign(
 // 「这条改动是不是我这篇」,喂多了不会误伤。
 amadeus?.onExternalChange?.((p) => reconcileLocalWrite(p))
 
+amadeus?.onIndexReady?.((root) => {
+  const state = usePageStore.getState()
+  if (state.vaultRoot !== root || state.onlineVault) return
+  state.refreshIcons()
+  // Link versions belong to individual panes, including panes with an open alias picker.
+  for (const store of stores.values()) store.getState().bumpLinkGraph()
+})
+
 /** 本窗口绕过编辑器直接写了一篇笔记(如小组件摆进看板)后回灌:writeTextFile 的回灌事件只发给别的窗口。 */
 export function reconcileLocalWrite(p: string): void {
   for (const s of stores.values()) void s.getState().reconcileExternal(p)
