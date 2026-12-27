@@ -157,8 +157,8 @@ ctx.openView('chat', { location: 'right' }); chat?.prefill('Write an original sc
 ```
 
 - 挂进去的是**同一个**对话:输入框、模型 / 思考档、消息流、工具展示、审批都是原生的,只是固定在一条会话上(不跟随主区)。
-- **会话**:一个(插件, `folder`)一条,宿主记在本机。下次挂载先问引擎它还在不在 —— 在就接回(历史照常在);用户把它删了 / 归档了
-  就新开一条;换了 `folder` 就是另一条。它是一条普通会话,主区的会话列表里也看得到(用户想重新开始:在那里删掉它)。
+- **会话**:一个(插件, `folder`, `mode`)一条,宿主记在本机。下次挂载先问引擎它还在不在 —— 在就接回(历史照常在);用户把它删了 / 归档了
+  就新开一条;换了 `folder` 或 `mode` 就是另一条。它是一条普通会话,主区的会话列表里也看得到(用户想重新开始:在那里删掉它)。
 - **`folder`**:库相对,宿主解析并钳在库内(与 `ctx.app.hostPath` 同一个函数)。给了它,会话在本机执行、相对路径都落在这个
   文件夹里 —— `generate_image` 写进 `<folder>/generated/`,Agent 改的就是你的项目文件。宿主**等后端就绪后才解析**,所以应用
   刚启动、桌面配置和笔记库还没回来时就挂载也没问题(别自己拿 `hostPath` 抢先判断,那一刻它可能还是 null)。
@@ -171,7 +171,7 @@ ctx.openView('chat', { location: 'right' }); chat?.prefill('Write an original sc
   所以 `agent` 不要求是你捆绑的(与 `startChat` 的预填档同一口径)。
 - `ready` → `{ ok:true, sessionId }`;后端没连上 / `unknown agent` / 建会话失败 → `{ ok:false, error }`,不抛,界面上自带「重试」。
   拿到的 `sessionId` 可以喂给 `agentStatus(sessionId)` / `subscribeAgentStatus(cb, sessionId)`,跟着这条对话的状态做反应。
-- **已知限制**:同一个(插件, `folder`)同一时刻只挂一处 —— 挂两处是同一条会话的两个输入框,`prefill` 落到先接走的那个;
+- **已知限制**:同一个(插件, `folder`, `mode`)同一时刻只挂一处 —— 挂两处是同一条会话的两个输入框,`prefill` 落到先接走的那个;
   `quote` 走的是全应用共用的一个引用位,连着引用两次只留后一次。
 - **定死在自己的一个模式上**(2026-12-27 起,先判 `ctx.tangu.chatModeLock === true`):`mountChat(el, { mode: '短名', onSession })`,
   句柄多一个 `renew()`(原地另开一条)。旧宿主不认 `mode`、会挂上带全部工具的普通对话,所以没有这个标记时用 `startChatMode`。见 chat-modes.md。

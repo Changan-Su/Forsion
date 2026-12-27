@@ -3667,7 +3667,7 @@ export interface PluginContext {
      *  (first time, retry, a new one); the handle's `renew()` starts a new chat in place, with the old one left in the session
      *  list, and resolves `ok: false` with the old chat still showing when that fails. After your plugin is updated an old chat
      *  in your mode can be read but not continued; the mode button then reads "Mode updated · New chat" and does the same as
-     *  `renew()`. **Older hosts ignore `mode` and mount an ordinary chat**: without `chatModeLock`, use `startChatMode`. */
+     *  `renew()` (a plugin signed by Forsion gets "Continue with the new version" instead, in the same chat). **Older hosts ignore `mode` and mount an ordinary chat**: without `chatModeLock`, use `startChatMode`. */
     mountChat?(el: HTMLElement, o?: { agent?: string; folder?: string; title?: string; mode?: string; onSession?: (sessionId: string) => void }): import('./tanguSeam').TanguChatMount
     /** `mountChat` takes `mode` and `onSession`, and its handle has `renew()`. */
     chatModeLock?: true

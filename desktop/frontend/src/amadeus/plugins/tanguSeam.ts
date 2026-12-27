@@ -149,7 +149,7 @@ export interface TanguChatMountOptions {
   onSession?: (sessionId: string) => void
 }
 
-/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹)走、不跟着挂载实例走:
+/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹, 模式)走、不跟着挂载实例走:
  *  视图卸了重挂的那一拍里投的引用,新挂上的对话照样接得住。 */
 export const pluginChatType = (o: Pick<TanguChatMountOptions, 'owner' | 'folder' | 'modes'>): string =>
   `plugin-chat:${o.owner}:${o.folder ?? ''}${o.modes ? `#${o.modes[0] ?? ''}` : ''}`

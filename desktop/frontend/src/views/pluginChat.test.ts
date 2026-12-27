@@ -138,8 +138,7 @@ describe('会话规则(ensurePluginChat)', () => {
     expect(slots()['p\n/v/A']).toBe('s3')
   })
 
-  // 负对照(2026-12-27,都实跑红过):模式不在时改成照常往下建 → 「模式不在」红;接回时不核 session.mode → 「接回的不是这个模式」红;
-  // 建完不核 created.mode → 「引擎没按模式建」红;槽键不带模式 → 「和不带模式的那条各记各的」红;renew 失败也重画 → 「没开成」红
+  // 定死的模式绝不能悄悄变成普通对话:模式不在、接回来的是别的模式、引擎没按模式建,三处各要拦一次。
   const MODE = 'plugin:vocab/words'
   const withMode = (ids: string[]) => useApp.setState({ pluginModes: ids.map((id) => ({ id })), refreshPluginModes: vi.fn(async () => {}) } as never)
 
@@ -199,6 +198,39 @@ describe('会话规则(ensurePluginChat)', () => {
     expect(seen).toEqual(['old', 's2'])
     expect((await m.latest()).sessionId).toBe('s2')
     expect(slots()).toEqual({ [`vocab\n\n${MODE}`]: 's2' })
+  })
+
+  it('另开还没回来就卸了,或者同一个 el 挂了别的:晚到的结果不告诉插件、不弹提示;卸了再另开不建会话', async () => {
+    withMode([MODE])
+    api.getSessionDetail.mockResolvedValue(rec('old', { mode: MODE }))
+    const toast = vi.fn()
+    useApp.setState({ toast } as never)
+    const start = async () => {
+      localStorage.setItem(SLOTS, JSON.stringify({ [`vocab\n\n${MODE}`]: 'old' }))
+      const seen: string[] = []; let m!: ReturnType<typeof mountPluginChat>
+      await act(async () => { m = mountPluginChat(el, { owner: 'vocab', modes: [MODE], onSession: (id) => seen.push(id) }); await m.ready })
+      let land!: (v: unknown) => void, fail!: (e: Error) => void
+      api.createSession.mockImplementationOnce(() => new Promise((a, b) => { land = a; fail = b }) as never)
+      const late = m.renew()
+      await vi.waitFor(() => expect(land).toBeTypeOf('function'))
+      return { m, seen, late, land, fail }
+    }
+    const a = await start()
+    act(() => a.m.dispose())
+    a.land(rec('s9', { mode: MODE })); await act(async () => { await a.late })
+    const b = await start()
+    act(() => b.m.dispose())
+    b.fail(new Error('offline')); await act(async () => { await b.late })
+    const c = await start()
+    let next!: ReturnType<typeof mountPluginChat>
+    await act(async () => { next = mountPluginChat(el, { owner: 'vocab', modes: [MODE] }); await next.ready })
+    cleanups.push(() => next.dispose())
+    c.land(rec('s10', { mode: MODE })); await act(async () => { await c.late })
+    expect([a.seen, b.seen, c.seen]).toEqual([['old'], ['old'], ['old']])
+    expect(toast).not.toHaveBeenCalled()
+    const made = api.createSession.mock.calls.length
+    expect(await a.m.renew()).toEqual({ ok: false, error: 'disposed' })
+    expect(api.createSession).toHaveBeenCalledTimes(made)
   })
 
   it('工作目录等后端就绪后才解析;给了文件夹却落不到本机路径 → ok:false,不退成沙箱对话', async () => {
@@ -494,7 +526,7 @@ describe('放行规则(ctx.tangu.mountChat)', () => {
     expect(() => ctx.tangu!.mountChat!({} as never)).toThrow(TypeError)
   })
 
-  // 负对照(2026-12-27,实跑红过):短名写错 / 没有引擎插件时不带 modes 往下走(= 退成普通对话)→ 「写错的名字」那几条红
+  // 名字拼不出来时要交空名单、不能不交:不交就是普通对话。
   it('mode → 只拼本包引擎插件名下的全名;写错的名字、没有引擎插件 → 空名单,不当成没给', async () => {
     const seen: string[] = []
     const ctx = ctxOf('vocab')

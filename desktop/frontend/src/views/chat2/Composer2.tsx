@@ -547,6 +547,7 @@ export const Composer2: React.FC<{
   // 模式认这个输入框自己的会话,不认主区那条:挂在插件视图里的对话(mountChat)和主区那条可以是两条
   const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === activeSessionId)?.mode)
   // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
+  const modeNoMenu = !!modeLock && pluginModes.find((m) => m.id === activeSessionMode)?.approvalCeiling !== 'auto-edit'
   const activeModeCfg = useApp((s) => (activeSessionId ? s.configBySession[activeSessionId] : undefined) as Record<string, unknown> | undefined)
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
@@ -1153,7 +1154,8 @@ export const Composer2: React.FC<{
       // 仅 host 会话(工作笔记写在本机 agent 目录,manage_harness 也是 host-only)。引擎的 refine 检测只在
       // run 开头跑,所以运行中发出的 /refine 不走 steer,由 store.send 排到本轮结束后(见 queueAfterRun)。
       '/refine': isHost ? () => { replaceSlash('/refine '); setSlashIndex(0) } : undefined,
-      '/approval': () => { setOpenMenu('mode'); close() },
+      // 模式定死、又没有审批可调的对话没有这个菜单可开
+      '/approval': modeNoMenu ? undefined : () => { setOpenMenu('mode'); close() },
       // 下面这些在桌面端等价于「打开对应面板」——TUI 里是打印一段文本,GUI 里就该跳过去。
       '/help': () => { app().openSettings('about'); close() },
       '/feedback': feedbackChannel && window.tangu?.submitFeedback ? () => { if (app().openFeedback()) close() } : undefined,
@@ -1269,7 +1271,7 @@ export const Composer2: React.FC<{
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
+  }, [modeNoMenu, effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
 
   const slash = useMemo(() => {
     if (disabled || slashDismissed) return null
@@ -1983,8 +1985,8 @@ export const Composer2: React.FC<{
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
-  // 模式定死、又没有审批可调(只读模式)、也没有「已更新」要处理:药丸只是个名字,点了没有菜单
-  const modeFixed = !!modeLock && !pluginModeStale && activePluginMode?.approvalCeiling !== 'auto-edit'
+  // 没有菜单、也没有「已更新」要处理:药丸只是个名字
+  const modeFixed = modeNoMenu && !pluginModeStale
   const modeTitle = modeFixed ? t('input.mode.locked', { name: modeLabel }) : isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
   const ModeIcon = (activePluginMode && chatModeIcon(activePluginMode.id)) || Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。

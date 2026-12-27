@@ -139,7 +139,7 @@ if (ctx.tangu?.chatModeLock) {
 - The input box shows the mode's name and has no way to change mode, plan or start a team. If the mode's approval ceiling is `auto-edit`, clicking the name only offers the approval setting.
 - When the mode is not available, `ready` gives `{ ok: false, error: 'mode is not available' }` and the view shows the reason with a Retry button. It never becomes an ordinary chat.
 - One session is remembered per plugin, `folder` and `mode`, and resumed on the next mount.
-- After your plugin is updated, the old chat can be read but not continued. The mode button becomes "Mode updated · New chat" and does the same as `renew()`.
+- After your plugin is updated, the old chat can be read but not continued. The mode button becomes "Mode updated · New chat" and does the same as `renew()`. For a plugin signed by Forsion it reads "Continue with the new version" and keeps the same chat; see "Declaration fingerprint".
 - When `renew()` fails it gives `{ ok: false, error }` and the old chat stays on screen.
 
 ## Video and pictures: `ctx.media`

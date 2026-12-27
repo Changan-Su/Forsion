@@ -162,14 +162,16 @@ export function mountPluginChat(el: HTMLElement, o: TanguChatMountOptions, onDis
   const leaf: Leaf = { id: type, type, loc: 'right', params: {}, setTitle() {}, setParams() {}, close() {} }
   // 对话接上之后宿主还会自己再画(加载中 → 接上 / 重试):一律走这次挂载的句柄。句柄卸了、或者插件没 dispose 就把 el 交给了
   // 别的挂载之后,晚到的那次重画是空操作,顶不掉后来那份。dispose() 之后 el 立刻还给插件(清空它、在同一个 el 上再挂都行)。
-  const mounted = mountHostReact(el, null, onDispose)
   let turn = 0 // 接 / 另开各算一次:先发起的晚回来,不许盖掉后发起的
+  let gone = false // 卸了,或者 el 已经归别的挂载:晚到的结果不画、不告诉插件、不弹提示
+  const mounted = mountHostReact(el, null, () => { gone = true; onDispose?.() })
   const show = (state: TanguStartChatResult): void => { render(state); if (state.ok && state.sessionId) o.onSession?.(state.sessionId) }
   const renew = async (): Promise<TanguStartChatResult> => {
+    if (gone) return { ok: false, error: 'disposed' }
     const mine = ++turn
     const next = ensurePluginChat(o, true)
     const result = await next
-    if (mine !== turn) return result
+    if (gone || mine !== turn) return result
     // 没开成:原来那条照旧显示,只说一声
     if (result.ok) { current = next; show(result) }
     else useApp.getState().toast(useApp.getState().tr('pluginChat.renewFailed', { error: failureText(result.error || '', useApp.getState().tr) }), true)
@@ -182,8 +184,8 @@ export function mountPluginChat(el: HTMLElement, o: TanguChatMountOptions, onDis
   const attach = (): Promise<TanguStartChatResult> => {
     const mine = ++turn
     render(null)
-    current = ensurePluginChat(o).then((result) => { if (mine === turn) show(result); return result })
+    current = ensurePluginChat(o).then((result) => { if (!gone && mine === turn) show(result); return result })
     return current
   }
-  return { ready: attach(), latest: () => current, renew, dispose: mounted.dispose }
+  return { ready: attach(), latest: () => current, renew, dispose: () => { gone = true; mounted.dispose() } }
 }
