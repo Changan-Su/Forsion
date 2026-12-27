@@ -99,6 +99,7 @@ import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
+import { FormResults } from './FormResults'
 import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
 import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
@@ -1867,7 +1868,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         </div>
         {draftMode && <span className="amx-db-draftnote" title={t('dbembed.draftHint')} role={draftStale ? 'alert' : undefined}>{t(draftStale ? 'dbembed.draftStale' : 'dbembed.draftNote')}</span>}
         {!combined && <div className="amx-db-viewtools">
-        {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} /> : <>
+        {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} results={!localMode} /> : <>
         <button
           className="amx-db-filterbtn"
           data-on={(view.filters?.length ?? 0) > 0 || undefined}
@@ -1941,6 +1942,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         <FormEditor key={view.id} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell}
           colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
+      ) : formView && formMode === 'results' && !localMode && !hideTools && !opts ? (
+        <FormResults key={view.id} columns={db.columns} view={view} rows={isNoteView ? compRows : db.rows} kindOf={kindOf}
+          renderTable={(draft) => <DatabaseEmbed target={dbPath} pagePath={pagePath} draftView={draft} hideHead hideTools popHost={popHost} />} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
           key={view.id}

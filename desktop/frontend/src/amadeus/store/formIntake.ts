@@ -85,7 +85,22 @@ async function pull(): Promise<void> {
   if (!collab?.pendingResponses) return
   const r = await collab.pendingResponses()
   live = r.live
+  void tellWriter(collab, r).catch(() => {}) // 送不成不耽误并表,下一轮再送
   for (const { vaultId, path } of r.pending) await intakeTable({ vaultId, path }).catch(() => {}) // 一张表没并成不影响别的
+}
+
+const WRITER_KEY = 'forsion.form.writer'
+/** 服务端替主人写表时要用的时区和两个列名。服务端还没有就送;有了,只在这台设备的时区或界面语言变了时再送,
+ *  几台设备各在各的时区时才不会互相改来改去。旧服务端不带 writer,不送。 */
+async function tellWriter(collab: NonNullable<Window['amadeusCollab']>, r: { live: boolean; pending: unknown[]; writer?: boolean }): Promise<void> {
+  if (typeof r.writer !== 'boolean' || !collab.setFormWriter || (!r.live && !r.pending.length)) return
+  const writer = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...formColumnNames() }, now = JSON.stringify(writer)
+  const remember = (): void => { try { localStorage.setItem(WRITER_KEY, now) } catch { /* 记不住就当没变过 */ } }
+  let last: string | null = null
+  try { last = localStorage.getItem(WRITER_KEY) } catch { /* 同上 */ }
+  if (r.writer && (last === null || last === now)) { if (last === null) remember(); return }
+  await collab.setFormWriter(writer)
+  remember()
 }
 
 const EVERY_MS = 60_000, FOCUS_GAP_MS = 10_000

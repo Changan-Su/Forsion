@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CloudTable, CloudTableRef } from '../../types'
-import { intakeTable, pullForms } from './formIntake'
+import { formColumnNames, intakeTable, pullForms } from './formIntake'
 
 const T = { vaultId: 'v', path: '活动/报名.db' }
 const table = () => ({ version: 4, name: '报名', columns: [{ id: 'name', name: '姓名', type: 'text' }], rows: [{ id: 'old', cells: { name: '在' } }],
@@ -132,4 +132,29 @@ it('一张表没并成不影响下一张', async () => {
   claim.mockImplementation(async (t: CloudTableRef) => { if (t.path === '坏.db') throw new Error('x'); return claimed(1, 2) })
   await pullForms()
   expect(names()).toHaveLength(3)
+})
+
+it('服务端没有时区和列名就送一次;旧服务端不送;这台设备的语言没变就不再送', async () => {
+  const send = vi.fn().mockResolvedValue(undefined), kept: Record<string, string> = {}
+  Object.assign(window.amadeusCollab!, { setFormWriter: send })
+  vi.stubGlobal('localStorage', { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v } })
+  const round = async (r: object): Promise<number> => { pending.mockResolvedValue({ live: true, pending: [], ...r }); await pullForms(); await Promise.resolve(); return send.mock.calls.length }
+  expect(await round({})).toBe(0)
+  expect(await round({ writer: false, live: false })).toBe(0) // 名下没有问卷
+  expect(await round({ writer: true })).toBe(0) // 别的设备送过
+  expect(await round({ writer: false })).toBe(1)
+  expect(send).toHaveBeenCalledWith({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...formColumnNames() })
+  expect(await round({ writer: true })).toBe(1)
+  kept['forsion.form.writer'] = '{"zone":"Asia/Tokyo"}'
+  expect(await round({ writer: true })).toBe(2)
+  expect(await round({ writer: true })).toBe(2)
+})
+it('送不成:照样并表,下一轮再送', async () => {
+  const send = vi.fn().mockRejectedValue(new Error('404'))
+  Object.assign(window.amadeusCollab!, { setFormWriter: send })
+  pending.mockResolvedValue({ live: true, writer: false, pending: [{ ...T, count: 2 }] })
+  await pullForms()
+  expect(names()).toEqual(['在', '第1份', '第2份'])
+  await pullForms()
+  expect(send).toHaveBeenCalledTimes(2)
 })
