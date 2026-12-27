@@ -38,7 +38,7 @@ function managedError(args: object | undefined): string | null {
   const names = hit.map((f) => FIELD_LABEL[f]).join(', ');
   return layer.state === 'unreadable'
     ? `Error: Forsion could not check whether ${names} can be changed on this computer. No card was sent. Tell the user to try again later.`
-    : `Error: ${names} is managed by Forsion for this account and cannot be changed on this computer. No card was sent. Tell the user, and do not retry. Other Muse settings can still be proposed.`;
+    : `Error: Forsion manages ${names} for this account, so this cannot be changed on this computer. No card was sent. Tell the user, and do not retry. Other Muse settings can still be proposed.`;
 }
 
 export const museSettingsProvider: ToolProvider = {

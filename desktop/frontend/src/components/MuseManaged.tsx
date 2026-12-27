@@ -6,7 +6,7 @@ import './specialAgents.css'
 
 registerMessages({
   'museManaged.note': { zh: '带锁的几项由 Forsion 管理，这台电脑上改不了。你原来的设置还留着，停止管理后会恢复。', en: 'Forsion manages the locked settings, so they cannot be changed on this computer. Your own settings are kept and come back when that ends.' },
-  'museManaged.unreadable': { zh: '暂时读不到由 Forsion 管理的设置，定时运行已停。读到后会自动恢复。', en: 'The settings Forsion manages cannot be read right now, so scheduled runs have stopped. They resume once the settings can be read.' },
+  'museManaged.unreadable': { zh: '暂时读不到由 Forsion 管理的设置，定时运行已停。能读到后再按管理的设置运行。', en: 'The settings Forsion manages cannot be read right now, so scheduled runs have stopped. They follow the managed settings again once those can be read.' },
   'museManaged.unknown': { zh: '读不到', en: 'Unavailable' },
   'museManaged.cloudEvery': { zh: '跟随云端，{pace}', en: '{pace} (cloud)' },
   'museManaged.model': { zh: '云端后台模型', en: 'Cloud background model' },

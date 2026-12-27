@@ -3,10 +3,9 @@ import { clearMuseCache } from './museCacheKeepalive.js';
 import { heartbeatStatus, resetHeartbeat } from './museHeartbeat.js';
 import { kickMuse } from './muse.js';
 import {
-  CLOUD_BACKGROUND_MODEL, controlAccount, managedFields, readMuseControl, storeMuseControl,
+  CLOUD_BACKGROUND_MODEL, controlAccount, managedFields, overlayMuseControl, readMuseControl, storeMuseControl,
   type ActiveHours, type ApplyResult, type MuseControlField, type MuseControlReason, type MuseControlSettings, type TimedMode,
 } from './museControl.js';
-import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
 import { state } from './superAgent.js';
 import { paused } from './superQuota.js';
@@ -62,10 +61,11 @@ async function values(cfg: MuseConfig): Promise<MuseControlValues> {
 }
 
 export async function museControlSnapshot(): Promise<MuseControlSnapshot> {
-  const account = controlAccount() ?? null;
-  const layer = readMuseControl();
-  const cfg = effectiveMuseConfig();
-  const [effective, local] = await Promise.all([values(cfg), values(loadSpecialAgentsConfig().muse)]);
+  const own = loadSpecialAgentsConfig().muse;
+  const owner = controlAccount();
+  const layer = readMuseControl(owner);
+  const cfg = overlayMuseControl(own, owner, layer);
+  const [effective, local] = await Promise.all([values(cfg), values(own)]);
   let reason: MuseControlReason | null = null;
   if (layer.state === 'unreadable') reason = 'read-failed';
   else if (layer.state === 'managed') {
@@ -76,7 +76,7 @@ export async function museControlSnapshot(): Promise<MuseControlSnapshot> {
       if (advice?.reason === 'model' || advice?.reason === 'account') reason = advice.reason;
     }
   }
-  return { v: 1, account: account === controlAccount() ? account : null, state: layer.state, revision: 'revision' in layer ? layer.revision : null, reason, effective, local };
+  return { v: 1, account: owner && owner === controlAccount() ? owner : null, state: layer.state, revision: 'revision' in layer ? layer.revision : null, reason, effective, local };
 }
 
 export function applyMuseControl(owner: unknown, envelope: unknown): ApplyResult {

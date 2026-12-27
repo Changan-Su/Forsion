@@ -292,7 +292,6 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
     const check=()=>void getMuseStatus(homeTarget()).then(async s=>{
       if(!alive)return
       setStatus(s)
-      if(!control&&(!s.heartbeatAdvice||baseline?.muse.heartbeatMode==='cloud'))return
       const r=await getSpecialConfig(homeTarget())
       if(!alive||r.remote)return
       setControl(cur=>JSON.stringify(cur)===JSON.stringify(r.museControl)?cur:r.museControl)
@@ -305,7 +304,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
     check()
     const timer=setInterval(check,60000)
     return ()=>{alive=false;clearInterval(timer)}
-  },[group,busy,loading,cloud,remoteView,draftKey,modelId,baseline?.muse.heartbeatMode,control])
+  },[group,busy,loading,cloud,remoteView,draftKey,modelId,baseline?.muse.heartbeatMode])
   useEffect(() => {
     let alive = true
     setLoading(true); setError('')
@@ -328,6 +327,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
     const diff = <T extends object>(a: T, b: T): Partial<T> => Object.fromEntries(Object.entries(a).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(b[key as keyof T]))) as Partial<T>
     try {
       const museDiff = diff(next, baseline.muse)
+      if (control?.fields.includes('activeHours')) delete museDiff.activeHours // locked after it was edited here
       const saved = await saveSpecialConfig(homeTarget(), { muse: museDiff })
       if ((museDiff.cacheKeepalive !== undefined && saved.muse.cacheKeepalive !== museDiff.cacheKeepalive) ||
           (museDiff.cacheKeepaliveMinutes !== undefined && saved.muse.cacheKeepaliveMinutes !== museDiff.cacheKeepaliveMinutes)) {
@@ -370,7 +370,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   const mode=managed?.heartbeat?.mode??m.heartbeatMode??(heartbeat===0?'off':'fixed')
   const cache=m.cacheMode??(m.cacheKeepalive?'manual':'off')
   const a=status?.heartbeatAdvice
-  const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):managed?.heartbeat?.mode==='fixed'?managed.heartbeat.minutes:heartbeat
+  const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):mode==='off'?0:managed?.heartbeat?.mode==='fixed'?managed.heartbeat.minutes:heartbeat
   const paceText=(n:number)=>!n?t('musePref.paused'):n===60?t('musePref.hourly'):n%60===0?t('musePref.hours',{n:n/60}):t('musePref.every',{n})
   const managedHours=managed?.activeHours
   const unknown=t('museManaged.unknown')
@@ -431,7 +431,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
       <h2>{t('specialUi.cacheKeepalive')}</h2>
       <div className="agent-config-fields">
         {locked('cache')?<MuseManagedRow field="cache" label={t('musePref.cache')}>
-          {!managed?.cache?unknown:managed.cache.mode==='manual'?t('museManaged.minutes',{n:managed.cache.minutes}):t(`musePref.${managed.cache.mode}`)}
+          {!managed?.cache?unknown:managed.cache.mode==='manual'?t('museManaged.minutes',{n:managed.cache.minutes}):managed.cache.mode==='cloud'&&a&&!(a.active&&a.cacheMinutes)?t('museManaged.cloudEvery',{pace:t('musePref.paused')}):t(`musePref.${managed.cache.mode}`)}
         </MuseManagedRow>:<>
         <div className="muse-pref-row"><span>{t('musePref.cache')}</span>
           {selected(t('musePref.cache'),cache,['cloud','manual','off'],key=>void saveNow({cacheMode:key as MuseConfig['cacheMode']}))}

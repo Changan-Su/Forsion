@@ -120,7 +120,7 @@ it('overlays the managed values without touching the user\'s own, and release re
 
 it('leaves items that were not sent to the user', () => {
   applyMuseControl(A, env(1, { activeHours: { start: 22, end: 6 } }));
-  expect(effectiveMuseConfig()).toEqual({ ...loadSpecialAgentsConfig().muse, activeHours: { start: 22, end: 6 } });
+  expect(effectiveMuseConfig()).toEqual({ ...loadSpecialAgentsConfig().muse, activeHours: { start: 22, end: 6 }, controlledBy: `${A}:1` });
   saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 90 } });
   expect(effectiveMuseConfig().heartbeatMinutes).toBe(90);
 });
@@ -191,7 +191,7 @@ it('refuses managed fields on every local write path and still saves the rest', 
   const tool = (name: string) => (museSettingsProvider.tools() as any[]).find((t) => t.name === name);
   const muse = { userId: 'local', agentSlug: 'muse', runOrigin: 'local' }, aria = { ...muse, agentSlug: 'aria' };
   for (const [name, args, ctx] of [['propose_muse_settings', { heartbeat_minutes: 60 }, muse], ['propose_muse_routine', { all_day: true }, aria], ['propose_muse_cloud', { cache_mode: 'off' }, muse], ['propose_muse_cloud', { cache_mode: 'manual', manual_minutes: 30 }, muse], ['propose_muse_config', { modelId: 'x' }, muse]] as const)
-    expect(await tool(name).execute(args, ctx), name).toMatch(/managed by Forsion/);
+    expect(await tool(name).execute(args, ctx), name).toMatch(/Forsion manages/);
   expect(cards()).toBe(sent);
   expect(await tool('propose_muse_settings').execute({ notify: 'digest' }, muse)).toMatch(/confirm the card/);
 
@@ -218,11 +218,12 @@ it('the route is for this computer only', async () => {
   for (const mark of [{}, { 'x-forsion-host-mark': 'x' }] as Record<string, string>[])
     expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: release(999) }, mark)).status).toBe(403);
   expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) }, { ...remote, ...host })).status).toBe(403);
-  expect((await call('GET', '/agent/special/muse/control', undefined, remote)).status).toBe(403);
+  expect((await call('GET', '/agent/special/muse/control', undefined, { ...remote, ...host })).status).toBe(403);
+  expect((await call('GET', '/agent/special/muse/control')).status).toBe(403);
   expect(readMuseControl().state).toBe('none');
   expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: B, envelope: env(1) }, host)).json).toEqual({ result: { ok: false, reason: 'account' } });
   expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) }, host)).json).toEqual({ result: { ok: true, changed: true } });
-  expect((await call('GET', '/agent/special/muse/control')).json.control).toEqual({
+  expect((await call('GET', '/agent/special/muse/control', undefined, host)).json.control).toEqual({
     v: 1, account: A, state: 'managed', revision: 1, reason: null,
     effective: { heartbeat: { mode: 'cloud' }, cache: { mode: 'cloud' }, activeHours: 'all', model: { source: 'cloud-background', id: 'admin-bg' } },
     local: { heartbeat: { mode: 'fixed', minutes: 120 }, cache: { mode: 'manual', minutes: 45 }, activeHours: { start: 9, end: 21 }, model: { source: 'explicit', id: 'own' } },
@@ -247,7 +248,7 @@ it('the managed model skips both local picks and never falls back to one', async
 it('a queued fixed heartbeat is dropped when the account or the managed settings change before it starts', async () => {
   const { fixedStillAllowed } = await import('./museHeartbeat.js');
   applyMuseControl(A, env(1, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: 'all' }));
-  const queued = { owner: A, control: 1 };
+  const queued = { owner: A, control: `${A}:1` };
   expect(fixedStillAllowed(60, queued)).toBe(true);
   owner = B;
   saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 60, activeHours: null } });
@@ -257,15 +258,23 @@ it('a queued fixed heartbeat is dropped when the account or the managed settings
   expect(fixedStillAllowed(60, queued)).toBe(false);
   const hour = new Date().getHours();
   applyMuseControl(A, env(3, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: { start: (hour + 2) % 24, end: (hour + 3) % 24 } }));
-  expect(fixedStillAllowed(60, { owner: A, control: 3 })).toBe(false);
+  expect(fixedStillAllowed(60, { owner: A, control: `${A}:3` })).toBe(false);
+  applyMuseControl(A, env(4, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: 'all' }));
+  expect(fixedStillAllowed(60, { owner: A })).toBe(false); // queued before this account was managed
+  expect(fixedStillAllowed(60, { owner: A, control: `${A}:4` })).toBe(true);
+  state((s) => setProtection(s, { key: 'paused', value: true } as any));
+  expect(fixedStillAllowed(60, { owner: A, control: `${A}:4` })).toBe(false);
+  state((s) => setProtection(s, { key: 'paused', value: false } as any));
 });
 
 it('finishing the first run leaves the user\'s own values alone while they are managed', async () => {
   const { completeFirstHeartbeat } = await import('./specialAgentsConfig.js');
   const { updateSection } = await import('../core/config.js');
   updateSection('specialAgents', (sec: any) => ({ ...sec, muse: { ...sec.muse, heartbeatFirstRun: true, cacheMode: 'off', cacheKeepalive: false } }));
-  const before = configText();
   applyMuseControl(A, env(1));
+  saveSpecialAgentsConfig({ muse: { ...loadSpecialAgentsConfig().muse } }); // an older page sending everything back
+  expect(loadSpecialAgentsConfig().muse.heartbeatFirstRun).toBe(true);
+  const before = configText();
   completeFirstHeartbeat(A);
   expect(configText()).toBe(before);
   applyMuseControl(A, env(2, { heartbeat: { mode: 'off' }, cache: { mode: 'off' } }));

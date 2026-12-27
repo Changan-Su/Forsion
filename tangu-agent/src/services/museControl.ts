@@ -8,7 +8,7 @@
  * - The file name is the account namespace, so signing out or switching accounts takes the layer out of effect.
  * - A released account keeps its file with the last revision, so an older envelope that arrives late cannot bring the layer back.
  * - A missing file means "not managed". A file that cannot be read or parsed means "unknown": Muse's timed heartbeats and cache refresh
- *   stop, and local writes to the fields that may be managed are refused, until the next envelope for this account replaces the file.
+ *   stop, and local writes to the fields that may be managed are refused, until an envelope with the same or a newer revision replaces the file.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ export type MuseControlLayer =
   | { state: 'unreadable' };
 
 /** Stands for "the admin's background model" in an effective config. resolveBackgroundModelId skips the user's own picks for it. */
-export const CLOUD_BACKGROUND_MODEL = '@cloud-background';
+export const CLOUD_BACKGROUND_MODEL = '\0cloud-background'; // no provider can list this ID
 
 const FIELDS: Record<MuseControlField, readonly string[]> = {
   heartbeat: ['heartbeatMode', 'heartbeatMinutes', 'heartbeatFixedMinutes', 'heartbeatHours'],
@@ -90,6 +90,10 @@ export function controlAccount(): string | null | undefined {
 }
 const fileOf = (owner: string) => join(museControlDir(), `${owner}.json`);
 
+/** The highest revision each file is known to have held. The file itself cannot say so once its content is damaged. */
+const seen = new Map<string, number>();
+const note = (file: string, revision: number) => { seen.set(file, Math.max(revision, seen.get(file) ?? 0)); };
+
 function readFile(file: string): MuseControlLayer {
   let text: string;
   try { text = readFileSync(file, 'utf8'); }
@@ -97,6 +101,7 @@ function readFile(file: string): MuseControlLayer {
   let env: MuseControlEnvelope | null = null;
   try { env = parseEnvelope(JSON.parse(text)); } catch { /* handled below */ }
   if (!env) return { state: 'unreadable' };
+  note(file, env.revision);
   return env.managed ? { state: 'managed', revision: env.revision, settings: env.settings } : { state: 'released', revision: env.revision };
 }
 
@@ -111,9 +116,10 @@ export function readMuseControl(owner = controlAccount()): MuseControlLayer {
   catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'none' } : { state: 'unreadable' }; }
 }
 
-/** Revision in force for the signed-in account, null when nothing is managed, -1 when that cannot be read. */
-export function controlRevision(layer = readMuseControl()): number | null {
-  return layer.state === 'managed' ? layer.revision : layer.state === 'unreadable' ? -1 : null;
+/** Names the managed settings in force, account included. undefined when nothing is managed. A run started under one stamp must not
+ *  continue under another. */
+export function controlStamp(owner = controlAccount(), layer = readMuseControl(owner)): string | undefined {
+  return layer.state === 'managed' ? `${owner}:${layer.revision}` : layer.state === 'unreadable' ? 'unreadable' : undefined;
 }
 /** Fields the user cannot change on this computer right now. An unreadable layer counts as all of them. */
 export function managedFields(layer = readMuseControl()): MuseControlField[] {
@@ -158,12 +164,13 @@ export function assertManagedUnchanged(before: MuseConfig, after: MuseConfig): v
 }
 
 /** The config Muse runs with. Only for deciding when and how to run; never write the result back. */
-export function overlayMuseControl(cfg: MuseConfig, layer = readMuseControl(), owner = controlAccount()): MuseConfig {
+export function overlayMuseControl(cfg: MuseConfig, owner = controlAccount(), layer = readMuseControl(owner)): MuseConfig {
+  const controlledBy = controlStamp(owner, layer);
   if (layer.state === 'unreadable')
-    return { ...cfg, heartbeatMode: 'off', heartbeatMinutes: 0, heartbeatFirstRun: undefined, cacheMode: 'off', cacheKeepalive: false };
+    return { ...cfg, controlledBy, heartbeatMode: 'off', heartbeatMinutes: 0, heartbeatFirstRun: undefined, cacheMode: 'off', cacheKeepalive: false };
   if (layer.state !== 'managed') return cfg;
   const { heartbeat, cache, activeHours, model } = layer.settings;
-  const next: MuseConfig = { ...cfg };
+  const next: MuseConfig = { ...cfg, controlledBy };
   if (heartbeat) {
     // The first-run choice between fixed and cloud is the user's own setting. It waits until the account is released.
     delete next.heartbeatFirstRun;
@@ -182,9 +189,6 @@ export function overlayMuseControl(cfg: MuseConfig, layer = readMuseControl(), o
   return next;
 }
 
-/** The highest revision each file is known to have held. The file itself cannot say so once its content is damaged. */
-const seen = new Map<string, number>();
-const note = (file: string, revision: number) => { seen.set(file, Math.max(revision, seen.get(file) ?? 0)); };
 /** Lowest revision that may replace a damaged file. Throws when the file is there but cannot be read: it may be fine, so it stays. */
 function damagedFloor(file: string): number {
   const found = /"revision"\s*:\s*(\d{1,10})/.exec(readFileSync(file, 'utf8'));
@@ -201,7 +205,6 @@ export function storeMuseControl(owner: unknown, raw: unknown): ApplyResult {
   try {
     return withConfigLock(file, (stillMine): ApplyResult => {
       const cur = readFile(file);
-      if (cur.state === 'managed' || cur.state === 'released') note(file, cur.revision);
       if ((cur.state === 'managed' || cur.state === 'released') && env.revision <= cur.revision) return { ok: true, changed: false };
       if (cur.state === 'none' && !env.managed && env.revision === 0) return { ok: true, changed: false };
       if (owner !== controlAccount()) return { ok: false, reason: 'account' };

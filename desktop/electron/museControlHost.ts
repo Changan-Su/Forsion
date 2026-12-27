@@ -1,6 +1,6 @@
 /**
  * CloudHost.museControl():把后台下发的卜算子设置转交给本机引擎(/agent/special/muse/control),并读回生效情况。
- * 宿主只转交:形状、账号、版本先后都由引擎判断(tangu-agent services/museControl.ts),这里不存、不改 config.json。
+ * 宿主只转交:形状、账号、版本先后都由引擎判断(tangu-agent/src/services/museControl.ts),这里不存、不改 config.json。
  */
 export type MuseControlFailure = 'invalid' | 'account' | 'read-failed' | 'engine-not-ready' | 'unsupported'
 export type MuseControlApplied = { ok: true; changed: boolean } | { ok: false; reason: MuseControlFailure }

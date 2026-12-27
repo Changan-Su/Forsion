@@ -51,6 +51,8 @@ export interface HistorianConfig {
 }
 
 export interface MuseConfig {
+  /** Set only on an effective config (controlStamp). Never stored. */
+  controlledBy?: string;
   enabled: boolean;
   modelId: string;
   /** x：自重启预算的滚动窗口（小时）。 */
@@ -409,6 +411,8 @@ function patchMuse(cur:MuseConfig,patch:Partial<MuseConfig>) {
   if(patch.cacheMode!==undefined&&!['cloud','off','manual'].includes(patch.cacheMode))throw new Error('invalid cache mode');
   if(!patch.cacheMode && patch.cacheKeepalive!==undefined)m.cacheMode=patch.cacheKeepalive?'manual':'off';
   if(!patch.cacheMode && patch.cacheKeepaliveMinutes!==undefined && m.cacheMode==='cloud')m.cacheMode=cur.cacheKeepalive?'manual':'off';
+  // The first-run choice belongs to the user's own heartbeat and waits until that is theirs again.
+  if(cur.heartbeatFirstRun!==undefined&&managedFields().includes('heartbeat'))m.heartbeatFirstRun=cur.heartbeatFirstRun;
   return m;
 }
 

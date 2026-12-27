@@ -213,7 +213,8 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
         if (s.profiles.muse) Object.assign(s.profiles.muse,{enabled:config.muse.enabled,model:config.muse.modelId});
       });
     }
-    if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
+    const running = effectiveMuseConfig();
+    if (!running.enabled || (!running.cacheKeepalive && running.cacheMode !== 'cloud') || !running.heartbeatMinutes ||
         patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
     // modelId 空不再挡:未选模型=跟随 admin 后台默认槽,可用性由 tick 内 resolveBackgroundModelId 判定。
@@ -542,7 +543,7 @@ async function superView(req:AuthRequest,slug:string,before?:string) {
     valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
   ).map(a => a.slug) : undefined;
   if (file !== statePath()) throw Error('Account changed');
-  return { ...snapshot(slug,{...cfg,activeHours:effective.activeHours},before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, effective), ...(slug==='muse'&&museControlView()) };
+  return { ...snapshot(slug,slug==='muse'?{...cfg,activeHours:effective.activeHours}:cfg,before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, effective), ...(slug==='muse'&&museControlView()) };
 }
 /** 资料页要写明的两件事:选「跟随默认」时实际会用哪个模型(本机后台任务槽 → 云端后台默认 → 对话默认),以及卜算子是不是正连着失败。
  *  读不出就不带这个字段,界面不猜;云端目录慢时不拖住整页。 */

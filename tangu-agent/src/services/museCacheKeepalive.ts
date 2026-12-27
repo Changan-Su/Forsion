@@ -146,11 +146,13 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
         // 订阅协议可能不接受 max_tokens。超出简短应答或模型试图调工具时即中断流。
         let chars = 0;
         const limit = (delta: string) => { if ((chars += delta.length) > 64) c.request?.abort(); };
-        const lease=cfg.cacheMode==='cloud'?await (await import('./museHeartbeat.js')).claimHeartbeat(cfg,'cache'):undefined;
+        // Under a managed cloud heartbeat the user's own fixed refresh asks for the permit too.
+        const permit=cfg.cacheMode==='cloud'||(!!cfg.controlledBy&&cfg.heartbeatMode==='cloud');
+        const lease=permit?await (await import('./museHeartbeat.js')).claimHeartbeat(cfg,'cache'):undefined;
         const res = await runWithHeartbeat(lease,async()=>{
           let complete=false;
           try{
-            if(cfg.cacheMode==='cloud'&&(!lease||!lease.valid()||!await allowed()))throw new Error('heartbeat_changed');
+            if(permit&&(!lease||!lease.valid()||!await allowed()))throw new Error('heartbeat_changed');
             const result=await llm.streamProviderCompletion({
               apiKey, baseUrl, payload, provider: model.provider, signal, maskScope: sessionId,
               onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),

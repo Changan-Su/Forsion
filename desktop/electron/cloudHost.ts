@@ -170,7 +170,7 @@ export interface CloudHost {
   agentHealth?(): Promise<unknown | null>
   // ── 可选:后台下发的卜算子设置。Extend 取回后交给引擎,再读回生效情况报给后台(museControlHost.ts)──
   /** 老宿主没有 → Extend 报 unsupported,不改 config.json。 */
-  museControl?(): import('./museControlHost').MuseControlHost
+  museControl?(): import('./museControlHost').MuseControlHost | null
   // ── 0.10 起(蓬洲云传输队列):退出前问一次 ──
   /** 登记一条「还有事没做完」的判断:返回非 null 时宿主在退出前弹「退出 / 取消」(文案用它给的,按钮宿主翻)。
    *  locale = 主进程当前的界面语言(mainI18n)。返回退订。见 electron/quitGuard.ts。 */

@@ -1292,7 +1292,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
         retry(undefined)
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
+        set(prev => prev && { ...prev, museControl: latest.museControl, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => {
         if (id === generation.current) retry(Date.now() + (retryAt ? 30000 : 3000))
@@ -1307,7 +1307,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       const id = generation.current
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
+        set(prev => prev && { ...prev, museControl: latest.museControl, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => { /* 留着上次读到的,下个时机再读 */ })
     })
