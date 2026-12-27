@@ -13,6 +13,7 @@
   outline-offset: calc(var(--focus-ring, 1px) * -1);
   box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
+.amx-db .amx-db-cell .amx-db-longtext[data-long][data-up], .amx-db .amx-db-cell[data-db-cell] .amx-db-longtext[data-long][data-up]:focus { top: auto; bottom: 0; }
 .amx-db .amx-db-cell:has(.amx-db-longtext[data-long]) { z-index: var(--z-view-float); }
 .amx-db-peek .amx-db-rowed-field[data-coltype='text'] .amx-db-value-text { overflow: visible; overflow-wrap: anywhere; white-space: pre-wrap; text-overflow: clip; }
 
