@@ -14,6 +14,7 @@ import { editInputs, previousOutputs } from './imageEdit.js';
 import { sendInboxMessage } from './inboxSend.js';
 import { agentEdited, agentWrote, hasStoryboard, tellStoryboard } from './storyboardTool.js';
 import { cardsAvailable } from './videoCards.js';
+import { fillVideoArgs } from '../../contracts/composerMake.js';
 
 /** 卡摆在用户正在看的那条对话里:子会话要的摆在它的主会话,Muse 要的摆在它和用户的私聊。 */
 async function shownIn(ctx: ToolContext): Promise<string> {
@@ -177,7 +178,9 @@ export const videoProvider: ToolProvider = {
           return `Error: A video card is already waiting in this conversation. ${waiting.slice(-3).map(status).join(' ')} To change it, call again with its ticket_id. If the user wants an additional clip, call again with another: true.`;
         }
         const catalog = await videos.models(ctx.signal);
-        const pick = params.model || pickVideoModel(catalog, film.model, ctx.videoModelId);
+        // What the composer was set to fills the gaps of a new card only: an existing card keeps what it has.
+        const filled = paramPatch(fillVideoArgs(args, ctx.make, !!first));
+        const pick = params.model || pickVideoModel(catalog, filled.model, film.model, ctx.videoModelId);
         if (!pick) return 'Error: No video model is available. The user can add one under Settings → Models, or sign in to a Forsion account that offers one.';
         const model = catalog.models.find((m) => m.id === pick);
         if (first === undefined && (model?.capabilities.firstFrame ?? true)) {
@@ -185,7 +188,7 @@ export const videoProvider: ToolProvider = {
         }
         const { row, adjusted } = await createTicket(
           { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true, ...(loose ? { noShot: true as const } : {}) },
-          { prompt, params: { ...(pick === film.model ? film : {}), ...params, model: pick }, firstFrame: first, lastFrame: last });
+          { prompt, params: { ...(pick === film.model ? film : {}), ...filled, model: pick }, firstFrame: first, lastFrame: last });
         await notify(ctx, row);
         return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${shots ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;
       } catch (error) {

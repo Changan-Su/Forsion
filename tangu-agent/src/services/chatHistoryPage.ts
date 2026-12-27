@@ -4,6 +4,7 @@ import { deliveriesFor } from './deliveryHistory.js';
 import { getDbType, query } from '../core/db.js';
 import { failedRunsFor } from './failedRuns.js';
 import { uiStateSeenFor } from './uiStateSeen.js';
+import { messageMakesFor } from './messageMakes.js';
 
 const fields = 'id, role, content, reasoning, tool_calls, tool_results, attachments, display_files, agent_slug, origin, timestamp, model_id, is_error';
 export interface PageOptions {
@@ -86,7 +87,7 @@ export async function chatHistoryPage(sid: string, limit: number, options: PageO
   const failed = (await failedRunsFor(sid, failureRows)).filter(f => visible.has(f.user_message_id) || visible.has(f.assistant_message_id));
   // Receipts for every user row in the window, unchanged rows included: the client keeps those rows but merges receipts by id.
   const uiStateSeen = await uiStateSeenFor(sid, rows);
-  return { rows: changed.flatMap(r => byId.has(r.id) ? [byId.get(r.id)] : []), failed, uiStateSeen,
+  return { rows: changed.flatMap(r => byId.has(r.id) ? [byId.get(r.id)] : []), failed, uiStateSeen, makes: await messageMakesFor(sid, rows),
     page: { removed, ids: rows.map(r => String(r.id)), versions, older, newer, missing: !!anchorId && !anchor } };
 }
 
