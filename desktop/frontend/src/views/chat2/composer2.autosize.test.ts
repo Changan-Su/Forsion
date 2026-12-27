@@ -3,9 +3,9 @@ import fc from 'fast-check'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getView, useNav, useWorkspace } from '@lcl/engine'
+import { getView, useCommandStore, useNav, useWorkspace } from '@lcl/engine'
 import { installEngine } from '../../bootstrapEngine'
-import { registerTanguViews } from '../../features/tangu'
+import { registerTanguCommands, registerTanguViews } from '../../features/tangu'
 import { observeStartupUi } from '../../../../electron/startupTimingPreload'
 import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
@@ -22,11 +22,11 @@ vi.mock('../../services/backendService', async (load) => ({
   getCustomCommands: async () => [],
 }))
 
-const voice = vi.hoisted(() => ({ preview: null as VoicePreview | null }))
+const voice = vi.hoisted(() => ({ preview: null as VoicePreview | null, recording: false, toggle: vi.fn() }))
 vi.mock('../../hooks/useVoiceInput', async (load) => {
   const actual = await load<typeof import('../../hooks/useVoiceInput')>()
   return { ...actual, useVoiceInput: (...args: Parameters<typeof actual.useVoiceInput>) => ({
-    ...actual.useVoiceInput(...args), preview: voice.preview,
+    ...actual.useVoiceInput(...args), preview: voice.preview, recording: voice.recording, toggle: voice.toggle,
   }) }
 })
 
@@ -44,12 +44,14 @@ afterEach(async () => {
   await act(async () => root.unmount())
   clearDraft(NEW_CHAT_DRAFT)
   voice.preview = null
+  voice.recording = false
+  voice.toggle.mockClear()
   host.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
-async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled'>> = {}) {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled' | 'onStop' | 'running'>> = {}) {
   await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -115,6 +117,14 @@ describe('background agent commands', () => {
     await select('/muse', 'Enter')
     expect(openView).toHaveBeenCalledExactlyOnceWith('agents-detail', {}, 'main')
     expect(useNav.getState().stacks).toEqual({})
+  })
+
+  it('targets the pinned chat for the Stop command', () => {
+    registerTanguCommands()
+    const stop = vi.spyOn(useApp.getState(), 'stop').mockResolvedValue(true)
+    ws().openView('chat', { followActive: false, sessionId: 'pinned' }, 'main')
+    useCommandStore.getState().run('stop-run')
+    expect(stop).toHaveBeenCalledExactlyOnceWith('pinned')
   })
 
   it('opens /historian beside a pinned chat with one history entry', async () => {
@@ -342,4 +352,74 @@ it('94745cb04 cd766c0de 1ba64f5b3 • leaving recall restores the draft unless a
     clearDraft('A')
     clearDraft('B')
   }), { seed: 94745, numRuns: 18 })
+})
+
+describe('run Stop', () => {
+  const sid = 'stop-test'
+  const original = useApp.getState()
+  afterEach(async () => {
+    await act(async () => {
+      clearDraft(sid)
+      useApp.setState({ sessions: original.sessions, stoppingBySession: original.stoppingBySession, runControlBySession: original.runControlBySession })
+    })
+  })
+  it('keeps Stop reachable during a pending upload with the draft intact', async () => {
+    let finish!: (ok: boolean) => void
+    const onStop = vi.fn()
+    const onSend = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+    setDraftField(sid, 'text', 'draft')
+    setDraftField(sid, 'wsFiles', [{ name: 'draft.txt', data: 'QQ==', size: 1, mimeType: 'text/plain' }])
+    const field = await render({ sessionId: sid, running: true, onStop, onSend })
+    await act(async () => host.querySelector<HTMLButtonElement>('.t2c-send')!.click())
+    try {
+      expect(onSend).toHaveBeenCalledOnce()
+      expect(host.querySelector('.t2c-upstatus')).toBeTruthy()
+      const stop = host.querySelector<HTMLButtonElement>('.t2c-stop')!
+      stop.click()
+      expect(onStop).toHaveBeenCalledOnce()
+      expect(field.value).toBe('draft')
+      await act(async () => useApp.setState({ stoppingBySession: { [sid]: 'r' } }))
+      expect(stop.textContent).toContain('正在停止')
+    } finally {
+      await act(async () => finish?.(false))
+    }
+  })
+
+  it('keeps run Stop separate from the recording control with a draft and files', async () => {
+    voice.recording = true
+    const onStop = vi.fn()
+    setDraftField(sid, 'text', 'draft')
+    setDraftField(sid, 'wsFiles', [{ name: 'draft.txt', data: 'QQ==', size: 1, mimeType: 'text/plain' }])
+    const field = await render({ sessionId: sid, running: true, onStop })
+    expect(host.querySelector('.t2c-voicestop')).toBeTruthy()
+    const stop = host.querySelector<HTMLButtonElement>('.t2c-stop')
+    expect(stop?.disabled).toBe(false)
+    stop!.click()
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(voice.toggle).not.toHaveBeenCalled()
+    expect(field.value).toBe('draft')
+  })
+
+  it('offers Stop for a busy chat while the run list is unavailable', async () => {
+    useApp.setState({ sessions: [{ id: sid, busy: true }] as typeof original.sessions })
+    await render({ sessionId: sid })
+    expect(host.querySelector('.t2c-stop')).toBeTruthy()
+    await act(async () => useApp.setState({ runControlBySession: { [sid]: { detached: false } } }))
+    expect(host.querySelector('.t2c-stop')).toBeNull()
+  })
+
+  it('shows feedback before confirmation, including when only a start or queued run is known', async () => {
+    useApp.setState({ runControlBySession: { [sid]: { starting: { scope: 'test', receipt: new Promise(() => {}) } } } })
+    await render({ sessionId: sid })
+    const button = () => host.querySelector<HTMLButtonElement>('.t2c-stop')
+    expect(button()).toBeTruthy()
+    await act(async () => useApp.setState({ runControlBySession: { [sid]: { detached: true } } }))
+    expect(button()).toBeTruthy()
+    await act(async () => useApp.setState({ stoppingBySession: { [sid]: 'r' } }))
+    expect(button()?.getAttribute('aria-label')).toContain('正在停止')
+    expect(button()?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => useApp.setState({ stoppingBySession: {}, runControlBySession: { [sid]: { detached: true, unconfirmed: true } } }))
+    expect(button()?.disabled).toBe(false)
+    expect(button()?.textContent).toContain('正在停止')
+  })
 })

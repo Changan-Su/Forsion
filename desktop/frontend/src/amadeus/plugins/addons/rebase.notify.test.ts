@@ -198,7 +198,7 @@ describe('G-ui 12 结局信的收件箱期限', () => {
       setLocaleGlobal(locale)
       const req = parseAddonRebaseRequest(JSON.stringify({ op: 'cancel', jobId: A }))!
       await expect(handleAddonRebaseRequest(req)).resolves.toBeUndefined()
-      expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId)
+      expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId, 'automatic')
       expect(stop).toHaveBeenCalledBefore(dismiss)
       expect(dismiss).toHaveBeenCalledExactlyOnceWith(A)
       expect(toast).toHaveBeenCalledExactlyOnceWith(message, true)
