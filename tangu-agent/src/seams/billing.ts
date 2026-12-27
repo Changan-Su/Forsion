@@ -29,6 +29,8 @@ export function cacheWriteLogTail(cw: CacheWriteUsage | undefined): [] | [undefi
 }
 
 export interface BillingServices {
+  /** Only standalone billing can use the local run owner for a direct provider. */
+  readonly localUserForDirectModels?: true;
   canConsumeTokenPoints(userId: string, amount: number): Promise<QuotaResult>;
   consumeTokenPoints(userId: string, amount: number): Promise<QuotaResult>;
   /** 签名对齐 creditPricingService.calculateCost(modelId, tokensInput, tokensOutput, model?, cachedTokens?, cacheWrite?)。
