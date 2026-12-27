@@ -29,7 +29,7 @@ import { renameOnce, writeFileDurable } from './fs/renameAtomic'
 import { createDocStore, sha256File } from './fs/docStore'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
-import { VaultWatcher } from './fs/watcher'
+import { StructureEchoLedger, VaultWatcher, type RootedStructureEvent, type StructureEvent, type StructureEventKind } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
 import { vaultRel } from './fs/vaultRel'
 import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readConfigStrict, readSyncOwnershipV2, readVaultMenuRegistry, parseOnlineVaultRef, readActiveVault, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
@@ -223,6 +223,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   })
   const index = new VaultIndex(vault)
   let structureTimer: ReturnType<typeof setTimeout> | null = null
+  const structureEchoes = new StructureEchoLedger()
+  const pendingStructureEvents: RootedStructureEvent[] = []
 
   // 文件变更回灌播给**所有**窗口:拖出的 detached 窗里同样有编辑器/画板/日历,
   // 只发主窗 = 那些窗永远显示旧内容(getWindow() 恒为主窗)。
@@ -331,11 +333,21 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       void index.update(pagePath) // keep search/backlinks/embeds fresh on external edits
       notifyAll(IPC.externalChange, pagePath)
     },
-    () => {
+    (pagePath?: string, kind?: StructureEventKind, eventRoot?: string) => {
+      pendingStructureEvents.push({
+        root: eventRoot ?? vault.getRoot() ?? '',
+        event: pagePath && kind ? { path: pagePath, kind } : null,
+      })
       // External add/remove of pages or folders → debounce a reindex + notify the renderer.
       if (structureTimer) clearTimeout(structureTimer)
       structureTimer = setTimeout(() => {
         structureTimer = null
+        const events = pendingStructureEvents.splice(0)
+        const onlyExpectedEchoes = structureEchoes.consumeBatch(events)
+        if (onlyExpectedEchoes) {
+          notifyAll(IPC.structureChange)
+          return
+        }
         // 等索引换完表再广播:渲染端被叫醒就去拉 pageIcons,早发一拍拿到的是改动前的表
         // (外部改名后新路径没图标,要等下一次刷新)。
         void index.build().catch(() => {}).then(() => notifyAll(IPC.structureChange))
@@ -624,7 +636,9 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     payload = relPayload(channel, payload)
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents !== sender) w.webContents.send(channel, payload)
   }
-  const replayMove = registerVaultHandlers({ desktopTransfer: true, vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, docStore, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }) }) // 版本历史存库外(C-20)
+  const rememberStructureEcho = (root: string, events: readonly StructureEvent[]): void => structureEchoes.remember(root, events)
+  const forgetStructureEcho = (root: string, events: readonly StructureEvent[]): void => structureEchoes.forget(root, events)
+  const replayMove = registerVaultHandlers({ desktopTransfer: true, vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, docStore, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }), rememberStructureEcho, forgetStructureEcho }) // 版本历史存库外(C-20)
 
   handle(IPC.openAttachment, async (_e, pagePath: string, ref: string) => {
     const abs = await vault.resolveAttachment(pagePath, ref)

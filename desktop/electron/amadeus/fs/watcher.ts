@@ -16,13 +16,95 @@ const WATCHABLE_MAX_BYTES = 2 * 1024 * 1024
 /** Folders below the root that are watched; deeper ones are not. */
 const MAX_DEPTH = 12
 
+export type StructureEventKind = 'add' | 'unlink' | 'addDir' | 'unlinkDir'
+
+export interface StructureEvent {
+  path: string
+  kind: StructureEventKind
+}
+
+export interface RootedStructureEvent {
+  root: string
+  event: StructureEvent | null
+}
+
+type EchoRecord = number[]
+
+/**
+ * Short-lived ledger for structure events emitted by an in-process operation.
+ * The watcher still reports every event. Callers consume only exact root/path/
+ * kind matches, so an unrelated external event cannot be hidden by an entry.
+ */
+export class StructureEchoLedger {
+  private readonly records = new Map<string, EchoRecord>()
+
+  constructor(private readonly ttlMs = 2_000, private readonly now = () => Date.now()) {}
+
+  remember(root: string, events: readonly StructureEvent[]): void {
+    this.prune()
+    const expiresAt = this.now() + this.ttlMs
+    for (const event of events) {
+      const key = this.key(root, event)
+      const current = this.records.get(key)
+      if (current) current.push(expiresAt)
+      else this.records.set(key, [expiresAt])
+    }
+  }
+
+  consume(root: string, event: StructureEvent): boolean {
+    this.prune()
+    const key = this.key(root, event)
+    const current = this.records.get(key)
+    if (!current?.length) return false
+    current.shift()
+    if (!current.length) this.records.delete(key)
+    return true
+  }
+
+  consumeBatch(events: readonly RootedStructureEvent[]): boolean {
+    if (!events.length) return false
+    for (const { root, event } of events) {
+      if (!event || !this.consume(root, event)) {
+        // Once an external event is in the batch, do not keep another operation's
+        // reservation around for a later event that could be a real change.
+        this.records.clear()
+        return false
+      }
+    }
+    return true
+  }
+
+  forget(root: string, events: readonly StructureEvent[]): void {
+    this.prune()
+    for (const event of events) {
+      const key = this.key(root, event)
+      const current = this.records.get(key)
+      if (!current?.length) continue
+      current.shift()
+      if (!current.length) this.records.delete(key)
+    }
+  }
+
+  private key(root: string, event: StructureEvent): string {
+    return `${root}\0${event.kind}\0${event.path}`
+  }
+
+  private prune(): void {
+    const now = this.now()
+    for (const [key, record] of this.records) {
+      while (record[0] !== undefined && record[0] <= now) record.shift()
+      if (!record.length) this.records.delete(key)
+    }
+  }
+}
+
 export class VaultWatcher {
   private watcher: FSWatcher | null = null
 
   constructor(
     private readonly vault: VaultManager,
     private readonly onExternalPageChange: (pagePath: string) => void,
-    private readonly onStructureChange: () => void,
+    private readonly onStructureChange: (pagePath?: string, kind?: StructureEventKind, root?: string) => void,
     /** 外部对 `.db` 文件的内容改动(如 agent 直连磁盘改日历);桌面据此热重载 dbStore。 */
     private readonly onExternalDbChange?: (dbPath: string) => void,
     /** 外部对**其余**文件的内容改动(片段 `.js`、附件…);ctx.app.watchFile 的数据源。
@@ -56,9 +138,9 @@ export class VaultWatcher {
     // Files/folders added or removed (pages AND attachments — the vault tree shows all files)
     // → let the app refresh its tree + index. Debounced by the caller.
     for (const ev of ['add', 'unlink', 'addDir', 'unlinkDir'] as const) {
-      this.watcher.on(ev, () => {
+      this.watcher.on(ev, (abs: string) => {
         this.vault.bareAttachments.invalidate()
-        this.onStructureChange()
+        this.onStructureChange(vaultRel(path.relative(root, abs)), ev, root)
       })
     }
     if (this.onDocEntry) {

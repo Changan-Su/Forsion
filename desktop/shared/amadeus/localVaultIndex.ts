@@ -4,6 +4,7 @@ import { backlinkHits, mentionHits, noteFmMeta, noteLinkTargets, unresolvedLinkN
 import { resolveSnapshotPage } from './pageLookup'
 import { parseBody, stripFrontmatter } from './compiler'
 import { sliceEmbedSubpath, splitNoteEmbed } from './noteEmbed'
+import { textFingerprint } from './writeConflict'
 import type { BacklinkHit, BacklinkRef, SearchHit, TagCount, UnlinkedMention } from './ipc'
 import { hasTagFilter, parseSearchQuery, tagCounts, tagSearch } from './tagQuery'
 
@@ -11,10 +12,11 @@ interface Entry {
   path: string
   title: string
   key: string
+  /** 原文的逐字指纹。重建仍会读盘，但不必为未变化的页面重复解析。 */
+  rawLength: number
+  rawFingerprint: string
   /** 剥 frontmatter / 注释后的**原文**:`@` 标记(按原文 raw+occ 回写)、嵌入转写、附件引用读它。 */
   text: string
-  /** True only if no metadata or comments were stripped from the original. */
-  verbatim: boolean
   /** text 解开数字字符引用后的副本(与 text 逐行对齐):搜索 / 摘要 / 标签 / 双链读它,见 decodeCharRefs。 */
   plain: string
   lower: string
@@ -204,9 +206,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       return null
     }
     // Always reread the file, including notes beyond the watcher's depth limit.
-    // Reuse parsing only on an exact match; never trust timestamps or a stripped body.
+    // Reuse parsing only on an exact raw-text match; never trust timestamps or a stripped body.
     const old = this.entries.get(p)
-    if (old?.verbatim && raw === old.text) return old
+    const rawFingerprint = textFingerprint(raw)
+    if (old && old.rawLength === raw.length && old.rawFingerprint === rawFingerprint) return old
     const text = stripForIndex(raw) // frontmatter + marker comments stripped → clean content
     const plain = decodeCharRefs(text) // `**注意：**&#x540E;面` → 能搜到「后面」、`#项&#x76EE;` → 标签 `#项目`
     const blocks = parseBody(stripFrontmatter(raw))
@@ -218,8 +221,9 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       path: p,
       title,
       key: pageKey(p),
+      rawLength: raw.length,
+      rawFingerprint,
       text,
-      verbatim: raw === text,
       plain,
       lower: plain.toLowerCase(),
       links: mergeCi(noteLinkTargets(plain), meta.links.flatMap((l) => l.targets)),
