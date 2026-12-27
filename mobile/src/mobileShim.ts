@@ -106,7 +106,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     }
   }
 
-  const login = async (): Promise<void> => { if (native) await startNativeLogin(true); else gotoWebLogin(true) }
+  const login = async (): Promise<void> => { if (native) await signInNative({ force: true }); else gotoWebLogin(true) }
   const logout = async (expected?: string): Promise<void> => {
     if (native && !await clearStoredToken(expected)) { location.reload(); return }
     token = ''
@@ -485,18 +485,28 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
 }
 
 /**
- * 原生壳没登录时的那一屏(手机首次引导第 0 屏,方案 A)。以前这里直接开登录页:页面背后是空的,
- * 用户把登录页关掉就只剩一张白纸、没有任何按钮,只能杀掉重开。
- * - 第一次打开(本机没有引导完成记号):不自动开登录页,先画欢迎,按「登录并开始」才去。
- * - 走过引导的人(或本机记号读不出来 = 不知道,按老样子办):照旧马上开登录页,背后垫一屏简版(标题 + 登录按钮),关掉登录页也有路回去。
- * 欢迎屏所在的块是动态 import 的;块加载失败时第一次打开的人也要能登录,所以退回直接开登录页。
- * 登录回跳仍走 bindDeepLinkAuth → reload,这一屏随整页丢掉。
+ * 原生壳里登录:升起应用内的登录半屏(signInSheet.ts,界面由 Forsion Extend 提供);没有可用的就开浏览器登录页。
+ * 半屏所在的块动态 import:登录前的包图不为它多带东西,块加载失败也能退到浏览器。
+ */
+async function signInNative(opts: { beforeApp?: boolean; force?: boolean }): Promise<'sheet' | 'browser'> {
+  const shown = await import('./signInSheet').then((m) => m.openSignInSheet(opts))
+    .catch((err) => { console.error('[tangu-mobile] sign-in sheet not loaded:', err); return false })
+  if (shown) return 'sheet'
+  await startNativeLogin(opts.force)
+  return 'browser'
+}
+
+/**
+ * 原生壳没登录时的那一屏(手机首次引导第 0 屏,方案 A)。登录界面背后总要垫着它:把登录关掉之后还有按钮可按,不是一张白纸。
+ * - 第一次打开(本机没有引导完成记号):不自动登录,先画欢迎,按「登录并开始」才升起登录半屏。
+ * - 走过引导的人(或本机记号读不出来 = 不知道,按老样子办):背后垫一屏简版(标题 + 登录按钮),登录半屏自动升起。
+ * 欢迎屏所在的块是动态 import 的;块加载失败时主题样式也没进来,画不了半屏,直接开浏览器登录页。
+ * 登录成功后整页 reload(半屏 completeLogin / 浏览器回跳 bindDeepLinkAuth),这一屏随整页丢掉。
  */
 async function showSignInWelcome(): Promise<void> {
   const keys = readPhoneGuideKeys()
   const returning = keys === null || keys.done
   const autoLogin = returning && !new URLSearchParams(location.search).has('space') && !document.hidden
-  if (autoLogin) await startNativeLogin()
   try {
     const el = document.getElementById('root')
     if (!el) throw new Error('#root missing')
@@ -504,7 +514,8 @@ async function showSignInWelcome(): Promise<void> {
     mountSignInWelcome({
       el,
       returning,
-      onSignIn: () => startNativeLogin(),
+      auto: autoLogin,
+      onSignIn: () => signInNative({ beforeApp: true }),
       // 从登录页回来(没登成)= App 回到前台:把按钮放回来,好再按一次
       onResume: (cb) => {
         const handle = App.addListener('resume', cb)
@@ -513,7 +524,7 @@ async function showSignInWelcome(): Promise<void> {
     })
   } catch (err) {
     console.error('[tangu-mobile] sign-in welcome failed:', err)
-    if (!autoLogin && !document.hidden) await startNativeLogin()
+    if (!document.hidden) await startNativeLogin()
   }
 }
 

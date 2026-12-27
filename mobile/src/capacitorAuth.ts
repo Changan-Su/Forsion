@@ -1,5 +1,5 @@
 /**
- * Capacitor(Android)原生登录:无 nginx 的同源 /auth 代理,改用系统内浏览器打开 Forsion 登录页,
+ * Capacitor 原生登录的存取与浏览器那条路(应用内登录的半屏在 signInSheet.ts,令牌也经这里落盘):用系统内浏览器打开 Forsion 登录页,
  * 经自定义 scheme 深链 `tangu://auth-callback?token=…` 回跳 app;token 存 @capacitor/preferences(安全存储)。
  *
  * 依赖 AndroidManifest.xml 里 tangu scheme 的 intent-filter(见 android/app/src/main/AndroidManifest.xml)。
@@ -33,6 +33,12 @@ async function saveLogin(t: string): Promise<void> {
     await Preferences.set({ key: TOKEN_KEY, value: t })
     notifyOtherWindows()
   })
+}
+
+/** 应用内登录拿到令牌:存好再重载,和浏览器回跳之后走的是同一条路。没存上就抛,原来的登录态不动。 */
+export async function completeLogin(token: string): Promise<void> {
+  await saveLogin(token)
+  location.reload()
 }
 
 export function clearStoredToken(expected?: string): Promise<boolean> {

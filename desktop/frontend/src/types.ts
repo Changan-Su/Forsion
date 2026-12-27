@@ -881,7 +881,8 @@ declare global {
        *  中继模式缺省(原生层自己附头)→ 渲染层不带头。实现了却抛错 / 拒绝 / 给不出有效的 X-Forsion-Caller = 失败关闭,请求不发。 */
       unitCallerHeaders?(unitId: string): Promise<Record<string, string>>
       authStatus?(): Promise<AuthStatusInfo>
-      forsionLogin?(cloudUrl?: string): Promise<{ ok: boolean; cloudUrl: string }>
+      /** 在应用里登录(界面由 Extend 提供),没有界面时走浏览器。ok:false = 用户自己关掉了登录框,账号没变;失败才抛。 */
+      forsionLogin?(cloudUrl?: string): Promise<{ ok: boolean; cloudUrl: string; cancelled?: boolean }>
       forsionLogout?(): Promise<{ ok: boolean }>
       authAccounts?(): Promise<AuthAccountInfo[]>
       forsionSwitchAccount?(accountId: string): Promise<{ ok: boolean; cloudUrl: string }>

@@ -1127,9 +1127,9 @@ registerMessages({
     "zh": "提供托管模型、记忆、云端技能；浏览器登录后凭证与 CLI/TUI 通用。",
     "en": "Provides hosted models, memory and cloud skills; after browser sign-in the credentials work across the CLI/TUI too."
   },
-  "onboarding.connect.loginViaBrowser": {
-    "zh": "通过浏览器登录",
-    "en": "Sign in via browser"
+  "onboarding.connect.signIn": {
+    "zh": "登录 Forsion",
+    "en": "Sign in to Forsion"
   },
   "onboarding.connect.browserNotOpened": {
     "zh": "浏览器没弹出来？手动打开：",
