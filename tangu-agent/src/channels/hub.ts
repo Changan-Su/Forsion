@@ -344,6 +344,12 @@ class ChannelHub implements AgentMessageHub {
           continue; // asking the desktop takes a while, so look at the channels again
         }
         if (!target) {
+          // Forwarding also tries channels that look out of reach here, so the letter must not say that nothing was sent.
+          const relay = m.forwarded ? await this.forwardingChannel(m.userId, m.senderId) : undefined;
+          if (relay) {
+            if (failed) await note();
+            return { result: 'forwarded', channel: relay };
+          }
           if (failed) return { result: 'failed', channel: failed };
           if (m.channel) await note(m.channel, 'failed');
           return { result: 'unreachable', channel: m.channel };
@@ -370,6 +376,14 @@ class ChannelHub implements AgentMessageHub {
         return { result: 'sent', channel: target.kind };
       }
     });
+  }
+
+  private async forwardingChannel(userId: string, senderKey: string): Promise<ChannelKind | undefined> {
+    for (const kind of this.kinds()) {
+      const svc = this.service(kind);
+      if (!svc.multiPeer && this.forwardsInbox(kind, senderKey) && (await svc.activeBinding(userId))?.peer_id) return kind;
+    }
+    return undefined;
   }
 
   private async agentMessagesThisHour(userId: string): Promise<number> {
@@ -481,6 +495,7 @@ class ChannelHub implements AgentMessageHub {
     for (const kind of this.kinds()) {
       if (!this.forwardsInbox(kind, senderKey)) continue;
       const svc = this.service(kind);
+      svc.dropComputerView(); // same reason as in deliverAgentMessage
       void svc.sendToOwner(input.userId, text).then((r) => {
         if (!r.ok) console.warn(`[channels] inbox 转发到 ${kind} 失败:`, r.error);
       }).catch((e: any) => console.warn(`[channels] inbox 转发到 ${kind} 失败:`, e?.message || e));

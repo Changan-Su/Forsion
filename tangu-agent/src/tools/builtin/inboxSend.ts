@@ -86,7 +86,7 @@ export async function sendInboxMessage(
   }
 }
 
-/** Runs that may use the channel arguments. Background work of others, and chats that already are on a channel, only write to the inbox. */
+/** Muse cycles, subagents, stand-ins, workspace tasks and runs started from a chat channel only write to the inbox. */
 export function mayMessageChannel(ctx: ToolContext): boolean {
   return !ctx.muse && !((ctx.subAgentDepth ?? 0) >= 1) && ctx.runOrigin !== 'channel' && !standInOf(ctx) && workspaceRun(ctx.runId)?.domain.role !== 'work';
 }

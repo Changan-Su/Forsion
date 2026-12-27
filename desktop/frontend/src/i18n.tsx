@@ -907,7 +907,7 @@ const zh: Dict = {
   'channels.agentMessages.enable': '允许 Agent 主动给你发消息',
   'channels.agentMessages.description': '内容由 Agent 写，它从下面选中的通道里挑一个。每小时最多 3 条，每条都会留在收件箱。',
   'channels.agentMessages.canUse': '可以用',
-  'channels.agentMessages.window': '{names} 要在 {hours} 小时内给它发过话才收得到。',
+  'channels.agentMessages.window': '{names}要在 {hours} 小时内给它发过话才收得到。',
   'channels.agentMessages.qq': 'QQ 每月只能主动发 4 条，缺省不选。',
   'channels.agentMessages.failed': '没保存成功，请重试。',
   'channels.connectedMsg': '微信已连接，已新建通道会话。',

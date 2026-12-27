@@ -251,6 +251,29 @@ describe('agent messages', () => {
     expect(receipts().at(-1)).toBeNull();
   });
 
+  it('does not report a failure when forwarding still tries a channel past its time window', async () => {
+    config({ chat: { enabled: true, inboxForward: { enabled: true, senders: 'all' } } });
+    bind('chat', 'b', Date.now() - 25 * 3600_000);
+    expect(await send()).toContain('inbox forwarding also sends it to chat fixture');
+    expect(receipts()).toEqual([null]);
+  });
+
+  it('withdraws the computer task shown in the chat before a forwarded letter arrives', async () => {
+    config({ chat: { enabled: true, inboxForward: { enabled: true, senders: 'all' } } });
+    bind('chat', 'b');
+    const drop = vi.spyOn(channelHub.service('chat'), 'dropComputerView');
+    await send({ channel: undefined, user_asked: undefined });
+    await vi.waitFor(() => expect(driver.send).toHaveBeenCalled());
+    expect(drop).toHaveBeenCalled();
+  });
+
+  it('still reports the message as sent when the channel session cannot be updated', async () => {
+    bind('chat', 'b');
+    state.db.exec('DROP TABLE chat_messages');
+    expect(await send()).toContain('sent to the user on chat fixture');
+    expect(receipts()).toEqual([{ channel: 'chat', status: 'sent' }]);
+  });
+
   it.each([
     ['remote access is stopped', () => { state.locked = true; }],
     ['the switch is turned off', () => { writeFileSync(configFile(), JSON.stringify({ channels: { chat: { enabled: true } }, agentMessages: { enabled: false } })); }],
@@ -268,7 +291,14 @@ describe('agent messages', () => {
     expect(receipts()[0]?.status).not.toBe('sent');
   });
 
-  it('never sends to a group', async () => {
+  it('never sends to a group that is still bound', async () => {
+    bind('chat', 'b');
+    state.db.exec(`UPDATE tangu_wechat_bindings SET peer_id = 'group:1'`);
+    expect(await send()).toContain('none can reach the user right now');
+    expect(driver.send).not.toHaveBeenCalled();
+  });
+
+  it('never sends to a channel with many contacts', async () => {
     off?.();
     off = channelHub.registerChannel({ driver: { ...driver, kind: 'chat' }, name: { zh: '假通道', en: 'chat fixture' }, fields: [], multiPeer: true });
     bind('chat', 'b');
