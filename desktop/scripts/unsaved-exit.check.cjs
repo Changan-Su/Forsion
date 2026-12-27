@@ -11,7 +11,7 @@
  * 在已构建的 desktop 下排队运行，缺省测 strip、board、db，0ms、每种一次、并行 4 个。把 <root> 换成工作区根目录。
  * node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="白板、笔记本和多维表退出保存" --eta=1.5 -- npm run check:unsaved-exit
  * 选子集可在命令后加 -- --kind=board,db,strip --mode=exit,close --delay=0,300 --repeat=2 --jobs=4
- * 只验笔记加 -- --kind=note。默认串行，避免其他窗口抢焦点触发失焦保存。exit 默认跑 0、300、1500ms，其余模式跑 0ms。
+ * 只验笔记加 -- --kind=note。默认串行，避免其他窗口抢焦点触发失焦保存。笔记编辑后 exit 只接受 0、300、1500ms，默认全跑。其余模式默认跑 0ms。
  * --case=edit 或 --case=untouched 只测其中一类。未编辑对照只随 exit 跑,不按延时重复。
  * 白板、笔记本和多维表的 exit 和 quit 要在防抖期内测，自动保存后问询次数会变。
  */
@@ -76,7 +76,10 @@ function plan() {
     for (const kind of kinds) {
       if (cases.includes('edit')) {
         for (const mode of modes) {
-          const times = kind === 'note' && mode === 'exit' && values.delay == null ? [0, 300, 1500] : delays
+          const noteExit = kind === 'note' && mode === 'exit'
+          const allowed = [0, 300, 1500]
+          if (noteExit && delays.some(delay => !allowed.includes(delay))) throw new Error('note exit 的 --delay 只接受 0、300、1500')
+          const times = noteExit && values.delay == null ? allowed : delays
           for (const delay of times) trials.push({ kind, mode, delay, run })
         }
       }
@@ -346,7 +349,7 @@ async function trial({ kind, mode, delay, untouched }) {
     }
     const baseline = untouched && kind !== 'note' ? new Map([file, ...pages].map(name => [name, fs.readFileSync(name)])) : null
     if (delay) await sleep(delay)
-    if (mainNote && mode === 'exit' && delay >= 1500) {
+    if (mainNote && mode === 'exit' && delay === 1500) {
       assert.equal(fs.readFileSync(file, 'utf8'), noteLatest + '\n', '退出前自动保存未完成')
     }
     if (mode === 'exit' || mode === 'quit') {
@@ -364,7 +367,7 @@ async function trial({ kind, mode, delay, untouched }) {
       await sleep(3500) // 主进程仍在运行,等它处理关窗时已经发出的写入。
     }
     if (kind === 'note') {
-      const recover = mode === 'exit' && !untouched && delay < 1000
+      const recover = mode === 'exit' && !untouched && (delay === 0 || delay === 300)
       const expected = untouched || recover ? noteText : noteLatest
       assert.deepEqual(fs.readFileSync(file), Buffer.from(expected + '\n'), '离开后笔记文件内容不符')
       if (mode === 'exit') await checkReopenedNote(await launch(true), expected, recover)

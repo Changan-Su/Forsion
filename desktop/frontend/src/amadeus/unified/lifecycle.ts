@@ -12,6 +12,8 @@ export interface UnifiedPipeHandle {
   path: string
   /** 只同步保留本机草稿，不进入文件保存流程。只读实例不提供。 */
   stashOnQuit?: () => void
+  /** 退休早于卸载，其他生命周期操作仍需原句柄。 */
+  retirement?: AbortSignal
   /** strict=true must reject write failures and drain all pending edits before retiring. */
   flush: (strict?: boolean) => Promise<void>
   /** 停写。movedTo = 这篇是被**挪走 / 改名**到了那里(删除 / 切号时不给):实例据此把还没落盘的字存成新路径的草稿
@@ -115,12 +117,15 @@ export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
   handles.add(h)
   // 退出可能早于编辑器上报第一击。每个实例只参加首轮，异常由握手逐个隔离。
   const changed = h.stashOnQuit && registerQuitSave({
-    unsaved: retry => !retry && handles.has(h),
+    quitOnly: true,
+    unsaved: retry => !retry && handles.has(h) && !h.retirement?.aborted,
     save: async () => { h.stashOnQuit?.() },
   })
+  if (changed) h.retirement?.addEventListener('abort', changed, { once: true })
   bumpGen()
   return () => {
     handles.delete(h)
+    if (changed) h.retirement?.removeEventListener('abort', changed)
     changed?.()
     bumpGen()
   }

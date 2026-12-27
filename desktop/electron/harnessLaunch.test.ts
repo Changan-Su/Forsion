@@ -6,6 +6,8 @@
 import { readdirSync, readFileSync, realpathSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, parse, sep } from 'path'
+import { parseArgs, type ParseArgsConfig } from 'node:util'
+import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultWorkspaceDir, setDevMode } from './forsionHome'
 const { workspaceEnv } = require('../scripts/lib/launch-electron.cjs') as { workspaceEnv: (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | undefined }
@@ -17,6 +19,23 @@ const ALLOWED = new Set([
 ])
 
 describe('Electron 台架启动入口', () => {
+  it('笔记退出只测明确的延时，其他离开方式仍可指定延时', () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    // 只求值参数解析，避免加载脚本入口启动 Electron。
+    const code = source.slice(source.indexOf('const files ='), source.indexOf('function fixture('))
+    const plan = (...args: string[]) => runInNewContext(code + '\nplan()', {
+      parseArgs: (options: ParseArgsConfig) => parseArgs({ ...options, args }),
+    }) as { trials: { mode: string; delay: number; untouched?: boolean }[]; jobs: number }
+    const { trials, jobs } = plan('--kind=note')
+    expect(jobs).toBe(1)
+    expect(trials.map(t => [t.mode, t.untouched ? 'untouched' : t.delay])).toEqual([
+      ['exit', 0], ['exit', 300], ['exit', 1500], ['quit', 0], ['close', 0], ['reload', 0], ['exit', 'untouched'],
+    ])
+    expect(() => plan('--kind=note', '--mode=exit', '--delay=0,1000')).toThrow(/--delay/)
+    expect(plan('--kind=note', '--mode=reload', '--delay=1000').trials).toHaveLength(1)
+    expect(plan('--kind=board', '--mode=exit', '--case=edit', '--delay=100').trials).toHaveLength(1)
+  })
+
   it('scripts/ 里除入口外没有直接用 playwright 的 _electron', () => {
     const files = readdirSync(SCRIPTS, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.cjs')).map((f) => f.split(sep).join('/'))
     expect(files.length).toBeGreaterThan(50)

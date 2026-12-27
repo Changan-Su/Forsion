@@ -338,6 +338,8 @@ interface Pipe {
    *  按「此刻写的内容」比对会漏删 —— 失败后又打了字,存着的那份旧草稿就成了下次打开时的假提示。
    *  例外:写的**不是**此刻的全文(在途那发 ack 前本地又变了,例如撤回后卸载冲洗存的草稿)→ 草稿比盘上新,留着。 */
   stashed: string | null
+  /** 退出时失焦实例也会尝试存草稿。正文相同的另一份草稿可能有不同的基线或时间。 */
+  stashVersion?: (Pick<UnsavedDraft, 'base' | 'at'> & { onQuit?: boolean }) | null
   /** 正在跑的写盘轮数(writeNow 的 run 从 compose 到收尾;计数不是布尔,与 reconcileBusy 同理)。
    *  非零 = lastSaved 马上会被这一轮改掉(ack 后 = 它写的那份 / CAS 拒写后 = 盘上现文):此刻拿本地和 lastSaved
    *  比出的「没有待写」不作数 —— 用户在 ack 前撤回到旧基线再切走,同步判定就会把撤回丢掉(返修 R1)。 */
@@ -345,6 +347,8 @@ interface Pipe {
   dead: boolean
   /** 改名/删除/移动后本实例退休:任何后续写盘都会把旧路径的文件写回来(复活幽灵文件),一律禁止。 */
   retired: boolean
+  /** 标题改名返回前，文件可能已离开旧路径。 */
+  renaming?: number
   /** 挪动 IPC 在途(lifecycle.holdUnifiedPath)的**层数**:非零就不写盘,改动留在手里,放手时交接(见 handOver)。
    *  计数不是布尔(Codex 复核 P1):同一篇在慢挪动途中又被拖一次,后一次失败放手不许把前一次的按住清掉。 */
   held?: number
@@ -1490,12 +1494,17 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 源码模式与可视模式同一个拼写检查开关(G4-07:此前源码恒关、可视恒开,两种模式口径相反)。
   const spellcheck = useNotesSpellcheck()
 
+  const [retirement] = useState(() => new AbortController())
   const pipeRef = useRef<Pipe | null>(null)
   if (!pipeRef.current) {
     // D-19:纯 CRLF 的笔记进门归一成 LF、记下行尾,写盘时还原(见 ./eol;打开即升场景行尾以 diskRaw 为准)。
     const disk = fromDisk(diskRaw ?? initial)
     const { fmText, body } = splitFm(diskRaw == null ? disk.text : fromDisk(initial).text)
-    pipeRef.current = { fm: fmText, body, lastSaved: disk.text, eol: disk.eol, pending: inheritedMove, timer: null, reconcileBusy: 0, unpreserved: null, preserved: new Set(), failed: false, retryTimer: null, retryN: 0, stashed: inheritedMove ? fromDisk(initial).text : null, writing: 0, dead: false, retired: false, sawRows: false, ownedCards: new Set(), chain: Promise.resolve(), readOnly, slot: scope, peerPatch: null }
+    pipeRef.current = { fm: fmText, body, lastSaved: disk.text, eol: disk.eol, pending: inheritedMove, timer: null, reconcileBusy: 0, unpreserved: null, preserved: new Set(), failed: false, retryTimer: null, retryN: 0, stashed: inheritedMove ? fromDisk(initial).text : null, writing: 0, dead: false,
+      // 退休不可逆，移动、删除和写入时发现文件消失都要同步撤销退出登记。
+      get retired() { return retirement.signal.aborted },
+      set retired(value: boolean) { if (value) retirement.abort() },
+      sawRows: false, ownedCards: new Set(), chain: Promise.resolve(), readOnly, slot: scope, peerPatch: null }
   }
   const pipe = pipeRef.current
   /** 最近一次被用户用到的时刻(评审 G1-02):焦点 / 指针进入本实例、或所属 leaf 成为活动面板时记一笔。
@@ -2873,7 +2882,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     // 已退休(在途那发写在删除 / 移动之后才失败):路径已不归本实例,存草稿 = 旧路径上的孤儿(收口 N-5,同卸载冲洗)。
     if (!pipe.retired) {
       pipe.stashed = composeFm(pipe.fm, pipe.body)
-      stashDraft(vaultRoot, path, pipe.stashed, pipe.lastSaved, pipe.slot)
+      pipe.stashVersion = stashDraft(vaultRoot, path, pipe.stashed, pipe.lastSaved, pipe.slot)
     }
     if (!pipe.failed) {
       pipe.failed = true
@@ -3385,6 +3394,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         pipe.lastSaved = raw
         pipe.foreignBase = false
+        // 补读可能迟于退出问询、早于正文监听。盘上没有这份输入时，回灌不能认领并清掉它。
+        if (!pipe.pending && pipe.stashVersion?.onQuit && pipe.stashed !== raw) pipe.stashed = null
         pipe.pending = false
         // 采纳了盘上版本 = 本地与盘上重新一致(收口 N-4):写失败后撤回、外部改动随后被采纳时,退避重试 / 恢复信号
         // 都因 !pending 直接返回,不在这里收,「未保存」条就一直挂着,失败时存的旧草稿留到下次提示恢复。
@@ -3450,7 +3461,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       // D-04:写是异步的,切走 / 关窗后未必来得及完成,也可能失败 —— 先同步把草稿存进本机,写成功再删
       // (noteWriteOk);下次打开同一篇若草稿 ≠ 盘上内容,提示恢复,绝不自动覆盖。
       pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      pipe.stashVersion = stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
       void writeNow()
     }
     const onUnload = (e: BeforeUnloadEvent): void => {
@@ -3532,7 +3543,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       if (!pipe.writing && (text === pipe.lastSaved || isPristine())) return false
       pipe.pending = true
       pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      pipe.stashVersion = stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
       return true
     }
     const flushNow = (props: boolean, holdWhileComposing = false): void => {
@@ -3558,20 +3569,27 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       if (pipe.readOnly || pipe.retired || pipe.dead) return
       // 从别处发起退出时，失焦窗口也可能还握着最后几击。
       if (reason !== 'quit' && !document.hasFocus()) return
+      if (reason === 'quit' && pipe.renaming) return
       syncFromEditor()
       const text = composeFm(pipe.fm, pipe.body)
-      if (!pipe.writing && text === pipe.lastSaved) { settleUnsaved(); return }
-      if (!pipe.writing && isPristine()) {
-        if (pipe.stashed != null) clearDraft(vaultRoot, path, pipe.stashed, pipe.slot)
+      const owned = reason === 'quit' && pipe.stashed != null && pipe.stashVersion ? { text: pipe.stashed, ...pipe.stashVersion } : null
+      if (!pipe.writing && (text === pipe.lastSaved || isPristine())) {
+        // 同步确认仍可取消退出，失败提示和重试计时留给正常保存处理。
+        if (reason !== 'quit' && text === pipe.lastSaved) { settleUnsaved(); return }
+        const stale = reason === 'quit' ? owned : pipe.stashed
+        if (stale != null) clearDraft(vaultRoot, path, stale, pipe.slot)
         pipe.stashed = null
         return
       }
       // 这一格里是别人存的(另一个窗口槽位号相同、或同篇别处刚失焦存下的更新的字;读不出也算):不盖,跳过这一跳。
       // 只有空格、或里面正是本实例上次存的那份,才轮得到节拍写。
-      const held = peekDraftText(vaultRoot, path, pipe.slot)
+      const held = peekDraftText(vaultRoot, path, pipe.slot, reason === 'quit' ? owned : undefined)
       if (held !== null && held !== pipe.stashed) return
-      pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      const saved = stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      if (saved) {
+        pipe.stashed = text
+        pipe.stashVersion = { ...saved, onQuit: reason === 'quit' }
+      }
     }
     const pacer = createTypingDraftPacer({
       stash: typingStash,
@@ -3642,7 +3660,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   useLayoutEffect(() => {
     return registerUnifiedPipe({
       path,
-      stashOnQuit: pipe.readOnly ? undefined : () => typingDraft.current?.stashOnQuit(),
+      retirement: retirement.signal,
+      stashOnQuit: pipe.readOnly ? undefined : () => typingDraft.current?.stashOnQuit(pipe.pending || !!pipe.writing || pipe.stashed != null),
       owner: pipe, // 同窗同篇通知时排除自己(announceUnifiedWrite)
       peerWrote: () => reconcileNow(), // 同窗另一实例刚写盘:与外部改动同一条回灌路径
       // ── 同篇多开的路由依据(G1-02):按路径的操作落到最近用过的实例;fm 补丁交给手里有待写的那个写。 ──
@@ -3872,7 +3891,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const d = readDraft(vaultRoot, path, pipe.slot, slotLive)
     if (!d) return null
     // Already in this editor; retain the recovery copy until CAS succeeds.
-    if (inheritedMove && d.text === fromDisk(initial).text) return null
+    if (inheritedMove && d.text === fromDisk(initial).text) {
+      if ((d.slot ?? null) === pipe.slot) pipe.stashVersion = { base: d.base, at: d.at }
+      return null
+    }
     if (d.text === pipe.lastSaved || d.text === (diskRaw ?? initial)) {
       clearDraft(vaultRoot, path, undefined, d.slot)
       return null
@@ -3889,9 +3911,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     setDraft(null)
     if (!d || readOnly || pipe.retired) return
     // 别的槽位留下的(那个标签已关 / 重启换了 leaf):认领 = 挪进本实例的槽位,之后的删除 / 失败重存都按本槽走。
+    pipe.stashVersion = { base: d.base, at: d.at }
     if ((d.slot ?? null) !== pipe.slot) {
       clearDraft(vaultRoot, path, d.text, d.slot)
-      stashDraft(vaultRoot, path, d.text, pipe.lastSaved, pipe.slot)
+      pipe.stashVersion = stashDraft(vaultRoot, path, d.text, pipe.lastSaved, pipe.slot)
     }
     syncFromEditor()
     const disk = pipe.lastSaved
@@ -4016,7 +4039,13 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         await pipe.chain
         if (pipe.retired || usePageStore.getState().vaultRoot !== root) return false
       }
-      const newPath = await amadeus.renamePageFile(path, next)
+      pipe.renaming = (pipe.renaming ?? 0) + 1
+      let newPath: string
+      try {
+        newPath = await amadeus.renamePageFile(path, next)
+      } finally {
+        pipe.renaming--
+      }
       if (newPath !== path) {
         remapNoteViewMemory(vaultRoot, path, newPath)
         remapFoldMemory(vaultRoot, path, newPath)
