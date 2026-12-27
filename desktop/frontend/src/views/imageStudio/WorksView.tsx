@@ -4,8 +4,8 @@ import type { ViewProps } from '@lcl/engine'
 import { DeskLook } from '../../components/creationEntry'
 import { useI18n } from '../../i18n'
 import { useImageStudio } from '../../stores/imageStudioStore'
-import { ImageCanvas, useStudioSaving } from './ImageStudioView'
-import { useWorksPick } from '../chat2/worksPick'
+import { ImageCanvas, useStudioSaving, type CanvasPicking } from './ImageStudioView'
+import { readTanguChatViews } from '../../amadeus/plugins/tanguSeam'
 import { ClipMark } from './ClipPlayer'
 import { LayerPreview } from './LayerPreview'
 import { boardForSession, boardItems, cardColumns, isVideo } from './model'
@@ -21,12 +21,14 @@ export function WorksView({ leaf, params }: ViewProps) {
   const card = useContext(DeskLook) === 'card'
   const ready = useImageStudio(s => s.ready), error = useImageStudio(s => s.error)
   const boardId = useImageStudio(s => boardForSession(Object.values(s.boards), sessionId)?.id)
-  const picking = useWorksPick(sessionId)
   useStudioSaving()
   useEffect(() => { leaf.setTitle(t('imageStudio.works')) }, [leaf, t])
   if (!ready) return <div className="ims-panel ims-panel-empty">{error ? <><p role="alert">{t('imageStudio.error', { error })}</p>{!card && <button onClick={() => void useImageStudio.getState().hydrate()}>{t('imageStudio.retry')}</button>}</> : <Loader2 className="ims-spin" />}</div>
   if (!boardId) return <div className="ims-panel ims-panel-empty"><p>{t('imageStudio.works.empty')}</p></div>
-  return card ? <WorksCard boardId={boardId} /> : <ImageCanvas key={boardId} boardId={boardId} compact picking={picking} />
+  if (card) return <WorksCard boardId={boardId} />
+  const Picking = readTanguChatViews()?.WorksPicking
+  const canvas = (picking?: CanvasPicking) => <ImageCanvas key={boardId} boardId={boardId} compact picking={picking} />
+  return Picking ? <Picking sessionId={sessionId}>{canvas}</Picking> : canvas()
 }
 
 function WorksCard({ boardId }: { boardId: string }) {

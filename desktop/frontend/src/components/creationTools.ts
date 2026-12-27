@@ -17,6 +17,7 @@ export const creationTools = {
   chatWorks, chatClips,
   collectWorks: async (...args: Parameters<typeof import('../views/imageStudio/collect').collectImages>) => (await import('../views/imageStudio/collect')).collectImages(...args),
   collectClips: async (...args: Parameters<typeof import('../views/imageStudio/collect').collectClips>) => (await import('../views/imageStudio/collect')).collectClips(...args),
+  imageAttachment: async (...args: Parameters<typeof import('../views/imageStudio/files').imageAttachment>) => (await import('../views/imageStudio/files')).imageAttachment(...args),
   selectWork: async (sessionId: string, key: string) => (await import('../views/imageStudio/collect')).selectCollected(sessionId, key),
   hasWorks: async (sessionId: string) => {
     const { boards } = (await import('../stores/imageStudioStore')).useImageStudio.getState()

@@ -4,7 +4,7 @@ import type { StudioImage } from '../imageStudio/model'
 
 vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }))
 const m = vi.hoisted(() => ({ encode: vi.fn(), change: vi.fn(), quote: vi.fn(), board: null as any, fresh: vi.fn(async () => {}) }))
-vi.mock('../imageStudio/files', () => ({ imageAttachment: m.encode }))
+vi.mock('../../components/InlineFiles', () => ({ creationTools: { imageAttachment: m.encode } }))
 vi.mock('./MakeRow', () => ({ useMakeKind: () => ({}) }))
 vi.mock('./VideoCards', () => ({ say: String }))
 vi.mock('./useModeRender', () => ({ useModeRender: () => ({}) }))

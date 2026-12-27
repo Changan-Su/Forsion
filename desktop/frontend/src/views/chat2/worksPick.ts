@@ -4,15 +4,14 @@
  *     只管自己放的那一张:用户加的图、已经发出去或被用户拿掉的,都不碰。
  *   - 「做成视频」:切到视频,图放首帧。「放进分镜」:加一个镜头,首帧是这张图。都只摆好,不开拍。
  */
-import { useMemo } from 'react'
+import { useMemo, type ReactElement } from 'react'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { Storyboard } from '../../../../../tangu-agent/src/contracts/storyboard'
+import { creationTools } from '../../components/InlineFiles'
 import { registerMessages, translate } from '../../i18n'
 import { changeStoryboard } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 import { notifyApp } from '../../stores/notificationStore'
-import { imageAttachment } from '../imageStudio/files'
-import type { StudioImage } from '../imageStudio/model'
 import { placedImage, putComposerImage, setComposerKind } from './composerMake'
 import { removeDraftFile } from './composerUploads'
 import { setDraftField, useComposerDrafts } from './composerDrafts'
@@ -26,6 +25,7 @@ registerMessages({
   'works.toStoryboard.already': { zh: '这张图已经在分镜里了。', en: 'This image is already in the storyboard.' },
 })
 
+type StudioImage = Parameters<typeof creationTools.imageAttachment>[0]
 /** 画布替输入框放进去的那一张。`attachment` 已经不在草稿里 = 用户发了它或拿掉了它,不再管。 */
 interface Placed { attachment: Attachment; id: string; look: string }
 const placed = new Map<string, Placed>()
@@ -50,7 +50,7 @@ const at = (sid: string, attachment: Attachment, index: number): void => setDraf
 export async function placeImage(sid: string, image: StudioImage, first: boolean): Promise<boolean> {
   const turn = nextTurn(sid), have = managed(sid)
   if (have?.look === lookOf(image)) { if (first) at(sid, have.attachment, 0); return true }
-  const attachment = await imageAttachment(image)
+  const attachment = await creationTools.imageAttachment(image)
   if (turns.get(sid) !== turn) return false
   swapIn(sid, image, attachment, first)
   return true
@@ -78,7 +78,7 @@ export async function followImage(sid: string, images: readonly StudioImage[]): 
   if (!now || lookOf(now) === have.look) return
   const turn = turns.get(sid), before = have.look
   have.look = lookOf(now) // 同一次改动只编码一遍
-  const attachment = await imageAttachment(now).catch((e) => { if (have.look === lookOf(now)) have.look = before; throw e })
+  const attachment = await creationTools.imageAttachment(now).catch((e) => { if (have.look === lookOf(now)) have.look = before; throw e })
   if (turns.get(sid) === turn && managed(sid) === have && have.look === lookOf(now)) swapIn(sid, now, attachment, false)
 }
 export async function makeVideoOf(sid: string, image: StudioImage): Promise<void> {
@@ -97,7 +97,7 @@ export async function addToStoryboard(sid: string, plugins: readonly string[], i
   if (shot && boardOf(sid)?.shots.some((s) => s.id === shot)) return 'already'
   adding.add(key)
   try {
-    const picture = await imageAttachment(image)
+    const picture = await creationTools.imageAttachment(image)
     const target = targetForSession(sid)
     const change = (c: Parameters<typeof changeStoryboard>[3]): Promise<Storyboard> => changeStoryboard(target, sid, plugins, c).then((r) => r.storyboard, (e) => {
       const latest = (e as { storyboard?: Storyboard }).storyboard
@@ -135,7 +135,7 @@ export interface WorksPick {
   toStoryboard?(image: StudioImage): Promise<void>
 }
 const failed = (e: unknown): void => { notifyApp({ text: say(e), level: 'error' }) }
-export function useWorksPick(sessionId: string): WorksPick | undefined {
+function useWorksPick(sessionId: string): WorksPick | undefined {
   const { modeId, desk, composer } = useModeRender(sessionId)
   const { kinds, kind } = useMakeKind(sessionId, composer?.make)
   const film = !!kinds?.includes('video'), on = !!kinds?.length, storyboard = !!desk?.storyboard
@@ -155,4 +155,8 @@ export function useWorksPick(sessionId: string): WorksPick | undefined {
       },
     } : {}),
   }), [sessionId, on, kind, film, storyboard, plugin])
+}
+/** 宿主画「作品」时套在画布外面(tanguSeam 的 TanguChatViews)。 */
+export function WorksPicking({ sessionId, children }: { sessionId: string; children(pick: WorksPick | undefined): ReactElement }): ReactElement {
+  return children(useWorksPick(sessionId))
 }

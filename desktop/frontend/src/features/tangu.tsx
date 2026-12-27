@@ -31,6 +31,7 @@ import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
 import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
 import { TableRowsView } from '../views/chat2/TableRowsView'
 import { inboxTasks } from '../views/chat2/inboxTasks'
+import { WorksPicking } from '../views/chat2/worksPick'
 import { installShootPress } from '../views/chat2/videoTickets'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
 import { fillStarter, openSource } from '../views/chat2/MuseStarters'
@@ -243,7 +244,7 @@ export function registerTanguViews(): void {
   })
   setTanguSidebarModes({ Orbits: OrbitsView, Sessions: SessionsView, Agents: () => <AgentsSidebar><AgentsRosterView /></AgentsSidebar>, Automation: AutomationSidebar })
   setTanguChatOutline(TocView) // 「大纲」视图在主区是对话时画会话目录
-  setTanguChatViews({ Chat: ChatView, Preview: ChatPreview, OperationPreview: PreviewBody }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
+  setTanguChatViews({ Chat: ChatView, Preview: ChatPreview, OperationPreview: PreviewBody, WorksPicking }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
   // chat 可关闭(浏览器式):关掉主区最后一个 view → 显示「新建标签页」启动器(见 workspaceStore.closeLeaf)。
   // workspaceSource: 'orbits' = 自动档翻转的**声明位**(方案 §3.7-7):主区是 chat 时左栏自动落新版会话侧栏,
   // 不动 workspaceMode.ts 的硬规则;右栏恒 files 不受它管。
