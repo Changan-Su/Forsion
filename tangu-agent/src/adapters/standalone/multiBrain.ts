@@ -13,7 +13,6 @@ import type { ProviderRegistry } from '../../llm/providerRegistry.js';
 import { freshOAuthCred } from '../../llm/providerOAuth.js';
 import { isAuthExpiredLlmError, isQuotaExhaustedLlmError } from '../../llm/retry.js';
 import { LlmError } from '../../core/types.js';
-import { matchesRunModelAccount, runCloudAccount } from '../../seams/runContext.js';
 import { loadLocalWebSearchConfig, hasLocalImageSearch, hasLocalSearchProvider, runLocalSearch, searchLocalImages } from './localSearch.js';
 import { buildOpenAiCompatPayload, tuneOpenAiDirectPayload, streamOpenAiCompat, DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK } from '../../llm/openaiCompat.js';
 import { streamAnthropicMessages } from '../../llm/anthropicMessages.js';
@@ -463,16 +462,6 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
         const p = opts.payload as any;
         if (p?.[DIRECT_MARK]) {
           if (heartbeatLease()) throw new Error('heartbeat_model');
-          // Protocols can retry inside a single stream call. Check the account on each dispatch.
-          const onRequestStart = opts.onRequestStart;
-          opts = { ...opts, onRequestStart: () => {
-            const account = runCloudAccount();
-            if (account !== undefined && account !== httpBrain.cloud?.accountBinding?.()) {
-              const current = httpBrain.cloud?.runBinding?.();
-              if (!current || !matchesRunModelAccount(current)) throw new LlmError(409, 'account_changed');
-            }
-            onRequestStart?.();
-          } };
           // 订阅登录的原生端点据协议再分发;缺省 OpenAI 兼容。
           const sendOnce = () => p[PROTOCOL_MARK] === 'anthropic-messages' ? streamAnthropicMessages(opts)
             : p[PROTOCOL_MARK] === 'openai-responses' ? streamOpenAiResponses(opts)

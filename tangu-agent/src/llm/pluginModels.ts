@@ -8,7 +8,6 @@ import { clampThinkingLevel, isThinkingLevel, resolveModelCapability } from './m
 import { PLUGIN_MODEL_MARK } from './openaiCompat.js';
 import { currentRequestIsRemote, currentRunCwd, currentRunId, currentRunIsRemote, currentRunSessionId, currentRunUserId } from '../seams/runContext.js';
 import { effectiveRemote, onRunTainted } from '../services/remoteOrigin.js';
-import { cloneToolDefinitions, currentToolPayload } from '../tools/toolDefinitionValidation.js';
 
 export interface PluginModel {
   /** Source-local ID; the host namespaces and percent-encodes it. */
@@ -204,12 +203,10 @@ export function withPluginModelProviders(brain: CloudBrainServices): CloudBrainS
         opts.signal?.throwIfAborted();
         const thinkingLevel = opts.thinkingLevel && opts.model.pluginThinkingLevels
           ? clampThinkingLevel(resolveModelCapability({ thinkingLevels: opts.model.pluginThinkingLevels }), opts.thinkingLevel) : undefined;
-        const request = structuredClone({
-          modelId: opts.model.apiModelId, messages: opts.messages, tools: undefined as Tool[] | undefined, toolChoice: opts.toolChoice,
+        return { [MARK]: { key: r.key, generation: r.generation }, request: structuredClone({
+          modelId: opts.model.apiModelId, messages: opts.messages, tools: opts.tools, toolChoice: opts.toolChoice,
           temperature: opts.temperature, maxTokens: opts.maxTokens, thinkingLevel, cacheKey: opts.cacheKey,
-        });
-        if (opts.tools) request.tools = cloneToolDefinitions(opts.tools);
-        return { [MARK]: { key: r.key, generation: r.generation }, request };
+        }) };
       },
       streamProviderCompletion: async opts => {
         const mark = opts.payload?.[MARK];
@@ -224,8 +221,7 @@ export function withPluginModelProviders(brain: CloudBrainServices): CloudBrainS
             if (!finished && !signal.aborted && active(r)) cb(...args);
           }) as T;
           try {
-            if (!signal.aborted) opts.onRequestStart?.();
-            return validateResult(await r.provider.stream({ ...structuredClone(currentToolPayload(opts.payload.request)), signal,
+            return validateResult(await r.provider.stream({ ...structuredClone(opts.payload.request), signal,
               context, // Always override any similarly named field in a supplied payload.
               onToken: guard(opts.onToken), onReasoning: guard(opts.onReasoning),
               onToolCallDelta: guard(opts.onToolCallDelta), onResponseStart: guard(opts.onResponseStart),

@@ -30,7 +30,7 @@ import { CompletionOutbox } from './completionOutbox.js';
 
 // ── per-dispatch token 登记表(runId/sessionId → token) + 请求期作用域 ──
 /** stale = 续期链断了(续期请求失败不重试 / 链到顶):这枚到期即废,不会再换新。 */
-interface TokenEntry { token: string; sessionId: string; stale?: boolean; scope?: symbol; }
+interface TokenEntry { token: string; sessionId: string; stale?: boolean; }
 /** 一次入站请求的作用域。handler = 应答还没发完;由这次请求起的 loop / 定时器沿用同一个对象,应答结束后读到的就是 false。 */
 interface RequestScope { token: string | undefined; handler: boolean; }
 const byRun = new Map<string, TokenEntry>();
@@ -101,13 +101,6 @@ function tokenForSession(sessionId?: string): string | undefined {
 }
 /** 当前 run(ALS runId)的 token —— 供 worker 的 httpBrain.token 取。 */
 export function currentToken(): string | undefined { return tokenForRun(currentRunId()); }
-
-/** Only refreshRunToken preserves the entry. A rebind or a fallback to request credentials cannot inherit it. */
-export function currentDispatchScope(token: string): symbol | undefined {
-  const id = currentRunId();
-  const entry = id && byRun.get(id);
-  if (entry && token && token === entry.token) return entry.scope ??= Symbol();
-}
 
 export interface HttpStateStoreConfig {
   cloudUrl: string; // 形如 https://server(无尾斜杠)
@@ -452,11 +445,7 @@ export function createHttpStateStore(cfg: HttpStateStoreConfig): StateStore {
     },
     async getAgentConfig(sessionId) {
       const r = await reqJson<{ agentConfig: any }>('GET', `/sessions/${encodeURIComponent(sessionId)}/agent-config`, tokenForSession(sessionId));
-      const raw = r?.agentConfig;
-      if (raw === null) return null;
-      const config = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid stored session Agent configuration');
-      return raw;
+      return r?.agentConfig;
     },
     async setAgentConfig(sessionId, agentConfigJson) {
       await reqJson('POST', `/sessions/${encodeURIComponent(sessionId)}/agent-config`, tokenForSession(sessionId), { agentConfig: agentConfigJson });

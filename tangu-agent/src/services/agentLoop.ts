@@ -115,7 +115,7 @@ import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, 
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
-import { loadCustomTools, prefetchCustomToolTable, type LoadedCustomTool } from '../tools/customTools.js';
+import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
 import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
@@ -1985,8 +1985,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 多租户接缝:把本 run 的 {userId, runId} 注入异步子树,供 worker 的 brain/state 适配器取 per-dispatch token。
   // microserver/standalone 的 brain/state 不读此上下文,无副作用。
   enterRunContext(userId, runId);
-  const cloud = deps().brain.cloud;
-  bindRunCloudAccount(cloud?.runBinding?.() ?? cloud?.accountBinding?.());
+  bindRunCloudAccount(deps().brain.cloud?.accountBinding?.());
   let amadeusVault = profile.capabilities.hostExec ? pinAmadeusVault(runId, deps().brain.amadeus) : undefined;
   let amadeusWork: AmadeusWorkingCopy | undefined;
   let amadeusWorkStartError: unknown;
@@ -2103,7 +2102,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let importedSession = false;
   let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch)
   let storedRead = false; // 存值读到并解析成了配置对象(读失败 ≠ 不是插件模式,见下面 catch)
-  let sessionToolScopeKnown = false;
   let storedModeFingerprint: unknown; // 建插件模式会话时记下的声明指纹 // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
   try {
     const rawStored = await deps().state.getAgentConfig(sessionId);
@@ -2111,7 +2109,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const stored = rawStored ? (typeof rawStored === 'string' ? JSON.parse(rawStored) : rawStored) : null;
     if (stored !== null && (typeof stored !== 'object' || Array.isArray(stored))) throw new Error('Invalid stored session Agent configuration');
     storedRead = true;
-    sessionToolScopeKnown = rawStored === null || stored !== null;
     storedModeFingerprint = stored?.modeFingerprint;
     storedAmadeusRoots = markedAmadeusRoots(stored);
     if (Array.isArray(stored?.amadeusExtraRoots) && Array.isArray(stored.extraRoots)) {
@@ -2171,11 +2168,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 写前现读再合:上面读存值到这儿隔着几次 await(团队会话的 getTeam 是真文件 I/O),期间用户在输入区切的档(PUT)不能被旧对象整份盖回去 —— 审批闸现读的就是它(Codex 09-21 P1)。
       // 现读 → 写之间只剩微任务:本机形态是 better-sqlite3(同步 API 包 Promise),HTTP 处理器(宏任务)插不进来;
       // PG / HTTP 状态层有真异步间隙,但那些形态(服务端 / 云 worker)没有 host 审批闸,不读这个档。
-      sessionToolScopeKnown = false;
       const freshRaw = await deps().state.getAgentConfig(sessionId);
       const fresh = typeof freshRaw === 'string' ? JSON.parse(freshRaw) : freshRaw;
       const freshReadable = fresh && typeof fresh === 'object' && !Array.isArray(fresh);
-      sessionToolScopeKnown = freshRaw === null || !!freshReadable;
       const freshConfig = freshReadable ? fresh : stored || {};
       if (!remoteRun && freshReadable && Array.isArray(freshConfig.extraRoots) && runAmadeusRoots.length) {
         // The host can save just extraRoots on first use of an existing session. Record explicit
@@ -2268,7 +2263,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const agentMailboxKey = mailSlug && profile.capabilities.hostExec && !inlineMemberDef && runCategory(input) === 'local' && !remote
     ? await import('./agentMailbox.js').then(m => m.mailboxKey(userId, mailSlug)).catch(() => undefined)
     : undefined;
-  const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, toolConfigUnknown, engine: agentEngine } = await applyAgentActivation(
+  const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, engine: agentEngine } = await applyAgentActivation(
     agentConfig,
     userId,
     inlineMemberDef ? async (slug: string) => (slug === inlineMemberDef.slug ? inlineMemberDef : getAgent(slug)) : getAgentForRun, // 分身:人设白名单从本体现读
@@ -2832,15 +2827,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       return;
     }
 
-    // Only the activated tool selection and permissions define a scope. Per-message mentions do not.
-    const customTable = !ac.signal.aborted && !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn
-      && sessionToolScopeKnown && !agentReadFailed && !toolConfigUnknown
-      ? prefetchCustomToolTable(appId, agentConfig, digest(JSON.stringify([
-          userId, input.cloudAccount, activeAgentSlug, preset, agentConfig.toolsStrict, agentConfig.toolsMode, agentConfig.toolsList,
-          agentConfig.enabledSkillIds, agentConfig.enabledMcpServers, profile.features, profile.capabilities,
-          profile.toolLoadout.builtins, execMode, runHostSandbox, approvalMode, remoteCap, !!remote, modeSpec?.fingerprint,
-        ])))
+    // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。每轮现取,与模型解析并行。
+    // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
+    // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过。
+    const customToolsLoad = !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn // 分身不给自定义工具
+      ? loadCustomTools(appId, agentConfig)
       : undefined;
+    customToolsLoad?.catch(() => {}); // 模型解析先失败时没人等它;失败在下面 await 处记日志
 
     // 有界重试:这一步在托管面是真实 HTTP,一次秒级 fetch failed 此前会让 run 还没开跑就报废。
     const resolvedModel = await withLlmRetry(
@@ -3459,9 +3452,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // 同 MCP 取在门禁字段之前(11-06):目录 / defs / load_tools 的撞名判定要看同一份自定义工具名。
       let customTools: Map<string, LoadedCustomTool> | undefined;
-      if (customTable) {
+      if (customToolsLoad) {
         try {
-          const loaded = await loadCustomTools(appId, agentConfig, customTable);
+          const loaded = await customToolsLoad;
           if (loaded.length) {
             customTools = new Map(loaded.map((t) => [t.name, t]));
             console.log(`[agent-core] run=${runId} custom tools: ${loaded.map((t) => `${t.name}(${t.executor})`).join(', ')}`);
@@ -5286,8 +5279,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             const {meterMuse}=await import('./superBudget.js');
             metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal,model,museScheduledOnly);
           }
+          markSend('request');
           res = await streamProviderCompletion({
-            onRequestStart: () => markSend('request'),
             apiKey,
             baseUrl,
             payload,

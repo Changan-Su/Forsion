@@ -12,7 +12,6 @@ import type { StateStore } from './stateStore.js';
 import { createProfileStore, type ProfileStore } from '../profiles/profileStore.js';
 import { createSqlStateStore } from '../services/stateStore/sqlStateStore.js';
 import { currentRunClientTag } from './runContext.js';
-import { currentToolPayload } from '../tools/toolDefinitionValidation.js';
 
 export interface TanguDeps {
   host: HostServices;
@@ -58,7 +57,6 @@ export function configureTangu(d: TanguDeps): void {
         llm: {
           ...rawLlm,
           buildProviderPayload: (opts: any) => {
-            opts = currentToolPayload(opts);
             const inherited = currentRunClientTag();
             return rawLlm.buildProviderPayload(
               opts?.client == null && inherited ? { ...opts, client: inherited } : opts,

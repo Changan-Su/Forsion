@@ -16,7 +16,6 @@ import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegistry.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 import type { ToolContext } from '../tools/toolTypes.js';
-import { listCustomToolCatalog } from '../tools/customTools.js';
 
 import { runWithAgentSlug, runWithRunCwd } from '../seams/runContext.js';
 import { projectSkillScopeDir } from '../services/projectSkillScope.js';
@@ -224,7 +223,7 @@ router.get('/agent/tools', authMiddleware, async (req: AuthRequest, res) => {
     // 与 run 同闸(agentLoop / subAgent 按 profile.features.customTools 决定是否装载):关掉的 app 清单也不列,免得「列表有、run 不装」。
     if (profile.features.customTools) {
       try {
-        custom = (await listCustomToolCatalog(profile.appId, userId)) || [];
+        custom = (await deps().brain.assets.listCustomTools({ appId: profile.appId, visibleOnly: true })) || [];
       } catch {
         custom = [];
       }

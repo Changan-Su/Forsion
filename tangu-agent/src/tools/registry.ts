@@ -17,7 +17,7 @@ import type { Tool, ToolCall } from '../core/types.js';
 import { deps } from '../seams/runtime.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
-import { CustomToolSteered, executeCustomTool } from './customTools.js';
+import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
 import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, outsideStrictList, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
@@ -108,7 +108,7 @@ import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 import { WEB_SOURCE_TOOLS } from './webSources.js';
-import { currentToolPayload, usableToolDefinition } from './toolDefinitionValidation.js';
+import { usableToolDefinition } from './toolDefinitionValidation.js';
 
 // 类型 re-export:保持既有 `from './registry.js'` 的 import 路径不变。
 export type { ToolContext, ToolResult, ToolImpl } from './toolTypes.js';
@@ -412,8 +412,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     defs.push(t.definition);
   }
   defs.push(...mcpUnlocked);
-  const active = ctx.customTools?.size ? currentToolPayload({ tools: defs }).tools ?? [] : defs;
-  if (bindings && sources) for (const definition of active) {
+  if (bindings && sources) for (const definition of defs) {
     const name = definition.function.name;
     const tool = tools.get(name);
     const provider = sources.get(name);
@@ -425,7 +424,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
     });
   }
-  return active;
+  return defs;
 }
 
 /** deferred 工具目录(agentLoop 拼「Additional Tools」系统提示段):resolve 过滤后仍存在的全量
@@ -811,11 +810,10 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};
     try {
-      const result = await executeCustomTool(custom, args, ctx.userTurnSignal || !step?.signal ? ctx : { ...ctx, userTurnSignal: step.signal });
+      const result = await executeCustomTool(custom, args, ctx);
       const isError = typeof result === 'string' && result.startsWith('Error:');
       return { toolCallId: call.id, name, result: String(result), isError, ...origin };
     } catch (e: any) {
-      if (e instanceof CustomToolSteered) return notStarted('steered');
       if (e instanceof DockerCleanupError) throw e;
       return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...origin };
     }

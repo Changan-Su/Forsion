@@ -88,8 +88,6 @@ export interface StreamResult {
 }
 
 export interface StreamOpts {
-  /** Local observer at transport dispatch, after privacy checks and serialization. Never part of the payload. */
-  onRequestStart?: () => void;
   /** Strict local Chat Completions requests must not leave the selected endpoint. */
   rejectRedirects?: boolean;
   apiKey: string;
@@ -633,8 +631,6 @@ export interface CloudResponse { status: number; json?: any; error?: string }
 export interface CloudAccountBrain {
   /** Opaque identity of the credential currently used by this adapter. */
   accountBinding?(): string;
-  /** Capture a single credential. Only model requests can survive a renewal in the same scope. */
-  runBinding?(): { credential: string; account?: string; modelScope?: string | symbol };
   request(req: CloudRequest): Promise<CloudResponse>;
 }
 

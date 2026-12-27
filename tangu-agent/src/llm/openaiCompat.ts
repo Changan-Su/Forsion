@@ -19,8 +19,9 @@ import { parseTextToolCalls } from './textToolCalls.js';
 import { applyThinking, clampThinkingLevel, isClaudeAdaptiveModel, normalizeThinkingLevel, resolveModelCapability } from './modelCapabilities.js';
 import { buildGrokBuildHeaders } from './grokBuildCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
-import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
+import { withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
 import { assertToolDefinitions } from '../tools/toolDefinitionValidation.js';
+import { stringifyWellFormed } from './wellFormedJson.js';
 
 /** 直连 payload 的私有标记:multiBrain 据此把 stream 分发到本实现而非 httpBrain。 */
 export const DIRECT_MARK = '__tangu_direct';
@@ -328,12 +329,13 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   // OpenCode Go 没有这个头一律 400(先于鉴权);后台阶段没传会话键时用 run id 兜底。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders(sessionMark || runMark));
 
-  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetchStream(opts, `${baseUrl}/chat/completions`, {
+  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetch(`${baseUrl}/chat/completions`, {
     ...(opts.rejectRedirects ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers,
+    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  }, wire));
+  }));
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {
