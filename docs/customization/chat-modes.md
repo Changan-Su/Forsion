@@ -87,6 +87,7 @@ ctx.tangu?.registerChatMode?.({
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
     // ticket: 'above',                           // 没拍的视频卡放在哪:'above' | 'view',见下文
+    // make: ['picture', 'video'],                // 输入框里的图片 / 视频参数行,见下文
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
@@ -105,8 +106,9 @@ ctx.tangu?.registerChatMode?.({
 - 宿主没有这个方法时（旧版本、没有 Tangu 的宿主）要先判断有没有再调；`startChatMode` 也一样。
 
 - `composer.ticket`：还没拍的视频卡放在哪。不写时在对话末尾的卡片堆里。`'above'` 放在输入区上方。`'view'` 表示你的视图里有放卡的地方：视图露在屏上、并且正用 `ctx.media.mountVideo` 摆着这条对话的单子时，对话末尾不再出同一批卡，消息下面只写「视频卡 · 在右边」；视图关着或被挡住时照常出在对话末尾，用户总有地方点「开拍」。
+- `composer.make`：宿主在输入框的文字和底排按钮之间画一行图片 / 视频设置（类型、模型、时长、画幅、清晰度、张数或条数），文字上方摆参考图或首尾帧。写 `['picture', 'video']`、`['picture']` 或 `['video']`，第一个是缺省的类型。设置跟着每条消息发出，`generate_image`、`edit_image`、`generate_video` 里模型没填的参数用它补，模型填了的以模型为准；模式的 `run.tools.host` 里没有对应工具时不起作用。用户上次选的值由宿主记着，插件读不到也改不了。
 - `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。换到别的模式的对话时，右侧这份跟着收起，不算用户关的；用户放在主区的不动。手机上不自动打开。
-- 桌面 2.15.15 和更早的版本会忽略这两项，模式的其余部分照常。
+- 桌面 2.15.15 和更早的版本会忽略 `composer.ticket` 和 `surround.side`，2.15.16 和更早的版本会忽略 `composer.make`，模式的其余部分照常。
 
 ### 卡片
 
