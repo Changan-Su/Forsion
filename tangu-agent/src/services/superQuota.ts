@@ -9,12 +9,14 @@ export type Protection = { background: number; main: number; paused: boolean };
 export const unprotected: Protection = { background: 0, main: 0, paused: false };
 type Source = 'background' | 'main' | 'direct' | 'unknown';
 type Period = number | 'unlimited' | null;
-type Pool = { daily: Period; weekly: Period };
+type Pool = { daily: Period; weekly: Period; /** 上限本身就是 0:过了重置日也不会有。 */ none?: true };
 export type Balance = {
   at: number;
   reset?: string;
   backgroundId: string | null;
   autoMain: boolean;
+  /** 用户开了「用积分继续」:带对话标签的调用超出 AI 额度的部分会扣积分。 */
+  points?: true;
   main: Pool;
   background?: Pool;
 };
@@ -35,7 +37,11 @@ function period(limit: unknown, remaining: unknown): Period {
   return Math.min(100, (remaining * 100) / limit);
 }
 function pool(x: Record<string, unknown>): Pool {
-  return { daily: period(x.dailyLimit, x.dailyRemaining), weekly: period(x.weeklyLimit, x.weeklyRemaining) };
+  return {
+    daily: period(x.dailyLimit, x.dailyRemaining),
+    weekly: period(x.weeklyLimit, x.weeklyRemaining),
+    ...((x.dailyLimit === 0 || x.weeklyLimit === 0) && { none: true as const }),
+  };
 }
 export function parseBalance(raw: unknown, at: number): Balance | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -55,6 +61,7 @@ export function parseBalance(raw: unknown, at: number): Balance | undefined {
     background: bg.modelId ? pool(bg) : undefined,
     backgroundId: bg.modelId as string | null,
     autoMain: !!bg.modelId && bg.autoMain === true,
+    ...(q.pointsAutoDeduct === true && { points: true as const }),
   };
 }
 export async function readBalance(signal?: AbortSignal) {
@@ -69,6 +76,47 @@ export async function readBalance(signal?: AbortSignal) {
   } catch {
     /* unknown, never zero */
   }
+}
+
+const DAY = 86_400_000;
+const BEIJING = 8 * 3_600_000;
+/** 托管额度按北京时间 0 点换日;weeklyResetAt 是北京日历日。 */
+const dailyReset = (now: number): number => now + DAY - ((now + BEIJING) % DAY);
+const weeklyReset = (date?: string): number | null => {
+  const at = Date.parse(`${date || ''}T00:00:00Z`);
+  return Number.isFinite(at) ? at - BEIJING : null;
+};
+export type HostedQuota = {
+  /** 扣的是后台额度(否则是 AI 额度)。 */
+  background: boolean;
+  out: boolean;
+  /** 用完的是哪一档;没用完 → null。 */
+  period: 'daily' | 'weekly' | null;
+  /** 几点恢复;没用完、或说不出 → null。 */
+  resetAt: number | null;
+};
+/**
+ * 托管模型在这一桶里还有没有额度、几点恢复。402 的报错不带恢复时刻,只能从余额推。
+ * backgroundTag = 这次调用带的是后台标签(muse/、automation/):只有云端默认后台模型才进后台额度,别的模型仍扣 AI 额度。
+ * 余额里有读不懂的数 → undefined(不知道)。
+ */
+export function hostedQuota(q: Balance | undefined, modelId: string, backgroundTag: boolean): HostedQuota | undefined {
+  if (!q) return;
+  const background = backgroundTag && modelId === q.backgroundId;
+  const read = (pool?: Pool): Pick<HostedQuota, 'out' | 'period' | 'resetAt'> | undefined => {
+    if (!pool || pool.daily === null || pool.weekly === null) return;
+    const period = pool.weekly === 0 ? 'weekly' : pool.daily === 0 ? 'daily' : null;
+    const resetAt = !period || pool.none ? null : period === 'weekly' ? weeklyReset(q.reset) : dailyReset(q.at);
+    return { out: !!period, period, resetAt: resetAt !== null && resetAt > q.at ? resetAt : null };
+  };
+  const own = read(background ? q.background : q.main);
+  if (!own) return;
+  if (!background || !own.out || !q.autoMain) return { background, ...own };
+  // 「用完后改用 AI 额度继续」开着:两份都用完才算用完,哪份先恢复就从哪份接着跑
+  const main = read(q.main);
+  if (!main) return;
+  const first = [own.resetAt, main.resetAt].filter((x): x is number => x !== null);
+  return main.out ? { background, out: true, period: own.period, resetAt: first.length ? Math.min(...first) : null } : { background, ...main };
 }
 
 type Route = { id?: unknown; [DIRECT_MARK]?: unknown };
