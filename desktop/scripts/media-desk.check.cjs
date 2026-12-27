@@ -139,9 +139,9 @@ async function main() {
       await chat(sid).waitFor(); await sleep(1500)
     }
     /** 发一句话,引擎按剧本回:做一批工具、交几张图。 */
-    const say = async (sid, text, events) => {
+    const say = async (sid, text, events, w = win) => {
       stub.script([...events, { type: 'token', payload: { delta: '画好了。' } }, { type: 'done', payload: {} }])
-      const box = chat(sid).locator('.t2c-ta').first()
+      const box = w.locator(`.t2-chat-view[data-session-id="${sid}"] .t2c-ta`).first()
       await box.click(); await box.fill(text); await box.press('Enter')
       // 收完了才记进历史:重新加载之后,这条对话里的图还在
       const files = events.filter((e) => e.type === 'display_file').map((e) => e.payload)
@@ -363,15 +363,19 @@ async function main() {
       check('i 旧对话:图收进画布,放上卡片,不展开', !!b && d?.items.includes('chat-works') && !(await isOpen()), { d, b })
       const extra = pic('旧海报-新版.png', 900, 675, 0), late = pic('旧海报-夜景.png', 900, 675, 1)
       const mine = () => boards().then((all) => all.filter((x) => x.sessionId === 'old'))
-      // 这一张只有第二扇窗读得到:它收进去之后,第一扇窗再收别的不能盖掉它
-      history.old.push(...drawn('old', [late], 9))
       await win.locator('.wb-tab:visible').filter({ hasText: S.old.title }).first().click({ button: 'right' }); await sleep(500)
       const [second] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), win.click('button[data-act="open-window"]')])
-      await second.waitForSelector('#root', { timeout: 30_000 })
+      await second.waitForSelector('.t2-chat-view[data-session-id="old"] .t2c-ta', { timeout: 30_000 }); await sleep(3000)
+      // 在第二扇窗里画:这一张只有它看得到。它收进去之后,第一扇窗再收别的不能盖掉它
+      await say('old', '来张夜景', draws(late), second)
       const other = await until(async () => (await mine())[0]?.images.some((i) => i.name === late.name), 20_000)
-      if (!other) await second.screenshot({ path: path.join(OUT, 'second.png') }).catch(() => {})
+      const shows = (w) => w.evaluate((name) => !!document.querySelector(`.t2-chat-view[data-session-id="old"] img[alt="${name}"], .t2-chat-view[data-session-id="old"] button[title="${name}"] img`), late.name)
+      const here = await shows(win), there = await until(() => shows(second))
+      check('i 这张只有另一扇窗的对话里有', there && !here, { there, here })
+      if (!other || !there) await second.screenshot({ path: path.join(OUT, 'second.png') }).catch(() => {})
       check('i 另一扇窗也收图', other, await mine())
       check('i 这扇窗跟着看到', await until(async () => await win.evaluate(() => document.querySelectorAll('.agent-desk-card .ims-works-card figure > svg').length) === 3), null)
+      await sleep(4500)
       await say('old', '再改一版', draws(extra))
       await until(async () => (await mine())[0]?.images.length === 4); await sleep(3000)
       const list = await mine()
@@ -401,7 +405,8 @@ async function main() {
     })
     await step('l', async () => {
       await open('fresh'); await say('fresh', '画一张', draws(P.tall))
-      check('l 新对话第一句话就画图:也展开', await until(async () => await isOpen() && (await works())?.images.length === 1), await deskOf('fresh'))
+      check('l 新对话第一句话就画图:也展开', await until(async () => await isOpen() && (await works())?.images.length === 1 && (await deskOf('fresh'))?.mode === 'open'), await deskOf('fresh'))
+      check('l 展开的就是这条对话那一张', (await works())?.images.map((i) => i.name).join() === P.tall.name && (await board('fresh'))?.images.length === 1, await works())
     })
     await step('dark', async () => {
       await win.evaluate(() => { localStorage.setItem('forsion_theme_pref', 'dark') }); await win.reload({ waitUntil: 'domcontentloaded' }); await sleep(3500)
