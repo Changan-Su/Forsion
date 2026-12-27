@@ -1,0 +1,26 @@
+/* Column type change: the preview inside the column menu, and cells whose old text the new type cannot show. */
+.amx-db-kept { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--text-muted); }
+.amx-db-kept > svg { flex: none; color: var(--warning); }
+.amx-db-kept > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-db-checkbox + .amx-db-kept { margin-inline-start: 6px; }
+
+.amx-db-pop:has(> .amx-db-conv) { width: calc(var(--menu-select-width) + var(--menu-item-pad-inline) * 6); max-width: calc(100vw / var(--uiz, 1) - 16px); }
+.amx-db-conv-head, .amx-db-conv-note { margin: 0; padding: var(--db-control-pad-block) var(--menu-item-pad-inline); }
+.amx-db-conv-note { color: var(--text-muted); font-size: var(--db-meta-size); line-height: var(--db-meta-line-height); }
+.amx-db-conv-new { display: grid; gap: 6px; padding: 0 var(--menu-item-pad-inline) var(--db-control-pad-block); color: var(--text-muted); font-size: var(--db-meta-size); }
+.amx-db-conv-new > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.amx-db-conv-new > [data-many] { color: var(--warning); }
+.amx-db-conv-split > .switch { margin-inline-start: auto; }
+.amx-db-conv-table { padding: 0 var(--menu-item-pad-inline); }
+.amx-db-conv-table > div { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 6px; min-height: var(--menu-item-min-height); }
+.amx-db-conv-table > div + div { border-top: var(--border-width) solid var(--border); }
+.amx-db-conv-table > div:first-child { color: var(--text-muted); font-size: var(--db-meta-size); }
+.amx-db-conv-table > div > svg { color: var(--text-muted); }
+.amx-db-conv-table > div > span { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.amx-db-conv-foot { display: flex; justify-content: flex-end; gap: 8px; padding: var(--db-control-pad-block) var(--menu-item-pad-inline); }
+
+.amx-db-kept-clear { flex: none; display: inline-flex; padding: 2px; border: none; border-radius: var(--radius-xs); background: transparent; color: var(--text-muted); cursor: pointer; }
+.amx-db-kept-clear:is(:hover, :focus-visible) { background: var(--overlay-medium); color: var(--text); }
+
+.amx-db-pop.amx-db-cellhint { flex-direction: row; align-items: center; gap: 6px; width: auto; min-width: 0; padding: 6px 10px; color: var(--text); font-size: var(--db-meta-size); pointer-events: none; }
+.amx-db-cellhint > svg { flex: none; color: var(--warning); }

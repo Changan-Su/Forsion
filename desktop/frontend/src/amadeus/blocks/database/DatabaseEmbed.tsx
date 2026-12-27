@@ -53,6 +53,9 @@ import './databaseSurface.css'
 import { RowPeek } from './RowPeek'
 import { OPTION_COLOR_NAMES, optionColorClass, optionColorOf, withOptionColor, type OptionColorName } from './optionColors'
 import { ListBody } from './ListBody'
+import { CellHint, LeftoverText, leftoverOf, noteCellValue } from './LeftoverText'
+import { TypeChange, convertTarget, isConversion, wantsLook } from './TypeChange'
+import { convertColumn, type ConvertOptions } from '@amadeus-shared/db/convert'
 import { cellDraftValue, nextGridCellIndex, type GridMove } from './cellInteraction'
 import { buildTree } from '@amadeus-shared/db/tree'
 import { GROUP_TYPES, groupRows, visibleGroups, type RowGroup } from '@amadeus-shared/db/groupRows'
@@ -64,7 +67,7 @@ import { joinRel, toAssetUrl } from '@amadeus-shared/assets'
 import { useShallow } from 'zustand/react/shallow'
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { fmtCalDateL } from '@amadeus/lib/calDateFmt'
-import { deriveColumns, fmValueToCell } from '@amadeus-shared/db/pageFrontmatter'
+import { deriveColumns } from '@amadeus-shared/db/pageFrontmatter'
 import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseType, usePropertyTypesVersion } from './propertyTypes'
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
@@ -1007,7 +1010,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (!isNoteView) return db.rows
     return (nvProps ?? []).map((p) => ({
       id: p.path,
-      cells: Object.fromEntries(db.columns.map((c) => [c.id, c.type === 'page' ? p.title : fmValueToCell(p.fm[c.id], resolveBaseType(c.type))])),
+      cells: Object.fromEntries(db.columns.map((c) => [c.id, c.type === 'page' ? p.title : noteCellValue(p.fm[c.id], c)])),
     }))
   }, [isNoteView, db.rows, db.columns, nvProps])
 
@@ -1137,6 +1140,16 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       const refDbChanged = old.type === 'rowlink' && 'refDb' in patch && patch.refDb !== old.refDb
       if (refDbChanged) columns = detachLookups(columns.map((c) => (c.id === colId ? { ...c, titleCol: undefined, refFilter: undefined, refFilterMode: undefined } : c)), colId)
       return { ...d, columns }
+    })
+  }
+  const setColType = (col: DbColumn, type: string, opts: ConvertOptions = {}): void => {
+    if (readOnly || col.type === type) return
+    withUndoToast(undoRef, t('dbundo.typeChanged', { name: col.name, type: t(colMeta(type).labelKey) }), () => {
+      if (!isConversion(col.type, type)) { patchCol(col.id, { type }); return }
+      // 笔记视图的格子在笔记里:只借它们算出要新加哪些选项,行不写进表文件
+      m((d) => isNoteView
+        ? { ...convertColumn({ ...d, rows: baseRows }, col.id, convertTarget(type)), rows: d.rows }
+        : convertColumn(d, col.id, convertTarget(type), opts))
     })
   }
   // 列改名:笔记视图的属性列 → 跨该文件夹所有笔记重写 frontmatter 键(列 id = 键);其余仅改显示名。
@@ -1611,6 +1624,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       const base = resolveBaseType(col.type)
       const raw = row.cells[col.id]
       const value = coerceForDisplay(raw, base)
+      const kept = meta?.text === undefined ? leftoverOf(raw, col) : null
+      if (kept !== null) return { ...common, dot: true, text: kept }
       if (base === 'checkbox') return { ...common, kind: 'checkbox' }
       if (base === 'select') {
         const text = meta?.text !== undefined ? String(meta.text) : String(value ?? '')
@@ -2263,7 +2278,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             sort={sortOf(popCol.id)?.dir ?? null}
             onSort={(dir) => { setColSort(popCol.id, dir); setPop(null) }}
             onRename={(name) => renameCol(popCol, name)}
-            onSetType={(type) => patchCol(popCol.id, { type })}
+            onSetType={(type, opts) => setColType(popCol, type, opts)}
+            rows={baseRows}
+            canSplit={!isNoteView}
             onDelete={() => { delCol(popCol.id); setPop(null) }}
             locked={isIdentity(popCol.id)}
             readOnly={readOnly}
@@ -2545,7 +2562,9 @@ function ValueCell({ row, col, pagePath, setCell }: {
   const ps = useScopedPageStore()
   const mdCol = useContext(MarkdownTitleColCtx)
   const value = coerceForDisplay(row.cells[col.id], resolveBaseType(col.type))
-  const textValue = value == null ? '' : String(value)
+  const kept = leftoverOf(row.cells[col.id], col)
+  const textValue = kept ?? (value == null ? '' : String(value))
+  const [hint, setHint] = useState<{ x: number; y: number; anchorTop: number } | null>(null)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(textValue)
   const [wikiPick, setWikiPick] = useState<{ x: number; y: number; anchorTop: number; caret: number } | null>(null)
@@ -2573,6 +2592,11 @@ function ValueCell({ row, col, pagePath, setCell }: {
     // 打开时填进草稿的是按列类型折算后的显示文字,没改过也可能和原值不同(换过类型的列、没写协议的网址)。
     // 拿它和原值比会把「没改」当成「改了」,原值就丢了,所以先看文字和打开时是否一样。
     if (cancel || raw === opened.current) return
+    if (col.type === 'number' && raw.trim() && !Number.isFinite(Number(raw.trim()))) {
+      const rect = host.current?.getBoundingClientRect()
+      if (rect) setHint({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top })
+      return
+    }
     const next = cellDraftValue(col.type, raw, row.cells[col.id])
     if (next !== row.cells[col.id]) setCell(row.id, col.id, next)
   }
@@ -2595,7 +2619,7 @@ function ValueCell({ row, col, pagePath, setCell }: {
       {editing ? <input
         ref={input}
         className="amx-db-input"
-        type={col.type === 'date' ? 'date' : 'text'}
+        type={col.type === 'date' && kept === null ? 'date' : 'text'}
         inputMode={col.type === 'number' ? 'decimal' : undefined}
         aria-label={col.name}
         autoFocus
@@ -2613,12 +2637,13 @@ function ValueCell({ row, col, pagePath, setCell }: {
         onKeyDown={keyDown}
       /> : <div className="amx-db-value-display" onClick={() => begin()} title={t('dbembed.clickToEdit')}>
         <span className="amx-db-value-text">
-          {shown ? (isText ? (col.id === mdCol ? inlineMdSegments : wikiSegments)(shown, (raw, nt) => openCellLink(ps, pagePath, raw, nt)) : shown) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
+          {kept !== null ? <LeftoverText text={kept} type={t(colMeta(col.type).labelKey)} /> : shown ? (isText ? (col.id === mdCol ? inlineMdSegments : wikiSegments)(shown, (raw, nt) => openCellLink(ps, pagePath, raw, nt)) : shown) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </span>
         {col.type === 'url' && /^https?:\/\//i.test(textValue) && <a
           className="amx-db-value-link" href={textValue} target="_blank" rel="noreferrer"
           title={textValue} onClick={(event) => event.stopPropagation()}><ExternalLink size={13} /></a>}
       </div>}
+      {hint && <PopLayer><CellHint {...hint} onDone={() => setHint(null)} /></PopLayer>}
       {wikiPick && <RelationPicker
         x={wikiPick.x} y={wikiPick.y} anchorTop={wikiPick.anchorTop}
         onClose={() => { setWikiPick(null); input.current?.focus() }}
@@ -2650,10 +2675,14 @@ function Cell({
   const custom = getPropertyType(col.type)
   const v = coerceForDisplay(row.cells[col.id], resolveBaseType(col.type))
 
+  const kept = leftoverOf(row.cells[col.id], col)
+  const keptText = kept === null ? null : <LeftoverText text={kept} type={t(colMeta(col.type).labelKey)} />
+  const keptClearable = kept === null ? null : <LeftoverText text={kept} type={t(colMeta(col.type).labelKey)} onClear={() => setCell(row.id, col.id, undefined)} />
+
   // 自定义注册类型:交给注册表的 Cell(value 已按 baseType 折算)。
   if (custom) {
     const Custom = custom.Cell
-    return <Custom value={v} column={col} onChange={(nv) => setCell(row.id, col.id, nv)} />
+    return <><Custom value={v} column={col} onChange={(nv) => setCell(row.id, col.id, nv)} />{keptClearable}</>
   }
 
   switch (col.type) {
@@ -2684,18 +2713,21 @@ function Cell({
       return <ValueCell row={row} col={col} pagePath={pagePath} setCell={setCell} />
     case 'checkbox':
       return (
-        <input
-          className="amx-db-checkbox"
-          type="checkbox"
-          checked={v === true}
-          onChange={(e) => setCell(row.id, col.id, e.target.checked ? true : undefined)}
-        />
+        <>
+          <input
+            className="amx-db-checkbox"
+            type="checkbox"
+            checked={v === true}
+            onChange={(e) => setCell(row.id, col.id, e.target.checked ? true : undefined)}
+          />
+          {keptClearable}
+        </>
       )
     case 'select': {
       const s = v as string
       return (
         <button className="amx-db-cellbtn" onClick={openOptions}>
-          {s ? <span className={`amx-db-chip ${chipClass(s, col.options, col.optionColors)}`}>{s}</span> : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
+          {s ? <span className={`amx-db-chip ${chipClass(s, col.options, col.optionColors)}`}>{s}</span> : keptText ?? <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </button>
       )
     }
@@ -2703,7 +2735,7 @@ function Cell({
       const arr = v as string[]
       return (
         <button className="amx-db-cellbtn" onClick={openOptions}>
-          {arr.length ? arr.map((tag) => <span key={tag} className={`amx-db-chip ${chipClass(tag, col.options, col.optionColors)}`}>{tag}</span>) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
+          {arr.length ? arr.map((tag) => <span key={tag} className={`amx-db-chip ${chipClass(tag, col.options, col.optionColors)}`}>{tag}</span>) : keptText ?? <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </button>
       )
     }
@@ -2759,7 +2791,8 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
   const base = resolveBaseType(col.type)
   const raw = row.cells[col.id]
   const v = coerceForDisplay(raw, base)
-  const blank = <span className="amx-db-blank">{t('dbembed.blank')}</span>
+  const kept = leftoverOf(raw, col)
+  const blank = kept === null ? <span className="amx-db-blank">{t('dbembed.blank')}</span> : <LeftoverText text={kept} type={t(colMeta(col.type).labelKey)} />
   // from = 选项所在的列:select / 多选按自选颜色或选项顺序取色(chipClass);关联行标题没有选项列,按文字哈希取色。
   const chips = (arr: string[], from?: DbColumn): ReactNode => arr.map((x) => <span key={x} className={`amx-db-chip ${chipClass(x, from?.options, from?.optionColors)}`}>{x}</span>)
 
@@ -2792,7 +2825,7 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
     // ⚠️ checkbox 给了 checked 就必须给 onChange:`readOnly` 只对文本框消警,勾选框照样每次渲染都往控制台
     //    刷一条 React 警告(插件面板里 = check:extendview 的「零 console 错误」直接红)。空 onChange 是正解,
     //    defaultChecked 不行 —— props 换新数据时同 key 的行会显示陈旧勾选。
-    if (base === 'checkbox') return <input className="amx-db-checkbox" type="checkbox" checked={v === true} disabled onChange={() => undefined} />
+    if (base === 'checkbox') return <><input className="amx-db-checkbox" type="checkbox" checked={v === true} disabled onChange={() => undefined} />{kept !== null && blank}</>
     // 只读数字:列没配数字格式就按本地千分位分组(与 panel-lib 回落路径的 num() 同口径);配了格式照 formatNumber。
     if (base === 'number') {
       if (v === null) return blank
@@ -3292,6 +3325,8 @@ function ColMenu({
   onSort,
   onRename,
   onSetType,
+  rows,
+  canSplit,
   onDelete,
   locked,
   onMove,
@@ -3309,7 +3344,10 @@ function ColMenu({
   sort: 'asc' | 'desc' | null
   onSort: (dir: 'asc' | 'desc' | null) => void
   onRename: (name: string) => void
-  onSetType: (t: string) => void
+  onSetType: (t: string, opts?: ConvertOptions) => void
+  rows: DbRow[]
+  /** 换多选时能不能拆开格子里的字。 */
+  canSplit: boolean
   onDelete: () => void
   /** 首列(Name)身份列:锁定类型 + 禁删 + 位置固定。 */
   locked: boolean
@@ -3333,6 +3371,8 @@ function ColMenu({
 }) {
   const { t } = useI18n()
   const [typesOpen, setTypesOpen] = useState(false)
+  /** 选了哪个类型、正在看换过去是什么样。 */
+  const [look, setLook] = useState<string | null>(null)
   const [aggsOpen, setAggsOpen] = useState(false)
   const aggTrigger = useRef<HTMLButtonElement>(null)
   const closeAggs = (): void => {
@@ -3347,7 +3387,10 @@ function ColMenu({
     setTypesOpen(false)
     requestAnimationFrame(() => typeTrigger.current?.focus())
   }
-  useEffect(() => { if (typesOpen) typeBack.current?.focus() }, [typesOpen])
+  useEffect(() => { if (typesOpen && look === null) typeBack.current?.focus() }, [typesOpen, look])
+  if (look !== null && !readOnly && !locked) return <TypeChange key={look} col={col} type={look} label={t(colMeta(look).labelKey)} rows={rows} split={canSplit}
+    chip={(label, options) => chipClass(label, options, col.optionColors)} onBack={() => setLook(null)}
+    onApply={(opts) => { onSetType(look, opts); setLook(null); closeTypes() }} />
   if (typesOpen && !readOnly && !locked) return <div className="amx-db-type-menu" onKeyDown={(event) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeTypes() }
   }}>
@@ -3356,7 +3399,7 @@ function ColMenu({
     </button>
     <div className="amx-db-pop-list">
       {[...COLUMN_TYPES, ...EXTRA_TYPES, ...allPropertyTypes().map((p) => p.type)].filter((ty) => ty !== 'date' && ty !== 'todo').map((ty) => (
-        <button key={ty} className="amx-db-opt" aria-pressed={col.type === ty} onClick={() => { onSetType(ty); closeTypes() }}>
+        <button key={ty} className="amx-db-opt" aria-pressed={col.type === ty} onClick={() => { if (wantsLook(rows, col, ty, canSplit)) setLook(ty); else { onSetType(ty); closeTypes() } }}>
           <span className="amx-db-th-icon" aria-hidden>{colMeta(ty).icon}</span>{t(colMeta(ty).labelKey)}
           {col.type === ty && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
         </button>
@@ -4260,6 +4303,8 @@ function cellPreview(col: DbColumn, v: CellValue | undefined): ReactNode | null 
   // ponytail: rowlink 存的是行 id、file 存的是路径,裸串上卡片只添乱 —— 预览先跳过,标题化再说。
   if (col.type === 'rowlink' || col.type === 'file') return null
   if (isComputed(col.type) && (typeof v === 'number' || typeof v === 'string')) return v === '' ? null : <span className="amx-db-card-text">{computedText(v, col)}</span>
+  const kept = leftoverOf(v, col)
+  if (kept !== null) return <LeftoverText text={kept} type={translate(colMeta(col.type).labelKey)} />
   const base = resolveBaseType(col.type)
   const d = coerceForDisplay(v, base)
   if (base === 'checkbox') return d === true ? <span className="amx-db-card-check">✓ {col.name}</span> : null
