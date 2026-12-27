@@ -60,7 +60,7 @@ export const useNotebooks = create<NotebookState>((set, get) => ({
   },
 }))
 
-function publish(path: string, pages: string[], view: NotebookView = 'flip'): void {
+function publish(path: string, pages: string[], view: NotebookView): void {
   useNotebooks.setState((s) => {
     const old = s.books[path]
     const same = old?.status === 'ok' && old.view === view && old.pages.length === pages.length && old.pages.every((f, i) => f === pages[i])
