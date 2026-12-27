@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, Profiler, useEffect, useRef, useState, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import type { EditorView } from '@milkdown/kit/prose/view'
 import { createViewportGestureDriver, VIEWPORT_IDLE_MS, viewportInnerTransform, writeViewportDom } from './canvasViewportGesture'
 import { forgetViewport, recallViewport, rememberViewport, type Viewport } from './canvasKit'
 import { CanvasStage } from './canvasStage'
@@ -65,7 +66,7 @@ describe('canvas viewport gesture driver', () => {
     expect(stageRenders).toBe(2)
     expect(host.firstElementChild?.getAttribute('data-state-x')).toBe('0')
     expect(host.firstElementChild?.getAttribute('data-state-y')).toBe(String(-count))
-    expect(host.firstElementChild?.style.transform).toBe(viewportInnerTransform({ x: 0, y: -count, z: 1 }))
+    expect((host.firstElementChild as HTMLElement | null)?.style.transform).toBe(viewportInnerTransform({ x: 0, y: -count, z: 1 }))
     act(() => root!.unmount())
     root = null
     host.remove()
@@ -164,7 +165,7 @@ describe('canvas viewport gesture driver', () => {
   const stageProps = (path: string, getView: () => unknown = () => null) => ({
     path,
     active: true,
-    getView,
+    getView: getView as () => EditorView | null,
     main: { x: 0, y: 0, w: 720 },
     mainStored: false,
     elements: [],
