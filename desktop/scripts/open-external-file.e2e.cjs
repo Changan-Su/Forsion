@@ -117,8 +117,19 @@ async function chatPaths(outside) {
       if (i) await link.press('Enter', { timeout: 5000 })
       else await link.click({ timeout: 5000 })
       const call = await waitFor(async () => (await opened())[i], 8000)
-      check('Chat opens directory itself via ' + (i ? 'Enter' : 'click') + (realShell ? ' (Windows shell)' : ' (shell stub)'),
-        same(call?.path, fs.realpathSync(target)) && call.error === '')
+      // Windows TEMP can contain an 8.3 alias. Compare the directory on disk,
+      // since the shell can receive the long spelling from fs.promises.realpath.
+      const action = i ? 'Enter' : 'click'
+      const expected = fs.statSync(target, { bigint: true })
+      const actual = call && fs.statSync(call.path, { bigint: true, throwIfNoEntry: false })
+      const match = actual?.isDirectory() && actual.dev === expected.dev && actual.ino === expected.ino
+      check('Chat sends the directory itself via ' + action, !!match, JSON.stringify({
+        sameSpelling: same(call?.path, fs.realpathSync(target)),
+        sameNativePath: same(call?.path, fs.realpathSync.native(target)),
+        sameDirectory: !!match,
+      }))
+      check('Chat opens directory via ' + action + (realShell ? ' (Windows shell)' : ' (shell stub)'),
+        call?.error === '', call ? JSON.stringify({ error: call.error }) : 'no shell call')
     }
     await links.first().click({ timeout: 5000 })
     const body = win.getByText('Chat file preview 6371', { exact: false }).first()
