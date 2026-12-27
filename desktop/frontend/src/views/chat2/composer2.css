@@ -111,6 +111,8 @@
 /* 模型药丸(ModelPill 用 base.css .composer-chip)与模式药丸统一到 12px；作用域限定，不动别处的 chip。 */
 .t2c-row .composer-chip { font-size: var(--t2c-font-control, 12px); }
 .t2c-pill:hover { background: var(--overlay-medium, rgba(127, 127, 127, 0.18)); }
+/* 模式定死的对话(插件视图里挂的):只是个名字,不能点 */
+.t2c-pill[data-mode-fixed] { cursor: default; background: transparent; color: var(--text-muted); }
 .t2c-pill.active { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); color: var(--accent-ink); }
 .t2c-pill-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 模式药丸中格 = 字 + 审批小图标(B2):字可收,小图标不收;危险色时跟 currentColor */
@@ -649,6 +651,11 @@
 .t2c-row[data-compact] .mode-pill-wrap.is-open:has(.t2c-pill-mini) { width: auto; }
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn:has(.t2c-pill-mini),
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn.is-open:has(.t2c-pill-mini) { width: auto; padding: 0 8px; gap: 4px; }
+/* 模式更新过的旧对话不能接着发:这行字是唯一说得出原因和出路的地方,窄了也留着 */
+.t2c-row[data-compact] .mode-pill-wrap:has([data-stale]) { flex: 0 1 auto; width: auto; min-width: 0; }
+.t2c-row[data-compact] .t2c-pill.mode-pill-btn[data-stale] { width: auto; max-width: 100%; padding: 0 8px; gap: 4px; }
+/* max-width 留着时 Chromium 144 把这一格少算 2px,放得下也会省略最后一个字 */
+.t2c-row[data-compact] .mode-pill-btn[data-stale] .t2c-pill-label { display: block; max-width: none; }
 .add-pill-wrap[data-compact] .t2c-pill.add-pill-btn.is-open {
   width: 28px; padding: 0; display: flex; justify-content: center;
 }

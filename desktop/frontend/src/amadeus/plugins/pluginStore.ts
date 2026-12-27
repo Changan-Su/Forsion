@@ -1979,6 +1979,15 @@ let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
 let openAside: ((spaceId: string) => boolean) | null = null
 export const setPluginNoticeGate = (gate: typeof noticeGate, open: typeof openAside): void => { noticeGate = gate; openAside = open }
 
+/** 插件写的模式短名 → 全名候选:只拼本包引擎插件名下的(引擎按安装目录名 / 包内引擎插件 id 认插件),指不到别家的模式。
+ *  写错的名字、没有引擎插件 = 空数组。 */
+function ownModeIds(get: () => { plugins: readonly AmadeusPlugin[] }, pluginId: string, mode: unknown): string[] {
+  if (typeof mode !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(mode)) return []
+  return ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
+    .filter((x): x is string => typeof x === 'string' && !!x)
+    .map((e) => `plugin:${e}/${mode}`).filter((id) => isPluginModeId(id))
+}
+
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
     liveScopes.get(pluginId)?.close() // 防守:没经 teardown 就重建 context 也不留旧账
@@ -3822,9 +3831,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                       if (typeof modeId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(modeId)) return { ok: false, error: 'invalid mode id' }
                       const probe = readTangu()
                       if (!probe?.startChatMode) return { ok: false, error: 'startChatMode is not available on this host' }
-                      const engines = ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
-                        .filter((x): x is string => typeof x === 'string' && !!x)
-                      const modes = engines.map((e) => `plugin:${e}/${modeId}`).filter((id) => isPluginModeId(id))
+                      const modes = ownModeIds(get, pluginId, modeId)
                       if (!modes.length) return { ok: false, error: 'this plugin has no engine plugin' }
                       const draft = typeof opts?.draft === 'string' ? opts.draft : undefined
                       return await probe.startChatMode({ modes, ...(draft ? { draft } : {}), alive: ctxAlive })
@@ -3902,21 +3909,27 @@ export const usePluginStore = create<PluginState>((set, get) => {
             //  ③ 禁用 / 重载时宿主把挂载收掉(scope),此后 quote / prefill 不再生效。
             ...(readTangu()?.mountChat
               ? {
-                  mountChat: (el: HTMLElement, o?: { agent?: string; folder?: string; title?: string }): import('./tanguSeam').TanguChatMount => {
+                  chatModeLock: true as const,
+                  mountChat: (el: HTMLElement, o?: { agent?: string; folder?: string; title?: string; mode?: string; onSession?: (sessionId: string) => void }): import('./tanguSeam').TanguChatMount => {
                     if (!(el instanceof HTMLElement)) throw new TypeError('mountChat needs an HTMLElement')
                     const probe = readTangu()
-                    if (!ctxAlive() || !probe?.mountChat) return { ready: Promise.resolve({ ok: false, error: 'plugin disabled' }), quote() {}, prefill() {}, dispose() {} }
+                    if (!ctxAlive() || !probe?.mountChat) return { ready: Promise.resolve({ ok: false, error: 'plugin disabled' }), quote() {}, prefill() {}, renew: async () => ({ ok: false, error: 'plugin disabled' }), dispose() {} }
                     const agent = typeof o?.agent === 'string' ? o.agent.trim() : ''
                     // 去掉尾巴上的分隔符;整个就是分隔符的(`/`)原样留着,交给 hostPath 判不合法 → 接不上,而不是当成「没给文件夹」
                     const given = typeof o?.folder === 'string' ? o.folder.trim() : ''
                     const folder = given.replace(/[\\/]+$/, '') || given
                     const title = typeof o?.title === 'string' ? o.title.trim().slice(0, 120) : ''
+                    // 模式:只拼本包引擎插件名下的完整 id。写了 mode 却拼不出来(写错、本包没有引擎插件)→ 空名单 → ready 给 ok:false,不退成普通对话
+                    const locked = o?.mode != null, onSession = o?.onSession
                     const mounted = probe.mountChat(el, {
                       owner: pluginId, ...(agent ? { agent } : {}), ...(title ? { title } : {}),
+                      ...(locked ? { modes: ownModeIds(get, pluginId, o.mode) } : {}),
+                      ...(typeof onSession === 'function' ? { onSession: (id: string) => { if (ctxAlive()) try { onSession(id) } catch (e) { console.error(`[plugin ${pluginId}] mountChat onSession`, e) } } } : {}),
                       ...(folder ? { folder, resolveCwd: () => appApi.hostPath?.(folder) ?? null } : {}),
                     })
                     const dispose = scope.own('mount', () => mounted.dispose(), 'chat')
-                    return { ready: mounted.ready, quote: (text) => { if (ctxAlive()) mounted.quote(text) }, prefill: (text) => { if (ctxAlive()) mounted.prefill(text) }, dispose }
+                    return { ready: mounted.ready, quote: (text) => { if (ctxAlive()) mounted.quote(text) }, prefill: (text) => { if (ctxAlive()) mounted.prefill(text) },
+                      renew: () => (ctxAlive() ? mounted.renew() : Promise.resolve({ ok: false, error: 'plugin disabled' })), dispose }
                   },
                 }
               : {}),
