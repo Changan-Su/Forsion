@@ -5,7 +5,7 @@ import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
 import { pluginFrames } from '../../../../shared/legacyCaller'
 import type { HandoffCall } from '../../../../shared/pluginHandoff'
-import type { PluginSitesAdmin, PluginSitesCall } from '../../../../shared/pluginSites'
+import type { PluginSitesAdmin, PluginSitesCall, VideoFailure } from '../../../../shared/pluginSites'
 import { getBridgeShell } from '../bridgeShell'
 import { registerMessages, translate } from '../../i18n'
 import { recordDevLog } from './devRecords'
@@ -133,6 +133,13 @@ export function sitesFor(scope: EffectScope): PluginSitesCall | null {
 }
 /** 设置 → 插件里看和收回允许过的网站。插件拿不到这一份。 */
 export const hostSites = (): PluginSitesAdmin | null => factory?.sites ?? null
+
+const videoWatchers = new Map<string, (failure: VideoFailure) => void>()
+factory?.watchVideo?.((handle, failure) => videoWatchers.get(handle)?.(failure))
+export function watchVideo(handle: string, cb: (failure: VideoFailure) => void): () => void {
+  videoWatchers.set(handle, cb)
+  return () => { videoWatchers.delete(handle) }
+}
 
 const siteWatchers = new Set<(pluginId: string) => void>()
 try { factory?.watchSites?.((id) => { for (const cb of [...siteWatchers]) try { cb(id) } catch { /* 一个听众抛错不挡别的 */ } }) } catch { /* 旧外壳 */ }

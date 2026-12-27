@@ -112,7 +112,7 @@ import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLoca
 import { attachHost, withHost } from './hostContext'
 import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
 import { runTrialEntry } from '../../sandbox/deepTrial'
-import { closeHost, dataFor, hostHandoff, openHost, sitesFor, sourceFor, watchSites } from './hostRuntime'
+import { closeHost, dataFor, hostHandoff, openHost, sitesFor, sourceFor, watchSites, watchVideo } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { registerCalendarSourceOpener } from './calendarSourceOpener'
@@ -2291,8 +2291,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
       void import('./videoPlayerSurface').then((m) => {
         if (cancelled) return
         if (!mine()) { dispose(); return }
-        mounted = m.mountPluginVideoPlayer(el, pending, { call: sitesCall!, alive: ctxAlive, watch: watchAnswers })
-      }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" videoPlayer mount failed`, e))
+        mounted = m.mountPluginVideoPlayer(el, pending, {
+          call: sitesCall!, alive: ctxAlive, watch: watchVideo,
+          onDispose() { cancelled = true; mounted = null; dispose.forget() },
+        })
+      }).catch((e) => { dispose(); console.error(`[amadeus] plugin "${pluginId}" videoPlayer mount failed`, e) })
       return {
         update(patch) { if (cancelled || !patch || typeof patch !== 'object') return; if (mounted) mounted.update(patch); else pending = { ...pending, ...patch } },
         play: () => mounted?.play(), pause: () => mounted?.pause(), seek: (at) => mounted?.seek(at), state: () => mounted?.state() ?? idle,

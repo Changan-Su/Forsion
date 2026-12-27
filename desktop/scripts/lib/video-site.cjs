@@ -31,6 +31,7 @@ function makeCertificate(dir) {
 function makeClip(dir, seconds) {
   const run = (...args) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'] })
   run('-f', 'lavfi', '-i', `testsrc2=size=640x360:rate=24:duration=${seconds}`, '-f', 'lavfi', '-i', `sine=frequency=330:duration=${seconds}`,
+    '-vf', "drawbox=color=black:t=fill:enable='between(t,10,11)'",
     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '48', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', 'clip.mp4')
   fs.mkdirSync(path.join(dir, 'hls'), { recursive: true })
   run('-i', 'clip.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', 'hls/%03d.ts', 'hls/index.m3u8')
@@ -66,6 +67,9 @@ async function startVideoSite({ seconds = 24, shows = SHOWS } = {}) {
       const text = fs.readFileSync(path.join(dir, 'hls/index.m3u8'), 'utf8').replace(/^(\d+\.ts)$/gm, `${at('seg')}/hls/$1`)
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*' })
       return res.end(text)
+    }
+    if (url.pathname === '/hls/008.ts' && state.breakSegment) {
+      return state.breakSegment.then(() => { res.writeHead(503); res.end() })
     }
     if (/^\/hls\/\d+\.ts$/.test(url.pathname)) return sendFile(req, res, path.join(dir, url.pathname), 'video/mp2t')
     res.writeHead(404); res.end()

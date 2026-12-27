@@ -869,13 +869,13 @@ const player = ctx.ui.mountVideoPlayer(el, {
 - 用的是 Forsion 自己的播放器和控制条，支持 HLS（m3u8）和浏览器能放的单个文件（mp4、webm 等）。`el` 要有高度。
 - 视频由主进程代读，带上网站自己播放器用的 Referer。读到的每个地址、每一跳重定向都核对许可，播放列表里的分片也算。
 - 视频常常放在另一个主机，并且会换。带着 `videosFrom` 去问，窗口里会多一个选项「以后这个网站的视频放在别的地址，也直接播放」。它只对 `findVideo` 在那个网站的页面上见到的视频有效，用户拒绝过的主机仍然拒绝。带 `videosFrom` 时，主机必须是 `findVideo` 或播放器的 `not-allowed` 报出来的，否则报 `sites_bad_request`。
-- `onError` 的 `reason`：`not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
+- `onError` 的 `reason` 可以是 `not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`（读取中断）。同一次启用中打开第五个播放器时，最早的播放器会停播并报告 `network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
 - `phase` 是 `opening`、`playing`、`paused`、`buffering` 或 `ended`；播放中大约每秒通知一次。进度由插件自己存。
 - `update({ source })` 换视频，也用来重试同一个；`play()`、`pause()`、`seek(秒)`、`state()`、`dispose()` 照字面。
-- 先判断 `if (player.capture)`。调用 `await player.capture({ maxWidth: 640 })` 可取得当前视频帧的像素，不含控制条和字幕层。播放器接口不提供播放地址或读取句柄。返回值为 `{ bytes: Uint8Array, mime: 'image/jpeg', width, height, position }`，`position` 是截帧时的秒数。
+- 先判断 `if (player.capture)`。`await player.capture({ maxWidth: 640 })` 返回 `{ bytes: Uint8Array, mime: 'image/jpeg', width, height, position }`，不含播放地址或读取句柄。`position` 是截帧时的播放时间（秒）。图片只含视频画面，不含控制条和字幕层。视频中的纯黑帧也能截取。
 - `player.capture()` 的宽度上限默认为 1280 像素，`maxWidth` 限制在 160 到 1920 之间。画面等比缩小，不放大，高度最多 1920 像素。JPEG 质量为 0.85。
-- 跳转时最多等待 3 秒。若超时、尚无画面、播放出错、许可被收回，或截帧完成前换源、重试、卸载（包括 `dispose()`），截帧失败，`err.code` 为 `player_no_frame`。画面读不出或编码失败时，错误码为 `player_capture_failed`。
-- 不支持 DRM，也没有下载。
+- 截帧时若正在跳转，最多等 3 秒。超时、尚无画面、播放出错、许可被收回或无法确认、播放器因数量限制停播，或截帧完成前换源、重试、卸载（包括 `dispose()`），都会以 `err.code === 'player_no_frame'` 拒绝。画面读不出或编码失败时，错误码为 `player_capture_failed`。
+- 不支持 DRM，也不提供整段视频下载接口。
 
 ## 密钥与翻译服务：`ctx.secrets`、`ctx.registerTranslationEngine`（2026-11-24 起）
 

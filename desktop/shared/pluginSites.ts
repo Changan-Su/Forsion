@@ -50,7 +50,7 @@ export interface VideoFailure { reason: VideoFailureReason; hosts?: string[]; st
 
 export const MEDIA_SCHEME = 'forsion-media'
 /** Operations a running plugin can ask for. The caller is identified by its activation, never by an id it sends. */
-export type PluginSitesOp = 'request' | 'list' | 'forget' | 'net' | 'findVideo' | 'stopFind' | 'check' | 'openVideo' | 'videoFailure' | 'closeVideo'
+export type PluginSitesOp = 'request' | 'list' | 'forget' | 'net' | 'findVideo' | 'stopFind' | 'check' | 'openVideo' | 'canCaptureVideo' | 'videoFailure' | 'closeVideo'
 export type PluginSitesCall = (op: PluginSitesOp, ...args: unknown[]) => Promise<unknown>
 /** Settings: only the host's own code can call these. */
 export interface PluginSitesAdmin {

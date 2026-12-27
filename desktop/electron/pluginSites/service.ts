@@ -28,7 +28,7 @@ export interface SitesServiceDeps {
   nameOf(manifest: Record<string, unknown>, pluginId: string): string
   grants: SiteGrants
   pages: Pick<SitePages, 'find' | 'check' | 'cookieFor' | 'agentFor' | 'foundOn' | 'forgetSightings'>
-  media: Pick<SiteMedia, 'open' | 'failure' | 'close' | 'wanted'>
+  media: Pick<SiteMedia, 'open' | 'canCapture' | 'failure' | 'close' | 'wanted'>
   ask(who: Activation, q: SitesQuestion): Promise<SitesAnswer>
   net: Pick<PluginNetDeps, 'resolve' | 'transport' | 'isBlockedIp' | 'userAgent'>
 }
@@ -157,6 +157,7 @@ export function createSitesService(d: SitesServiceDeps) {
           return d.pages.check(who, url, d.nameOf(manifest, who.pluginId))
         }
         case 'openVideo': return d.media.open(who, a[0])
+        case 'canCaptureVideo': return d.grants.list(who.pluginId) !== null && d.media.canCapture(who, a[0])
         case 'videoFailure': return d.media.failure(who, a[0])
         case 'closeVideo': d.media.close(who, a[0]); return null
         default: throw new NetError('net_bad_request', 'unknown operation')
