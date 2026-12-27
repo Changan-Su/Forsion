@@ -652,7 +652,7 @@
     "@forsion/tangu-computer-use": "0.7.13",
     "@forsion/translation": "0.2.0",
     "@forsion/xlsx-reader": "0.5.1",
-    "@forsion/xuan": "0.2.8",
+    "@forsion/xuan": "0.2.9",
     "@milkdown/kit": "^7.21.2",
     "@milkdown/plugin-math": "^7.5.9",
     "@milkdown/react": "^7.21.2",
