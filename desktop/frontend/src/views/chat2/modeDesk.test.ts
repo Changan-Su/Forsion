@@ -14,6 +14,7 @@ const M = await import('./modeDesk')
 installTanguSlice(TANGU_SLICE)
 type Input = Parameters<typeof M.useModeDesk>[0]
 
+const NO_VIDEOS = { tickets: [], board: null }
 const S = 's1', BOARD = 'plugin:film:board'
 const saved = new Map<string, Set<string>>()
 let broken = false
@@ -39,12 +40,13 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear(); M.resetModeDesk(); saved.clear(); broken = false; collect.mockClear(); openView.mockClear()
   creationTools.collectWorks = collect as never
+  creationTools.collectClips = collect as never
   creationTools.hasWorks = async (sid) => !!saved.get(sid)?.size
   creationTools.selectWork = async (sid, key) => !!saved.get(sid)?.has(key)
   for (const type of [M.WORKS_VIEW, BOARD]) registerView({ type, displayName: type, component: () => null } as never)
   useApp.setState({ desktopConfig: { agentDeskEnabled: true } as never, deskBySession: {}, humanDeskBySession: {} })
   useWorkspace.setState({ api: { panels: [] } as never, openView: openView as never })
-  input = { sessionId: S, desk: { canvas: true, storyboard: BOARD }, on: true, front: true, reachable: true, title: 'Poster', messages: [], loading: false, running: true, board: null }
+  input = { sessionId: S, desk: { canvas: true, storyboard: BOARD }, on: true, front: true, reachable: true, title: 'Poster', messages: [], loading: false, running: true, videos: NO_VIDEOS }
   root = createRoot(document.createElement('div'))
 })
 afterEach(async () => { await act(async () => root.unmount()); for (const type of [M.WORKS_VIEW, BOARD]) unregisterView(type); vi.unstubAllGlobals() })
@@ -92,14 +94,14 @@ it('puts nothing on the Desk when the works cannot be read, or the image came fr
 })
 it('swaps the storyboard in when it first exists and when the agent changes it', async () => {
   await show({ messages: [msg('m1', [pic('a.png')])], running: false })
-  await show({ running: true, messages: [msg('m1', [pic('a.png')]), msg('m2', [], [drew('e1')])], board: shots(2) as never })
+  await show({ running: true, messages: [msg('m1', [pic('a.png')]), msg('m2', [], [drew('e1')])], videos: { ...NO_VIDEOS, board: shots(2) as never } })
   expect(on()).toEqual([BOARD])
   expect(desk().recent?.map((x) => x.view?.type)).toContain(M.WORKS_VIEW)
   expect(desk().mode).not.toBe('open')
   expect(out.storyboard).toMatchObject({ shots: 2 })
   expect([...out.storyboard!.cards]).toEqual(['t0', 't1'])
   await act(async () => useApp.getState().deskShowMode(S, { type: M.WORKS_VIEW }))
-  await show({ messages: [msg('m1', [pic('a.png')]), msg('m2', [], [drew('e1')])], board: shots(3) as never })
+  await show({ messages: [msg('m1', [pic('a.png')]), msg('m2', [], [drew('e1')])], videos: { ...NO_VIDEOS, board: shots(3) as never } })
   expect(on()).toEqual([M.WORKS_VIEW]) // the user edited it: not the agent
   await show({ messages: [msg('m1', [pic('a.png')]), msg('m2', [], [drew('e1'), drew('e2')])] })
   expect(on()).toEqual([BOARD])
@@ -110,12 +112,12 @@ it('swaps the storyboard in when it first exists and when the agent changes it',
 })
 it('opening an old chat with a storyboard keeps the works in sight', async () => {
   await show({ running: false, messages: [msg('m1', [pic('a.png')], [drew('e1')])] })
-  await show({ board: shots(2) as never })
+  await show({ videos: { ...NO_VIDEOS, board: shots(2) as never } })
   expect(on()).toEqual([M.WORKS_VIEW])
   expect(desk().recent?.map((x) => x.view?.type)).toContain(BOARD)
 })
 it('a storyboard that cannot be read hides nothing', async () => {
-  await show({ messages: [msg('m1')], board: { trouble: 'damaged' } as never })
+  await show({ messages: [msg('m1')], videos: { ...NO_VIDEOS, board: { trouble: 'damaged' } as never } })
   expect(out.storyboard).toBeNull()
   expect(desk()).toBeUndefined()
 })
@@ -140,4 +142,25 @@ it('does nothing for a mode that declares nothing, or a place that may not', asy
   expect(out).toEqual({ works: null, storyboard: null })
   expect(collect).not.toHaveBeenCalled()
   expect(desk()).toBeUndefined()
+})
+
+const shot = (...states: string[]) => [{ id: 'vt_0123456789abcdef0123', prompt: '', params: { ratio: '16:9' }, frames: {}, clips: states.map((state, index) => ({ index, state })) }] as never
+it('a clip that finishes here goes in and opens the Desk; clips an old chat already had do not open it', async () => {
+  await show({ running: false, messages: [msg('m1')], videos: { ...NO_VIDEOS, listed: true } })
+  await show({ videos: { ...NO_VIDEOS, listed: true, tickets: shot('running') } })
+  expect(collect).not.toHaveBeenCalled()
+  await show({ videos: { ...NO_VIDEOS, listed: true, tickets: shot('ready') } })
+  expect([...saved.get(S)!]).toEqual(['video:vt_0123456789abcdef0123/0'])
+  expect(desk()).toMatchObject({ mode: 'open', items: [{ pin: true, by: 'mode' }] })
+  // opened once: a further clip goes in quietly after the user has folded it
+  await act(async () => useApp.getState().patchDesk(S, { mode: undefined }))
+  await show({ videos: { ...NO_VIDEOS, listed: true, tickets: shot('ready', 'ready') } })
+  expect(saved.get(S)!.size).toBe(2)
+  expect(desk().mode).toBeUndefined()
+})
+it('does not take the clips of an old chat for new ones while the list is still on its way', async () => {
+  await show({ running: false, messages: [msg('m1')] })
+  await show({ videos: { ...NO_VIDEOS, listed: true, tickets: shot('ready') } })
+  expect(on()).toEqual([M.WORKS_VIEW])
+  expect(desk().mode).not.toBe('open')
 })

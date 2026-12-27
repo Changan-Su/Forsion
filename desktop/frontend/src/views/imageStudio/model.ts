@@ -1,4 +1,5 @@
 import type { DisplayFile, UiMessage } from '../../types'
+import type { VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import type { Box } from '../../amadeus/unified/canvasKit/geometry'
 
 export const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -9,6 +10,9 @@ export interface StudioLayer extends Box {
   locked?: boolean
   hidden?: boolean
 }
+/** A clip shot from a video ticket. The project keeps only this reference; `blob` is the cover, so an app that does not
+ *  know the field still shows a picture. The clip itself is read from the ticket when it is played. */
+export interface StudioVideo { ticket: string; index: number; /** No cover could be read: `blob` is a plain stand-in. */ blank?: true }
 export interface StudioImage extends StudioLayer {
   blob: Blob
   width: number
@@ -25,6 +29,7 @@ export interface StudioImage extends StudioLayer {
   rotation?: number
   flipX?: boolean
   flipY?: boolean
+  video?: StudioVideo
 }
 export interface StudioElement extends StudioLayer {
   kind: 'text' | 'rectangle' | 'ellipse' | 'frame'
@@ -78,6 +83,11 @@ export function collectImageOutputs(messages: readonly UiMessage[]): Array<{ key
 }
 /** The images that count as a chat's works: made there, not found on the web. */
 export const chatWorks = (messages: readonly UiMessage[]): ReturnType<typeof collectImageOutputs> => collectImageOutputs(messages).filter(output => output.file.source !== 'image_search')
+/** A finished clip of one of the chat's video tickets. */
+export interface ClipOutput { key: string; ticket: string; index: number; name: string; prompt: string; ratio: string; firstFrame: boolean }
+export const chatClips = (tickets: readonly VideoTicket[]): ClipOutput[] => tickets.flatMap(ticket => ticket.clips
+  .filter(clip => clip.state === 'ready' && readVideo({ ticket: ticket.id, index: clip.index }))
+  .map(clip => ({ key: videoKey(ticket.id, clip.index), ticket: ticket.id, index: clip.index, name: clip.file?.name || ticket.id, prompt: ticket.prompt, ratio: ticket.params.ratio, firstFrame: !!ticket.frames.first })))
 /** The project a chat's works belong to. The host creates it under this fixed id, so two windows that get there at the
  *  same moment name the same project and the versioned save lets only one of them create it. */
 export const chatBoardId = (sessionId: string): string => 'chat:' + sessionId
@@ -169,6 +179,24 @@ export function validElement(e: StudioElement): boolean {
 export function imageSize(image: StudioImage): { w: number; h: number } {
   const c = image.crop || { w: image.width, h: image.height }, a = (image.rotation || 0) * Math.PI / 180
   return { w: Math.round((Math.abs(c.w * Math.cos(a)) + Math.abs(c.h * Math.sin(a))) * 1e8) / 1e8, h: Math.round((Math.abs(c.w * Math.sin(a)) + Math.abs(c.h * Math.cos(a))) * 1e8) / 1e8 }
+}
+export const isVideo = (item: StudioItem): item is StudioImage & { video: StudioVideo } => isImage(item) && !!item.video
+/** The name one clip is collected under. */
+export const videoKey = (ticket: string, index: number): string => `video:${ticket}/${index}`
+export function readVideo(value: unknown): StudioVideo | undefined {
+  const v = value as StudioVideo | null | undefined
+  if (!v || typeof v !== 'object' || typeof v.ticket !== 'string' || !/^vt_[0-9a-f]{20}$/.test(v.ticket) || !Number.isInteger(v.index) || v.index < 0 || v.index > 999) return undefined
+  return { ticket: v.ticket, index: v.index, ...(v.blank === true ? { blank: true as const } : {}) }
+}
+/** A reference that makes no sense is dropped and the item stays, as the picture its cover is. Runs on what was read, and
+ *  never as part of isImageBoard: one failed board there makes every project unreadable. */
+export function cleanVideos(board: ImageBoard): ImageBoard {
+  if (!board.images.some(image => 'video' in image)) return board
+  return { ...board, images: board.images.map(image => {
+    if (!('video' in image)) return image
+    const { video, ...still } = image, good = readVideo(video)
+    return good ? { ...still, video: good } : still
+  }) }
 }
 export function transformImage(image: StudioImage, patch: Partial<StudioImage>): StudioImage {
   const next = { ...image, ...patch }, size = imageSize(next), old = imageSize(image)

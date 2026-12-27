@@ -478,14 +478,14 @@ const viewMeta = (type: string): { icon: ReactNode; labelKey: string } => VIEW_M
 const LAYOUTS = (Object.keys(VIEW_META) as DbViewType[]).filter((type) => type !== 'form')
 const canChangeLayout = (view: DbView): boolean => (LAYOUTS as string[]).includes(view.type)
 /** 换布局后的视图名:名字还是旧布局的缺省名(任一语言,可带序号)才跟着换,用户起的名字不动。 */
-const layoutName = (views: DbView[], view: DbView, type: DbViewType): string => {
+const layoutName = (views: DbView[], view: DbView, type: DbViewType, t: (key: string) => string): string => {
   const key = viewMeta(view.type).labelKey
   const auto = (['zh', 'en'] as const).some((locale) => {
     const label = translateFor(locale, key)
-    return view.name === label || (view.name.startsWith(label + ' ') && /^\d+$/.test(view.name.slice(label.length + 1)))
+    return view.name === label || (view.name.startsWith(label + ' ') && /^\d{1,2}$/.test(view.name.slice(label.length + 1)))
   })
   if (!auto) return view.name
-  const base = translate(VIEW_META[type].labelKey)
+  const base = t(VIEW_META[type].labelKey)
   let name = base
   for (let i = 2; (resolveViewSelector(views, name)?.id ?? view.id) !== view.id; i++) name = `${base} ${i}`
   return name
@@ -586,7 +586,7 @@ function PopLayer({ children }: { children: ReactNode }): ReactNode {
 }
 
 interface Pop {
-  kind: 'options' | 'colmenu' | 'folder' | 'viewmenu' | 'addview' | 'row' | 'filters' | 'stat' | 'calendar' | 'groups' | 'fold' | 'sorts' | 'layout'
+  kind: 'options' | 'colmenu' | 'folder' | 'viewmenu' | 'addview' | 'row' | 'filters' | 'stat' | 'calendar' | 'groups' | 'fold' | 'sorts'
   colId?: string
   rowId?: string
   viewId?: string
@@ -913,12 +913,12 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     }
   }
   /** 只换布局(和跟着它走的缺省名);筛选、排序、隐藏列和各布局自己的配置都留着,换回来照旧。 */
-  const changeLayout = (type: DbViewType): void => {
-    if (readOnly || view.type === type || !canChangeLayout(view)) return
-    const was = view.name
-    const name = layoutName(views, view, type)
-    patchView(view.id, { type, name }, (latest) => {
-      const now = latest.find((v) => v.id === view.id)
+  const changeLayout = (target: DbView, type: DbViewType): void => {
+    if (readOnly || target.type === type || !canChangeLayout(target)) return
+    const was = target.name
+    const name = layoutName(views, target, type, t)
+    patchView(target.id, { type, name }, (latest) => {
+      const now = latest.find((v) => v.id === target.id)
       if (!now || now.name === was) return { type, name }
       // 别处刚改过名:留它的名字。嵌入可能已经写成 name,记进曾用名才找得到
       return name === was || resolveViewSelector(latest, name) ? { type } : { type, previousNames: [...(now.previousNames ?? []), name] }
@@ -2299,7 +2299,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             onToggleOwnCols={draftMode ? undefined : () => toggleOwnCols(popView.id)}
             onOpenFilters={() => setPop({ kind: 'filters', x: pop.x, y: pop.y })}
             onOpenGroups={() => { pickView(popView); setPop({ kind: 'groups', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
-            onOpenLayout={readOnly || !canChangeLayout(popView) ? undefined : () => { pickView(popView); setPop({ kind: 'layout', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
+            onPickLayout={readOnly || !canChangeLayout(popView) ? undefined : (type) => changeLayout(popView, type)}
             onOpenFold={() => { pickView(popView); setPop({ kind: 'fold', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
             onAutoSizingChange={setAutoSizing}
             onOpenCalendar={() => setPop({ kind: 'calendar', x: pop.x, y: pop.y })}
@@ -2310,21 +2310,6 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           />
         </PopShell>
       )}
-      {pop?.kind === 'layout' && <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
-        <button className="amx-db-opt amx-db-menu-back" onClick={() => setPop({ kind: 'viewmenu', viewId: view.id, x: pop.x, y: pop.y, anchorTop: pop.anchorTop })}>
-          {dbIcon('moveLeft')}{t('dbembed.backToSettings')}
-        </button>
-        <div className="amx-db-pop-sec">{t('dbembed.changeLayout')}</div>
-        <div className="amx-db-pop-list">
-          {LAYOUTS.map((type) => (
-            <button key={type} className="amx-db-opt" data-layout={type} aria-pressed={view.type === type} onClick={() => changeLayout(type)}>
-              <span className="amx-db-th-icon" aria-hidden>{VIEW_META[type].icon}</span>
-              {t(VIEW_META[type].labelKey)}
-              {view.type === type && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-            </button>
-          ))}
-        </div>
-      </PopShell>}
       {pop?.kind === 'groups' && <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
         <button className="amx-db-opt amx-db-menu-back" onClick={() => setPop({ kind: 'viewmenu', viewId: view.id, x: pop.x, y: pop.y, anchorTop: pop.anchorTop })}>
           {dbIcon('moveLeft')}{t('dbembed.backToSettings')}
@@ -3783,8 +3768,31 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
   )
 }
 
+const TILES_PER_ROW = 4 // 与 menuSurface.css 的 .amx-db-layouts 列数一致
+/** 视图设置里的布局方格。左右键只在本行内走。 */
+function LayoutTiles({ current, onPick }: { current: string; onPick: (type: DbViewType) => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="amx-db-layouts" role="group" aria-label={t('dbembed.changeLayout')} onKeyDown={(e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -TILES_PER_ROW, ArrowDown: TILES_PER_ROW }[e.key]
+      if (!step) return
+      e.preventDefault()
+      const tiles = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+      const from = tiles.indexOf(e.target as HTMLElement), to = from + step
+      if (Math.abs(step) === 1 && Math.floor(from / TILES_PER_ROW) !== Math.floor(to / TILES_PER_ROW)) return
+      tiles[to]?.focus()
+    }}>
+      {LAYOUTS.map((type) => (
+        <button key={type} data-layout={type} aria-pressed={current === type} onClick={() => onPick(type)}>
+          {VIEW_META[type].icon}<span>{t(VIEW_META[type].labelKey)}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** 视图 tab 菜单:改名 + 按类型的配置(看板/表格分组列/日历日期列)+ 列显隐 + 多列排序 + 删除。 */
-function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenLayout, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
+function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onPickLayout, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
   view: DbView
   columns: DbColumn[]
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>
@@ -3807,7 +3815,7 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onToggleOwnCols?: () => void
   onOpenFilters: () => void
   /** 没给 = 这个视图不能换布局。 */
-  onOpenLayout?: () => void
+  onPickLayout?: (type: DbViewType) => void
   onOpenGroups: () => void
   onOpenFold: () => void
   onAutoSizingChange: (enabled: boolean) => void
@@ -3819,6 +3827,14 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onDuplicate: () => void
 }) {
   const { t } = useI18n()
+  // 换布局会顺带改缺省名;输入框不跟上的话,失焦时会把旧名字又提交回去。正在改、还没提交的字不动。
+  const nameInput = useRef<HTMLInputElement>(null)
+  const shownName = useRef(view.name)
+  useEffect(() => {
+    const input = nameInput.current
+    if (input && input.value.trim() === shownName.current.trim()) input.value = view.name
+    shownName.current = view.name
+  }, [view.name])
   const selectCols = columns.filter((c) => resolveBaseType(c.type) === 'select')
   const dateCols = columns.filter(isDateish)
   const numberCols = columns.filter((c) => resolveBaseType(c.type) === 'number')
@@ -3843,17 +3859,13 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
       <input
         className="amx-db-pop-input"
         autoFocus
+        ref={nameInput}
         defaultValue={view.name}
         onBlur={(e) => { const n = e.target.value.trim(); if (n && n !== view.name) onRename(n) }}
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
       />
       )}
-      {onOpenLayout && (
-        <button className="amx-db-opt amx-db-layoutbtn" onClick={onOpenLayout}>
-          <span className="amx-db-th-icon" aria-hidden>{viewMeta(view.type).icon}</span>{t('dbembed.changeLayout')}
-          <span className="amx-db-opt-check">{dbIcon('submenu')}</span>
-        </button>
-      )}
+      {onPickLayout && <LayoutTiles current={view.type} onPick={onPickLayout} />}
       {view.type !== 'combined' && <>
       {['table', 'list'].includes(view.type) && <>
         <div className="amx-db-pop-sec">{t('dbembed.layout')}</div>

@@ -34,7 +34,7 @@ import { splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { parseMediaLinkInner, VIDEO_EXT_RE, mediaLabel, embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize, type MediaLoc } from '@amadeus-shared/pdfLink'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
+import { EmbeddedDatabase } from '../blocks/database/EmbeddedDatabase'
 import { DrawingCard } from '../blocks/excalidraw/DrawingCard'
 import { BookmarkCard } from '../components/BookmarkCard'
 import { MediaPlayer } from '../components/MediaPlayer'
@@ -420,7 +420,7 @@ export function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string;
   )
 }
 
-function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, resizeDraw }: {
+function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, shareTables, resizeDraw }: {
   kind: EmbedKind
   placement: string
   pagePath: string
@@ -437,6 +437,8 @@ function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startT
   insertAfter: (md: string) => void
   /** 只读宿主(公开分享页):嵌入体只展示 —— 多维表/画板进各自的只读态,一切改写源文本的回调都不接。 */
   readOnly?: boolean
+  /** 嵌的多维表给「共享 / 发布」(笔记摆在仪表盘卡片里时不给)。 */
+  shareTables?: boolean
 }): ReactElement {
   // 只读时源文本一律不改:回调本体是 PM 事务,PM 在 editable=false 下照样接受 dispatch,不在这里挡就会改内存 doc。
   const rewrite = readOnly ? () => {} : replaceText
@@ -447,12 +449,13 @@ function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startT
         onOpen={(id) => readTangu()?.openDocumentTask?.(id)} />
     case 'db':
       return (
-        <DatabaseEmbed
+        <EmbeddedDatabase
           target={kind.name}
           placement={placement}
           pagePath={pagePath}
           initialView={kind.view ?? undefined}
           readOnly={readOnly}
+          share={shareTables}
           onViewChange={(v) => rewrite(v ? `![[${kind.name}|${v}]]` : `![[${kind.name}]]`)}
         />
       )
@@ -598,6 +601,8 @@ function inPlainTextblock(doc: ProseNode, from: number, to: number): boolean {
 export function createEmbedLayer(opts: {
   path: string
   readOnly?: boolean
+  /** 嵌的多维表给不给「共享 / 发布」。由宿主传:嵌入体在独立的 React 根里,读不到仪表盘卡片的 context。 */
+  shareTables?: boolean
   flush?: () => Promise<void>
   alive?: () => boolean
   /** 右上角「打开」键的落点(newTab = ⌘/Ctrl+点击)。宿主传本面板 store 的 openWikiLink,与点双链同一口径;缺省走活动面板。 */
@@ -796,6 +801,7 @@ export function createEmbedLayer(opts: {
                   pagePath={opts.path}
                   onOpen={openTargetOf(nextKind) !== null ? openNow : undefined}
                   readOnly={!!opts.readOnly}
+                  shareTables={opts.shareTables}
                   insertAfter={(md) => {
                     // 本层的语法(`![[x]]` / `[[x#t=95|01:35]]`)都是**段落里的纯文本**,所以插入
                     // 不需要 markdown parser —— 直接建段落节点,序列化回磁盘就是原样那几行。

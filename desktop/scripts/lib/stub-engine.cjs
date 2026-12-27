@@ -82,7 +82,7 @@ async function startStubEngine(data = {}) {
     };
     const scripted = (result) => {
       if (result && result.__buffer) {
-        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream' });
+        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream', ...result.headers });
         res.end(result.__buffer);
         return;
       }
@@ -96,7 +96,7 @@ async function startStubEngine(data = {}) {
 
     // Per-scenario overrides for persisted child sessions and configuration round trips.
     if (typeof data.override === 'function') {
-      const result = await data.override({ path: p, method: req.method, url: u, body });
+      const result = await data.override({ path: p, method: req.method, url: u, body, headers: req.headers });
       if (result !== undefined) return scripted(result);
     }
 
