@@ -13,7 +13,7 @@
  *   到时限(没有插话)走同一条移交路:结局交回、同批后面的命令不并发、停止一并停、无人值守仍停掉
  *   ⑨ 交回那一轮的审批跟那一轮同口径(TUI 快照档不被换成会话档、发方上限照抄),Agent 跟会话此刻选着的
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,10 +26,14 @@ import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
 import { subscribe } from '../src/services/eventBus.js';
-import { enqueueRun, enqueueSteer, abortRun } from '../src/services/agentLoop.js';
-import { BACKGROUND_UPDATE_OPEN } from '../src/services/steerHandoff.js';
+import { enqueueRun, enqueueSteer, abortRun, runControlledOperation } from '../src/services/agentLoop.js';
+import { BACKGROUND_UPDATE_OPEN, endReasonOf, hasHandoffUpdates, takeHandoffUpdates, deliverHandoffWake } from '../src/services/steerHandoff.js';
 import { BACKGROUND_UPDATE_HEADERS } from '../src/contracts/approvalQueue.js';
-import { disposeAllProcesses, listProcesses } from '../src/tools/processRegistry.js';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import * as host from '../src/sandbox/hostSandbox.js';
+import * as trees from '../src/utils/boundedProcess.js';
+import { adoptForegroundProcess, startBackgroundProcess, disposeAllProcesses, listProcesses } from '../src/tools/processRegistry.js';
 
 const USER = 'u1';
 let home: string;
@@ -407,4 +411,70 @@ describe('到时限移交', () => {
     expect(toolMsgs(payloads[1])[0]).toContain('timed out after 300ms; process group killed');
     expect(listProcesses('S')).toEqual([]);
   }, 30_000);
+});
+
+describe('user stop at shell handover', () => {
+  const child = () => Object.assign(new EventEmitter(), { exitCode: null, signalCode: null }) as ChildProcess;
+  const adopt = (runId: string, reason: 'steer' | 'timeout', signal?: AbortSignal) =>
+    adoptForegroundProcess({ sessionId: 'S', runId, child: child(), reason, command: 'test', cwd: ws,
+      output: '', startedAt: Date.now(), toolCallId: 'cmd', ctx: { signal } as any });
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('kills owned trees synchronously, including a handover already between timeout and close', async () => {
+    const kill = vi.spyOn(trees, 'killProcessTree').mockResolvedValue(true);
+    const deliberate = child();
+    vi.spyOn(host, 'spawnHostShell').mockReturnValue(deliberate);
+    await runControlledOperation('owner', 'S', new AbortController().signal, async signal => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      process.env.TANGU_HANDOFF_MAX_MS = '100';
+      const expired = adopt('owner', 'timeout');
+      vi.advanceTimersByTime(100);
+      expect(expired.handoff?.timedOut).toBe(true);
+      const live = adopt('owner', 'steer');
+      const other = adopt('other', 'timeout');
+      const background = startBackgroundProcess('S', 'test', ws, { runId: 'owner' } as any);
+      kill.mockClear();
+      abortRun('owner', { byUser: true });
+      expect(kill).toHaveBeenCalledWith(live.child, expect.any(Number), 'SIGKILL');
+      expect(kill).toHaveBeenCalledWith(expired.child, expect.any(Number), 'SIGKILL');
+      expect(other.status).toBe('running');
+      expect(background).toMatchObject({ status: 'running' });
+      expect(kill).toHaveBeenCalledTimes(2);
+      const racing = adopt('owner', 'timeout', signal);
+      expect(racing.status).toBe('killed');
+      live.child!.emit('exit', null);
+      for (const p of [expired, live, racing]) {
+        p.child!.emit('close', null);
+        expect(endReasonOf(p)).toBe('stopped');
+      }
+      expect(hasHandoffUpdates('S')).toBe(false);
+      other.child!.emit('close', 0);
+      expect(takeHandoffUpdates('S')?.procs).toEqual([other]);
+      deliberate.emit('close', 0);
+      vi.advanceTimersByTime(3000);
+      expect(kill).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it.each(['exit', 'deadline'])('does not wake for an undelivered %s just before Stop', async cause => {
+    await createRun({ id: 'finished-owner', sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1',
+      assistantMessageId: 'owner-a', input: { message: 'go', userMessageId: 'owner-u', attachments: [], agentConfig: {} } });
+    await query("UPDATE agent_runs SET status = 'aborted' WHERE id = 'finished-owner'");
+    vi.spyOn(trees, 'killProcessTree').mockResolvedValue(true);
+    await runControlledOperation('finished-owner', 'S', new AbortController().signal, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      process.env.TANGU_HANDOFF_MAX_MS = '100';
+      const p = adopt('finished-owner', 'steer');
+      if (cause === 'deadline') vi.advanceTimersByTime(100);
+      p.child!.emit('close', 0);
+      expect(endReasonOf(p)).toBe(cause === 'deadline' ? 'timed_out' : 'finished');
+      expect(hasHandoffUpdates('S')).toBe(true);
+      abortRun('finished-owner', { byUser: true });
+      expect(takeHandoffUpdates('S')).toBeNull();
+    });
+    vi.useRealTimers();
+    await deliverHandoffWake('S');
+    expect((await runsOf()).map(r => r.id)).toEqual(['finished-owner']);
+  });
 });

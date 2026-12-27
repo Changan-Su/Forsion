@@ -23,7 +23,9 @@ import { LlmError } from '../core/types.js';
 import { isRetryableLlmError } from '../llm/retry.js';
 import { createRun, getRun } from './runStore.js';
 import { subscribe } from './eventBus.js';
-import { enqueueRun } from './agentLoop.js';
+import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
+import { markRecoveryHost } from './runProgress.js';
+import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND } from './automationDraft.js';
 
 const USER = 'u1';
@@ -194,3 +196,94 @@ describe('inflight text is persisted when the run fails mid-stream', () => {
     expect(String(r.errors[0].content)).toContain('partial tail');
   }, 20_000);
 });
+
+it.each([false, true])('stops parallel reads, retains completed results and ignores late callbacks (progress=%s)', async progress => {
+  const started: string[] = [];
+  const late = new Map<string, (reject?: boolean) => void>();
+  const events: any[] = [];
+  const provider = 'test:stop-batch';
+  const runId = `stop-batch-${++runSeq}`;
+  let cleanupStarted = false;
+  const off = subscribe(runId, e => events.push(e));
+  markRecoveryHost(progress);
+  registerToolProvider({
+    id: provider, origin: 'plugin', ownerPlugin: 'batch',
+    tools: () => [{
+      name: 'batch_read', mode: 'both', capabilities: { sideEffect: 'read', parallel: true },
+      definition: { type: 'function', function: { name: 'batch_read', description: 'Read', parameters: { type: 'object' } } },
+      execute: ({ id }, ctx) => {
+        started.push(id);
+        if (id === 'saved') return 'kept result';
+        return new Promise<string>((resolve, reject) => late.set(id, fail => {
+          ctx.displayFile?.({ name: 'late', path: 'late' });
+          ctx.presentDesk?.({ title: 'late' } as any);
+          if (fail) reject(new Error('late failure'));
+          else resolve('late result');
+        }));
+      },
+    }, {
+      name: 'batch_report', mode: 'both', capabilities: { sideEffect: 'unknown', parallel: true },
+      definition: { type: 'function', function: { name: 'batch_report', description: 'Report', parameters: { type: 'object' } } },
+      execute: (_args, ctx) => new Promise<string>(resolve => {
+        cleanupStarted = true;
+        ctx.signal!.addEventListener('abort', () => setTimeout(() => resolve('cleanup complete'), 30), { once: true });
+      }),
+    }],
+  });
+  vi.stubEnv('TANGU_TOOL_PARALLELISM', '4');
+  script = [async () => ({
+    content: 'partial reply', reasoning: '', finishReason: 'tool_calls', usage: { prompt_tokens: 10, completion_tokens: 5 },
+    toolCalls: ['hung', 'saved', 'failure', 'cleanup', 'next'].map(id => ({
+      id, type: 'function', function: { name: id === 'cleanup' ? 'batch_report' : 'batch_read', arguments: JSON.stringify({ id }) },
+    })),
+  })];
+  try {
+    await createRun({ id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'batch-a',
+      input: { message: 'go', userMessageId: 'batch-u', attachments: [], agentConfig: { execMode: 'host', approvalMode: 'full-auto', cwd: home } } });
+    enqueueRun('S', runId);
+    await vi.waitFor(() => {
+      expect(late.size).toBe(2);
+      expect(cleanupStarted).toBe(true);
+      expect(events.some(e => e.type === 'tool_result' && e.payload.id === 'saved')).toBe(true);
+    }, { timeout: 3000 });
+    if (progress) {
+      // Until dispatch the accepted message exists only in the run input, outside chat history.
+      script.push(async () => ({ content: 'ok', toolCalls: [], finishReason: 'stop', usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      await createRun({ id: 'queued', sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'queued-a',
+        input: { message: 'queued text', userMessageId: 'queued-u', origin: 'client', attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } } });
+      enqueueRun('S', 'queued');
+      expect((await getRun('queued'))?.status).toBe('queued');
+      expect(await query("SELECT content FROM chat_messages WHERE id = 'queued-u'")).toEqual([]);
+    }
+    abortRun(runId, { byUser: true });
+    expect(await waitForRunSettlement(runId, 500)).toBe(true);
+    expect((await getRun(runId))?.status).toBe('aborted');
+    const count = events.length;
+    late.get('hung')!();
+    late.get('failure')!(true);
+    late.clear();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(events).toHaveLength(count);
+    expect(events.filter(e => e.type === 'tool_result').map(e => e.payload.id)).toEqual(['saved', 'cleanup']);
+    expect(started).not.toContain('next');
+    if (progress) {
+      expect(await waitForRunSettlement('queued', 1500)).toBe(true);
+      expect(await query("SELECT content FROM chat_messages WHERE id = 'queued-u'")).toEqual([{ content: 'queued text' }]);
+    }
+    expect(streamCalls).toBe(progress ? 2 : 1);
+    const [row] = await query<any[]>(`SELECT content, tool_results FROM chat_messages WHERE id = 'batch-a'`);
+    expect(row.content).toContain('partial reply');
+    expect(JSON.stringify(row.tool_results)).toContain('kept result');
+    expect(JSON.stringify(row.tool_results)).toContain('cleanup complete');
+    expect(JSON.stringify(row.tool_results)).not.toContain('late');
+  } finally {
+    abortRun(runId);
+    if (progress) abortRun('queued');
+    for (const resolve of late.values()) resolve();
+    await waitForRunSettlement(runId, 1500);
+    vi.unstubAllEnvs();
+    off();
+    unregisterToolProvider(provider);
+    markRecoveryHost(false);
+  }
+}, 10000);

@@ -8,6 +8,26 @@ import { describe, expect, it } from 'vitest';
 import { withWriteLock, holdingWriteLock } from './writeLock.js';
 
 describe('withWriteLock', () => {
+  it('cancels only the waiting writer and keeps later writers behind the holder', async () => {
+    const ac = new AbortController();
+    const order: string[] = [];
+    let release!: () => void;
+    const holder = withWriteLock(() => new Promise<void>(resolve => { release = resolve; }));
+    const waiting = withWriteLock(async () => { order.push('cancelled'); }, ac.signal)
+      .then(() => 'ran', e => e.name);
+    const next = withWriteLock(async () => { order.push('next'); });
+    ac.abort();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(await Promise.race([waiting, 'still waiting'])).toBe('AbortError');
+      expect(order).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([holder, waiting, next]);
+    }
+    expect(order).toEqual(['next']);
+  });
+
   it('串行:后进的等前一个跑完', async () => {
     const order: string[] = [];
     const a = withWriteLock(async () => {
