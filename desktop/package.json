@@ -273,6 +273,7 @@
     "check:codelanguage": "node scripts/e2e-editor.cjs --check=code-language",
     "check:dbinteractions": "node scripts/e2e-editor.cjs --check=db-interactions",
     "check:dbrecordime": "node scripts/e2e-editor.cjs --check=db-record-ime",
+    "check:dbgridime": "node scripts/e2e-editor.cjs --check=db-grid-ime",
     "e2e:dbrecords": "node scripts/db-records.e2e.cjs",
     "e2e:dbvisual": "node scripts/db-records.e2e.cjs --visual",
     "check:colorder": "node scripts/e2e-editor.cjs --check=db-colorder",
