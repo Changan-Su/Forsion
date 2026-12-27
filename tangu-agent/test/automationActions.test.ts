@@ -5,7 +5,7 @@
  * 失败即停、试跑(manual)不烧 lastFiredAt(由调用方语义保证——runActions 本身不 mark)、
  * upsert 缺席 actions 保留旧值(旧客户端整量启停不抹链)。
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,11 +21,10 @@ import * as registry from '../src/tools/registry.js';
 import * as hookConfig from '../src/hooks/config.js';
 import type { HookInput, HookOutput } from '../src/hooks/types.js';
 import * as processes from '../src/utils/boundedProcess.js';
-import { runActions, fireTrigger, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
-import { validateTriggerInput, upsertTrigger, loadTriggers, loadTriggersStrict, saveTriggers, triggersFile, triggerRev, disableTriggersWithReasons, type MuseTrigger } from '../src/services/museTriggers.js';
+import { runActions, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
+import { validateTriggerInput, upsertTrigger, loadTriggers, loadTriggersStrict, saveTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
 import { withAgentSoloSession } from '../src/routes/solo.js';
 import { setCursors, loadCursors } from '../src/services/dbCursors.js';
-import { __museTickForTests } from '../src/services/muse.js';
 
 const { forwardInboxToChannels } = vi.hoisted(() => ({ forwardInboxToChannels: vi.fn() }));
 vi.mock('../src/channels/forward.js', () => ({ forwardInboxToChannels }));
@@ -212,9 +211,8 @@ describe('runActions', () => {
     const saved = v.ok ? await upsertTrigger(v.value) : null;
     expect(saved?.ok).toBe(true);
     const rule = saved && saved.ok ? saved.trigger : null!;
-    // 模拟已保存的工具失去自动化资格。
+    // 篡改成不在白名单的工具再执行(模拟插件被卸载/未声明)
     const tampered: MuseTrigger = { ...rule, actions: [{ type: 'tool_call', tool: 'ask_user', args: {} }] };
-    await saveTriggers((await loadTriggersStrict()).map(t => t.id === rule.id ? tampered : t));
     const r = await runActions(tampered, 'auto');
     expect(r.status).toBe('failed');
     const after = (await loadTriggers()).find((x) => x.id === rule.id);
@@ -241,186 +239,6 @@ describe('tool_call hooks', () => {
     });
     return { inputs, command, execute: vi.spyOn(registry, 'executeTool') };
   }
-
-  describe('scheduled tool calls', () => {
-    let home: string;
-    const ok = { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
-    const tool = (text: string) => ({ type: 'tool_call' as const, tool: 'test_echo', args: { text } });
-    const due = () => ({ type: 'at' as const, datetime: new Date().toISOString().slice(0, 16), timeZone: 'UTC' });
-
-    beforeEach(() => {
-      home = mkdtempSync(join(tmpdir(), 'automation-tick-'));
-      vi.stubEnv('TANGU_HOME', home);
-      vi.stubEnv('FORSION_AMADEUS_VAULT', home);
-      vi.stubEnv('FORSION_AMADEUS_CONFIG', undefined);
-      vi.stubEnv('FORSION_REMOTE_LOCK_FILE', undefined);
-      writeFileSync(join(home, 'special-agents.json'), JSON.stringify({ muse: { enabled: false } }));
-    });
-    afterEach(() => {
-      vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
-    });
-
-    async function tableRule() {
-      const cond = { type: 'db_changed' as const, path: 'Work.db', vault: home, event: 'row_added' as const };
-      writeFileSync(join(home, cond.path), JSON.stringify({
-        version: 1, name: 'Work', columns: [{ id: 'value', name: 'Value', type: 'text' }],
-        rows: ['first', 'next'].map(id => ({ id, cells: { value: id } })),
-      }));
-      const t = await storedRule({ cond });
-      await setCursors({ [t.id]: { v: 2, path: cond.path, vault: home, event: cond.event, rowIds: ['first'] } });
-      return t;
-    }
-
-    it.each([false, true])('preserves an edited one-off and only releases a slot with no prior effects (notified: %s)', async notified => {
-      const prefix = notified ? [{ type: 'notify' as const, title: 'Reminder' }] : [];
-      const t = await storedRule({ cond: due(), actions: [...prefix, tool('before')] });
-      const { command, execute } = observe();
-      command.mockImplementationOnce(async () => {
-        await upsertTrigger({ ...t, actions: [...prefix, tool('after')] }, t.id);
-        return ok;
-      });
-      await __museTickForTests();
-      expect(command).toHaveBeenCalledOnce();
-      expect(execute).not.toHaveBeenCalled();
-      expect(await loadTriggersStrict()).toMatchObject([{ id: t.id, enabled: true, lastFiredAt: null, actions: [...prefix, tool('after')] }]);
-      await __museTickForTests();
-      expect(execute.mock.calls.map(([call]) => JSON.parse(call.function.arguments))).toEqual(notified ? [] : [{ text: 'after' }]);
-      expect(command).toHaveBeenCalledTimes(notified ? 1 : 3);
-      expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toHaveLength(notified ? 1 : 0);
-      if (notified) expect(await loadTriggersStrict()).toMatchObject([{ enabled: true, lastFiredAt: null }]);
-      else expect(await loadTriggersStrict()).toMatchObject([{ enabled: false, lastFiredAt: expect.any(String) }]);
-    });
-
-    it('releases an unstarted clock slot if the edit wins the disable lock', async () => {
-      const triggers = await import('../src/services/museTriggers.js');
-      const t = await storedRule({ cond: due(), actions: [{ type: 'tool_call', tool: 'missing_tool', args: {} }] });
-      const { command, execute } = observe();
-      const disable = triggers.disableTriggersWithReasons;
-      const attempt = vi.spyOn(triggers, 'disableTriggersWithReasons').mockImplementationOnce(async (...args) => {
-        await upsertTrigger({ ...t, actions: [tool('after')] }, t.id);
-        return disable(...args);
-      });
-      await __museTickForTests();
-      expect(attempt).toHaveBeenCalledOnce();
-      expect(command).not.toHaveBeenCalled();
-      expect(await loadTriggersStrict()).toMatchObject([{ enabled: true, lastFiredAt: null }]);
-      await __museTickForTests();
-      expect(execute.mock.calls.map(([call]) => JSON.parse(call.function.arguments))).toEqual([{ text: 'after' }]);
-      expect(command).toHaveBeenCalledTimes(2);
-    });
-
-    it('stops subsequent actions when the post hook changes the rule', async () => {
-      const t = await storedRule({ cond: due(), actions: [tool('before'), { type: 'notify', title: 'Skipped' }] });
-      const { command, execute } = observe();
-      command.mockResolvedValueOnce(ok).mockImplementationOnce(async () => {
-        await upsertTrigger({ ...t, actions: [tool('after')] }, t.id);
-        return ok;
-      });
-      await __museTickForTests();
-      await __museTickForTests();
-      expect(execute).toHaveBeenCalledOnce();
-      expect(command).toHaveBeenCalledTimes(2);
-      expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toEqual([]);
-      expect(await loadTriggersStrict()).toMatchObject([{ enabled: true, lastFiredAt: null }]);
-    });
-
-    it('checks a tool rule inside the trigger mark lock even after a successful dispatch', async () => {
-      const triggers = await import('../src/services/museTriggers.js');
-      const t = await storedRule({ cond: due() });
-      const { execute } = observe();
-      const mark = triggers.markTriggersFired;
-      const attempt = vi.spyOn(triggers, 'markTriggersFired').mockImplementationOnce(async (...args) => {
-        await upsertTrigger({ ...t, actions: [tool('after')] }, t.id);
-        await mark(...args);
-      });
-      await __museTickForTests();
-      expect(execute).toHaveBeenCalledOnce();
-      expect(attempt).toHaveBeenCalledOnce();
-      expect(await loadTriggersStrict()).toMatchObject([{ enabled: true, lastFiredAt: null, actions: [tool('after')] }]);
-    });
-
-    it.each(['pre', 'post'])('leaves pending rows to the new rule after a change during %s', async phase => {
-      const t = await tableRule();
-      const { command, execute } = observe();
-      if (phase === 'post') command.mockResolvedValueOnce(ok);
-      command.mockImplementationOnce(async () => {
-        await upsertTrigger({ ...t, actions: [tool('after')] }, t.id);
-        return ok;
-      });
-      await __museTickForTests();
-      expect(command).toHaveBeenCalledTimes(phase === 'pre' ? 1 : 2);
-      expect(execute).toHaveBeenCalledTimes(phase === 'pre' ? 0 : 1);
-      expect((await loadCursors())[t.id]?.rowIds).toEqual(['first']);
-      expect(await loadTriggersStrict()).toMatchObject([{ enabled: true, lastFiredAt: null, actions: [tool('after')] }]);
-    });
-
-    it.each([false, true])('merges a manual table write only for the same rule after the post hook (edited: %s)', async edited => {
-      const t = await tableRule();
-      t.actions = [{ type: 'db_row_add', path: 'Work.db', cells: { Value: 'New' } }, tool('before')];
-      await saveTriggers([t]);
-      const { command, execute } = observe();
-      command.mockResolvedValueOnce(ok).mockImplementationOnce(async () => {
-        if (edited) await upsertTrigger({ ...t, actions: [tool('after')] }, t.id);
-        return ok;
-      });
-      const result = await fireTrigger(t, 'manual');
-      expect(result.steps).toMatchObject([{ type: 'db_row_add', ok: true }, { type: 'tool_call', ok: true }]);
-      expect(command).toHaveBeenCalledTimes(2);
-      expect(execute).toHaveBeenCalledOnce();
-      const added = result.touched['Work.db'].addedIds;
-      expect(added).toHaveLength(1);
-      expect((await loadCursors())[t.id]?.rowIds).toEqual(edited ? ['first'] : ['first', ...added]);
-    });
-
-    it.each(['pre', 'post', 'disable', 'transient'])('stops the tick on a failed rule read during %s and preserves cursors', async phase => {
-      const triggers = await import('../src/services/museTriggers.js');
-      const cursors = await import('../src/services/dbCursors.js');
-      const tools = await import('../src/tools/toolRegistry.js');
-      await tableRule();
-      const before = await loadCursors();
-      const original = readFileSync(triggersFile(), 'utf8');
-      const mark = vi.spyOn(triggers, 'markTriggersFired');
-      const prune = vi.spyOn(cursors, 'pruneCursors');
-      const disable = triggers.disableTriggersWithReasons;
-      const attempt = vi.spyOn(triggers, 'disableTriggersWithReasons').mockImplementationOnce((...args) => {
-        writeFileSync(triggersFile(), '{');
-        return disable(...args);
-      });
-      const { command, execute } = observe();
-      if (phase === 'post') command.mockResolvedValueOnce(ok);
-      command.mockImplementationOnce(async () => {
-        if (phase === 'pre' || phase === 'post') writeFileSync(triggersFile(), '{');
-        if (phase === 'disable') vi.spyOn(tools, 'declaredApproval').mockReturnValue('always');
-        if (phase === 'transient') vi.spyOn(triggers, 'peekTriggers').mockResolvedValueOnce(undefined);
-        return ok;
-      });
-      await __museTickForTests();
-      expect(command).toHaveBeenCalledTimes(phase === 'post' ? 2 : 1);
-      expect(execute).toHaveBeenCalledTimes(phase === 'post' ? 1 : 0);
-      expect(attempt).toHaveBeenCalledTimes(phase === 'disable' ? 1 : 0);
-      expect.soft(await loadCursors()).toEqual(before);
-      expect(readFileSync(triggersFile(), 'utf8')).toBe(phase === 'transient' ? original : '{');
-      expect(mark).not.toHaveBeenCalled();
-      expect(prune).not.toHaveBeenCalled();
-      if (phase !== 'transient') {
-        await __museTickForTests();
-        expect(readFileSync(triggersFile(), 'utf8')).toBe('{');
-        expect(await loadCursors()).toEqual(before);
-      }
-    });
-
-    it('prunes orphaned cursors when the rules were successfully read as empty', async () => {
-      await tableRule();
-      const { command, execute } = observe();
-      command.mockImplementationOnce(async () => { await saveTriggers([]); return ok; });
-      await __museTickForTests();
-      expect(command).toHaveBeenCalledOnce();
-      expect(execute).not.toHaveBeenCalled();
-      expect(await loadTriggersStrict()).toEqual([]);
-      expect(await loadCursors()).toEqual({});
-    });
-  });
 
   it('records a blocked step, stops the chain and keeps the rule enabled', async () => {
     const v = validateTriggerInput({ desc: 'Guarded', cond_type: 'event_seen', match: 'x', actions: [
@@ -545,83 +363,6 @@ describe('tool_call hooks', () => {
     expect(replay).toEqual(first);
     expect(execute).toHaveBeenCalledOnce();
     expect(command).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['disabled', 'edited', 'deleted', 'unreadable'])('does not run a rule %s during the pre hook', async change => {
-    const t = await storedRule();
-    const { command, execute } = observe();
-    const original = readFileSync(triggersFile(), 'utf8');
-    command.mockImplementationOnce(async () => {
-      const list = await loadTriggersStrict();
-      const current = list.find(r => r.id === t.id)!;
-      if (change === 'disabled') current.enabled = false;
-      if (change === 'edited') current.actions = [{ type: 'tool_call', tool: 'test_echo', args: { text: 'new' } }];
-      if (change === 'unreadable') writeFileSync(triggersFile(), '{');
-      else await saveTriggers(change === 'deleted' ? list.filter(r => r.id !== t.id) : list);
-      return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
-    });
-    try {
-      const result = await runActions(t, 'auto');
-      expect(execute).not.toHaveBeenCalled();
-      expect(command).toHaveBeenCalledOnce();
-      expect(result.status).toBe('failed');
-      expect(result.steps).toMatchObject([{ type: 'tool_call', ok: false }]);
-      if (change === 'unreadable') expect(readFileSync(triggersFile(), 'utf8')).toBe('{');
-    } finally { writeFileSync(triggersFile(), original); }
-  });
-
-  it('allows manual tests of an unchanged disabled rule, but never a button press', async () => {
-    const t = await storedRule({ enabled: false, cond: { type: 'manual' } });
-    const { execute } = observe();
-    expect((await runActions(t, 'manual')).status).toBe('done');
-    expect((await runActions(t, 'button')).status).toBe('failed');
-    expect(execute).toHaveBeenCalledOnce();
-    expect((await loadTriggersStrict()).find(r => r.id === t.id)?.enabled).toBe(false);
-  });
-
-  it('leaves a replacement rule enabled when the pre hook outlives the original tool', async () => {
-    const tools = await import('../src/tools/toolRegistry.js');
-    const t = await storedRule();
-    const { command, execute } = observe();
-    command.mockImplementationOnce(async () => {
-      const list = await loadTriggersStrict();
-      list.find(r => r.id === t.id)!.actions = [{ type: 'notify', title: 'Updated' }];
-      await saveTriggers(list);
-      vi.spyOn(tools, 'declaredApproval').mockReturnValue('always');
-      return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
-    });
-    expect((await runActions(t, 'auto')).status).toBe('failed');
-    expect(execute).not.toHaveBeenCalled();
-    expect((await loadTriggersStrict()).find(r => r.id === t.id)).toMatchObject({ enabled: true, actions: [{ title: 'Updated' }] });
-    expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toEqual([]);
-  });
-
-  it('checks the version again inside the disable write lock', async () => {
-    const t = await storedRule();
-    const expected = new Map([[t.id, triggerRev(t)]]);
-    const list = await loadTriggersStrict();
-    list.find(r => r.id === t.id)!.desc = 'New rule';
-    await saveTriggers(list);
-    expect(await disableTriggersWithReasons({ [t.id]: 'Unavailable' }, expected)).toEqual([]);
-    expect((await loadTriggersStrict()).find(r => r.id === t.id)?.enabled).toBe(true);
-  });
-
-  it('leaves unreadable rules in place if the file breaks just before the guarded disable', async () => {
-    const triggers = await import('../src/services/museTriggers.js');
-    const t = await storedRule({ actions: [{ type: 'tool_call', tool: 'missing_tool', args: {} }] });
-    const original = readFileSync(triggersFile(), 'utf8');
-    const disable = triggers.disableTriggersWithReasons;
-    const attempt = vi.spyOn(triggers, 'disableTriggersWithReasons').mockImplementationOnce((reasons, versions) => {
-      writeFileSync(triggersFile(), '{');
-      return disable(reasons, versions);
-    });
-    try {
-      const result = await runActions(t, 'auto');
-      expect(attempt).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({ status: 'failed', steps: [{ tool: 'missing_tool', ok: false }] });
-      expect(readFileSync(triggersFile(), 'utf8')).toBe('{');
-      expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toEqual([]);
-    } finally { writeFileSync(triggersFile(), original); }
   });
 
   it('disables the rule and reports a foreign provider even when the pre hook blocks', async () => {

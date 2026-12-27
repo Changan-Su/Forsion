@@ -31,7 +31,7 @@ import { accountChanged, currentCloudAccount } from './cloudAccount.js';
 import { enqueueRun } from './agentLoop.js';
 import { agentCapOf, getAgent, listAgents, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { isWithinActiveHours, loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
-import { condSummary, cursorMismatch, disableTriggersWithReasons, loadTriggers, loadTriggersStrict, peekTriggers, withTriggersLock, nextRunAt, triggerEpoch, triggerRev, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
+import { condSummary, cursorMismatch, disableTrigger, loadTriggers, nextRunAt, triggerEpoch, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
 import { mutateDb, readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { loadCursors, setCursors, type DbCursor } from './dbCursors.js';
@@ -379,11 +379,9 @@ export interface RunActionsResult {
   steps: ExecStepRecord[];
   /** 本次真正写过的表及精确因果(skipped / match 0 行不计);调用方据此**合并**推本规则自己的游标(advanceSelfCursors)。 */
   touched: TouchedDbs;
-  /** 版本冲突只跳过这一条。名单读失败时整轮都不能再据此写回。 */
-  ruleState?: 'changed' | 'unknown';
 }
 
-export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath(), accountRequest?: string, onReplay?: () => void): Promise<RunActionsResult> {
+export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath(), accountRequest?: string): Promise<RunActionsResult> {
   const key = isMultiAccount() ? JSON.stringify([automationUserId(), t.id]) : t.id;
   if (isMultiAccount() && (!t.actions?.length || t.actions.some((a, i) =>
     a.type !== 'notify' && !(a.type === 'agent_run' && i === t.actions!.length - 1 && hasScheduleGrant(t.scheduleStamp))))) {
@@ -395,7 +393,7 @@ export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: Tri
   }
   inFlight.add(key);
   try {
-    return await runActionsInner(t, origin, vaultRoot, ctx, accountRequest, onReplay);
+    return await runActionsInner(t, origin, vaultRoot, ctx, accountRequest);
   } finally {
     inFlight.delete(key);
   }
@@ -410,7 +408,7 @@ function clockExecutionId(t: MuseTrigger) {
   return uuidv5(JSON.stringify(['tangu:automation', deps().profile.appId, automationUserId(), t.id, triggerEpoch(t), due]), uuidv5.URL);
 }
 
-async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext, accountRequest?: string, onReplay?: () => void): Promise<RunActionsResult> {
+async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext, accountRequest?: string): Promise<RunActionsResult> {
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
@@ -434,14 +432,11 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
       // can repeat the insert safely, unlike a general tool or model action.
       if (!isMultiAccount() || !prior || prior.status === 'done') {
         if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
-        onReplay?.();
         return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
       }
     }
   }
   let error: string | undefined;
-  let ruleState: RunActionsResult['ruleState'];
-  let releaseSlot = false;
   let composeDeadline: number | undefined;
   let hookRemaining = AUTOMATION_HOOK_BUDGET_MS;
   const toolHook = async (event: 'PreToolUse' | 'PostToolUse', input: HookInput) => {
@@ -511,27 +506,10 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         // 插件的规则(plugin: id / 模板来源):执行时按这次实际解析到的实现核归属,不是本插件的就当「目标不可用」停用
         const { ruleOwnerPlugin, ruleOwnsProvider } = await import('../plugins/automationTemplates.js');
         const ownerPlugin = ruleOwnerPlugin(t);
-        const rev = triggerRev(t);
-        const epoch = triggerEpoch(t);
-        const noEffects = !Object.keys(touched).length && steps.every(s => s.skipped || s.type === 'db_row_add' || s.type === 'db_row_edit');
-        const currentRule = async () => {
-          const list = await peekTriggers();
-          const current = list?.find(rule => rule.id === t.id);
-          if (current && triggerEpoch(current) === epoch && triggerRev(current) === rev && (origin === 'manual' || current.enabled)) return true;
-          ruleState = list ? 'changed' : 'unknown';
-          return false;
-        };
-        const disable = async (reason: string) => {
-          const disabled = await disableTriggersWithReasons({ [t.id]: reason }, new Map([[t.id, rev]]), new Map([[t.id, epoch]])).catch(() => undefined);
-          if (disabled?.includes(t.id)) return true;
-          ruleState = disabled ? 'changed' : 'unknown';
-          releaseSlot = noEffects;
-          return false;
-        };
         const notOwned = async (): Promise<void> => {
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" is not provided by plugin ${ownerPlugin}` });
           error = `tool ${a.tool} unavailable`;
-          if (!await disable(`步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己的(可能被别的插件同名覆盖或已卸载)`)) return;
+          await disableTrigger(t.id, `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己的(可能被别的插件同名覆盖或已卸载)`);
           await sendInboxMessage(userId, {
             title: `自动化「${t.desc}」已停用`,
             body: `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己提供的。请在自动化面板检查后重新启用。`,
@@ -552,17 +530,11 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         const eligible = bound && bound.capabilities?.approval !== 'always'
           && ((builtin && AUTOMATION_TOOL_ALLOWLIST.has(name)) || bound.capabilities?.automationSafe === true);
         const pre = eligible ? await toolHook('PreToolUse', input) : null;
-        if (!await currentRule()) {
-          releaseSlot = noEffects;
-          error = '无法确认规则仍有效，此步骤未执行。Could not verify the current rule. This step did not run.';
-          steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: error });
-          break;
-        }
         if (!step || !bound || pre === null || !isAutomationTool(input.tool_name)) {
           // 不可恢复(工具被卸载/未声明 automationSafe):停用规则防每轮空转,通知用户人工处理。
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" not available for automation` });
           error = `tool ${a.tool} unavailable`;
-          if (!await disable(`步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)`)) break;
+          await disableTrigger(t.id, `步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)`);
           await sendInboxMessage(userId, {
             title: `自动化「${t.desc}」已停用`,
             body: `步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)。请在自动化面板检查后重新启用。`,
@@ -601,10 +573,6 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         }
         steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary });
         if (failed) { error = summary; break; }
-        if (steps.length < actions.length && !await currentRule()) {
-          error = '无法确认规则仍有效，已停止后续步骤。Could not verify the current rule. Remaining steps were skipped.';
-          break;
-        }
       } else if (a.type === 'db_row_add' || a.type === 'db_row_edit') {
         const r = await applyDbAction(a, tctx, {
           readDb: (rel) => readDbOrNull(rel, vaultRoot),
@@ -627,12 +595,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   // 游标不在这里推:写完就推会被 muse 侧稍后的 ack(setCursors 整条替换)盖回评估时快照,自引用规则下一 tick
   // 必再触发(A 报告第 2 条)。改为把 touchedDbs 交给调用方,由 drain 在 ack **之后**推本规则自己的游标。
   const status: 'done' | 'failed' = error ? 'failed' : 'done';
-  // 未派发且没有先前副作用时，失败记录用独立编号保留，让新版仍能认领同一时点。
-  const recordId = clockId && releaseSlot ? uuidv4() : execId;
-  const persist = clockId && releaseSlot
-    ? query("UPDATE automation_executions SET id=?, status=?, steps=?, error=? WHERE id=? AND user_id=? AND trigger_id=? AND status='running'",
-        [recordId, status, JSON.stringify(steps), error || null, execId, userId, t.id])
-    : clockId
+  const persist = clockId
     ? query('UPDATE automation_executions SET status=?, steps=?, error=? WHERE id=? AND user_id=?',
         [status, JSON.stringify(steps), error || null, execId, userId])
     : query(`INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps, error)
@@ -648,7 +611,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   ).catch((e: any) => log(`transcript 投影写入失败:${e?.message || e}`));
   await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [sessionId]).catch(() => {});
   log(`规则 ${t.id} 动作链执行完毕(${origin}):${status}${error ? ` — ${error}` : ''}`);
-  return { execId: recordId, status, steps, touched, ...(ruleState && { ruleState }) };
+  return { execId, status, steps, touched };
 }
 
 
@@ -731,14 +694,8 @@ export async function advanceSelfCursors(
 export async function fireTrigger(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext): Promise<RunActionsResult> {
   const vaultRoot = amadeusVaultPath();
   const r = await runActions(t, origin, ctx, vaultRoot);
-  if (r.status !== 'busy' && !r.ruleState && Object.keys(r.touched).length) {
-    const advance = (read: SelfCursorIo['loadTriggers']) =>
-      advanceSelfCursors({ [t.id]: r.touched }, { loadTriggers: read, loadCursors, setCursors, currentVault: vaultRoot });
-    const pending = t.actions?.some(a => a.type === 'tool_call')
-      ? withTriggersLock(() => advance(async () => (await loadTriggersStrict()).filter(x =>
-        x.id === t.id && triggerEpoch(x) === triggerEpoch(t) && triggerRev(x) === triggerRev(t))))
-      : advance(loadTriggers);
-    await pending.catch((e: any) => log(`试跑后推自游标失败(${t.id}):${e?.message || e}`));
+  if (r.status !== 'busy' && Object.keys(r.touched).length) {
+    await advanceSelfCursors({ [t.id]: r.touched }, { loadTriggers, loadCursors, setCursors, currentVault: vaultRoot }).catch((e: any) => log(`试跑后推自游标失败(${t.id}):${e?.message || e}`));
   }
   return r;
 }
@@ -751,7 +708,6 @@ export interface LaunchResult {
   launched: string[];
   /** 规则 id → 本轮其动作链真写过的表及精确因果(给 advanceSelfCursors 合并);busy / 未起跑的规则不在其中。 */
   touched: Record<string, TouchedDbs>;
-  rulesUnreadable?: boolean;
 }
 
 /**
@@ -820,15 +776,7 @@ export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo 
     if (busy.has(t.id)) continue; // 同规则前一个 hit 已 busy:余下不跑,整条留到下轮
     try {
       if (t.actions?.length) {
-        let replay = false;
-        const r = await io.runActions(t, 'auto', ctx, vaultRoot, undefined, () => { replay = true; });
-        if (r.ruleState === 'unknown') return { launched: [], touched: {}, rulesUnreadable: true };
-        // 旧账本能阻止重放，但不含工具规则的内容版本，不能凭它给当前版本记一次触发。
-        if (r.ruleState === 'changed' || (replay && r.steps.some(s => s.type === 'tool_call'))) {
-          busy.add(t.id);
-          delete touched[t.id];
-          continue;
-        }
+        const r = await io.runActions(t, 'auto', ctx, vaultRoot);
         if (r.status === 'busy') {
           busy.add(t.id);
           log(`规则 ${t.id} 本轮有命中被单飞挡下,整条不 ack,下轮重来`);

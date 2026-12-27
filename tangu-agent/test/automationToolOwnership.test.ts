@@ -39,7 +39,6 @@ beforeEach(() => {
   vi.resetModules();
 });
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   rmSync(tmp, { recursive: true, force: true });
@@ -100,42 +99,6 @@ async function sdkSave(h: Awaited<ReturnType<typeof boot>>, plugin: string) {
 const inboxFor = (h: Awaited<ReturnType<typeof boot>>, id: string) => h.query<any[]>(`SELECT * FROM inbox_messages WHERE sender_id = ?`, [`automation:${id}`]);
 
 describe('插件自动化规则的工具归属(执行器)', () => {
-  it.each(['active', 'unloaded', 'disabling'])('rejects the old invocation after the same plugin key is recreated (%s)', async phase => {
-    writePlugin('stock');
-    const h = await boot();
-    const hooks = await import('../src/hooks/index.js');
-    const registry = await import('../src/tools/toolRegistry.js');
-    const rule = await sdkSave(h, 'stock');
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.parse(rule.createdAt) + 1000);
-    const recreate = async () => {
-      await sdk('stock').sdk.automation.remove('restock');
-      return sdkSave(h, 'stock');
-    };
-    const disable = h.triggers.disableTriggersWithReasons;
-    const attempt = vi.spyOn(h.triggers, 'disableTriggersWithReasons').mockImplementationOnce(async (...args) => {
-      if (phase === 'disabling') await recreate();
-      return disable(...args);
-    });
-    const hook = vi.spyOn(hooks, 'runHooks').mockImplementationOnce(async () => {
-      if (phase === 'disabling') vi.spyOn(registry, 'declaredApproval').mockReturnValue('always');
-      else await recreate();
-      if (phase === 'unloaded') await h.boot.removePluginLive('stock');
-      return { additionalContext: [], systemMessages: [], runs: [] };
-    });
-    const result = await h.automation.runActions(rule, 'auto');
-    const [current] = await h.triggers.loadTriggersStrict();
-    expect(current.id).toBe(rule.id);
-    expect(current.createdAt).not.toBe(rule.createdAt);
-    expect(h.triggers.triggerRev(current)).toBe(h.triggers.triggerRev(rule));
-    expect(current.enabled).toBe(true);
-    expect(ran()).toEqual([]);
-    expect(result.status).toBe('failed');
-    expect(hook).toHaveBeenCalledOnce();
-    expect(attempt).toHaveBeenCalledTimes(phase === 'disabling' ? 1 : 0);
-    expect(await inboxFor(h, rule.id)).toEqual([]);
-  });
-
   it.each(['before', 'during', 'safe replacement'])('does not lend a provider’s automation grant to a namesake (%s)', async phase => {
     writePlugin('stock');
     const h = await boot();

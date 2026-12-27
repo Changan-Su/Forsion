@@ -59,7 +59,7 @@ import { MUSE_ONBOARDING_DAILY_CAP, MUSE_ONBOARDING_MS, ensureMuseOnboarding, on
 import { readActivityLines, readUserActivityStamps, activityRhythm, activitySince, parseActivityTs, type ActivityRhythm } from './userActivity.js';
 import { notRemoteTaintedSql } from './remoteTaint.js';
 import { museStateFile, readLastCycleAt, readMuseSessionId, patchMuseState, getMuseSleep, setMuseSleep, readSpaceLayoutToldAt, type MuseSleep } from './museState.js';
-import { loadTriggersStrict, peekTriggers, evaluateTriggers, markTriggersFired, triggerEpoch, disableTriggers, disableTriggersWithReasons, buildTriggerKickoff, type MuseTrigger, type EventCursor, type DbLike } from './museTriggers.js';
+import { loadTriggers, peekTriggers, evaluateTriggers, markTriggersFired, triggerEpoch, disableTriggers, disableTriggersWithReasons, buildTriggerKickoff, type MuseTrigger, type EventCursor, type DbLike } from './museTriggers.js';
 import { loadCursors, setCursors, pruneCursors } from './dbCursors.js';
 import { readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
@@ -1121,7 +1121,7 @@ async function tickOutsideRun(): Promise<void> {
     const pause = await settleQuotaPause();
     const holdMuse = !!pause && !wakeRequestedAt && isBlocked(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
     try {
-      const triggers = await loadTriggersStrict();
+      const triggers = await loadTriggers();
       if (triggers.length) {
         // 盯任务规则照旧看远程 run 的行(includeRemote):event_seen 只拿用户自己写的 match 串比对、行文不进自动化 run 的提示词,
         // 远端只能影响「什么时候触发」(M1A 报告残余一条)。
@@ -1129,12 +1129,12 @@ async function tickOutsideRun(): Promise<void> {
         // db_changed 的快照游标单独存文件(不进 triggers.json——那是全表规模的派生数据)。
         const hasDb = triggers.some((t) => t.cond?.type === 'db_changed');
         const r = await drainAutomation({
-          loadTriggers: loadTriggersStrict,
+          loadTriggers,
           loadCursors,
           setCursors,
           evaluate: evaluateTriggers,
           launch: (hits) => launchAutomationTriggers(hits, undefined, vaultPath),
-          advanceSelfCursors: (touched) => advanceSelfCursors(touched, { loadTriggers: loadTriggersStrict, loadCursors, setCursors, currentVault: vaultPath }),
+          advanceSelfCursors: (touched) => advanceSelfCursors(touched, { loadTriggers, loadCursors, setCursors, currentVault: vaultPath }),
           markTriggersFired,
           disableTriggers,
           disableTriggersWithReasons,
@@ -1152,7 +1152,7 @@ async function tickOutsideRun(): Promise<void> {
         automationNotices = r.notices;
         // ⚠️ 名册必须**重读**:tick 起始那份快照是 drain 之前的,期间用户删掉的规则在快照里还活着 ——
         // 按它 prune 等于把已删规则的游标留着,id 复用时下一条规则捡到上一条的基线(满表误触发)。
-        if (hasDb) await loadTriggersStrict().then((alive) => pruneCursors(alive.map((t) => t.id))).catch(() => {});
+        if (hasDb) await loadTriggers().then((alive) => pruneCursors(alive.map((t) => t.id))).catch(() => {});
       }
     } catch (e: any) {
       log(`盯任务评估失败:${e?.message || e}`);

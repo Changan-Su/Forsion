@@ -15,7 +15,7 @@ vi.mock('./remoteLock.js', async (orig) => ({
   remoteLocked: () => { if (state.lockThrows) throw new Error('boom'); return state.locked; },
 }));
 vi.mock('./museState.js', async (orig) => ({ ...(await orig<typeof import('./museState.js')>()), readLastCycleAt: async () => 0, readMuseSessionId: async () => null }));
-vi.mock('./museTriggers.js', async (orig) => ({ ...(await orig<typeof import('./museTriggers.js')>()), loadTriggersStrict: async () => [{ id: 't1', cond: { type: 'event_seen' } }] }));
+vi.mock('./museTriggers.js', async (orig) => ({ ...(await orig<typeof import('./museTriggers.js')>()), loadTriggers: async () => [{ id: 't1', cond: { type: 'event_seen' } }] }));
 vi.mock('./userActivity.js', async (orig) => ({ ...(await orig<typeof import('./userActivity.js')>()), readActivityLines: async () => [] }));
 vi.mock('./automationDrain.js', () => ({ drainAutomation: vi.fn(async () => { state.drained++; return { museFired: [], trigCursors: {}, notices: {} }; }) }));
 vi.mock('./automation.js', async (orig) => ({ ...(await orig<typeof import('./automation.js')>()), launchDueSchedules: vi.fn(async () => { state.schedules++; }) }));
