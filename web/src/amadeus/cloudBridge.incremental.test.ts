@@ -28,6 +28,8 @@ function fakeCloud() {
   let vaultSeq = 0
   let omitMoveSeq = false
   let wrongMovePath = false
+  let deferMoveEvents = false
+  const deferredMoveEvents: Array<{ event: Record<string, unknown>; client: string | null }> = []
   const seed = (path: string, content: string, kind: Row['kind'] = 'page'): void => {
     rows.set(path, { content, kind, seq: 1 })
     const bits = path.split('/')
@@ -52,9 +54,15 @@ function fakeCloud() {
     const entries = [...rows].map(([path, row]) => ({ path, kind: row.kind, seq: row.seq, hash: 'hash', size: row.content.length, updatedAt: '2026-12-27T00:00:00.000Z' })).sort((a, b) => a.path.localeCompare(b.path))
     return { pages, files, folders: [...folders].sort(), entries, seq: vaultSeq }
   }
-  const emit = (event: Record<string, unknown>): void => {
-    const withOrigin = { ...event, origin: { client: lastClient } }
+  const dispatch = (event: Record<string, unknown>, client: string | null): void => {
+    const withOrigin = { ...event, origin: { client } }
     for (const es of FakeEventSource.all.filter((item) => !item.closed)) es.emit('change', withOrigin)
+  }
+  const emit = (event: Record<string, unknown>): void => dispatch(event, lastClient)
+  const emitExternal = (event: Record<string, unknown>): void => dispatch(event, 'remote')
+  const emitMove = (event: Record<string, unknown>): void => {
+    if (deferMoveEvents) deferredMoveEvents.push({ event, client: lastClient })
+    else emit(event)
   }
   const request = async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input)
@@ -95,7 +103,7 @@ function fakeCloud() {
       rows.delete(from)
       rows.set(to, row)
       vaultSeq++
-      emit({ seq: vaultSeq, type: row.kind, op: 'move', path: from, newPath: to, fileSeq: row.seq })
+      emitMove({ seq: vaultSeq, type: row.kind, op: 'move', path: from, newPath: to, fileSeq: row.seq })
       const responsePath = wrongMovePath ? `${to}.unexpected` : to
       return json(200, omitMoveSeq ? { path: responsePath } : { path: responsePath, seq: row.seq })
     }
@@ -136,6 +144,13 @@ function fakeCloud() {
     tree,
     request,
     emit,
+    writeExternal: (path: string, content: string): void => {
+      seed(path, content)
+      vaultSeq++
+      emitExternal({ seq: vaultSeq, type: 'page', op: 'write', path, fileSeq: 1 })
+    },
+    setDeferMoveEvents: (value: boolean) => { deferMoveEvents = value },
+    flushMoveEvents: (): void => { for (const item of deferredMoveEvents.splice(0)) dispatch(item.event, item.client) },
     nextSeq: () => ++vaultSeq,
     setOmitMoveSeq: (value: boolean) => { omitMoveSeq = value },
     setWrongMovePath: (value: boolean) => { wrongMovePath = value },
@@ -172,6 +187,12 @@ const boot = async () => {
 }
 
 const treeGets = () => cloud.requests.filter((request) => request.method === 'GET' && request.path === '/tree').length
+const expectMountedTree = async (bridge: ReturnType<typeof createCloudAmadeusBridge>): Promise<void> => {
+  const expected = cloud.tree()
+  expect(await bridge.listPages()).toEqual(expected.pages)
+  expect(await bridge.listFiles()).toEqual(expected.files.map((file) => file.path))
+  expect(await bridge.listFolders()).toEqual(expected.folders)
+}
 
 describe('cloud bridge incremental structure updates', () => {
   it('keeps rename, nested folder changes, and the local snapshot equal to a fresh tree', async () => {
@@ -182,10 +203,12 @@ describe('cloud bridge incremental structure updates', () => {
 
     await bridge.renamePageFile('Work/Note.md', 'Renamed')
     await bridge.createFolder('Work', 'Empty')
+    expect(treeGets()).toBe(initialGets)
     await bridge.renameFolder('Work/Sub', 'Nested')
+    expect(treeGets()).toBe(initialGets + 1)
     await bridge.moveFolder('Work/Empty', 'Archive')
 
-    expect(treeGets()).toBe(initialGets)
+    expect(treeGets()).toBe(initialGets + 2)
     const fresh = cloud.tree()
     expect(await bridge.listPages()).toEqual(fresh.pages)
     expect(await bridge.listFolders()).toEqual(fresh.folders)
@@ -208,6 +231,38 @@ describe('cloud bridge incremental structure updates', () => {
     await expect(second).rejects.toThrow()
     expect(await bridge.listPages()).toEqual(cloud.tree().pages)
     expect(treeGets()).toBe(initialGets)
+    stop()
+  })
+
+  it.each([
+    ['rename', async (bridge: ReturnType<typeof createCloudAmadeusBridge>) => bridge.renameFolder('Docs', 'Renamed'), 'Renamed'],
+    ['move', async (bridge: ReturnType<typeof createCloudAmadeusBridge>) => bridge.moveFolder('Docs', 'Archive'), 'Archive/Docs'],
+  ])('takes a fresh page list before a folder %s so links in a newly written page are rewritten', async (_label, run, target) => {
+    cloud.seed('Docs/A.md', 'target')
+    const { bridge, stop } = await boot()
+    const initialGets = treeGets()
+    cloud.writeExternal('New.md', '[[Docs/A]]')
+
+    await run(bridge)
+
+    expect(cloud.rows.get('New.md')?.content).toBe(`[[${target}/A]]`)
+    expect(treeGets()).toBe(initialGets + 1)
+    stop()
+  })
+
+  it('keeps the mounted tree equal to the server after repeated moves whose echoes arrive later', async () => {
+    cloud.seed('A.md', 'a')
+    const { bridge, stop } = await boot()
+    cloud.setDeferMoveEvents(true)
+
+    for (const [from, to] of [['A.md', 'B'], ['B.md', 'A'], ['A.md', 'B']] as const) {
+      await bridge.renamePageFile(from, to)
+      await expectMountedTree(bridge)
+      cloud.flushMoveEvents()
+    }
+
+    await expectMountedTree(bridge)
+    expect(await bridge.listPages()).toEqual(['B.md'])
     stop()
   })
 

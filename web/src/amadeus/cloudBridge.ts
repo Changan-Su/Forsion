@@ -776,7 +776,6 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   }
   let structuralPatches = 0
   let structureRefreshRequired = false
-  const appliedStructuralEvents = new Set<string>()
   const commitTree = (tree: TreeDto, fromEvent = false): boolean => {
     const s = scope
     if (!s) return false
@@ -803,16 +802,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     const current = treeState?.tree
     if (current && treeState?.settled && treeIdentities.get(current) === scope) setMountedTreeSeq(current.seq + 1)
   }
-  const structuralEventKey = (kind: string, from: string, to: string): string => `${kind}\u0000${from}\u0000${to}`
-  const consumeAppliedStructuralEvent = (kind: string, from: string, to: string): boolean => {
-    const key = structuralEventKey(kind, from, to)
-    if (!appliedStructuralEvents.has(key)) return false
-    appliedStructuralEvents.delete(key)
-    return true
-  }
   const requireTreeRefresh = (): void => {
     structuralPatches = 0
-    appliedStructuralEvents.clear()
     structureRefreshRequired = true
     invalidateTree()
   }
@@ -1038,22 +1029,18 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     }
     if (patch && patchMountedTree(patch, true)) {
       setMountedTreeSeq(seq)
-      if (own && path && newPath) appliedStructuralEvents.add(structuralEventKey(patch.kind, path, newPath))
-      else if (own && patch.kind === 'add-folder') appliedStructuralEvents.add(structuralEventKey(patch.kind, patch.path, patch.path))
       return
     }
     // A local write can be echoed back after its tree patch. The operation was already applied.
     if (own && path && newPath && !treeHasPath(path) && treeHasPath(newPath)) {
       setMountedTreeSeq(seq)
       structuralPatches++
-      appliedStructuralEvents.add(structuralEventKey(folder ? 'move-folder' : 'move-file', path, newPath))
       return
     }
     if ((path && treeHasPath(path)) || (newPath && treeHasPath(newPath))) {
       if (own && (patch?.kind === 'add-page' || patch?.kind === 'add-folder' || patch?.kind === 'add-file')) {
         setMountedTreeSeq(seq)
         structuralPatches++
-        if (patch.kind === 'add-folder') appliedStructuralEvents.add(structuralEventKey(patch.kind, patch.path, patch.path))
         return
       }
     }
@@ -1184,18 +1171,18 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   }
   const applyFileMoveTree = (from: string, result: MoveResultDto, expectedTo: string): void => {
     if (!result.complete || result.path !== expectedTo) { requireTreeRefresh(); return }
-    if (consumeAppliedStructuralEvent('move-file', from, expectedTo)) return
     if (patchMountedTree({ kind: 'move-file', from, to: result.path, seq: result.seq })) { advanceMountedTreeSeq(); return }
+    if (!treeHasPath(from) && treeHasPath(expectedTo)) return
     requireTreeRefresh()
   }
   const applyFolderMoveTree = (from: string, result: FolderResultDto, expectedTo: string): void => {
     if (!result.complete || result.path !== expectedTo) { requireTreeRefresh(); return }
-    if (consumeAppliedStructuralEvent('move-folder', from, expectedTo)) return
+    if (!treeHasPath(from) && treeHasPath(expectedTo)) return
     requireTreeRefresh()
   }
   const applyFolderCreateTree = (result: FolderResultDto, expectedPath: string): void => {
     if (!result.complete || result.path !== expectedPath) { requireTreeRefresh(); return }
-    if (consumeAppliedStructuralEvent('add-folder', expectedPath, expectedPath)) return
+    if (treeHasPath(expectedPath)) return
     requireTreeRefresh()
   }
   const delFolder = (path: string): Promise<unknown> => routed([path], ([w]) => http.del(`${vbase(w.v)}/folders`, { path: w.p }))
@@ -2182,7 +2169,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const parent = dirnamePosix(folderPath)
       const newPath = parent ? `${parent}/${clean}` : clean
       if (newPath === folderPath) return folderPath
-      const tree = await fetchTree()
+      const tree = await fetchTree(true)
       const pagesBefore = tree.pages.filter(visiblePage) // G2-04 引用重写的「操作前」页表(点目录不算)
       const hasFiles = holdsFiles(tree, folderPath)
       let r: FolderResultDto
@@ -2217,7 +2204,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const newPath = dst ? `${dst}/${name}` : name
       if (newPath === src) return src
       if (dst === src || dst.startsWith(`${src}/`)) throw new Error(translate('amxbridge.moveIntoSelf'))
-      const tree = await fetchTree()
+      const tree = await fetchTree(true)
       const pagesBefore = tree.pages.filter(visiblePage) // G2-04 引用重写的「操作前」页表(点目录不算)
       const hasFiles = holdsFiles(tree, src)
       let r: FolderResultDto
