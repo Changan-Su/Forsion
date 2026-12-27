@@ -64,7 +64,8 @@ import { movedUnder, propagateNoteRenames, queueStructureOps, rewriteExistingFil
 import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
 import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, trackCloudDownload, type CloudHttp } from './cloudHttp'
-import { startCloudEvents } from './cloudEvents'
+import { startCloudEvents } from './cloudEventsWithDetails'
+import { patchCloudTree, type CloudTreePatch, type CloudTreeSnapshot } from './cloudTreePatch'
 import {
   CLOUD_CONTENT_CAPS,
   cloudLibraryKeys,
@@ -119,7 +120,8 @@ interface TreeDto {
 }
 interface FileDto { id?: string; path: string; kind: string; content: string; seq: number; hash: string; updatedAt: string }
 interface PutResultDto { seq: number; hash: string }
-interface MoveResultDto { path: string; seq: number }
+interface MoveResultDto { path: string; seq: number; complete: boolean }
+interface FolderResultDto { path: string; complete: boolean }
 interface ConflictBody { code?: 'EXISTS' | 'CONFLICT' | 'VAULT_MOVED' | 'VAULT_DELETED'; seq?: number; content?: string; vaultId?: string; prefix?: string; purgeAt?: string }
 interface PagePropsDto { path: string; title: string; fmExtra: string }
 
@@ -772,6 +774,28 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     if (cfg.transport) return // Desktop opens only a verified live tree.
     try { localStorage.setItem(TREE_SNAP_KEY, JSON.stringify({ v: s.vaultId, lib: s.libraryId, prefix: s.rootPrefix, tree })) } catch { /* 配额/私有模式 */ }
   }
+  let structuralPatches = 0
+  let structureRefreshRequired = false
+  const commitTree = (tree: TreeDto, fromEvent = false): boolean => {
+    const s = scope
+    if (!s) return false
+    treeIdentities.set(tree, s)
+    treeState = { at: Date.now(), promise: Promise.resolve(tree), settled: true, tree }
+    saveTreeSnap(s, tree)
+    structureRefreshRequired = false
+    if (fromEvent) structuralPatches++
+    return true
+  }
+  const patchMountedTree = (patch: CloudTreePatch, fromEvent = false): boolean => {
+    const current = treeState?.tree
+    if (!current || !treeState?.settled || treeIdentities.get(current) !== scope) return false
+    const next = patchCloudTree(current as CloudTreeSnapshot, patch)
+    return next ? commitTree(next as TreeDto, fromEvent) : false
+  }
+  const requireTreeRefresh = (): void => {
+    structureRefreshRequired = true
+    invalidateTree()
+  }
   const readTreeSnap = (): { identity: CloudLibraryIdentity; tree: TreeDto } | null => {
     try {
       const raw = localStorage.getItem(TREE_SNAP_KEY)
@@ -952,6 +976,50 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     if (pluginMigrationRetry) clearTimeout(pluginMigrationRetry)
     if (isActive()) { activeBridge = null; if (!cfg.transport) { setRoster([]); emitCloudLibraryState(null) } }
   }, { once: true })
+  const treeHasPath = (path: string): boolean => {
+    const tree = treeState?.tree
+    return !!tree && (tree.pages.includes(path) || tree.files.some((file) => file.path === path) || tree.folders.includes(path))
+  }
+  const handleStructuralEvent = (event: {
+    path: string | null
+    newPath: string | null
+    op: string
+    kind: string
+    seq: number | null
+    fileSeq: number | null
+    size: number | null
+  }): void => {
+    const { path, newPath, op, kind, fileSeq, size } = event
+    const folder = kind.includes('folder') || op.includes('folder')
+    const pageEvent = (candidate: string): boolean => kind === 'page' || /\.(md|db)$/i.test(candidate)
+    let patch: CloudTreePatch | null = null
+    if (path && newPath && (op === 'move' || op === 'rename' || op === 'rename-folder' || op === 'move-folder')) {
+      patch = folder
+        ? { kind: 'move-folder', from: path, to: newPath }
+        : { kind: 'move-file', from: path, to: newPath, ...(fileSeq === null ? {} : { seq: fileSeq }) }
+    } else if (path && !newPath && (op === 'move' || op === 'rename' || op === 'rename-folder' || op === 'move-folder')) {
+      patch = folder ? { kind: 'delete-folder', path } : { kind: 'delete-file', path }
+    } else if (path && (op === 'delete' || op === 'remove')) {
+      patch = folder ? { kind: 'delete-folder', path } : { kind: 'delete-file', path }
+    } else if (path && (op === 'delete-folder' || op === 'rmdir')) {
+      patch = { kind: 'delete-folder', path }
+    } else if (newPath && !path) {
+      if (folder) patch = { kind: 'add-folder', path: newPath }
+      else if (pageEvent(newPath)) patch = { kind: 'add-page', path: newPath, ...(fileSeq === null ? {} : { seq: fileSeq }) }
+      else if (size !== null && fileSeq !== null) patch = { kind: 'add-file', path: newPath, size, seq: fileSeq, fileKind: kind || 'binary' }
+    } else if (path && (op === 'create' || op === 'mkdir' || op === 'rmdir' || kind === 'folder')) {
+      if (folder) patch = { kind: 'add-folder', path }
+      else if (pageEvent(path)) patch = { kind: 'add-page', path, ...(fileSeq === null ? {} : { seq: fileSeq }) }
+      else if (size !== null && fileSeq !== null) patch = { kind: 'add-file', path, size, seq: fileSeq, fileKind: kind || 'binary' }
+    }
+    if (patch && patchMountedTree(patch, true)) return
+    // A local write can be echoed back after its tree patch. The operation was already applied.
+    if (path && newPath && !treeHasPath(path) && treeHasPath(newPath)) { structuralPatches++; return }
+    if ((path && treeHasPath(path)) || (newPath && treeHasPath(newPath))) {
+      if (patch?.kind === 'add-page' || patch?.kind === 'add-folder' || patch?.kind === 'add-file') { structuralPatches++; return }
+    }
+    requireTreeRefresh()
+  }
   function startEvents(v: string): void {
     eventsWanted = true
     if (stopEvents || cfg.signal?.aborted || deleted) return
@@ -986,8 +1054,26 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         if (!own) firePathGone({ from, kind: 'prefix', to, root: rootId() })
       },
       onFolderDeleted: (dir) => vanishPrefix(dir),
-      // 结构事件不带明细 → 页面缓存整体作废(300ms 防抖 + 回声抑制,频率低,代价=切回多一发 GET)
-      onStructureChange: () => { invalidateTree(); pageCache.clear(); fireStructure() },
+      onStructuralEvent: handleStructuralEvent,
+      onSequenceGap: requireTreeRefresh,
+      // 结构事件没有可用明细时才整体作废。带路径的事件已在上面按路径提交树补丁。
+      onStructureChange: () => {
+        if (structuralPatches > 0) {
+          structuralPatches = 0
+          pageCache.clear()
+          fireStructure()
+          return
+        }
+        if (structureRefreshRequired) {
+          structureRefreshRequired = false
+          pageCache.clear()
+          fireStructure()
+          return
+        }
+        invalidateTree()
+        pageCache.clear()
+        fireStructure()
+      },
       onPresence: cfg.transport ? undefined : pushPresence,
       onPresenceRoster: cfg.transport ? undefined : setRoster,
       onVaultMoved: (e) => { if (v === vid()) noteMoved(e.prefix, e.vaultId, 'event') },
@@ -1036,21 +1122,43 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   const moveFile = (from: string, to: string): Promise<MoveResultDto> =>
     routed([from, to], async ([a, b]) => {
       if (a.v !== b.v) throw new Error(translate('amxbridge.pathOutsideVault'))
-      const r = await http.post<MoveResultDto>(`${vbase(a.v)}/move`, { from: a.p, to: b.p })
-      return { ...r, path: (r?.path ? backOf(b)(r.path) : null) ?? to }
+      const r = await http.post<Partial<MoveResultDto>>(`${vbase(a.v)}/move`, { from: a.p, to: b.p })
+      const returnedPath = typeof r?.path === 'string' && r.path ? backOf(b)(r.path) : null
+      const path = returnedPath ?? to
+      const seq = typeof r?.seq === 'number' && Number.isSafeInteger(r.seq) && r.seq >= 0 ? r.seq : 0
+      return { ...r, path, seq, complete: returnedPath !== null && typeof r?.seq === 'number' && Number.isSafeInteger(r.seq) }
     })
 
   /** 文件夹操作(folders / folders/rename / folders/move):body 里的路径字段换成服务端路径,回的 path 换回视图。 */
-  const folderOp = (op: '' | '/rename' | '/move', rels: { path?: string; parent?: string; dest?: string }, extra: Record<string, string> = {}): Promise<{ path: string }> => {
+  const folderOp = (op: '' | '/rename' | '/move', rels: { path?: string; parent?: string; dest?: string }, extra: Record<string, string> = {}): Promise<FolderResultDto> => {
     const keys = (['path', 'parent', 'dest'] as const).filter((k) => rels[k] !== undefined)
     return routed(keys.map((k) => rels[k]!), async (ws) => {
       if (ws.some((w) => w.v !== ws[0].v)) throw new Error(translate('amxbridge.pathOutsideVault'))
       const body: Record<string, string> = { ...extra }
       keys.forEach((k, i) => { body[k] = ws[i].p })
-      const r = await http.post<{ path: string }>(`${vbase(ws[0].v)}/folders${op}`, body)
+      const r = await http.post<Partial<FolderResultDto>>(`${vbase(ws[0].v)}/folders${op}`, body)
       const fallback = rels.path ?? rels.parent ?? ''
-      return { ...r, path: (r?.path ? backOf(ws[0])(r.path) : null) ?? fallback }
+      const returnedPath = typeof r?.path === 'string' && r.path ? backOf(ws[0])(r.path) : null
+      return { ...r, path: returnedPath ?? fallback, complete: returnedPath !== null }
     })
+  }
+  const applyFileMoveTree = (from: string, result: MoveResultDto): void => {
+    if (!result.complete) { requireTreeRefresh(); return }
+    if (patchMountedTree({ kind: 'move-file', from, to: result.path, seq: result.seq })) return
+    if (!treeHasPath(from) && treeHasPath(result.path)) return
+    requireTreeRefresh()
+  }
+  const applyFolderMoveTree = (from: string, result: FolderResultDto): void => {
+    if (!result.complete) { requireTreeRefresh(); return }
+    if (patchMountedTree({ kind: 'move-folder', from, to: result.path })) return
+    if (!treeHasPath(from) && treeHasPath(result.path)) return
+    requireTreeRefresh()
+  }
+  const applyFolderCreateTree = (result: FolderResultDto): void => {
+    if (!result.complete) { requireTreeRefresh(); return }
+    if (patchMountedTree({ kind: 'add-folder', path: result.path })) return
+    if (treeHasPath(result.path)) return
+    requireTreeRefresh()
   }
   const delFolder = (path: string): Promise<unknown> => routed([path], ([w]) => http.del(`${vbase(w.v)}/folders`, { path: w.p }))
 
@@ -1752,7 +1860,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           if (newPath === oldPath) {
             return { newPath: oldPath, page: await fetchAndParse(oldPath) }
           }
-          const tree = await fetchTree(true)
+          const tree = await fetchTree()
           pagesBefore = tree.pages.filter(visiblePage) // 点目录(.trash 等)与桌面 listPages 同样不算:否则裸名链接会被解析到回收站那份
           if (allTreePaths(tree).includes(newPath) || tree.folders.includes(newPath)) throw new Error(translate('amxbridge.pageExists'))
           // v3 单文件:先把在途编辑落到旧路径(重命名是显式用户动作 → force,桌面同款「无条件落盘再移动」)。
@@ -1766,7 +1874,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
             throw e
           }
           migrateSeq(oldPath, newPath, moved.seq)
-          invalidateTree()
+          applyFileMoveTree(oldPath, moved)
           rememberPage(newPath)
           return { newPath, page: null as LoadedPage | null }
         },
@@ -1996,7 +2104,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         const dstRel = destFolder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
         const newPath = dstRel ? `${dstRel}/${fileName}` : fileName
         if (newPath === pagePath) return pagePath
-        treeBefore = await fetchTree(true)
+        treeBefore = await fetchTree()
         let moved: MoveResultDto
         try {
           moved = await moveFile(pagePath, newPath)
@@ -2005,7 +2113,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           throw e
         }
         migrateSeq(pagePath, newPath, moved.seq)
-        invalidateTree()
+        applyFileMoveTree(pagePath, moved)
         if (newPath.endsWith('.md')) rememberPage(newPath)
         return newPath
       }).then(async (newPath) => {
@@ -2021,7 +2129,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const parent = parentFolder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
       try {
         const r = await folderOp('', { parent }, { name: clean })
-        invalidateTree()
+        applyFolderCreateTree(r)
         return r.path
       } catch (e) {
         if (isConflict409(e, 'EXISTS')) throw new Error(translate('amxbridge.folderExists'))
@@ -2036,10 +2144,10 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const parent = dirnamePosix(folderPath)
       const newPath = parent ? `${parent}/${clean}` : clean
       if (newPath === folderPath) return folderPath
-      const tree = await fetchTree(true)
+      const tree = await fetchTree()
       const pagesBefore = tree.pages.filter(visiblePage) // G2-04 引用重写的「操作前」页表(点目录不算)
       const hasFiles = holdsFiles(tree, folderPath)
-      let r: { path: string }
+      let r: FolderResultDto
       try {
         r = await folderOp('/rename', { path: folderPath }, { newName: clean })
       } catch (e) {
@@ -2050,7 +2158,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (lastLoadedPage && lastLoadedPage.startsWith(`${folderPath}/`)) {
         rememberPage(`${r.path}${lastLoadedPage.slice(folderPath.length)}`)
       }
-      invalidateTree()
+      applyFolderMoveTree(folderPath, r)
       await propagateRenames(folderPairs(pagesBefore, folderPath, r.path), pagesBefore, hasFiles ? [folderPath, r.path] : undefined, tree)
       return r.path
     },
@@ -2071,10 +2179,10 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const newPath = dst ? `${dst}/${name}` : name
       if (newPath === src) return src
       if (dst === src || dst.startsWith(`${src}/`)) throw new Error(translate('amxbridge.moveIntoSelf'))
-      const tree = await fetchTree(true)
+      const tree = await fetchTree()
       const pagesBefore = tree.pages.filter(visiblePage) // G2-04 引用重写的「操作前」页表(点目录不算)
       const hasFiles = holdsFiles(tree, src)
-      let r: { path: string }
+      let r: FolderResultDto
       try {
         r = await folderOp('/move', { path: src, dest: dst })
       } catch (e) {
@@ -2085,7 +2193,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (lastLoadedPage && lastLoadedPage.startsWith(`${src}/`)) {
         rememberPage(`${r.path}${lastLoadedPage.slice(src.length)}`)
       }
-      invalidateTree()
+      applyFolderMoveTree(src, r)
       await propagateRenames(folderPairs(pagesBefore, src, r.path), pagesBefore, hasFiles ? [src, r.path] : undefined, tree)
       return r.path
     },
@@ -2514,7 +2622,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         await ensureVault()
         const newPath = sanitizedSiblingPath(oldPath, newBaseName, translate('amxbridge.noteNameEmpty'))
         if (newPath === oldPath) return oldPath
-        treeBefore = await fetchTree(true)
+        treeBefore = await fetchTree()
         let moved: MoveResultDto
         try {
           moved = await moveFile(oldPath, newPath)
@@ -2523,7 +2631,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           throw e
         }
         migrateSeq(oldPath, newPath, moved.seq)
-        invalidateTree()
+        applyFileMoveTree(oldPath, moved)
         return newPath
       }).then(async (newPath) => {
         // 队列任务之外调用:任务占着 [oldPath, newPath],里面 writeTextFile(newPath) 会自锁(见 propagateRenames)。
@@ -2539,16 +2647,16 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (newPath === oldPath) return { newPath }
       const treeBefore = await enqueue([oldPath, newPath], async () => {
         await ensureVault()
-        const tree = await fetchTree(true)
+        const tree = await fetchTree()
         if (!tree.files.some(f => f.path === oldPath)) throw new Error(translate('amxbridge.fileMissing'))
         try {
           const moved = await moveFile(oldPath, newPath)
           migrateSeq(oldPath, newPath, moved.seq)
+          applyFileMoveTree(oldPath, moved)
         } catch (e) {
           if (isConflict409(e, 'EXISTS')) throw new Error(translate('amxbridge.fileExists'))
           throw e
         }
-        invalidateTree()
         return tree
       })
       try {
@@ -2566,7 +2674,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (newPath === oldRel) return { newPath, rewrittenPages: [] }
       const names = dbRenameBareNames(oldRel, newPath)
       const before = await enqueue([oldRel, newPath], async () => {
-        const snapshot = dbRefSnapshot(await fetchTree(true), names, oldRel)
+        const snapshot = dbRefSnapshot(await fetchTree(), names, oldRel)
         let moved: MoveResultDto
         try {
           moved = await moveFile(oldRel, newPath)
@@ -2575,7 +2683,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           throw e
         }
         migrateSeq(oldRel, newPath, moved.seq)
-        invalidateTree()
+        applyFileMoveTree(oldRel, moved)
         return snapshot
       })
       // The move has committed. Even if a later read fails, consumers must follow the new path.
