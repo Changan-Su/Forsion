@@ -10,7 +10,7 @@
  *   · 所以落盘写法必须自己指得准:页目录之外的引用存成 `../…`(shared/amadeus/assets.ts 的 relFrom),
  *     重开后才取得到同一个文件。
  */
-import { promises as fs } from 'node:fs'
+import { promises as fs, type BigIntStats } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import chokidar from 'chokidar'
@@ -90,7 +90,7 @@ describe('asset protocol: which file a note image resolves to', () => {
     expect((await env.handler!(new Request(toAssetUrl('x.png')))).status).toBe(404)
   })
 
-  it('shares the vault walk and follows a newly imported earlier match, moves and removals', async () => {
+  it('reuses the vault walk and follows a newly imported earlier match, moves and removals', async () => {
     const vault = new VaultManager()
     vault.setRoot(root)
     registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
@@ -98,12 +98,12 @@ describe('asset protocol: which file a note image resolves to', () => {
     const [first, last] = await fs.readdir(root)
     await fs.writeFile(path.join(root, last, 'photo.png'), 'LATER')
     const reads = vi.spyOn(fs, 'readdir')
-    expect(await vault.resolveAttachment('Page.md', 'photo.png')).toBe(path.join(root, last, 'photo.png'))
+    expect(await get()).toBe('LATER')
     expect(await get()).toBe('LATER')
     expect(reads).toHaveBeenCalledTimes(3)
     await vault.writeAttachment('Page.md', 'Photo.PNG', Buffer.from('FIRST'), { mode: 'vault', folder: first })
     expect(await get()).toBe('FIRST')
-    expect(await vault.resolveAttachment('', 'photo.png')).toBe(path.join(root, first, 'Photo.PNG'))
+    expect(await get()).toBe('FIRST')
     expect(reads).toHaveBeenCalledTimes(6)
     await vault.moveEntry(`${first}/Photo.PNG`, `${first}/other.png`)
     expect(await get()).toBe('LATER')
@@ -111,7 +111,7 @@ describe('asset protocol: which file a note image resolves to', () => {
     expect((await env.handler!(new Request(toAssetUrl('photo.png')))).status).toBe(404)
   })
 
-  it('invalidates both readers on a structure event even with unchanged directory metadata', async () => {
+  it('rebuilds the index on a structure event even with unchanged directory metadata', async () => {
     const vault = new VaultManager()
     vault.setRoot(root)
     registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
@@ -132,10 +132,8 @@ describe('asset protocol: which file a note image resolves to', () => {
       const image = async () => (await env.handler!(new Request(toAssetUrl('picture.png')))).text()
       const reads = vi.spyOn(fs, 'readdir')
       expect(await image()).toBe('later')
-      expect(await vault.resolveAttachment('', 'picture.png')).toBe(later)
       await fs.writeFile(earlier, 'earlier')
       changes.emit('add', earlier)
-      expect(await vault.resolveAttachment('', 'picture.png')).toBe(earlier)
       expect(await image()).toBe('earlier')
       expect(reads).toHaveBeenCalledTimes(6)
     } finally {
@@ -300,4 +298,145 @@ describe('asset protocol: plugin data folder (ctx.storage.url, 2026-11-26)', () 
 it('never resolves an online asset placeholder against the parked local vault', async () => {
   const res = await env.handler!(new Request(`${ONLINE_ASSET_PLACEHOLDER}${encodeURIComponent('attachments/x.png')}`))
   expect(res.status).toBe(404)
+})
+
+describe('asset protocol: bare names share one walk of the vault', () => {
+  const image = (name: string) => env.handler!(new Request(toAssetUrl(name)))
+  const text = async (name: string) => (await image(name)).text()
+  const status = async (name: string) => (await image(name)).status
+  /** The two folders in the order a walk visits them. */
+  const folders = async () => (await fs.readdir(root)).map(name => path.join(root, name))
+  /** Every bigint lstat of `dir` returns what `change` makes of its current metadata. */
+  async function freeze(dir: string, change: (s: BigIntStats) => void = () => {}) {
+    const lstat = fs.lstat.bind(fs)
+    const frozen = await lstat(dir, { bigint: true })
+    change(frozen)
+    vi.spyOn(fs, 'lstat').mockImplementation(((file: string, opts?: { bigint: true }) =>
+      file === dir && opts?.bigint ? Promise.resolve(frozen) : lstat(file, opts)) as never)
+  }
+
+  it('for different names, spellings and names that do not exist', async () => {
+    await fs.writeFile(path.join(root, 'notes', 'Photo.PNG'), 'PHOTO')
+    for (const hidden of ['.hidden', 'node_modules']) {
+      await fs.mkdir(path.join(root, hidden))
+      await fs.writeFile(path.join(root, hidden, 'secret.png'), 'HIDDEN')
+    }
+    const reads = vi.spyOn(fs, 'readdir')
+    expect(await Promise.all(['x.png', 'photo.png', 'X.PNG'].map(text))).toEqual(['ROOT', 'PHOTO', 'ROOT'])
+    expect(await text('PHOTO.png')).toBe('PHOTO')
+    expect(await Promise.all(['secret.png', 'missing.png', 'missing.png'].map(status))).toEqual([404, 404, 404])
+    expect(reads).toHaveBeenCalledTimes(3)
+  })
+
+  it('and pick the same duplicate as an attachment lookup across folder moves, trash and restore', async () => {
+    const vault = new VaultManager()
+    vault.setRoot(root)
+    registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
+    await fs.mkdir(path.join(root, 'notes', 'media'))
+    await fs.writeFile(path.join(root, 'attachments', 'photo.png'), 'ATTACHMENTS')
+    await fs.writeFile(path.join(root, 'notes', 'media', 'Photo.png'), 'MEDIA')
+    const same = async () => {
+      const abs = await vault.resolveAttachment('Page.md', 'photo.png')
+      expect(await text('photo.png')).toBe(await fs.readFile(abs!, 'utf8'))
+      return abs!
+    }
+    const first = await same()
+    await vault.trashEntry(path.relative(root, first))
+    expect(await same()).not.toBe(first)
+    await vault.restoreTrash((await vault.listTrash())[0].name)
+    expect(await same()).toBe(first)
+    await vault.moveEntry('attachments', 'zz')
+    await same()
+  })
+
+  it('and rebuild it once when an earlier duplicate appears without a watcher event', async () => {
+    const [first, last] = await folders()
+    await fs.writeFile(path.join(last, 'photo.png'), 'LATER')
+    expect(await text('photo.png')).toBe('LATER')
+    await fs.writeFile(path.join(first, 'photo.png'), 'EARLIER')
+    const reads = vi.spyOn(fs, 'readdir')
+    expect(await Promise.all(Array.from({ length: 5 }, () => text('photo.png')))).toEqual(Array(5).fill('EARLIER'))
+    expect(reads).toHaveBeenCalledTimes(3)
+  })
+
+  it('and notice a duplicate added while the cached file is being checked', async () => {
+    const [first, last] = await folders()
+    const later = path.join(last, 'photo.png')
+    await fs.writeFile(later, 'LATER')
+    expect(await text('photo.png')).toBe('LATER')
+    const lstat = fs.lstat.bind(fs)
+    let added = false
+    vi.spyOn(fs, 'lstat').mockImplementation((async (file: string, opts?: { bigint: true }) => {
+      const stat = await lstat(file, opts)
+      if (file === later && !added) {
+        added = true
+        await fs.writeFile(path.join(first, 'photo.png'), 'EARLIER')
+      }
+      return stat
+    }) as never)
+    expect(await text('photo.png')).toBe('EARLIER')
+  })
+
+  it('but walk again when a folder only reports whole seconds', async () => {
+    const [first, last] = await folders()
+    await fs.writeFile(path.join(last, 'photo.png'), 'LATER')
+    await freeze(first, s => { s.ctimeNs = s.mtimeNs = 1_000_000_000n })
+    expect(await text('photo.png')).toBe('LATER')
+    await fs.writeFile(path.join(first, 'photo.png'), 'EARLIER')
+    expect(await text('photo.png')).toBe('EARLIER')
+  })
+
+  it('and keep matches found before an unreadable folder', async () => {
+    const [first, last] = await folders()
+    await fs.writeFile(path.join(first, 'photo.png'), 'FIRST')
+    await fs.writeFile(path.join(last, 'other.png'), 'OTHER')
+    const readdir = fs.readdir.bind(fs)
+    const reads = vi.spyOn(fs, 'readdir').mockImplementation((async (dir: string, opts: { withFileTypes: true }) => {
+      if (dir === last) throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      return readdir(dir, opts)
+    }) as never)
+    expect(await text('photo.png')).toBe('FIRST')
+    expect(await text('photo.png')).toBe('FIRST')
+    expect(reads).toHaveBeenCalledTimes(3)
+    expect(await status('other.png')).toBe(404)
+    reads.mockRestore()
+    expect(await text('other.png')).toBe('OTHER')
+  })
+
+  it('and keep it when only hidden image folders are written, which sync still hears about', async () => {
+    const vault = new VaultManager()
+    vault.setRoot(root)
+    registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
+    await fs.mkdir(path.join(root, 'notes', '.amadeus'))
+    const notify = vi.fn()
+    vault.setMutationHooks(notify, () => {})
+    const reads = vi.spyOn(fs, 'readdir')
+    for (let i = 0; i < 3; i++) {
+      await vault.writeAsset('notes/note.md', 'image.png', Buffer.from('new'))
+      expect(await text('x.png')).toBe('ROOT')
+    }
+    expect(notify).toHaveBeenCalledTimes(3)
+    expect(reads).toHaveBeenCalledTimes(3)
+  })
+
+  it('and drop a walk still running when the vault is switched', async () => {
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), 'asset-other-'))
+    try {
+      await fs.mkdir(path.join(other, 'work'))
+      await fs.writeFile(path.join(other, 'work', 'x.png'), 'OTHER')
+      const vault = new VaultManager()
+      vault.setRoot(root)
+      registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
+      const readdir = fs.readdir.bind(fs)
+      vi.spyOn(fs, 'readdir').mockImplementationOnce((async (dir: string, opts: { withFileTypes: true }) => {
+        const entries = await readdir(dir, opts)
+        vault.setRoot(other)
+        return entries
+      }) as never)
+      expect(await status('x.png')).toBe(404)
+      expect(await text('x.png')).toBe('OTHER')
+    } finally {
+      await fs.rm(other, { recursive: true, force: true })
+    }
+  })
 })

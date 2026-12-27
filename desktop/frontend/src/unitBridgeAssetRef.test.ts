@@ -77,16 +77,6 @@ it('`![[裸文件名]]` / 页相对的嵌入(不经 toDisplayMarkdown)照旧带 
   expect(await served(toAssetUrl('./pic.png'))).toBe('SAME-FOLDER') // 带路径的页相对嵌入靠 page 才解析得到
 })
 
-it('forwards the live database lookup for view renames and keeps ordinary reads unchanged', async () => {
-  const bridge = await createUnitAmadeusBridge({ base: 'https://unit.test/', getToken: () => '', onAuthError: vi.fn() })
-  const calls = vi.mocked(fetch).mockClear()
-  await bridge.readDatabase('Page.md', 'data.db')
-  await bridge.readDatabase('Page.md', 'data.db', 'live')
-  expect(calls.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).args)).toEqual([
-    ['Page.md', 'data.db'], ['Page.md', 'data.db', 'live'],
-  ])
-})
-
 it('an older Unit cannot silently downgrade an existing-file batch write', async () => {
   let supported = false
   const calls: string[] = []

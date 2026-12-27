@@ -1645,8 +1645,8 @@ export interface AmadeusApi {
   /** 宿主做不了的 OS 动作(评审 G2-13):对应键**不渲染**(留一个点了没反应的按钮比没有更糟,见 platform-parity)。
    *  可选、向后兼容:缺省 / 缺某键 = 能做(桌面主进程桥全能做,不必声明)。判据单源在渲染层 amadeus/lib/hostCaps.ts。 */
   hostCaps?: AmadeusHostCaps
-  /** 按附件规则解析 `![[xxx.db]]` 中的文件名或页相对路径并读表。改写引用时传 `live`，让本地库重新查找首个同名文件。 */
-  readDatabase(pagePath: string, ref: string, lookup?: 'live'): Promise<DbReadResult>
+  /** 解析 `![[xxx.db]]` 目标(basename 或页相对路径,与附件同一解析语义)并读取数据库。 */
+  readDatabase(pagePath: string, ref: string): Promise<DbReadResult>
   /** 按 `db:read` 返回的确切 vault 相对路径原子写回(主进程 schema 校验,坏数据拒写)。 */
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。

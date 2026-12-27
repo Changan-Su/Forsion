@@ -288,7 +288,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     uninstallPlugin: notSupported(() => translate('amxbridge.op.uninstallPlugin')),
     revealInFileManager: notSupported(() => translate('amxbridge.op.reveal')),
     hostCaps: { revealInFileManager: false, get batchReplace() { return strictRoot !== null } }, // 远端设备的文件管理器够不着:入口不渲染(G2-13)
-    readDatabase: (...args) => rpc(IPC.dbRead, args),
+    readDatabase: (pagePath, ref) => rpc(IPC.dbRead, [pagePath, ref]),
     writeDatabase: (dbPath, data) => rpc(IPC.dbWrite, [dbPath, data]),
     writeDatabaseCas: (dbPath, data, baseVersion) => rpc(IPC.dbWriteCas, [dbPath, data, baseVersion]),
     readDrawing: (pagePath, ref) => rpc(IPC.drawingRead, [pagePath, ref]),

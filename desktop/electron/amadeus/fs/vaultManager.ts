@@ -106,10 +106,6 @@ export class VaultManager {
     return this.root
   }
 
-  getRootGeneration(): number {
-    return this.rootGeneration
-  }
-
   setRoot(p: string | null): void {
     if (this.root !== p) {
       this.rootGeneration++
@@ -404,7 +400,7 @@ export class VaultManager {
   }
 
   /** Resolve an attachment ref (page-relative path OR bare basename) to an absolute path, vault-clamped. */
-  async resolveAttachment(pagePath: string, ref: string, lookup: 'indexed' | 'live' = 'indexed'): Promise<string | null> {
+  async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
     const root = this.requireRoot()
     // Standalone views and CAS rereads pass the resolved path twice. That is a file
     // identity, not a reference: take it literally, and never fall back to a
@@ -432,15 +428,7 @@ export class VaultManager {
         }
       }
     } else {
-      const generation = this.rootGeneration
-      // Paths used to rewrite references or remove files need a live first match.
-      if (lookup === 'indexed' && !this.migrationActive) {
-        const hit = await this.bareAttachments.find(root, key)
-        if (generation !== this.rootGeneration) return null
-        if (hit !== undefined) return hit && this.checkedAttachment(root, hit.abs)
-      }
-      const [found] = await this.resolveBareAttachments(new Set([key]))
-      return generation === this.rootGeneration ? found ?? null : null
+      return (await this.resolveBareAttachments(new Set([key])))[0] ?? null
     }
     return this.checkedAttachment(root, abs)
   }
