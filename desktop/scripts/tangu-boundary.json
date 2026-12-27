@@ -94,7 +94,8 @@
       "desktop/frontend/src/views/sessionMode.ts",
       "desktop/frontend/src/views/teamProfile.css",
       "desktop/frontend/src/views/teamProfileMessages.ts",
-      "desktop/frontend/src/views/teamProfileState.ts"
+      "desktop/frontend/src/views/teamProfileState.ts",
+      "desktop/frontend/src/views/useSessionHistory.ts"
     ]
   },
   "entries": [
