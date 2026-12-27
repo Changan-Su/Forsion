@@ -1,7 +1,8 @@
 import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { LocalPluginCheck } from './LocalPluginCheck'
 import { forsionPluginSource } from './PluginSettingsHost'
-import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
+import { dataFor, hostSites, legacyNotice, useHostUsage, watchSites } from '../amadeus/plugins/hostRuntime'
+import type { SiteRecord } from '../../../shared/pluginSites'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
 import { APP_VERSION } from '../changelog'
@@ -110,6 +111,11 @@ registerMessages({
   'settings.amadeusPlugins.caps': { zh: '这个插件可以：{list}', en: 'This plugin can: {list}' },
   // manifest network(2026-11-16+):ctx.net 只代请求这些域名;用户在启用前有权知道它会连到哪
   'settings.amadeusPlugins.network': { zh: '会访问：{domains}', en: 'Accesses: {domains}' },
+  'settings.amadeusPlugins.sites': { zh: '会访问你添加的网站，每个都会先问你。', en: 'It accesses websites you add, and asks you about each one first.' },
+  'settings.amadeusPlugins.sites.refused': { zh: '不允许', en: 'Not allowed' },
+  'settings.amadeusPlugins.sites.videos': { zh: '它的视频换了地址也允许', en: 'Its videos may come from any address' },
+  'settings.amadeusPlugins.sites.unreadable': { zh: '网站许可的记录读不出来。在能读出来之前，你添加的网站都不能访问。', en: 'The saved website permissions can’t be read. Until they can, websites you added can’t be accessed.' },
+  'settings.amadeusPlugins.sites.failed': { zh: '没改成，请再试一次。', en: 'That didn’t work. Try again.' },
   'settings.amadeusPlugins.internalsBadge': { zh: '使用内部接口', en: 'Uses internal APIs' },
   'settings.amadeusPlugins.internalsRawBadge': { zh: '直接操作内部', en: 'Works on internals directly' },
   'settings.amadeusPlugins.internalsHint': {
@@ -847,6 +853,38 @@ const ClipboardGrant: React.FC<{ t: (k: string) => string; p: AmadeusPlugin }> =
   )
 }
 
+/** 用户逐个答过的网站(electron/pluginSites/)。收回当场生效;这里只能收回或清掉旧答案,不能替用户允许。 */
+const SiteGrants: React.FC<{ t: T; p: AmadeusPlugin }> = ({ t, p }) => {
+  const bridge = hostSites()
+  const [sites, setSites] = useState<SiteRecord[] | 'unreadable' | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!bridge) return
+    let live = true
+    const read = (): void => { void bridge.list(p.id).then((r) => { if (live) setSites(r.ok ? r.value : 'unreadable') }).catch(() => { if (live) setSites('unreadable') }) }
+    read()
+    const off = watchSites((id) => { if (id === p.id) read() })
+    return () => { live = false; off() }
+  }, [bridge, p.id])
+  if (!bridge || sites === null) return null
+  const change = (s: SiteRecord): void => {
+    void bridge[s.state === 'allowed' ? 'revoke' : 'forget'](p.id, s.host).then((r) => setFailed(!r.ok)).catch(() => setFailed(true))
+  }
+  return (
+    <div data-plugin-sites className="plugin-sites">
+      <span>{t(sites === 'unreadable' ? 'settings.amadeusPlugins.sites.unreadable' : 'settings.amadeusPlugins.sites')}</span>
+      {Array.isArray(sites) && sites.map((s) => (
+        <div key={s.host} className="plugin-site" data-plugin-site={s.host} data-state={s.state}>
+          <span className="plugin-site-host">{s.host}</span>
+          {(s.state === 'refused' || s.videos) && <span className="plugin-site-note">{t(s.state === 'refused' ? 'settings.amadeusPlugins.sites.refused' : 'settings.amadeusPlugins.sites.videos')}</span>}
+          <button className="btn ghost sm" aria-label={`${t(s.state === 'allowed' ? 'settings.amadeusPlugins.desktopWindow.revoke' : 'settings.amadeusPlugins.desktopWindow.reset')} ${s.host}`} onClick={() => change(s)}>{t(s.state === 'allowed' ? 'settings.amadeusPlugins.desktopWindow.revoke' : 'settings.amadeusPlugins.desktopWindow.reset')}</button>
+        </div>
+      ))}
+      {failed && <span role="alert">{t('settings.amadeusPlugins.sites.failed')}</span>}
+    </div>
+  )
+}
+
 /** 桌面小窗的授权(2026-11-26):问过的答案 + 收回 / 下次再问。只在有主进程那座桥的桌面端出;收回 = 关掉它所有的小窗、下次再问。 */
 const DesktopWindowGrant: React.FC<{ t: (k: string) => string; p: AmadeusPlugin }> = ({ t, p }) => {
   const bridge = window.tangu?.desktopWindow
@@ -1156,6 +1194,7 @@ const PluginDetail: React.FC<{
           {t('settings.amadeusPlugins.network', { domains: p.network.join(t('common.listSep')) })}
         </div>
       )}
+      {p.userSites && <SiteGrants t={t} p={p} />}
       {/* 开发态说明:它**不是**隔离沙箱,用户有权在启用它之前知道这件事 */}
       {p.dev && (
         <div className="plugin-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' }}>

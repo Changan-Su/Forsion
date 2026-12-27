@@ -54,6 +54,8 @@ export interface InstalledPluginManifest {
   storeSources?: unknown
   /** ctx.net 能访问的主机名模式(2026-11-16+),见 shared/pluginNetwork.ts。 */
   network?: unknown
+  /** Only a literal `true` counts. */
+  userSites?: unknown
   /** 作者验过内部接口的 Forsion 次版本(2026-11-16+),见 ipc.ts 的 sanitizeInternalsVerified。只用于标注。 */
   internalsVerified?: unknown
 }
@@ -62,7 +64,7 @@ export interface InstalledPluginManifest {
  *  ⚠️ name / version / description 沿用桌面原有的宽松取值(`m.name || 目录名`),别在这里顺手收紧 —— 两端同时变。 */
 export type InstalledPluginFields = PluginExtensionFields & Pick<ExternalPluginSource,
   'name' | 'version' | 'description' | 'nameEn' | 'descriptionEn' | 'apiVersion' | 'minAppVersion' | 'requiresApp' | 'packageId'
-  | 'requiresPlugins' | 'extends' | 'overlay' | 'samples' | 'entitlement' | 'capabilities' | 'internalsVerified' | 'onboarding' | 'guide' | 'events' | 'fileExtensions' | 'isDesktopOnly' | 'syncData' | 'storeSources' | 'network'>
+  | 'requiresPlugins' | 'extends' | 'overlay' | 'samples' | 'entitlement' | 'capabilities' | 'internalsVerified' | 'onboarding' | 'guide' | 'events' | 'fileExtensions' | 'isDesktopOnly' | 'syncData' | 'storeSources' | 'network' | 'userSites'>
 
 /** manifest 的 extends → 原插件清单(只认 apiVersion 2;写成 1 的拓展由门禁拒,不当拓展)。解析不出任何一个 → undefined。 */
 export function extendsOf(m: { id?: unknown; apiVersion?: unknown; extends?: unknown }, id?: string): ExternalPluginSource['extends'] {
@@ -147,5 +149,6 @@ export function installedPluginFields(m: InstalledPluginManifest, dirName: strin
     syncData: m.syncData === true ? true : undefined,
     storeSources: storeSourcesOf(id ?? ((m as any).id as string | undefined) ?? dirName, m.storeSources),
     network: networkOf(m.network),
+    ...(m.userSites === true ? { userSites: true } : {}),
   }
 }

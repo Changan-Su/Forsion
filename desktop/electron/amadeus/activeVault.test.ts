@@ -15,6 +15,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({
   root: '', creds: {} as { cloudUrl?: string; token?: string },
@@ -269,7 +270,7 @@ describe('switching to a local vault clears activeVault; restore does not', () =
     const { registerIpc } = await import('./ipc')
     const { IPC } = await import('@amadeus-shared/ipc')
     const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
-    registerIpc(() => null)
+    registerIpc(() => true, () => null)
     const invoke = (ch: string, ...a: unknown[]) => env.handlers.get(ch)!({ sender: { id: 1 } }, ...a)
     await invoke(IPC.restoreVault)
     expect((await readCfg()).activeVault).toEqual(refOf('A')) // 启动回落不清
@@ -290,7 +291,7 @@ describe('switching to a local vault clears activeVault; restore does not', () =
     const { registerIpc } = await import('./ipc')
     const { IPC } = await import('@amadeus-shared/ipc')
     const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
-    registerIpc(() => null)
+    registerIpc(() => true, () => null)
     await env.handlers.get(IPC.switchVault)!({ sender: { id: 1 } }, local)
     expect('activeVault' in (await readCfg())).toBe(false)
     expect(env.sent.filter((s) => s.ch === ACTIVE_VAULT_IPC.changed)).toEqual([{ ch: ACTIVE_VAULT_IPC.changed, payload: { ref: null } }])
@@ -322,7 +323,7 @@ describe('any config write that changes lastVault drops activeVault in the same 
   it('the host’s own startup fallbacks rewrite lastVault but keep activeVault (contract: falling back does not clear)', async () => {
     const { registerIpc } = await import('./ipc')
     const { IPC } = await import('@amadeus-shared/ipc')
-    registerIpc(() => null)
+    registerIpc(() => true, () => null)
     const invoke = (ch: string, ...a: unknown[]) => env.handlers.get(ch)!({ sender: { id: 1 } }, ...a)
     // 没有 lastVault(迁移删掉了、或首启)→ 建默认库
     await fs.writeFile(cfgFile(), JSON.stringify({ activeVault: refOf('A') }))
@@ -339,7 +340,7 @@ describe('any config write that changes lastVault drops activeVault in the same 
     await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: unscopedCloudVaultDir(), localVault: local, activeVault: refOf('A') }))
     const { registerIpc } = await import('./ipc')
     const { IPC } = await import('@amadeus-shared/ipc')
-    registerIpc(() => null)
+    registerIpc(() => true, () => null)
     const restored = await env.handlers.get(IPC.restoreVault)!({ sender: { id: 1 } })
     expect(restored.root).toBe(local)
     expect((await readCfg()).lastVault).toBe(local)
@@ -789,20 +790,17 @@ describe('active-vault:migrate (on demand, from the main window)', () => {
     const before = await bytes()
     const t = await setup()
     t.capable()
-    const write = fs.writeFile.bind(fs)
-    const staged = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof fs.writeFile>) => {
-      await write(...args)
+    const staged = watchTempSync().mockImplementationOnce(() => {
       if (change === 'account') login('B')
       else {
         t.state.main!.emit('did-navigate')
         t.capable()
       }
-    }) as typeof fs.writeFile)
-    try {
-      await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
-      expect(await bytes()).toBe(before)
-      expect(t.broadcasts).toEqual([])
-    } finally { staged.mockRestore() }
+    })
+    await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
+    expect(staged).toHaveBeenCalledOnce()
+    expect(await bytes()).toBe(before)
+    expect(t.broadcasts).toEqual([])
   })
 })
 
@@ -931,7 +929,7 @@ describe('explicit legacy mirror selection', () => {
       : undefined
     await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, activeVault: refOf('A'), cloudAccounts }))
     const before = await bytes()
-    registerIpc(() => null)
+    registerIpc(() => true, () => null)
     const switchMirror = () => env.handlers.get(IPC.switchLegacyMirror)!({ sender: { id: 1 } })
     if (state === 'available') {
       await expect(switchMirror()).resolves.toMatchObject({ root: mirror, pages: ['Shared.md'] })
@@ -957,7 +955,7 @@ it('does not reattach the previous account’s parked mirror during credential f
   await fs.writeFile(path.join(local, 'Notes.md'), '# Notes')
   await fs.writeFile(path.join(mirror, 'Mirror.md'), '# Mirror')
   await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local }))
-  registerIpc(() => null)
+  registerIpc(() => true, () => null)
   const sender = { sender: { id: 1 } }
   await env.handlers.get(IPC.switchLegacyMirror)!(sender)
   await writeActiveVault(refOf('A'))
@@ -974,7 +972,7 @@ it('review 6 restores an explicit online selection without reviving a forgotten 
   const before = await bytes()
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  const runtime = registerIpc(() => null)
+  const runtime = registerIpc(() => true, () => null)
   const sender = { sender: { id: 1 } }
   await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toBeNull()
   await expect(env.handlers.get(IPC.restoreVault)!(sender)).resolves.toBeNull()
@@ -999,7 +997,7 @@ it('review 1 local host IPC allows a peer to flush then fences writes after its 
     drainLocalWrites: () => runtime.drainLocalWrites(),
   })
   host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
-  const runtime = registerIpc(() => null, null, undefined, undefined, host)
+  const runtime = registerIpc(() => true, () => null, null, undefined, undefined, host)
   await invoke(peer, IPC.restoreVault, true)
   const held = invoke(main, landing.stop, root)
   const { id } = peer.send.mock.lastCall![1]
@@ -1041,7 +1039,7 @@ it.each(['binding gone', 'round changed', 'double_engine', 'missing proof', 'ver
       scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: ref.vaultId, prefix: ref.prefix } }
     let bindings: unknown[] = [row]
     host.wrap('vaultsync:get', () => ({ ok: true, value: { mode: 'full', bindings } }))
-    const runtime = registerIpc(() => null, null, undefined, undefined, host)
+    const runtime = registerIpc(() => true, () => null, null, undefined, undefined, host)
     await invoke(IPC.restoreVault)
     const seal = await invoke(landing.seal, ref)
     if (state === 'binding gone') bindings = []

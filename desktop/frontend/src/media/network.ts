@@ -1,13 +1,19 @@
 import type { MediaFailure } from '@lcl/engine/media'
+import { MEDIA_SCHEME } from '../../../shared/pluginSites'
 
 export class MediaError extends Error {
   constructor(readonly reason: MediaFailure, readonly status = 0) { super(reason) }
 }
 
+/** URL.origin is "null" for a scheme of our own. */
+export const sourceOrigin = (url: URL): string => url.protocol === MEDIA_SCHEME + ':' ? url.protocol + '//' + url.host : url.origin
+
 export function streamRequest(origin: string, target: string, init: RequestInit) {
   let url: URL
   try { url = new URL(target) } catch { throw new MediaError('denied') }
-  if (url.origin !== origin || url.protocol !== 'https:' || url.username || url.password) throw new MediaError('denied')
+  // `forsion-media:` is our own read handle for a plugin's video (electron/pluginSites/media.ts). A playlist under it only
+  // names addresses under the same handle; the main process checks each one.
+  if (sourceOrigin(url) !== origin || !['https:', MEDIA_SCHEME + ':'].includes(url.protocol) || url.username || url.password) throw new MediaError('denied')
   return new Request(url.href, { ...init, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', mode: 'cors' })
 }
 

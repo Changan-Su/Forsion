@@ -979,9 +979,10 @@ export const remoteSyncNet = {
   dropboxAppKey: (d?: { appKey?: string }): string => dbxAppKey(d),
 }
 
-export function registerRemoteSync(): void {
+export function registerRemoteSync(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   legacyGate() // 尽早读持有状态:启动那一轮之前就要知道拦不拦
-  ipcMain.handle('remotesync:get', async () => {
+  ipcMain.handle('remotesync:get', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const cfg = await loadConfig()
     const rooted = await resolveLocalSyncRoot()
     return {
@@ -1000,14 +1001,25 @@ export function registerRemoteSync(): void {
     }
   })
   ipcMain.handle('remotesync:set', async (_e, patch: Partial<RemoteSyncConfig>) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const next = await saveConfig(patch ?? {})
     resetTimer(next)
     return next
   })
-  ipcMain.handle('remotesync:run', async (_e, opts?: { dryRun?: boolean; allowMassDelete?: boolean }) => runNow(opts))
-  ipcMain.handle('remotesync:rootStats', async () => rootStats())
-  ipcMain.handle('remotesync:adoptRemote', async (_e, label: string) => adoptRemote(typeof label === 'string' ? label : ''))
-  ipcMain.handle('remotesync:check', async () => {
+  ipcMain.handle('remotesync:run', async (_e, opts?: { dryRun?: boolean; allowMassDelete?: boolean }) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return runNow(opts)
+  })
+  ipcMain.handle('remotesync:rootStats', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return rootStats()
+  })
+  ipcMain.handle('remotesync:adoptRemote', async (_e, label: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return adoptRemote(typeof label === 'string' ? label : '')
+  })
+  ipcMain.handle('remotesync:check', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const cfg = await loadConfig()
     const built = await buildRemote(cfg)
     if ('error' in built) return { ok: false, error: built.error }
@@ -1021,6 +1033,7 @@ export function registerRemoteSync(): void {
   // Dropbox OAuth PKCE:start 开浏览器授权页(verifier 主进程暂存)。回环回调服务器起得来
   // 就自动回填授权码(mode:auto,结果经 remotesync:dropboxAuth 广播);起不来退回手贴(mode:manual)。
   ipcMain.handle('remotesync:dropboxAuthStart', async (_e, appKey: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     supersedeTargetAuth('dropbox') // 没开过新授权 = 什么都不做
     const custom = (appKey ?? '').trim()
     const key = custom || FORSION_DROPBOX_APP_KEY
@@ -1032,9 +1045,10 @@ export function registerRemoteSync(): void {
     await shell.openExternal(dropboxAuthUrl(key, challenge, auto ? { redirectUri: DBX_REDIRECT_URI, state } : {}))
     return { ok: true, mode: auto ? 'auto' : 'manual', redirectUri: DBX_REDIRECT_URI }
   })
-  ipcMain.handle('remotesync:dropboxAuthFinish', async (_e, _appKey: string, code: string) =>
-    finishDropboxAuth(code ?? ''),
-  )
+  ipcMain.handle('remotesync:dropboxAuthFinish', async (_e, _appKey: string, code: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return finishDropboxAuth(code ?? '')
+  })
 
   void loadConfig().then((cfg) => {
     resetTimer(cfg)

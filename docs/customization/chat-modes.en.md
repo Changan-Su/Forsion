@@ -128,6 +128,27 @@ ctx.tangu?.registerChatMode?.({
 
 Only modes declared by the engine plugin in your own package can be opened. `modeId` is the short id (`study`, not `plugin:…/study`). `draft` goes into the input box and is never sent; the user presses Enter. It never throws: when the mode is not available you get `{ ok: false, error }`.
 
+### A chat in your own view that only uses your mode: `ctx.tangu.mountChat(el, { mode })`
+
+Since 2026-12-27; check that `ctx.tangu.chatModeLock` is `true`. Older versions ignore `mode` and mount an ordinary chat with every tool, so use `startChatMode` there.
+
+```js
+if (ctx.tangu?.chatModeLock) {
+  const chat = ctx.tangu.mountChat(el, {
+    mode: 'study',                       // the short id, as in startChatMode
+    title: 'Study',
+    onSession: (sessionId) => show(sessionId), // each time a chat is attached: first time, retry, a new one
+  })
+  newButton.onclick = () => chat.renew() // start a new chat in place; the old one stays in the session list
+}
+```
+
+- The input box shows the mode's name and has no way to change mode, plan or start a team. If the mode's approval ceiling is `auto-edit`, clicking the name only offers the approval setting.
+- When the mode is not available, `ready` gives `{ ok: false, error: 'mode is not available' }` and the view shows the reason with a Retry button. It never becomes an ordinary chat.
+- One session is remembered per plugin, `folder` and `mode`, and resumed on the next mount.
+- After your plugin is updated, the old chat can be read but not continued. The mode button becomes "Mode updated · New chat" and does the same as `renew()`. For a plugin signed by Forsion it reads "Continue with the new version" and keeps the same chat; see "Declaration fingerprint".
+- When `renew()` fails it gives `{ ok: false, error }` and the old chat stays on screen.
+
 ## Video and pictures: `ctx.media`
 
 Available in desktop versions after 2.15.15, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.

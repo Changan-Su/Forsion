@@ -19,7 +19,7 @@ import { isHomeSession } from '../types'
 import * as api from '../services/backendService'
 import { accountStorageId, clearSessionBindings, connectionKey, focusName, focusRef, focusTarget, homeTarget, installEngineHost, knownTargets, nameOfRef, notifyAccountStorageChanged, refForSession, refreshDesktopRelay, restoreFocus, restoreSessionBindings, sameRef, setFocusTarget, targetForSession, targetKeyOf, HOME_REF, type TargetKey, type TargetRef } from '../services/engine/targets'
 import { healthOf, isRecoverable, isTerminal, noteHealth, probeTarget, resetHealth, useTargetHealth, waitReady } from '../services/engine/health'
-import { catalogFor, ensureCatalog, forgetCatalog, rememberCatalog } from '../services/engine/catalog'
+import { catalogFor, ensureCatalog, forgetCatalog, homeModelsRevision, invalidateHomeModels, rememberCatalog } from '../services/engine/catalog'
 import { unitHostProfile } from '../services/engine/hostFs'
 import '../services/engine/messages'
 import { testConnection } from '../services/agentRunService'
@@ -150,6 +150,9 @@ const connectKey = (c: { backendUrl: string; token: string }): string =>
 let lastEngineResyncAt = 0 // 凭据不同步时的引擎重启节流:401 持续不断也不许变成重启风暴
 // 本窗口是否已经连上过一次:connect 的「没选会话就兜底选第一条」只在冷启动那一次做。
 let connectedOnce = false
+// 首次连上之前,用户已经在空白新对话里打过字:那一次兜底不选会话,免得输入框在打字途中换成别的会话。只看有没有打字,不看草稿里有没有旧内容。
+let typedWhileStarting = false
+export function noteTypedWhileStarting(): void { typedWhileStarting = true }
 
 type ConnState = 'idle' | 'ok' | 'err'
 
@@ -484,12 +487,14 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     lastOkConnectKey = connectKey(c)
+    const modelsRevision = homeModelsRevision
+    const latestModels = () => latest() && (target.key !== 'home' || modelsRevision === homeModelsRevision)
     if (target.via === 'cloud' && !isDelegatedAdmin()) void probeTodoAdd()
     // 委托管理员只管 Agent:会话 / 项目 / 外部引擎 / 后台 Agent 配置 / 团队都在那台设备的白名单外 —— 不发,只拉 Agent 管理要的三份目录。
     if (isDelegatedAdmin()) {
       connectedOnce = true
       const key = focusKey()
-      void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+      void api.listModels(target).then((m) => { if (latestModels()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latestModels()) set({ modelsResp: null, modelsFailed: true }) })
       void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
       get().refreshAgents()
       // 委托管理员不取 authStatus:身份就此问完,主页按未登录照常读
@@ -503,8 +508,9 @@ export const useApp = create<AppState>((set, get) => ({
       // ⚠️ activeId 为 null 往往是**故意**的空白新对话(用户点了「新对话」/ 按 Space 分账给这个 Space 的
       //    起手,见 bootstrapEngine 的 planSpaceSwitch 订阅)。兜底选第一条只在本窗口首次连上时做 ——
       //    否则后端重启 / 登录变化 / 手动重连触发的 connect 会把这份空白顶成别的会话。
-      if (cur || !connectedOnce) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
+      if (cur || (!connectedOnce && !typedWhileStarting)) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
       connectedOnce = true
+      typedWhileStarting = false
     } catch (e: any) {
       get().toast(t('app.sessionListLoadFail', { e: e?.message || e }), true)
     }
@@ -512,7 +518,7 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshCloudProjects(c)
     // 后续三条列表也只认最新代:老 token 的 401 会把 modelsResp/skillsList 置空,盖掉新 token 刚拉到的
     const key = focusKey()
-    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+    void api.listModels(target).then((m) => { if (latestModels()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latestModels()) set({ modelsResp: null, modelsFailed: true }) })
     void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
     // 外部引擎(ACP)远端 deny-remote:unit 焦点不问(targetCaps.externalEngines = false)
     if (onUnit) set({ engines: [] })
@@ -585,6 +591,21 @@ export const useApp = create<AppState>((set, get) => ({
       }, BOOT_RETRY_MS)
     }
     window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
+    window.tangu?.onProvidersReloaded?.(() => {
+      if (!get().cfg.token) return
+      const revision = invalidateHomeModels()
+      const account = authGeneration
+      const connection = connectionKey(get().cfg)
+      const current = () => revision === homeModelsRevision && account === authGeneration &&
+        connection === connectionKey(get().cfg)
+      void api.listModels(homeTarget()).then(models => {
+        if (!current()) return
+        rememberCatalog('home', { models })
+        if (focusKey() === 'home') set({ modelsResp: models, modelsFailed: false })
+      }).catch(() => {
+        if (current() && focusKey() === 'home') set({ modelsFailed: true })
+      })
+    })
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
     window.tangu?.onBackendStatus?.((st) => {
@@ -688,6 +709,7 @@ export const useApp = create<AppState>((set, get) => ({
       const resetFeedback = event?.committed !== false
       if (resetFeedback) feedbackAsk++
       const generation = ++authGeneration
+      if (get().desktopMode === 'managed') invalidateHomeModels()
       ++connectGen
       connectionGenerations.clear()
       connectInflight = null

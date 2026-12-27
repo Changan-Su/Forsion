@@ -205,3 +205,29 @@ describe('appStore.boot:非 host(web/移动端)的首启引导', () => {
     } finally { PRODUCT.onboarding = previous }
   })
 })
+
+describe('首次连上时兜底选会话', () => {
+  beforeEach(() => {
+    vi.resetModules() // 「本窗口连上过没有」是模块级的:每条都要一个全新的窗口
+    testConnection.mockReset()
+    testConnection.mockResolvedValue({ ok: true, message: 'ok' })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it.each([
+    ['启动中没打字:新对话里有旧草稿也照旧选最近一条', false, 'recent'],
+    ['启动中打过字:留在空白新对话', true, null],
+  ])('%s', async (_name, typed, expected) => {
+    const store = await import('./appStore')
+    await import('../tangu/store/standalone')
+    const drafts = await import('../views/chat2/composerDrafts')
+    vi.stubGlobal('window', {}) // 模块都载完再给:有的模块见到 window 就要挂监听
+    drafts.setDraftField(drafts.NEW_CHAT_DRAFT, 'text', '上次留下的')
+    store.useApp.setState({ activeId: null, tr: (k: string) => k, toast: () => {}, refreshSessions: async () => [{ id: 'recent' }, { id: 'older' }] as any })
+    if (typed) store.noteTypedWhileStarting()
+    await store.useApp.getState().connect({ backendUrl: 'http://127.0.0.1:1', token: 'tok' } as any)
+    expect(store.useApp.getState().connState).toBe('ok')
+    expect(store.useApp.getState().activeId).toBe(expected)
+  }, 60_000)
+})

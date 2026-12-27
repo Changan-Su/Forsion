@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   editNotebook, isNotebookPath, loosePages, mergeNotebooks, newNotebookText, newPageFile,
-  notebookFolder, notebookName, notebookOfPage, notebookPagePath, readNotebook, withPages,
+  notebookFolder, notebookName, notebookOfPage, notebookPagePath, readNotebook, readNotebookView, withPages,
 } from './notebook'
 
 const f = (id: string): string => `${id}.excalidraw.md`
@@ -39,6 +39,13 @@ describe('reading', () => {
     }
     expect(readNotebook(book())).toEqual([])
   })
+  it('reads the optional view line without changing unreadable values', () => {
+    expect(readNotebookView(book('a'))).toBe('flip')
+    expect(readNotebookView('plain text')).toBeNull()
+    expect(readNotebookView(book('a').replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: vertical\n'))).toBe('vertical')
+    expect(readNotebookView(book('a').replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: "vertical"\n'))).toBe('vertical')
+    expect(readNotebookView(book('a').replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: sideways\n'))).toBe('flip')
+  })
 })
 
 describe('editing', () => {
@@ -66,10 +73,39 @@ expect(editNotebook(t, { op: 'remove', files: [f('a')] })).toBe(t.replace('![[a.
     expect(editNotebook(t, { op: 'insert', files: [f('n')], after: f('a') })).toBe(t.replace('|600]]\r\n', '|600]]\r\n![[n.excalidraw.md]]\r\n'))
     expect(editNotebook(t, { op: 'insert', files: [f('n')], after: null })).toBe(t.replace('第一章\r\n', '第一章\r\n![[n.excalidraw.md]]\r\n'))
   })
+  it('edits the first view line in place and keeps the rest byte-for-byte', () => {
+    const t = '\uFEFF---\r\nforsion-notebook: 1\r\nforsion-notebook-view: "vertical"\r\nunknown: keep\r\nforsion-notebook-view: flip\r\n---\r\n正文\r\n![[a.excalidraw.md]]\r\n'
+    const changed = editNotebook(t, { op: 'view', view: 'flip' })!
+    expect(changed).toBe(t.replace('"vertical"', '"flip"'))
+    expect(editNotebook(changed, { op: 'view', view: 'flip' })).toBe(changed)
+    expect(editNotebook(book('a'), { op: 'view', view: 'flip' })).toBe(book('a'))
+    const inserted = editNotebook(book('a'), { op: 'view', view: 'vertical' })!
+    expect(inserted).toBe('---\nforsion-notebook: 1\nforsion-notebook-view: vertical\n---\n\n![[a.excalidraw.md]]\n')
+    expect(editNotebook(inserted, { op: 'view', view: 'flip' })).toBe('---\nforsion-notebook: 1\nforsion-notebook-view: flip\n---\n\n![[a.excalidraw.md]]\n')
+    const crlf = '\uFEFF---\r\nforsion-notebook: 1\r\n---\r\n![[a.excalidraw.md]]\r\n'
+    expect(editNotebook(crlf, { op: 'view', view: 'vertical' })).toBe('\uFEFF---\r\nforsion-notebook: 1\r\nforsion-notebook-view: vertical\r\n---\r\n![[a.excalidraw.md]]\r\n')
+  })
+  it('keeps unknown frontmatter rows unchanged while inserting, removing and sorting pages', () => {
+    const t = '\uFEFF---\r\nforsion-notebook: 1\r\nforsion-notebook-view: vertical\r\ntags: [a]\r\ncustom: preserve\r\n---\r\n正文\r\n![[a.excalidraw.md]]\r\n![[b.excalidraw.md]]\r\n'
+    const head = '\uFEFF---\r\nforsion-notebook: 1\r\nforsion-notebook-view: vertical\r\ntags: [a]\r\ncustom: preserve\r\n---\r\n正文\r\n'
+    expect(editNotebook(t, { op: 'insert', files: [f('c')] })).toBe(`${head}![[a.excalidraw.md]]\r\n![[b.excalidraw.md]]\r\n![[c.excalidraw.md]]\r\n`)
+    expect(editNotebook(t, { op: 'remove', files: [f('a')] })).toBe(`${head}![[b.excalidraw.md]]\r\n`)
+    expect(editNotebook(t, { op: 'move', files: [f('b')], after: null })).toBe(`${head}![[b.excalidraw.md]]\r\n![[a.excalidraw.md]]\r\n`)
+  })
+  it('does not treat an indented view key as notebook metadata', () => {
+    const t = '---\nforsion-notebook: 1\n  forsion-notebook-view: vertical\n---\n\n![[a.excalidraw.md]]\n'
+    expect(readNotebookView(t)).toBe('flip')
+    expect(editNotebook(t, { op: 'view', view: 'vertical' })).toBe('---\nforsion-notebook: 1\nforsion-notebook-view: vertical\n  forsion-notebook-view: vertical\n---\n\n![[a.excalidraw.md]]\n')
+  })
 })
 
 describe('merging two devices', () => {
   const base = book('a', 'b', 'c')
+  const notebook = (view: string | null, body = '', pages = ['a']): string => {
+    let text = newNotebookText(pages.map(f))
+    if (body) text = text.replace('---\n\n', `---\n${body}\n`)
+    return view ? text.replace('forsion-notebook: 1\n', `forsion-notebook: 1\n${view}\n`) : text
+  }
   it('keeps the pages both sides added at the same spot', () => {
     expect(ids(mergeNotebooks(book('a', 'b', 'c', 'x'), base, book('a', 'b', 'c', 'y')))).toBe('a b c y x')
     expect(ids(mergeNotebooks(book('a', 'x', 'b', 'c'), base, book('a', 'b', 'y', 'c')))).toBe('a x b y c')
@@ -84,16 +120,59 @@ describe('merging two devices', () => {
   })
   it('text around the pages: one side wins only if the other left it alone', () => {
     const note = (t: string, s: string): string => t.replace('---\n\n', `---\n${s}\n`)
-    expect(mergeNotebooks(note(book('a'), '我的'), book('a'), book('a', 'y'))).toContain('我的')
+    expect(mergeNotebooks(note(book('a'), '我的'), book('a'), book('a', 'y'))).toBe(note(book('a', 'y'), '我的'))
     expect(ids(mergeNotebooks(book('a', 'x'), book('a'), note(book('a'), '他的')))).toBe('a x')
     expect(mergeNotebooks(note(book('a'), '我的'), book('a'), note(book('a'), '他的'))).toBeNull()
+  })
+  it('merges the exact first view line, including quotes, comments and unknown values', () => {
+    const common = notebook(null, 'base')
+    const ours = notebook('forsion-notebook-view: "vertical" # keep', 'base')
+    const theirs = notebook(null, 'changed')
+    expect(mergeNotebooks(ours, common, theirs)).toBe(notebook('forsion-notebook-view: "vertical" # keep', 'changed'))
+    const grid = notebook('forsion-notebook-view: grid # future', 'base')
+    expect(mergeNotebooks(grid, common, theirs)).toBe(notebook('forsion-notebook-view: grid # future', 'changed'))
+  })
+  it('keeps a deletion, chooses ours for different changes, and handles no base', () => {
+    const baseLine = notebook('forsion-notebook-view: "vertical" # base')
+    expect(mergeNotebooks(notebook(null), baseLine, baseLine)).toBe(notebook(null))
+    const differentBase = notebook('forsion-notebook-view: flip # base')
+    const ours = notebook('forsion-notebook-view: vertical # ours')
+    const theirs = notebook('forsion-notebook-view: grid # theirs')
+    expect(mergeNotebooks(ours, differentBase, theirs)).toBe(ours)
+    const only = notebook('forsion-notebook-view: grid # only')
+    expect(mergeNotebooks(only, null, notebook(null))).toBe(only)
+    expect(mergeNotebooks(notebook(null), null, only)).toBe(only)
+    expect(mergeNotebooks(ours, null, theirs)).toBe(ours)
+    const indented = notebook(null, 'base').replace('forsion-notebook: 1\n', 'forsion-notebook: 1\n  forsion-notebook-view: vertical\n')
+    expect(readNotebookView(indented)).toBe('flip')
+    expect(mergeNotebooks(indented, notebook(null, 'base'), notebook(null, 'changed'))).toBeNull()
+  })
+  it('is stable when merged again and converges after opposite syncs', () => {
+    const common = notebook(null, 'base')
+    const ours = notebook('forsion-notebook-view: vertical # ours', 'base')
+    const theirs = notebook(null, 'changed')
+    const merged = mergeNotebooks(ours, common, theirs)!
+    expect(merged).toBe(notebook('forsion-notebook-view: vertical # ours', 'changed'))
+    expect(mergeNotebooks(merged, common, ours)).toBe(merged)
+    expect(mergeNotebooks(merged, common, theirs)).toBe(merged)
+    const left = mergeNotebooks(ours, common, theirs)!
+    const right = mergeNotebooks(theirs, common, ours)!
+    expect(left).toBe(right)
+    expect(mergeNotebooks(left, left, right)).toBe(mergeNotebooks(right, right, left))
+  })
+  it('keeps one explicit view line when there is no base', () => {
+    const ours = book('a').replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: flip\n')
+    const theirs = editNotebook(book('a'), { op: 'view', view: 'vertical' })!
+    expect(readNotebookView(mergeNotebooks(ours, null, book('a'))!)).toBe('flip')
+    expect(readNotebookView(mergeNotebooks(book('a'), null, theirs)!)).toBe('vertical')
+    expect(readNotebookView(mergeNotebooks(ours, null, theirs)!)).toBe('flip')
   })
   it('never loses a page that either side added, for random edits', () => {
     let seed = 7
     const rnd = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
     for (let round = 0; round < 400; round++) {
       const start = Array.from({ length: rnd(6) }, (_, i) => `p${i}`)
-      const side = (tag: string): { text: string; added: string[] } => {
+      const side = (tag: string): { text: string; added: string[]; view: { present: boolean; value: string } } => {
         let text = book(...start)
         const added: string[] = []
         for (let i = 0; i < 4; i++) {
@@ -104,14 +183,19 @@ describe('merging two devices', () => {
           else if (kind === 1 && some && /^p/.test(some)) text = editNotebook(text, { op: 'remove', files: [some] })!
           else if (some) text = editNotebook(text, { op: 'move', files: [some], after: rnd(2) ? null : undefined })!
         }
-        return { text, added }
+        if (rnd(3) === 0) text = editNotebook(text, { op: 'view', view: 'vertical' })!
+        else if (rnd(3) === 0) text = editNotebook(text, { op: 'view', view: 'flip' })!
+        return { text, added, view: { present: /(?:^|\n)forsion-notebook-view\s*:/.test(text), value: readNotebookView(text)! } }
       }
       const [x, y] = [side('x'), side('y')]
-      const merged = readNotebook(mergeNotebooks(x.text, book(...start), y.text)!)!
-      for (const id of [...x.added, ...y.added]) expect(merged).toContain(f(id))
+      const mergedText = mergeNotebooks(x.text, book(...start), y.text)!
+      const merged = readNotebook(mergedText)!
+      for (const id of [...x.added, ...y.added]) expect(merged.includes(f(id))).toBe(true)
       expect(new Set(merged).size).toBe(merged.length)
       const [px, py] = [readNotebook(x.text)!, readNotebook(y.text)!]
       for (const id of start.map(f)) expect(merged.includes(id)).toBe(px.includes(id) && py.includes(id))
+      const expectedView = x.view.present && !y.view.present ? x.view : !x.view.present && y.view.present ? y.view : x.view
+      expect({ present: /(?:^|\n)forsion-notebook-view\s*:/.test(mergedText), value: readNotebookView(mergedText)! }).toEqual(expectedView)
     }
   })
 })

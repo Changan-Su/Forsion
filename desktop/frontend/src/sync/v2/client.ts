@@ -14,13 +14,14 @@ import {
   type BindingScope, type BindingView, type Cadence, type CadenceSetting, type HeldAction, type HeldRef, type HumanAction, type HumanRecoveryArgs, type HumanRecoveryResult, type RecoveryEventView, type ResolveNameResult,
   type RemoteDirHolder, type VaultSyncApplyArgs, type VaultSyncGet, type VaultSyncPreview, type VaultSyncPreviewArgs, type VaultSyncResolveAllResult, type VaultSyncStatus,
   type CreateArgs, type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindArgs, type UnbindOk,
+  type DecideAction, type DecideApplyOk, type DecideListOk, type DecideTarget, type FollowBlock,
   type ShareTargetRequest, type ShareTargetResult,
 } from './types'
 
 /** 第 4 步失败时引擎另带的字段(逐个核类型,不对就丢):
  *  already_local → root(这台那份)/ bindingId;insufficient_space → bytes / freeBytes;name_exists → libraryId;
  *  already_bound → bindingId;unbind 的 pending → pending / held / failures。 */
-export interface VsFailDetail { root?: string; bindingId?: string; libraryId?: string; bytes?: number; freeBytes?: number; pending?: number; held?: number; failures?: number }
+export interface VsFailDetail { root?: string; bindingId?: string; libraryId?: string; bytes?: number; freeBytes?: number; pending?: number; held?: number; failures?: number; followBlock?: FollowBlock }
 /** inUseBy:remote_dir_in_use 时引擎带上的「谁占着这个远端目录」(契约 E-17),界面要写出库名。 */
 export type VsResult<T> = { ok: true; value: T } | { ok: false; error: string; inUseBy?: RemoteDirHolder; uncovered?: string[] | 'all'; detail?: VsFailDetail }
 
@@ -37,9 +38,10 @@ function invoker(): Invoke | null {
 }
 
 /** value 里还藏着失败的通道(内层)。 */
-const SOFT_FAIL = new Set<string>([CH.resolveAll, CH.preview, CH.recoveryRestore, CH.deletesConfirm, CH.deletesAbandon, CH.apply, CH.setScope, CH.setTarget, CH.renameAnswer, CH.resolve, CH.setEnabled, CH.choose, CH.takeoverRevert, CH.dismissCard,
+const SOFT_FAIL = new Set<string>([CH.resolveAll, CH.preview, CH.recoveryRestore, CH.deletesConfirm, CH.deletesAbandon, CH.decideList, CH.decideApply, CH.apply, CH.setScope, CH.setTarget, CH.renameAnswer, CH.resolve, CH.setEnabled, CH.choose, CH.takeoverRevert, CH.dismissCard,
   CH.libraries, CH.openOnline, CH.downloadCheck, CH.download, CH.create, CH.unbind])
 
+const FOLLOW_BLOCKS = new Set<FollowBlock>(['target_taken', 'target_excluded', 'target_unready', 'scope_locked', 'server_old'])
 const str = (x: unknown): string | undefined => (typeof x === 'string' && x ? x : undefined)
 const bytesOf = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : undefined)
 const countOf = (x: unknown): number | undefined => (typeof x === 'number' && Number.isInteger(x) && x >= 0 ? x : undefined)
@@ -58,6 +60,7 @@ function detailOf(x: unknown): VsFailDetail | undefined {
   if (pending !== undefined) d.pending = pending
   if (held !== undefined) d.held = held
   if (failures !== undefined) d.failures = failures
+  if (o.error === 'not_available' && FOLLOW_BLOCKS.has(o.reason as FollowBlock)) d.followBlock = o.reason as FollowBlock
   return Object.keys(d).length ? d : undefined
 }
 
@@ -126,6 +129,9 @@ export const vaultSync = {
   resolveAll: (bindingId: string, action: HeldAction, token: string) => call<VaultSyncResolveAllResult>(CH.resolveAll, { bindingId, action, token }),
   deletesConfirm: (bindingId: string, token: string) => call<void>(CH.deletesConfirm, { bindingId, token }),
   deletesAbandon: (bindingId: string, token: string) => call<void>(CH.deletesAbandon, { bindingId, token }),
+  decideList: (args: { bindingId: string; target: DecideTarget; token: string; offset?: number; limit?: number }) => call<DecideListOk>(CH.decideList, args),
+  /** 会删东西的动作必须带 deletes(界面写给用户看的那个数)。 */
+  decideApply: (args: { bindingId: string; target: DecideTarget; action: DecideAction; token: string; deletes?: number }) => call<DecideApplyOk>(CH.decideApply, args),
   /** newVault 回 { next: 'preview' }:界面接着用 { kind: 'create' } 预演、出汇总卡(apply 时才建新库)。 */
   renameAnswer: (bindingId: string, choice: 'renameCloud' | 'newVault' | 'pause') => call<{ next?: 'preview' } | void>(CH.renameAnswer, { bindingId, choice }),
   choose: (bindingId: string, choice: 'primary' | 'backup' | 'off') => call<void>(CH.choose, { bindingId, choice }),

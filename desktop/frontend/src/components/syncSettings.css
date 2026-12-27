@@ -189,3 +189,63 @@
  * 全局 .settings-switch:disabled 只换光标,不压暗就和旁边能点的智库开关一模一样。只管在等:保存中的短暂禁用不闪。
  * 透明度同设置行的 .is-disabled。 */
 .ssync-human[data-ssync-human='waiting'] .settings-switch:disabled { opacity: .48; }
+
+/* ── 移走 / 找不到 / 云端没有的文件(sync/v2/DecideReview.tsx)── */
+.ssync-dc-box {
+  margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--overlay-light);
+  font-size: var(--ui-font-meta); line-height: 1.5; color: var(--text-light); animation: fade-up var(--duration-base) var(--ease-surface);
+}
+.ssync-dc-box b { color: var(--text); font-weight: 500; }
+.ssync-dc-head { display: flex; align-items: baseline; gap: 8px; }
+.ssync-dc-head > b, .ssync-dc-ask > b { font-size: var(--ui-font-body); font-weight: 600; }
+.ssync-dc-head > .ssync-link { flex: none; }
+.ssync-dc-path { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 3px 0 2px; color: var(--text); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.ssync-dc-path > span { min-width: 0; }
+.ssync-dc-path > i { font-style: normal; color: var(--text-faint); }
+.ssync-dc-why { color: var(--text-faint); }
+.ssync-dc-opts { margin-top: 8px; }
+.ssync-dc-count { padding-bottom: 5px; }
+.ssync-dc-count:empty { display: none; }
+.ssync-dc-opt { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-top: var(--border-width) solid var(--border); }
+.ssync-dc-opt:last-child { padding-bottom: 0; }
+.ssync-dc-opt > div { flex: 1; min-width: 0; }
+.ssync-dc-opt b { display: block; }
+.ssync-dc-opt[data-off] b { color: var(--text-faint); }
+.ssync-dc-opt > .btn { flex: none; min-width: 92px; justify-content: center; }
+.ssync-dc-fx { display: flex; flex-wrap: wrap; gap: 0 14px; color: var(--text-faint); }
+.ssync-dc-fx em { margin-right: 5px; font-style: normal; color: var(--text-light); }
+.ssync-dc-hot { color: var(--danger); }
+.ssync-dc-files + .ssync-dc-why { margin-top: 5px; }
+.ssync-dc-sub { margin-top: 8px; padding-top: 9px; border-top: var(--border-width) solid var(--border); }
+.ssync-dc-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.ssync-dc-files { margin-top: 5px; }
+.ssync-dc-row { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 24px; color: var(--text); }
+.ssync-dc-row > svg { flex: none; }
+.ssync-dc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssync-dc-occ { flex: none; margin-left: auto; color: var(--warning); }
+.ssync-dc-n { margin-left: auto; color: var(--text-faint); }
+.ssync-dc-folder { padding: 0; border: 0; border-radius: var(--radius-xs); background: none; font: inherit; text-align: left; cursor: pointer; }
+.ssync-dc-folder:hover { background: var(--overlay-light); }
+.ssync-dc-sub-rows { padding-left: 21px; }
+.ssync-dc-find { display: flex; align-items: center; gap: 6px; height: 28px; margin-top: 8px; padding: 0 9px; border-radius: var(--radius-sm); background: var(--overlay-medium); color: var(--text-faint); }
+.ssync-dc-find > svg { flex: none; }
+.ssync-dc-find > input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; box-shadow: none; color: var(--text); font: inherit; }
+.ssync-dc-find:focus-within { box-shadow: 0 0 0 1px var(--accent-line); }
+/* 名单可能有几千条:出了可视区的行不排版 */
+.ssync-dc-list { max-height: 226px; margin-top: 4px; overflow: auto; }
+.ssync-dc-list .ssync-dc-row { content-visibility: auto; contain-intrinsic-height: 24px; }
+.ssync-dc-in { animation: fade-up var(--duration-fast) var(--ease-surface); }
+.ssync-dc-ask { padding-top: 9px; border-top: var(--border-width) solid var(--border); }
+.ssync-dc-ask > b { display: block; }
+.ssync-dc-ask > .ssync-dc-acts { justify-content: flex-end; }
+.ssync-dc-parked { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.ssync-dc-parked > div { min-width: 0; }
+.ssync-dc-parked > button { flex: none; }
+.ssync-dc-work > .ssync-dc-bar { position: relative; height: 4px; margin: 5px 0 2px; overflow: hidden; border-radius: var(--radius-pill); background: var(--overlay-medium); }
+.ssync-dc-bar > span { position: absolute; inset: 0; border-radius: inherit; background: var(--accent-ink); transform-origin: left center; transform: scaleX(var(--dc-p, 0)); transition: transform var(--duration-slow) var(--ease-calm); }
+.ssync-dc-fail { padding-bottom: 7px; color: var(--danger); overflow-wrap: anywhere; }
+.ssync-page[data-narrow] .ssync-dc-opt { flex-wrap: wrap; gap: 6px 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .ssync-dc-box, .ssync-dc-in { animation: none; }
+  .ssync-dc-bar > span { transition: none; }
+}
