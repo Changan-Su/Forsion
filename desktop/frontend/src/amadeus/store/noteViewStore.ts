@@ -23,6 +23,8 @@ interface NoteViewState {
   refresh(folder: string): Promise<void>
   /** 改一格属性:乐观更新本地 + 防抖写笔记 frontmatter。 */
   setProp(folder: string, notePath: string, key: string, value: CellValue | undefined, type: ColumnType): void
+  /** 同 setProp,值是 frontmatter 原值(undefined = 删键)。撤销走这里:经格子值折算一遍写不回「12 天」这样的原文。 */
+  writeProp(folder: string, notePath: string, key: string, fmVal: unknown): void
   /** 列改名 = 跨该文件夹所有笔记重写 frontmatter 键(旧键删、新键置)。 */
   renameProp(folder: string, oldKey: string, newKey: string): Promise<void>
   /** 新行 = 在文件夹里建一篇「未命名」笔记;返回其 vault 相对路径。 */
@@ -153,10 +155,13 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   },
 
   setProp(folder, notePath, key, value, type) {
+    get().writeProp(folder, notePath, key, cellToFmValue(value, type))
+  },
+
+  writeProp(folder, notePath, key, fmVal) {
     const root = usePageStore.getState().vaultRoot
     if (!root) return
     watchVaultScope()
-    const fmVal = cellToFmValue(value, type)
     const write = amadeus.setPageFrontmatter.bind(amadeus)
     set((s) => {
       const fv = s.folders[folder]

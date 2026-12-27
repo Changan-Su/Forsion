@@ -69,7 +69,9 @@ import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseT
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
 import { useDbStore } from '../../store/dbStore'
-import { mutateWithUndo } from '../../store/dbUndo'
+import { mutateWithUndo, undoGroup } from '../../store/dbUndo'
+import { mutateLinked, renameNoteKey, setNoteCell } from './undoableEdits'
+import { handleUndoKey, keepFocus, useDbUndoKeys, withUndoToast } from './dbUndoKeys'
 import { renameDb } from '../../lib/dbFileOps'
 import { useNoteViewStore } from '../../store/noteViewStore'
 import { usePageStore, useScopedPageStore } from '../../store/pageStore'
@@ -811,7 +813,12 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (isNoteView) void useNoteViewStore.getState().load(noteFolder as string)
   }, [isNoteView, noteFolder])
 
-  const m = (fn: (d: DbFile) => DbFile): void => {
+  /** 撤销记在哪张表名下;改动不落盘的挂法没有撤销。 */
+  const undoRef = localMode || compact ? undefined : dbRef
+  useDbUndoKeys(tableRef, undoRef)
+  /** record = false:不进撤销(正文有编辑器自己的撤销;换数据来源不是改表)。 */
+  const m = (fn: (d: DbFile) => DbFile, { record = true } = {}): void => {
+    const write = (next: (d: DbFile) => DbFile): void => { if (record) mutateWithUndo(dbRef, next); else useDbStore.getState().mutate(dbRef, next) }
     if (compact) return
     if (localMode) { setLocal(fn); return } // 内存源 / 只读挂载:视图态写本地,永不落盘
     if (draftMode) {
@@ -822,11 +829,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       setDraftViews((prev) => viewsOf(fn({ ...dbProp, views: prev })).map((v) => localView(dbProp, v)))
       const half = fileHalf(fn, ownViews)
       // 只动了视图就别排队:mutate 无条件进重放队列,空改动会在冲突后变成一次多余的写。
-      if (half(dbProp) !== dbProp) mutateWithUndo(dbRef, (d) => keepNewColumnsOut(d, half(d)))
+      if (half(dbProp) !== dbProp) write((d) => keepNewColumnsOut(d, half(d)))
       return
     }
     const next = (d: DbFile): DbFile => keepNewColumnsOut(d, fn(d))
-    mutateWithUndo(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
+    write(opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
   }
   const dbPath = useDbStore((s) => (memory ? undefined : s.entries[dbRef]?.path)) ?? dbRef // 规范文件路径(= 日历成员键 / openDb 用)
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
@@ -1010,9 +1017,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const mutateBackLinks = (col: DbColumn, fn: (target: DbFile) => DbRow[] | null): void => {
     if (readOnly || memory) return // ⚠️ 它**不经 m**,直调 store 写的还是**另一张表** —— 必须自己带闸
     const ref = col.refDb as string
-    void useDbStore.getState().load(ref, ref).then(() => {
-      useDbStore.getState().mutate(ref, (t) => { const rows = fn(t); return rows ? { ...t, rows } : t })
-    })
+    mutateLinked(ref, dbRef, (t) => { const rows = fn(t); return rows ? { ...t, rows } : t })
   }
   const editBackLink = (col: DbColumn, rowId: string, targetRowId: string, add: boolean): void =>
     mutateBackLinks(col, (t) => backLinkEdit(t, col.lookupBackCol as string, rowId, targetRowId, add))
@@ -1040,7 +1045,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         if (v != null && String(v).trim()) void nv().renameNote(noteFolder as string, rowId, String(v))
         return
       }
-      nv().setProp(noteFolder as string, rowId, colId, v, resolveBaseType(col?.type ?? 'text'))
+      setNoteCell(dbRef, noteFolder as string, rowId, colId, v, resolveBaseType(col?.type ?? 'text'))
       return
     }
     m((d) => ({
@@ -1100,7 +1105,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     }
     // 同文件内的自引用(本表 rowlink 指回本表)顺手摘掉;跨文件悬空刻意不级联(见 rowLink.dropSelfRefs)。
     // 在回调内按 d 算(CAS 重放语义),不用渲染期闭包的 rows。
-    m((d) => dropSelfRefs({ ...d, rows: d.rows.filter((r) => r.id !== rowId) }, rowId, [dbPath, dbRef]))
+    withUndoToast(undoRef, t('dbundo.rowDeleted'), () => m((d) => dropSelfRefs({ ...d, rows: d.rows.filter((r) => r.id !== rowId) }, rowId, [dbPath, dbRef])))
+    keepFocus(tableRef.current)
   }
   const addCol = (): void => {
     if (readOnly) return
@@ -1138,8 +1144,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (readOnly) return
     if (isNoteView && col.type !== 'page' && name !== col.id) {
       if (db.columns.some((c) => c.id === name)) return // 目标键已是某列,避免撞键覆盖 + 重复列 id
-      void nv().renameProp(noteFolder as string, col.id, name)
-      m((d) => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name, name) }))
+      undoGroup(dbRef, undefined, () => {
+        m((d) => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name, name) }))
+        renameNoteKey(dbRef, noteFolder as string, col.id, name)
+      })
     } else {
       m(d => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name) }))
     }
@@ -1192,7 +1200,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const delCol = (colId: string): void => {
     if (readOnly) return
     if (isIdentity(colId)) return // 首列(Name)不可删除
-    m((d) => ({
+    const gone = db.columns.find((c) => c.id === colId)?.name ?? ''
+    withUndoToast(undoRef, t('dbundo.colDeleted', { name: gone }), () => m((d) => ({
       ...d,
       columns: detachLookups(d.columns.filter((c) => c.id !== colId), colId), // 删的是关联列 → 沿它取值的 lookup 待重新配置
       rows: d.rows.map((r) => {
@@ -1201,7 +1210,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         delete cells[colId]
         return { ...r, cells }
       }),
-    }))
+    })))
+    keepFocus(tableRef.current)
   }
   const createOption = (colId: string, label: string): void => {
     if (readOnly) return
@@ -1300,7 +1310,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const setFolder = async (folder: string): Promise<void> => {
     if (readOnly) return
     const props = await amadeus.listPageProps(folder)
-    m((d) => ({ ...d, source: { folder }, columns: deriveColumns(d.columns, props.map((p) => p.fm)) }))
+    m((d) => ({ ...d, source: { folder }, columns: deriveColumns(d.columns, props.map((p) => p.fm)) }), { record: false })
     void nv().refresh(folder)
     setPop(null)
   }
@@ -2421,11 +2431,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           onPrevious={rows.findIndex((r) => r.id === popRow.id) > 0 ? () => setPop({ ...pop, rowId: rows[rows.findIndex((r) => r.id === popRow.id) - 1].id }) : undefined}
           onNext={rows.findIndex((r) => r.id === popRow.id) >= 0 && rows.findIndex((r) => r.id === popRow.id) < rows.length - 1 ? () => setPop({ ...pop, rowId: rows[rows.findIndex((r) => r.id === popRow.id) + 1].id }) : undefined}
           body={isNoteView ? undefined : popRow.body}
-          onBodyChange={isNoteView || readOnly ? undefined : (body) => m((d) => ({ ...d, version: Math.max(d.version, 2), rows: d.rows.map((r) => r.id === popRow.id ? { ...r, body } : r) }))}
+          onBodyChange={isNoteView || readOnly ? undefined : (body) => m((d) => ({ ...d, version: Math.max(d.version, 2), rows: d.rows.map((r) => r.id === popRow.id ? { ...r, body } : r) }), { record: false })}
           readOnly={readOnly}
           linkSource={vault && !readOnly && !memory ? dbPath : undefined}
         >
-          <RowEditor key={popRow.id}
+          <RowEditor key={popRow.id} onUndoKey={undoRef === undefined ? undefined : (e) => { handleUndoKey(e, undoRef) }}
             db={db} row={popRow} pagePath={pagePath} env={cellEnv} setCell={setCell}
             createOption={createOption} setOptionColor={setOptionColor} readOnly={readOnly} titleColId={peekTitleCol}
             onDelete={() => { delRow(popRow.id); setPop(null) }}
@@ -4187,7 +4197,7 @@ function FilterRowsEditor({ filters, mode, columns, kindOf, targetOf, onChange, 
 }
 
 /** 行详情编辑:全列纵排,复用表格同款 Cell(看板/日历/画廊点卡即编辑);select 选项开嵌套弹层。 */
-function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, readOnly, titleColId, onDelete }: {
+function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, readOnly, titleColId, onDelete, onUndoKey }: {
   db: DbFile
   row: DbRow
   pagePath: string
@@ -4201,6 +4211,8 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
    *  仍是 roweditor 里的一格(data-db-cell 照旧),Tab / 方向键从标题走到下一个属性。 */
   titleColId?: string
   onDelete: () => void
+  /** 记录页在表格 DOM 外面,撤销键自己接。 */
+  onUndoKey?: (e: KeyboardEvent) => void
 }) {
   const { t } = useI18n()
   const [opt, setOpt] = useState<{ colId: string; x: number; y: number; anchorTop: number } | null>(null)
@@ -4208,7 +4220,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
   const titleCol = titleColId ? db.columns.find((c) => c.id === titleColId) : undefined
   const cols = titleCol ? [titleCol, ...db.columns.filter((c) => c !== titleCol)] : db.columns
   return (
-    <div className="amx-db-roweditor">
+    <div className="amx-db-roweditor" onKeyDown={onUndoKey && ((e) => onUndoKey(e.nativeEvent))}>
       {cols.map((col) => (
         <div key={col.id} className={col === titleCol ? 'amx-db-rowed-field amx-db-rowed-title' : 'amx-db-rowed-field'} data-coltype={resolveBaseType(col.type)}
           {...(col === titleCol ? { role: 'heading', 'aria-level': 1 } : {})}>
