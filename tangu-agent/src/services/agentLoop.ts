@@ -59,7 +59,7 @@ import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabili
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
-import { publish, drain, cleanup, subscribe } from './eventBus.js';
+import { publish, drain, drainLocalEvents, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
 import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
 import { documentRevisionProvider, hostExecProvider, resolvePath } from '../tools/hostExec.js';
@@ -1666,8 +1666,7 @@ export async function drainRunsForExit(timeoutMs: number, reason?: InterruptReas
     }
   }
   abortAllRuns();
-  const tasks = [...runTasks.values()];
-  if (!tasks.length) return;
+  const tasks = [...runTasks.values(), drainLocalEvents()];
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([Promise.allSettled(tasks), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]);
   if (timer) clearTimeout(timer);

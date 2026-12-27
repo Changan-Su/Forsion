@@ -41,6 +41,17 @@ export function sanitize(v: any): any {
   return v;
 }
 
+// 每个连接只保留一条事件写入语句，避免常驻带动态条件的查询。
+const eventInserts = new WeakMap<Database.Database, Database.Statement>();
+export function prepareSqliteStatement(db: Database.Database, sql: string): Database.Statement {
+  if (!sql.startsWith('INSERT INTO agent_run_events ')) return db.prepare(sql);
+  const insert = eventInserts.get(db);
+  if (insert?.source === sql) return insert;
+  const stmt = db.prepare(sql);
+  eventInserts.set(db, stmt);
+  return stmt;
+}
+
 export function createSqliteHost(cfg: SqliteHostConfig): { host: HostServices; db: Database.Database } {
   const persistent = cfg.dataDir && cfg.dataDir !== 'memory';
   if (persistent) mkdirSync(dirname(cfg.dataDir as string), { recursive: true });
@@ -61,7 +72,7 @@ export function createSqliteHost(cfg: SqliteHostConfig): { host: HostServices; d
   const host: HostServices = {
     query: async <T = any>(sql: string, params?: any[]): Promise<T> => {
       const clean = (params ?? []).map(sanitize);
-      const stmt = db.prepare(sql);
+      const stmt = prepareSqliteStatement(db, sql);
       // 返回行的语句(SELECT / RETURNING)用 .all();写语句 .run() 后回空数组
       // (core 各处把非 SELECT 的 query 结果当行数组用,空数组即可)。
       if (stmt.reader) return stmt.all(...clean) as unknown as T;
@@ -70,7 +81,7 @@ export function createSqliteHost(cfg: SqliteHostConfig): { host: HostServices; d
     },
     transactionSync: <T>(fn: (run: (sql: string, params?: any[]) => any[]) => T): T => {
       const run = (sql: string, params?: any[]): any[] => {
-        const stmt = db.prepare(sql);
+        const stmt = prepareSqliteStatement(db, sql);
         const clean = (params ?? []).map(sanitize);
         if (stmt.reader) return stmt.all(...clean) as any[];
         stmt.run(...clean);

@@ -1,5 +1,6 @@
 /** 会话的批量清理(删 Agent / 卸载时用):按私聊身份找会话、级联删除。路由和卸载共用这一份,别另写 DELETE FROM chat_sessions。 */
 import { query, getDbType } from '../core/db.js';
+import { drainLocalEvents } from './eventBus.js';
 import { bumpHistoryRevision } from './historyRevision.js';
 import { removeSessionCheckpoints } from './checkpoints.js';
 import { deleteSessionStoryboard } from './storyboard.js';
@@ -66,6 +67,7 @@ export async function setSessionsArchived(userId: string, ids: string[], archive
 
 /** 删一个会话连同它的 run / 消息 / 旁聊 / 代码快照。显式级联(standalone schema 无外键 CASCADE;顺序:叶 → 根)。 */
 export async function deleteSessionCascade(sid: string): Promise<void> {
+  await drainLocalEvents(sid);
   await query(`DELETE FROM agent_run_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)`, [sid]);
   await query(`DELETE FROM agent_steps WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)`, [sid]);
   await query(`DELETE FROM agent_runs WHERE session_id = ?`, [sid]);

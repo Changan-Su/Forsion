@@ -11,6 +11,7 @@ import { toSqliteDDL } from '../core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
+import { cleanup, drain, publish } from '../services/eventBus.js';
 import * as loop from '../services/agentLoop.js';
 import sessions, { timelineFields } from './sessions.js';
 
@@ -83,6 +84,27 @@ describe('GET /agent/sessions', () => {
     vi.spyOn(loop, 'activeSessionIds').mockReturnValue(new Set(['busy']));
   });
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('导出时间线时计入尚未到期的流式帧', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('TANGU_EVENT_BATCH', undefined);
+    try {
+      await query("INSERT INTO chat_sessions (id, user_id) VALUES ('session', 'reader')");
+      await query("INSERT INTO agent_runs (id, session_id, user_id, status) VALUES ('stream', 'session', 'reader', 'running')");
+      await publish('stream', 'token', { delta: 'a' });
+      await publish('stream', 'token', { delta: 'b' });
+      expect(await query("SELECT seq FROM agent_run_events WHERE run_id = 'stream'")).toEqual([]);
+      const route = sessions.stack.find((l: any) => l.route?.path === '/agent/sessions/:id/timeline')!.route!;
+      const json = vi.fn();
+      await route.stack.at(-1)!.handle({ params: { id: 'session' }, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
+      expect(json.mock.calls[0][0].runs[0].events).toEqual([expect.objectContaining({ seq: 1, type: 'token', n: 2 })]);
+    } finally {
+      await drain('stream');
+      cleanup('stream');
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
 
   async function list(archived = false) {
     const route = sessions.stack.find((l: any) => l.route?.path === '/agent/sessions' && l.route.methods.get)!.route!;

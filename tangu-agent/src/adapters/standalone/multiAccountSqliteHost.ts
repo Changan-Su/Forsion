@@ -16,7 +16,7 @@ import { accountHome, currentAccountId, engineRoot, isValidAccountId, runWithAcc
 import { toSqliteDDL } from '../../core/dialectDDL.js';
 import { closeEngineLevelPaths, lockAccountHome, preparePrivateFile } from '../../core/scriptIsolation.js';
 import { STANDALONE_SCHEMA } from '../../db/schemaStandalone.js';
-import { applyWalWithFallback, sanitize } from './sqliteHost.js';
+import { applyWalWithFallback, prepareSqliteStatement, sanitize } from './sqliteHost.js';
 
 /** 宿主填的受信头(与引擎现有的受信账号头同名)。 */
 export const ACCOUNT_HEADER = 'x-forsion-user';
@@ -197,7 +197,7 @@ export function createMultiAccountSqliteHost(cfg: MultiAccountHostConfig): Multi
 
   const runStmt = (db: Database.Database, sql: string, params?: any[]): any[] => {
     const clean = (params ?? []).map(sanitize);
-    const stmt = db.prepare(sql);
+    const stmt = prepareSqliteStatement(db, sql);
     if (stmt.reader) return stmt.all(...clean) as any[];
     stmt.run(...clean);
     return [];

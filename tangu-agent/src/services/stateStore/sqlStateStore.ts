@@ -13,7 +13,7 @@ import { callProgressStore, type AssistantProgress, type CallProgressWrite } fro
 import { clearCallProgress, readCallProgress, writeCallProgress } from './callProgress.js';
 import { appendEventLocal, drainLocal, type AgentEvent } from '../eventBus.js';
 import { readSessionTranscriptInDb, searchSessionsInDb } from '../sessionSearchSql.js';
-import type { AgentRun } from '../runStore.js';
+import { isTerminalStatus, type AgentRun } from '../runStore.js';
 import type {
   ActiveRunRow,
   FinalizeMessageInput,
@@ -152,6 +152,7 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       return rows[0] || null;
     },
     async updateRunStatus(id, status, extra) {
+      if (isTerminalStatus(status)) await drainLocal(id);
       const st = runStatusStmt(id, status, extra);
       await query(st.sql, st.params);
       if (status === 'done') { try { runDoneListener?.(id); } catch { /* 监听方自己兜底,绝不影响 run 收尾 */ } }
@@ -163,6 +164,7 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       return Array.isArray(rows) && rows.length > 0;
     },
     async completeRun(m: Segment, done) {
+      await drainLocal(done.runId);
       const fin = finalizeMessageStmt(m);
       const bump = bumpSessionStmt(m.sessionId);
       const st = runStatusStmt(done.runId, 'done', { result: done.result, tokensTotal: done.tokensTotal });
@@ -277,6 +279,7 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
     async purgeStreamFrames(runId) { await query(`DELETE FROM agent_run_events WHERE run_id = ? AND type IN ('token', 'reasoning')`, [runId]); },
     drain(runId) { return drainLocal(runId); },
     async listEventsFrom(runId, fromSeq): Promise<AgentEvent[]> {
+      await drainLocal(runId);
       const rows = await query<any[]>(
         `SELECT seq, type, payload FROM agent_run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC`,
         [runId, fromSeq],

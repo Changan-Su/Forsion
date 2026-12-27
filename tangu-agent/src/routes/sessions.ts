@@ -23,6 +23,7 @@ import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
+import { drainLocal } from '../services/eventBus.js';
 import { dbTimeMs, liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
@@ -957,6 +958,7 @@ router.get('/agent/sessions/:id/timeline', authMiddleware, async (req: AuthReque
     runs.reverse(); // 时间正序
     const out: any[] = [];
     for (const r of runs) {
+      await drainLocal(r.id);
       // 流式帧只取时刻不取正文(payload 置 NULL):一个长 run 几万条 token 行,正文既没用又占传输。
       const rows = await query<any[]>(
         `SELECT seq, type, CASE WHEN type IN ('token','reasoning','tool_stream') THEN NULL ELSE payload END AS payload, created_at
