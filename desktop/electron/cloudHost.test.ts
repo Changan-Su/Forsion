@@ -78,17 +78,18 @@ afterEach(async () => {
 })
 
 describe('loadBuiltinDesktopEntries', () => {
-  it('签名包只在允许账号同步的桌面宿主上拿到可调用的引擎诊断方法', async () => {
+  it('签名包只在带引擎且允许账号同步的桌面宿主上拿到引擎诊断方法', async () => {
     // 导入 main.ts 会启动 Electron。只执行诊断成员的初始化和装载时的宿主选择。
     const main = ts.createSourceFile('main.ts', await fs.readFile(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
     let member = '', selection = ''
     function visit(node: ts.Node) {
-      if (ts.isPropertyAssignment(node)) {
+      if (ts.isPropertyAssignment(node) || ts.isSpreadAssignment(node)) {
         const owner = node.parent.parent
-        if (node.name.getText() === 'engineDiagnostics' && ts.isVariableDeclaration(owner) && owner.name.getText() === 'host' && owner.type?.getText() === 'CloudHost') {
+        if (ts.isVariableDeclaration(owner) && owner.name.getText() === 'host' && owner.type?.getText() === 'CloudHost'
+          && /\bengineDiagnostics\b/.test(node.getText())) {
           member = node.getText()
         }
-        if (node.name.getText() === 'host' && ts.isCallExpression(owner) && owner.expression.getText() === 'loadBuiltinDesktopEntries') {
+        if (ts.isPropertyAssignment(node) && node.name.getText() === 'host' && ts.isCallExpression(owner) && owner.expression.getText() === 'loadBuiltinDesktopEntries') {
           selection = node.initializer.getText()
         }
       }
@@ -111,8 +112,7 @@ describe('loadBuiltinDesktopEntries', () => {
     expect(getStatus).not.toHaveBeenCalled()
     expect(await ordinary.engineDiagnostics?.({})).toEqual({ status: 'failed', reason: 'engine-not-ready' })
     expect(getStatus).toHaveBeenCalledOnce()
-    const noEngine = await register(true, false)
-    expect(await noEngine.engineDiagnostics?.({})).toEqual({ status: 'failed', reason: 'engine-not-ready' })
+    expect(await register(true, false)).not.toHaveProperty('engineDiagnostics')
     expect(await register(false, true)).not.toHaveProperty('engineDiagnostics')
     expect(getStatus).toHaveBeenCalledOnce()
   })
