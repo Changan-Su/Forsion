@@ -47,7 +47,12 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
     const back = returnFocus instanceof HTMLElement
       ? returnFocus.closest<HTMLElement>('button, [tabindex]') ?? returnFocus
       : active instanceof HTMLElement && active !== document.body ? active : null
-    ref.current?.querySelector<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
+    const root = ref.current
+    // 长到要滚的菜单从选中的那项开始,不然打开时看不到现在选的是哪个
+    const chosen = root && root.scrollHeight > root.clientHeight + 1 ? root.querySelector<HTMLButtonElement>('button[aria-checked="true"]:not(:disabled)') : null
+    if (root && chosen) root.scrollTop = chosen.offsetTop - (root.clientHeight - chosen.offsetHeight) / 2
+    const first = chosen ?? root?.querySelector<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')
+    first?.focus({ preventScroll: true })
     const outside = (t: EventTarget | null): boolean => !inMenu(ref.current, t)
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' && e.key !== 'Tab') return
