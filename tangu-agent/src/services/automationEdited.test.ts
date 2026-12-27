@@ -2,8 +2,9 @@
  * 插件规则的「用户改过的不盖」(edited)与插件 ensure 的回归(随包自动化模板第 1 步)。
  * 落盘走真 TANGU_HOME:upsertTrigger 是整文件读-改-写,mock 掉就等于不测。
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { constants, promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import type { MuseTrigger, ValidatedTrigger, TriggerInput } from './museTriggers.js';
@@ -21,7 +22,7 @@ afterAll(async () => {
 beforeEach(async () => { await fs.rm(path.join(home, 'agents'), { recursive: true, force: true }); });
 
 const mod = () => import('./museTriggers.js');
-async function seedRaw(text: string): Promise<void> {
+async function seedRaw(text: string | Buffer): Promise<void> {
   const { triggersFile } = await mod();
   await fs.mkdir(path.dirname(triggersFile()), { recursive: true });
   await fs.writeFile(triggersFile(), text, 'utf8');
@@ -195,6 +196,297 @@ describe('不变量 3:老规则读写后字节上不多出字段', () => {
     await markTriggersFired([ID, 'w-plain1']);
     const text = await rawFile();
     expect(text).not.toMatch(/"origin"|"edited"/);
+  });
+});
+
+describe('Muse 规则文件读取与保存', () => {
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const copies = async (file: string) => (await fs.readdir(path.dirname(file)))
+    .filter((name) => name.startsWith(path.basename(file) + '.bad-'));
+  const brokenDescription = () => {
+    const raw = Buffer.from(JSON.stringify([base(), base({ id: 'w-other', desc: 'Notes', agentSlug: 'work', actions: undefined })]));
+    raw[raw.indexOf('Notes') + 1] = 0xff;
+    return raw;
+  };
+
+  it('缺文件时读到空列表，有效的空数组允许新建规则', async () => {
+    const { loadTriggers, upsertTrigger } = await mod();
+    expect(await loadTriggers()).toEqual([]);
+    expect(await upsertTrigger(payload())).toMatchObject({ ok: true, created: true });
+    await seed([]);
+    expect(await loadTriggers()).toEqual([]);
+    expect(await upsertTrigger(payload(), undefined, { actor: 'user' })).toMatchObject({ ok: true, created: true });
+    expect(await loadTriggers()).toHaveLength(1);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  for (const [label, text] of [['截断', '[{"id":"work"'], ['零字节', ''], ['不是数组', '{}']] as const) {
+    it(`${label}时报告读取失败，重复读取仍拒绝写回且只留一份副本`, async () => {
+      const { loadTriggers, peekTriggers, triggersFile, upsertTrigger } = await mod();
+      await seedRaw(text);
+      const file = triggersFile();
+      expect(await peekTriggers()).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+      expect(await copies(file)).toEqual([]);
+      await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('triggers.json'));
+      await expect(upsertTrigger(payload(), ID, { actor: 'plugin-ensure', allowPluginCreate: true })).rejects.toThrow();
+      await expect(loadTriggers()).rejects.toThrow();
+      expect(await rawFile()).toBe(text);
+      const backups = await copies(file);
+      expect(backups).toHaveLength(1);
+      expect(await fs.readFile(path.join(path.dirname(file), backups[0]), 'utf8')).toBe(text);
+    });
+  }
+
+  it('描述中的非法 UTF-8 阻止编辑另一条规则和标记触发，留底与原件逐字节相同', async () => {
+    const { loadTriggers, peekTriggers, markTriggersFired, upsertTrigger, triggersFile } = await mod();
+    const raw = brokenDescription();
+    expect(JSON.parse(raw.toString('utf8'))[1].desc).toBe('N\uFFFDtes');
+    const file = triggersFile();
+    await seedRaw(raw);
+    expect(await peekTriggers()).toBeUndefined();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+    expect(await copies(file)).toEqual([]);
+    await expect(upsertTrigger(payload({ desc: 'Updated' }), ID, { actor: 'user' })).rejects.toThrow();
+    await expect(markTriggersFired([ID])).rejects.toThrow();
+    await expect(loadTriggers()).rejects.toThrow(/^Automation rules file is unreadable$/);
+    expect(await fs.readFile(file)).toEqual(raw);
+    const [backup] = await copies(file);
+    expect(await fs.readFile(path.join(path.dirname(file), backup))).toEqual(raw);
+  });
+
+  it('解析错误不向只读查询、普通读取和日志暴露规则内容', async () => {
+    const { loadTriggers, loadTriggersStrict, triggersFile } = await mod();
+    await seedRaw('["Notes",x]');
+    await expect(loadTriggersStrict()).rejects.toThrow(/^Automation rules file is unreadable$/);
+    expect(await copies(triggersFile())).toEqual([]);
+    await expect(loadTriggers()).rejects.toThrow(/^Automation rules file is unreadable$/);
+    expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).not.toContain('Notes');
+  });
+
+  for (const [label, invalid] of [
+    ['标识符为空', { id: '' }],
+    ['描述为对象', { desc: {} }],
+    ['冷却时间为字符串', { cooldownHours: '0' }],
+    ['创建时间缺失', { createdAt: undefined }],
+    ['上次触发时间为布尔值', { lastFiredAt: false }],
+    ['启停为字符串', { enabled: 'false' }],
+    ['观察状态为数字', { observe: 0 }],
+    ['条件类型为数组', { cond: { type: ['every'] } }],
+    ['动作链为对象', { actions: {} }],
+    ['动作链为空', { actions: [] }],
+    ['动作缺少类型', { actions: [{}] }],
+    ['动作类型为数字', { actions: [{ type: 1 }] }],
+  ] as const) {
+    it(`${label}时整份拒读，不能修改其他规则`, async () => {
+      const { loadTriggersStrict, markTriggersFired } = await mod();
+      const text = JSON.stringify([base(), { ...base({ id: 'w-other' }), ...invalid }]);
+      await seedRaw(text);
+      await expect(loadTriggersStrict()).rejects.toThrow('Automation rules file is unreadable');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+      await expect(markTriggersFired([ID])).rejects.toThrow('Automation rules file is unreadable');
+      expect(await rawFile()).toBe(text);
+      expect(await copies((await mod()).triggersFile())).toHaveLength(1);
+    });
+  }
+
+  it('老规则可省略观察和动作，未加载的插件触发源保留原样', async () => {
+    const { loadTriggersStrict, markTriggersFired } = await mod();
+    const old = base({ id: 'w-old', actions: undefined, cond: { type: 'daily_at', time: '08:30' } });
+    const plugin = base({ cond: { type: 'plugin:demo:changed', params: {} } });
+    await seed([old, plugin]);
+    await markTriggersFired([ID]);
+    const [stored, changed] = await loadTriggersStrict();
+    expect(stored).toStrictEqual(JSON.parse(JSON.stringify(old)));
+    expect(changed.cond).toEqual(plugin.cond);
+  });
+
+  it('夹有坏条目时拒绝保存，原件修好后按版本重试并保留其他规则', async () => {
+    const { upsertTrigger, markTriggersFired, loadTriggers, triggerRev } = await mod();
+    const opened = base({ id: 'w-open' });
+    const edit = () => upsertTrigger(payload({ desc: 'Updated' }), opened.id, { actor: 'user', expectedRev: triggerRev(opened) });
+    const text = JSON.stringify([opened, { id: 'w-other' }]);
+    await seedRaw(text);
+    await expect(edit()).rejects.toThrow();
+    await expect(markTriggersFired([opened.id])).rejects.toThrow();
+    expect(await rawFile()).toBe(text);
+    const other = base({ id: 'w-other', enabled: false });
+    await seed([opened, other]);
+    expect(await edit()).toMatchObject({ ok: true, created: false });
+    expect(await edit()).toMatchObject({ ok: false, error: 'trigger:conflict' });
+    expect(await loadTriggers()).toEqual([expect.objectContaining({ desc: 'Updated' }), other]);
+  });
+
+  it('按指定范围改 Agent 引用时也不能把非法字节替换后写回', async () => {
+    const { prepareReferenceMove } = await import('../agents/agentRename.js');
+    const { triggersFile } = await mod();
+    const raw = brokenDescription();
+    await seedRaw(raw);
+    const apply = await prepareReferenceMove('work', 'notes', {
+      sessions: [], chat_messages: [], pending_approvals: [], inbox_messages: [], teams: [], channels: [],
+      triggers: ['w-other'], defaultAgent: false, ordered: false,
+    });
+    expect(await apply()).toEqual([expect.stringContaining('automation')]);
+    expect(await fs.readFile(triggersFile())).toEqual(raw);
+    expect(await copies(triggersFile())).toEqual([]);
+  });
+
+  it('卸载时重新读取规则，读不出就不移走本机文件', async () => {
+    const { uninstallAgent } = await import('./agentUninstall.js');
+    const trash = vi.spyOn(await import('../agents/agentRegistry.js'), 'trashAgent').mockResolvedValue({ ok: false });
+    const text = JSON.stringify([base(), { id: 'w-other' }]);
+    await seedRaw(text);
+    await expect(uninstallAgent('local', 'test', 'work')).rejects.toThrow('Automation rules file is unreadable');
+    expect(trash).not.toHaveBeenCalled();
+    expect(await rawFile()).toBe(text);
+  });
+
+  it('读取出错保留原错误，不把可读性未知的文件当成坏数据备份', async () => {
+    const { loadTriggers, triggersFile, triggerRev, upsertTrigger } = await mod();
+    const opened = base({ id: 'w-open' });
+    await seed([opened, base()]);
+    const edit = () => upsertTrigger(payload({ desc: 'Updated' }), opened.id, { actor: 'user', expectedRev: triggerRev(opened) });
+    const error = Object.assign(new Error('Read failed'), { code: 'EIO' });
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(error);
+    await expect(edit()).rejects.toBe(error);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('triggers.json'));
+    expect(await copies(triggersFile())).toEqual([]);
+    expect(await loadTriggers()).toEqual([opened, base()]);
+    expect(await edit()).toMatchObject({ ok: true, created: false });
+    expect(await loadTriggers()).toEqual([{ ...opened, desc: 'Updated' }, base()]);
+  });
+
+  it('副本写到一半失败也不会发布，重试能留存完整内容', async () => {
+    const { upsertTrigger, triggersFile } = await mod();
+    const text = '["Notes"';
+    const file = triggersFile();
+    await seedRaw(text);
+    const write = fs.writeFile;
+    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (dest) => {
+      await write(dest, text.slice(0, 2));
+      throw Object.assign(new Error('Write failed'), { code: 'ENOSPC' });
+    });
+    await expect(upsertTrigger(payload())).rejects.toThrow('Automation rules file is unreadable');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('back up'));
+    expect(await fs.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    await expect(upsertTrigger(payload())).rejects.toThrow('Automation rules file is unreadable');
+    const [copy] = await copies(file);
+    expect(await fs.readFile(path.join(path.dirname(file), copy), 'utf8')).toBe(text);
+    expect(await rawFile()).toBe(text);
+  });
+
+  it('同名副本只有前半截时另存完整内容，并发重试只增加一份', async () => {
+    const { loadTriggers, triggersFile } = await mod();
+    const text = '["Notes"';
+    const file = triggersFile();
+    await seedRaw(text);
+    await expect(loadTriggers()).rejects.toThrow();
+    const [copy] = await copies(file);
+    await fs.writeFile(path.join(path.dirname(file), copy), text.slice(0, 2));
+    await Promise.all([loadTriggers(), loadTriggers()].map((read) => expect(read).rejects.toThrow()));
+    await expect(loadTriggers()).rejects.toThrow();
+    const saved = await Promise.all((await copies(file)).map((name) => fs.readFile(path.join(path.dirname(file), name), 'utf8')));
+    expect(saved.sort()).toEqual([text.slice(0, 2), text]);
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('back up'));
+    expect(await rawFile()).toBe(text);
+  });
+
+  it('发布副本时遇到同名同长度的不同内容，不覆盖也不误认留底成功', async () => {
+    const { loadTriggers, triggersFile } = await mod();
+    const text = '["Notes"';
+    const file = triggersFile();
+    await seedRaw(text);
+    const link = fs.link;
+    vi.spyOn(fs, 'link').mockImplementationOnce(async (tmp, dest) => {
+      await fs.writeFile(dest, '["Other"', { flag: 'wx' });
+      await link(tmp, dest);
+    });
+    await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+    await Promise.all([loadTriggers(), loadTriggers()].map((read) => expect(read).rejects.toThrow()));
+    const saved = await Promise.all((await copies(file)).map((name) => fs.readFile(path.join(path.dirname(file), name), 'utf8')));
+    expect(saved.sort()).toEqual([text, '["Other"']);
+    expect(await rawFile()).toBe(text);
+  });
+
+  for (const stage of ['检查后', '发布时']) for (const kind of ['fifo', 'symlink']) {
+    it.skipIf(process.platform === 'win32')(`${stage}出现同名 ${kind}，跳过该目标并释放排队的保存`, async () => {
+      const { triggersFile, upsertTrigger, loadTriggers } = await mod();
+      const file = triggersFile();
+      const damaged = '["Notes"';
+      await seedRaw(damaged);
+      const other = path.join(home, 'Work');
+      if (stage === '检查后') await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+      else await fs.writeFile(other, damaged);
+      let collision = '';
+      const { link, lstat, open, readFile } = fs;
+      const unsafe = vi.fn();
+      // 即使实现退回阻塞读取，测试进程也不能留下等写端的线程。
+      vi.spyOn(fs, 'readFile').mockImplementation(async (src, options) => {
+        if (collision && src === collision) { unsafe(); throw new Error('unsafe path read'); }
+        return readFile(src, options);
+      });
+      vi.spyOn(fs, 'open').mockImplementation(async (src, flags, mode) => {
+        const required = constants.O_NONBLOCK | constants.O_NOFOLLOW;
+        if (collision && src === collision && (typeof flags !== 'number' || (flags & required) !== required)) {
+          unsafe();
+          throw new Error('unsafe open');
+        }
+        return open(src, flags, mode);
+      });
+      const collide = async (dest: string) => {
+        collision = dest;
+        if (kind === 'fifo') execFileSync('mkfifo', [collision]);
+        else await fs.symlink(other, collision);
+        await seed([]);
+      };
+      if (stage === '检查后') {
+        vi.spyOn(fs, 'lstat').mockImplementationOnce(async (src) => {
+          const info = await lstat(src);
+          await fs.rename(src, other);
+          await collide(String(src));
+          return info;
+        });
+      } else {
+        vi.spyOn(fs, 'link').mockImplementationOnce(async (tmp, dest) => {
+          await collide(String(dest));
+          return link(tmp, dest);
+        });
+      }
+      const first = upsertTrigger(payload());
+      const next = upsertTrigger(payload({ desc: 'Saved' }));
+      await expect(first).rejects.toThrow('Automation rules file is unreadable');
+      await expect(next).resolves.toMatchObject({ ok: true, created: true });
+      expect(unsafe).not.toHaveBeenCalled();
+      expect((await fs.lstat(collision))[kind === 'fifo' ? 'isFIFO' : 'isSymbolicLink']()).toBe(true);
+      expect(await fs.readFile(other, 'utf8')).toBe(damaged);
+      expect(await fs.readFile(collision + '.complete', 'utf8')).toBe(damaged);
+      expect(await loadTriggers()).toMatchObject([{ desc: 'Saved' }]);
+      expect(await copies(file)).toHaveLength(2);
+    });
+  }
+
+  it('多账号读取仍拒绝坏文件，既不改名也不另存副本', async () => {
+    vi.stubEnv('TANGU_MULTI_ACCOUNT', '1');
+    vi.resetModules();
+    try {
+      const { runWithAccount } = await import('../core/accountScope.js');
+      const { loadTriggers, triggersFile, upsertTrigger } = await mod();
+      await runWithAccount('work', async () => {
+        for (const text of ['["Notes",x]', '[null]', '', '[', '{}', brokenDescription(), JSON.stringify([base(), { ...base({ id: 'w-other' }), enabled: 'false' }])]) {
+          await seedRaw(text);
+          await expect(loadTriggers()).rejects.toThrow(/^Invalid rule storage$/);
+          await expect(upsertTrigger(payload())).rejects.toThrow(/^Invalid rule storage$/);
+          expect(await fs.readFile(triggersFile())).toEqual(Buffer.from(text));
+          expect(await copies(triggersFile())).toEqual([]);
+        }
+        expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).not.toContain('Notes');
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
