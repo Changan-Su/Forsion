@@ -2,6 +2,8 @@ import { maskSpans } from '../llm/outboundMask.js';
 
 interface Input { text: string; final: boolean; seq: number }
 export interface LiveInput {
+  /** The user speaks and hears the replies. False: they type. */
+  voice: boolean;
   open(): { next(signal?: AbortSignal): Promise<Input>; close(): void };
 }
 
@@ -96,6 +98,7 @@ export class LiveInputRun {
   constructor(
     readonly emit: (callId: string, text: string) => Promise<unknown>,
     readonly hasUploads: (remote: boolean) => boolean,
+    readonly voice = false,
   ) {}
 
   get active(): boolean { return !!this.reader; }
@@ -139,6 +142,7 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   let turn = 0;
   let current: ReturnType<LiveInputRun['open']> | undefined;
   const liveInput: LiveInput = {
+    voice: run.voice,
     open() {
       const reader = run.open(signal, () => { turn++; });
       current = reader;

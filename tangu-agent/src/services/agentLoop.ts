@@ -4064,6 +4064,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const liveRun = new LiveInputRun(
       (callId, text) => publish(runId, 'tool_say', { callId, text }),
       viaRemote => hasWorkspaceUploads(sessionId, viaRemote || !!effectiveRemote({ remote, runId })),
+      !!input.ephemeralHint,
     );
     const userRow = (m: SteerMsg) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) });
     scope.live = {
