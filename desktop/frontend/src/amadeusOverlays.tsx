@@ -1,13 +1,14 @@
 /** Amadeus 全局浮层(Root 级挂载):左栏折叠会卸载面板,浮层不能住在面板/侧栏里。
  *  复用 engine 命令面板的 cmd-* 外观;cmd-row/cmd-path 两个补充类在 amadeus-host.css。
  *  组件随 overlay 状态整体卸载 → 每次打开都是干净的输入态,无需重置。 */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { followLink } from './linkNavigation'
 import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
+import { watchCloudLibraryNotices } from '@amadeus/lib/cloudLibraryNotice'
 import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
@@ -35,6 +36,7 @@ import { insertTemplate, listTemplates } from './amadeusTemplates'
 import { templateFolders } from '@amadeus/plugins/templateHooks'
 import { openTagView } from './amadeusPanels'
 import { registerMessages, useI18n } from './i18n'
+import { useIcsSaveToast } from './stores/icsCalendarStore'
 import { useNotifications } from './stores/notificationStore'
 import { windowKind } from './windowKind'
 import type { AmadeusToastDetail } from '@amadeus/unified/writeSafety'
@@ -65,9 +67,18 @@ registerMessages({
 const baseName = (p: string): string => (p.split(/[\\/]/).pop() ?? p).replace(/\.md$/i, '')
 
 export function AmadeusOverlays() {
+  const vaultSurface = usePageStore((s) => s.vaultSurface)
+  // 手机换云桥时，转发壳和 vaultSurface 都可能保持不变。
+  const [bridgeVersion, refreshBridge] = useReducer((version: number) => version + 1, 0)
+  const [vaultToast, setVaultToast] = useState<string | null>(null)
+  useEffect(() => {
+    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge, setVaultToast)
+  }, [vaultSurface, bridgeVersion])
   const overlay = useUiOverlay((s) => s.overlay)
   const templateCtx = useUiOverlay((s) => s.templateCtx)
-  const toast = useUiStore((s) => s.toast) // 插件 notify / 字数统计等的全局吐司(自动 2.6s 消失)
+  // 停写原因和编辑器的未保存提示可能同时到达，各自到期或撤回。
+  const message = useUiStore((s) => s.toast)
+  const toast = vaultToast && message ? `${vaultToast} ${message}` : vaultToast ?? message
   // 聊天列可见时挂到输入卡上方(走查续六 6.5,见 lib/chatToastDock);每条新吐司查一次落点
   const toastDock = useMemo(() => (toast ? chatToastDock() : null), [toast])
   // 斜杠菜单「模板」经 CustomEvent 解耦触发(vendored MarkdownBlock 不 import 桌面 store)。
@@ -319,6 +330,12 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
       </div>
     </ViewportLayer>
   )
+}
+
+/** 插件能在没有全局浮层的窗口导入日历。只接收本窗口未能通过通知栈显示的保存错误。 */
+export function IcsSaveToast() {
+  const text = useIcsSaveToast()
+  return text ? <BottomToast key={text} text={text} /> : null
 }
 
 /** 底部居中的轻吐司:进退场是 base.css 的 data-motion="toast"(走查续八 8.5 A),卸载时留替身放完退场。 */

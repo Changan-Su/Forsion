@@ -5,7 +5,7 @@ import { findHomeCard } from './homeCardFind'
 const dom = (html: string): HTMLElement => { const d = document.createElement('div'); d.innerHTML = html; return d }
 
 describe('findHomeCard(系统桌面小组件点按落到主页找卡)', () => {
-  it('经典主页:data-home-id 优先,收起的图标条其次', () => {
+  it('插件画的主页:data-home-id 优先,收起的图标条其次', () => {
     const root = dom('<button data-home-strip-id="plugin:forsion-calendar/todo"></button><div data-home-id="plugin:forsion-calendar/todo" id="c"></div>')
     expect(findHomeCard(root, 'plugin:forsion-calendar/todo')).toEqual({ el: root.querySelector('#c'), strip: false })
     const narrow = dom('<button data-home-strip-id="plugin:forsion-calendar/todo" id="s"></button>')

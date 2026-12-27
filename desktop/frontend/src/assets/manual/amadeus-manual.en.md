@@ -2755,7 +2755,7 @@ In a local session the assistant knows where your vault is, and is told plainly 
 | Boundary | Detail |
 |---|---|
 | What crosses | Read and write over the whole local vault, creating and editing calendar events, your own past sessions |
-| How to turn it on | Automatic in local sessions, as long as the vault directory really exists; a chat started from Home carries the vault too |
+| How to turn it on | Automatic in local sessions, as long as the vault directory really exists |
 | What does not cross | Cloud sessions never touch the local vault; Muse and Historian write nothing into it |
 
 ### Calendar: what actually feeds the grid
@@ -2786,26 +2786,21 @@ Write-back is real: dragging or resizing a note-sourced event rewrites the `@` s
 | How to turn it on | Databases must be added as members and mapped by hand; notes only need the `@` |
 | What does not cross | The synthetic "Notes" calendar cannot be recoloured, hidden or made default; note-sourced events cannot be deleted or duplicated; the dashboard's calendar and to-do cards omit note-sourced items |
 
-### Home: exactly one connection
+### Home: a dashboard
 
-Home is a built-in plugin, registered as the first ribbon slot. Turn it on or off in Settings → "Plugins" → "Built-in plugins" → the "Home" card. It gives you a wallpaper, a clock and greeting, a full Tangu composer, and a shelf of Spaces along the bottom.
+Home is a built-in plugin, registered as the first ribbon slot. Turn it on or off in Settings → "Plugins" → "Built-in plugins" → the "Home" card. It opens "Daily planner", a dashboard with your recent work, the week's events, today's to-dos and a list of your Spaces.
 
-> [!warning]
-> Home shows nothing from your vault — no recent notes, no to-dos, no calendar widget.
-
-- **The composer is the only connection**: it is the real Tangu composer (model, mode, attachments, references, voice, skills, slash commands). Sending switches to the Tangu Space and starts a new conversation; if that session runs on this machine, your vault root is added to the folders the assistant may reach. So asking "look at the weekly report in my vault" straight from Home does work.
-- **It always starts a new session**: it never continues the chat you were last in. The composer is disabled while the backend connection is down.
-- **The shelf is a projection of the ribbon's upper zone**: one order and one set of folders — reorder on the shelf and the ribbon follows, and the other way round. Only the first six tiles show; the rest live behind "All Spaces". Home itself never appears as a tile.
-- **Pinned zone**: dragging a Space onto "Pinned Spaces" adds a Home-only copy that leaves the ribbon order alone; drag it back out to remove it.
-- **Folders**: "New folder" creates one, then drop Spaces onto it. Right-click a folder for "Rename" and "Dissolve folder"; right-click an item inside one for "Move out". Right-click blank background to open or close the "Space organizer".
+- **Cards**: "Edit layout" at the top right lets you move, resize, add and remove cards. Recent notes, to-dos and events come from the current vault.
+- **Other homes** (desktop): the left panel lists your homes. You can add one from a template, use a dashboard from your vault, and star the one to open by default. On the web and on phones, pick a vault dashboard from the menu at the top.
+- **Spaces** (desktop): the section below the cards uses the same order and folders as the ribbon's upper zone — change one and the other follows. "Organize", or ⇧⌘O (Ctrl+Shift+O on Windows) in any Space, opens the "Space organizer": "New folder" creates a folder, then drop Spaces onto it. Right-click a folder for "Rename" and "Dissolve folder"; right-click an item inside one for "Move out".
 - **Home slot**: the centred ribbon cell holds Home by default. Right-click that cell → "Space in the home slot" to swap in any Space; Settings → "Spaces" → "Ribbon home slot" is the same switch.
 - **Startup location**: Settings → "Spaces" → "Startup location" → "Open the app in", three choices — the Space in the home slot (default), the last Space on exit (with its tabs), or a fixed Space. Only the second one restores the tabs you had open.
 
 | Boundary | Detail |
 |---|---|
-| What crosses | Your vault root is attached to the conversation started from Home |
-| How to turn it on | With the Home plugin on and a Tangu Space registered, the composer is simply there |
-| What does not cross | Notes, to-dos and events never reach Home; pinned copies never reach the ribbon |
+| What crosses | Recent notes, to-dos and events from the current vault show on Home |
+| Where a home is kept | Desktop homes are files on this computer; a vault dashboard stays in the vault |
+| What does not cross | On the web and phones, Daily planner is kept on that device; changes to its cards do not reach the computer |
 
 ### Inbox: notes render here, messages never land in the vault
 
@@ -2941,7 +2936,7 @@ The "Built-in plugins" section at the top of the plugin page holds six items tha
 |---|---|---|
 | Browser | Open web pages and local HTML inside the app; the command "Open browser" | The browser view and that command |
 | Terminal | A real terminal inside the app (login shell; vim/top/ssh work); the command "Open terminal" | The terminal view and that command |
-| Home | Home Space: wallpaper, a clock, the full Tangu composer, and an organized shelf for your Spaces | The whole Home Space, taken off the ribbon |
+| Home | Home Space: Daily planner, your other homes, and an organized list of your Spaces | The whole Home Space, taken off the ribbon |
 | Calendar | Calendar Space: aggregates date and to-do properties across your vault, with .ics subscriptions | The whole Calendar Space, along with the to-do list and calendar config |
 | Callouts | Three entries in the "Callouts" group of the `/` menu: "Note callout", "Info callout", "Warning callout", in Obsidian syntax | Those three `/` entries |
 | Word count | The command "Count words", which reports the page's characters and words | That command; the live word count in the status bar is unaffected |

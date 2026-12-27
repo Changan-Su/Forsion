@@ -39,6 +39,17 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('asks for channel pairing on connect and renews only on the home engine', async () => {
+  const pairing = { code: '012345', expiresAt: 600000 }
+  router = url => ({ status: 200, body: url.endsWith('/connect') ? { ok: true, pairing } : pairing })
+  expect((await api.connectChannel(homeTarget(), 'telegram')).pairing).toEqual(pairing)
+  expect(await api.newChannelPairing(homeTarget(), 'telegram')).toEqual(pairing)
+  expect(calls.map(c => [c.method, c.url, JSON.parse(c.body!)])).toEqual([
+    ['POST', `${API}/agent/channels/telegram/connect`, { showsPairingCode: true }],
+    ['POST', `${API}/agent/channels/telegram/pairing`, {}],
+  ])
+})
+
 it('reuses the same paid request after lost acknowledgements, then starts fresh on success', async () => {
   vi.stubGlobal('window', { tangu: { automationActions: ['notify', 'agent_run'] } })
   const create = () => api.saveMuseTrigger(homeTarget(), {

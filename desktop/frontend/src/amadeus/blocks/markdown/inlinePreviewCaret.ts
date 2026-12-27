@@ -2,6 +2,8 @@ import type { ResolvedPos } from '@milkdown/kit/prose/model'
 import { TextSelection } from '@milkdown/kit/prose/state'
 import { Decoration, type EditorView } from '@milkdown/kit/prose/view'
 
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+
 /** A rendered inline preview replaces display:none source text. Give its right
  * edge a zero-width DOM boundary so native clicks and the smooth
  * caret do not end up in hidden source or inside the non-editable preview. The
@@ -135,4 +137,41 @@ export function inlinePreviewEdgeKeyDown(view: EditorView, event: KeyboardEvent)
     return true
   }
   return false
+}
+
+const HIDDEN_SOURCE = '.wikilink-src-hidden, .math-src-hidden, .amx-obs-hidden'
+
+/** 到行首(macOS 的 ⌘← 和 Home,含加 Shift 选中):段落里有藏起来的源码(display:none)时由这里定位。
+ * 交给浏览器的话,一段占好几行又以双链收尾时,⌘← 会跳到整段最前面;某一行整行只有双链时,两个键都会落到上一行末尾。
+ * 没有藏起源码的段落照旧交给浏览器。 */
+export function previewLineStartKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+  if (event.ctrlKey || event.altKey || view.composing || event.isComposing || !view.editable) return false
+  if (!(event.key === 'Home' && !event.metaKey) && !(event.key === 'ArrowLeft' && event.metaKey && IS_MAC)) return false
+  const selection = (view.root as Document).getSelection?.()
+  if (!selection || typeof selection.modify !== 'function') return false
+  // 读 DOM 不读 state:连按方向键时 PM 的选区晚一步才跟上,拿旧位置会算到别的行。
+  const posOf = (node: Node | null, offset: number): number | null => {
+    if (!node || !view.dom.contains(node)) return null
+    try { return view.posAtDOM(node, offset) } catch { return null }
+  }
+  const anchor = posOf(selection.anchorNode, selection.anchorOffset)
+  const head = posOf(selection.focusNode, selection.focusOffset)
+  if (anchor === null || head === null) return false
+  const $head = view.state.doc.resolve(head)
+  if (!$head.parent.isTextblock || !$head.depth) return false
+  // 跨段的选区不加 Shift 时,浏览器会收到靠前的一端,不在这一段里
+  if (!event.shiftKey && (anchor < $head.start() || anchor > $head.end())) return false
+  const block = view.nodeDOM($head.before())
+  if (!(block instanceof HTMLElement) || !block.querySelector(HIDDEN_SOURCE) || getComputedStyle(block).direction === 'rtl') return false
+  // 不加 Shift 时从选区的哪一端起算各系统不同(macOS 靠前,Windows 靠后),两端都在这一段里,取靠后的当上限
+  const from = event.shiftKey ? head : Math.max(anchor, head)
+  selection.modify(event.shiftKey ? 'extend' : 'move', 'backward', 'lineboundary')
+  let pos = posOf(selection.focusNode, selection.focusOffset)
+  if (pos === null || pos < $head.start() || pos > from) pos = $head.start()
+  // 整行只有双链:可见的行首前面没有字,浏览器停在上一行的换行符前,跨过去才是这一行
+  if (pos < from && view.state.doc.resolve(pos).nodeAfter?.type.name === 'hardbreak') pos++
+  // macOS 上 ⇧⌘← 会换掉起点,把原来选中的字留在选区里:起点也读浏览器改过之后的
+  const kept = event.shiftKey ? posOf(selection.anchorNode, selection.anchorOffset) ?? anchor : pos
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, kept, pos)).scrollIntoView())
+  return true
 }

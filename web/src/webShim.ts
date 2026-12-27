@@ -15,6 +15,24 @@ import { createAccountFetch } from './accountFetch'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 
 const TOKEN_KEY = 'forsion_token'
+const MODEL_KEYS = ['modelId', 'imageModelId', 'backgroundModelId', 'visionModelId'] as const
+type ModelKey = typeof MODEL_KEYS[number]
+type Choices = Partial<Record<ModelKey, string>>
+// 对象展开保留比对用的快照，序列化配置时不带这份副本。
+const snapshot = Symbol('model choices')
+type Patch = Record<string, unknown> & {
+  [snapshot]?: { generation: number; userId?: string; values: Partial<Record<ModelKey, string | null>> }
+}
+
+/** undefined 表示从未设置，null 表示无法确认原值。 */
+function readModel(key: string): string | null | undefined {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return undefined
+    const saved = JSON.parse(raw)
+    return typeof saved === 'string' ? saved : null
+  } catch { return null }
+}
 
 let webAccount: BrowserAccount | undefined
 
@@ -119,8 +137,21 @@ export async function installWebShim(): Promise<boolean> {
 
   const origFetch = window.fetch.bind(window)
 
-  // AccountCard and desktop renderer consume the same account status/events.
-  const authStatus = account.authStatus
+  const configListeners = new Set<() => void>()
+  let awaitingIdentity = account.getIdentity() ? undefined : account.generation
+  const pending: Choices = {}
+  const unsaved = new Map<string, Choices>()
+  const authStatus = async () => {
+    const result = await account.authStatus()
+    if (awaitingIdentity !== undefined && result.tokenValid && result.userId &&
+      result.userId === account.getIdentity()?.userId && awaitingIdentity === account.generation) {
+      awaitingIdentity = undefined
+      // 验证前的点选只在这次登录的页面内生效，不能补写到刚确认的账号下。
+      unsaved.set(result.userId, pending)
+      for (const listener of configListeners) listener()
+    }
+    return result
+  }
 
   /** `?token=…` / `&token=…`(无 token 则空串)。跨域 302 之后靠它交接登录态。 */
   const tokenQuery = (sep = '?'): string => {
@@ -152,13 +183,62 @@ export async function installWebShim(): Promise<boolean> {
     }
   }
 
+  const config = (patch?: Patch) => {
+    // 这些设置会触发消息重发或本机记录，不能用未修改的配置应答成功。
+    if (patch && ['quotaFallbackModelId', 'activeWindowEnabled', 'activityLogEnabled'].some(k => Object.hasOwn(patch, k))) {
+      throw new Error('unsupported_web_setting')
+    }
+    const generation = account.generation
+    const token = readToken()
+    const userId = account.getIdentity()?.userId
+    const before = patch?.[snapshot]
+    const editable = before
+      ? before.generation === generation && before.userId === userId
+      : patch && Object.keys(patch).every(k => (k === 'mode' && patch.mode === 'external') || MODEL_KEYS.some(slot => slot === k))
+    const local: Choices = userId ? unsaved.get(userId) ?? {} : (awaitingIdentity === generation ? pending : {})
+    const values: Partial<Record<ModelKey, string | null>> = {}
+    const choices: Choices = { modelId: '' }
+    for (const slot of MODEL_KEYS) {
+      // 分开写，避免另一个标签页同时改了不同模型后被整份覆盖。
+      const key = userId && 'forsion_web_models:account:' + JSON.stringify([cloudApiBase, userId, slot])
+      const saved = key ? readModel(key) : null
+      const current = local[slot] ?? saved
+      values[slot] = current
+      if (current != null) choices[slot] = current
+      if (!patch || !editable || !Object.hasOwn(patch, slot)) continue
+      const value = patch[slot]
+      if (typeof value !== 'string') continue
+      // 回写快照时对比原值，区分从未设置和主动选回跟随。缺省值只参与显示。
+      if (before && (current === null || current !== before.values[slot] || value === choices[slot])) continue
+      values[slot] = value
+      choices[slot] = value
+      if (key && saved !== null && generation === account.generation) {
+        try {
+          localStorage.setItem(key, JSON.stringify(value))
+          delete local[slot]
+          continue
+        } catch { /* 浏览器拒绝写入时仍可在本页切换模型。 */ }
+      }
+      local[slot] = value
+    }
+    if (userId) unsaved.set(userId, local)
+    return {
+      mode: 'external', backendUrl, token, ...choices,
+      cloudUrl: cloudApiBase, cloudApiBase, sandbox: 'none',
+      [snapshot]: { generation, userId, values },
+    }
+  }
+
   // 3) host 垫片:getConfig + cloudWeb + 账号能力(登录/登出/账号中心跳 Forsion 页,复用共享 token)。
   ;(window as unknown as { tangu: unknown }).tangu = {
     cloudWeb: true,
-    getConfig: async () => ({
-      mode: 'external', backendUrl, token: readToken(), modelId: '',
-      cloudUrl: cloudApiBase, cloudApiBase, sandbox: 'none',
-    }),
+    modelConfigOnly: true,
+    getConfig: async () => config(),
+    setConfig: async (patch: Patch) => config(patch),
+    onConfigChanged: (listener: () => void) => {
+      configListeners.add(listener)
+      return () => configListeners.delete(listener)
+    },
     authStatus,
     forsionLogin: async () => {
       if (account.getToken()) await account.logout()

@@ -21,7 +21,7 @@ const suggestion = {
 async function invoke(method: 'get' | 'post', body = {}) {
   const route = inbox.stack.find((layer: any) => layer.route?.path === '/agent/inbox' && layer.route.methods[method])!.route!;
   const json = vi.fn();
-  await route.stack.at(-1)!.handle({ query: {}, body, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
+  await route.stack.at(-1)!.handle({ query: {}, body, headers: {}, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
   return json.mock.calls[0][0];
 }
 

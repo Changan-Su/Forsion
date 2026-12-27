@@ -3,6 +3,18 @@
  * 规格 K6 §4.1 的 i18n 键表;{name} 是设备名(不可信串,只进文本节点)。
  */
 import { registerMessages, translate } from '../../i18n'
+import type { RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
+
+/** 引擎给失败的一轮归的类 → 短句。子会话那一行和「动态」里的失败行共用。 */
+registerMessages({
+  'childs.why.rate_limit': { zh: '被限流', en: 'rate limited' },
+  'childs.why.quota': { zh: '额度或余额用完了', en: 'out of quota or credits' },
+  'childs.why.auth': { zh: '登录失效了', en: 'sign-in expired' },
+  'childs.why.network': { zh: '网络不通', en: 'network error' },
+  'childs.why.context': { zh: '对话太长', en: 'conversation too long' },
+  'childs.why.other': { zh: '出错了', en: 'something went wrong' },
+})
+export const failureWhyKey = (kind: RunErrorKind | undefined): string => `childs.why.${kind || 'other'}`
 
 registerMessages({
   'engine.target.offline': { zh: '「{name}」不在线，恢复连接后会自动继续', en: '"{name}" is offline. This will resume when it reconnects' },

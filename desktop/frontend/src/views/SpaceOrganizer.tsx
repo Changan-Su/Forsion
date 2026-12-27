@@ -1,7 +1,6 @@
 /**
- * Space 收纳面板:主页坞上「全部 · N」/ 右键空白,和命令「切换 Space」(缺省 ⌘⇧O)打开的是同一块(2026-11-02 主页方案第四轮)。
- * 主页里由 HomepageView 挂(点收纳夹走主页自己的弹层、启动带退场动效);别的 Space 里由 SpaceOrganizerHost 挂在
- * AmadeusOverlays 里,外面套一层 .hp-root 拿到主页的玻璃 token 与格子样式(homepage.css 文末)。
+ * Space 收纳面板:命令「切换 Space」(缺省 ⌘⇧O)和主页「Space」一节的「整理」打开的是同一块。
+ * 由 SpaceOrganizerHost 挂在 AmadeusOverlays 里,外面套一层 .hp-root 拿到玻璃 token 与格子样式(homepage.css)。
  * 格子、顺序、收纳夹读写的都是 homeShelf(= Ribbon 上区),不另存。
  */
 import { useEffect, useRef, useState } from 'react'
@@ -12,13 +11,14 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
 import { CSS as DndCSS } from '@dnd-kit/utilities'
-import { ChevronLeft, FolderOpen, FolderOutput, FolderPlus, Grid2X2, Search, X } from 'lucide-react'
-import { commandHotkeyText, label, objectContextMenuHandler, useRibbonStore, useSpaceStore, type Place, type SheetMenuItem, type SheetMenuSection, type SpaceDefinition } from '@lcl/engine'
+import { ChevronLeft, FolderMinus, FolderOpen, FolderOutput, FolderPlus, Grid2X2, Pencil, Search, X } from 'lucide-react'
+import { commandHotkeyText, label, objectContextMenuHandler, openMenu, useRibbonStore, useSpaceStore, type Place, type SheetMenuItem, type SheetMenuSection, type SpaceDefinition } from '@lcl/engine'
 import { isImeKeyEvent } from '@lcl/engine/ime'
+import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { askString } from '@amadeus/components/askString'
 import { launchSpace, spaceRef } from '../objects/space'
 import { registerMessages, translate, useI18n } from '../i18n'
-import { shelfAddFolder, shelfMove, shelfMoveIntoFolder, shelfMoveOut, shelfTiles, type ShelfTile } from './homeShelf'
+import { shelfAddFolder, shelfMove, shelfMoveIntoFolder, shelfMoveOut, shelfRemoveFolder, shelfRenameFolder, shelfTiles, type ShelfTile } from './homeShelf'
 import './homepage.css'
 
 registerMessages({
@@ -28,23 +28,11 @@ registerMessages({
   'home.organizer.open': { zh: '打开', en: 'Open' },
   'home.organizer.back': { zh: '返回', en: 'Back' },
   'home.organizer.folderName': { zh: '收纳夹', en: 'Folder' },
+  'home.folderMenu.renameTitle': { zh: '重命名收纳夹', en: 'Rename folder' },
+  'home.folderMenu.rename': { zh: '重命名', en: 'Rename' },
+  'home.folderMenu.dissolve': { zh: '解散收纳夹', en: 'Dissolve folder' },
   'home.organizer.noMatch': { zh: '没有叫这个名字的 Space', en: 'No Space matches' },
-  'home.showAllKey': { zh: '全部 Spaces（{key}）', en: 'All Spaces ({key})' },
-  'home.organizer.titleAll': { zh: '收纳', en: 'Organizer' },
-  'home.organizer.tab.spaces': { zh: 'Space', en: 'Spaces' },
-  'home.organizer.tab.widgets': { zh: '小组件', en: 'Widgets' },
-  'home.organizer.tab.parts': { zh: '主页组件', en: 'Home parts' },
-  'home.organizer.widgetCount': { zh: '{n} 个小组件', en: '{n} widgets' },
-  'home.organizer.partCount': { zh: '{n} 个主页组件', en: '{n} Home parts' },
 })
-
-/** 主页里的收纳多两个标签(主页第三 / 四轮):小组件、主页组件;Space 标签就是原来这块。别处(⌘⇧O)只有 Space。 */
-export type OrganizerTab = 'spaces' | 'widgets' | 'parts'
-export interface OrganizerTabs {
-  tab: OrganizerTab
-  onTab: (tab: OrganizerTab) => void
-  panes: Record<'widgets' | 'parts', { node: React.ReactNode; count: number; footer: string }>
-}
 
 /** 命令「切换 Space」的 id(bootstrapEngine 注册;缺省键 mod+shift+o)。提示里的键跟着用户改的键走。 */
 export const SWITCH_SPACE_COMMAND = 'set-active-space'
@@ -59,6 +47,25 @@ export const dockCollision: CollisionDetection = (args) => {
 /** 「移出收纳夹」本处项:收纳面板的夹内视图、主页的收纳夹弹层共用;文案与 Ribbon 收纳夹浮层是同一个键。 */
 export function moveOutItem(itemId: string, after?: () => void): SheetMenuItem {
   return { id: 'move-out', label: translate('lcl.ribbon.moveOut'), icon: <FolderOutput size={13} />, run: () => { shelfMoveOut(itemId); after?.() } }
+}
+
+/** 收纳夹的右键菜单:重命名、解散。独立窗的 Ribbon 只读,不出菜单。 */
+function folderMenu(event: React.MouseEvent, id: string, name: string): void {
+  if (IS_VIEW_WINDOW) return
+  event.preventDefault()
+  event.stopPropagation()
+  openMenu({ x: event.clientX, y: event.clientY, menu: { title: name, sections: [
+    { items: [{
+      id: 'rename', label: translate('home.folderMenu.rename'), icon: <Pencil size={13} />,
+      run: () => {
+        void askString(translate('home.folderMenu.renameTitle'), name).then((v) => {
+          const next = v?.trim()
+          if (next) shelfRenameFolder(id, next)
+        })
+      },
+    }] },
+    { items: [{ id: 'dissolve', danger: true, label: translate('home.folderMenu.dissolve'), icon: <FolderMinus size={13} />, run: () => shelfRemoveFolder(id) }] },
+  ] } })
 }
 
 export function TileVisual({ tile }: { tile: ShelfTile }) {
@@ -85,7 +92,7 @@ export function TileVisual({ tile }: { tile: ShelfTile }) {
 }
 
 export function SortableTile({
-  tile, over, open, sel, current, disabled, onOpen, onLaunch, onMenu, spacePlace, spaceSections,
+  tile, over, open, sel, current, disabled, onOpen, onLaunch, spacePlace, spaceSections,
 }: {
   tile: ShelfTile
   over: boolean
@@ -98,7 +105,6 @@ export function SortableTile({
   disabled?: boolean
   onOpen: (el: HTMLElement, id: string) => void
   onLaunch: (spaceId: string) => void
-  onMenu?: (event: React.MouseEvent, id: string) => void
   /** Space 格子右键出 LCL 对象菜单(和 Ribbon 上右键同一份);这里说「在哪」,给了才接。 */
   spacePlace?: Place
   /** 本处那一节(收纳夹里的「移出收纳夹」…),右键那一刻现取。 */
@@ -130,7 +136,7 @@ export function SortableTile({
         else onLaunch(tile.space.id)
       }}
       onContextMenu={tile.kind === 'folder'
-        ? (onMenu ? (event) => onMenu(event, tile.id) : undefined)
+        ? (event) => folderMenu(event, tile.id, tile.folder.name)
         : spacePlace ? (event) => objectContextMenuHandler(() => ({ refs: [spaceRef(tile.space.id)], place: spacePlace, placeSections: () => spaceSections?.(tile.space.id) ?? [] }))(event) : undefined}
     >
       <TileVisual tile={tile} />
@@ -140,30 +146,18 @@ export function SortableTile({
 
 const asTile = (space: SpaceDefinition): ShelfTile => ({ kind: 'space', id: `space:${space.id}`, space })
 
-export function SpaceOrganizer({
-  onClose, onLaunch, byKey = false, skip, onOpenFolder, onFolderMenu, onDragStart, tabs, yielded = false,
-}: {
-  tabs?: OrganizerTabs
-  /** 有瓷砖正被拖向主页(homeLibraryDrag.ts):面板和遮罩原地淡出、不接指针;拖完取消时淡回(data-yield out → back)。 */
-  yielded?: boolean
+export function SpaceOrganizer({ onClose, onLaunch, byKey = false }: {
   onClose: () => void
   onLaunch: (spaceId: string) => void
   /** 用快捷键 / 命令打开:搜索框聚焦、默认选中上一个用过的 Space、底部写按键。 */
   byKey?: boolean
-  /** 不显示的 Space(主页里排掉主页自己)。 */
-  skip?: string
-  /** 点收纳夹:主页交给自己的弹层;没给 = 在面板里就地展开。 */
-  onOpenFolder?: (el: HTMLElement, id: string) => void
-  onFolderMenu?: (event: React.MouseEvent, id: string) => void
-  /** 开始拖动(主页借它收掉收纳夹右键菜单)。 */
-  onDragStart?: () => void
 }) {
   const { t } = useI18n()
   const spaces = useSpaceStore((s) => s.spaces)
   const active = useSpaceStore((s) => s.activeSpaceId)
   const order = useRibbonStore((s) => s.order)
   const folders = useRibbonStore((s) => s.folders)
-  const { tiles } = shelfTiles(spaces, order, folders, skip)
+  const { tiles } = shelfTiles(spaces, order, folders)
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<string | null>(null)
   const [drag, setDrag] = useState<string | null>(null)
@@ -193,22 +187,21 @@ export function SpaceOrganizer({
   const cur = Math.min(sel, shown.length - 1)
   const activeTile = drag ? tiles.find((x) => x.id === drag) : undefined
 
-  const activate = (tile: ShelfTile, el?: HTMLElement | null): void => {
+  const activate = (tile: ShelfTile): void => {
     if (tile.kind === 'space') { launched.current = true; onClose(); onLaunch(tile.space.id); return }
-    if (onOpenFolder && el) { onOpenFolder(el, tile.id); return }
     setScope(tile.id)
     setSel(byKey ? Math.max(0, tile.members.findIndex((m) => m.id === prevId)) : -1)
   }
 
   // Esc:夹内 → 回顶层,否则收起。挂在捕获阶段 —— 用鼠标打开时焦点不在面板里。
   // 焦点在别的浮层里(收纳上面又开了 ⌘K 等)、新建收纳夹的输入框或收纳夹右键菜单开着、正在键盘拖放时,Esc 归它们。
-  const live = useRef({ scope, drag, onClose, yielded })
-  live.current = { scope, drag, onClose, yielded }
+  const live = useRef({ scope, drag, onClose })
+  live.current = { scope, drag, onClose }
   useEffect(() => {
     const onEsc = (e: KeyboardEvent): void => {
       const a = document.activeElement
       const mine = !a || a === document.body || !!a.closest('.hp-root')
-      if (e.key !== 'Escape' || isImeKeyEvent(e) || !mine || live.current.drag || live.current.yielded || [...document.querySelectorAll('.dialog-overlay, .ctx-menu')].some((x) => x.getClientRects().length)) return
+      if (e.key !== 'Escape' || isImeKeyEvent(e) || !mine || live.current.drag || [...document.querySelectorAll('.dialog-overlay, .ctx-menu')].some((x) => x.getClientRects().length)) return
       e.preventDefault()
       e.stopPropagation()
       if (live.current.scope) setScope(null)
@@ -239,8 +232,7 @@ export function SpaceOrganizer({
       setSel((s) => (s < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, s + step))))
     } else if (e.key === 'Enter' && cur >= 0) {
       e.preventDefault()
-      const tile = shown[cur]
-      activate(tile, gridRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(tile.id)}"]`))
+      activate(shown[cur])
     }
   }
 
@@ -263,32 +255,18 @@ export function SpaceOrganizer({
   }
 
   const key = commandHotkeyText(SWITCH_SPACE_COMMAND)
-  const count = spaces.filter((s) => s.id !== skip).length
-  const tab: OrganizerTab = tabs?.tab ?? 'spaces'
-  const pane = tab === 'spaces' ? null : tabs?.panes[tab] ?? null
-  // 让过一次位之后取消:停在 back(淡回),不再摘掉属性 —— 摘掉会让面板的入场动画重放一遍
-  const yieldedOnce = useRef(false)
-  if (yielded) yieldedOnce.current = true
+  const count = spaces.length
   return (
-    <div className="hp-organizer-stage" data-yield={yielded ? 'out' : yieldedOnce.current ? 'back' : undefined} onClick={onClose}>
+    <div className="hp-organizer-stage" onClick={onClose}>
       <section className="hp-organizer-panel" aria-label={t('home.organizer.title')} onClick={(event) => event.stopPropagation()} onKeyDown={onKeyDown}>
         <header className="hp-organizer-head">
           <div>
             {folder?.kind === 'folder'
               ? <button type="button" className="hp-organizer-mark" onClick={() => setScope(null)} aria-label={t('home.organizer.back')}><ChevronLeft size={16} /></button>
               : <span className="hp-organizer-mark"><Grid2X2 size={16} /></span>}
-            <span><strong>{t(tabs ? 'home.organizer.titleAll' : 'home.organizer.title')}</strong><small>{pane
-              ? t(tab === 'widgets' ? 'home.organizer.widgetCount' : 'home.organizer.partCount', { n: pane.count })
-              : folder?.kind === 'folder' ? folder.folder.name : t('home.spaceCount', { n: count })}</small></span>
+            <span><strong>{t('home.organizer.title')}</strong><small>{folder?.kind === 'folder' ? folder.folder.name : t('home.spaceCount', { n: count })}</small></span>
           </div>
-          {tabs && (
-            <div className="hp-organizer-tabs" role="tablist">
-              {(['spaces', 'widgets', 'parts'] as const).map((k) => (
-                <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} data-tab={k} onClick={() => tabs.onTab(k)}>{t(`home.organizer.tab.${k}`)}</button>
-              ))}
-            </div>
-          )}
-          {!pane && <label className="hp-organizer-search">
+          <label className="hp-organizer-search">
             <Search size={13} />
             <input
               value={query}
@@ -298,13 +276,13 @@ export function SpaceOrganizer({
               aria-label={t('home.organizer.search')}
               onChange={(event) => { setQuery(event.target.value); setSel(event.target.value.trim() ? 0 : -1) }}
             />
-          </label>}
+          </label>
           <button type="button" onClick={onClose} aria-label={t('common.close')}><X size={16} /></button>
         </header>
-        {pane ? <div className="hp-organizer-pane" role="tabpanel">{pane.node}</div> : <DndContext
+        <DndContext
           sensors={sensors}
           collisionDetection={dockCollision}
-          onDragStart={(event) => { setDrag(String(event.active.id)); onDragStart?.() }}
+          onDragStart={(event) => { setDrag(String(event.active.id)) }}
           onDragOver={(event) => setOver(event.over ? String(event.over.id) : null)}
           onDragCancel={() => { setDrag(null); setOver(null) }}
           onDragEnd={dragEnd}
@@ -320,9 +298,8 @@ export function SpaceOrganizer({
                   sel={i === cur}
                   current={tile.kind === 'space' && tile.space.id === active}
                   disabled={!sorting}
-                  onOpen={(el) => activate(tile, el)}
+                  onOpen={() => activate(tile)}
                   onLaunch={() => activate(tile)}
-                  onMenu={onFolderMenu}
                   spacePlace={{ kind: 'organizer', ...(folder ? { container: folder.id } : {}) }}
                   spaceSections={folder?.kind === 'folder' ? (id) => [{ items: [moveOutItem(`space:${id}`, () => setScope(null))] }] : undefined}
                 />
@@ -343,9 +320,9 @@ export function SpaceOrganizer({
               </div>
             )}
           </DragOverlay>
-        </DndContext>}
+        </DndContext>
         <footer>
-          {pane ? pane.footer : byKey
+          {byKey
             ? <span className="hp-organizer-keys"><span><kbd>← → ↑ ↓</kbd> {t('home.organizer.select')}</span><span><kbd>↵</kbd> {t('home.organizer.open')}</span><span><kbd>Esc</kbd> {t('common.close')}</span></span>
             : key ? t('home.organizer.hintKey', { key }) : t('home.organizer.hint')}
         </footer>
@@ -358,21 +335,13 @@ export function SpaceOrganizer({
 export { launchSpace }
 
 const useHostStore = create<{ open: boolean }>(() => ({ open: false }))
-let homeToggle: (() => void) | null = null
-
-/** 主页开着时由主页自己开合(收纳夹弹层、退场动效都在那边)。返回注销函数;只清自己登记的那一个。 */
-export function setHomeOrganizerToggle(fn: () => void): () => void {
-  homeToggle = fn
-  return () => { if (homeToggle === fn) homeToggle = null }
-}
 
 /** 命令「切换 Space」给人用的那一半:开合收纳面板(再按一次收起)。 */
 export function toggleSpaceOrganizer(): void {
-  if (homeToggle && useSpaceStore.getState().activeSpaceId === 'home') homeToggle()
-  else useHostStore.setState((s) => ({ open: !s.open }))
+  useHostStore.setState((s) => ({ open: !s.open }))
 }
 
-/** 主页以外的 Space 里按 ⌘⇧O 弹出来的那一块(挂在主窗口的 AmadeusOverlays 里)。换了 Space 就收起。 */
+/** 按 ⌘⇧O 弹出来的那一块(挂在主窗口的 AmadeusOverlays 里)。换了 Space 就收起。 */
 export function SpaceOrganizerHost() {
   const open = useHostStore((s) => s.open)
   const active = useSpaceStore((s) => s.activeSpaceId)

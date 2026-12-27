@@ -9,6 +9,7 @@
  */
 import WebSocket from 'ws';
 import { channelSettings } from './config.js';
+import { isGroupPeer } from './groupPeer.js';
 import type { ChannelDriver, ChannelInbound, InboundFile, InboundImage, SendResult } from './types.js';
 
 const API_BASE = 'https://api.sgroup.qq.com';
@@ -260,7 +261,9 @@ export class QQChannel implements ChannelDriver {
     } else {
       return;
     }
-    const { attachments, files, lost } = await this.downloadAttachments(data);
+    const { attachments, files, lost } = isGroupPeer(this.kind, peerId)
+      ? { attachments: [], files: [], lost: 0 }
+      : await this.downloadAttachments(data);
     if (lost > 0) text = [text, `(The user sent ${lost} attachment(s) with this message, but reading them failed; tell the user.)`].filter(Boolean).join('\n');
     if (!text && !attachments.length && !files.length) return;
     // 登记被动回复上下文(新入站消息重置 seq)。

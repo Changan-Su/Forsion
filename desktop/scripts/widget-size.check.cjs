@@ -3,7 +3,7 @@
  * 真 Electron(out/ 构建)× 桩引擎 × 临时家目录里装一个测试插件 size-probe:
  *   legacy = 没写 sizes 的老卡(15 行、两组、有底栏),宿主按档截;aware = 写了 sizes ["s","l"] 的卡,把收到的 { size, surface } 写进行里。
  * 主页 = 库里一块仪表盘(Dashboards/尺寸.dashboard.md,两张卡都是「大」6×5,夹具用真 widgetBoard 写)。
- *   S1 打开:两张都按大档画;legacy 12 行 + 分组 + 底栏;aware 收到 size=l surface=dashboard;只是打开 → 文件一个字节不动、经典主页摆放不写
+ *   S1 打开:两张都按大档画;legacy 12 行 + 分组 + 底栏;aware 收到 size=l surface=dashboard;只是打开 → 文件一个字节不动、旧主页的摆放不写
  *   S2 编辑布局 → 卡片菜单改档:legacy 小(第一行放大 + 还有 14 条)、中(4 行、不画分组、还有 11 条);aware 菜单里只有它声明的档,改小后收到 size=s
  *   S3 亮 / 暗各截一张;110% 缩放下列表不越出卡
  *   S4 重启:档还在(文件里存的格子)
@@ -21,7 +21,7 @@ const { ROOT, launch, boot, sleep, makeReporter, captureWindow } = require('./li
 
 const OUT = path.resolve(process.env.OUT || path.join(__dirname, '../../outputs/widget-size'))
 const BOARD = 'Dashboards/尺寸.dashboard.md'
-const CLASSIC_KEY = 'forsion.homepage.widgets.desktop.v1'
+const OLD_LAYOUT_KEY = 'forsion.homepage.widgets.desktop.v1'
 const R = makeReporter()
 const check = R.check
 
@@ -103,7 +103,7 @@ async function main() {
     check('S1 老卡大档:12 行 + 分组 + 底栏', L.rows === 12 && L.groups === 2 && L.foot === '底栏 15 条' && L.hero === 0, JSON.stringify(L))
     check('S1 新卡收到 { size: l, surface: dashboard }', (await awareText()).includes('aware size=l surface=dashboard'))
     check('S1 只是打开:仪表盘文件一个字节不动', fs.readFileSync(boardFile, 'utf8') === boardBytes)
-    check('S1 只是打开:经典主页摆放不写', (await win.evaluate((k) => localStorage.getItem(k), CLASSIC_KEY)) === null)
+    check('S1 只是打开:旧主页的摆放不写', (await win.evaluate((k) => localStorage.getItem(k), OLD_LAYOUT_KEY)) === null)
     await win.mouse.move(4, 4)
     await sleep(4000) // 重载后的启动画面淡出
     await captureWindow(app, path.join(OUT, 'a-light-large.png'))
@@ -165,7 +165,7 @@ async function main() {
     await boot(app, win, { space: null, width: 1512, height: 950 })
     await openHome()
     check('S4 重启后档还在:老卡中、新卡小', await waitTier('1', 'm') && await waitTier('2', 's'), `${await tierOf('1')} ${await tierOf('2')}`)
-    check('S4 重启后经典主页摆放仍没写', (await win.evaluate((k) => localStorage.getItem(k), CLASSIC_KEY)) === null)
+    check('S4 重启后旧主页的摆放仍没写', (await win.evaluate((k) => localStorage.getItem(k), OLD_LAYOUT_KEY)) === null)
     await captureWindow(app, path.join(OUT, 'e-after-restart.png'))
 
     // ── S5 系统桌面小组件点按(forsion://widget/<主页卡 id>)落到仪表盘主页:先切走,再点 → 回主页、那张卡闪一下 ──
