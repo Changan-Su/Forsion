@@ -2528,8 +2528,8 @@ function ValueCell({ row, col, pagePath, setCell }: {
     finished.current = true
     setEditing(false)
     setWikiPick(null)
-    // 草稿是按列类型折算后的显示文字,和格子里的原值本来就可能不同(换过类型的列、没写协议的网址)。
-    // 拿折算值和原值比会把「没改」当成「改了」,原值就丢了;只看文字和打开时是否一样。
+    // 打开时填进草稿的是按列类型折算后的显示文字,没改过也可能和原值不同(换过类型的列、没写协议的网址)。
+    // 拿它和原值比会把「没改」当成「改了」,原值就丢了,所以先看文字和打开时是否一样。
     if (cancel || raw === opened.current) return
     const next = cellDraftValue(col.type, raw, row.cells[col.id])
     if (next !== row.cells[col.id]) setCell(row.id, col.id, next)

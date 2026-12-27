@@ -11,7 +11,7 @@
 - **Conversations run by Claude Code, Codex and other engines** — When a reply to something you sent ends with a question, the conversation is now marked as waiting for you too.
 - **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
 - **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
-- **Database columns whose type you changed** — Opening a cell and leaving without changing anything no longer loses what was in it. Before, if you turned a text column into a number column, clicking “abc” and then clicking elsewhere erased it. The same happened when multi-select or checkbox became text, or text became a date. Now the original content is still there when you switch the type back. A web address without `https://` is also left as it is when you only open the cell.
+- **Database columns whose type you changed** — Opening a cell and leaving without changing anything no longer loses what was in it. Before, if you turned a text column into a number column, clicking “abc” and then clicking elsewhere erased it. A checkbox turned into text, or text turned into a date, was erased the same way, and multi-select turned into text was merged into one string that could not be split back into its options. Now the original content is still there when you switch the type back. A web address without `https://` is also left as it is when you only open the cell.
 
 ## 2.15.16 (2026-12-26)
 
