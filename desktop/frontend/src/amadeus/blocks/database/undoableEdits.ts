@@ -33,15 +33,3 @@ export function setNoteCell(on: string, folder: string, path: string, key: strin
     return { done: 1, skipped: 0 }
   })
 }
-
-/** 笔记视图改列名里写笔记的那一半(列配置那一半在表文件里,同一个 undoGroup)。 */
-export function renameNoteKey(on: string, folder: string, from: string, to: string): void {
-  void useNoteViewStore.getState().renameProp(folder, from, to)
-  recordUndo(on, (dir) => {
-    const has = (id: string): boolean => !!useDbStore.getState().entries[on]?.data?.columns.some((c) => c.id === id)
-    // 撤销从后往前退,这一步排在最后记:轮到它时列名还没改回去;重做正好相反,列名已经改好了
-    if (!has(to) || has(from)) return { done: 0, skipped: 1 }
-    void useNoteViewStore.getState().renameProp(folder, dir === 'undo' ? to : from, dir === 'undo' ? from : to)
-    return { done: 1, skipped: 0 }
-  })
-}

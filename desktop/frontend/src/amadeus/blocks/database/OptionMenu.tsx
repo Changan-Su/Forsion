@@ -30,6 +30,8 @@ export interface OptionTools {
   usage: (colId: string) => Map<string, number>
   /** 改这一列的选项。给了提示文字就弹「… · 撤销」。 */
   edit: (fn: (d: DbFile) => DbFile, toast?: { key: string; vars: Record<string, string> }) => void
+  /** 几处改动合成一步撤销(新建选项并选上它)。 */
+  group: (act: () => void) => void
   /** 改名和合并要连格子一起改。笔记视图的格子在各篇笔记里,不给这两项。 */
   canRename: boolean
 }
@@ -76,7 +78,7 @@ export function OptionMenu({ col, value, multi, tools, chip, onPick, onToggle, o
   const chipOf = (option: string) => <span className={`amx-db-chip ${chip(option, listed, col.optionColors)}`}>{option}</span>
   const choose = (index: number, at?: { clientX: number; clientY: number; detail: number }): void => {
     if (!multi && at?.detail) eatSecondClick(at)
-    if (index === filtered.length && canCreate) { onCreate(needle); setDraft(''); setActive(0); return }
+    if (index === filtered.length && canCreate) { tools.group(() => onCreate(needle)); setDraft(''); setActive(0); return }
     const option = filtered[index]
     if (option !== undefined) { if (multi) onToggle(option); else onPick(option) }
   }

@@ -24,7 +24,7 @@ export type RowPeekMode = 'side' | 'center' | 'full'
 
 /** A record stays open while properties change, even when it no longer matches the current filter. */
 export function RowPeek({ title, titleInProperties = false, databaseName, mode, onModeChange, onClose, onPrevious, onNext, children,
-  body, bodyKey, onBodyChange, readOnly = false, linkSource }: {
+  body, bodyKey, onBodyChange, readOnly = false, linkSource, onKey }: {
   title: string
   /** The properties render the title column as the page title (its own editor), so the plain heading is skipped. */
   titleInProperties?: boolean
@@ -41,6 +41,8 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
   readOnly?: boolean
   /** 正文里的页面链接接上当前库:补全、点开、同名时先找这个路径旁边的(= 表的路径)。缺 = 链接只是文字。 */
   linkSource?: string
+  /** 整个记录页上的按键先给它看(表的撤销、重做);它拦下的就不再往下走。 */
+  onKey?: (e: KeyboardEvent) => void
 }) {
   const { t } = useI18n()
   const panel = useRef<HTMLDivElement>(null)
@@ -66,6 +68,7 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
       onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation()
+        onKey?.(e.nativeEvent)
         if (e.defaultPrevented || e.nativeEvent.isComposing) return
         if (e.key === 'Escape') { e.preventDefault(); close(); return }
         if (mode === 'side' || e.key !== 'Tab' || !panel.current?.contains(e.target as Node)) return

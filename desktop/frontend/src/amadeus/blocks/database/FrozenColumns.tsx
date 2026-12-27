@@ -18,7 +18,7 @@ function surfaceOf(el: HTMLElement | null): string {
 export function FrozenColumns({ count, layout }: { /** 冻住几列(不含行首的把手)。 */ count: number; /** 列宽变了就重量。 */ layout: string }) {
   const id = useId().replace(/[^\w-]/g, '')
   const style = useRef<HTMLStyleElement>(null)
-  const [at, setAt] = useState<{ lefts: number[]; bg: string } | null>(null)
+  const [at, setAt] = useState<{ lefts: number[]; width: number; bg: string } | null>(null)
   useLayoutEffect(() => {
     const host = style.current?.parentElement, head = host?.querySelector<HTMLElement>(':scope > .amx-db-hrow')
     if (!host || !head) return
@@ -26,7 +26,7 @@ export function FrozenColumns({ count, layout }: { /** 冻住几列(不含行首
       const cells = [...head.children].slice(0, count + 1) as HTMLElement[]
       let left = 0
       const lefts = cells.map((c) => { const x = left; left += c.offsetWidth; return x })
-      const next = left + ROOM > host.clientWidth ? null : { lefts, bg: surfaceOf(host) }
+      const next = left + ROOM > host.clientWidth ? null : { lefts, width: left, bg: surfaceOf(host) }
       setAt((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next))
     }
     measure()
@@ -37,8 +37,10 @@ export function FrozenColumns({ count, layout }: { /** 冻住几列(不含行首
     return () => { size.disconnect(); theme.disconnect(); delete host.dataset.freeze }
   }, [count, layout, id])
   const row = `.amx-db-scroll[data-freeze="${id}"] .amx-db-row`
+  // 键盘走到右边的格子时,滚动位置要让开冻住的那几列;当前格自己是 z-index 1,冻住的压在它上面
   const css = at && `@media (min-width: 641px) {
-${row} > :nth-child(-n + ${count + 1}) { position: sticky; z-index: 1; background: linear-gradient(var(--fz-row, transparent) 0 0) ${at.bg}; }
+.amx-db-scroll[data-freeze="${id}"] { scroll-padding-left: ${at.width}px; }
+${row} > :nth-child(-n + ${count + 1}) { position: sticky; z-index: 2; background: linear-gradient(var(--fz-row, transparent) 0 0) ${at.bg}; }
 ${row} > :nth-child(-n + ${count + 1}):has(.amx-db-popwrap) { z-index: 3; }
 ${row} > :nth-child(${count + 1}) { box-shadow: 1px 0 0 var(--border); } /* shadow-contract: effect, a 1px line at the edge of the frozen block */
 ${at.lefts.map((x, i) => `${row} > :nth-child(${i + 1}) { left: ${x}px; }`).join('\n')}

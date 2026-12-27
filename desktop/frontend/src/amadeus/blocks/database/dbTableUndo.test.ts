@@ -7,17 +7,18 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { DbFile } from '@amadeus-shared/db/schema'
 
 const disk = vi.hoisted(() => ({ files: {} as Record<string, unknown>, fm: {} as Record<string, Record<string, unknown>> }))
+const wrote = vi.hoisted(() => [] as unknown[])
 vi.mock('../../api', () => ({ amadeus: {
   readDatabase: async (_: string, ref: string) => ({ status: 'ok', path: ref, data: structuredClone(disk.files[ref]), version: 'v1' }),
   listPageProps: async () => Object.entries(disk.fm).map(([path, fm]) => ({ path, title: path, fm: structuredClone(fm) })),
-  setPageFrontmatter: async () => {},
+  setPageFrontmatter: async (_: string, patch: unknown) => { wrote.push(patch) },
 } }))
 const { DatabaseEmbed } = await import('./DatabaseEmbed')
 const { useDbStore } = await import('../../store/dbStore')
-const { useNoteViewStore } = await import('../../store/noteViewStore')
+const { useNoteViewStore, flushNoteViewProps } = await import('../../store/noteViewStore')
 const { usePageStore } = await import('../../store/pageStore')
-const { undoDb, redoDb, undoGroup, mutateWithUndo } = await import('../../store/dbUndo')
-const { mutateLinked, setNoteCell, renameNoteKey } = await import('./undoableEdits')
+const { undoDb, redoDb, undoGroup, mutateWithUndo, forgetUndo } = await import('../../store/dbUndo')
+const { mutateLinked, setNoteCell } = await import('./undoableEdits')
 const { useNotifications } = await import('../../../stores/notificationStore')
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
@@ -142,16 +143,16 @@ describe('笔记视图', () => {
     expect(undoDb('x.db')).toMatchObject({ done: 0, skipped: 1 })
     expect(fm()).toEqual({ 天数: 99 })
   })
-  it('改列名:列配置和笔记里的键一起退回去', () => {
-    const renameProp = vi.fn(async () => {})
-    useNoteViewStore.setState({ renameProp } as never)
-    undoGroup('x.db', undefined, () => {
-      mutateWithUndo('x.db', (d) => ({ ...d, columns: d.columns.map((c) => ({ ...c, id: '几天', name: '几天' })) }))
-      renameNoteKey('x.db', 'F', '天数', '几天')
-    })
-    expect(undoDb('x.db')).toMatchObject({ skipped: 0 })
-    redoDb('x.db')
-    expect(data().columns[0].id).toBe('几天')
-    expect(renameProp.mock.calls).toEqual([['F', '天数', '几天'], ['F', '几天', '天数'], ['F', '天数', '几天']])
+  it('改属性名退不了:清掉记录,后面的 ⌘Z 不会退掉它前面那一步', () => {
+    setNoteCell('x.db', 'F', 'n1.md', '天数', 5, 'number')
+    forgetUndo('x.db')
+    expect([undoDb('x.db'), fm()]).toEqual([null, { 天数: 5 }])
+  })
+  it('改属性名先把等着写的格子写完,旧键不会再被写回来', async () => {
+    await flushNoteViewProps() // 上面几条还没写完的
+    wrote.length = 0
+    setNoteCell('x.db', 'F', 'n1.md', '天数', 5, 'number')
+    await useNoteViewStore.getState().renameProp('F', '天数', '几天')
+    expect(wrote).toEqual([{ 天数: 5 }, { 天数: undefined, 几天: 5 }])
   })
 })
