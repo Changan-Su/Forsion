@@ -151,6 +151,7 @@ function DeskPane({ item }: { item: DeskItem }) {
  *  注册的视图)与 vault 文件类型改道(白板/插件文件/.db/笔记/导图)共用这一套。插件视图可能晚于
  *  boot 注册 → 订阅注册表,注册即从占位切到真视图。 */
 export function DeskShimView({ type, params, k }: { type: string; params: Record<string, unknown>; k: string }) {
+  const { t } = useI18n()
   const [, bump] = useReducer((x: number) => x + 1, 0)
   useEffect(() => subscribeViews(bump), [])
   // desk 本身住在聊天视图里 → 聊天进 desk = 无限递归,按未知视图占位
@@ -161,7 +162,7 @@ export function DeskShimView({ type, params, k }: { type: string; params: Record
     return (
       <div className="agent-desk-card-empty">
         <AgentDeskIcon size={18} />
-        <span>{type}</span>
+        <span title={type}>{t('lcl.view.unavailable')}</span>
       </div>
     )
   }

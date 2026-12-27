@@ -590,11 +590,11 @@ export function VideoTicketView({ ticket, sessionId, onJump, inStoryboard }: { t
   }
   const back = (label: string) => canShoot && <button type="button" className="t2-taskcard-toggle" disabled={busy} data-video-reopen="" onClick={() => act(() => actOnTicket(sessionId, ticket.id, 'reopen'), onJump)}>{t(label)}</button>
   const trace = (state: string, text: string, label?: string) => (
-    <div className="t2-dim t2-tasktrace" data-video-ticket={ticket.id} data-video-state={state}><Clapperboard size={13} /><span>{text}</span>{label && back(label)}</div>
+    <div className="t2-dim t2-tasktrace" data-video-ticket={ticket.id} data-video-state={state}><Clapperboard size={13} /><span title={text}>{text}</span>{label && back(label)}</div>
   )
   switch (ticket.state) {
     case 'draft':
-      if (!isOpen(ticket)) return trace('expired', t('video.expired'), 'video.requote')
+      if (!isOpen(ticket)) return trace('expired', [t('video.expired'), ticket.prompt].filter(Boolean).join(' · '), 'video.requote')
       if (inStoryboard) return <button type="button" className="t2-dim t2-tasktrace t2-tasktrace-jump" data-video-ticket={ticket.id} data-video-state="draft" onClick={inStoryboard}><Clapperboard size={13} /><span>{t('video.inStoryboard')}</span></button>
       if (onJump && elsewhere) return trace('draft', t('video.inView'))
       return onJump

@@ -65,7 +65,7 @@ export function makeNote(make: ComposerMake, images = 0, given?: ReadonlySet<str
   const attached = !images ? ''
     : video ? ` The attached image${images > 1 ? 's are the first and last frame, in that order' : ' is the first frame'} (attached:1${images > 1 ? ', attached:2' : ''}).`
     : ` The attached image${images > 1 ? 's are references' : ' is a reference'} for the picture.`
-  return `[Composer set to ${make.kind}${list ? `: ${list}` : ''}.${attached} ${list ? `The app fills these in for ${tools}, so leave those parameters out; where the user's words ask for something else, pass what the user asked for. ` : ''}${!video && (p.count ?? 1) > 1 ? `The count is the total for this message: pass n: 1 when you call once per image. ` : ''}These are settings, not a request: when the message does not ask for a ${make.kind}, just reply.]`
+  return `[Composer set to ${make.kind}${list ? `: ${list}` : ''}.${attached} ${list ? `The app fills these in for ${tools}, so leave those parameters out; where the user's words ask for something else, pass what the user asked for. ` : ''}${!video && (p.count ?? 1) > 1 ? `The count is the total for this message: one call without n draws them all. When each image needs its own prompt or its own source, call once per image with n: 1. ` : ''}These are settings, not a request: when the message does not ask for a ${make.kind}, just reply.]`
 }
 
 /**
@@ -79,6 +79,17 @@ export function fillPictureArgs(args: Record<string, any>, make: ComposerMake | 
     ? { model: make.picture?.model, size: gif ? undefined : make.picture?.ratio, quality: make.picture?.quality, n: make.picture?.count && Math.max(1, make.picture.count - made) }
     : { size: gif ? undefined : oneOf(make.video?.ratio, MAKE_PICTURE_RATIOS) }
   return withDefaults(args, fill)
+}
+
+/**
+ * Closes the result of a picture tool when the call asked for fewer pictures than were still missing. An explicit `n: 1` does not
+ * say whether the user wants a single picture, so the model is told the number and decides from the user's words.
+ * Pictures the service failed to return are never asked for again here: another call may cost again.
+ */
+export function pictureCountNote(make: ComposerMake | undefined, before: number, asked: number, shown: number): string {
+  const count = make?.kind === 'picture' ? make.picture?.count ?? 0 : 0, left = count - before - asked
+  if (left <= 0 || shown < asked) return ''
+  return ` That is ${count - left} of the ${plural(count, 'image')} the user chose for this message. Unless they asked for fewer or want to see this first, call again for the other ${left} before you reply.`
 }
 
 /** Parameters for a new generate_video card. With a first frame the picture decides the shape. */

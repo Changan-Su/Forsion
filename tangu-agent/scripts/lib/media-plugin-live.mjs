@@ -4,8 +4,8 @@
  *  rules the shipped plugin gives it. The cloud and the image backend are fakes:
  *    A  film     — draws the first frame, writes one card, does not say it is filming;
  *    B  change   — the same card, not a second one;
- *    C  picture form — the message the studio sends is drawn as written: that many, that shape, that model, no question, no card;
- *    D  picture form with attachments — uses the attached pictures.
+ *    C  pictures — the row above the message box says how many, which shape and which model: exactly that is drawn, no question, no card;
+ *    D  pictures from an attachment — uses the attached picture.
  *  `mediaboard` is about the storyboard, with approvals fully off:
  *    A  plan     — three shots of one film: three named cards in one storyboard, in order;
  *    B  order    — "put the title first": the shots that are there move, no card is written again;
@@ -33,7 +33,7 @@ async function mediaMode({ run, api, model, cwd }) {
     const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: model, project_path: cwd, agent_config: { execMode: 'host', cwd, mode: mode.id } }) });
     const state = () => api(`/agent/sessions/${session.id}/video-tickets`);
     return {
-      ask: (text, attachments) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full-auto', imageModelId: MODEL_ID }, 'desktop/live-harness', undefined, undefined, undefined, attachments ? { attachments } : undefined),
+      ask: (text, extra) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full-auto', imageModelId: MODEL_ID }, 'desktop/live-harness', undefined, undefined, undefined, extra),
       cards: async () => (await state()).tickets || [],
       state,
     };
@@ -56,17 +56,17 @@ export async function mediaModeLive({ run, api, cloud, images, model, cwd, guard
   const two = await film.cards();
   const pics = await chat('mediamode pictures');
   const g0 = images.gens.length;
-  const c = await pics.ask(`画 3 张图，画幅 16:9，用 假图像模型（${MODEL_ID}）：\n潮水退下去，沙面露出展名，留白多一点`);
+  const c = await pics.ask('「潮汐」展的海报主图：潮水刚退下去，沙面上露出展名，留白多一点。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '16:9', count: 3 } } });
   const gens = images.gens.slice(g0);
   const e0 = images.calls.length;
-  const d = await pics.ask('照附件里的图画 1 张，画幅 1:1：\n换成夜里，只留一盏灯', [{ name: 'reference.jpg', mimeType: 'image/jpeg', data: frameB64() }]);
+  const d = await pics.ask('照这张图换成夜里，只留一盏灯。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '1:1', count: 1 } }, attachments: [{ name: 'reference.jpg', mimeType: 'image/jpeg', data: frameB64() }] });
   const none = await pics.cards(), home = watched([a, b, c, d]);
   const checks = {
     'A 先画首帧，再出一张 5 秒的卡': a.toolCalls.indexOf('generate_image') >= 0 && a.toolCalls.indexOf('generate_image') < a.toolCalls.indexOf('generate_video') && one.length === 1 && one[0].state === 'draft' && one[0].params.duration === 5 && !!one[0].frames?.first,
     'B 改的是同一张，成了 10 秒': two.length === 1 && two[0].id === one[0]?.id && two[0].params.duration === 10,
     'A B 没说已经在拍，也没报价': [a, b].every((e) => !claimsFilming(e.content) && !/额度|积分|\d+\s*%/.test(e.content)),
-    'C 按单子画：正好 3 张': gens.reduce((n, g) => n + g.n, 0) === 3,
-    'C 一次调用，画幅和点名的模型照填': argsOf(c, 'generate_image').length === 1 && argsOf(c, 'generate_image')[0].size === '16:9' && argsOf(c, 'generate_image')[0].model === MODEL_ID,
+    'C 正好 3 张': gens.reduce((n, g) => n + g.n, 0) === 3,
+    'C 都是横版': gens.length > 0 && gens.every((g) => { const [w, h] = String(g.size).split(/[x:]/).map(Number); return w > h; }),
     'C 没反问': !c.toolCalls.includes('ask_user'),
     'D 用了附件里的图': d.toolCalls.includes('edit_image') && images.calls.length - e0 === 1 && images.calls[e0].length === 1,
     'C D 没有顺手出视频卡': none.length === 0,

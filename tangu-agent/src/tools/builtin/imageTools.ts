@@ -10,7 +10,7 @@ import { makeImageEditTool, imageQuality, imageOutputSchema, imageOutputOptions,
 import { deps } from '../../seams/runtime.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
-import { fillPictureArgs } from '../../contracts/composerMake.js';
+import { fillPictureArgs, pictureCountNote } from '../../contracts/composerMake.js';
 
 /** 生图模型缺省解析:admin 的 app 级生图默认槽 > 第一个可用云端生图模型 > 直连 provider 的 imageModelIds。
  *  ⚠️解不出来时必须区分两种成因:云端目录一条都没返回(未登录 / token 过期 / 断网,httpBrain 的 catch 把
@@ -65,7 +65,7 @@ export const imageGenProvider: ToolProvider = {
             properties: {
               prompt: { type: 'string', description: 'Vivid, concrete description of the image to generate.' },
               size: { type: 'string', description: 'Aspect/size: "1:1" | "2:3" | "3:2" | "16:9" | "9:16". Omit for square still images or automatic GIF sizing.' },
-              n: { type: 'integer', description: 'How many images (1-4). When the user asks for several images, deliver exactly that many separate images: set n when one prompt fits them all; when each image needs its own content (different lighting, style or subject), call once per image with its own prompt. Never pack the requested images as panels into one picture. Default 1.' },
+              n: { type: 'integer', description: 'How many images (1-4). When the user asks for several images, deliver exactly that many separate images: set n when one prompt fits them all; when each image needs its own content (different lighting, style or subject), call once per image with its own prompt. Never pack the requested images as panels into one picture. Left out, it is 1, or the number the user chose above the message box.' },
               transparent_background: { type: 'boolean', description: 'Transparent background (PNG). Default false.' },
               ...imageOutputSchema,
               quality: {
@@ -94,7 +94,8 @@ export const imageGenProvider: ToolProvider = {
           return 'Error: 当前环境未接入生图后端(请在桌面端使用,或检查 Forsion 云端连接)。';
         }
 
-        args = fillPictureArgs(args, ctx.make, ctx.currentImageOutputs?.().length);
+        const before = ctx.currentImageOutputs?.().length ?? 0;
+        args = fillPictureArgs(args, ctx.make, before);
         let modelId = String(args.model ?? '').trim() || (ctx.imageModelId || '').trim();
         if (!modelId) {
           const pick = await firstImageModelId(ctx.appId);
@@ -133,7 +134,7 @@ export const imageGenProvider: ToolProvider = {
         const stillNames = names.filter((_, index) => images[index].mime !== 'image/gif');
         const reuse = stillNames.length ? ` To edit a still image later, pass its file name (${stillNames.join(', ')}) in edit_image previous_outputs.` : '';
         return `Generated ${shown.length} image(s), shown in the chat (${shown.join(', ')}).${reuse} ` +
-          'Give a one-sentence caption; do not re-describe the image and do not call display_file.';
+          'Give a one-sentence caption; do not re-describe the image and do not call display_file.' + pictureCountNote(ctx.make, before, n, shown.length);
       },
     },
     makeImageEditTool(firstImageModelId),
