@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CloudTable, CloudTableRef } from '../../types'
 import { formColumnNames, intakeTable, pullForms } from './formIntake'
 
-const app = vi.hoisted(() => ({ authInfo: null as { accountId: string } | null }))
+const app = vi.hoisted(() => ({ authInfo: null as { accountId?: string; cloudUrl?: string; username?: string } | null }))
 vi.mock('../../stores/appStore', () => ({ useApp: { getState: () => app } }))
 
 const T = { vaultId: 'v', path: '活动/报名.db' }
@@ -157,6 +157,10 @@ it('服务端没有时区和列名就送一次;旧服务端不送;这台设备�
   kept['forsion.form.writer:https://a::u1'] = '{"zone":"Asia/Tokyo"}'
   login('https://b::u1')
   expect(await round({ writer: true })).toBe(2)
+  // 手机端没有账号编号:按地址加用户名记
+  app.authInfo = { cloudUrl: 'https://a', username: 'u2' }
+  expect(await round({ writer: true })).toBe(2)
+  expect(Object.keys(kept)).toContain('forsion.form.writer:https://a::u2')
   // 不知道是哪个账号:服务端没有才送,本机不记
   const before = Object.keys(kept).length
   login(null)
