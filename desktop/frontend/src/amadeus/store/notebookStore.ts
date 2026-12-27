@@ -251,7 +251,7 @@ async function createWith(path: string, texts: readonly string[], at: string): P
       return typeof now === 'string' ? 'exists' : 'failed'
     }
   }
-  if (root() === at) publish(path, files)
+  if (root() === at) publish(path, files, 'flip')
   return 'ok'
 }
 
