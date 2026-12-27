@@ -9,7 +9,7 @@
 import { query, getOlderThanSql, getDbType, messageTimeOrder } from '../../core/db.js';
 import { deps } from '../../seams/runtime.js';
 import { SELF_OWNER } from '../runOwner.js';
-import { callProgressStore, type AssistantProgress, type CallProgressWrite } from '../runProgress.js';
+import { callProgressStore, isRecoveryHost, type AssistantProgress, type CallProgressWrite } from '../runProgress.js';
 import { clearCallProgress, readCallProgress, writeCallProgress } from './callProgress.js';
 import { appendEventLocal, drainLocal, type AgentEvent } from '../eventBus.js';
 import { readSessionTranscriptInDb, searchSessionsInDb } from '../sessionSearchSql.js';
@@ -113,26 +113,123 @@ function patchResults(raw: unknown, entries: any[]): any[] | null {
 
 type Segment = FinalizeMessageInput & { progressRunId?: string };
 
-/** 持有者由启动恢复统一判断。事务里再核对状态，避免另一进程已经接手时覆盖它的历史。 */
-export function restoreAssistantProgress(id: string, status: string, transition?: SqlStmt): 'ready' | 'unknown' | false {
+// 删除失败只能留下可清理的进度，不能回滚助手段或终态。
+function discardProgress(runId: string, messageId: string): void {
+  try { syncTx()?.(run => clearCallProgress(run, runId, messageId)); }
+  catch { console.warn('[agent-core] Could not clear saved progress for run', runId); }
+}
+
+type SyncRun = (sql: string, params?: any[]) => any[];
+
+/** 返回 false 表示原输入已撤回。无法核对归属时抛错，保留进度。 */
+function hasProgressInput(run: SyncRun, row: Pick<AgentRun, 'id' | 'session_id' | 'user_id' | 'app_id' | 'assistant_message_id' | 'input'>, messageId: string): boolean {
+  if (!run('SELECT 1 FROM chat_sessions WHERE id = ? AND user_id = ? AND app_id = ?',
+    [row.session_id, row.user_id, row.app_id]).length) throw new Error('Unexpected progress session');
+  const input = safeParse(row.input);
+  const ids: unknown[] = [input?.userMessageId];
+  if (input?.trigger === 'recovery') ids.push(input.resumeSourceId);
+  // 切段后任务行仍指向首段，只有对应的切段事件能把新段关联到那批插话。
+  if (messageId !== row.assistant_message_id) {
+    const boundary = run("SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'turn_boundary'", [row.id])
+      .map(e => safeParse(e.payload)).find(e => e?.newAssistantId === messageId);
+    if (!Array.isArray(boundary?.userMessages)) throw new Error('Unknown progress segment');
+    for (const m of boundary.userMessages) ids.push(m?.id);
+  }
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id) throw new Error('Unknown progress input');
+    const [user] = run('SELECT session_id, role FROM chat_messages WHERE id = ?', [id]);
+    if (!user) return false;
+    if (user.session_id !== row.session_id || user.role !== 'user') throw new Error('Unexpected progress input');
+  }
+  return true;
+}
+
+/** 核对输入和补写共用一个事务，避免在用户撤回后重新插入助手消息。 */
+export function restoreAssistantProgress(id: string, status: string): 'ready' | 'unknown' | false {
   const tx = syncTx();
   if (!tx) throw new Error('Cannot restore call progress without a transaction');
-  return tx<'ready' | 'unknown' | false>(run => {
-    const [row] = run('SELECT session_id, resumed_by FROM agent_runs WHERE id = ? AND status = ?', [id, status]);
-    if (!row || row.resumed_by != null) return false;
+  const discard: string[] = [];
+  const result = tx<'ready' | 'unknown' | false>(run => {
+    const [row] = run(`SELECT id, session_id, user_id, app_id, assistant_message_id, input, resumed_by
+      FROM agent_runs WHERE id = ? AND status = ?`, [id, status]);
+    if (!row) return false;
     const missing = run('SELECT 1 FROM agent_call_progress WHERE run_id = ? AND call_index = -1', [id]).length;
-    if (missing && run('SELECT 1 FROM agent_call_progress WHERE run_id = ? AND call_index >= 0 LIMIT 1', [id]).length) {
-      throw new Error('Conflicting progress records');
+    const segments = run('SELECT DISTINCT message_id FROM agent_call_progress WHERE run_id = ? AND call_index >= 0', [id]);
+    if (missing && segments.length) throw new Error('Conflicting progress records');
+    let withdrawn = false;
+    for (const { message_id: messageId } of segments) {
+      const kept = hasProgressInput(run, row, messageId);
+      if (!kept) withdrawn = true;
+      const message = readCallProgress(run, id, row.session_id, messageId);
+      if (!message) throw new Error('Missing progress segment');
+      // 已提交的正文可能比最后一次工具调用多一整轮文字，严禁用进度覆盖。
+      if (kept && status !== 'done' && row.resumed_by == null && !run('SELECT 1 FROM chat_messages WHERE id = ?', [messageId]).length) {
+        const st = finalizeMessageStmt(message);
+        run(st.sql, st.params);
+      }
+      if (!message.unreadableResult) discard.push(messageId);
     }
-    const message = missing ? undefined : readCallProgress(run, id, row.session_id);
-    if (message) {
-      const st = finalizeMessageStmt(message);
-      run(st.sql, st.params);
-      clearCallProgress(run, id, message.messageId);
+    if (withdrawn && status === 'interrupted' && row.resumed_by == null) {
+      // 这条用户消息确实写过，不能走起跑前中断时补用户输入的路径。
+      run("UPDATE agent_runs SET resumed_by = '-' WHERE id = ?", [id]);
+      return false;
     }
-    if (transition && !run(transition.sql, transition.params).length) throw new Error('Run changed during restoration');
+    if (row.resumed_by != null) return false;
     return missing ? 'unknown' : 'ready';
   });
+  for (const messageId of discard) discardProgress(id, messageId);
+  return result;
+}
+
+function historyReady(run: SyncRun, sessionId: string): boolean {
+  // 这类会话没有可能需要补写的任务，即使进度表不可读也可以继续。
+  if (!run(`SELECT 1 FROM agent_runs WHERE session_id = ?
+      AND status IN ('interrupted','running','failed','aborted') LIMIT 1`, [sessionId]).length) return true;
+  return !run(`SELECT 1 FROM agent_runs r WHERE r.session_id = ? AND (
+      (r.status = 'interrupted' AND r.resumed_by IS NULL) OR
+      EXISTS (SELECT 1 FROM agent_call_progress p WHERE p.run_id = r.id AND p.call_index >= 0
+        AND NOT EXISTS (SELECT 1 FROM chat_messages m
+          WHERE m.id = p.message_id AND m.session_id = r.session_id AND m.role = 'model'))
+    ) LIMIT 1`, [sessionId]).length;
+}
+
+/** 认领和开跑都要在同一事务内先核对历史。owner 只在启动认领时传入，null 也要比对。 */
+export async function claimWithProgress(id: string, owner?: string | null, blocked = false): Promise<boolean> {
+  const tx = syncTx();
+  if (!tx) return false;
+  const result = tx(run => {
+    const [row] = run("SELECT session_id, owner FROM agent_runs WHERE id = ? AND status = 'queued'", [id]);
+    if (!row || (owner !== undefined && (row.owner ?? '') !== (owner ?? ''))) return 'lost';
+    let ready = false;
+    try { ready = !blocked && historyReady(run, row.session_id); }
+    catch { console.warn('[agent-core] Could not verify history before starting run', id); }
+    if (!ready) {
+      const [stopped] = run(`UPDATE agent_runs SET status = 'interrupted', error = 'interrupted:engine_stop',
+        interrupted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, resumed_by = '-'
+        WHERE id = ? AND status = 'queued' RETURNING input, model_id`, [id]);
+      if (!stopped) return 'lost';
+      const input = safeParse(stopped.input);
+      const attachments = Array.isArray(input?.attachments) ? input.attachments : null;
+      if (typeof input?.userMessageId === 'string' && input.userMessageId && (input.message || attachments?.length)) {
+        const user = insertUserRowStmt({ id: input.userMessageId, sessionId: row.session_id, content: input.message || '',
+          modelId: stopped.model_id || '', attachments });
+        if (run(user.sql, user.params).length) {
+          const bump = bumpSessionStmt(row.session_id);
+          run(bump.sql, bump.params);
+        }
+      }
+      return 'interrupted';
+    }
+    const claimed = owner === undefined
+      ? run("UPDATE agent_runs SET status = 'running', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' RETURNING id", [id])
+      : run("UPDATE agent_runs SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' RETURNING id", [SELF_OWNER, id]);
+    return claimed.length ? 'claimed' : 'lost';
+  });
+  if (result === 'interrupted') {
+    await appendEventLocal(id, 'error', { error: 'interrupted', aborted: true, interrupted: 'engine_stop' });
+    await drainLocal(id);
+  }
+  return result === 'claimed';
 }
 
 export function createSqlStateStore(): StateStore & { [callProgressStore]: true } {
@@ -157,6 +254,7 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       if (status === 'done') { try { runDoneListener?.(id); } catch { /* 监听方自己兜底,绝不影响 run 收尾 */ } }
     },
     async claimRunStart(runId) {
+      if (isRecoveryHost() && getDbType() === 'sqlite' && syncTx()) return claimWithProgress(runId);
       const rows = await query<any[]>(
         `UPDATE agent_runs SET status = 'running', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' RETURNING id`, [runId],
       );
@@ -171,10 +269,10 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       if (tx) {
         tx((run) => {
           run(fin.sql, fin.params);
-          if (m.progressRunId) clearCallProgress(run, m.progressRunId, m.messageId);
           run(bump.sql, bump.params);
           run(st.sql, st.params);
         });
+        if (m.progressRunId) discardProgress(m.progressRunId, m.messageId);
       } else {
         await query(fin.sql, fin.params);
         await query(bump.sql, bump.params).catch(() => {});
@@ -346,17 +444,8 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
     },
     async finalizeAssistantMessage(m: Segment) {
       const st = finalizeMessageStmt(m);
-      const runId = m.progressRunId;
-      if (runId) {
-        const tx = syncTx();
-        if (!tx) throw new Error('Cannot finalize call progress without a transaction');
-        tx(run => {
-          run(st.sql, st.params);
-          clearCallProgress(run, runId, m.messageId);
-        });
-      } else {
-        await query(st.sql, st.params);
-      }
+      await query(st.sql, st.params);
+      if (m.progressRunId) discardProgress(m.progressRunId, m.messageId);
       const b = bumpSessionStmt(m.sessionId);
       await query(b.sql, b.params).catch(() => {});
     },

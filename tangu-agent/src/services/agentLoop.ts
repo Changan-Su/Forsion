@@ -171,7 +171,7 @@ import { AUTOMATION_DM_ORIGIN } from '../contracts/automationMessage.js';
 import { query, getDbType } from '../core/db.js';
 import { historyEpoch, historyRevision } from './historyRevision.js';
 import { SELF_OWNER, ownerAlive } from './runOwner.js';
-import { restoreAssistantProgress } from './stateStore/sqlStateStore.js';
+import { claimWithProgress, restoreAssistantProgress } from './stateStore/sqlStateStore.js';
 import { TEAMWORK_KIND } from './teamRuns.js';
 import { getTeam } from '../agents/teamRegistry.js';
 import { listPluginMetas } from '../plugins/registry.js';
@@ -779,16 +779,19 @@ function releaseRefusedRun(runId: string, sessionId: string): void {
 }
 
 async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
+  let checkingProgress = false;
   try {
     // 执行入口原子认领 queued → running(评审 #1):这一行已经不是 queued(另一个队列项 / 另一个引擎已经跑了、或已终态)就不再执行,
     // 否则同一行会按原输入跑第二遍。存储没有这个能力(云端 worker)= 照旧。
     const claim = deps().state.claimRunStart;
+    checkingProgress = isRecoveryHost() && callProgressStore in deps().state && getDbType() === 'sqlite' && !!deps().host.transactionSync;
     if (typeof claim === 'function' && !(await claim.call(deps().state, runId))) {
       console.warn(`[agent-core] run ${runId} is no longer queued; not running it again`);
       const sid = runSession.get(runId);
       if (sid) releaseRefusedRun(runId, sid);
       return;
     }
+    checkingProgress = false;
     const run = await getRun(runId);
     if (run) {
       const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
@@ -932,6 +935,8 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       }
     }
   } catch (e) {
+    // 本机认领事务出错时走准备失败的终态，不能绕开进度检查直接进入主循环。
+    if (checkingProgress) throw e;
     console.warn(`[agent-core] dispatchRun 回退 runLoop run=${runId}:`, (e as any)?.message || e);
   }
   return runLoop(runId, ac);
@@ -1338,12 +1343,12 @@ async function terminalizeQueuedAbort(runId: string): Promise<void> {
  *  原因按停引擎意图(pid 对得上)定,没有意图 = crash;补一条终态事件给还连着的客户端。CAS:同时启动的两个引擎只有一个标得上。
  *  interrupted_at 记它最后一次动静的时间(标记前的 updated_at,评审 #10):过期与崩溃计数按它算,不按补标的这一刻。
  *  返回 'marked' / 'lost'(别人先标了)/ 'error'。 */
-async function markOrphanInterrupted(runId: string, reason: InterruptReason, restore = false): Promise<'marked' | 'lost' | 'error'> {
+async function markOrphanInterrupted(runId: string, reason: InterruptReason): Promise<'marked' | 'lost' | 'error'> {
   try {
     const sql = `UPDATE agent_runs SET status = 'interrupted', error = ?, interrupted_at = COALESCE(interrupted_at, updated_at), updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND status = 'running' RETURNING id`;
     const params = [`interrupted:${reason}`, runId];
-    const marked = restore ? restoreAssistantProgress(runId, 'running', { sql, params }) : (await query<any[]>(sql, params)).length;
+    const marked = (await query<any[]>(sql, params)).length;
     if (!marked) return 'lost';
     await publish(runId, 'error', { error: 'interrupted', aborted: true, interrupted: reason });
     await drain(runId);
@@ -1503,11 +1508,11 @@ export async function recoverQueuedRuns(): Promise<number> {
     }
   };
   try {
-    // 终态写入前，异常收尾也可能没能提交助手段。这些记录只补历史，不再启动任务。
+    // 已结束任务可能留下已提交的段，也可能还有没能写入的段。两者都不能重跑。
     if (restore) {
       const unfinished = await query<any[]>(`SELECT DISTINCT r.id, r.session_id, r.status
         FROM agent_call_progress p JOIN agent_runs r ON r.id = p.run_id
-        WHERE r.status IN ('failed','aborted')`).catch(() => null);
+        WHERE r.status IN ('failed','aborted','done') OR (r.status = 'interrupted' AND r.resumed_by IS NOT NULL)`).catch(() => null);
       if (unfinished) for (const r of unfinished) ready(r);
       else console.warn('[agent-core] Could not check unfinished call progress for stopped runs');
     }
@@ -1517,18 +1522,19 @@ export async function recoverQueuedRuns(): Promise<number> {
       if (r.status !== 'running' || await alive(r.owner)) continue;
       const planned = intentReasonForOwner(intent, r.owner);
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
-        if (!ready(r)) { if (planned) intentRowsLeft = true; continue; }
+        ready(r);
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
       }
       const row = await getRun(r.id).catch(() => null) as any;
       if (row?.cancel_requested) {
-        if (ready(r)) await settleCancelled(row, 'running');
-        else if (planned) intentRowsLeft = true;
+        ready(r);
+        await settleCancelled(row, 'running');
         continue;
       }
+      // 先结束失去持有者的任务并通知订阅者。进度无法解析也不能把它留在 running。
       const reason = planned ?? 'crash';
-      if ((await markOrphanInterrupted(r.id, reason, restore)) === 'error') {
+      if ((await markOrphanInterrupted(r.id, reason)) === 'error') {
         if (planned) intentRowsLeft = true;
         if (restore) blocked.add(r.session_id);
       }
@@ -1541,8 +1547,9 @@ export async function recoverQueuedRuns(): Promise<number> {
     // ④ 被停下、还没处理过的,按建的先后;再补齐认领了却没建成的续跑
     const pendingInterrupted = await query<any[]>(
       `SELECT id, session_id, status FROM agent_runs WHERE status = 'interrupted' AND resumed_by IS NULL ORDER BY created_at ASC`,
-    ).catch(() => []);
-    for (const r of pendingInterrupted) {
+    ).catch(() => null);
+    if (!pendingInterrupted) console.warn('[agent-core] Could not check interrupted runs');
+    else for (const r of pendingInterrupted) {
       if (blocked.has(r.session_id)) continue;
       const progress = ready(r);
       if (!progress) continue;
@@ -1557,7 +1564,7 @@ export async function recoverQueuedRuns(): Promise<number> {
     // ⑤ 排队行认领入队
     for (const r of await listPendingRunsForRecovery()) {
       // ④ 刚建好入队的续跑 run 也还是 queued:非 SQLite 库不记持有者(owner 为空 = 按已死算),不跳过就会再认领入队一次、跑两遍
-      if (r.status !== 'queued' || blocked.has(r.session_id) || runSession.has(r.id) || await alive(r.owner)) continue;
+      if (r.status !== 'queued' || runSession.has(r.id) || await alive(r.owner)) continue;
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
@@ -1565,12 +1572,12 @@ export async function recoverQueuedRuns(): Promise<number> {
       const row = await getRun(r.id).catch(() => null) as any;
       if (row?.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
       if (row && accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
-      const claimed = await query<any[]>(
+      const claimed = restore ? await claimWithProgress(r.id, r.owner, blocked.has(r.session_id)).catch(() => false) : (await query<any[]>(
         // 认领顺手刷新 updated_at:否则同时启动的另一个引擎按它旧快照做陈旧清扫,会把刚认领入队的行标失败(Codex 复审)
         `UPDATE agent_runs SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' AND COALESCE(owner, '') = ? RETURNING id`,
         [SELF_OWNER, r.id, r.owner || ''],
-      ).catch(() => []);
-      if (!claimed.length) continue;
+      ).catch(() => [])).length;
+      if (!claimed) continue;
       enqueueRun(r.session_id, r.id);
       n++;
     }

@@ -70,9 +70,14 @@ function checkedFiles(files: any): any[] {
   return files;
 }
 
-/** 每轮最多有一段尚未封口。恢复和清理共用事务，位置、身份或文件前缀冲突时保留原记录。 */
-export function readCallProgress(run: Run, runId: string, sessionId: string): FinalizeMessageInput | undefined {
-  const rows = run('SELECT * FROM agent_call_progress WHERE run_id = ? ORDER BY call_index', [runId]);
+/** 清理失败时一轮可留有多段。分支只读尚未落库的一段，启动恢复按消息逐段核对。 */
+export function readCallProgress(run: Run, runId: string, sessionId: string, messageId?: string):
+  (FinalizeMessageInput & { unreadableResult?: true }) | undefined {
+  const rows = messageId === undefined
+    ? run(`SELECT p.* FROM agent_call_progress p WHERE p.run_id = ?
+          AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.id = p.message_id AND m.session_id = ? AND m.role = 'model')
+          ORDER BY p.call_index`, [runId, sessionId])
+    : run('SELECT * FROM agent_call_progress WHERE run_id = ? AND message_id = ? ORDER BY call_index', [runId, messageId]);
   if (!rows.length) return;
   const first = rows[0];
   if (!first.message_id || first.content_offset !== 0 || !Number.isSafeInteger(first.timestamp)) throw new Error('Invalid progress segment');
@@ -133,7 +138,8 @@ export function readCallProgress(run: Run, runId: string, sessionId: string): Fi
     if (JSON.stringify(receipts[i]) !== JSON.stringify(displayFiles[i])) throw new Error('Conflicting delivery receipts');
   }
   // 结果损坏时只信能核对的真结果，其余都可能已经生效，不能提示模型直接重做。
-  if (toolResults.some(r => !r)) {
+  const unreadableResult = toolResults.some(r => !r);
+  if (unreadableResult) {
     for (const [i, row] of rows.entries()) {
       if (!toolResults[i] || isInflightEntry(toolResults[i])) {
         toolResults[i] = { tool_call_id: row.call_id, name: row.name, inflight: { state: 'started', sideEffect: 'unknown' } };
@@ -144,5 +150,6 @@ export function readCallProgress(run: Run, runId: string, sessionId: string): Fi
     messageId: first.message_id, sessionId, timestamp: first.timestamp, modelId,
     agentSlug, origin, content, reasoning, toolCalls, toolResults,
     displayFiles: receipts.length > displayFiles.length ? receipts : displayFiles,
+    ...(unreadableResult && { unreadableResult: true }),
   };
 }

@@ -21,6 +21,7 @@ import { toSqliteDDL } from '../core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
+import { LlmError } from '../core/types.js';
 import { createRun, getRun } from './runStore.js';
 import { subscribe } from './eventBus.js';
 import { enqueueRun, enqueueSteer, abortRun, drainRunsForExit, isRunLive, recoverQueuedRuns, __resetExitForTests, TURN_INTERRUPTED_MARKER } from './agentLoop.js';
@@ -38,6 +39,8 @@ import { branchSession } from './sessionBranch.js';
 import { searchSessionsInDb, readSessionTranscriptInDb, sessionCalledTool } from './sessionSearchSql.js';
 import { sessionToolScope } from './sessionSearch.js';
 import { digest } from './deliveryArtifacts.js';
+import sessions from '../routes/sessions.js';
+import runs from '../routes/runs.js';
 
 const USER = 'u1';
 let home: string;
@@ -412,6 +415,33 @@ describe('per-call progress', () => {
     await deps().state.persistAssistantProgress!(initial);
   }
 
+  async function queue(id: string, sessionId = 'S') {
+    await createRun({
+      id, sessionId, userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: id + '-a',
+      input: { message: 'Next ' + id, userMessageId: id + '-u', agentConfig: { ...HOST, cwd: home } },
+    });
+    await query('UPDATE agent_runs SET owner = ? WHERE id = ?', [DEAD, id]);
+  }
+
+  // 调用已注册的路由，在同一内存库上观察订阅、断线重连和删除的结果。
+  async function request(router: typeof runs, path: string, id: string, body = {}) {
+    const route = router.stack.find((l: any) => l.route?.path === path)!.route!;
+    const req = { user: { userId: USER }, params: { id }, body, query: {}, on: vi.fn() };
+    const res = {
+      status: vi.fn().mockReturnThis(), json: vi.fn(), setHeader: vi.fn(), write: vi.fn(), end: vi.fn(),
+    };
+    await route.stack.at(-1)!.handle(req as never, res as never, vi.fn());
+    expect(res.status).not.toHaveBeenCalled();
+    return res;
+  }
+
+  const stream = (id: string) => request(runs, '/agent/runs/:id/events', id);
+  function terminal(res: Awaited<ReturnType<typeof stream>>) {
+    expect(res.end).toHaveBeenCalledTimes(1);
+    const data = res.write.mock.calls.map(([s]) => s).filter(s => s.startsWith('data: '));
+    return JSON.parse(data.at(-1).slice(6));
+  }
+
   it('uses per-call rows by default', async () => {
     vi.stubEnv('TANGU_CALL_PROGRESS', undefined);
     let states: string[] = [];
@@ -456,9 +486,9 @@ describe('per-call progress', () => {
     script = [finalTurn('Done.'), finalTurn('Continued.')];
     expect(await recoverQueuedRuns()).toBe(1);
     expect((await settled('queued')).status).toBe('done');
-    expect(await runRow('record')).toMatchObject({ status: 'running', resumed_by: null });
+    expect(await runRow('record')).toMatchObject({ status: 'interrupted', error: 'interrupted:app_update', resumed_by: null });
     expect(await progressRows('record')).toHaveLength(3);
-    expect(existsSync(path)).toBe(true);
+    expect(existsSync(path)).toBe(false);
     await query("UPDATE agent_call_progress SET tool_call = ? WHERE call_id = 'a'", [JSON.stringify(initial.toolCalls[0])]);
     await recoverQueuedRuns();
     expect((await settledResume('record')).input.message).toBe(autoResumeMarker('app_update'));
@@ -650,15 +680,17 @@ describe('per-call progress', () => {
   it('keeps valid receipts and treats unfinished calls as possibly effective when one result is unreadable', async () => {
     await pending();
     await query("UPDATE agent_call_progress SET state = 'done', result = '{' WHERE call_id = 'b'");
+    const original = await progressRows('record');
     let tools: string[] = [];
     script = [async o => {
       tools = o.payload.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content);
       return finalTurn('Checked.')(o);
     }];
     await recoverQueuedRuns();
-    expect((await settledResume('record')).status).toBe('done');
+    expect(await settledResume('record')).toMatchObject({ status: 'done', input: { approvalCap: 'readonly', resumeReviewRequired: true } });
     expect(tools).toEqual(['Saved', OUTCOME_UNKNOWN_RESULT, OUTCOME_UNKNOWN_RESULT]);
-    expect(await progressRows('record')).toEqual([]);
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(await progressRows('record')).toEqual(original);
   });
 
   it('does not claim, restart or erase a run when its progress table cannot be read', async () => {
@@ -669,7 +701,7 @@ describe('per-call progress', () => {
     await expect(deps().state.hasImageDelivery!(USER, 'S', { id: 'job', receipt: 'saved' })).rejects.toThrow(/agent_call_progress/);
     expect(await recoverQueuedRuns()).toBe(0);
     expect(streamCalls).toBe(0);
-    expect((await runRow('record')).resumed_by).toBeNull();
+    expect(await runRow('record')).toMatchObject({ status: 'interrupted', resumed_by: null });
     expect(await modelRow('record-a')).toBeUndefined();
     await query('ALTER TABLE unavailable RENAME TO agent_call_progress');
     expect(await progressRows('record')).toEqual(rows);
@@ -709,17 +741,21 @@ describe('per-call progress', () => {
     expect(await progressRows('record')).toEqual([]);
   });
 
-  it.each(['segment', 'finish', 'abort'])('recovers durable progress after persistent cleanup failure at %s', async point => {
+  it.each(['segment', 'finish', 'abort', 'failure'])('keeps the full answer despite persistent cleanup failure at %s', async point => {
     await query(`CREATE TRIGGER keep_progress BEFORE DELETE ON agent_call_progress
       BEGIN SELECT RAISE(ABORT, 'cannot clear progress'); END`);
     const effects: string[] = [];
     installProgressTool(async (id, runId, ctx) => {
       effects.push(id);
-      ctx.displayFile({ name: 'Work', path: 'Work' });
-      if (point === 'segment') enqueueSteer(runId, { id: 'extra', content: 'Continue.' });
-      return 'Saved';
+      ctx.displayFile({ name: id, path: 'Work' });
+      if (point === 'segment' && id === 'a') enqueueSteer(runId, { id: 'extra', content: 'Continue.' });
+      return 'Saved ' + id;
     });
-    script = [toolTurn([progressCall('a')], 'Working'), point === 'abort' ? streamThenHang('Stopping') : finalTurn('Finished.')];
+    script = [toolTurn([progressCall('a')], 'Working')];
+    if (point === 'segment') script.push(toolTurn([progressCall('b')], 'Next'));
+    script.push(point === 'abort' ? streamThenHang('Stopping') : point === 'failure'
+      ? async o => { o.onToken('Partial'); throw new LlmError(400, 'Invalid input'); }
+      : finalTurn('Finished.'));
     const { runId, off } = await startRun(HOST);
     if (point === 'abort') {
       await waitUntil(() => streamCalls === 2, 'next turn');
@@ -727,20 +763,239 @@ describe('per-call progress', () => {
     }
     const { status } = await settled(runId);
     off();
-    expect(status).toBe(point === 'abort' ? 'aborted' : 'failed');
-    expect(await progressRows(runId)).toHaveLength(1);
-    expect(await modelRow(`${runId}-a`)).toBeUndefined();
+    expect(status).toBe(point === 'abort' ? 'aborted' : point === 'failure' ? 'failed' : 'done');
+    const models = () => query<any[]>("SELECT * FROM chat_messages WHERE role = 'model' ORDER BY rowid");
+    const saved = await models();
+    const ids = point === 'segment' ? ['a', 'b'] : ['a'];
+    expect(await progressRows(runId)).toHaveLength(ids.length);
+    expect(saved.map(r => r.content)).toEqual(point === 'segment' ? ['Working', 'Next\n\nFinished.']
+      : [point === 'abort' ? 'Working\n\nStopping' : point === 'failure' ? 'Working\n\nPartial' : 'Working\n\nFinished.']);
+    for (const [i, id] of ids.entries()) {
+      expect(parsed(saved[i].tool_calls).map((c: any) => c.id)).toEqual([id]);
+      expect(parsed(saved[i].tool_results)).toMatchObject([{ tool_call_id: id, content: 'Saved ' + id }]);
+      expect(parsed(saved[i].display_files)).toEqual([{ name: id, path: 'Work' }]);
+    }
     if (point === 'segment') expect(await userRows()).toEqual(['go', 'Continue.']);
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(await models()).toEqual(saved);
     await query('DROP TRIGGER keep_progress');
-    await recoverQueuedRuns();
+    for (let i = 0; i < 2; i++) {
+      expect(await recoverQueuedRuns()).toBe(0);
+      expect(await models()).toEqual(saved);
+    }
     expect(await progressRows(runId)).toEqual([]);
-    const [row] = await query<any[]>("SELECT * FROM chat_messages WHERE role = 'model'");
-    expect(row.content).toContain('Working');
-    expect(parsed(row.tool_results)[0].content).toBe('Saved');
-    expect(parsed(row.display_files)).toEqual([{ name: 'Work', path: 'Work' }]);
     expect((await runRow(runId)).status).toBe(status);
-    expect(effects).toEqual(['a']);
+    expect(effects).toEqual(ids);
     expect(await resumesOf(runId)).toEqual([]);
+  });
+
+  it.each(['failed', 'aborted', 'interrupted'])('does not recreate a withdrawn %s turn from progress', async status => {
+    await pending();
+    await deps().state.finalizeAssistantMessage({ ...initial, content: 'Working\n\nFinished.' });
+    await query("UPDATE agent_runs SET status = ?, error = 'interrupted:crash' WHERE id = 'record'", [status]);
+    const res = await request(sessions, '/agent/sessions/:id/messages/delete', 'S', { ids: ['record-u', 'record-a'] });
+    expect(res.json).toHaveBeenCalledWith({ ok: true, deleted: 2 });
+    expect(await progressRows('record')).toHaveLength(3);
+    for (let i = 0; i < 2; i++) {
+      expect(await recoverQueuedRuns()).toBe(0);
+      expect(await query("SELECT id FROM chat_messages WHERE session_id = 'S'")).toEqual([]);
+      expect(await resumesOf('record')).toEqual([]);
+    }
+    expect(streamCalls).toBe(0);
+  });
+
+  it.each(['failed', 'aborted'])('recovers an unmerged %s turn with its original input exactly once', async status => {
+    await pending();
+    await query("UPDATE agent_runs SET status = ? WHERE id = 'record'", [status]);
+    vi.stubEnv('TANGU_CALL_PROGRESS', '0');
+    for (let i = 0; i < 2; i++) {
+      expect(await recoverQueuedRuns()).toBe(0);
+      expect(parsed((await modelRow('record-a')).tool_results)).toEqual(initial.toolResults);
+    }
+    expect(await progressRows('record')).toEqual([]);
+    expect(await resumesOf('record')).toEqual([]);
+  });
+
+  it.each(['input', 'session', 'reader'])('leaves progress intact when the %s cannot confirm the owner', async fault => {
+    await pending();
+    await query("UPDATE agent_runs SET status = 'failed' WHERE id = 'record'");
+    if (fault === 'input') await query("UPDATE agent_runs SET input = '{' WHERE id = 'record'");
+    if (fault === 'session') await query("UPDATE chat_sessions SET user_id = 'other' WHERE id = 'S'");
+    const { host } = deps();
+    const tx = host.transactionSync!;
+    if (fault === 'reader') host.transactionSync = fn => tx(run => fn((sql, params) => {
+      if (/FROM chat_messages/i.test(sql) && params?.includes('record-u')) throw new Error('Cannot read input');
+      return run(sql, params);
+    }));
+    const before = await progressRows('record');
+    try {
+      expect(await recoverQueuedRuns()).toBe(0);
+      expect(await progressRows('record')).toEqual(before);
+      expect(await modelRow('record-a')).toBeUndefined();
+    } finally { host.transactionSync = tx; }
+  });
+
+  it('recovers only the open segment when a sealed one still has progress', async () => {
+    await pending();
+    await deps().state.finalizeAssistantMessage({ ...initial, content: 'Complete' });
+    await deps().state.insertUserMessage({ id: 'extra', sessionId: 'S', content: 'Continue.', modelId: 'm1', attachments: null });
+    await deps().state.appendEvent('record', 'turn_boundary', {
+      finalizedAssistantId: 'record-a', newAssistantId: 'next-a', userMessages: [{ id: 'extra', content: 'Continue.' }],
+    });
+    await deps().state.drain('record');
+    await deps().state.persistAssistantProgress!({ ...initial, messageId: 'next-a', content: 'Next' });
+    expect(deps().host.transactionSync!(run => readCallProgress(run, 'record', 'S'))?.messageId).toBe('next-a');
+    await query("UPDATE agent_runs SET status = 'failed' WHERE id = 'record'");
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect((await modelRow('record-a')).content).toBe('Complete');
+    expect(await modelRow('next-a')).toMatchObject({ content: 'Next', tool_results: JSON.stringify(initial.toolResults) });
+    expect(await progressRows('record')).toEqual([]);
+  });
+
+  it('does not restore the answer to a withdrawn steer while the original input remains', async () => {
+    await seedRun({ id: 'record', session: 'S', status: 'running' });
+    await deps().state.finalizeAssistantMessage({ ...initial, content: 'Complete' });
+    await deps().state.insertUserMessage({ id: 'extra', sessionId: 'S', content: 'Continue.', modelId: 'm1', attachments: null });
+    await deps().state.appendEvent('record', 'turn_boundary', {
+      finalizedAssistantId: 'record-a', newAssistantId: 'next-a', userMessages: [{ id: 'extra', content: 'Continue.' }],
+    });
+    await deps().state.drain('record');
+    await deps().state.persistAssistantProgress!({ ...initial, messageId: 'next-a', content: 'Next' });
+    await query("UPDATE agent_runs SET status = 'aborted' WHERE id = 'record'");
+    await request(sessions, '/agent/sessions/:id/messages/delete', 'S', { ids: ['extra', 'next-a'] });
+    for (let i = 0; i < 2; i++) {
+      expect(await recoverQueuedRuns()).toBe(0);
+      expect(await modelRow('next-a')).toBeUndefined();
+      expect((await modelRow('record-a')).content).toBe('Complete');
+      expect(await userRows()).toEqual(['task of record']);
+    }
+  });
+
+  it.each(['terminal', 'interrupted'])('checks each session before claiming queued work if the %s scan fails', async scan => {
+    await pending();
+    const status = scan === 'terminal' ? 'failed' : 'interrupted';
+    await query("UPDATE agent_runs SET status = ?, error = 'interrupted:crash' WHERE id = 'record'", [status]);
+    await queue('waiting');
+    await seedSession('other');
+    await queue('independent', 'other');
+    vi.stubEnv('TANGU_CALL_PROGRESS', '0');
+    const effects: string[] = [];
+    installProgressTool(async id => { effects.push(id); return 'Repeated'; });
+    const respond = async (o: any) => o.payload.messages.some((m: any) => m.content === 'Next waiting')
+      && !o.payload.messages.some((m: any) => m.role === 'tool')
+      ? toolTurn([progressCall('a')])(o) : finalTurn('Done.')(o);
+    script = [respond, respond, finalTurn('Finished.')];
+    const { host } = deps();
+    const direct = host.query;
+    const pattern = scan === 'terminal' ? /SELECT DISTINCT r\.id, r\.session_id, r\.status/i
+      : /SELECT id, session_id, status FROM agent_runs WHERE status = 'interrupted'/i;
+    let failed = 0;
+    host.query = (sql, params) => {
+      if (pattern.test(sql)) { failed++; return Promise.reject(new Error('Cannot scan')); }
+      return direct(sql, params);
+    };
+    try {
+      await recoverQueuedRuns();
+      expect((await settled('independent')).status).toBe('done');
+      await waitUntil(() => !isRunLive('waiting'), 'queued task settled');
+      expect(failed).toBe(1);
+      expect(streamCalls).toBe(1);
+      expect(effects).toEqual([]);
+      expect(await query("SELECT owner FROM agent_runs WHERE id = 'waiting'")).toEqual([{ owner: DEAD }]);
+      expect((await runRow('waiting')).status).toBe('interrupted');
+      expect(await userRows()).toContain('Next waiting');
+      expect(await progressRows('record')).toHaveLength(3);
+    } finally { host.query = direct; }
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(parsed((await modelRow('record-a')).tool_results)).toEqual(initial.toolResults);
+    expect(effects).toEqual([]);
+    expect(streamCalls).toBe(1);
+  });
+
+  it('ends orphaned and queued runs with live and replayable events on an unreadable call', async () => {
+    await pending();
+    await query("UPDATE agent_call_progress SET tool_call = '{' WHERE call_id = 'b'");
+    const before = await progressRows('record');
+    await queue('waiting');
+    await seedSession('other');
+    await queue('independent', 'other');
+    const live = [await stream('record'), await stream('waiting')];
+    script = [finalTurn('Done.')];
+    expect(await recoverQueuedRuns()).toBe(1);
+    expect((await settled('independent')).status).toBe('done');
+    for (const [i, id] of ['record', 'waiting'].entries()) {
+      const row = await runRow(id);
+      expect(row.status).toBe('interrupted');
+      const event = terminal(live[i]);
+      expect(event).toMatchObject({ type: 'error', payload: { error: 'interrupted', aborted: true } });
+      expect(row.error).toBe('interrupted:' + event.payload.interrupted);
+      expect(terminal(await stream(id))).toEqual(event);
+      const stop = await request(runs, '/agent/runs/:id/abort', id);
+      expect(stop.json).toHaveBeenCalledWith({ success: true, settled: true, status: 'interrupted' });
+      expect(await runRow(id)).toEqual(row);
+    }
+    expect(await userRows()).toContain('Next waiting');
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(await progressRows('record')).toEqual(before);
+    expect(await resumesOf('record')).toEqual([]);
+    expect(streamCalls).toBe(1);
+  });
+
+  it('checks history at dispatch even when the next request arrives after startup', async () => {
+    await pending();
+    await query("UPDATE agent_call_progress SET tool_call = '{' WHERE call_id = 'b'");
+    await query("UPDATE agent_runs SET status = 'failed' WHERE id = 'record'");
+    expect(await recoverQueuedRuns()).toBe(0);
+    vi.stubEnv('TANGU_CALL_PROGRESS', '0');
+    script = [finalTurn('Unexpected')];
+    const { runId, errors, off } = await startRun(HOST);
+    try {
+      await waitUntil(() => !isRunLive(runId), 'dispatch settled');
+      expect((await runRow(runId)).status).toBe('interrupted');
+      expect(errors).toMatchObject([{ aborted: true, error: 'interrupted' }]);
+      expect(await userRows()).toContain('go');
+      expect(streamCalls).toBe(0);
+    } finally { off(); }
+  });
+
+  it('never falls through to execution if the progress check transaction fails', async () => {
+    await pending();
+    await query("UPDATE agent_runs SET status = 'failed' WHERE id = 'record'");
+    const { host } = deps();
+    const tx = host.transactionSync!;
+    host.transactionSync = fn => tx(run => fn((sql, params) => {
+      if (sql.includes("SELECT session_id, owner FROM agent_runs")) throw new Error('Cannot check queued run');
+      return run(sql, params);
+    }));
+    script = [finalTurn('Unexpected')];
+    try {
+      const { runId, errors, off } = await startRun(HOST);
+      await waitUntil(() => !isRunLive(runId), 'claim ended');
+      off();
+      expect((await runRow(runId)).status).toBe('failed');
+      expect(errors).toHaveLength(1);
+      expect(parsed((await getRun(runId))?.input).message).toBe('go');
+      expect(streamCalls).toBe(0);
+    } finally { host.transactionSync = tx; }
+  });
+
+  it('preserves a stop request and resolves queued work if the progress table is unavailable', async () => {
+    await pending();
+    await query("UPDATE agent_runs SET cancel_requested = 'user' WHERE id = 'record'");
+    const before = await progressRows('record');
+    await query('ALTER TABLE agent_call_progress RENAME TO unavailable');
+    await queue('waiting');
+    const live = await stream('record');
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect((await runRow('record')).status).toBe('aborted');
+    expect(terminal(live)).toMatchObject({ type: 'error', payload: { aborted: true, error: 'aborted' } });
+    expect((await runRow('waiting')).status).toBe('interrupted');
+    expect(await userRows()).toContain('Next waiting');
+    await query('ALTER TABLE unavailable RENAME TO agent_call_progress');
+    expect(await progressRows('record')).toEqual(before);
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(parsed((await modelRow('record-a')).tool_results)).toEqual(initial.toolResults);
+    expect(streamCalls).toBe(0);
   });
 
   it('clears only the sealed segment and starts the next one at its own first call', async () => {
@@ -873,7 +1128,7 @@ describe('per-call progress', () => {
       if (point === 'result' && m.toolResults.some(r => r.tool_call_id === 'b' && r.content)) await cut('result');
     };
     if (point === 'segment' || point === 'finish') {
-      await query(`CREATE TRIGGER interrupt_commit AFTER DELETE ON agent_call_progress
+      await query(`CREATE TRIGGER interrupt_commit AFTER INSERT ON chat_messages WHEN NEW.role = 'model'
         BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
       const duringCommit = async (phase: string, commit: Promise<void>) => {
         try { await commit; } catch (error: any) {
