@@ -47,15 +47,16 @@ function useSpaceBadges(): ReturnType<typeof spaceBadges> {
 }
 
 // ── 共用的行与格 ────────────────────────────────────────────────────────────────
-export function Row({ id, icon, title, detail, value, dot, danger, disabled, chevron = true, onClick }: {
-  id: string; icon?: ReactNode; title: string; detail?: string; value?: string; dot?: string; danger?: boolean; disabled?: boolean; chevron?: boolean; onClick?: () => void
+export function Row({ id, icon, title, detail, detailTone, value, dot, danger, disabled, chevron = true, onClick }: {
+  id: string; icon?: ReactNode; title: string; detail?: string; detailTone?: 'danger' | 'text'
+  value?: string; dot?: string; danger?: boolean; disabled?: boolean; chevron?: boolean; onClick?: () => void
 }) {
   return (
     <button type="button" className="pp-row" data-row={id} data-danger={danger ? '' : undefined} disabled={disabled || !onClick} onClick={onClick}>
       {icon != null && <span className="pp-row-icon" aria-hidden>{icon}</span>}
       <span className="pp-row-copy">
         <span className="pp-row-title">{title}</span>
-        {detail && <small>{detail}</small>}
+        {detail && <small data-tone={detailTone}>{detail}</small>}
       </span>
       {value && <span className="pp-row-value">{value}</span>}
       {dot != null && <i className="pp-dot" role="img" aria-label={dot} />}

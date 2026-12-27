@@ -2,6 +2,7 @@
  * Dev-only visual harness:设置 → 通道 —— 真 ChannelsTab + 生产 CSS,引擎 /agent/channels 是桩。
  * 内置三通道 + 一个插件通道(企业微信,引擎插件 ctx.registerChannel 贡献):卡头名 / 凭据输入 / 提示按插件声明画。
  * ?open(默认展开企业微信卡)/ ?saved(凭据已存:Secret 只显示占位)/ ?connected(已连接)/ ?groupreleased(绑过的群已断开)/ ?reject(「连接」返回网关拒绝)/ ?dark / ?lang=en。
+ * ?notice / ?notice=off / ?notice=expired(顶上的「主动找你」:开着 / 关着 / 现在发不到)。
  * __channelsHarness.saves 记录 PUT 的补丁。
  */
 import { createRoot } from 'react-dom/client'
@@ -56,6 +57,11 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.startsWith(BACKEND)) return realFetch(input, init)
   const path = new URL(url).pathname
+  if (path === '/agent/channels/owner-notice') {
+    const n = params.get('notice')
+    if (n === null) return json({ detail: 'Not found' }, 404)
+    return json({ enabled: n !== 'off', channel: 'auto', available: n !== 'expired', reason: n === 'expired' ? 'expired' : null })
+  }
   if (path === '/agent/channels') {
     return json({ available: true, channels: [base('wechat', { enabled: true }), base('telegram'), base('qq'), wecom()] })
   }

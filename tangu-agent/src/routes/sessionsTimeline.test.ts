@@ -3,8 +3,16 @@
  * 的字段裁剪:usage 必须带 phase(否则后台调用与主循环调用在导出里混成一团),cache_probe 必须有自己的 case
  * (此前落进 default 返回 {},headHash/changedSegments/probeSeq 一个都到不了导出)。
  */
-import { describe, it, expect } from 'vitest';
-import { timelineFields } from './sessions.js';
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
+import { configureTangu } from '../seams/runtime.js';
+import { createTanguProfile } from '../profiles/index.js';
+import { toSqliteDDL } from '../core/dialectDDL.js';
+import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
+import { runMigration } from '../db/migrate.js';
+import { query } from '../core/db.js';
+import * as loop from '../services/agentLoop.js';
+import sessions, { timelineFields } from './sessions.js';
 
 describe('timelineFields', () => {
   it('usage 带 phase:后台调用可与主循环调用分开', () => {
@@ -63,5 +71,57 @@ describe('timelineFields', () => {
       reason: { kind: 'escalate', mode: 'auto-edit' }, agentSlug: 'xie', agentName: 'Xie', messageId: 'm1', runId: 'r1',
     });
     expect(f).toEqual({ name: 'write_file', reason: 'escalate', mode: 'auto-edit', agent: 'xie' });
+  });
+});
+
+describe('GET /agent/sessions', () => {
+  beforeEach(async () => {
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'test', userId: 'reader' });
+    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+    configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: [] }), brain: {} as any, billing: {} as any });
+    await runMigration();
+    vi.spyOn(loop, 'activeSessionIds').mockReturnValue(new Set(['busy']));
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function list(archived = false) {
+    const route = sessions.stack.find((l: any) => l.route?.path === '/agent/sessions' && l.route.methods.get)!.route!;
+    const json = vi.fn();
+    await route.stack.at(-1)!.handle({ query: { archived: String(archived) }, params: {}, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
+    return Object.fromEntries(json.mock.calls[0][0].sessions.map((x: any) => [x.id, x]));
+  }
+
+  it('同秒按行序只取各自末轮，忙时不带失败，归档只给子会话', async () => {
+    for (const id of ['success', 'fixed', 'twice', 'busy', 'child', 'archived', 'archived-child']) {
+      await query(`INSERT INTO chat_sessions (id, user_id, parent_session_id, archived) VALUES (?, 'reader', ?, ?)`,
+        [id, id.endsWith('child') ? 'twice' : null, id.startsWith('archived')]);
+      await query(`INSERT INTO agent_runs (id, session_id, user_id, status, created_at, error)
+        VALUES (?, ?, 'reader', ?, '2026-01-01 12:00:00', ?)`, [id, id, id === 'success' ? 'done' : 'failed', id]);
+    }
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, created_at, updated_at, error, result) VALUES
+      ('ok', 'fixed', 'reader', 'done', '2026-01-01 12:00:00', NULL, NULL, NULL),
+      ('last', 'twice', 'reader', 'failed', '2026-01-01 12:00:00', '2026-01-01 13:00:00', 'retry', '{"errorKind":"quota"}')`);
+    const rows = await list();
+    for (const id of ['success', 'fixed', 'busy']) expect(rows[id]).not.toHaveProperty('last_failure');
+    expect(rows.twice.last_failure).toEqual({ kind: 'quota', error: 'retry', at: Date.parse('2026-01-01T13:00:00Z'), run_id: 'last' });
+    expect(rows.child.last_failure.error).toBe('child');
+    const old = await list(true);
+    expect(old.archived).not.toHaveProperty('last_failure');
+    expect(old['archived-child'].last_failure.error).toBe('archived-child');
+  });
+
+  it('只给在等回复的非归档普通会话带最近一条有效助手消息', async () => {
+    for (const id of ['ask', 'idle', 'soloAgentSlug', 'soloEngineId', 'old', 'empty']) {
+      await query(`INSERT INTO chat_sessions (id, user_id, agent_config, awaiting_user, archived) VALUES (?, 'reader', ?, ?, ?)`,
+        [id, JSON.stringify({ [id]: 'sample' }), id !== 'idle', id === 'old']);
+      if (id !== 'empty') await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'model', 'Earlier?', 1)`, [id, id]);
+    }
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES
+      ('q', 'ask', 'assistant', 'Done. Should we continue?', 2), ('blank', 'ask', 'model', '', 3),
+      ('machine', 'ask', 'model', '<turn_resume>continue', 4), ('u', 'ask', 'user', 'OK', 5)`);
+    const rows = await list();
+    expect(rows.ask.last_question).toEqual({ id: 'q', text: 'Should we continue?', at: 2 });
+    for (const id of ['idle', 'soloAgentSlug', 'soloEngineId', 'empty']) expect(rows[id]).not.toHaveProperty('last_question');
+    expect((await list(true)).old).not.toHaveProperty('last_question');
   });
 });

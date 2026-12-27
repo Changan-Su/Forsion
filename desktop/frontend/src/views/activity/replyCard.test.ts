@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@lcl/engine', () => h.engine)
 vi.mock('../../sessionNav', () => ({ openSessionHome: h.openSessionHome }))
 vi.mock('../../stores/appStore', () => ({ useApp: { getState: () => h.app } }))
-vi.mock('../../stores/childChatStore', () => ({ useChildChat: { getState: () => ({ close: () => {} }) } }))
+vi.mock('../../stores/childChatStore', () => ({ useChildChat: { getState: () => ({ close: () => {} }) }, sessionOnScreen: () => false }))
 vi.mock('../../i18n', () => ({ translate: (key: string) => key }))
 
 import { openReplyCard } from './replyCard'

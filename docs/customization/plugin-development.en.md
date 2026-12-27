@@ -1690,6 +1690,8 @@ An engine plugin can bring in another chat app (WeCom, for example) and reuse ev
 
 Unless you enable `multiPeer`, your driver must prefix each group chat’s `peerId` with `group:` so the engine can reject group bindings and messages.
 
+If the platform limits proactive messages, set `ChannelDriver.proactiveWindowHours` to a positive number of hours. With `24`, for example, the engine sends desktop task reminders only if the owner sent a direct message less than 24 hours ago. It skips the channel if that time is unknown. Omit the field for no time limit. Channels with `multiPeer` enabled never receive these reminders.
+
 One account can also serve many contacts: with `multiPeer: true`, each contact gets its own binding, session and working folder, so their conversations stay apart. They all use the same agent under the same account, so agent memory is shared, and these sessions have no project memory. The working folder only keeps files apart and is not a sandbox: tools running on the host can still read other folders, so be careful about who may talk and how tools are approved. The driver decides who may talk. These contacts do not own the channel, so `/stop` is the only command, inbox messages are not forwarded, and the desktop cannot switch the connected session. Older engines silently ignore the key, so check `ctx.channelCapabilities?.multiPeer` first. An inbound message can carry `agentSlug` to pin an agent for that contact.
 
 For an unattended deployment whose credentials are written straight into the config, with nobody to press Connect, add `selfConnect: true`: on an account that has never connected, the first contact your driver hands over connects it for the local user. An account the user disconnected stays disconnected.

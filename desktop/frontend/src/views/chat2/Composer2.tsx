@@ -2016,7 +2016,9 @@ export const Composer2: React.FC<{
   const normalProps = {
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
     active: !planMode && !groupActive && activePluginMode === undefined,
-    disabled: running,
+    // 插件模式的会话换不了模式:「任务」和插件模式那几行一样是另开一条,这条在跑也能点
+    disabled: running && activePluginMode === undefined,
+    detail: activePluginMode === undefined ? undefined : t('input.mode.newChat'),
     agents: (agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === currentAgentSlug),
     currentAgentSlug,
     onNormalWork: onNormalWork || (() => {}),
