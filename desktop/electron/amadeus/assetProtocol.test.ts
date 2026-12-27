@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { ONLINE_ASSET_PLACEHOLDER, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
+import { ONLINE_ASSET_PLACEHOLDER, videoClipUrl, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { registerAssetProtocol } from './assetProtocol'
 import { VaultManager } from './fs/vaultManager'
 import { VaultWatcher } from './fs/watcher'
@@ -438,5 +438,38 @@ describe('asset protocol: bare names share one walk of the vault', () => {
     } finally {
       await fs.rm(other, { recursive: true, force: true })
     }
+  })
+})
+
+describe('asset protocol: a clip of a video ticket', () => {
+  const T = 'vt_0123456789abcdef0123'
+  const engine = async () => ({ url: 'http://127.0.0.1:9', token: 'k' })
+  afterEach(() => vi.unstubAllGlobals())
+  it('passes the asked range on to the engine with the login, and the part back', async () => {
+    const asked = vi.fn(async (_url: string, _init: RequestInit) => new Response('bc', { status: 206, headers: { 'content-range': 'bytes 1-2/9', 'content-length': '2', 'set-cookie': 'no' } }))
+    vi.stubGlobal('fetch', asked)
+    registerAssetProtocol(() => null, undefined, undefined, undefined, engine)
+    const got = await env.handler!(new Request(videoClipUrl(T, 3), { headers: { Range: 'bytes=1-2' } }))
+    expect(got.status).toBe(206)
+    expect(await got.text()).toBe('bc')
+    expect(Object.fromEntries(got.headers)).toMatchObject({ 'content-range': 'bytes 1-2/9', 'content-type': 'video/mp4', 'access-control-allow-origin': '*' })
+    expect(got.headers.get('set-cookie')).toBeNull()
+    expect(asked.mock.calls[0][0]).toBe(`http://127.0.0.1:9/agent/video-tickets/${T}/clips/3`)
+    expect(asked.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer k', Range: 'bytes=1-2' })
+  })
+  it('asks for nothing but one clip of one ticket, and tells gone from unreachable', async () => {
+    const asked = vi.fn(async () => new Response('', { status: 404 }))
+    vi.stubGlobal('fetch', asked)
+    registerAssetProtocol(() => null, undefined, undefined, undefined, engine)
+    for (const path of [`${T}/x`, `${T}/1/2`, `${T}/..%2f..%2fshoot`, 'vt_1/0', `${T}/1000`, `${T}`]) expect((await env.handler!(new Request(`amadeus-asset://video-clip/${path}`))).status).toBe(400)
+    expect(asked).not.toHaveBeenCalled()
+    expect((await env.handler!(new Request(videoClipUrl(T, 0)))).status).toBe(404)
+    asked.mockResolvedValueOnce(new Response('', { status: 416, headers: { 'Content-Range': 'bytes */10' } }))
+    const past = await env.handler!(new Request(videoClipUrl(T, 0), { headers: { range: 'bytes=99-' } }))
+    expect([past.status, past.headers.get('content-range')]).toEqual([416, 'bytes */10'])
+    asked.mockRejectedValue(new Error('refused'))
+    expect((await env.handler!(new Request(videoClipUrl(T, 0)))).status).toBe(502)
+    registerAssetProtocol(() => null, undefined, undefined, undefined, async () => null)
+    expect((await env.handler!(new Request(videoClipUrl(T, 0)))).status).toBe(503)
   })
 })

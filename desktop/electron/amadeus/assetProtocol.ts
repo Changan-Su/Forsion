@@ -7,7 +7,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import path from 'node:path'
 import { protocol } from 'electron'
-import { ASSET_SCHEME, ONLINE_ASSET_PLACEHOLDER } from '@amadeus-shared/assets'
+import { ASSET_SCHEME, ONLINE_ASSET_PLACEHOLDER, VIDEO_CLIP_HOST } from '@amadeus-shared/assets'
 import { BareAttachmentIndex } from './fs/bareAttachmentIndex'
 import { insidePluginData, resolvePluginDataAsset } from './pluginStorage'
 
@@ -94,6 +94,7 @@ export function registerAssetProtocol(
   resolveShared?: (vaultRel: string) => string | null,
   pluginDataBase?: () => string,
   bareAttachments = new BareAttachmentIndex(),
+  engine?: () => Promise<{ url: string; token: string } | null>,
 ): void {
   protocol.handle(ASSET_SCHEME, async (request) => {
     let url: URL
@@ -120,6 +121,8 @@ export function registerAssetProtocol(
         return new Response('not found', { status: 404 })
       }
     }
+
+    if (url.host === VIDEO_CLIP_HOST) return serveClip(request, url.pathname, engine)
 
     if (request.url.startsWith(ONLINE_ASSET_PLACEHOLDER)) return new Response('not found', { status: 404 })
 
@@ -185,6 +188,31 @@ export function registerAssetProtocol(
     }
     return serveFile(request, abs, st.size)
   })
+}
+
+/** 视频单子的成片:`<video>` 带不了引擎的登录头,由主进程带上、按区间一段段转过来。只有这一条读的路,地址里只认单号和第几条。
+ *  单号里有 20 个随机的十六进制字符,知道它才取得到;引擎照样核这张单子是不是这个账号的。 */
+async function serveClip(request: Request, pathname: string, engine?: () => Promise<{ url: string; token: string } | null>): Promise<Response> {
+  const cors = { 'Access-Control-Allow-Origin': '*' }
+  const m = /^\/(vt_[0-9a-f]{20})\/(\d{1,3})$/.exec(pathname)
+  if (!m || request.method !== 'GET') return new Response('bad url', { status: 400, headers: cors })
+  try {
+    const at = await engine?.()
+    if (!at) return new Response('engine not ready', { status: 503, headers: cors })
+    const range = request.headers.get('range')
+    const got = await fetch(`${at.url}/agent/video-tickets/${m[1]}/clips/${m[2]}`, {
+      headers: { Authorization: `Bearer ${at.token}`, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) }, signal: request.signal, redirect: 'error',
+    })
+    const size = got.headers.get('content-range')
+    if (!got.ok) { void got.body?.cancel().catch(() => {}); return new Response('unavailable', { status: got.status, headers: { ...cors, ...(size ? { 'Content-Range': size } : {}) } }) }
+    const headers = new Headers({ ...cors, 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store' })
+    const length = got.headers.get('content-length')
+    if (length) headers.set('Content-Length', length)
+    if (size) headers.set('Content-Range', size)
+    return new Response(got.body, { status: got.status, headers })
+  } catch {
+    return new Response('engine unreachable', { status: 502, headers: cors })
+  }
 }
 
 /** 已核过身份的文件按 Range 流式回给渲染层(库资源与插件数据共用)。 */

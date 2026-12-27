@@ -87,6 +87,7 @@ import { recordNav, getView, useWorkspace, useSpaceStore, activeMainPanel, Skele
 import { useNoteOutline } from '@amadeus/lib/activeNote'
 import { isCoarsePointer } from './touch'
 import type { ViewProps } from '@lcl/engine'
+import { ShareTables } from '@amadeus/blocks/database/EmbeddedDatabase'
 import { PageView, focusBody } from '@amadeus/components/PageView'
 // 移动端块面板的清单与落点(与桌面 slash 菜单同一份真源,见 MarkdownBlock)。
 import { useAllSlashItems, getFocusedBlockApply, type SlashItem } from '@amadeus/blocks/markdown/MarkdownBlock'
@@ -3455,7 +3456,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         <>
           <NoteCover />
           <div className="amx-doc"><NoteTitle /><AmadeusPropertiesPanel /></div>
-          <PageView bare />
+          <ShareTables.Provider value><PageView bare /></ShareTables.Provider>
         </>
       )}
     </EditorScope>
