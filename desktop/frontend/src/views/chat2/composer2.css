@@ -654,7 +654,8 @@
 /* 模式更新过的旧对话不能接着发:这行字是唯一说得出原因和出路的地方,窄了也留着 */
 .t2c-row[data-compact] .mode-pill-wrap:has([data-stale]) { flex: 0 1 auto; width: auto; min-width: 0; }
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn[data-stale] { width: auto; max-width: 100%; padding: 0 8px; gap: 4px; }
-.t2c-row[data-compact] .mode-pill-btn[data-stale] .t2c-pill-label { display: block; }
+/* max-width 留着时 Chromium 144 把这一格少算 2px,放得下也会省略最后一个字 */
+.t2c-row[data-compact] .mode-pill-btn[data-stale] .t2c-pill-label { display: block; max-width: none; }
 .add-pill-wrap[data-compact] .t2c-pill.add-pill-btn.is-open {
   width: 28px; padding: 0; display: flex; justify-content: center;
 }
