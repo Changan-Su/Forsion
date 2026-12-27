@@ -223,3 +223,35 @@ it('trash operations from independent managers share the transaction and preserv
   await Promise.all([empty, importing])
   expect((await vault.listTrash()).map(e => e.original)).toEqual([initial[0].original])
 })
+
+it('waits for the before-move hook, and releases it after success and failure', async () => {
+  const { root, vault } = await setup()
+  await vault.writeTextFile('note.md', 'keep')
+  const events: string[] = []
+  vault.setMutationHooks(() => {}, () => { events.push('moved') }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    events.push(`before:${(await fs.readdir(root)).join()}`)
+    return () => { events.push('released') }
+  })
+  await vault.moveEntry('note.md', 'renamed.md', 'collision')
+  expect(events).toEqual(['before:note.md', 'moved', 'released'])
+  events.length = 0
+  vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('EBUSY'))
+  await expect(vault.moveEntry('renamed.md', 'again.md', 'collision')).rejects.toThrow('EBUSY')
+  expect(events).toEqual(['before:renamed.md', 'released'])
+  expect(await fs.readdir(root)).toEqual(['renamed.md'])
+})
+
+it.each(['collision', undefined])('does not overwrite a file that takes the target name while the before-move hook runs (message: %s)', async (message) => {
+  const { root, vault } = await setup()
+  await vault.writeTextFile('note.md', 'mine')
+  let released = 0
+  vault.setMutationHooks(() => {}, () => {}, async () => {
+    await fs.writeFile(path.join(root, 'taken.md'), 'theirs')
+    return () => { released++ }
+  })
+  await expect(vault.moveEntry('note.md', 'taken.md', message)).rejects.toThrow(message ?? 'Name conflict')
+  expect(await fs.readFile(path.join(root, 'taken.md'), 'utf8')).toBe('theirs')
+  expect(await fs.readFile(path.join(root, 'note.md'), 'utf8')).toBe('mine')
+  expect(released).toBe(1)
+})

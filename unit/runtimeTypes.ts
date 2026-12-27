@@ -28,7 +28,7 @@ export interface RuntimeVault extends VaultFace {
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
     onMove: (from: string, to: string, kind?: 'file' | 'folder') => void | Promise<void>,
-    onBeforeMove: (from: string, to: string) => (() => void) | undefined,
+    onBeforeMove: (from: string, to: string) => (() => void) | undefined | Promise<(() => void) | undefined>,
   ): void
   /** Resolves once operations already queued on the vault have finished. */
   settled(): Promise<void>
