@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, createElement, useEffect, useRef, useState, type ReactElement } from 'react'
+import { act, createElement, Profiler, useEffect, useRef, useState, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createViewportGestureDriver, VIEWPORT_IDLE_MS, viewportInnerTransform, writeViewportDom } from './canvasViewportGesture'
-import type { Viewport } from './canvasKit'
+import { recallViewport, rememberViewport, type Viewport } from './canvasKit'
+import { CanvasStage } from './canvasStage'
+import { noteMemoryId } from './viewMemory'
 
 const accumulate = (count: number): Viewport => ({ x: count * -3, y: count * 2, z: 1 + count / 100 })
 
@@ -12,6 +14,7 @@ const accumulate = (count: number): Viewport => ({ x: count * -3, y: count * 2, 
 describe('canvas viewport gesture driver', () => {
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it.each([10, 100])('dispatches %s wheel events with one stage render after settling', (count) => {
@@ -156,5 +159,121 @@ describe('canvas viewport gesture driver', () => {
     expect(() => vi.runOnlyPendingTimers()).not.toThrow()
     expect(commits).toEqual([])
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  const stageProps = (path: string, getView: () => unknown = () => null) => ({
+    path,
+    active: true,
+    getView,
+    main: { x: 0, y: 0, w: 720 },
+    mainStored: false,
+    elements: [],
+    tree: {},
+    onElements: vi.fn(),
+    onTree: vi.fn(),
+    onMain: vi.fn(),
+    timeline: { log: [], future: [] },
+    onCommit: vi.fn(),
+    children: createElement('div'),
+  })
+
+  const mountStage = (path: string, onRender: () => void, getView?: () => unknown) => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const key = noteMemoryId(null, path)
+    rememberViewport(key, { x: 0, y: 0, z: 1 })
+    act(() => {
+      root.render(createElement(Profiler, { id: 'canvas-stage', onRender }, createElement(CanvasStage, stageProps(path, getView))))
+    })
+    const stage = host.querySelector<HTMLElement>('.amx-stage')
+    if (!stage) throw new Error('CanvasStage did not mount')
+    return { host, root, stage, key }
+  }
+
+  it.each([10, 100])('routes real CanvasStage wheel input for %s events without intermediate renders', (count) => {
+    vi.useFakeTimers()
+    let updates = 0
+    const mounted = mountStage(`canvas-stage-wheel-${count}`, (_id?: string, phase?: string) => { if (phase === 'update') updates++ })
+    const inner = mounted.host.querySelector<HTMLElement>('.amx-stage-inner')!
+    for (let i = 0; i < count; i++) {
+      act(() => { mounted.stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 1, bubbles: true })) })
+    }
+    expect(updates).toBe(0)
+    expect(inner.style.transform).toBe(viewportInnerTransform({ x: 0, y: -count, z: 1 }))
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: 0, z: 1 })
+    act(() => { vi.advanceTimersByTime(VIEWPORT_IDLE_MS) })
+    expect(updates).toBe(1)
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -count, z: 1 })
+    act(() => mounted.root.unmount())
+    mounted.host.remove()
+  })
+
+  it('uses the latest real stage viewport for a context-menu coordinate conversion during a gesture', () => {
+    vi.useFakeTimers()
+    const attrs: { x?: number; y?: number } = {}
+    const view = {
+      state: {
+        schema: {
+          nodes: {
+            amadeusCanvasCard: { createAndFill: (next: { x: number; y: number }) => { Object.assign(attrs, next); return {} } },
+            paragraph: { create: () => ({}) },
+          },
+          text: () => ({}),
+        },
+        doc: { content: { size: 0 }, descendants: () => {}, forEach: () => {} },
+        tr: {
+          insert() { return this },
+          setMeta() { return this },
+        },
+      },
+      dispatch: vi.fn(),
+      focus: vi.fn(),
+    }
+    const mounted = mountStage('canvas-stage-coordinate', () => {}, () => view)
+    mounted.stage.getBoundingClientRect = () => ({ left: 10, top: 20, right: 410, bottom: 320, width: 400, height: 300, x: 10, y: 20, toJSON: () => ({}) })
+    act(() => { mounted.stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 10, bubbles: true })) })
+    act(() => { mounted.stage.dispatchEvent(new MouseEvent('contextmenu', { clientX: 110, clientY: 120, bubbles: true, cancelable: true })) })
+    const newCard = Array.from(document.querySelectorAll<HTMLButtonElement>('.amx-canvas-menu button')).find((button) => button.textContent?.includes('新建卡片'))
+    expect(newCard).toBeTruthy()
+    act(() => { newCard!.click() })
+    expect(attrs.x).toBe(-100)
+    expect(attrs.y).toBe(86)
+    act(() => mounted.root.unmount())
+    mounted.host.remove()
+  })
+
+  it('flushes and disposes the real stage gesture timer on unmount', () => {
+    vi.useFakeTimers()
+    const pendingRaf = new Set<number>()
+    let nextRaf = 0
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = ++nextRaf
+      pendingRaf.add(id)
+      void callback
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { pendingRaf.delete(id) })
+    const mounted = mountStage('canvas-stage-unmount', () => {})
+    act(() => { mounted.stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 12, bubbles: true })) })
+    act(() => mounted.root.unmount())
+    expect(() => vi.runOnlyPendingTimers()).not.toThrow()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingRaf).toEqual(new Set())
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -12, z: 1 })
+    mounted.host.remove()
+  })
+
+  it('flushes the real stage viewport when the window loses focus', () => {
+    vi.useFakeTimers()
+    let updates = 0
+    const mounted = mountStage('canvas-stage-blur', (_id?: string, phase?: string) => { if (phase === 'update') updates++ })
+    act(() => { mounted.stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 7, bubbles: true })) })
+    expect(updates).toBe(0)
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(updates).toBe(1)
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -7, z: 1 })
+    act(() => mounted.root.unmount())
+    mounted.host.remove()
   })
 })

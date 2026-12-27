@@ -518,6 +518,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   const viewportKeyRef = useRef(vpKey)
   const activeRef = useRef(active)
   activeRef.current = active
+  const editingRef = useRef<string | null>(null)
   /** **DOM 上此刻真画着的**视口。手势期间直接写舞台内层,所以这里和 `vpRef` 都要先于 React 提交更新。 */
   const domVpRef = useRef(vp)
   const innerRef = useRef<HTMLDivElement | null>(null)
@@ -529,7 +530,10 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
         vpRef.current = next
         domVpRef.current = next
         writeViewportDom(next, innerRef.current, gridRef.current)
-        if (activeRef.current) rememberViewport(viewportKeyRef.current, next)
+        const host = hostRef.current
+        const focused = document.activeElement
+        // 视口变换绕过 React，直接复用同一同步入口并在下一次绘制前更新自绘光标。
+        if (activeRef.current && editingRef.current && host && focused && host.contains(focused)) syncSmoothCaretToLayout()
       },
       onCommit: (next) => {
         vpRef.current = next
@@ -552,18 +556,9 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   }, [vp])
   useEffect(() => () => {
     const pending = viewportDriver.cancel()
-    if (pending) rememberViewport(viewportKeyRef.current, pending)
+    rememberViewport(viewportKeyRef.current, pending ?? vpRef.current)
     viewportDriver.dispose()
   }, [viewportDriver])
-  useEffect(() => {
-    const previousKey = viewportKeyRef.current
-    if (previousKey === vpKey) return
-    const pending = viewportDriver.cancel()
-    if (pending) rememberViewport(previousKey, pending)
-    viewportKeyRef.current = vpKey
-    shouldFit.current = !recallViewport(vpKey)
-    setCommittedViewport(recallViewport(vpKey) ?? { x: 0, y: 0, z: 1 })
-  }, [setCommittedViewport, viewportDriver, vpKey])
   /** 本机画布 chrome 偏好：默认显示，HUD 开关即时生效并跨页面/重启记忆，不写进笔记。 */
   const [miniMapVisible, setMiniMapVisible] = useState<boolean>(canvasMiniMapEnabled)
   /** 低倍率概览同属本机渲染偏好；默认开，关闭时阈值以下仍保留完整正文。 */
@@ -608,7 +603,6 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   // `editing` = 当前允许落光标的卡锚。画布里单击恒为选择/拖动，选中后按空格才进入编辑；
   // 双击专用于居中聚焦。ref+state 同写 —— 手势 effect 只依赖 [active]，不能读陈旧闭包。
   const [editing, setEditingState] = useState<string | null>(null)
-  const editingRef = useRef<string | null>(null)
   const setEditing = useCallback((v: string | null): void => { editingRef.current = v; setEditingState(v) }, [])
   /** 按住空格 = 临时抓手(V-05,Figma/Obsidian 同款)。`held` = 空格正按着;`used` = 按住期间按过指针
    *  (拖了就是平移,松开空格不再进编辑)。ref 给只依赖 [active] 的手势 effect 现读,state 只管光标 class。 */
@@ -651,6 +645,16 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     camTargetRef.current = null
     setFocusMotion(false)
   }, [])
+  useEffect(() => {
+    const previousKey = viewportKeyRef.current
+    if (previousKey === vpKey) return
+    stopFocusMotion()
+    const pending = viewportDriver.cancel()
+    rememberViewport(previousKey, pending ?? vpRef.current)
+    viewportKeyRef.current = vpKey
+    shouldFit.current = !recallViewport(vpKey)
+    setCommittedViewport(recallViewport(vpKey) ?? { x: 0, y: 0, z: 1 })
+  }, [setCommittedViewport, stopFocusMotion, viewportDriver, vpKey])
   useEffect(() => () => cancelAnimationFrame(focusRaf.current), [])
   /** 把视口送到 target。逐帧推进 pan/zoom,点阵、缩略图视口和内容保持同源;二阶欠阻尼阶跃:起止速度都柔和,
    *  约在中后段越过终点 1.5%,随后自然收束。不靠常驻 CSS transition(滚轮、平移和拖卡都会被拖出尾巴)。
@@ -3925,19 +3929,20 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     }
     window.addEventListener('contextmenu', onWinCtx, true)
 
-    /** 右键拖平移丢了指针捕获却没等到 pointerup / pointercancel(窗口失焦、系统把指针收走):按钮早已松开,
-     *  不收尾的话之后空手移动照样在平移、新的按下也被「右键拖着」那道闸挡掉(Codex 评审 10-24)。只管右键拖这一种,
-     *  别的手势照旧(松手时 release 引起的 lostpointercapture 来时 drag 已经清空,不会误伤)。 */
+    /** 窗口失焦时先结算所有未提交的视口变换。右键拖还要额外释放指针并回滚瞬态拖拽状态，
+     *  否则按钮已松开后下一次按下仍会被「右键拖着」那道闸挡住。 */
     const onLostCapture = (e: PointerEvent): void => {
       if (drag?.kind === 'pan' && drag.right && dragOwner === e.pointerId) abortDrag()
     }
-    const onBlurRightPan = (): void => {
+    const onBlurViewport = (): void => {
+      edgeStop()
+      viewportDriver.flush()
       if (drag?.kind !== 'pan' || !drag.right) return
       release(dragOwner)
       abortDrag()
     }
     host.addEventListener('lostpointercapture', onLostCapture)
-    window.addEventListener('blur', onBlurRightPan)
+    window.addEventListener('blur', onBlurViewport)
 
     const onCancel = (e: PointerEvent): void => {
       if (e.pointerType === 'touch') {
@@ -3978,7 +3983,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       window.removeEventListener('pointercancel', onWinUp, true)
       window.removeEventListener('contextmenu', onWinCtx, true)
       host.removeEventListener('lostpointercapture', onLostCapture)
-      window.removeEventListener('blur', onBlurRightPan)
+      window.removeEventListener('blur', onBlurViewport)
       clearPress()
       delete host.dataset.panning
       dragCss.remove()
