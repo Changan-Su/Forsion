@@ -140,7 +140,7 @@ function Drilled({ drill, rows, counted, kindOf, renderTable, onClear }: { drill
 function Question({ q, col, total, onOpen }: { q: QuestionResult; col: DbColumn; total: number; onOpen: (el: HTMLElement, d: Drill) => void }) {
   const { t } = useI18n()
   const notes = [
-    ...(q.when ? [t('dbres.when', { o: q.when.options.join(t('dbres.or')) }), t('dbres.seen', { total, n: q.seen })] : []),
+    ...(q.when ? [t('dbres.when', { o: q.when.options.join(t('dbres.or')) }), ...(total ? [t('dbres.seen', { total, n: q.seen })] : [])] : []),
     t('dbres.answers', { n: q.answered }),
     ...(q.body.kind === 'choice' && q.body.multi ? [t('dbres.multi')] : []),
   ]
@@ -161,7 +161,7 @@ function Question({ q, col, total, onOpen }: { q: QuestionResult; col: DbColumn;
             </>
               : b.kind === 'date' ? <>
                 <Facts items={[[t('dbres.first'), dayText(b.first)], [t('dbres.last'), dayText(b.last)]]} />
-                <Spread bars={b.bars} total={q.answered} name={(x) => (b.unit === 'day' ? dayText(x.from) : x.from.replace('-', '/'))} thin />
+                <Spread bars={b.bars} total={q.answered} name={(x) => (b.unit === 'day' ? dayText(x.from) : x.from.replace('-', '/'))} labels={b.unit === 'day' ? 8 : 4} />
               </>
                 : <Texts items={b.items} />}
       {q.bad > 0 && <div className="amx-fr-note" data-bad>{t(`dbres.bad.${q.badAs === 'number' || q.badAs === 'date' ? q.badAs : 'other'}`, { n: q.bad })}</div>}
@@ -210,18 +210,18 @@ const Facts = ({ items }: { items: Array<[string, string]> }) => (
   <dl className="amx-fr-facts">{items.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
 )
 
-/** 分布。标签短就画竖条,放不下就一行一条。thin = 竖条的标签可以隔着写(日期)。 */
-function Spread({ bars, total, name, thin }: { bars: ResultBar[]; total: number; name: (b: ResultBar) => string; thin?: boolean }) {
+/** 分布。标签短就画竖条,放不下就一行一条。labels = 日期用:标签隔着写,最多写几个。 */
+function Spread({ bars, total, name, labels }: { bars: ResultBar[]; total: number; name: (b: ResultBar) => string; labels?: number }) {
   const max = bars.reduce((a, b) => Math.max(a, b.count), 1)
-  if (bars.length > COLUMNS_MAX || (!thin && bars.some((b) => name(b).length > COLUMN_LABEL))) return <>{bars.map((b) => <Bar key={b.from} label={name(b)} count={b.count} share={total ? b.count / total : 0} />)}</>
-  const step = Math.ceil(bars.length / 8), few = bars.length <= 12
+  if (bars.length > COLUMNS_MAX || (!labels && bars.some((b) => name(b).length > COLUMN_LABEL))) return <>{bars.map((b) => <Bar key={b.from} label={name(b)} count={b.count} share={total ? b.count / total : 0} />)}</>
+  const step = labels ? Math.ceil(bars.length / labels) : 1
   return (
     <div className="amx-fr-cols">
       {bars.map((b, i) => (
         <div key={b.from} title={`${name(b)}: ${b.count}`}>
           <span className="amx-fr-col-n">{b.count > 0 && b.count}</span>
           <span className="amx-fr-col" data-zero={!b.count || undefined} style={{ height: b.count ? `${Math.max(4, (b.count / max) * 58)}px` : undefined }} />
-          <span className="amx-fr-col-k">{(few && !thin) || i % step === 0 ? name(b) : ''}</span>
+          <span className="amx-fr-col-k">{i % step === 0 ? name(b) : ''}</span>
         </div>
       ))}
     </div>

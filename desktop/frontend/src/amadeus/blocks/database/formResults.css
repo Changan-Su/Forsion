@@ -45,7 +45,7 @@ button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
 .amx-fr-fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--collapse-duration) var(--collapse-ease); }
 @starting-style { .amx-fr-fold { grid-template-rows: 0fr; } }
 .amx-fr-fold > div { min-height: 0; overflow: hidden; }
-.amx-fr-words { margin: 2px 0 6px 24%; padding: 4px 12px; border-radius: var(--radius-md); background: var(--overlay-light); }
+.amx-fr-words { margin: 2px 0 6px calc((100% - 110px) * 0.24 + 10px); padding: 4px 12px; border-radius: var(--radius-md); background: var(--overlay-light); }
 .amx-fr-list { margin: 0; padding: 0; list-style: none; }
 .amx-fr-list > li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--border); color: var(--text); font-size: var(--ui-font-meta); line-height: 1.5; content-visibility: auto; contain-intrinsic-size: auto 33px; }
 .amx-fr-list > li:last-child { border-bottom: 0; }

@@ -1944,7 +1944,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
       ) : formView && formMode === 'results' && !localMode && !hideTools && !opts ? (
         <FormResults key={view.id} columns={db.columns} view={view} rows={isNoteView ? compRows : db.rows} kindOf={kindOf}
-          renderTable={(draft) => <DatabaseEmbed target={dbPath} pagePath={pagePath} draftView={draft} hideHead hideTools popHost={popHost} />} />
+          renderTable={(draft) => <DatabaseEmbed target={dbPath} pagePath={dbPath} draftView={draft} hideHead hideTools popHost={popHost} />} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
           key={view.id}
