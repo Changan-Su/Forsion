@@ -63,13 +63,13 @@ describe('台架的默认工作区隔离', () => {
 
 /** 主进程退了、它拉起的常驻助手还攥着继承来的输出管道(Windows 上的录制助手):台架不该等助手退。 */
 describe('主进程退出后放开输出管道', () => {
-  // 父进程打一行就退,留下一个继承了输出管道的分离子进程
+  // 父进程打一行就退,留下一个继承了全部管道的分离子进程。槽位照 Playwright 的来:除了 stdout / stderr 还有 3、4 号两条,漏关一条都等不到 close
   const spawnWithLingeringHelper = () => {
-    const helper = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] })`
-    const child = spawn(process.execPath, ['-e', `const h = ${helper}; h.unref(); console.log('helper ' + h.pid)`], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const helper = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: ['ignore', 1, 2, 3, 4] })`
+    const child = spawn(process.execPath, ['-e', `const h = ${helper}; h.unref(); console.log('helper ' + h.pid)`], { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] })
     let out = ''
-    child.stdout.on('data', (d) => { out += d })
-    child.stderr.resume()
+    child.stdout!.on('data', (d) => { out += d })
+    child.stderr!.resume()
     const closed = new Promise<true>((resolve) => child.once('close', () => resolve(true)))
     const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
     return { child, closed, exited, out: () => out, killHelper: () => { const pid = Number(/helper (\d+)/.exec(out)?.[1]); if (pid) process.kill(pid) } }

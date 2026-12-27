@@ -51,13 +51,13 @@ const workspaceEnv = exports.workspaceEnv = (env) => {
 exports.NESTED_SANDBOX_ARGS = ['--disable-site-isolation-trials']
 
 /** Windows 上主进程退了之后,`app.close()` 还会多等约 60 秒:双 Ctrl 全局手势会拉起常驻的录制助手
- *  (electron/computerHistoryWin.ts 的 launchWindowsRecorder),它把 Playwright 接在主进程上的输出管道一起继承了过去,
+ *  (electron/computerHistoryWin.ts 的 launchWindowsRecorder),它把 Playwright 接在主进程上的 4 条管道(stdout、stderr 和 3、4 号)一起继承了过去,
  *  最后一个订阅者断开约 60 秒后才自己退;Playwright 等的是子进程的 `close`(进程退了、管道也关了),不是 `exit`。
- *  这里在主进程退出后留 graceMs 就把管道关掉:读完剩下的输出,也等 Electron 自己的子进程放开 userData(不少脚本关完马上删目录)。
+ *  这里在主进程退出后留 graceMs 就把管道全关掉(漏一条都没用):读完剩下的输出,也等 Electron 自己的子进程放开 userData(不少脚本关完马上删目录)。
  *  等的仍是主进程真的退出:它卡住不退,close() 照样卡住。
  *  录制助手不杀:它是整机共用的,可能正服务着另一个 Forsion。 */
 const releaseOutputAfterExit = exports.releaseOutputAfterExit = (child, graceMs = 2000) => {
-  const release = () => setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy() }, graceMs)
+  const release = () => setTimeout(() => { for (const pipe of child.stdio) pipe?.destroy() }, graceMs)
   if (child.exitCode !== null || child.signalCode !== null) release()
   else child.once('exit', release)
 }
