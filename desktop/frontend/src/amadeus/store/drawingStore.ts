@@ -135,7 +135,7 @@ async function applyExternal(rawPath: string): Promise<void> {
     seen.add(ref)
     if (!e.path || e.path.replace(/\\/g, '/') !== p) continue
     if (e.status !== 'ok') {
-      void s.reload(p, p) // corrupt/missing 的文件被外部修好了 → 直接重读
+      await s.reload(p, p) // 损坏的文件也占一个补读名额，等它读完再看下一个
       continue
     }
     try {
@@ -427,6 +427,8 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     try {
       const r = await amadeus.readDrawing(pagePath, ref)
       if (gen !== generation) return
+      // 文件在补读期间挪走、删掉或已经修好，旧结果不能再接管它的引用。
+      if (pagePath === ref && previous?.path === ref && get().entries[key] !== previous) return
       if (r.status === 'ok') {
         const existing = Object.values(get().entries).find(e => e.path === r.path && e.identity)
         if (reuse && existing) entry = existing

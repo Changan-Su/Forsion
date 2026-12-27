@@ -177,6 +177,37 @@ it.each(['missing', 'ok'])('ignores a late %s result after the table moved', asy
   expect(database().entries[db]).toBe(database().entries[moved])
 })
 
+it('bounds retries for damaged boards and ignores a repair that arrives after a move', async () => {
+  const { drawing, files, stream } = await boot()
+  const boards = Array.from({ length: 6 }, (_, i) => `work/damaged-${i}.excalidraw.md`)
+  for (const path of boards) {
+    files.set(path, 'invalid board')
+    await drawing().load(path, path)
+    expect(drawing().entries[path].status).toBe('corrupt')
+  }
+  const started: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  vi.spyOn(window.amadeus!, 'readDrawing').mockImplementation(async path => {
+    started.push(path)
+    await gate
+    return { status: 'ok', path, source: blankDrawing(scene('repair')) }
+  })
+  stream.send('reset')
+  await vi.advanceTimersByTimeAsync(350)
+  const inFlight = started.length
+  const old = boards[0], next = 'work/new.excalidraw.md'
+  expect(started).toContain(old)
+  for (const move of moves) move(old, 'file', next)
+  release()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(drawing().entries[old]).toBe(drawing().entries[next])
+  expect(drawing().entries[next].path).toBe(next)
+  expect(inFlight).toBe(4)
+  expect(started).toHaveLength(boards.length + 1)
+  expect(drawing().entries[boards[5]].status).toBe('ok')
+})
+
 it('bounds recovery work and drops queued paths on a vault switch', async () => {
   const entries = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [i, { path: i + '.db' }]))
   let gen = 1
