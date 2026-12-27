@@ -213,7 +213,7 @@ export const AccountCard: React.FC<{
     setQuota(null)
     try {
       if (accountId) await window.tangu.forsionSwitchAccount!(accountId)
-      else await window.tangu.forsionLogin()
+      else if ((await window.tangu.forsionLogin())?.ok === false) { if (action === authAction.current) refresh(); return } // 用户自己关掉了登录框:账号没变,资料重读回来
       if (action !== authAction.current) return
       track('account.login')
       refresh()
