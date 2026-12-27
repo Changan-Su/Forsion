@@ -54,6 +54,14 @@ describe('状态', () => {
     b.status.toDecide = { total: 5, aside: 0, newcomers: 0 }
     expect(words(b).w.text).toBe('5 个文件等你定')
   })
+  it('刚启动还没核对完、带着上次没定的:写「正在核对」,不写「已同步」', () => {
+    const b = binding(null)
+    expect(words(b)).toMatchObject({ v: { state: 'checking' }, w: { text: '正在核对' } })
+    b.review!.deletes = null
+    expect(words(b).v.state).toBe('synced') // 没有留下来的:照旧
+    b.status.phase = 'paused'; b.review!.deletes = { count: 3, token: 'x', items: [] }
+    expect(words(b).v.state).toBe('paused')
+  })
   it('空的 decide 不出任何待定', () => { expect(words(binding(view())).v.review).toEqual([]) })
 })
 

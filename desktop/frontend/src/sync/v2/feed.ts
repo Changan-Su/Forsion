@@ -25,7 +25,8 @@ export interface StatusBindingExtras {
     /** E-11:整份待定名单的指纹,「全部…」(resolveAll)要它 */
     differsToken?: string
     deletes?: { count: number; latched?: boolean; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> } | null
-    /** decideV1 才有;null = 这个绑定没在跑 */
+    moves?: { count: number } | null
+    /** decideV1 才有;null = 没在跑,或还没和云端核对完(刚启动、引擎重建) */
     decide?: DecideView | null
   }
   failures?: SyncFailure[]
@@ -61,6 +62,17 @@ export function decideCounts(b: Pick<StatusBinding, 'status'> & StatusBindingExt
   return { total: sets.reduce((n, s) => n + s.count, 0), aside: sets.reduce((n, s) => n + s.aside, 0), newcomers: d.newcomersTotal }
 }
 
+/** 引擎还没核对完、手里已经带着上次留下的删除或移动:这时报不出 toDecide,不能当成「没有要定的」。启动后每个库都会补一轮,只手动的也补。 */
+export function recheckingDecisions(b: StatusBinding & StatusBindingExtras): boolean {
+  return b.enabled !== false && !b.status.toDecide && b.review?.decide === null && !!(b.review.deletes?.count || b.review.moves?.count)
+}
+
+/** 有决定正在做(进度条在走)。 */
+export function decisionsWorking(b: StatusBindingExtras): boolean {
+  const d = b.review?.decide
+  return !!d && [...d.moved.flatMap((g) => [g.sure, g.maybe]), d.missing, d.cloudGone].some((s) => !!s?.working)
+}
+
 /** decideV1:等用户定的只从 review.decide 算。review.deletes / deletesPending 是同一批文件,一起算会数两遍。 */
 export function v2Feed(b: StatusBinding & StatusBindingExtras, decideV1 = false): SyncFeedReport {
   const id = v2FeedId(b.id)
@@ -76,6 +88,7 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras, decideV1 = false)
   // 没登录 / 连不上先认(和 contentFeed 同序):文件退避的判断只把「其余 → error」那一档降成 idle
   else if (fileOnlyError(b)) phase = 'idle'
   else phase = 'error'
+  if (decideV1 && phase === 'idle' && recheckingDecisions(b)) phase = 'checking' // 不写「已同步」
   const review: SyncReviewItem[] = []
   const differs = b.review?.differs
   if (differs) {

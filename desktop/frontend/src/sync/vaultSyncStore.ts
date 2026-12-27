@@ -17,7 +17,7 @@ import { ensureEntrySyncSubscribed, useEntrySync } from '../stores/entrySyncStor
 import type { AmadeusEntrySyncVault, AmadeusSyncStatus, RemoteSyncState } from '../types'
 import { amadeus } from '@amadeus/api'
 import { assumedContentFeed, assumedEntryFeed, contentFeeds, legacyFeed, legacyFeedId, remoteFeed, type ContentStatusLite } from './feeds'
-import { v2Feeds, v2Roots } from './v2/feed'
+import { decisionsWorking, recheckingDecisions, v2Feeds, v2Roots } from './v2/feed'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from './v2/client'
 import { modeFromStatus, setSyncMode } from './v2/mode'
 import type { VaultSyncStatus } from './v2/types'
@@ -247,7 +247,7 @@ async function pollContent(): Promise<void> {
   if (JSON.stringify(v2) !== JSON.stringify(useVaultSyncRaw.getState().v2)) set({ v2 })
   // 在跑时每秒一次(进度跟手),开着每 5 秒,没开 / 窗口不在前台放慢
   const hidden = typeof document !== 'undefined' && document.hidden
-  const v2Busy = !!v2?.bindings.some((b) => b.status.phase === 'checking' || b.status.phase === 'transferring')
+  const v2Busy = !!v2?.bindings.some((b) => b.status.phase === 'checking' || b.status.phase === 'transferring' || (v2.decideV1 === true && (recheckingDecisions(b) || decisionsWorking(b))))
   const v2On = !!v2?.bindings.length
   const delay = c?.running || v2Busy ? 1000 : hidden ? 30_000 : (c?.enabled ?? c?.config?.enabled) || v2On ? 5000 : 20_000
   contentTimer = setTimeout(() => void pollContent(), delay)
