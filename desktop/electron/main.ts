@@ -6367,8 +6367,11 @@ app.whenReady().then(async () => {
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
     prepare: process.platform === 'darwin' ? prepareInstall : undefined,
     // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
-    flush: async () => (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended(),
-    resetFlush: () => contentFlush.reset(),
+    flush: async () => {
+      await editorQuitSave.quit()
+      return (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended()
+    },
+    resetFlush: () => { contentFlush.reset(); editorQuitSave.reset() },
     beginQuit: () => { appQuitStarted = false; isQuitting = true; quitGuards.pass(); syncGatePassed = true; deferredEngineRestart.cancel() },
     stopEngine: () => backend.stop('app_update'),
     install: (v) => installPinned(v),
@@ -6383,6 +6386,7 @@ app.whenReady().then(async () => {
       quitGuards.reset()
       syncGatePassed = false
       contentFlush.reset()
+      editorQuitSave.reset()
       void ensureBackend('engine_restart').catch((err) => console.error('[idle-install] engine restart failed:', err))
     },
     log: (m) => console.log(m),

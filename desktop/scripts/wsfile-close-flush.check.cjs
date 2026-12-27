@@ -11,7 +11,7 @@
  *   toolbar Reload — the file was read before the outgoing editor saved: the new editor showed pre-save text with the
  *     old mtime and the next edit raised a false conflict.
  *
- * Real Electron (built out/) × isolated home × stub engine. Each trial opens its own file through the OS "open file"
+ * Real Electron (built out/) × isolated home × stub engine (managed engine for vault quit). Each trial opens its own file through the OS "open file"
  * route (same as a Finder double-click), types chunk A, waits until A is saved, types chunk B, then acts DELAY ms after
  * the last keyup (measured in the page) and reads the bytes on disk.
  *   PHASES=close  × close at each DELAY · tab menu → Close · flushed bytes == debounced bytes · untouched open/click/close
@@ -25,14 +25,17 @@
  *   PHASES=quit   app.quit() (Cmd+Q / tray Quit) at 0 / 500 ms, one launch per trial, bytes read after the process
  *                 exited · ENGINE=1 trial emulates the managed engine's exit (before-quit prevented, app.exit(0) 50ms
  *                 later: no unload events) · file changed on disk → external kept, B in exactly one sidecar · untouched
- *                 stays byte-identical.
+ *                 stays byte-identical. Vault notes: quit at 0 / 300 ms with the managed engine running, then relaunch
+ *                 with the same home and check the file and the editor.
  * INFO lines: whether an async write fired from `pagehide` lands on each exit route, and whether before-quit was
  * already prevented when the probe's listener ran (after the app's own).
  * Not covered: a renderer that crashed or hangs (render-process-gone / unresponsive → reload) cannot run anything.
  *
  *   node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="wsfile close flush" --eta=8 -- npm run check:wsfileflush
  *
- * Run `npm run build` first. DELAYS=0,50,100,200,400 (close phase). Evidence: OUT (default <tmp>/wsfile-close-flush/result.json).
+ * Build the desktop and the managed engine first. DELAYS=0,50,100,200,400 (close phase).
+ *   PHASES=quit npm run check:wsfileflush -- --note-quit-delays=0,300 --quit-repeats=5
+ * Evidence: OUT (default <tmp>/wsfile-close-flush/result.json).
  */
 const fs = require('fs'); const os = require('os'); const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
@@ -41,6 +44,12 @@ const { startStubEngine } = require('./lib/stub-engine.cjs')
 const DESK = path.join(__dirname, '..')
 const OUT = process.env.OUT || path.join(os.tmpdir(), 'wsfile-close-flush'); fs.mkdirSync(OUT, { recursive: true })
 const DELAYS = (process.env.DELAYS || '0,50,100,200,400').split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n))
+const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
+const noteDelays = option('note-quit-delays') ?? '0,300'
+if (!/^\d+(,\d+)*$/.test(noteDelays)) throw new Error('--note-quit-delays expects comma-separated nonnegative integers')
+const NOTE_QUIT_DELAYS = noteDelays.split(',').map(Number)
+const QUIT_REPEATS = Number(option('quit-repeats') ?? 1)
+if (!Number.isSafeInteger(QUIT_REPEATS) || QUIT_REPEATS < 1) throw new Error('--quit-repeats expects a positive integer')
 const PHASES = new Set((process.env.PHASES || 'close,reload,quit').split(',').map((s) => s.trim()))
 const LIB = process.env.LIB !== '0'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -60,15 +69,24 @@ async function main() {
   const info = (name, got) => { out.checks.push({ name: `INFO ${name}`, ok: true, got }); console.log('INFO', name, JSON.stringify(got ?? null).slice(0, 300)) }
   let app = null; let win = null; let vault = null; let launches = 0
 
-  /** A fresh isolated home per launch (the quit phase needs one per trial); the project folder is shared. */
-  const launch = async () => {
-    const home = path.join(root, `home-${++launches}`)
-    const ud = path.join(home, 'userdata'); vault = path.join(home, 'Vault')
-    for (const d of [ud, `${ud}-dev`, vault]) fs.mkdirSync(d, { recursive: true })
-    for (const d of [ud, `${ud}-dev`]) for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(d, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+  /** A fresh isolated home per trial. A relaunch must read the same vault and user data. */
+  const launch = async ({ managed = false, reopen } = {}) => {
+    const home = reopen || path.join(root, `home-${++launches}`)
+    const ud = path.join(home, 'userdata')
+    const work = `${home}-workspace`
+    vault = path.join(managed ? work : home, 'Vault')
+    if (!reopen) {
+      for (const d of [ud, `${ud}-dev`, vault]) fs.mkdirSync(d, { recursive: true })
+      for (const d of [ud, `${ud}-dev`]) for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(d, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+      if (managed) fs.writeFileSync(path.join(`${ud}-dev`, 'tangu-desktop-config.json'), JSON.stringify({
+        mode: 'managed', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: work,
+      }))
+    }
+    const env = { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(home, 'bridge.sock') }
+    if (managed) Object.assign(env, { TANGU_BACKEND_URL: '', FORSION_WORKSPACE_DIR: work, TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off' })
     app = await electron.launch({
       args: [`--user-data-dir=${ud}`, '--lang=zh-CN', DESK], cwd: DESK,
-      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(home, 'bridge.sock') },
+      env,
     })
     // The main process reloads the renderer when it goes unresponsive (a loaded machine) or an engine/UI hot update
     // rolls back; record why. Probe lines from the main process too.
@@ -81,9 +99,12 @@ async function main() {
     win = await app.firstWindow()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1400, 900))
     await win.waitForSelector('.dv-groupview', { timeout: 40_000, state: 'attached' })
-    const skipped = await skipOnboarding(win)
-    if (launches === 1) check('onboarding skipped', skipped)
+    if (!reopen) {
+      const skipped = await skipOnboarding(win)
+      if (launches === 1) check('onboarding skipped', skipped)
+    }
     await sleep(1500)
+    return home
   }
 
   // Last keystroke time, read in the page so the measured gap has no CDP round trip in it. Re-installed per trial:
@@ -352,6 +373,73 @@ async function main() {
     return rec
   }
 
+  const noteQuitTrial = async (delay, repeat) => {
+    const name = `lib-quit-${delay}-${repeat}`
+    const rec = { name, kind: 'lib', act: 'quit:managed', delay }
+    try {
+      const home = await launch({ managed: true })
+      const file = rec.file = path.join(vault, `${name}.md`)
+      const traceFile = path.join(home, 'quit-trace.json')
+      fs.writeFileSync(file, INITIAL)
+      await win.waitForFunction(async () => (await window.tangu.backendStatus()).state === 'ready')
+      const { state, pid } = await win.evaluate(() => window.tangu.backendStatus())
+      if (state !== 'ready' || !pid) throw new Error('Managed engine is not running')
+      rec.enginePid = pid
+      // Observe the application's own preventDefault, shutdown and app.exit. Never initiate any of them here.
+      await app.evaluate(({ app: a, ipcMain }, { traceFile, pid, file, text }) => {
+        const fs = process.getBuiltinModule('fs')
+        const trace = { acknowledgments: 0 }
+        a.once('before-quit', (e) => {
+          trace.quitAt = Date.now()
+          trace.prevented = e.defaultPrevented
+          trace.alreadySaved = fs.readFileSync(file, 'utf8').includes(text)
+        })
+        ipcMain.on('wsfile:quit-saved', () => { trace.acknowledgments++ })
+        const exit = a.exit.bind(a)
+        a.exit = (code) => {
+          try {
+            trace.exitCode = code
+            // Signal 0 checks whether this trial's managed child is gone.
+            try { process.kill(pid, 0) } catch (e) { trace.engineStopped = e.code === 'ESRCH' }
+            fs.writeFileSync(traceFile, JSON.stringify(trace))
+          } finally { exit(code) }
+        }
+      }, { traceFile, pid, file, text: B.trim() })
+      const exited = new Promise((res) => app.process().once('exit', (code, sig) => res(code ?? sig)))
+      await typeAB(file, 'lib', rec)
+      const lastKey = await win.evaluate(() => performance.timeOrigin + window.__wsflushLastKey)
+      if (!Number.isFinite(lastKey)) throw new Error('Missing last keyup')
+      await app.evaluate(({ app: a }, due) => { setTimeout(() => a.quit(), Math.max(0, due - Date.now())) }, lastKey + delay)
+      rec.exit = await Promise.race([exited, sleep(30_000).then(() => 'timeout')])
+      if (rec.exit !== 0) throw new Error(`Unexpected exit: ${rec.exit}`)
+      app = null; win = null
+      readBack(file, rec)
+      // Startup consumes the shutdown intent, and a recovered draft could hide a missed write.
+      rec.trace = JSON.parse(fs.readFileSync(traceFile, 'utf8'))
+      rec.gap = Math.round(rec.trace.quitAt - lastKey)
+      rec.intent = JSON.parse(fs.readFileSync(path.join(home, 'tangu', 'shutdown-intent.json'), 'utf8'))
+      await launch({ managed: true, reopen: home })
+      const ed = await openAndFocus(file, 'lib')
+      rec.editorShowsB = (await ed.textContent()).includes(B.trim())
+      rec.bAfter = fs.readFileSync(file, 'utf8').includes(B.trim())
+    } catch (e) {
+      rec.error = String(e && e.message || e).slice(0, 400)
+      out.errors.push({ trial: name, err: rec.error })
+    } finally {
+      await app?.close().catch(() => {})
+      app = null; win = null
+    }
+    logTrial(rec)
+    const { trace, intent } = rec
+    check(`${name}: running engine → before-quit prevented → engine stopped → app.exit(0)`,
+      trace?.prevented && trace.acknowledgments > 0 && intent?.reason === 'app_quit' && intent.pid === rec.enginePid
+        && trace.engineStopped && trace.exitCode === 0 && rec.exit === 0,
+      { enginePid: rec.enginePid, trace, intent, error: rec.error })
+    check(`${name}: last edit on disk at exit and in the reopened note`,
+      !rec.error && rec.aBefore && !trace.alreadySaved && rec.a && rec.b && !rec.sidecars.length && rec.editorShowsB && rec.bAfter,
+      { gap: rec.gap, b: rec.b, bAfter: rec.bAfter, editorShowsB: rec.editorShowsB, error: rec.error })
+  }
+
   try {
     if (PHASES.has('close') || PHASES.has('reload')) await launch()
     if (PHASES.has('close')) {
@@ -478,6 +566,9 @@ async function main() {
         const r = await quitTrial({ name: 'ws-quit-untouched', untouched: true })
         check('ws open → click → app quit without typing: file byte-identical, no sidecar', !r.error && r.exit === 0 && r.disk === UNTOUCHED && !r.sidecars.length,
           r.disk === UNTOUCHED ? { exit: r.exit, sidecars: r.sidecars, error: r.error } : { disk: r.disk, error: r.error })
+      }
+      for (const delay of NOTE_QUIT_DELAYS) {
+        for (let repeat = 1; repeat <= QUIT_REPEATS; repeat++) await noteQuitTrial(delay, repeat)
       }
     }
   } catch (e) {

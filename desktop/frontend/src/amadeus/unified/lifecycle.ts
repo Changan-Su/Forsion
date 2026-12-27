@@ -5,7 +5,8 @@
  *  - flushUnifiedScopes():换库/全局落盘前,所有 unified 实例待写先落地(pageStore.flushAllScopes 调)。
  *  - retireUnifiedPath(path):该路径(或其子树)的 unified 实例全部退休 —— 此后任何写盘一律跳过。
  *    删除/改名/移动的发起方在动文件**之前**调它。
- *  零依赖(被 pageStore 反向 import,不许在这里 import pageStore/UnifiedPage,否则模块环)。 */
+ *  pageStore 会引入这里，不能反向引入 pageStore 或 UnifiedPage。 */
+import { registerQuitSaveParticipant } from '../../views/openMdEditors'
 
 export interface UnifiedPipeHandle {
   path: string
@@ -110,9 +111,10 @@ export function subscribeUnified(f: () => void): () => void {
 
 export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
   handles.add(h)
+  registerQuitSaveParticipant(flushUnifiedScopes, handles.size)
   bumpGen()
   return () => {
-    handles.delete(h)
+    if (handles.delete(h)) registerQuitSaveParticipant(flushUnifiedScopes, handles.size)
     bumpGen()
   }
 }

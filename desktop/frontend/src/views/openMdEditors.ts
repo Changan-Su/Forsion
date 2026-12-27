@@ -7,7 +7,7 @@
  *   - window reload (renderer recovery, Cmd+R) / window close: `pagehide` (and `beforeunload`) save synchronously, so
  *     a reloaded page never reads the file before the write landed;
  *   - reloadWindow(): saves first, then asks the host to reload.
- *  The count of open editors goes to the host, which only waits for windows that have one.
+ *  The host keeps only the last count from each window. Include every editor kind in that count.
  *  No imports: reloadWindow.ts loads this early. */
 
 /** In-flight writes by path: MdFileEditor's saves register here and readers wait for the write to land first,
@@ -32,7 +32,31 @@ export interface OpenMdEditor {
 }
 
 const editors = new Set<OpenMdEditor>()
+const participants = new Map<() => Promise<void>, number>()
 let installed = false
+let quitSaveInstalled = false
+
+function reportQuitSaveParticipants(): void {
+  if (typeof window === 'undefined') return
+  if (!quitSaveInstalled && window.tangu?.onQuitSave) {
+    window.tangu.onQuitSave(async () => {
+      // A closed workspace tab can still have writes in flight. Wait for the other editors even if one fails.
+      await Promise.allSettled([saveOpenMdEditors, ...participants.keys()].map(async (save) => save()))
+    })
+    quitSaveInstalled = true
+  }
+  let count = editors.size
+  for (const open of participants.values()) count += open
+  window.tangu?.reportOpenEditors?.(count)
+}
+
+/** Use the same flush function for every count update. Zero removes the participant. */
+export function registerQuitSaveParticipant(flush: () => Promise<void>, open: number): void {
+  if (typeof window === 'undefined' || !window.tangu?.onQuitSave) return
+  if (open > 0) participants.set(flush, open)
+  else participants.delete(flush)
+  reportQuitSaveParticipants()
+}
 
 function install(): void {
   if (installed || typeof window === 'undefined') return
@@ -45,15 +69,14 @@ function install(): void {
   window.addEventListener('pagehide', onLeave)
   // Never sets returnValue: in Electron that silently keeps the window from closing.
   window.addEventListener('beforeunload', onLeave)
-  window.tangu?.onQuitSave?.(() => saveOpenMdEditors() ?? Promise.resolve())
 }
 
 export function registerOpenMdEditor(e: OpenMdEditor): () => void {
   install()
   editors.add(e)
-  window.tangu?.reportOpenEditors?.(editors.size)
+  reportQuitSaveParticipants()
   return () => {
-    if (editors.delete(e)) window.tangu?.reportOpenEditors?.(editors.size)
+    if (editors.delete(e)) reportQuitSaveParticipants()
   }
 }
 
