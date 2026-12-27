@@ -919,8 +919,21 @@ export function createEmbedLayer(opts: {
               // (2026-09-01 用户实报「公式框里按删除键,整张多维表变源码」。这洞比 2.8 那批列型早,
               //  只是公式框是第一个让人连按删除键的地方。Enter 没事只因各控件自己 preventDefault 了,
               //  普通字母没事只因它压根没进 keymap —— 都不是防线。)
-              // 只拦键盘/输入/剪贴板族:鼠标族留给 PM(块拖拽、宽度把手、整块选中都在这层附近)。
-              stopEvent: (e: Event) => /^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type),
+              stopEvent: (e: Event) => {
+                if (/^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type)) return true
+                // 多维表已写入拖动标识。外层编辑器接手 dragstart 会用笔记选区覆盖它。
+                if (kind.k !== 'db' || e.type !== 'dragstart' || !(e.target instanceof Element) || !e.target.matches('[draggable="true"]')) return false
+                // 松在正文上时事件不经过嵌入块。只取消这次拖动的默认插入，落点仍能收到 drop。
+                const editor = viewRef?.dom
+                const id = (e as DragEvent).dataTransfer?.getData('text/plain')
+                const preventInsert = (drop: DragEvent): void => {
+                  const data = drop.dataTransfer
+                  if (id && data && !data.types.includes('Files') && data.getData('text/plain') === id) drop.preventDefault()
+                }
+                editor?.addEventListener('drop', preventInsert, { capture: true, once: true })
+                e.target.addEventListener('dragend', () => editor?.removeEventListener('drop', preventInsert, true), { once: true })
+                return true
+              },
               destroy: () => {
                 const entry = roots.get(dkey)
                 if (!entry) return
