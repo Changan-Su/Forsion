@@ -693,8 +693,6 @@ export interface ProviderQuota {
 }
 
 export interface ModelsResponse {
-  /** 插件目录还不完整，缺席的插件模型不能据此判为下架。 */
-  pluginStartup?: 'loading' | 'failed'
   models: ModelInfo[]
   directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
   defaultModelId: string | null

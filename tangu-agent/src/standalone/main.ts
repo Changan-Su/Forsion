@@ -31,14 +31,11 @@ import { applySpecialAgentEnableMigration, loadSpecialAgentsConfig } from '../se
 import { loadTanguEnv, configFile } from '../core/tanguHome.js';
 import { startHostChannel } from '../core/hostChannel.js';
 import { migrateLegacyConfig } from '../core/config.js';
-import { activateAllPlugins, attachHostRouters } from '../plugins/bootstrap.js';
-import { seedBundleAgents } from '../plugins/bundles.js';
-import { pluginStartup, pluginsUnavailable, trackPluginStartup, whenPluginsReady } from '../plugins/startup.js';
-import { L } from '../tui/i18n.js';
+import { activateAllPlugins } from '../plugins/bootstrap.js';
 import { seedExampleCommand } from '../services/customCommands.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
-import { activeRunCount, drainRunsForExit, prepareRunRecovery } from '../services/agentLoop.js';
+import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
 import { shutdownIntentForSelf } from '../services/shutdownIntentStore.js';
 import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
 import { amadeusSealRoute } from './amadeusSealRoute.js';
@@ -58,7 +55,7 @@ function engineVersion(): string {
   return version;
 }
 
-/** 监听后仍要能定位启动中意外退出的 MCP 和插件。 */
+/** 启动走到哪一步了(见 main 里的 exit 监听);listen 回调里置 'ready'。 */
 let bootPhase = 'config';
 const bootTimer = createBootTimer();
 function enterPhase(phase: string): void {
@@ -96,10 +93,6 @@ async function main(): Promise<void> {
   if (cfg.showHelp) { process.stdout.write(HELP); return; }
   if (cfg.showVersion) { process.stdout.write(`tangu-server ${engineVersion() || 'unknown'}\n`); return; }
   if (cfg.printConfig) { printEffectiveConfig(cfg); return; }
-  const listenFirst = process.env.TANGU_LISTEN_FIRST !== '0';
-  let stopping = false;
-  let mcpPhase = '';
-  let pluginPhase = '';
   // 启动中途以 code 0 退出只有两种来路:某个 await 永远等不到结果、又没有活句柄(事件循环排空),
   // 或有代码(第三方插件 / 依赖)自己调了 process.exit(0)。两种都不经过 main().catch,桌面只看到
   // 「后端退出(code=0)」、日志一个字没有 —— 2.11.2 Windows 用户反馈就是这个形状,干净环境复现不出来。
@@ -107,11 +100,9 @@ async function main(): Promise<void> {
   let drained = false;
   process.once('beforeExit', () => { drained = true; });
   process.on('exit', (code) => {
-    if (code || stopping) return;
-    const phase = bootPhase === 'ready' ? [mcpPhase, pluginPhase].filter(Boolean).join(', ') : bootPhase;
-    if (!phase) return;
+    if (code || bootPhase === 'ready') return;
     const how = drained ? '事件循环空了(有 await 永远等不到结果)' : '有代码主动调了 process.exit(0)';
-    try { writeSync(2, `[tangu] 启动未完成就退出:停在「${phase}」,${how}\n`); } catch { /* stderr 已断 */ }
+    try { writeSync(2, `[tangu] 启动未完成就退出:停在「${bootPhase}」,${how}\n`); } catch { /* stderr 已断 */ }
     process.exitCode = 1;
   });
   // 未显式给 token / cloud-url → 复用 `tangu-chat login` 存的凭证。
@@ -143,13 +134,14 @@ async function main(): Promise<void> {
   const { brain, providers } = buildBrain(cfg, { managedByDesktop: hostShutdown });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
+  // 缺省不等连接建好就往下走,第一轮对话取工具表时最多等一秒。TANGU_LISTEN_FIRST=0 则等首批连接都有结果再继续启动。
+  const listenFirst = process.env.TANGU_LISTEN_FIRST !== '0';
   const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0, firstRunWaitMs: listenFirst ? 1_000 : 0 });
-  async function startMcp(): Promise<void> {
-    mcpPhase = `mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`;
-    if (!listenFirst) enterPhase(mcpPhase);
-    await mcp.start();
-  }
-  if (!listenFirst) await startMcp();
+  enterPhase(`mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`); // 唯一全由用户配置决定的启动步骤,点名是哪几个
+  // start 同步登记用户配置里的名字,之后激活的插件抢不走
+  const mcpStarting = mcp.start();
+  if (listenFirst) mcpStarting.catch((e) => console.warn('[tangu] MCP 启动失败:', e?.message ?? e));
+  else await mcpStarting;
   bindPluginMcp(mcp); // 插件自带的 MCP server(manifest mcpServers)随插件启停加进 / 移出这个 manager
 
   // 外部 agent 引擎(~/.tangu/engines.json + 内置 claude-code):host-only,云端 microserver 不装配。
@@ -158,8 +150,6 @@ async function main(): Promise<void> {
   // 内置技能首启播种进 ~/.tangu/skills(像 Claude/Codex 落用户家目录,可见可改;已存在跳过,best-effort)。
   enterPhase('seed-skills');
   await seedBuiltinSkills().catch(() => {});
-  // 技能写入接口开放后，不能再用启动时的目录快照替换用户刚创建的技能。
-  if (listenFirst) await seedBundleAgents().catch(() => {});
   // 同理播种一条示例自定义命令进 ~/.tangu/commands/(目录已存在就跳过,不覆盖用户的)。
   seedExampleCommand();
 
@@ -172,40 +162,23 @@ async function main(): Promise<void> {
     mcp,
     engines,
   });
-  // 分发器须在核心路由之后。启用状态和前置依赖确定前,即将休眠的插件不能接到请求。
-  if (listenFirst) attachHostRouters(mod);
-  const shutdownSignal = new AbortController();
-  async function startPlugins(): Promise<void> {
-    pluginPhase = 'plugins';
-    if (!listenFirst) enterPhase(pluginPhase);
-    const mountPluginRoutes = await activateAllPlugins((id) => {
-      pluginPhase = `plugin:${id}`;
-      if (!listenFirst) enterPhase(pluginPhase);
-    }, listenFirst ? shutdownSignal.signal : undefined, { bundlesSeeded: listenFirst });
-    if (!listenFirst && !stopping) mountPluginRoutes(mod);
-  }
-  if (!listenFirst) await startPlugins();
+  enterPhase('plugins');
+  const mountPluginRoutes = await activateAllPlugins((id) => enterPhase(`plugin:${id}`));
+  mountPluginRoutes({ userRouter: mod.userRouter, dataRouter: mod.dataRouter, adminRouter: mod.adminRouter });
 
   enterPhase('migration');
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
-  const recoverRuns = listenFirst ? await prepareRunRecovery() : undefined;
-  function syncPluginTemplates(): void {
-    // 桌面端须拿到完整的插件名单才能同步随包模板。手机不管理这些实例。
-    if (stopping || phoneMode()) return;
-    void import('../plugins/automationTemplates.js')
-      .then(async (m) => {
-        const env = await m.defaultTemplateEnv();
-        if (!stopping) return m.syncAllPluginTemplates(env);
-      })
-      .catch((e) => console.warn('[tangu] plugin automation template sync skipped:', e?.message ?? e));
-  }
-  if (!listenFirst) {
-    mod.startBackgroundTasks();
-    syncPluginTemplates();
-  }
+  mod.startBackgroundTasks();
+  // 插件随包自动化模板:插件都加载完了,把模板升了版的实例跟上一次(用户改过的、参数对不上的不动;规则文件读不出来就不写)。
+  // 手机自带引擎(TANGU_PHONE)不跑:模板只归这台电脑上的桌面引擎管。
+  if (!phoneMode()) void import('../plugins/automationTemplates.js')
+    .then(async (m) => m.syncAllPluginTemplates(await m.defaultTemplateEnv()))
+    .catch((e) => console.warn('[tangu] plugin automation template sync skipped:', e?.message ?? e));
 
+  let stopping = false;
   const app = express();
+  app.use(express.json({ limit: '25mb' }));
   // CORS:桌面 renderer(dev http://localhost:5173 / 打包 file://)跨源直连本服务。
   // 鉴权靠 Bearer token(无 cookie),放开 origin 无 CSRF 面。
   app.use((req, res, next) => {
@@ -216,43 +189,6 @@ async function main(): Promise<void> {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
-  const waiters = new Set<() => void>();
-  const releaseWaiters = () => { for (const resume of waiters) resume(); };
-  const unavailable = (res: express.Response) => res.status(503).set('Retry-After', '1').json({
-    detail: pluginsUnavailable(), code: 'plugins_unavailable',
-  });
-  if (listenFirst) app.use((req, res, next) => {
-    if (!pluginStartup || stopping || !/^\/(?:extensions|agent\/(?:plugins|channels|plugin-modes|plugin-addons|engines|special\/automation))(?:\/|$)/i.test(req.path)) return next();
-    if (pluginStartup.status === 'failed' && /^\/agent\/plugins\/rescan\/?$/i.test(req.path)) return next();
-    // 等待前拒绝无权访问的请求，不缓存已解析的正文。放行后仍由原路由重新鉴权。
-    remoteLockGuard(req, res, () => host.authMiddleware(req, res, () => {
-      const localOnly = /^\/(?:extensions|agent\/(?:plugin-addons|plugins\/(?:external-tools|[^/]+\/runtime)|engines\/[^/]+\/hold|special\/automation\/(?:plugin-templates|template-draft|market-rules|export)))(?:\/|$)/i;
-      if (req.headers['x-forsion-remote'] !== undefined && localOnly.test(req.path)) {
-        res.status(403).json({ detail: L('仅限本机访问。', 'Only on this computer') });
-        return;
-      }
-      if (!pluginStartup || stopping) return next();
-      if (res.destroyed || req.aborted) return;
-      if (pluginStartup.status === 'failed') return unavailable(res);
-      const cancel = () => {
-        clearTimeout(timer);
-        waiters.delete(resume);
-        res.off('close', cancel);
-        req.off('aborted', cancel);
-      };
-      const resume = () => {
-        cancel();
-        if (res.destroyed || req.aborted) return;
-        if (pluginStartup && !stopping) return unavailable(res);
-        next();
-      };
-      const timer = setTimeout(resume, 15_000);
-      waiters.add(resume);
-      res.once('close', cancel);
-      req.once('aborted', cancel);
-    }));
-  });
-  app.use(express.json({ limit: '25mb' }));
   app.use((_req, res, next) => {
     if (stopping) { res.status(503).json({ detail: 'The engine is shutting down' }); return; }
     next();
@@ -271,15 +207,9 @@ async function main(): Promise<void> {
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
-  if (listenFirst) app.use((_req, res, next) => {
-    // registerRoutes 允许自选路径，只有核心路由也没接手才知道它可能还在加载。
-    if (pluginStartup) unavailable(res);
-    else next();
-  });
 
   enterPhase('listen');
   const server = app.listen(cfg.port, cfg.host, () => {
-    if (stopping) return;
     enterPhase('ready');
     const address = server.address();
     const port = address && typeof address === 'object' ? address.port : cfg.port;
@@ -297,27 +227,12 @@ async function main(): Promise<void> {
     if (providers.length) {
       console.log(`[tangu] 直连 provider: ${providers.map((p) => p.providerId).join(', ')}(其余 LLM 走 Forsion 托管面)`);
     }
-    function logMcpStatus(): void {
+    void mcpStarting.then(() => {
       const mcpStatus = mcp.listStatus();
       if (mcpStatus.length) {
         console.log(`[tangu] MCP: ${mcpStatus.map((s) => `${s.name}(${s.status},${s.toolCount}工具)`).join(', ')}`);
       }
-    }
-    if (listenFirst) {
-      // start 在第一个 await 前登记用户的名字。插件可以同时激活,但不能抢占这些名字。
-      void startMcp().then(logMcpStatus)
-        .catch(() => console.warn(`[tangu] ${mcpPhase} 启动失败`))
-        .finally(() => { mcpPhase = ''; });
-      const activation = startPlugins();
-      trackPluginStartup(activation, shutdownSignal.signal);
-      whenPluginsReady(syncPluginTemplates);
-      void activation.catch(() => console.warn(`[tangu] ${pluginPhase} 启动失败`))
-        .finally(() => { pluginPhase = ''; releaseWaiters(); });
-      mod.startBackgroundTasks({ recoverRuns });
-    } else {
-      mcpPhase = pluginPhase = '';
-      logMcpStatus();
-    }
+    }, () => {});
     const engineList = engines.list();
     if (engineList.length) {
       console.log(`[tangu] 外部引擎: ${engineList.map((e) => `${e.name}(${e.id})`).join(', ')}`);
@@ -333,8 +248,6 @@ async function main(): Promise<void> {
   const shutdown = (explicit = false): void => {
     if (stopping) return;
     stopping = true;
-    shutdownSignal.abort();
-    releaseWaiters();
     const intent = shutdownIntentForSelf();
     // Stop accepting new work without closing the active event streams that report the interruption.
     server.close();

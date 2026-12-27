@@ -10,9 +10,8 @@
  * 启停在 run 之间增删 —— toolsForRun 每 run 取一次快照,与 tools/list_changed 同一条「只对之后的 run 生效」。
  */
 import { readFileSync } from 'node:fs';
-import { configFile, mcpConfigFile } from '../core/tanguHome.js';
+import { mcpConfigFile } from '../core/tanguHome.js';
 import { getRawSection } from '../core/config.js';
-import { validateMcpEntry, validateMcpName } from '../contracts/mcpConfig.js';
 import { sanitizePart } from './toolBridge.js';
 
 export interface McpServerConfig {
@@ -102,33 +101,6 @@ export function rawMcpServersFrom(sec: any): Record<string, McpServerConfig> {
 /** 磁盘视图:显式传 file → 读该文件;否则 config.json 的 mcp 段优先。manager 用它把保留名如实列成 error。 */
 export function loadRawMcpServers(file?: string): Record<string, McpServerConfig> {
   return file ? legacyRawServers(file) : rawMcpServersFrom(getRawSection('mcp'));
-}
-
-/** 重载只接受可读的服务表。没有配置来源或读不完整时，保留连接及其工具权限。 */
-export function readMcpServersForReload(file?: string): McpConfig['mcpServers'] | null {
-  const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-  try {
-    let section: unknown;
-    if (!file) {
-      try {
-        const config = JSON.parse(readFileSync(configFile(), 'utf8'));
-        if (!object(config)) return null;
-        section = config.mcp;
-      } catch (e: any) {
-        if (e?.code !== 'ENOENT') return null;
-      }
-    }
-    if (section === undefined) section = JSON.parse(readFileSync(file ?? mcpConfigFile(), 'utf8'));
-    if (!object(section)) return null;
-    const servers = section.mcpServers;
-    if (servers === undefined && !Object.keys(section).length) return {};
-    if (!object(servers)) return null;
-    for (const [name, entry] of Object.entries(servers)) {
-      validateMcpName(name);
-      validateMcpEntry(entry, name);
-    }
-    return servers as McpConfig['mcpServers'];
-  } catch { return null; }
 }
 
 /** 运行时视图(保留名已跳过):显式传 file → 读该文件(explicit/单测);否则 config.json 的 mcp 段优先,缺失回落 ~/.tangu/mcp.json。 */

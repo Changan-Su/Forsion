@@ -19,7 +19,6 @@ class ChannelHub {
   readonly telegramDriver = new TelegramChannel();
   readonly qqDriver = new QQChannel();
   private readonly services = new Map<ChannelKind, ChannelService>();
-  private readonly pending = new Map<string, ChannelService>();
   private readonly plugins = new Map<string, PluginChannelSpec>();
   private readonly owners = new Map<string, ChannelOwner>();
   private started = false;
@@ -85,33 +84,21 @@ class ChannelHub {
    * 绑定表里的行原样保留 —— 插件再启用、点「连接」或第一条消息到达时照旧接上原会话。
    * owner 由 bootstrap 按发现目录给,不来自 spec。
    */
-  registerChannel(spec: PluginChannelSpec, owner?: ChannelOwner, startWhen?: { settled: Promise<unknown>; available: () => boolean }): () => void {
+  registerChannel(spec: PluginChannelSpec, owner?: ChannelOwner): () => void {
     const kind = String(spec?.driver?.kind || '');
     if (!/^[a-z][a-z0-9-]{1,15}$/.test(kind)) throw new Error(`invalid channel kind "${kind}": lowercase [a-z0-9-], 2-16 chars, starting with a letter`);
-    if (this.services.has(kind) || this.pending.has(kind)) throw new Error(`channel "${kind}" is already registered`);
+    if (this.services.has(kind)) throw new Error(`channel "${kind}" is already registered`);
     // `<kind>bot` 是工作区目录:不许落到内置通道的目录上(we → webot、tg → tgbot 会共用微信 / Telegram 的会话);
     // config 段按 kind 当对象键读写,原型上的名字(constructor)不收。
     if (Object.values(CHANNEL_DIR_NAME).includes(`${kind}bot`) || kind in Object.prototype) throw new Error(`channel kind "${kind}" is reserved`);
     if (typeof spec.driver.verify !== 'function') throw new Error(`channel "${kind}": driver.verify() is required`);
-    const service = new ChannelService({ kind, driver: spec.driver, inboxDirName: `${kind}-inbox`, sessionTitle: spec.name.en, name: spec.name, ...(spec.multiPeer === true ? { multiPeer: true, selfConnect: spec.selfConnect === true } : {}) });
-    const publish = () => {
-      this.plugins.set(kind, spec);
-      if (owner) this.owners.set(kind, owner);
-      this.services.set(kind, service);
-      if (this.started) void this.bootChannel(kind);
-    };
-    if (startWhen) {
-      // 转发收件箱不要求通道已启动。确认启用前只占名，不向任何发送路径提供驱动。
-      this.pending.set(kind, service);
-      void startWhen.settled.then(() => {
-        if (this.pending.get(kind) !== service) return;
-        this.pending.delete(kind);
-        if (startWhen.available()) publish();
-      });
-    } else publish();
+    this.plugins.set(kind, spec);
+    if (owner) this.owners.set(kind, owner);
+    this.services.set(kind, new ChannelService({ kind, driver: spec.driver, inboxDirName: `${kind}-inbox`, sessionTitle: spec.name.en, name: spec.name, ...(spec.multiPeer === true ? { multiPeer: true, selfConnect: spec.selfConnect === true } : {}) }));
+    // 引擎已起(运行期启用 / 重扫)→ 现在就按设置启动;还没起 → startAll 会带上它。
+    if (this.started) void this.bootChannel(kind);
     return () => {
-      if (this.pending.get(kind) === service) this.pending.delete(kind);
-      if (this.services.get(kind) !== service) return;
+      if (this.plugins.get(kind) !== spec) return;
       this.stopChannel(kind);
       this.services.delete(kind);
       this.plugins.delete(kind);

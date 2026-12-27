@@ -1204,7 +1204,7 @@ export interface TanguSliceDeps {
   notifyClientSurfaces(event: 'runEnd', runId: string): void
   /** 引擎目标的目录缓存(services/engine/catalog)。 */
   catalogFor(key: TargetKey): { models: ModelsResponse | null } | null
-  rememberCatalog(key: TargetKey, patch: { models?: ModelsResponse; agents?: NormalAgentDef[]; defaultAgentSlug?: string }): void
+  rememberCatalog(key: TargetKey, patch: { agents?: NormalAgentDef[]; defaultAgentSlug?: string }): void
   ensureCatalog(key: TargetKey, opts: { force?: boolean }): Promise<unknown>
   /** 按账号区分的本地存储键、当前 Space、已注册视图的显示名(@lcl/engine)。 */
   contentStorageKey(base: string): string
@@ -1610,7 +1610,7 @@ export interface TanguState {
   /** 本机某模型的上下文窗口覆盖(tokens;null = 交还自动识别,即缺省上限 272k)。模型菜单「上下文上限」写这里,与设置页
    *  输入框是同一份 modelOverrides;只在本机引擎可用(云端 worker 404)。写完重拉模型列表并作废该模型的 context_info,
    *  进度环当场换分母。失败只 toast。 */
-  setModelContextWindow(modelId: string, tokens: number | null, reloadSettings?: () => Promise<ModelsResponse | undefined>): Promise<void>
+  setModelContextWindow(modelId: string, tokens: number | null): Promise<void>
   setSessionMaxIterations(n: number | null, sessionId?: string | null): void
   setSessionPlanMode(on: boolean, sessionId?: string | null): void
   /** 不开子会话(会话设置,缺省允许):开着时引擎从这个会话的工具表里拿掉 start_session / delegate。 */
@@ -4585,24 +4585,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     get().patchSessionConfig({ fast: fast || undefined }, sid)
   },
 
-  setModelContextWindow: async (modelId, tokens, reloadSettings) => {
-    const generation = host.catalogToken()
-    const connection = host.connectionGen?.('home')
-    const current = () => generation === host.catalogToken() && connection === host.connectionGen?.('home')
+  setModelContextWindow: async (modelId, tokens) => {
     try {
       await api.setModelContextWindow(homeTarget(), modelId, tokens)
-      if (!current()) return
       // 写的是本端(home 类);焦点在「我的电脑」时顶层 modelsResp 是那台的目录,别拿 home 的覆盖它
-      if (!reloadSettings && focusRef().kind === 'unit') { void host.ensureCatalog('home', { force: true }); return }
-      const next = await (reloadSettings ? reloadSettings() : api.listModels(homeTarget()))
-      if (!next || !current()) return
-      host.rememberCatalog('home', { models: next })
-      if (focusRef().kind === 'unit') return
+      if (focusRef().kind === 'unit') { void host.ensureCatalog('home', { force: true }); return }
+      const next = await api.listModels(homeTarget())
       // 进度环优先读上一轮 run 的 context_info(只在切模型时清):不一并作废,改完还显示旧分母直到下一条消息。
       // 在飞的会话留着:这一轮开跑时定的窗口 / 压缩线不会变,换了分母环就和真在用的预算对不上(Codex 09-22 #2)。
-      set((s) => ({ modelsResp: next, modelsFailed: false, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([sid, v]) => v.modelId !== modelId || (!reloadSettings && !!s.runningBySession[sid]))) }))
+      set((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([sid, v]) => v.modelId !== modelId || !!s.runningBySession[sid])) }))
     } catch (e: any) {
-      if (reloadSettings) throw e
       get().toast(get().tr('app.ctxWindowSaveFail', { e: e?.message || e }), true)
     }
   },

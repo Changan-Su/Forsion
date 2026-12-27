@@ -13,8 +13,8 @@ import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import nodeModule from 'node:module';
-import { Socket, type AddressInfo } from 'node:net';
-import { IncomingMessage, ServerResponse, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
 
 /** 运行时有同步模块钩子(Node ≥ 22.15)才整图换代。发版门禁的 test job 跑 Node 20:那里多文件包一律需重启,
  *  由「运行时没有模块钩子」那条覆盖,依赖钩子的用例跳过。 */
@@ -27,9 +27,6 @@ interface Host {
 }
 
 interface PluginSpec {
-  schedule?: boolean;
-  channel?: boolean;
-  resident?: boolean;
   skills?: boolean;
   agentSettings?: boolean;
   models?: boolean;
@@ -64,18 +61,6 @@ const ENV_KEYS = ['TANGU_HOME', 'TANGU_PLUGINS', 'TANGU_PLUGINS_DIR', 'TANGU_BUN
 const savedEnv: Record<string, string | undefined> = {};
 let tmp: string;
 let pluginsRoot: string;
-let deniedPath: string | undefined;
-vi.mock('node:fs', async original => {
-  const fs = await original<typeof import('node:fs')>();
-  const check = (file: unknown) => {
-    if (deniedPath && file === deniedPath) throw Object.assign(new Error('Access denied'), { code: 'EACCES' });
-  };
-  return {
-    ...fs,
-    readdirSync(file: string, ...args: any[]) { check(file); return (fs.readdirSync as any)(file, ...args); },
-    readFileSync(file: string, ...args: any[]) { check(file); return (fs.readFileSync as any)(file, ...args); },
-  };
-});
 const lc = (): string[] => (globalThis as any).__lc;
 const toolOf = (id: string): string => `${id.replace(/-/g, '_')}_tool`;
 
@@ -106,10 +91,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  deniedPath = undefined;
-  vi.useRealTimers();
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -139,7 +120,6 @@ function writePlugin(id: string, spec: PluginSpec = {}): void {
   if (spec.relative) writeFileSync(path.join(dir, 'dist', 'helper.js'), `export const helperTag = ${tag};\n`);
   const provider = `{ id: '${spec.providerId ?? `plugin:${id}`}', tools: () => [{
         name: '${tool}',
-        ${spec.schedule ? 'capabilities: { automationSafe: true },' : ''}
         definition: { type: 'function', function: { name: '${tool}', description: 'x', parameters: { type: 'object', properties: {} } } },
         execute: () => ${spec.relative ? 'helperTag' : 'tag'},
       }] }`;
@@ -154,12 +134,9 @@ export default {
       ? `ctx.registerToolProvider(${provider});`
       : `ctx.registerPlugin({ id: '${id}', name: '${id}', description: 'x', defaultEnabled: ${spec.defaultEnabled ?? true}, toolProvider: ${provider} });`}
     ${spec.agentSettings ? `g.__agentSettingsCtx = ctx; ctx.registerAgentSettings({ fields: [{ key: 'language', type: 'string', description: 'Current language' }], read: () => ({ language: tag }) });` : ''}
-    ${spec.channel ? `ctx.registerChannel({ name: { en: 'Notes', zh: '笔记' }, fields: [], driver: { kind: '${id}', verify() {}, stop() {} } });` : ''}
-    ${spec.resident ? `ctx.registerResidentEngine({ engineId: '${id}', connect: async () => { g.__lc.push('connect:${id}'); return null; }, modelSeesImages: async () => true });` : ''}
     ${spec.skills ? `g.__skillCtx = ctx; ctx.registerSkillProvider({ id: 'external', list: async () => [{ id: 'release', name: 'Release', description: 'Release fixture', content: tag }] });` : ''}
     ${spec.models ? `g.__modelCtx = ctx; ctx.registerModelProvider({ id: 'source', listModels: async () => [{ id: 'model', name: tag }], resolveModel: async () => ({ id: 'model', name: tag }), stream: async () => ({ content: tag, reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 } }) });` : ''}
     ${spec.route ? `ctx.registerRoutes((r) => r.userRouter.get('${spec.route}', (_req, res) => res.json({ tag })));` : ''}
-    ${spec.schedule ? `return ctx.sdk.automation.save('report', { description: 'Notes', type: 'daily_at', time: '08:00', enabled: false, tool: '${tool}', args: {} });` : ''}
     ${spec.throwInActivate ? "throw new Error('boom');" : ''}
     ${spec.hangActivateOnce ? `if (!g.__hung['a:${id}']) { g.__hung['a:${id}'] = 1; return new Promise((r) => { g.__release['${id}'] = r; }); }` : ''}
   },
@@ -193,242 +170,6 @@ async function listen(app: any): Promise<{ base: string; server: Server }> {
   await new Promise((r) => server.once('listening', r));
   return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
 }
-
-function request(app: import('express').Express, url: string, method = 'GET'): Promise<any> {
-  const req = new IncomingMessage(new Socket());
-  req.method = method;
-  req.url = url;
-  req.headers.authorization = 'Bearer local';
-  const res = new ServerResponse(req);
-  return new Promise((resolve, reject) => {
-    res.end = ((body: Buffer) => { resolve(JSON.parse(String(body))); return res; }) as typeof res.end;
-    app(req, res, (err?: unknown) => err ? reject(err) : resolve(null));
-  });
-}
-
-async function recoveryHost() {
-  const h = await host();
-  const { createTanguModule } = await import('../index.js');
-  const { createTanguProfile } = await import('../profiles/index.js');
-  const { createSqliteHost } = await import('../adapters/standalone/sqliteHost.js');
-  const { toSqliteDDL } = await import('../core/dialectDDL.js');
-  const { STANDALONE_SCHEMA } = await import('../db/schemaStandalone.js');
-  const { withPluginModelProviders } = await import('../llm/pluginModels.js');
-  const { createRun, getRun } = await import('../services/runStore.js');
-  const { query } = await import('../core/db.js');
-  const startup = await import('./startup.js');
-  const express = (await import('express')).default;
-  const { host: local, db } = createSqliteHost({ dataDir: 'memory', localToken: 'local', userId: 'u1' });
-  const stream = vi.fn(async () => ({ content: 'done', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }));
-  const brain = withPluginModelProviders({
-    llm: { resolveModelAndKey: async (id: string) => ({ model: { id, provider: 'test', name: id }, apiModelId: id }),
-      buildProviderPayload: async (o: any) => o, streamProviderCompletion: stream },
-    models: { listGlobalModels: async () => [{ id: 'base' }] }, users: { getUserById: async () => ({ id: 'u1' }) },
-    memory: { getMemory: async () => ({ content: '' }) },
-  } as any);
-  const resolve = vi.spyOn(brain.llm, 'resolveModelAndKey');
-  const tools = vi.fn(async () => ({ text: 'done', isError: false }));
-  const billing = { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
-  const mod = createTanguModule({ host: local, brain, billing: billing as any, profile: createTanguProfile({ sandboxMode: 'none' }),
-    mcp: { toolsForRun: () => new Map(), callTool: tools, listStatus: () => [] } as any });
-  db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-  await mod.runMigration();
-  const app = express();
-  app.use(mod.userRouter, mod.dataRouter);
-  const seed = async (id: string, status: string, extra = {}, model = 'base', owner = '0:1') => {
-    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, 'u1','tangu','Notes','base','user')", [id]);
-    await createRun({ id, sessionId: id, userId: 'u1', appId: 'tangu', modelId: model, assistantMessageId: id + '-a',
-      input: { origin: 'client', message: 'Notes', userMessageId: id + '-u', agentConfig: {}, hostRecovery: true, ...extra } });
-    await query('UPDATE agent_runs SET status = ?, owner = ? WHERE id = ?', [status, owner, id]);
-  };
-  const loops = await import('../services/agentLoop.js');
-  vi.spyOn(await import('../llm/sleepDetector.js'), 'startSleepDetector').mockImplementation(() => {});
-  vi.spyOn(await import('../core/phoneMode.js'), 'backgroundGates').mockReturnValue({ muse: false, inbox: false, browserBridge: false, sandboxJanitors: false });
-  vi.spyOn(await import('../services/videoTickets.js'), 'resumeVideoTickets').mockResolvedValue(undefined);
-  vi.spyOn(await import('../services/childSessions.js'), 'deliverPendingChildReports').mockResolvedValue(undefined);
-  vi.spyOn(await import('../services/trash.js'), 'startTrashJanitor').mockImplementation(() => {});
-  vi.spyOn(await import('../services/telemetrySnapshot.js'), 'startTelemetrySnapshots').mockImplementation(() => {});
-  vi.spyOn(await import('../services/deviceTagContext.js'), 'startDeviceRenameWatch').mockReturnValue(() => {});
-  vi.spyOn(await import('../channels/hub.js'), 'startChannels').mockResolvedValue(undefined);
-  const start = () => new Promise<number>((resolve, reject) => {
-    const recover = loops.recoverQueuedRuns;
-    vi.spyOn(loops, 'recoverQueuedRuns').mockImplementation(() => {
-      const recovery = recover();
-      recovery.then(resolve, reject);
-      return recovery;
-    });
-    mod.startBackgroundTasks({ sandbox: false, historian: false, profilePolling: false, eventRetention: false });
-  });
-  return { ...h, app, db, seed, start, getRun, startup, resolve, stream, tools, loops, query };
-}
-
-describe('插件加载期间的任务恢复', () => {
-  const remote = { remote: { via: 'lan', marked: false } };
-  it.each([false, true])('启动恢复时可以停止旧任务，急停后提前解锁 = %s', async emergency => {
-    const h = await recoveryHost();
-    const lock = path.join(tmp, 'lock.json');
-    vi.stubEnv('FORSION_REMOTE_LOCK_FILE', lock);
-    writeFileSync(lock, '{"lock":null}');
-    await h.seed('remote', 'queued', remote);
-    if (emergency) {
-      await h.seed('local', 'queued');
-      await h.seed('old', 'running', remote);
-      await h.seed('pending', 'interrupted', remote);
-      await h.query("UPDATE agent_runs SET resumed_by = 'missing', error = 'interrupted:crash' WHERE id = 'pending'");
-      await h.seed('channel', 'queued', { source: { channel: 'notes' } });
-    }
-    let release!: () => void;
-    h.startup.trackPluginStartup(new Promise<void>(r => { release = r; }), new AbortController().signal);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const recovering = h.start();
-    try {
-      await new Promise(r => setImmediate(r));
-      vi.setSystemTime(Date.now() + 11_000);
-      expect(h.resolve).not.toHaveBeenCalled();
-      if (emergency) {
-        const report = await request(h.app, '/agent/remote/estop', 'POST');
-        expect(report.aborted.map((r: any) => r.runId).sort()).toEqual(['channel', 'old', 'pending', 'remote']);
-        expect(await request(h.app, '/agent/remote/unlock', 'POST')).toMatchObject({ locked: false });
-      } else {
-        expect(await request(h.app, '/agent/runs/remote/abort', 'POST')).toMatchObject({ settled: true, status: 'aborted' });
-      }
-      vi.useRealTimers();
-      release();
-      expect(await recovering).toBe(emergency ? 1 : 0);
-      expect((await h.getRun('remote'))?.status).toBe('aborted');
-      if (emergency) {
-        expect(await h.loops.waitForRunSettlement('local', 8000)).toBe(true);
-        expect((await h.getRun('local'))?.status).toBe('done');
-        expect((await h.getRun('channel'))?.status).toBe('aborted');
-        expect((await h.getRun('old'))?.status).toBe('aborted');
-        expect((await h.getRun('pending'))?.status).toBe('aborted');
-        expect(await h.getRun('missing')).toBeNull();
-        expect(await h.query("SELECT id FROM agent_runs WHERE session_id = 'old'")).toEqual([{ id: 'old' }]);
-      } else {
-        expect(h.resolve).not.toHaveBeenCalled();
-        expect(h.stream).not.toHaveBeenCalled();
-      }
-      expect(h.tools).not.toHaveBeenCalled();
-    } finally {
-      release();
-      await recovering;
-      await Promise.all(h.loops.ownRunIds().map(id => h.loops.waitForRunSettlement(id, 8000)));
-      await new Promise(r => setImmediate(r));
-      h.db.close();
-    }
-  });
-
-  it('整批启动失败时独立收尾孤立任务，在线和重连的事件流都收到终态', async () => {
-    const h = await recoveryHost();
-    const { SELF_OWNER } = await import('../services/runOwner.js');
-    await h.seed('lost', 'running');
-    await h.seed('stopped', 'running');
-    await h.seed('cancelled', 'interrupted');
-    await h.query("UPDATE agent_runs SET cancel_requested = 'user' WHERE id IN ('stopped', 'cancelled')");
-    await h.seed('active', 'running', {}, 'base', SELF_OWNER);
-    writePlugin('lc-broken');
-    writeFileSync(path.join(pluginsRoot, 'lc-broken', 'tangu-plugin.json'), JSON.stringify({ id: 'lc-broken', apiVersion: 1, entry: {} }));
-    const signal = new AbortController().signal;
-    h.startup.trackPluginStartup(h.boot.activateAllPlugins(undefined, signal).then(() => {}), signal);
-    const events = () => {
-      const req = new IncomingMessage(new Socket());
-      req.method = 'GET';
-      req.url = '/agent/runs/lost/events';
-      req.headers.authorization = 'Bearer local';
-      const res = new ServerResponse(req);
-      const frames: unknown[] = [];
-      res.write = ((body: string) => { if (body.startsWith('data: ')) frames.push(JSON.parse(body.slice(6))); return true; }) as typeof res.write;
-      const end = vi.spyOn(res, 'end').mockReturnValue(res);
-      h.app(req, res);
-      return { frames, end, req };
-    };
-    const live = events();
-    await new Promise(r => setImmediate(r));
-    expect(live.end).not.toHaveBeenCalled();
-    await h.startup.pluginStartup!.settled;
-    void h.start();
-    try {
-      await vi.waitFor(() => expect(live.end).toHaveBeenCalledTimes(1));
-      expect(h.startup.pluginStartup?.status).toBe('failed');
-      expect((await h.getRun('lost'))?.status).toBe('interrupted');
-      expect((await h.getRun('stopped'))?.status).toBe('aborted');
-      expect((await h.getRun('cancelled'))?.status).toBe('aborted');
-      expect((await h.getRun('active'))?.status).toBe('running');
-      expect(live.frames).toMatchObject([{ type: 'error', payload: { error: 'interrupted', interrupted: 'crash' } }]);
-      const replay = events();
-      await vi.waitFor(() => expect(replay.end).toHaveBeenCalledTimes(1));
-      expect(replay.frames).toEqual(live.frames);
-      expect(h.resolve).not.toHaveBeenCalled();
-      expect(await h.query("SELECT id FROM agent_runs WHERE session_id = 'lost'")).toEqual([{ id: 'lost' }]);
-    } finally {
-      live.req.emit('close');
-      h.db.close();
-    }
-  });
-
-  it.each(['directory', 'manifest', 'partial', 'bundle'])('重扫读不完整时保留登记和失败状态，补齐后只按原模型续跑一次 %s', async failure => {
-    const h = await recoveryHost();
-    const id = 'lc-model';
-    const model = 'plugin:lc-model/source/model';
-    const bundle = path.join(tmp, 'Work');
-    if (failure === 'bundle') {
-      delete process.env.TANGU_PLUGINS_DIR;
-      process.env.TANGU_BUNDLE_DIRS = JSON.stringify([bundle]);
-      pluginsRoot = path.join(bundle, 'tangu-plugins');
-      mkdirSync(pluginsRoot, { recursive: true });
-      writeFileSync(path.join(bundle, 'manifest.json'), '{"id":"work"}');
-    }
-    const manifest = path.join(pluginsRoot, id, 'tangu-plugin.json');
-    writePlugin(id, { models: true });
-    await h.boot.activateAllPlugins();
-    const original = readFileSync(manifest);
-    await h.seed('previous', 'interrupted', {}, model);
-    await h.query("UPDATE agent_runs SET error = 'interrupted:crash' WHERE id = 'previous'");
-    const resumed = () => h.query<any[]>("SELECT id, model_id FROM agent_runs WHERE session_id = 'previous' AND id <> 'previous'");
-    const signal = new AbortController().signal;
-    const activation = h.boot.activateAllPlugins(() => { throw new Error('unavailable'); }, signal);
-    h.startup.trackPluginStartup(activation.then(() => {}), signal);
-    await h.startup.pluginStartup!.settled;
-    expect(h.startup.pluginStartup?.status).toBe('failed');
-    const recovering = h.start();
-    await new Promise(r => setImmediate(r));
-    try {
-      if (failure === 'partial') writeFileSync(manifest, '{"id":');
-      else if (failure === 'bundle') deniedPath = path.join(bundle, 'manifest.json');
-      else deniedPath = failure === 'directory' ? pluginsRoot : manifest;
-      await expect(h.boot.rescanPlugins()).rejects.toThrow();
-      expect(h.boot.pluginStatus(id).active).toBe(true);
-      expect(h.startup.pluginStartup?.status).toBe('failed');
-      expect(h.resolve).not.toHaveBeenCalled();
-      expect(await resumed()).toEqual([]);
-      deniedPath = undefined;
-      writeFileSync(manifest, original);
-      await h.boot.rescanPlugins();
-      await h.boot.rescanPlugins();
-      expect(h.startup.pluginStartup).toBeUndefined();
-      expect(await recovering).toBe(1);
-      const runs = await resumed();
-      expect(runs).toEqual([{ id: expect.any(String), model_id: model }]);
-      expect(await h.loops.waitForRunSettlement(runs[0].id, 8000)).toBe(true);
-      expect(h.resolve.mock.calls.every(([id]) => id === model)).toBe(true);
-    } finally {
-      deniedPath = undefined;
-      if (!h.startup.pluginStartup) await recovering;
-      await Promise.all(h.loops.ownRunIds().map(id => h.loops.waitForRunSettlement(id, 8000)));
-      await new Promise(r => setImmediate(r));
-      h.db.close();
-    }
-  });
-
-  it('启动已播种，后台激活不再播种，运行中重扫照常播种', async () => {
-    const h = await host();
-    const seed = vi.spyOn(await import('./bundles.js'), 'seedBundleAgents').mockResolvedValue([]);
-    await h.boot.activateAllPlugins(undefined, new AbortController().signal, { bundlesSeeded: true });
-    expect(seed).not.toHaveBeenCalled();
-    await h.boot.rescanPlugins();
-    expect(seed).toHaveBeenCalledTimes(1);
-  });
-});
 
 describe('plugin Agent settings sources', () => {
   it('revokes on disable, rejects stale registrations and rolls back failed activation', async () => {
@@ -478,224 +219,6 @@ describe('plugin skill sources', () => {
 });
 
 describe('plugin model sources', () => {
-  it('激活未完成时能读取已有会话和基础目录，完成后目录补齐并挂载路由', async () => {
-    writePlugin('lc-notes', { models: true, hangActivateOnce: true, route: '/agent/notes' });
-    const h = await host();
-    const { createTanguModule } = await import('../index.js');
-    const { createTanguProfile } = await import('../profiles/index.js');
-    const { createSqliteHost } = await import('../adapters/standalone/sqliteHost.js');
-    const { toSqliteDDL } = await import('../core/dialectDDL.js');
-    const { STANDALONE_SCHEMA } = await import('../db/schemaStandalone.js');
-    const { withPluginModelProviders } = await import('../llm/pluginModels.js');
-    const { query } = await import('../core/db.js');
-    const startup = await import('./startup.js');
-    const express = (await import('express')).default;
-    const { host: local, db } = createSqliteHost({ dataDir: 'memory', localToken: 'local', userId: 'u1' });
-    const brain = withPluginModelProviders({ models: { listGlobalModels: async () => [{ id: 'base' }] }, llm: {} } as any);
-    const mod = createTanguModule({ host: local, brain, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
-    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-    await mod.runMigration();
-    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('Notes','u1','tangu','Notes','base','user')");
-    const app = express();
-    app.use(mod.userRouter, mod.dataRouter);
-    const signal = new AbortController().signal;
-    const activation = h.boot.activateAllPlugins(undefined, signal);
-    startup.trackPluginStartup(activation.then(() => {}), signal);
-    try {
-      await vi.waitFor(() => expect((globalThis as any).__release['lc-notes']).toBeTypeOf('function'));
-      expect(await request(app, '/agent/sessions')).toMatchObject({ sessions: [{ id: 'Notes' }] });
-      expect(await request(app, '/agent/models')).toMatchObject({ pluginStartup: 'loading', models: [{ id: 'base' }] });
-      h.boot.attachHostRouters(mod);
-      expect(await request(app, '/agent/notes')).toBeNull();
-      (globalThis as any).__release['lc-notes']();
-      await startup.pluginStartup!.settled;
-      const catalog = await request(app, '/agent/models');
-      expect(catalog.pluginStartup).toBeUndefined();
-      expect(catalog.models.map((m: any) => m.id)).toContain('plugin:lc-notes/source/model');
-      expect(await request(app, '/agent/notes')).toEqual({ tag: 'v1' });
-    } finally {
-      (globalThis as any).__release['lc-notes']?.();
-      await activation;
-      db.close();
-    }
-  }, 15000);
-
-  it('整批激活失败仍处理遗留任务，重扫成功后启动一次巡检并恢复路由', async () => {
-    const h = await host();
-    const express = (await import('express')).default;
-    const { createTanguModule } = await import('../index.js');
-    const { createTanguProfile } = await import('../profiles/index.js');
-    const startup = await import('./startup.js');
-    const muse = vi.spyOn(await import('../services/muse.js'), 'startMuseSupervisor').mockImplementation(() => {});
-    const recover = vi.spyOn(await import('../services/agentLoop.js'), 'recoverQueuedRuns').mockResolvedValue(0);
-    vi.spyOn(await import('../services/childSessions.js'), 'deliverPendingChildReports').mockResolvedValue(undefined);
-    vi.spyOn(await import('../llm/sleepDetector.js'), 'startSleepDetector').mockImplementation(() => {});
-    vi.spyOn(await import('../core/phoneMode.js'), 'backgroundGates').mockReturnValue({ muse: true, inbox: false, browserBridge: false, sandboxJanitors: false });
-    const profile = createTanguProfile({ sandboxMode: 'none' });
-    const mod = createTanguModule({ host: {} as any, brain: {} as any, billing: {} as any,
-      profile: { ...profile, capabilities: { ...profile.capabilities, hostExec: false } } });
-    const app = express();
-    app.use(mod.userRouter);
-    const signal = new AbortController().signal;
-    const activation = h.boot.activateAllPlugins(() => { throw new Error('unavailable'); }, signal);
-    startup.trackPluginStartup(activation.then(() => {}), signal);
-    try {
-      mod.startBackgroundTasks({ sandbox: false, historian: false, profilePolling: false, eventRetention: false });
-      await startup.pluginStartup!.settled;
-      expect(startup.pluginStartup?.status).toBe('failed');
-      expect(muse).not.toHaveBeenCalled();
-      expect(recover).toHaveBeenCalledTimes(1);
-      h.boot.attachHostRouters(mod);
-      writePlugin('lc-route', { route: '/agent/notes' });
-      await h.boot.rescanPlugins();
-      await h.boot.rescanPlugins();
-      expect(startup.pluginStartup).toBeUndefined();
-      expect(muse).toHaveBeenCalledTimes(1);
-      expect(recover).toHaveBeenCalledTimes(1);
-      expect(await request(app, '/agent/notes')).toEqual({ tag: 'v1' });
-    } finally { vi.restoreAllMocks(); }
-  }, 15000);
-
-  it('后台激活期间不提供未确认启用的工具、模型、技能和设置,完成后只给启用项', async () => {
-    writePlugin('lc-off', { defaultEnabled: false, models: true, skills: true });
-    writePlugin('lc-pending', { hangActivateOnce: true, models: true, skills: true, agentSettings: true });
-    const h = await host();
-    await visibleTools(h);
-    const { listPluginModels } = await import('../llm/pluginModels.js');
-    const { listPluginSkills } = await import('../skills/pluginSkills.js');
-    const { engineAgentSettings } = await import('./agentSettings.js');
-    const ready = h.boot.activateAllPlugins(undefined, new AbortController().signal);
-    await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'), { timeout: 5000 });
-    try {
-      expect(await visibleTools(h)).toEqual([]);
-      expect(await listPluginModels()).toEqual([]);
-      expect(await listPluginSkills()).toEqual([]);
-      expect(engineAgentSettings.hasAny()).toBe(false);
-      expect((await engineAgentSettings.read()).plugins).toEqual([]);
-      expect(await engineAgentSettings.read('lc-pending')).toEqual({ kind: 'plugin_settings', source: 'engine', error: 'not_exposed' });
-    } finally {
-      (globalThis as any).__release['lc-pending']();
-      await ready;
-    }
-    expect(await visibleTools(h)).toEqual(['lc_pending_tool']);
-    expect((await listPluginModels()).map(m => m.id)).toEqual(['plugin:lc-pending/source/model']);
-    expect((await listPluginSkills()).map(s => s.sourcePluginId)).toEqual(['lc-pending']);
-    expect(engineAgentSettings.hasAny()).toBe(true);
-    expect((await engineAgentSettings.read()).plugins?.map(p => p.id)).toEqual(['lc-pending']);
-    expect((await engineAgentSettings.read('lc-pending')).fields?.[0].value).toBe('v1');
-  });
-
-  it('激活中可用自己的工具保存计划，工具对外仍要等启用检查', async () => {
-    writePlugin('lc-schedule', { schedule: true });
-    const h = await host();
-    await visibleTools(h);
-    await h.boot.activateAllPlugins(undefined, new AbortController().signal);
-    expect(h.boot.pluginStatus('lc-schedule').active).toBe(true);
-    const { loadTriggers } = await import('../services/museTriggers.js');
-    expect((await loadTriggers()).find(t => t.id === 'plugin:lc-schedule:report')?.actions?.[0]).toMatchObject({ tool: 'lc_schedule_tool' });
-  });
-
-  it('等待停用时关停，不再向仍在运行的实例发布声明的贡献', async () => {
-    writePlugin('lc-a', { mcp: { notes: { command: 'node' } } });
-    writePlugin('lc-off', { defaultEnabled: false, hangDeactivateOnce: true });
-    const h = await host();
-    const pm = await import('../mcp/pluginServers.js');
-    const addServers = vi.fn();
-    pm.bindPluginMcp({ addServers } as any);
-    const ac = new AbortController();
-    const ready = h.boot.activateAllPlugins(undefined, ac.signal);
-    await vi.waitFor(() => expect((globalThis as any).__release['lc-off']).toBeTypeOf('function'), { timeout: 5000 });
-    ac.abort();
-    (globalThis as any).__release['lc-off']();
-    await ready;
-    expect(addServers).not.toHaveBeenCalled();
-    pm.bindPluginMcp(null);
-  });
-
-  it('关停后不再激活下一个插件', async () => {
-    writePlugin('lc-a', { hangActivateOnce: true });
-    writePlugin('lc-b');
-    const h = await host();
-    const ac = new AbortController();
-    const ready = h.boot.activateAllPlugins(undefined, ac.signal);
-    await vi.waitFor(() => expect((globalThis as any).__release['lc-a']).toBeTypeOf('function'), { timeout: 5000 });
-    ac.abort();
-    (globalThis as any).__release['lc-a']();
-    await ready;
-    expect(lc()).toEqual(['activate:lc-a:v1', 'deactivate:lc-a:v1']);
-    expect(h.boot.pluginStatus('lc-a').active).toBe(false);
-  });
-
-  it('保留转发设置的通道也必须等插件通过启用检查才收到收件箱正文', async () => {
-    writePlugin('lc-off', { defaultEnabled: false, channel: true });
-    writePlugin('lc-pending', { channel: true, hangActivateOnce: true });
-    const h = await host();
-    await visibleTools(h);
-    const { channelHub } = await import('../channels/hub.js');
-    const { ChannelService } = await import('../channels/service.js');
-    const settings = await import('../channels/config.js');
-    const read = settings.channelSettings;
-    vi.spyOn(settings, 'channelSettings').mockImplementation(kind => ({
-      ...read(kind), enabled: kind.startsWith('lc-'), inboxForward: { enabled: true, senders: 'all' },
-    }));
-    const send = vi.spyOn(ChannelService.prototype, 'sendToOwner').mockResolvedValue({ ok: true });
-    const ready = h.boot.activateAllPlugins(undefined, new AbortController().signal);
-    const forward = () => channelHub.forwardInbox({ userId: 'u1', title: 'Notes', body: 'Work', senderKind: 'system' });
-    try {
-      await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'));
-      forward();
-      expect(send).not.toHaveBeenCalled();
-      (globalThis as any).__release['lc-pending']();
-      await ready;
-      forward();
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(send.mock.contexts[0]).toBe(channelHub.service('lc-pending'));
-    } finally {
-      (globalThis as any).__release['lc-pending']?.();
-      await ready;
-      vi.restoreAllMocks();
-    }
-  });
-
-  it('后台激活完成前不启动通道或连接常驻引擎,完成后只启动启用的通道一次', async () => {
-    writePlugin('lc-off', { defaultEnabled: false, channel: true });
-    writePlugin('lc-pending', { channel: true, resident: true, hangActivateOnce: true });
-    const h = await host();
-    await visibleTools(h);
-    const { channelHub } = await import('../channels/hub.js');
-    const { residentHostFor, residentModelSeesImages } = await import('../engines/residentHosts.js');
-    const boot = vi.spyOn(channelHub as any, 'bootChannel').mockResolvedValue(undefined);
-    await channelHub.startAll();
-    boot.mockClear();
-    const ready = h.boot.activateAllPlugins(undefined, new AbortController().signal);
-    await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'), { timeout: 5000 });
-    const settled = vi.fn();
-    const connection = residentHostFor('lc-pending')!.host.connect().then(settled);
-    try {
-      expect(boot).not.toHaveBeenCalled();
-      await Promise.resolve();
-      expect(settled).not.toHaveBeenCalled();
-      expect(lc()).not.toContain('connect:lc-pending');
-      expect(await residentModelSeesImages('lc-pending', 'model')).toBeUndefined();
-      for (const kind of ['lc-off', 'lc-pending']) {
-        expect(channelHub.has(kind)).toBe(false);
-        expect(channelHub.kinds()).not.toContain(kind);
-        expect(channelHub.channelOwner(kind)).toBeUndefined();
-        expect(() => channelHub.service(kind)).toThrow(/unknown channel/);
-      }
-    } finally {
-      (globalThis as any).__release['lc-pending']();
-      await ready;
-    }
-    await vi.waitFor(() => expect(boot.mock.calls).toEqual([['lc-pending']]));
-    expect(channelHub.has('lc-off')).toBe(false);
-    expect(channelHub.has('lc-pending')).toBe(true);
-    await connection;
-    expect(lc().filter(s => s === 'connect:lc-pending')).toHaveLength(1);
-    expect(await residentModelSeesImages('lc-pending', 'model')).toBe(true);
-    boot.mockRestore();
-  });
-
   it('removes native catalog entries on disable, ignores stale registrations and restores on re-enable', async () => {
     writePlugin('lc-models', { models: true });
     const h = await host();

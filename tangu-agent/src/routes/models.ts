@@ -23,7 +23,6 @@ import { MIN_OVERRIDE_TOKENS, setModelContextWindow } from '../services/modelOve
 import { listModelCatalog } from '../services/modelCatalog.js';
 import { remoteRole } from '../services/remoteOrigin.js';
 import { isMultiAccount } from '../core/accountScope.js';
-import { pluginStartup } from '../plugins/startup.js';
 
 const router = Router();
 
@@ -56,8 +55,6 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
     const profile = appIdQ ? store.resolve(appIdQ) : (store.resolve(null) ?? deps().profile);
     if (!profile) return res.status(400).json({ detail: `unknown app_id: ${appIdQ}` });
     // 字段口径(contextWindow / modelType / supportsVision / thinkingLevels …)见 services/modelCatalog.ts。
-    // 目录查询跨过激活完成的时刻，返回的仍可能是插件注册前的快照。
-    const startup = pluginStartup?.status;
     const cat = await listModelCatalog(profile);
     let forsion = cat.forsion;
     if (forsion.status === 'ok' && !cat.models.some((m) => m.source === 'forsion')) {
@@ -74,7 +71,6 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
     // 默认模型:admin 的 project 默认 > profile 静态默认。后台/生图槽供客户端「未显式设置即跟随」。
     res.json({
       models: cat.models,
-      ...(startup ? { pluginStartup: startup } : {}),
       // 委托管理员(remoteRole)只给它选模型要的字段:直连 provider 的 baseUrl 是原样串(中转站偶尔把凭据写进 URL),去掉;别的来路原样。
       // 多账号模式:直连 provider 是进程那一份(引擎的运营者配的),账号只拿选模型要的字段,baseUrl 一样去掉。
       directProviders: isMultiAccount() || remoteRole(req.headers) === 'delegated-admin' ? withoutBaseUrl(cat.directProviders) : cat.directProviders,

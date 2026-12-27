@@ -6,11 +6,8 @@
  * loop 级 —— 真 agentLoop:首轮工具面没有 MCP 定义、系统提示里有目录行;load_tools 之后下一轮 MCP 定义追加在末尾。
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Socket } from 'node:net';
-import express from 'express';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -26,12 +23,8 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
-import { abortRun, enqueueRun, waitForRunSettlement } from '../src/services/agentLoop.js';
-import { subscribe } from '../src/services/eventBus.js';
-import { prepareEngineAgentHandoff } from '../src/services/engineHandoff.js';
+import { enqueueRun } from '../src/services/agentLoop.js';
 import { createMcpManager } from '../src/mcp/manager.js';
-import * as startup from '../src/plugins/startup.js';
-import { waitForVisibleMcp } from '../src/tools/toolRegistry.js';
 
 const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
 const profile = createTanguProfile({ sandboxMode: 'none' });
@@ -181,184 +174,6 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
     delete process.env.TANGU_HOME;
     try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
   });
-
-  it('外部引擎交接只为所选 MCP 等一次,取快照前沿用本轮中止信号', async () => {
-    const signal = new AbortController().signal;
-    const order: string[] = [];
-    const waitForStartup = vi.fn(async () => { await Promise.resolve(); order.push('ready'); });
-    const done = new Error('snapshot taken');
-    const toolsForRun = vi.fn(() => { order.push('snapshot'); throw done; });
-    configureTangu({ host: stub, brain: stub, billing: stub, profile, mcp: { waitForStartup, toolsForRun } as any });
-    // 只测组装工具的入口。快照后停止,不启动本机转发服务。
-    await expect(prepareEngineAgentHandoff({ agent: { slug: 'notes', def: { enabledMcpServers: ['notes'] } }, signal } as any)).rejects.toBe(done);
-    expect(order).toEqual(['ready', 'snapshot']);
-    expect(waitForStartup).toHaveBeenCalledWith(['notes'], signal);
-    expect(toolsForRun).toHaveBeenCalledWith(['notes']);
-  });
-
-  it.each([
-    { storedAgentConfig: { preset: 'chat' }, def: {} },
-    { storedAgentConfig: {}, def: { toolsStrict: true, toolsList: ['read_file'] } },
-  ])('交接时没有 MCP 权限不消耗首轮等待 $def $storedAgentConfig', async ({ storedAgentConfig, def }) => {
-    const waitForStartup = vi.fn();
-    const done = new Error('snapshot taken');
-    const toolsForRun = vi.fn(() => { throw done; });
-    configureTangu({ host: stub, brain: stub, billing: stub, profile, mcp: { waitForStartup, toolsForRun } as any });
-    await expect(prepareEngineAgentHandoff({ agent: { slug: 'notes', def }, storedAgentConfig, signal: new AbortController().signal } as any)).rejects.toBe(done);
-    expect(waitForStartup).not.toHaveBeenCalled();
-  });
-
-  it('受限沙箱、插件模式不花等待次数，严格名单只等匹配的服务', async () => {
-    const signal = new AbortController().signal;
-    const waitForStartup = vi.fn();
-    const mcp = { waitForStartup, listStatus: () => [{ name: 'notes' }, { name: 'work' }] } as any;
-    await waitForVisibleMcp(mcp, { hostSandbox: { mode: 'read-only', network: 'deny' } }, undefined, signal);
-    await waitForVisibleMcp(mcp, { modeFace: { plugin: 'notes', host: new Set(), own: new Set() } }, undefined, signal);
-    const strict = { toolsStrict: true, toolsList: [SEARCH.name] };
-    await waitForVisibleMcp(mcp, strict, ['work'], signal);
-    await waitForVisibleMcp(mcp, strict, undefined, signal);
-    expect(waitForStartup).toHaveBeenCalledTimes(1);
-    expect(waitForStartup).toHaveBeenCalledWith(['notes'], signal);
-  });
-
-  it.each([
-    { model: 'm1', config: { mode: 'plugin:notes/read' } },
-    { model: 'plugin:notes/source/model', config: {} },
-  ])('已有插件模式或模型的对话等激活结果，失败时保留输入且不换模型 $model', async ({ model, config }) => {
-    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
-    process.env.TANGU_HOME = home;
-    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
-    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-    const resolveModelAndKey = vi.fn();
-    configureTangu({ host, brain: { llm: { resolveModelAndKey } } as any, billing: {} as any, profile });
-    await runMigration();
-    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES ('Notes','u1','tangu','Notes',?,'user',?)", [model, JSON.stringify(config)]);
-    const id = model === 'm1' ? 'mode' : 'model';
-    await createRun({ id, sessionId: 'Notes', userId: 'u1', appId: 'tangu', modelId: model, assistantMessageId: id + '-a',
-      input: { message: 'Hello', userMessageId: id + '-u', attachments: [], agentConfig: {}, origin: 'client' } });
-    let fail!: () => void;
-    const activating = new Promise<void>((_resolve, reject) => { fail = () => reject(new Error('unavailable')); });
-    startup.trackPluginStartup(activating, new AbortController().signal);
-    try {
-      enqueueRun('Notes', id);
-      await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('running'));
-      expect(resolveModelAndKey).not.toHaveBeenCalled();
-      fail();
-      await vi.waitFor(async () => expect(await getRun(id)).toMatchObject({ status: 'failed', error: 'plugins_unavailable' }));
-      expect(resolveModelAndKey).not.toHaveBeenCalled();
-      expect(await query('SELECT content FROM chat_messages WHERE id = ?', [id + '-u'])).toEqual([{ content: 'Hello' }]);
-    } finally {
-      fail();
-      await startup.pluginStartup?.settled;
-      startup.pluginsReady();
-      db.close();
-    }
-  });
-
-  const file = { name: 'Notes.txt', type: 'text/plain', data: 'Tm90ZXM=' };
-  it.each([
-    { id: 'text', message: 'Notes', attachments: [], extra: {}, save: true },
-    { id: 'mixed', message: 'Notes', attachments: [file], extra: {}, save: true },
-    { id: 'file', message: '', attachments: [file], extra: {}, save: true },
-    { id: 'remote', message: 'Notes', attachments: [file], extra: { remote: { via: 'lan', marked: false } }, save: false },
-    { id: 'resume', message: 'Notes', attachments: [], extra: { trigger: 'recovery' }, save: false },
-    { id: 'channel', message: 'Notes', attachments: [], extra: { source: { channel: 'notes' } }, save: false },
-    { id: 'plugin', message: 'Notes', attachments: [], extra: { pluginOwner: 'notes' }, save: false },
-  ])('等待插件时停止，按来源保留原消息和附件 $id', async ({ id, message, attachments, extra, save }) => {
-    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
-    process.env.TANGU_HOME = home;
-    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
-    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-    const resolveModelAndKey = vi.fn();
-    configureTangu({ host, brain: { llm: { resolveModelAndKey } } as any, billing: {} as any, profile });
-    await runMigration();
-    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, kind) VALUES ('Notes','u1','tangu','Notes','user')");
-    const userMessageId = id + '-u';
-    await createRun({ id, sessionId: 'Notes', userId: 'u1', appId: 'tangu', modelId: 'plugin:notes/source/model', assistantMessageId: id + '-a',
-      input: { origin: 'client', message, userMessageId, attachments, agentConfig: {}, ...extra } });
-    const rows = () => db.prepare("SELECT id, content, attachments FROM chat_messages WHERE session_id = 'Notes' AND role = 'user'").all();
-    const events: unknown[] = [];
-    const off = subscribe(id, e => { if (e.type === 'error') events.push([e.payload.aborted, rows()]); });
-    let release!: () => void;
-    startup.trackPluginStartup(new Promise<void>(r => { release = r; }), new AbortController().signal);
-    try {
-      enqueueRun('Notes', id);
-      await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('running'));
-      await new Promise(r => setImmediate(r));
-      abortRun(id, { byUser: true });
-      abortRun(id, { byUser: true });
-      expect(await waitForRunSettlement(id)).toBe(true);
-      expect((await getRun(id))?.status).toBe('aborted');
-      const expected = save ? [{ id: userMessageId, content: message, attachments: attachments.length ? JSON.stringify(attachments) : null }] : [];
-      expect(rows()).toEqual(expected);
-      expect(events).toEqual([[true, expected]]);
-      expect(resolveModelAndKey).not.toHaveBeenCalled();
-    } finally {
-      release();
-      await startup.pluginStartup?.settled;
-      off();
-      await new Promise(r => setImmediate(r));
-      db.close();
-    }
-  });
-
-  it('插件等待期间 PATCH 保存的新 Agent 在本轮结束后仍然生效', async () => {
-    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
-    process.env.TANGU_HOME = home;
-    for (const slug of ['notes', 'work']) {
-      const dir = join(home, 'agents', slug);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'config.toml'), 'name = "' + slug + '"\n');
-      writeFileSync(join(dir, 'SOUL.md'), slug);
-    }
-    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'local', userId: 'u1' });
-    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-    const llm = {
-      resolveModelAndKey: vi.fn(async () => ({ model: { provider: 'test', name: 'test' }, apiModelId: 'm' })),
-      buildProviderPayload: async (o: any) => o,
-      streamProviderCompletion: async () => ({ content: 'done', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }),
-    };
-    const brain = { llm, users: { getUserById: async () => ({ id: 'u1' }) }, memory: { getMemory: async () => ({ content: '' }) }, models: { hasDirectModel: () => false } };
-    const billing = { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
-    configureTangu({ host, brain, billing, profile } as any);
-    await runMigration();
-    const app = express();
-    app.use((await import('../src/routes/sessions.js')).default);
-    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, kind, agent_config) VALUES ('Work','u1','tangu','Work','user',?)", [JSON.stringify({ agentSlug: 'notes' })]);
-    const id = 'wait-agent';
-    await createRun({ id, sessionId: 'Work', userId: 'u1', appId: 'tangu', modelId: 'plugin:notes/source/model', assistantMessageId: id + '-a',
-      input: { origin: 'client', message: 'Notes', userMessageId: id + '-u', agentConfig: { agentSlug: 'notes', execMode: 'host', cwd: home } } });
-    let release!: () => void;
-    startup.trackPluginStartup(new Promise<void>(r => { release = r; }), new AbortController().signal);
-    try {
-      enqueueRun('Work', id);
-      await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('running'));
-      await new Promise(r => setImmediate(r));
-      const req = new IncomingMessage(new Socket());
-      req.method = 'PATCH';
-      req.url = '/agent/sessions/Work/config';
-      req.headers.authorization = 'Bearer local';
-      Object.assign(req, { body: { agentSlug: 'work' } });
-      const res = new ServerResponse(req);
-      const saved = await new Promise(resolve => {
-        res.end = ((body: Buffer) => { resolve(JSON.parse(String(body))); return res; }) as typeof res.end;
-        app(req, res);
-      });
-      expect(res.statusCode).toBe(200);
-      expect(saved).toMatchObject({ agent_config: { agentSlug: 'work' } });
-      expect(llm.resolveModelAndKey).not.toHaveBeenCalled();
-      release();
-      expect(await waitForRunSettlement(id, 8000)).toBe(true);
-      expect(await getRun(id)).toMatchObject({ status: 'done' });
-      const [row] = await query<any[]>("SELECT agent_config FROM chat_sessions WHERE id = 'Work'");
-      expect(JSON.parse(row.agent_config).agentSlug).toBe('work');
-    } finally {
-      release();
-      await waitForRunSettlement(id);
-      await new Promise(r => setImmediate(r));
-      db.close();
-    }
-  }, 15000);
 
   it('对话准入重载慢服务后，首轮先回答，连接完成后下一轮拿到工具', async () => {
     home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));

@@ -19,7 +19,7 @@ import { runTagContext, textForThisDevice } from './deviceTagContext.js';
 import { agentIdentitySection } from './agentActivation.js';
 import { resolveMemorySlug, upgradeAriosoPersona, type NormalAgentDef } from '../agents/agentRegistry.js';
 import type { DisplayFileItem, ToolContext } from '../tools/toolTypes.js';
-import { resolveTools, visibleMcpTools, waitForVisibleMcp } from '../tools/toolRegistry.js';
+import { resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
 import { deps } from '../seams/runtime.js';
 import { currentRunAmadeusVault } from '../seams/runContext.js';
 import { amadeusOnlinePromptSection } from '../tools/builtin/amadeus.js';
@@ -253,11 +253,8 @@ export async function prepareEngineAgentHandoff(p: EngineAgentHandoffInput) {
   let mcpTools: ToolContext['mcpTools'];
   const mcp = deps().mcp;
   if (mcp) {
-    const enabled = Array.isArray(def.enabledMcpServers) ? def.enabledMcpServers : undefined;
-    await waitForVisibleMcp(mcp, { preset: parsePreset(stored.preset), execMode: 'host',
-      toolsStrict: def.toolsStrict, toolsList: def.toolsList }, enabled, p.signal);
     await mcp.reloadConfig?.().catch(() => {});
-    const snapshot = mcp.toolsForRun(enabled);
+    const snapshot = mcp.toolsForRun(Array.isArray(def.enabledMcpServers) ? def.enabledMcpServers : undefined);
     if (snapshot.size) mcpTools = snapshot;
   }
   const projectRef = await resolveProjectMemory(p.userId, p.sessionId).catch(() => null);

@@ -33,11 +33,10 @@ const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const BUNDLE_ORIGIN_FILE = '.bundle-origin';
 
 /** 真目录(存在、是目录、且不是符号链接)。 */
-function isRealDir(p: string, requireComplete = false): boolean {
+function isRealDir(p: string): boolean {
   try {
     return lstatSync(p).isDirectory();
-  } catch (e: any) {
-    if (requireComplete && e?.code !== 'ENOENT') throw e;
+  } catch {
     return false;
   }
 }
@@ -112,7 +111,7 @@ function notAddon(dir: string): boolean {
   return false;
 }
 
-export function bundleDirs(opts?: { keepOverlapping?: boolean; requireComplete?: boolean }): string[] {
+export function bundleDirs(opts?: { keepOverlapping?: boolean }): string[] {
   if (process.env.TANGU_PLUGINS === 'off') return [];
   if (isMultiAccount()) {
     let roots: string[] = multiAccountBundles ?? [];
@@ -129,16 +128,6 @@ export function bundleDirs(opts?: { keepOverlapping?: boolean; requireComplete?:
       .sort();
   }
   if (process.env.TANGU_PLUGINS_DIR) return []; // 显式覆盖 = 只认那一个目录(云端/docker 形态)
-  const hasManifest = (dir: string) => {
-    if (!isRealDir(dir, opts?.requireComplete)) return false;
-    const file = path.join(dir, 'manifest.json');
-    if (!opts?.requireComplete) return existsSync(file);
-    try { JSON.parse(readFileSync(file, 'utf8')); return true; }
-    catch (e: any) {
-      if (e?.code === 'ENOENT') return false;
-      throw e;
-    }
-  };
   // Unit passes only active, validated package roots. An explicit empty list must
   // stay empty rather than discovering disabled installations in the shared directory.
   if (process.env.TANGU_BUNDLE_DIRS !== undefined) {
@@ -149,21 +138,20 @@ export function bundleDirs(opts?: { keepOverlapping?: boolean; requireComplete?:
     if (!Array.isArray(roots) || roots.some((root) => typeof root !== 'string' || !path.isAbsolute(root))) {
       throw new Error('TANGU_BUNDLE_DIRS must be a JSON array of absolute package paths');
     }
-    return [...new Set(roots as string[])].filter(hasManifest).filter(notAddon).sort();
+    return [...new Set(roots as string[])].filter((root) => isRealDir(root) && existsSync(path.join(root, 'manifest.json'))).filter(notAddon).sort();
   }
   const root = path.join(forsionSharedDir(), 'plugins');
   let names: string[];
   try {
     names = readdirSync(root);
-  } catch (e: any) {
-    if (opts?.requireComplete && e?.code !== 'ENOENT') throw e;
+  } catch {
     return []; // 目录不存在是常态(无桌面/未装任何 Forsion 插件)
   }
   const dirs: string[] = [];
   for (const name of names) {
     if (name.startsWith('.')) continue;
     const dir = path.join(root, name);
-    if (hasManifest(dir)) dirs.push(dir);
+    if (isRealDir(dir) && existsSync(path.join(dir, 'manifest.json'))) dirs.push(dir);
   }
   // 同一个包既有普通目录、又有商店装的 market-<uuid>:只认商店那份(桌面装载器同一条规则,见 supersededPlainInstalls)。
   // 不剔的话两份内嵌的引擎插件同 id、按目录名排序先到先得 —— 普通目录排在前,跑的一直是旧的那份。
@@ -341,8 +329,8 @@ export function nominatedAddonPackages(): AddonPackage[] {
 }
 
 /** 被点名的拓展包里的引擎插件根(<addon>/tangu-plugins),排在所有普通插件根之后(同 id 永远是拓展让)。 */
-export function addonEnginePluginRoots(requireComplete = false): Array<{ root: string; pkg: AddonPackage }> {
-  return nominatedAddonPackages().map((pkg) => ({ root: path.join(pkg.dir, 'tangu-plugins'), pkg })).filter((x) => isRealDir(x.root, requireComplete));
+export function addonEnginePluginRoots(): Array<{ root: string; pkg: AddonPackage }> {
+  return nominatedAddonPackages().map((pkg) => ({ root: path.join(pkg.dir, 'tangu-plugins'), pkg })).filter((x) => isRealDir(x.root));
 }
 
 /** 被点名的拓展包里的技能根(<addon>/skills)。技能清单最后才合并它们,同 id 只在没人占的时候才进(见 localSkills)。 */
@@ -376,18 +364,18 @@ export function resetAddonNominationForTests(): void {
 }
 
 /** 各 bundle 的内嵌引擎插件根(<bundle>/tangu-plugins),供 resolvePluginsDirs 追加。 */
-export function bundleEnginePluginRoots(requireComplete = false): string[] {
+export function bundleEnginePluginRoots(): string[] {
   if (isMultiAccount()) return []; // 多账号模式不加载插件包里的引擎代码,只要它带的人设和技能
-  return bundleDirs({ requireComplete })
+  return bundleDirs()
     .map((d) => path.join(d, 'tangu-plugins'))
-    .filter(d => isRealDir(d, requireComplete));
+    .filter(isRealDir);
 }
 
 /** 各 bundle 的内嵌技能根(<bundle>/skills),供 listLocalSkills 追加。 */
 export function bundleSkillRoots(): string[] {
   return bundleDirs()
     .map((d) => path.join(d, 'skills'))
-    .filter(d => isRealDir(d));
+    .filter(isRealDir);
 }
 
 /**

@@ -16,8 +16,7 @@ import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPo
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
 import { mcpDeclaredApproval } from '../mcp/connectors.js';
-import { sanitizePart, type LoadedMcpTool } from '../mcp/toolBridge.js';
-import type { McpManager } from '../mcp/manager.js';
+import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 
 /**
  * 操控整台电脑桌面的工具(Computer Use)。唯一的现成声明是 capabilities.concurrencyKey === 'computer-use' —— 内置捆绑的
@@ -113,33 +112,13 @@ export function isMcpDeferred(t: Pick<LoadedMcpTool, 'deferLoading'>): boolean {
   return t.deferLoading !== false;
 }
 
-type McpAccess = Pick<ToolContext, 'standIn' | 'preset' | 'modeFace' | 'hostSandbox' | 'execMode' | 'toolsStrict' | 'toolsList'>;
-
-function mcpAllowed(ctx: McpAccess): boolean {
-  return !standInOf(ctx) && presetOf(ctx.preset).externalTools && !ctx.modeFace && !isHostSandboxRestricted(ctx);
-}
-
-/** 严格名单只为可能产出获准工具的服务等待。名字截断和去重可能截掉服务名前缀的末尾。 */
-export async function waitForVisibleMcp(mcp: McpManager, ctx: McpAccess, enabled: string[] | undefined, signal: AbortSignal): Promise<void> {
-  if (!mcp.waitForStartup || !mcpAllowed(ctx) || enabled?.length === 0) return;
-  if (ctx.toolsStrict) {
-    const names = ctx.toolsList?.filter(name => name.startsWith('mcp__'));
-    if (!names?.length) return;
-    enabled = (enabled ?? mcp.listStatus().map(s => s.name)).filter(server => {
-      const prefix = `mcp__${sanitizePart(server)}__`;
-      return names.some(name => name.startsWith(prefix) || (name.length === 64 && prefix.startsWith(name.replace(/_\d+$/, ''))));
-    });
-    if (!enabled.length) return;
-  }
-  await mcp.waitForStartup(enabled, signal);
-}
-
 /** 本 run 工具面里看得见的 MCP 工具(外部工具闸、严格名单、定义校验、与内置 / 自定义撞名,全与 defs 同一判定)。
  *  目录(listDeferredTools)、defs(getToolDefinitions)、解锁(load_tools)三处共用,别各写一份 —— 三处一分叉,
  *  就会出现「目录里有、装不上」或「装上了、defs 里没有」。taken = 本 ctx 的内置 + 自定义工具名(调用方现算,本层拿不到 profile)。 */
 export function visibleMcpTools(ctx: ToolContext, taken: ReadonlySet<string>): LoadedMcpTool[] {
   if (!ctx.mcpTools?.size) return [];
-  if (!mcpAllowed(ctx)) return [];
+  if (standInOf(ctx)) return []; // 分身不给 MCP(第一期:连「通道驱动插件自带的 MCP」也不给,见 services/accessDomain)
+  if (!presetOf(ctx.preset).externalTools || ctx.modeFace || isHostSandboxRestricted(ctx)) return []; // 插件模式不给 MCP
   const out: LoadedMcpTool[] = [];
   for (const t of ctx.mcpTools.values()) {
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;

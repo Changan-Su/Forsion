@@ -36,7 +36,6 @@ import teamsRouter from './routes/teams.js';
 import projectContextRouter from './routes/projectContext.js';
 import maskingRouter from './routes/masking.js';
 import pluginsRouter from './routes/plugins.js';
-import { whenPluginsReady } from './plugins/startup.js';
 import specialRouter from './routes/special.js';
 import commandsRouter from './routes/commands.js';
 import hooksRouter from './routes/hooks.js';
@@ -91,7 +90,7 @@ export interface TanguModule {
    * services/runEventRetention.ts)。持库进程(standalone / 网关)开;thin worker 没库,传 false(不传也会在第一遍失败后自停)。
    * 默认全开,standalone 行为不变。
    */
-  startBackgroundTasks: (opts?: { recoverRuns?: boolean | typeof recoverQueuedRuns; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }) => void;
+  startBackgroundTasks: (opts?: { recoverRuns?: boolean; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }) => void;
   /** 卸载/热加载:停掉所有 interval 定时器 + 中止在飞 run(防 interval 泄漏)。 */
   dispose: () => void;
 }
@@ -142,7 +141,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   dataRouter.use(remoteRouter);
   dataRouter.use(processesRouter);
 
-  const startBackgroundTasks: TanguModule['startBackgroundTasks'] = (opts) => {
+  const startBackgroundTasks = (opts?: { recoverRuns?: boolean; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }): void => {
     // 多账号模式(core/accountScope.ts):只留进程级、不碰任何账号数据的(睡眠检测)。启动恢复、Muse、收件箱、通道、浏览器桥、
     // 回收站清理、设备改名监听、遥测快照、app_profile_overrides 轮询、run 事件保留期、沙箱 janitor 一律不起 ——
     // 它们要么扫「那一个」库 / home,要么用进程那一份云端凭据替人办事。记忆整理跟着对话 run 走(按人)。
@@ -163,8 +162,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
       startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), sessionHasActiveRun, storage);
     }
     if (opts?.recoverRuns !== false) {
-      const recover = typeof opts?.recoverRuns === 'function' ? opts.recoverRuns : recoverQueuedRuns;
-      recover()
+      recoverQueuedRuns()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
         .catch(() => {})
         .then(() => settleOwedChannelReplies()) // 通道里发起的任务续上了:接回卡片与「停止」,跑完把结果发回原联系人
@@ -203,7 +201,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
 
     // Muse(本地后台常驻 Special Agent):supervisor 自带 isLocal 闸门——仅 host-exec profile
     //（standalone/desktop/TUI）生效,云端/worker(hostExec=false)为 no-op。不受 opts 控制。
-    if (gates.muse) whenPluginsReady(startMuseSupervisor);
+    if (gates.muse) startMuseSupervisor();
     // 收件箱广播拉取:自带 isLocal + brain.inbox seam 双闸——仅配置了云端连接的本地形态生效,其余 no-op。
     if (gates.inbox) startInboxPull();
     // 多通道(微信/Telegram/QQ):自带 hostExec 闸门,云端/worker no-op。
