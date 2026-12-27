@@ -22,6 +22,9 @@ export interface VaultManagerHost {
   strictPaths?: boolean
 }
 
+/** Runs before a move touches the disk. The move waits for it, then calls the returned release exactly once. */
+type BeforeMoveHook = (from: string, to: string) => (() => void) | undefined | Promise<(() => void) | undefined>
+
 /** 自写账本里的一笔。对象本身就是凭据:同一路径每写一次换一个。 */
 export type SelfWrite = { readonly fingerprint: string; readonly generation: number }
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex')
@@ -48,7 +51,7 @@ export class VaultManager {
   private pluginExts: string[] = []
   /** 应用侧写盘钩子(云同步推送触发):自写走台账不进 watcher,同步引擎靠它感知应用内改动。 */
   private onMutate: ((rel: string, kind: 'write' | 'remove') => void) | null = null
-  private onBeforeMove: ((from: string, to: string) => (() => void) | undefined) | null = null
+  private onBeforeMove: BeforeMoveHook | null = null
   private moveQueue: Promise<void> = Promise.resolve()
   private migrationQueue: Promise<unknown> = Promise.resolve()
   private migrationActive = false
@@ -84,7 +87,7 @@ export class VaultManager {
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
     onMove: (fromRel: string, toRel: string, kind?: 'file' | 'folder') => void | Promise<void>,
-    onBeforeMove?: (from: string, to: string) => (() => void) | undefined,
+    onBeforeMove?: BeforeMoveHook,
   ): void {
     this.onMutate = onMutate
     this.onMove = onMove
@@ -543,8 +546,11 @@ export class VaultManager {
     }
     await fs.mkdir(path.dirname(dstAbs), { recursive: true })
     const movedKind = (await fs.stat(srcAbs)).isDirectory() ? 'folder' : 'file'
-    const finishMove = this.onBeforeMove?.(srcRel, dstRel)
+    const wasFree = !(await this.pathExists(dstRel))
+    const finishMove = await this.onBeforeMove?.(srcRel, dstRel)
     try {
+    // The hook may write to disk first. Another program can take the target name during that time.
+    if ((collisionMessage || wasFree) && !caseAlias && await this.pathExists(dstRel)) throw new Error(collisionMessage ?? 'Name conflict')
     await fs.rename(srcAbs, dstAbs)
     this.forgetTree(srcAbs)
     if (this.onMove && this.root) {

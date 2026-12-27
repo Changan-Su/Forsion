@@ -35,8 +35,10 @@ export interface AmadeusSyncHostDeps {
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
     onMove: (from: string, to: string, kind?: 'file' | 'folder') => void | Promise<void>,
-    onBeforeMove: (from: string, to: string) => (() => void) | undefined,
+    onBeforeMove: (from: string, to: string) => MoveRelease | Promise<MoveRelease>,
   ): void
+  /** 宿主会等 onBeforeMove 返回的 Promise 落定再挪文件。没有这个成员的宿主把返回值直接当函数调,钩子只能同步返回。 */
+  awaitsBeforeMove?: true
   activateRoot(root: string, keepLastPage: boolean): Promise<AmadeusActivatedRoot>
   ensureDefaultVault(): Promise<AmadeusActivatedRoot>
   /** 渲染进程 ↔ 它当前绑定的根(switchSide 后登记,老根的迟到写会被 handle() 拒掉)。 */
@@ -58,6 +60,8 @@ export interface AmadeusSyncInstance {
   /** 与我共享里走出页面目录的相对路径 → 文件在镜像里的位置;没有绑定覆盖 = null。老 Extend 没有这个方法。 */
   resolveSharedAsset?(vaultRel: string): string | null
 }
+/** 移动结束后调用一次,成功失败都调。 */
+export type MoveRelease = (() => void) | undefined
 export type AmadeusSyncFactory = (deps: AmadeusSyncHostDeps) => AmadeusSyncInstance
 
 /** Extend's restart also stops, but only sees engines that are still registered. Drain the
