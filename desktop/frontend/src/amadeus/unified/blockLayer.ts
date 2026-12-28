@@ -43,6 +43,7 @@ import { isCoarsePointer } from '../../touch'
 import { numberedMarkerAt, installNumberedMarkerLongPress } from './listNumbering'
 import { registerMessages, subscribeLocale, translate } from '../../i18n'
 import { REF_MIME } from '../../components/chatDragRef'
+import { hasDbRowDrag } from '../lib/dbRowDrag'
 
 registerMessages({
   'blocklayer.dragHandle': { zh: '点击打开菜单，按住拖动', en: 'Click for menu, hold to drag' },
@@ -2435,6 +2436,7 @@ export function createBlockLayer(hooks: BlockLayerHooks): BlockLayer {
           hidePmLine()
           markDropCard(null)
           if (!view) return
+          if (hasDbRowDrag(e.dataTransfer)) return // 拖的是嵌入表里的一行,归看板 / 表格接;正文有跨段选区时,往下走会把选中的段落当成拖动来源
           // OS 文件:只把光标送到落点(内容插入归 importToPage 那条链),不 preventDefault。
           // 文件恒插在命中块**之后**(线画在它下沿;UnifiedPage.saveFiles 插在选区所在顶层块之后):
           // 有内容的块 = 光标进块首/块尾;原子块(hr)里没有光标位 = 选中它本身,saveFiles 按选区末端插在它后面。
