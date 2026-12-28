@@ -91,7 +91,11 @@ describe('resolveModelCapability — 路由矩阵', () => {
     ['Claude 旧款', { baseUrl: 'https://api.anthropic.com', modelId: 'claude-3-5-haiku' }, 'anthropic-legacy'],
     ['Codex 订阅', { protocol: 'openai-responses', modelId: 'gpt-5.5-codex' }, 'codex-subscription'],
     // 后端对 gpt-5.6-luna 发 minimal 回 400
-    ['Codex GPT-5.6 Luna 请求', { protocol: 'openai-responses', modelId: 'gpt-5.6-luna' }, 'codex-gpt56'],
+    ['Codex GPT-5.6 Luna 请求', { provider: 'codex', protocol: 'openai-responses', baseUrl: 'https://chatgpt.com/backend-api/codex', modelId: 'gpt-5.6-luna' }, 'codex-gpt56'],
+    ['导入的 API key(responses 协议)不套 Codex 的 5.6 表', { provider: 'imported', protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-5.6-luna' }, 'codex-subscription'],
+    ['中转(responses 协议)不套 Codex 的 5.6 表', { provider: 'relay', protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', modelId: 'gpt-5.6-luna' }, 'codex-subscription'],
+    ['gpt-5.60 不是 5.6', { provider: 'codex', protocol: 'openai-responses', baseUrl: 'https://chatgpt.com/backend-api/codex', modelId: 'gpt-5.60' }, 'codex-subscription'],
+    ['OpenAI gpt-5.6 带日期后缀', { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-5.6-2026-07-01' }, 'openai-gpt5-latest'],
     ['Codex GPT-5.6 Luna 目录', { provider: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex', modelId: 'gpt-5.6-luna' }, 'codex-gpt56'],
     ['Anthropic API key(5 家族)', { protocol: 'anthropic-messages', modelId: 'claude-sonnet-5' }, 'anthropic-messages-adaptive'],
     ['Anthropic API key(4.6)', { protocol: 'anthropic-messages', modelId: 'claude-sonnet-4-6' }, 'anthropic-messages'],
@@ -341,6 +345,13 @@ describe('applyThinking — 各家线上形态', () => {
     expect(apply(target, 'low', { max_tokens: 1600 }).payload.max_tokens).toBe(1600);
   });
 
+  it('Codex 订阅的 gpt-5.6:minimal 不可选,请求 minimal 报的和发的都是 low;导入的 key 和中转照原样发', () => {
+    const q = (baseUrl: string) => ({ protocol: 'openai-responses', baseUrl, modelId: 'gpt-5.6-luna' });
+    const codex = q('https://chatgpt.com/backend-api/codex');
+    expect(supportedThinkingLevels(cap(codex))).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(apply(codex, 'minimal')).toMatchObject({ effective: 'low', payload: { reasoning_effort: 'low' } });
+    for (const url of ['https://api.openai.com/v1', 'https://relay.example/v1']) expect(apply(q(url), 'minimal').payload.reasoning_effort).toBe('minimal');
+  });
   it('gpt-5.6 起 effort 有真 max;5.5 到 xhigh 为止;两代都没有 minimal', () => {
     const oa = (m: string, lv: Parameters<typeof apply>[1]) =>
       apply({ baseUrl: 'https://api.openai.com/v1', modelId: m }, lv).payload;

@@ -313,7 +313,7 @@
 .t2o-team-status { margin-top: 8px; }
 .t2o-team-status .t2o-desk-row { width: 100%; text-align: left; border: 0; background: transparent; padding: 5px 0; cursor: pointer; }
 .t2o-team-status .t2o-desk-row:hover { color: var(--accent-ink); }
-/* 子代理行:右栏窄,模型名放在名字下面一行,名字、状态、模型都看得全 */
+/* 子代理行:右栏窄,模型名放在名字下面一行,过长仍省略,悬停看全名 */
 .t2o-team-status[data-subchat-status] .t2o-desk-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 8px; row-gap: 3px; }
 .t2o-team-status[data-subchat-status] .t2o-desk-name { max-width: none; }
 .t2o-team-status[data-subchat-status] .t2o-desk-row > .t2-model-chip { grid-area: 2 / 2 / 3 / -1; justify-self: start; max-width: 100%; }

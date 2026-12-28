@@ -21,6 +21,7 @@ import { suggestDelegateName } from '../contracts/agentNames.js';
  */
 import { claimSessionForCurrentAccount, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { delegateRanOnLine } from '../contracts/delegateReceipt.js';
+import { wireThinkingLevel } from './modelCatalog.js';
 import { pickSubAgentModel } from './subAgentModels.js';
 import { createDelegateTranscript, delegateHandle, openDelegateTurn } from './delegateTranscript.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
@@ -508,6 +509,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     .join('\n\n---\n');
 
   const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(effModelId);
+  const shownThinking = wireThinkingLevel(thinking as ThinkingLevel, model, { baseUrl, modelId: apiModelId || effModelId }); // 界面和回报写实际生效的档;存下来续用的仍是请求档
 
   // Lifecycle hook 派发上下文(与 agentLoop 的 hookCtx 同形;host-only 闸在 runHooks 顶部)。
   const hookAgentSlug = skillSlug || parentCtx.agentSlug || currentAgentSlug();
@@ -542,7 +544,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     void publish(runId, 'subchat', { kind: 'subagent', id: subId, sessionId: subId, title: label, task: p.task.slice(0, 120) });
     // grants:本次委派授予了哪些管理工具 —— 审计面(UI / live 台架)唯一能看到这件事的地方。
     // userMessageId:续用才带,面板开着时要把这句追问也画出来(首轮那句在打开面板时就从库里读到了)。
-    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], model: effModelId, thinking, toolCallId: parentCtx.toolCallId, ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
+    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], model: effModelId, thinking: shownThinking, toolCallId: parentCtx.toolCallId, ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
   }
 
   let finalContent = '';
@@ -786,7 +788,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   if (runId) void publish(runId, 'subagent', { phase: 'done', subId, resultChars: result.length });
   // id 接在截断之后,长报告也丢不掉。只有自有子 loop 带它:外部引擎续不了,带了只会招来一次注定失败的 resume。
   const notes = [modelNote, served ? `${effModelId} has been turned off, so the server used ${served}.` : ''].filter(Boolean).map((n) => ` ${n}`).join('');
-  return `${result}\n\n${delegateRanOnLine({ model: served ?? effModelId, thinking: thinking as ThinkingLevel })}${notes}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
+  return `${result}\n\n${delegateRanOnLine({ model: served ?? effModelId, thinking: shownThinking })}${notes}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
   } catch (error) {
     await transcript.finish().catch(() => {});
     if (runId) void publish(runId, 'subagent', { phase: 'done', subId, error: String(error), resultChars: 0 });

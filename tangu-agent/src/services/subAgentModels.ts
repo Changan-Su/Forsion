@@ -59,16 +59,18 @@ async function usableModels(profile?: AppProfile): Promise<{ usable: CatalogMode
 }
 
 const costOf = (m: CatalogModel): string => (typeof m.multiplier === 'number' ? `${m.multiplier.toFixed(2)}x` : m.source === 'direct' ? "user's own account" : '');
-const lineOf = (m: CatalogModel): string => `- ${clean(m.name)}${m.name === m.id ? '' : ` (\`${m.id}\`)`}${costOf(m) ? ` — ${costOf(m)}` : ''}`;
+const lineOf = (m: CatalogModel, current?: CatalogModel): string => `- ${clean(m.name)}${m.name === m.id ? '' : ` (\`${m.id}\`)`}${current && sameName(m.name, current.name) ? `, same model as this session through ${clean(m.provider)}; pass the full id` : ''}${costOf(m) ? ` — ${costOf(m)}` : ''}`;
 
-const plain = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const plain = (s: string): string => s.toLowerCase().replace(/[\s_-]+/g, ''); // + 和小数点留着:Max+ 不是 Max,2.5 不是 25
+const cheaper = (a: CatalogModel, b: CatalogModel): boolean => typeof a.multiplier === 'number' && typeof b.multiplier === 'number' && a.multiplier < b.multiplier;
 const sameName = (a: string, b: string): boolean => plain(a) === plain(b);
 
 /** 菜单顺序;超过 8 个时先保住最便宜的三个(不然只读的活没得挑)。当前模型不占名额,写在开头那句里;
- *  别的渠道上和它同名的也不列:挑它不会更便宜,只会把花费从一个账号挪到另一个。用户点名时照样认得出。 */
+ *  别的渠道上和它同名的,只有两边都有倍率、而且它更便宜才列;其余的列出来会被当成当前模型,把花费挪到另一个账号。
+ *  没列的写完整 id 仍能用;只写名字可能认成几个。 */
 export function listedModels(models: CatalogModel[], currentId: string): CatalogModel[] {
   const current = models.find((m) => m.id === currentId);
-  const pool = models.filter((m) => m.id !== currentId && listable(m) && !(current && sameName(m.name, current.name)));
+  const pool = models.filter((m) => m.id !== currentId && listable(m) && !(current && sameName(m.name, current.name) && !cheaper(m, current)));
   if (pool.length <= MAX_LISTED) return pool;
   const cheap = pool.filter((m) => typeof m.multiplier === 'number').sort((a, b) => a.multiplier! - b.multiplier!).slice(0, 3);
   const picked = new Set([...new Set([...cheap, ...pool])].slice(0, MAX_LISTED));
@@ -94,7 +96,7 @@ export async function subModelsSection(sessionId: string, currentId: string, pro
     const text = !list.length ? '' : `${SUB_MODELS_HEADER}\n`
       + `\`delegate\` and \`start_session\` take an optional model. ${MODEL_CHOICE_GUIDE} When the user names a model, pass that one.\n`
       + `This session runs on ${current ? `${clean(current.name)}${costOf(current) ? ` (${costOf(current)})` : ''}` : currentId}. You can also use (relative cost after the name where known):\n`
-      + list.map(lineOf).join('\n');
+      + list.map((m) => lineOf(m, current)).join('\n');
     return remember(key, text, complete);
   });
   if (hit) { build.catch(() => {}); return hit.text; } // 上次没读全:这一轮照用,后台再读一次
