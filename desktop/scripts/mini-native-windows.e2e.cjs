@@ -165,6 +165,11 @@ async function main() {
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
       if(visualFixture) {
+        if(verifyHandoff) {
+          const gap=Math.max(0,...frames.slice(1).map((frame,i)=>frame.timeMs-frames[i].timeMs))
+          console.log(name+' capture '+JSON.stringify({frames:frames.length,stable:frames.filter(f=>f.stableGeometry).length,
+            released:frames.filter(f=>f.phase==='released').length,durationMs:frames.at(-1)?.timeMs,maxGapMs:gap}))
+        }
         const held=events.findLast(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1)
         const end=frames.find(frame=>frame.phase==='released')
         check(name+' still delivers native held movement at the end of the gesture',
