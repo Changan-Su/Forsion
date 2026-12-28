@@ -42,7 +42,7 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'src/llm/outboundMask.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts',
+    'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts', 'src/llm/providerOAuthLogin.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
     // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
