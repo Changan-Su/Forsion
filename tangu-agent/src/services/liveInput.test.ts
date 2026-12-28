@@ -158,7 +158,7 @@ it.each(['voice', 'typed', 'disabled', 'other owner', 'reject', 'unclear', 'unli
     await createRun({ id, sessionId: 'S', userId: 'u', appId: 'tangu', modelId: 'm', assistantMessageId: id + '-a',
       input: { message, origin: 'client', userMessageId: id + '-u', attachments: [],
         ...(mode === 'retry' && { retryOf: 'prior' }),
-        ...(mode !== 'typed' && { ephemeralHint: 'Voice call: speak briefly.', voiceDelegate: true }),
+        ...(mode !== 'typed' && { ephemeralHint: 'Voice call: speak briefly.', voiceCall: true }),
         agentConfig: { cwd: home, execMode: 'host', approvalMode: mode === 'reject' ? 'auto-edit' : 'full-auto',
           toolsStrict: true, toolsMode: 'allow', toolsList: mode === 'unlisted' ? ['load_tools'] : ['live_session', 'load_tools'],
           visionMode: 'off', compaction: { enabled: false } } } });

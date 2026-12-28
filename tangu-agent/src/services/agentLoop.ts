@@ -5408,7 +5408,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // Only a final client message can start a session. A steer invalidates the original words.
       if (iteration === 0 && !lastIter && !turnStarted && !input.retryOf && !steered.length && !bg.length && !outcomes.length
-        && input.origin === 'client' && input.voiceDelegate === true && liveRun.voice && /^Voice call:/i.test(input.ephemeralHint)
+        && input.origin === 'client' && input.voiceCall === true && liveRun.voice
         && execMode === 'host' && !effectiveRemote({ remote, runId }) && !machineInput && !isTeamMember && !channelSession
         && !planMode && !modeSpec && !activeMake && !skillLoadout.requested?.length && !attachments.length && !uploadRefs.length
         && currentStep.bindings.get('live_session')?.directVoice && !currentStep.signal?.aborted) {
