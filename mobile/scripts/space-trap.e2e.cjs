@@ -120,7 +120,7 @@ async function main() {
     await page.screenshot({ path: path.join(shotDir, 'home-space-topbar.png') })
     ok('1 冷启动落在移动端主页(左右侧栏配方皆空)', boot.space === 'home', JSON.stringify({ space: boot.space }))
     ok('2 ⚠️ 左抽屉钮仍是真按钮、胶囊看得见(退路的入口不许塌成幽灵)',
-      !boot.ghost && boot.aria === 'left panel' && !boot.capInvisible,
+      !boot.ghost && ['Left panel', '左侧面板'].includes(boot.aria) && !boot.capInvisible,
       JSON.stringify({ ghost: boot.ghost, aria: boot.aria, capInvisible: boot.capInvisible }))
 
     await page.locator('.mb-topbar .mb-icon-btn').first().click({ force: true })
