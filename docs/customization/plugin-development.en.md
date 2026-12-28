@@ -2299,6 +2299,46 @@ To see tips again while developing, run "Reset tips" from the command palette or
 
 How this differs from the requirement gate (manifest `onboarding.requires`): a gate means the plugin can't work until something is done; a tip means it works and here is a trick. Older hosts ignore `guide` and show nothing; always call `ctx.guide` with `?.`.
 
+## Chat parts (2026-12-28+)
+
+When your plugin shows a conversation, use the pieces the host's own chats are made of: the message list, conversation rows, the contact bar, the hero at the start, and the card behind an avatar. You pass data and callbacks; the host draws them and keeps language, theme and avatars up to date. They work for people, groups, bots and comment threads.
+
+```js
+const T = (zh, en) => ({ zh, en })
+const openCard = (person, anchor, from, mine) => ctx.ui.openProfileCard?.(anchor, {
+  name: person.name, avatar: person.avatarUrl, subtitle: person.title, from, side: mine ? 'left' : 'right',
+  rows: [{ id: 'city', label: T('城市', 'City'), value: person.city }],
+  actions: [{ id: 'chat', icon: 'message-circle', label: T('私聊', 'Message'), run: () => openChat(person.id) }],
+})
+
+const list = ctx.ui.mountMessageList(listEl, {          // listEl: flex: 1; min-height: 0
+  items: messages.map((m) => ({
+    id: m.id, side: m.mine ? 'right' : 'left', at: m.at,
+    author: { id: m.from.id, name: m.from.name, avatar: m.from.avatarUrl },
+    text: m.text, foot: m.read ? T('已读', 'Read') : undefined,
+    actions: [{ id: 'reply', icon: 'reply', label: T('回复', 'Reply') }],
+  })),
+  names: isGroup,
+  onProfile: (m, anchor, from) => openCard(person(m.author.id), anchor, from, m.side === 'right'),
+  onAction: (m, id) => { if (id === 'reply') reply(m.id) },
+  onReady: () => { list.scroller.scrollTop = list.scroller.scrollHeight },
+})
+list.patchItem(lastId, { foot: T('已读', 'Read') })      // redraws that message only
+
+ctx.ui.mountContactBar(barEl, { name: 'Launch', icon: 'hash', status: { label: T('5 人', '5 people') },
+  action: { icon: 'users', label: T('成员', 'Members'), run: toggleMembers } })
+const rows = ctx.ui.mountConversationList(sideEl, { items: chats, selected: currentId, onOpen: open })
+rows.update({ selected: nextId })
+```
+
+- Feature-detect each method on its own; older hosts, and hosts without the chat interface, lack them. A wrong shape throws `TypeError` at the call. Every handle has `update(patch)` and `dispose()`; disabling the plugin removes everything.
+- Text is a `PluginText` and is always drawn as text, never parsed as HTML. Icons are names from the icon vocabulary (`hash`, `users`, `at-sign`, `square-user`, `reply` and `ellipsis` were added with these parts).
+- **Message list.** Items are messages, `{ kind: 'note', text }` (a centred grey line) or `{ kind: 'block', content }` (a row of your own). The host works out the time lines (a gap of 5 minutes, the day on the first one) and the grouping (same `author.id`, nothing in between). `text` is plain text; `before`, `content` and `below` take your own elements, which the host only moves in and takes out.
+- Rebuilding `items` from scratch is fine: the host compares by id and value and redraws what changed. Elements compare by identity, so keep passing the same one while nothing changed.
+- `el` needs a definite height. The host never scrolls: use `handle.scroller`, which is there as soon as you mount. After `onReady`, `update()` and `patchItem()` return with the DOM up to date, so you can measure right away (not from inside a React effect: the draw then happens a moment later).
+- **Profile card.** One at a time. Calling it again for the same anchor while it is open closes it, so `onProfile` can call it every time. An action closes the card unless `run` returns `false`. On a phone it is a bottom sheet.
+- **Conversation rows** keep the order you give. The "more" button and right-click appear only when you pass `onContextMenu(id, at, anchor)`; hand `at` to `ctx.ui.contextMenu(at.x, at.y, entries)`.
+
 ## On-demand native main companions
 
 `registerView` can declare `mainCompanions`. `amadeus-editor` / `chat-panel` are supported, keys start with the plugin id plus `-`, and there are at most three entries. `view.setCompanionsVisible?.(true)` on the view's mount context expands them on demand; `false` folds these native views into this view's tab group, keeping the document content, chat drafts and split sizes. Narrow windows and phones use native tabs. Other views are never closed or rewritten, and the Space is not rebuilt. Older hosts lack this method, so important reading layouts can still stay in the Space recipe.

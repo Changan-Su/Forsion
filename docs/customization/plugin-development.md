@@ -2288,6 +2288,46 @@ ctx.ui.mountEmptyState(el, {
 
 和前置条件闸（manifest `onboarding.requires`）的分工：闸 = 不做插件就用不了；提示 = 能用，告诉用户一个窍门。旧宿主不认 `guide`，什么都不出；`ctx.guide` 一律 `?.`。
 
+## 聊天零件（2026-12-28 起）
+
+插件里要显示对话时，用宿主自己私聊用的那几样：消息列、会话行、联系人条、空状态头、头像点开的资料卡。你给数据和回调，宿主负责画，切语言、换主题、换头像会自动更新。人、群、机器人、评论串都可以用。
+
+```js
+const T = (zh, en) => ({ zh, en })
+const openCard = (person, anchor, from, mine) => ctx.ui.openProfileCard?.(anchor, {
+  name: person.name, avatar: person.avatarUrl, subtitle: person.title, from, side: mine ? 'left' : 'right',
+  rows: [{ id: 'city', label: T('城市', 'City'), value: person.city }],
+  actions: [{ id: 'chat', icon: 'message-circle', label: T('私聊', 'Message'), run: () => openChat(person.id) }],
+})
+
+const list = ctx.ui.mountMessageList(listEl, {          // listEl 要有高度：flex: 1; min-height: 0
+  items: messages.map((m) => ({
+    id: m.id, side: m.mine ? 'right' : 'left', at: m.at,
+    author: { id: m.from.id, name: m.from.name, avatar: m.from.avatarUrl },
+    text: m.text, foot: m.read ? T('已读', 'Read') : undefined,
+    actions: [{ id: 'reply', icon: 'reply', label: T('回复', 'Reply') }],
+  })),
+  names: isGroup,
+  onProfile: (m, anchor, from) => openCard(person(m.author.id), anchor, from, m.side === 'right'),
+  onAction: (m, id) => { if (id === 'reply') reply(m.id) },
+  onReady: () => { list.scroller.scrollTop = list.scroller.scrollHeight },
+})
+list.patchItem(lastId, { foot: T('已读', 'Read') })      // 只重画这一条
+
+ctx.ui.mountContactBar(barEl, { name: '发布会', icon: 'hash', status: { label: T('5 人', '5 people') },
+  action: { icon: 'users', label: T('成员', 'Members'), run: toggleMembers } })
+const rows = ctx.ui.mountConversationList(sideEl, { items: chats, selected: currentId, onOpen: open })
+rows.update({ selected: nextId })
+```
+
+- 五个方法逐个判断有没有：旧版宿主、没有对话界面的宿主上不存在。形状写错当场抛 `TypeError`。返回的句柄都有 `update(patch)` 和 `dispose()`；插件停用时宿主全部收掉。
+- 文字都是 `PluginText`，一律当文本画，不解析 HTML。图标用图标词表里的名字（这次加了 `hash`、`users`、`at-sign`、`square-user`、`reply`、`ellipsis`）。
+- **消息列**：`items` 里可以放消息、`{ kind: 'note', text }`（居中灰字）和 `{ kind: 'block', content }`（整行归你）。时间行（隔 5 分钟以上一行，当天第一行带日子）和合并（`author.id` 相同、中间没隔东西）由宿主算。`text` 是纯文本；`before`、`content`、`below` 放你自己的元素，宿主只搬进去、摘下来。
+- `items` 每次整份重建也可以：宿主按 id 逐条比内容，只重画变了的那条。元素比的是同一个引用，没变时要传同一个。
+- `el` 要有确定的高度。宿主不替你滚动，用 `handle.scroller`，挂载时当场就有。`onReady` 之后，`update()` 和 `patchItem()` 返回时 DOM 已经是新的，可以接着量高度（在 React 的 effect 里调用时会晚一拍）。
+- **资料卡**：同一时刻一张。开着时对同一个锚点再调一次就是收起，所以 `onProfile` 里每次直接调用即可。点了按钮卡会收起，`run` 返回 `false` 则留着。手机上是贴底抽屉。
+- **会话行**按你给的顺序画。给了 `onContextMenu(id, at, anchor)` 才有行尾的「⋯」和右键，把 `at` 交给 `ctx.ui.contextMenu(at.x, at.y, entries)`。
+
 ## 按需展开原生主区伴随视图
 
 `registerView` 可声明 `mainCompanions`。支持 `amadeus-editor` / `chat-panel`，key 以插件 id 加 `-` 开头，最多三项。视图挂载上下文的 `view.setCompanionsVisible?.(true)` 按需展开，`false` 将这些原生视图收进本视图的标签组，保留正文、聊天草稿和分栏尺寸；窄窗与手机使用原生标签。不会关闭或改写其它视图，不重建整个 Space。旧宿主缺少此方法，所以重要的阅读布局仍可保留在 Space 配方中。

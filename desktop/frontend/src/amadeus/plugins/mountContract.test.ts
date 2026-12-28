@@ -39,6 +39,7 @@ const { mountPluginFloatingToc } = await import('./floatingTocSurface')
 const { mountPluginBoard } = await import('./boardSurface')
 const { mountPluginToolIsland } = await import('./toolIslandSurface')
 const { mountPluginSettingsPage, mountPluginSettingsItem } = await import('./settingsPageSurface')
+const { pluginChatParts } = await import('../../views/chat2/parts/pluginChatParts')
 const { useApp } = await import('../../stores/appStore')
 await import('../../tangu/store/standalone')
 const { hasPageScope } = await import('../store/pageStore')
@@ -48,6 +49,7 @@ const view = createPluginViewSurface('contract', 'plug:mount-contract', ['.mindm
 afterAll(() => view.dispose())
 
 type Mount = (el: HTMLElement) => () => void
+const chatHost = { guard: <T,>(fn: () => T) => fn(), text: (v: unknown) => (typeof v === 'string' ? v : ''), icon: () => undefined, mark() {} }
 const cases: Array<[name: string, mount: Mount, selector: string]> = [
   ['ctx.app.mountBlocks', (el) => view.surface.mountBlocks(el, { blockId: 'b1', token: view.surface.getPage().token }), '[data-stub="block"]'],
   ['mountNoteView(插件文件视图)', (el) => view.surface.mountNoteView(el), '.plugin-note-surface'],
@@ -56,6 +58,13 @@ const cases: Array<[name: string, mount: Mount, selector: string]> = [
   ['ctx.ui.mountMarkdown', (el) => mountPluginMarkdown(el, { markdown: 'a' }).dispose, '.md-body'],
   ['ctx.table.mount', (el) => mountPluginTable('contract', el, { id: 't', columns: [{ key: 'name', label: 'Name', kind: 'text' }], rows: [{ id: 'r1', cells: { name: 'x' } }] }).dispose, '.amx-plugtable'],
   ['ctx.dashboard.mount', (el) => mountPluginDashboard('contract', el, { recipe: { cards: [{ kind: 'stat', id: 'k', label: 'L', value: '1', w: 4, h: 2 }] } }).dispose, '[data-stub="dashboard"]'],
+  ['ctx.ui.mountContactBar', (el) => pluginChatParts.bar(el, { name: 'A' }, chatHost).dispose, '.t2-dm-bar'],
+  ['ctx.ui.mountContactHero', (el) => pluginChatParts.hero(el, { name: 'A' }, chatHost).dispose, '.t2-dm-empty-hero'],
+  ['ctx.ui.mountConversationList', (el) => pluginChatParts.conversations(el, { items: [{ id: 'c', name: 'A' }], onOpen() {} }, chatHost).dispose, '.t2o-row'],
+  ['ctx.ui.mountMessageList', (el) => {
+    const wrap = document.createElement('div'), scroller = wrap.appendChild(document.createElement('div'))
+    return pluginChatParts.list(el, { wrap, scroller }, { items: [{ id: 'm', side: 'left', at: 1, author: { id: 'a', name: 'A' }, text: 'x' }] }, chatHost).dispose
+  }, '.t2-asst'],
   ['ctx.ui.mountFloatingToc', (el) => mountPluginFloatingToc(el, { scrollContainer: el }).dispose, '.lcl-ftoc-mount-layer'],
   ['ctx.ui.mountToolIsland', (el) => mountPluginToolIsland(el, 'contract', document.createElement('div'), { tools: [{ id: 'a', icon: 'hand', title: 'A' }], onPick() {} }).dispose, '.lcl-isle-layer'],
   ['ctx.ui.mountBoard', (el) => mountPluginBoard(el, { scene: { elements: [] }, viewport: { scrollX: 0, scrollY: 0, zoom: 1 } }).dispose, '[data-stub="board"]'],
