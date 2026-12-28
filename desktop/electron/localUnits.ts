@@ -159,6 +159,12 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   return { present, id: present ? id : null, quit, background, forSwitch }
 }
 
+/** 应用自己重启时的参数:去掉切换标记,别的原样留着。留着它,新进程会以为是为切换拉起的,又没人在等,就一直不露面。
+ *  没有这个标记 = null:照系统缺省的重启。 */
+export function relaunchArgs(args: readonly string[]): string[] | null {
+  return args.includes(LOCAL_UNIT_SWITCH_ARG) ? args.filter((a) => a !== LOCAL_UNIT_SWITCH_ARG) : null
+}
+
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
 
 export function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true, mode = 0o644): void {

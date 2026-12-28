@@ -257,6 +257,7 @@ import { markOwnerExited, markOwnerRunning } from './ownerRun'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_SWITCH_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
+import { relaunchApp } from './relaunch'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, clearRefusedTextKey, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
@@ -5009,7 +5010,7 @@ app.whenReady().then(async () => {
         await backend.stop(installNow ? 'app_update' : 'app_quit')
         // 兜底:走到这儿点的那一版必须还在(退出锁期间 updater 不换、不下);不在了就只重启不装,绝不装别的版本
         if (installNow && holdsUpdate(bound)) installUpdate()
-        else { app.relaunch(); app.quit() }
+        else { relaunchApp(); app.quit() }
       } catch (error) {
         isQuitting = false
         quitGuards.reset()
@@ -6640,7 +6641,7 @@ app.whenReady().then(async () => {
       const box = { type: 'warning' as const, title: mt('main.localUnits.clearIncompleteTitle'), message: mt('main.localUnits.clearIncomplete'), detail: skipped.join('\n'), buttons: [mt('main.localUnits.ok')], defaultId: 0, noLink: true }
       if (process.env.TANGU_HARNESS_QUIET !== '1') await (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box))
     }
-    app.relaunch()
+    relaunchApp()
     app.exit(0)
     return { ok: skipped.length === 0 }
   })
@@ -7876,18 +7877,19 @@ app.whenReady().then(async () => {
   }
   startupWindowGate = false
   // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
+  const deserted = unitSwitch?.deserted() ?? false // 先看:下一句会把过期的请求拿走
   const arriving = unitSwitch?.takeAtLaunch() ?? null
   launchLook = arriving?.look ?? null
-  // 为切换拉起来的,请求却已经撤了:留在后台,不露面
-  const unwanted = LOCAL_UNIT_ARGS.forSwitch && !arriving?.place && !mainRequested
+  // 为切换拉起来的,请求却已经撤了:留在后台,不露面。请求没撤、对方自己没了的不算:没有别的窗口了
+  const unwanted = LOCAL_UNIT_ARGS.forSwitch && !arriving?.place && !mainRequested && !deserted
   hideMainOnLaunch = !!arriving?.place || unwanted || !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background && !mainRequested || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(arriving?.place ? undefined : startupMainPresentation)
   startupMainPresentation = undefined
   openedPlainly = !!arriving?.place && !LOCAL_UNIT_ARGS.forSwitch && !LOCAL_UNIT_ARGS.background
   if (arriving) void unitSwitch?.arrive(arriving).catch((e) => {
     console.error('[unit-switch] could not take over:', e)
-    // 对方留在原地并说明原因;为切换拉起来的就不露面
-    if (openedPlainly) showMainWindow(); else unitCompanion?.keptHidden()
+    // 对方留在原地并说明原因;为切换拉起来的就不露面。对方已经没了的照样露面
+    if (openedPlainly || unitSwitch?.deserted()) showMainWindow(); else unitCompanion?.keptHidden()
   })
   unitSwitch?.listen()
   unitCompanion?.start()

@@ -7,7 +7,7 @@ import { LOCAL_UNIT_MARKER, parseLocalUnitMarker } from '../shared/localUnits'
 import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
   localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
-  mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit,
+  mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, relaunchArgs, removeLocalUnit, renameLocalUnit,
   resolveLocalUnitLaunch, registerLocalUnitRun, reserveLocalUnitInstall, localUnitsRunning, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
   localUnitGuard, localUnitRunState, withRegistryLock, localUnitEnvOutside, localUnitEnvFile, parseTanguEnvText,
   LOCAL_UNIT_SHORTCUT, localUnitAppUserModelId, macAppBundleOf, quitLocalUnitsForInstall,
@@ -121,6 +121,14 @@ describe('启动参数', () => {
     expect(localUnitsDefaultParent(false, home)).toBe(join(home, '.forsion-dev-units')) // 不在开发版 home(~/.forsion-dev)里面
     expect(localUnitDisplayPath(join(home, 'Forsion Units', 'A'), home)).toBe(join('~', 'Forsion Units', 'A'))
     expect(localUnitDisplayPath(outside, home)).toBe(outside)
+  })
+  it('应用自己重启:只去掉切换标记,别的参数和次序不变;没有标记就不另给参数', () => {
+    const boot = localUnitSpawnArgs({ appArgs: ['/a b/app'], userDataDirSwitch: '/tmp/u d', unitId: ID(1), background: true, forSwitch: true, forward: ['forsion://space/x', '/f/a.md'] })
+    const again = relaunchArgs(boot)!
+    expect(again).toEqual(['/a b/app', '--user-data-dir=/tmp/u d', `--forsion-unit=${ID(1)}`, '--forsion-unit-background', 'forsion://space/x', '/f/a.md'])
+    expect(parseLocalUnitArgs(again)).toEqual({ present: true, id: ID(1), quit: false, background: true, forSwitch: false })
+    expect(relaunchArgs(localUnitSpawnArgs({ appArgs: [], forSwitch: true }))).toEqual([])
+    expect(relaunchArgs(again)).toBeNull()
   })
   it('收着窗口起来:参数往返', () => {
     const args = localUnitSpawnArgs({ appArgs: [], unitId: ID(1), background: true })

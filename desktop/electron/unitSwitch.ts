@@ -170,6 +170,11 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   return {
     /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
     takeAtLaunch: take,
+    /** 要这边露面的请求还在,写它的那份却没在跑了:没人撤过,也没有别的窗口。反悔、超时都会把请求拿走,不会落到这里。只看,不动文件。 */
+    deserted(): boolean {
+      const r = readJson(requestFile)
+      return !!r && r.schema === 1 && r.to === d.self && isRef(r.from) && !!parseUnitWindowPlace(r.place) && d.stopped(r.from)
+    },
     /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。回 false = 没人在等。 */
     refuseAtLaunch(): boolean {
       const r = take()

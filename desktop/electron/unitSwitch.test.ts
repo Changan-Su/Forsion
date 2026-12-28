@@ -64,6 +64,29 @@ describe('原地切换的交接', () => {
     expect(org!.d.show).toHaveBeenCalledWith(PLACE, expect.any(Function))
   })
 
+  it('拉起的那份看请求:还在而写它的已经没了才算没人等;反悔、超时、对方还在都不算', async () => {
+    let gone = false
+    const org = side(ORG, { stopped: () => gone })
+    expect(org.u.deserted()).toBe(false) // 没有请求
+    const write = (over = {}) => writeFileSync(join(dir, 'unit-switch.json'), JSON.stringify({ schema: 1, nonce: 'n', from: 'default', to: ORG, at: realNow() - 100_000, place: PLACE, look: null, ...over }))
+    write()
+    expect(org.u.deserted()).toBe(false) // 对方还在
+    gone = true
+    expect(org.u.deserted()).toBe(true)
+    expect(leftovers()).toEqual(['unit-switch.json']) // 只看
+    expect(org.u.takeAtLaunch()).toBeNull() // 过期的不接,拿走
+    expect(org.u.deserted()).toBe(false)
+    for (const over of [{ to: 'default' }, { place: null }, { from: 'x' }]) { write(over); expect(org.u.deserted(), JSON.stringify(over)).toBe(false) }
+    rmSync(join(dir, 'unit-switch.json'))
+    for (const late of [false, true]) {
+      const me = side('default')
+      const going = me.u.switchTo(ORG, null)
+      if (late) ahead += 61_000; else me.u.cancel()
+      expect(await going).toEqual({ ok: false, reason: late ? 'timeout' : 'cancelled' })
+      expect(org.u.deserted()).toBe(false) // 反悔以后对方再退出也一样
+    }
+  })
+
   it('两边同时切向对方:总有一边留着;收起和显示不交错', async () => {
     const seen = { default: true, org: true }
     const slow = () => new Promise((r) => setTimeout(r, 60))
