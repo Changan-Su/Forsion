@@ -43,6 +43,14 @@ function seedSeq(runId: string): Promise<number> {
   return p;
 }
 
+// The in-memory cursor includes events waiting for their database write.
+export async function currentEventSeq(runId: string): Promise<number> {
+  const current = seqCounters.get(runId);
+  if (current !== undefined) return current;
+  const rows = await query<any[]>('SELECT COALESCE(MAX(seq), 0) AS m FROM agent_run_events WHERE run_id = ?', [runId]);
+  return seqCounters.get(runId) ?? Number(rows[0].m);
+}
+
 export function subscribe(runId: string, listener: (ev: AgentEvent) => void): () => void {
   const e = getEmitter(runId);
   e.on('event', listener);

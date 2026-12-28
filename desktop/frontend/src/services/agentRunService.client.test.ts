@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkRunReceipt, startRun } from './agentRunService'
+import { abortRun, checkRunReceipt, sendRunPartial, startRun, steerRun } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
 import { uiRendererCapabilities } from './uiRendererCapabilities'
@@ -30,6 +30,39 @@ describe('startRun client tag', () => {
   })
 
   afterEach(() => { vi.unstubAllGlobals(); __resetClientSurfacesForTest() })
+
+  it('only sends the voice hint for an explicit voice run', async () => {
+    expect(await sentBody()).not.toHaveProperty('ephemeral_hint')
+    await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello', ephemeralHint: 'Speak briefly.' })
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body))
+    expect(body.ephemeral_hint).toBe('Speak briefly.')
+  })
+
+  it('posts transient partials and preserves tool delivery on final steering', async () => {
+    const target = connectionTarget(cfg)
+    const http = vi.mocked(fetch)
+    http.mockResolvedValueOnce(Response.json({ accepted: false }))
+    const address = { readerId: 'reader', utteranceId: 'item' }
+    expect(await sendRunPartial(target, 'run/a', 'go', 7, address)).toBe(false)
+    const [url, init] = http.mock.calls[0]
+    expect(url).toBe('https://example.test/agent/runs/run%2Fa/partial')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ text: 'go', seq: 7, ...address })
+    http.mockResolvedValueOnce(Response.json({ accepted: false }, { status: 500 }))
+    expect(await sendRunPartial(target, 'r', 'here', 8, address)).toBeUndefined()
+    http.mockRejectedValueOnce(new Error('offline'))
+    expect(await sendRunPartial(target, 'r', 'here', 9, address)).toBeUndefined()
+    http.mockResolvedValueOnce(Response.json({ ok: true, delivered: 'tool', userMessageId: 'm' }))
+    expect(await steerRun(target, 'r', { message: 'go here', voiceCall: true, ...address })).toEqual({ ok: true, delivered: 'tool', userMessageId: 'm' })
+    expect(JSON.parse(String(http.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ ...address, voice_call: true })
+    expect(String(http.mock.calls.at(-1)?.[0])).toMatch(/runs\/r\/steer$/)
+    http.mockResolvedValueOnce(new Response('{'))
+    expect(await steerRun(target, 'r', { message: 'go there' })).toEqual({ ok: true, receiptUnknown: true })
+    http.mockResolvedValueOnce(Response.json({ ok: true }))
+    expect(await steerRun(target, 'r', { message: 'go there', voiceCall: true })).toEqual({ ok: true, receiptUnknown: true })
+    await abortRun(target, 'r', true)
+    expect(http.mock.calls.at(-1)?.[1]?.keepalive).toBe(true)
+  })
 
   it('includes retry_of only when looking up a retry receipt', async () => {
     await checkRunReceipt(connectionTarget(cfg), 's', 'id', 'failed-run')
