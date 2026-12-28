@@ -15,6 +15,7 @@ import { readEntitlement } from './entitlement'
 import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
 import { slideFrom } from './pluginMotion'
 import { markPluginSurface } from './pluginSurfaces'
+import { createChatPartsUi } from './chatPartsUi'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
 import { memberAccent } from './memberAccent'
@@ -2255,6 +2256,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if ('menu' in o) out.menu = o.menu === undefined ? undefined : tidyMenu(o.menu)
       return out
     }
+    const chatParts = readTangu()?.chatParts
     const uiMountWebCard = (el: HTMLElement, o: import('./types').PluginWebCard): { update(patch: Partial<import('./types').PluginWebCard>): void; dispose(): void } => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountWebCard needs an HTMLElement')
@@ -3245,6 +3247,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       icon: uiIcon,
       mountEmptyState: uiMountEmptyState,
       mountWebCard: uiMountWebCard,
+      // 聊天零件画在对话界面里:没有对话界面的宿主不给这五个方法,插件按「没有」处理
+      ...(chatParts ? createChatPartsUi({ pluginId, load: chatParts, alive: ctxAlive, guard, own: (d, kind) => scope.own('mount', d, kind) }) : {}),
       // 只有桌面壳有 <webview>(web / 移动端没有):那两端不给这个口,插件按「没有」处理
       ...(isElectronHost() ? { mountWebSurface: uiMountWebSurface } : {}),
       ...(sites ? { mountVideoPlayer: uiMountVideoPlayer } : {}),

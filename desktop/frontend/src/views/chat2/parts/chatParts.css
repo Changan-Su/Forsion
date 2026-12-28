@@ -1,0 +1,73 @@
+/* 聊天零件里只有插件用得到的几样:角标、消息列的摆法(间距、名字、浮出的操作、插槽)。
+ * 气泡、时间行、联系人条、会话行、资料卡的样子在 chat2.css / orbits.css / profileCard.css,和本机私聊同一份,这里不重画。 */
+
+/* 没图没字、画图标的脸(群、文件夹……) */
+.cp-icon > svg { width: 46%; height: 46%; }
+.cp-face { position: relative; display: inline-flex; flex: none; }
+.cp-corner {
+  position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px; box-sizing: border-box; border-radius: 50%;
+  display: inline-grid; place-items: center; background: var(--bg-card); border: var(--border-width) solid var(--border); color: var(--text-muted);
+}
+.cp-corner > svg { width: 9px; height: 9px; }
+.t2-dm-empty-hero .cp-corner, .pc-hero .cp-corner { width: 20px; height: 20px; right: 0; bottom: 0; }
+.t2-dm-empty-hero .cp-corner > svg, .pc-hero .cp-corner > svg { width: 12px; height: 12px; }
+.pc-state[data-tone='warning'] { color: var(--warning); }
+.pc-state[data-tone='warning'] i { background: var(--warning); }
+.t2-dm-bar-avatar:not([role]), .t2-dm-bar-name:not([role]) { cursor: default; }
+.t2-dm-bar-topics[aria-pressed='true'] { background: var(--overlay-medium); color: var(--text); }
+
+/* ── 消息列 ── 滚动容器自己成一个尺寸容器:窄栏那几条规则按插件给的这块地方算,不按整个窗口 */
+.cp-list {
+  position: relative; display: flex; flex-direction: column; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0;
+  container-type: size; --t2-composer-h: 10px;
+}
+/* 宿主搬进来的那一层不占盒子:.cp-list 直接按插件给的元素量高 */
+.cp-list-host { display: contents; }
+.cp-list .t2-stream-inner { gap: 16px; padding-top: 14px; }
+.cp-list .t2-stream-inner > .t2-asst { position: relative; contain-intrinsic-block-size: auto 64px; }
+.cp-list .t2-userwrap { position: relative; }
+.cp-list .t2-avatar { background: var(--overlay-medium); color: var(--text-muted); }
+.cp-list .t2-username { display: none; }
+.cp-list .t2-asst[data-names] > .t2-asst-col > .t2-name {
+  display: flex; align-items: center; gap: 6px; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-weight: 400;
+  letter-spacing: 0; text-transform: none; color: var(--text-muted);
+}
+.cp-tag { flex: none; padding: 0 6px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
+.cp-list .cp-corner { top: 22px; bottom: auto; }
+.cp-list .t2-asst > .cp-corner { left: 21px; right: auto; }
+.cp-list .t2-userwrap > .cp-corner { right: 0; }
+/* 头像不画的那几种情况,角标跟着不画(与 chat2.css 里收起 .t2-avatar 的三处同一条件) */
+html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
+@container (aspect-ratio < 9 / 16) { .cp-list .cp-corner { display: none; } }
+@container (max-width: 520px) { .mb-shell[data-native-chrome] .cp-list .cp-corner { display: none; } }
+
+/* 气泡 + 贴在它边上的操作。--cp-acts = 操作占的宽,气泡让出来,浮出时不顶出这一行 */
+.cp-list :is(.t2-asst-col, .t2-user-col) { flex: 1; max-width: 100%; }
+.cp-bubble { position: relative; display: flex; flex-direction: column; min-width: 0; max-width: calc(100% - var(--cp-acts, 0px)); }
+.t2-user-col > .cp-bubble { align-items: flex-end; max-width: min(76%, calc(100% - var(--cp-acts, 0px))); }
+.t2-asst-col > .cp-bubble { align-items: flex-start; }
+.cp-bubble[data-faded] > :not(.t2-actions) { opacity: .6; }
+.cp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-slot { white-space: normal; min-width: 0; }
+.cp-bubble > :is(.t2-content, .t2-user) > * + * { margin-top: 6px; }
+.cp-below { max-width: 100%; }
+.cp-foot { font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.4; color: var(--text-faint, var(--text-muted)); }
+.cp-note { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
+.cp-block { width: 100%; min-width: 0; }
+.cp-actions .t2-iconbtn[data-danger]:hover { color: var(--danger); }
+.cp-actions .t2-iconbtn:disabled { opacity: .45; cursor: default; background: transparent; }
+@media (hover: hover) {
+  .cp-actions { position: absolute; bottom: 2px; }
+  .t2-asst .cp-actions { left: calc(100% + 4px); }
+  .t2-userwrap .cp-actions { right: calc(100% + 4px); }
+}
+@media (hover: none) {
+  .cp-bubble { --cp-acts: 0px !important; }
+  .cp-actions { margin-top: 2px; }
+}
+
+/* ── 会话行 ── */
+.cp-rows { display: flex; flex-direction: column; gap: 1px; }
+.cp-rows .t2s-dot.running { background: var(--accent-ink); }
+.cp-rows .cp-lead-badge .t2s-dot { top: -1px; bottom: auto; }
+.cp-rows .t2o-row[data-unread] .t2o-name { font-weight: 600; }

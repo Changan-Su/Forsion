@@ -4,6 +4,7 @@
     "desktop/frontend/src/amadeus/plugins/blockSurface.tsx",
     "desktop/frontend/src/amadeus/plugins/boardSurface.tsx",
     "desktop/frontend/src/amadeus/plugins/chatBoxSurface.tsx",
+    "desktop/frontend/src/amadeus/plugins/chatPartsUi.ts",
     "desktop/frontend/src/amadeus/plugins/dashboardSurface.tsx",
     "desktop/frontend/src/amadeus/plugins/floatingTocSurface.tsx",
     "desktop/frontend/src/amadeus/plugins/markdownEditorSurface.tsx",

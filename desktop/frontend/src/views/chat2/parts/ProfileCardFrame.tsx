@@ -139,9 +139,10 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
   )
 }
 
-export function CardHero({ portrait, name, chip, handle, state, more, big = true }: { portrait: React.ReactNode; name: string; chip?: React.ReactNode; handle?: React.ReactNode; state?: React.ReactNode; more?: React.ReactNode; big?: boolean }) {
+export function CardHero({ portrait, corner, name, chip, handle, state, more, big = true }: { portrait: React.ReactNode; corner?: React.ReactNode; name: string; chip?: React.ReactNode; handle?: React.ReactNode; state?: React.ReactNode; more?: React.ReactNode; big?: boolean }) {
+  const face = <span className={`pc-portrait${big ? '' : ' pc-portrait--sm'}`}>{portrait}</span>
   return <div className="pc-hero">
-    <span className={`pc-portrait${big ? '' : ' pc-portrait--sm'}`}>{portrait}</span>
+    {corner ? <span className="cp-face">{face}{corner}</span> : face}
     <div className="pc-id">
       <div className="pc-name"><span className="pc-name-tx">{name}</span>{chip}</div>
       {handle && <div className="pc-handle">{handle}</div>}
