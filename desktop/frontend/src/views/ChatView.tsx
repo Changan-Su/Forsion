@@ -47,6 +47,7 @@ import { TodoList } from '../components/InquiryCard'
 import { useMusePendingApprovals, useMusePendingTodos } from './chat2/MuseDm'
 import { useMusePendingCards } from './chat2/MuseCards'
 import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, pendingPromptsOf } from './chat2/approvalQueue'
+import { userWordsOf } from './chat2/machineRows'
 import { isContinuationRow, type TurnResumeReason } from '../../../../tangu-agent/src/contracts/turnResume'
 import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
@@ -1366,8 +1367,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
                     <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(f.review ? 'chat.retryReview' : f.uncertain ? 'chat.retryUnknown' : `chat.failed.${f.reason}`)}</span>
                     {f.reason === 'quota' && <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().openSettings('forsion')}>{t('chat.failed.credits')}</button>}
                     <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().discardFailed(activeId!, f.id)}>{t('chat.failed.discard')}</button>
-                    {(f.review || f.uncertain) && <button type="button" className="t2-failed-btn" onClick={() => {
-                      appendReviewDraft(activeId!, f.text)
+                    {(f.review || f.uncertain) && userWordsOf(f.text) && <button type="button" className="t2-failed-btn" onClick={() => {
+                      appendReviewDraft(activeId!, userWordsOf(f.text))
                       setDraftField(activeId!, 'attachments', old => [...old, ...f.attachments])
                       if (f.workspaceFiles?.length) setDraftField(activeId!, 'wsFiles', old => [...old, ...f.workspaceFiles!])
                       useApp.getState().discardFailed(activeId!, f.id)

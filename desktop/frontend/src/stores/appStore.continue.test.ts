@@ -78,6 +78,22 @@ describe('continue after a failed turn', () => {
     expect(service.start.mock.calls[0][1]).toMatchObject({ message: 'write the report' })
   })
 
+  // 提问答完后接着跑的那一段:行里带着用户的回答,从这里重来就不用再问一遍
+  const answered = '<inquiry_update>\nQuestions you asked with ask_user now have an answer:\n\n[answered] ask_user (call c) — Which one?\nUser answered: beta\nThat call\'s result above now holds this.\n</inquiry_update>'
+  const afterAnswer = { s: [
+    failed[0], { id: 'a1', role: 'assistant', content: 'Which one?', timestamp: 2, status: 'done' },
+    { id: 'q1', role: 'user', content: answered, timestamp: 3, status: 'done' },
+    { id: 'a2', role: 'assistant', content: 'half', timestamp: 4, status: 'done' },
+  ] as any }
+
+  it('regenerate after an answered question restarts from the answer and keeps the question', async () => {
+    useApp.setState({ messagesBySession: afterAnswer })
+    useApp.getState().regenerate('a2', 's')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.del).toHaveBeenCalledWith(expect.anything(), 's', ['q1', 'a2'])
+    expect(service.start.mock.calls[0][1]).toMatchObject({ message: answered })
+  })
+
   it('regenerate from an answer after a resume row also resends the real question', async () => {
     useApp.setState({ messagesBySession: { s: [
       ...failed,
