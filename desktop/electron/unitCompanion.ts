@@ -33,6 +33,8 @@ export interface UnitCompanion {
   orgsChanged(minGapMs?: number): Promise<void>
   /** 窗口收起以后这一份还留着、有人管(组织那份连着个人时)。 */
   staysInBackground(): boolean
+  /** 为切换起来的,对方却反悔了:没露过面。组织那份要是没人管就退出。 */
+  keptHidden(): void
   /** 应用真的要退出了。 */
   quitting(): void
 }
@@ -141,6 +143,7 @@ export function createOwnerCompanion(d: Common & {
     setUnread() {},
     orgsChanged: (gap) => d.checkOrgs(gap),
     staysInBackground: () => false,
+    keptHidden() {}, // 个人有托盘,留在后台
     quitting() { stopping = true; if (timer) clearTimeout(timer); background.stop(); link.quitAll() },
     sync(retry) { if (stopping) return; if (retry) background.retry(); else background.sync() },
     async makeWayForUpdate(askIdle) {
@@ -183,6 +186,10 @@ export function createUnitSideCompanion(d: Common & {
   let orgsDue = false
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
+  const quitIfOrphan = (): void => {
+    const t = setTimeout(() => { if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
+    t.unref?.()
+  }
   const client = createUnitLinkClient({
     registryFile: d.registryFile, unitId: d.unitId,
     onUp: () => { stopping = false; report(); dock(); if (orgsDue) orgsDue = !client.send({ t: 'orgs' }) }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
@@ -203,8 +210,7 @@ export function createUnitSideCompanion(d: Common & {
     start() {
       if (d.background) {
         d.dock(false)
-        const t = setTimeout(() => { if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
-        t.unref?.()
+        quitIfOrphan()
       }
       client.start()
     },
@@ -225,6 +231,7 @@ export function createUnitSideCompanion(d: Common & {
     setLook() {},
     async orgsChanged(gap) { if (!gap) orgsDue = !client.send({ t: 'orgs' }) },
     staysInBackground: () => client.up(),
+    keptHidden() { dock(); quitIfOrphan() },
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
     setUnread(next) { if (next !== unread) { unread = next; report() } },
     quitting() { stopping = true; client.dispose() },

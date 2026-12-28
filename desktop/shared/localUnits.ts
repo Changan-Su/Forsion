@@ -26,6 +26,8 @@ export const LOCAL_UNIT_ARG = '--forsion-unit'
 export const LOCAL_UNIT_QUIT_ARG = '--forsion-unit-quit'
 /** 与 LOCAL_UNIT_ARG 同时出现:收着窗口起来(个人那份在后台拉起组织的 Unit)。已经在跑就什么也不做。 */
 export const LOCAL_UNIT_BACKGROUND_ARG = '--forsion-unit-background'
+/** 为了把窗口交过来才拉起的(个人和组织都用)。请求已经撤了 = 留在后台,不露面。 */
+export const LOCAL_UNIT_SWITCH_ARG = '--forsion-unit-switch'
 
 /** 文件夹内的子目录名。 */
 export const LOCAL_UNIT_DIRS = { home: 'home', appData: 'app-data', workspace: 'Forsion' } as const
@@ -155,6 +157,10 @@ export interface LocalUnitsApi {
   open(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
   /** 原地切换:只在「个人」('default')和组织的 Unit 之间。对方的窗口出来之后这边才收起;不成 = 留在原地。 */
   switchTo(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
+  /** 不去了:对方还没露面就一定留在这里,那次 switchTo 回 cancelled。 */
+  cancelSwitch(): Promise<void>
+  /** 还在等对方准备;对方已经在露面、或者没在切 = false。 */
+  switchWaiting(): Promise<boolean>
   /** 组织的 Unit 文件夹没了(state = missing),重新建一份空的。只有默认那台能做。 */
   rebuildOrg(id: string): Promise<LocalUnitsResult>
   /** 切过来的那边带来的外观和语言(这一份正在跑的时候)。 */

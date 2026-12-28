@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: () => [] },
+  screen: { getDisplayMatching: () => ({ id: 1, bounds: { x: 0, y: 0, width: 2000, height: 1200 } }) },
+}))
+const { showAt } = await import('./unitSwitchWindows')
+const bounds = { x: 10, y: 10, width: 800, height: 600 }
+const realPlatform = process.platform
+const onPlatform = (p: string): void => { Object.defineProperty(process, 'platform', { value: p }) }
+
+function fakeWindow(over: Record<string, unknown> = {}) {
+  const w = {
+    opacity: 1, visible: false, gone: false, max: false, full: false, steps: [] as number[],
+    isMinimized: () => false, isFullScreen: () => w.full, isMaximized: () => w.max, isVisible: () => w.visible, isDestroyed: () => w.gone,
+    getBounds: () => bounds, setBounds: () => {}, maximize: () => { w.max = true }, unmaximize: () => { w.max = false },
+    setFullScreen: (on: boolean) => { w.full = on }, once: (_: string, f: () => void) => { setTimeout(f, 0) }, removeListener: () => {},
+    setOpacity: (n: number) => { if (w.gone) throw new Error('destroyed'); w.opacity = n; w.steps.push(n) },
+    webContents: { executeJavaScript: async () => 1, isCrashed: () => false },
+    ...over,
+  }
+  return w
+}
+const show = (w: ReturnType<typeof fakeWindow>, state = 'normal', present = () => { w.visible = true }, reduced = false) =>
+  showAt(w as any, { bounds, state } as any, present, reduced)
+
+beforeEach(() => onPlatform('darwin'))
+afterEach(() => onPlatform(realPlatform))
+
+describe('淡入', () => {
+  it('从完全透明升到完全不透明,中途不回落', async () => {
+    const w = fakeWindow()
+    let at: number | undefined
+    await show(w, 'normal', () => { at = w.opacity; w.visible = true })
+    expect(at).toBe(0)
+    expect(w.steps).toEqual([...w.steps].sort((a, b) => a - b))
+    expect(w.opacity).toBe(1)
+  })
+  it('页面不出帧:照样升到不透明', async () => {
+    const w = fakeWindow({ webContents: { executeJavaScript: () => new Promise(() => {}), isCrashed: () => false } })
+    await show(w)
+    expect(w.opacity).toBe(1)
+  })
+  it('露出来那一步抛错:报失败,窗口不留半透明', async () => {
+    const w = fakeWindow()
+    await expect(show(w, 'normal', () => { throw new Error('boom') })).rejects.toThrow('boom')
+    expect(w.opacity).toBe(1)
+  })
+  it('淡到一半页面崩了:报失败,窗口不留半透明', async () => {
+    const w = fakeWindow({ webContents: { executeJavaScript: async () => { throw new Error('crashed') }, isCrashed: () => true } })
+    await expect(show(w)).rejects.toThrow()
+    expect(w.opacity).toBe(1)
+  })
+  it('淡到一半窗口没了:报失败', async () => {
+    const w = fakeWindow()
+    const shown = show(w)
+    setTimeout(() => { w.gone = true }, 40)
+    await expect(shown).rejects.toThrow('gone')
+  })
+})
+
+describe('直接切,不碰透明度', () => {
+  it.each(['win32', 'linux'])('%s', async (p) => {
+    onPlatform(p)
+    const w = fakeWindow(); await show(w)
+    expect(w.steps).toEqual([]); expect(w.visible).toBe(true)
+  })
+  it.each(['fullscreen', 'maximized'])('%s', async (state) => {
+    const w = fakeWindow(); await show(w, state)
+    expect(w.steps).toEqual([]); expect(w.visible).toBe(true)
+  })
+  it('减少动态效果', async () => {
+    const w = fakeWindow(); await show(w, 'normal', undefined, true)
+    expect(w.steps).toEqual([]); expect(w.visible).toBe(true)
+  })
+  it('本来就看得见', async () => {
+    const w = fakeWindow({ visible: true }); await show(w)
+    expect(w.steps).toEqual([])
+  })
+})

@@ -20,7 +20,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
-  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
+  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY, LOCAL_UNIT_SWITCH_ARG,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitRegistry,
   type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
@@ -133,17 +133,21 @@ export interface LocalUnitArgs {
   id: string | null
   quit: boolean
   background: boolean
+  /** 别的那份为了把窗口交过来才拉起的:对方中途反悔了,就留在后台不露面。 */
+  forSwitch: boolean
 }
-/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit` 与 `--forsion-unit-background`;参数里从不带路径。 */
+/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit`、`--forsion-unit-background` 与 `--forsion-unit-switch`;参数里从不带路径。 */
 export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   let present = false
   let id: string | null = null
   let quit = false
   let background = false
+  let forSwitch = false
   for (const a of argv) {
     if (typeof a !== 'string') continue
     if (a === LOCAL_UNIT_QUIT_ARG) { quit = true; continue }
     if (a === LOCAL_UNIT_BACKGROUND_ARG) { background = true; continue }
+    if (a === LOCAL_UNIT_SWITCH_ARG) { forSwitch = true; continue }
     if (a === LOCAL_UNIT_ARG) { present = true; continue }
     if (a.startsWith(`${LOCAL_UNIT_ARG}=`)) {
       const v = a.slice(LOCAL_UNIT_ARG.length + 1)
@@ -152,7 +156,7 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
       present = true
     }
   }
-  return { present, id: present ? id : null, quit, background }
+  return { present, id: present ? id : null, quit, background, forSwitch }
 }
 
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
@@ -847,7 +851,7 @@ export const FOLDER_UNIT_PATH_ENV = ['FORSION_DEFAULT_CALENDAR', 'TANGU_TOKEN_FI
 
 /** 拉起参数:开发版的 appPath、这一家实例共用的 --user-data-dir(只在本进程启动时就带着它时才转交:它定的是「哪一台是默认那台」,
  *  台架靠它隔离;安装版平时没有)、目标 Unit 的 id、退出请求、要转交给默认那台的链接 / 文件。 */
-export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; background?: boolean; forward?: readonly string[] }): string[] {
+export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; background?: boolean; forSwitch?: boolean; forward?: readonly string[] }): string[] {
   if (o.unitId !== undefined && !isLocalUnitId(o.unitId)) throw new Error('invalid local Unit id')
   return [
     ...o.appArgs,
@@ -855,6 +859,7 @@ export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirS
     ...(o.unitId ? [`${LOCAL_UNIT_ARG}=${o.unitId}`] : []),
     ...(o.quit ? [LOCAL_UNIT_QUIT_ARG] : []),
     ...(o.background ? [LOCAL_UNIT_BACKGROUND_ARG] : []),
+    ...(o.forSwitch ? [LOCAL_UNIT_SWITCH_ARG] : []),
     ...(o.forward ?? []),
   ]
 }

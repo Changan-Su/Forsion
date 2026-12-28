@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { mutateLocalUnitRegistry, writeLocalUnitMarker } from './localUnits'
 import { recordOrgMembership } from './orgLock'
 import { createLocalUnitsHost } from './localUnitsHost'
+import { markOwnerExited, markOwnerRunning } from './ownerRun'
 import type { LocalUnitsSnapshot } from '../shared/localUnits'
 import type { SwitchOutcome, UnitSwitch } from './unitSwitch'
 
@@ -108,6 +109,66 @@ it('shows a locked organization Unit as locked and opens its lock window instead
     // It found out while starting: the lock window already says why.
     switchTo.mockImplementationOnce(async () => { await recordOrgMembership(target, false, Date.now() + 2, Date.now() + 2); return { ok: false, reason: 'refused' } })
     expect(await go()).toEqual({ ok: true })
+  } finally {
+    host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('says no while the lock is still being checked: nothing switches, nothing opens, nothing is reported', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'local-unit-stay-')))
+  const unitDir = join(dir, 'unit')
+  await mkdir(unitDir)
+  await mkdir(join(dir, 'ud'))
+  const registryFile = join(dir, 'ud', 'local-units.json')
+  const id = '00000000-0000-4000-8000-000000000003'
+  const org = { id: 'org-1', accountId: 'acc' }
+  writeLocalUnitMarker(unitDir, { schema: 2, id, name: 'Example Org', icon: '', channel: 'dev', createdAt: 0, org })
+  await mutateLocalUnitRegistry(registryFile, () => ({ next: { schema: 1, units: [{ id, path: unitDir, addedAt: 0 }] }, result: null }))
+  await recordOrgMembership({ registryFile, unitId: id, org }, false, Date.now())
+  const sender = {}
+  const spawnInstance = vi.fn(() => true)
+  const unitSwitch = { switchTo: vi.fn(async (): Promise<SwitchOutcome> => ({ ok: false, reason: 'cancelled' })), cancel: vi.fn(), waiting: vi.fn(() => false) }
+  let checked = (): void => {}
+  const host = createLocalUnitsHost({
+    registryFile, channel: 'dev', self: null, defaultParent: dir, home: dir, guard: { strict: [], cover: [] },
+    isMainSender: (event) => event.sender === sender, mainWindow: () => null, showMainWindow: () => {}, spawnInstance,
+    addToDesktop: async () => ({ ok: false, code: 'unpackaged' }), log: () => {}, recheckOrgs: () => new Promise<void>((r) => { checked = r }),
+    unitSwitch: unitSwitch as unknown as UnitSwitch,
+  })
+  const call = (name: string, ...args: unknown[]) => mock.handlers.get(`localUnits:${name}`)!({ sender }, ...args)
+  try {
+    const asked = call('switchTo', id, null)
+    expect(call('switchWaiting')).toBe(true)
+    call('cancelSwitch')
+    expect(call('switchWaiting')).toBe(false)
+    checked()
+    expect(await asked).toEqual({ ok: false, code: 'cancelled' })
+    expect(unitSwitch.switchTo).not.toHaveBeenCalled()
+    expect(spawnInstance).not.toHaveBeenCalled()
+    expect(unitSwitch.cancel).toHaveBeenCalledTimes(1)
+    // Rejoined, then said no while the other side was getting ready.
+    await recordOrgMembership({ registryFile, unitId: id, org }, true, Date.now() + 1, Date.now() + 1)
+    expect(await call('switchTo', id, null)).toEqual({ ok: false, code: 'cancelled' })
+  } finally {
+    host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('takes the personal side as closed only when its record says so', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'local-unit-owner-')))
+  const host = createLocalUnitsHost({
+    registryFile: join(dir, 'local-units.json'), channel: 'dev', self: null, defaultParent: dir, home: dir, guard: { strict: [], cover: [] },
+    isMainSender: () => true, mainWindow: () => null, showMainWindow: () => {}, spawnInstance: () => true,
+    addToDesktop: async () => ({ ok: false, code: 'unpackaged' }), log: () => {},
+  })
+  try {
+    expect(host.stopped('default')).toBe(false)
+    markOwnerRunning(dir)
+    expect(host.stopped('default')).toBe(false)
+    markOwnerExited(dir)
+    expect(host.stopped('default')).toBe(true)
   } finally {
     host.dispose()
     await rm(dir, { recursive: true, force: true })

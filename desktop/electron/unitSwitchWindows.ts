@@ -9,6 +9,32 @@ const once = (win: BrowserWindow, event: 'enter-full-screen' | 'leave-full-scree
   win.once(event as 'enter-full-screen', done)
 })
 const FULLSCREEN_MS = 3_000
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** 与界面的 --duration-fast 一样长。 */
+const FADE_MS = 150
+/** 完全透明时先等画面:出两帧就开始,最多等这么久。 */
+const FRAMES_MS = 120
+/** 窗口透明度只在 macOS 上用:Linux 不支持,Windows 上和窗口背景材质一起用没有验证过。 */
+const canFade = (win: BrowserWindow, place: UnitWindowPlace, reducedMotion: boolean): boolean =>
+  process.platform === 'darwin' && !reducedMotion && place.state === 'normal' && !win.isVisible() && !win.isFullScreen()
+
+/** 叠在对方的窗口上淡进来。对方这时还没收起;不管哪一步出错,自己都回到完全不透明。 */
+async function fadeIn(win: BrowserWindow, present: (win: BrowserWindow) => void): Promise<void> {
+  try {
+    win.setOpacity(0)
+    present(win)
+    await Promise.race([
+      win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))').catch(() => {}),
+      sleep(FRAMES_MS),
+    ])
+    const start = Date.now()
+    for (let p = 0; p < 1 && !win.isDestroyed(); p = (Date.now() - start) / FADE_MS) {
+      win.setOpacity(1 - (1 - p) ** 3)
+      await sleep(8)
+    }
+  } finally { if (!win.isDestroyed()) win.setOpacity(1) }
+}
 
 export function windowPlace(win: BrowserWindow): UnitWindowPlace {
   return { bounds: win.getNormalBounds(), state: win.isFullScreen() ? 'fullscreen' : win.isMaximized() ? 'maximized' : 'normal' }
@@ -30,7 +56,7 @@ export async function hideWindows(main: BrowserWindow | null): Promise<BrowserWi
   return others
 }
 
-export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present: (win: BrowserWindow) => void): Promise<void> {
+export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present: (win: BrowserWindow) => void, reducedMotion = false): Promise<void> {
   if (win.isMinimized()) win.restore()
   const elsewhere = screen.getDisplayMatching(win.getBounds()).id !== screen.getDisplayMatching(place.bounds).id
   if (win.isFullScreen() && (place.state !== 'fullscreen' || elsewhere)) {
@@ -47,7 +73,9 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     if (b.x < area.x + area.width && b.x + b.width > area.x && b.y < area.y + area.height && b.y + b.height > area.y) win.setBounds(b)
     if (place.state === 'maximized' && !win.isMaximized()) win.maximize()
   }
-  present(win)
+  if (canFade(win, place, reducedMotion)) await fadeIn(win, present)
+  else present(win)
+  if (win.isDestroyed()) throw new Error('the main window is gone')
   if (place.state === 'fullscreen' && !win.isFullScreen()) {
     const entered = once(win, 'enter-full-screen', FULLSCREEN_MS)
     win.setFullScreen(true)

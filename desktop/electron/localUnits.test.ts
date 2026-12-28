@@ -102,14 +102,14 @@ describe('Unit startup and unattended install', () => {
 
 describe('启动参数', () => {
   it('只认 --forsion-unit=<id>;写法不对 / 两个不同 id = 出现了但 id 为空(拒绝,不回落成默认那台)', () => {
-    expect(parseLocalUnitArgs(['/app', `--forsion-unit=${ID(1)}`])).toEqual({ present: true, id: ID(1), quit: false, background: false })
-    expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, '--forsion-unit-quit'])).toEqual({ present: true, id: ID(1), quit: true, background: false })
-    expect(parseLocalUnitArgs(['--forsion-unit', ID(1)])).toEqual({ present: true, id: null, quit: false, background: false })
-    expect(parseLocalUnitArgs(['--forsion-unit=../../etc'])).toEqual({ present: true, id: null, quit: false, background: false })
+    expect(parseLocalUnitArgs(['/app', `--forsion-unit=${ID(1)}`])).toEqual({ present: true, id: ID(1), quit: false, background: false, forSwitch: false })
+    expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, '--forsion-unit-quit'])).toEqual({ present: true, id: ID(1), quit: true, background: false, forSwitch: false })
+    expect(parseLocalUnitArgs(['--forsion-unit', ID(1)])).toEqual({ present: true, id: null, quit: false, background: false, forSwitch: false })
+    expect(parseLocalUnitArgs(['--forsion-unit=../../etc'])).toEqual({ present: true, id: null, quit: false, background: false, forSwitch: false })
     expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit=${ID(2)}`]).id).toBeNull()
     expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit=${ID(1)}`]).id).toBe(ID(1))
-    expect(parseLocalUnitArgs(['/app', 'forsion://space/x'])).toEqual({ present: false, id: null, quit: false, background: false })
-    expect(parseLocalUnitArgs(['--forsion-unit-quit'])).toEqual({ present: false, id: null, quit: true, background: false })
+    expect(parseLocalUnitArgs(['/app', 'forsion://space/x'])).toEqual({ present: false, id: null, quit: false, background: false, forSwitch: false })
+    expect(parseLocalUnitArgs(['--forsion-unit-quit'])).toEqual({ present: false, id: null, quit: true, background: false, forSwitch: false })
   })
 
   it('默认 userData / 缺省父目录 / 给人看的路径', () => {
@@ -124,7 +124,8 @@ describe('启动参数', () => {
   })
   it('收着窗口起来:参数往返', () => {
     const args = localUnitSpawnArgs({ appArgs: [], unitId: ID(1), background: true })
-    expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: ID(1), quit: false, background: true })
+    expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: ID(1), quit: false, background: true, forSwitch: false })
+    expect(parseLocalUnitArgs(localUnitSpawnArgs({ appArgs: [], forSwitch: true }))).toEqual({ present: false, id: null, quit: false, background: false, forSwitch: true })
   })
 })
 

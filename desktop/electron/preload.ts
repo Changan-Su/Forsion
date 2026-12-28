@@ -22,6 +22,7 @@ import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleas
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BusinessPlace, LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot, UnitUnread } from '../shared/localUnits'
 import { storeUnitLook, type UnitLook } from '../shared/unitSwitch'
+import { revealContent } from './arrivalContent'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
@@ -261,6 +262,8 @@ const api = {
     addExisting: (): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> => ipcRenderer.invoke('localUnits:addExisting'),
     open: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id, look),
     switchTo: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:switchTo', id, look),
+    cancelSwitch: (): Promise<void> => ipcRenderer.invoke('localUnits:cancelSwitch'),
+    switchWaiting: (): Promise<boolean> => ipcRenderer.invoke('localUnits:switchWaiting'),
     rebuildOrg: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:rebuildOrg', id),
     onLook: (cb: (look: UnitLook) => void): (() => void) => {
       const listener = (_e: unknown, look: UnitLook): void => cb(look)
@@ -1286,6 +1289,8 @@ const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; 
 if (hostRole?.orgUnit === true || hostRole?.folderUnit !== true) {
   const look = ipcRenderer.sendSync('unitSwitch:launchLook') as UnitLook | null
   if (look) try { storeUnitLook(look, window.localStorage) } catch (e) { console.warn('[unit-switch] look not stored', e) }
+  // 从那边切过来、窗口还没露过面:开屏图让位,内容好了主进程才显示窗口。只有主窗会等到这句
+  revealContent(ipcRenderer.invoke('unitSwitch:handedOver'), () => ipcRenderer.send('unitSwitch:contentReady'))
 }
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory

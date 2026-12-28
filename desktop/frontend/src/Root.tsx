@@ -31,6 +31,7 @@ import { WhatsNewHost } from './components/WhatsNewDialog'
 import { DesktopWidgetHost } from './components/DesktopWidgetHost'
 import { SyncSetupHost } from './components/SyncSetupCard'
 import { SyncQuitCard } from './components/SyncQuitCard'
+import { UnitOpening } from './components/UnitOpening'
 import { TermsUpdateHost } from './components/TermsUpdateDialog'
 import { setPopupsBlocked } from './stores/popupQueue'
 import { DesktopStatusBar, installStatusBarItems } from './statusbar/items'
@@ -326,6 +327,8 @@ export function Root() {
       <SyncSetupHost />
       {/* 退出卡(智库同步第 2 步 5C):主进程退出门禁问到时才出;旧主进程没有 quitGate 就不挂 */}
       <SyncQuitCard />
+      {/* 从头像切到「个人」或组织、对方还没准备好时;没有本机 Unit 的端上恒为空 */}
+      <UnitOpening />
 
       <AnimatePresence>
         {pluginFloating?.view && <FloatingPanelFrame key={pluginFloating.id} title={pluginFloating.title} onClose={closeWebFloatingPanel}>
