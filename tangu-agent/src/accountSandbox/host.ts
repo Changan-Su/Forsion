@@ -7,18 +7,20 @@
  */
 export interface Machine { sandboxId: string; domain: string; accessToken: string; trafficToken: string; sandboxUrl?: string }
 export interface Budget { reached: 'daily' | 'monthly' | 'stopped' | null; dayLeftSec: number; monthLeftSec: number; dailyMinutes: number }
-export type HostStatus = { enrolled: false } | { enrolled: true; enrollment: number; open: boolean; latestRevision: number; savedAt: string | null; budget: Budget };
+export type HostStatus = { enrolled: false } | { enrolled: true; /** The number of the last opening. */ seq?: number; enrollment: number; open: boolean; latestRevision: number; savedAt: string | null; budget: Budget };
 export interface Opened {
   seq: number; enrollment: number; reattached: boolean;
   /** Which revision this sandbox was filled from; null = never completely filled, so nothing in it may be saved. */
   restoredRevision: number | null;
   latestRevision: number; savedAt: string | null; openedAt: string; expiresAt: string; machine: Machine; budget: Budget;
 }
+export interface OpenedBy { engine: string; startedAt: number; attempt: number }
 export interface SaveRequest { saveId: string; base: number; manifest: string; entries: number; digest: string; reason: string; report: unknown }
 
 export interface AccountSandboxHost {
   status(user: string): Promise<HostStatus>;
-  open(user: string): Promise<Opened>;
+  /** `by` = which engine asks, since when it runs, and a number that goes up with each of its requests. */
+  open(user: string, by: OpenedBy): Promise<Opened>;
   restored(user: string, seq: number, revision: number): Promise<void>;
   /** `now` = the host's own clock, which the time given to `close` is counted from. */
   extend(user: string, seq: number, purpose: 'use' | 'save'): Promise<{ now: string; expiresAt: string; stopAt: string | null; budget: Budget }>;
@@ -81,8 +83,8 @@ export function createHttpHost(base: string, token: string): AccountSandboxHost 
   const version = (v: unknown): boolean => Number.isSafeInteger(v) && (v as number) >= 0;
   return {
     status: async (user) => { const r = await call<any>('status', { user }, 15_000); return whole(r, r.enrolled === false || (r.enrolled === true && version(r.enrollment) && version(r.latestRevision) && !!r.budget)); },
-    open: async (user) => {
-      const r = await call<Opened>('open', { user }, 100_000);
+    open: async (user, by) => {
+      const r = await call<Opened>('open', { user, ...by }, 100_000);
       return whole(r, version(r.seq) && version(r.enrollment) && version(r.latestRevision) && (r.restoredRevision === null || version(r.restoredRevision)) && typeof r.reattached === 'boolean' && date(r.openedAt) && date(r.expiresAt) && !!r.budget && typeof r.machine?.sandboxId === 'string');
     },
     restored: async (user, seq, revision) => { await call('restored', { user, seq, revision }); },

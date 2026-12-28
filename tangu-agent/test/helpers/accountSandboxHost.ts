@@ -30,35 +30,40 @@ export async function startObjects() {
 }
 export type Objects = Awaited<ReturnType<typeof startObjects>>;
 
-interface Account { ended?: string; enrolled: boolean; enrollment: number; seq: number; latest: number; restored: number | null; box: { id: string; openedAt: number } | null; revisions: Map<number, Manifest>; saves: Map<string, any>; savedAt: number | null }
+interface Account { opener?: { engine: string; startedAt: number; attempt: number }; ended?: string; enrolled: boolean; enrollment: number; seq: number; latest: number; restored: number | null; box: { id: string; openedAt: number } | null; revisions: Map<number, Manifest>; saves: Map<string, any>; savedAt: number | null }
 /** `now` = the clock of the host; it has to go with the one of the engine under test. */
 export function memoryHost(fake: any, storage: Objects, now: () => number = Date.now) {
   const accounts = new Map<string, Account>();
   const budget: Budget = { reached: null, dayLeftSec: 7200, monthLeftSec: 99_999, dailyMinutes: 120 };
-  const state = { budget, loseCommitAnswers: 0, down: false, calls: [] as string[], extends: [] as string[] };
+  const state = { budget, loseCommitAnswers: 0, down: false, calls: [] as string[], extends: [] as string[], opens: [] as any[], namesEngine: true };
   const account = (user: string): Account => { let a = accounts.get(user); if (!a) accounts.set(user, a = { enrolled: true, enrollment: 1, seq: 0, latest: 0, restored: null, box: null, revisions: new Map(), saves: new Map(), savedAt: null }); return a; };
   const objectKey = (user: string, key: string) => `${user}/${key}`;
   const control = (method: string, path: string, body?: object) => fetch(`${fake.apiUrl}${path}`, { method, headers: { 'X-API-KEY': fake.apiKey, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const note = (name: string) => { state.calls.push(name); if (state.down) throw new HostError('UNREACHABLE', 'down'); };
+  const stale = (a: Account) => new HostError('SANDBOX_STALE', 'stale', 409, a.opener && state.namesEngine ? { engine: a.opener.engine } : {});
   const current = (user: string, seq: number): Account => {
     const a = account(user);
-    if (a.seq !== seq) throw new HostError('SANDBOX_STALE', 'stale', 409);
+    if (a.seq !== seq) throw stale(a);
     if (!a.box) throw new HostError('SANDBOX_GONE', 'gone', 410, { ended: a.ended });
     return a;
   };
   const host: AccountSandboxHost = {
-    async status(user) { note('status'); const a = account(user); return a.enrolled ? { enrolled: true, enrollment: a.enrollment, open: !!a.box, latestRevision: a.latest, savedAt: a.savedAt ? new Date(a.savedAt).toISOString() : null, budget: { ...state.budget } } : { enrolled: false }; },
-    async open(user): Promise<Opened> {
-      note('open');
+    async status(user) { note('status'); const a = account(user); return a.enrolled ? { enrolled: true, seq: a.seq, enrollment: a.enrollment, open: !!a.box, latestRevision: a.latest, savedAt: a.savedAt ? new Date(a.savedAt).toISOString() : null, budget: { ...state.budget } } : { enrolled: false }; },
+    async open(user, by?: any): Promise<Opened> {
+      note('open'); state.opens.push(by);
       const a = account(user);
       if (!a.enrolled) throw new HostError('SANDBOX_NOT_AVAILABLE', 'no', 404);
+      if (by && a.opener) {
+        if (by.engine === a.opener.engine ? by.attempt <= a.opener.attempt : false) throw new HostError('OPEN_SUPERSEDED', 'an older request', 409);
+        if (by.engine !== a.opener.engine && by.startedAt < a.opener.startedAt && a.box) throw stale(a);
+      }
       const reattached = !!a.box && fake.sandboxes.has(a.box.id);
       if (!reattached) {
         if (state.budget.reached) throw new HostError('SANDBOX_LIMIT', 'limit', 429, { reason: state.budget.reached, dailyMinutes: 120 });
         const made: any = await (await control('POST', '/sandboxes', { templateID: 't', timeout: 1800, network: { allowPublicTraffic: false } })).json();
         a.box = { id: made.sandboxID, openedAt: now() }; a.restored = null;
       }
-      a.seq++;
+      a.seq++; if (by) a.opener = by;
       const box = fake.sandboxes.get(a.box!.id);
       return { seq: a.seq, enrollment: a.enrollment, reattached, restoredRevision: a.restored, latestRevision: a.latest, savedAt: a.savedAt ? new Date(a.savedAt).toISOString() : null,
         openedAt: new Date(a.box!.openedAt).toISOString(), expiresAt: new Date(now() + 1800_000).toISOString(), budget: { ...state.budget },

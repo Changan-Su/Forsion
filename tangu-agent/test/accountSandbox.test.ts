@@ -30,8 +30,8 @@ const home = (user: string) => path.join(root, user);
 const clock = { offset: 0 };
 const minutes = (n: number) => { clock.offset += n * 60_000; };
 beforeEach(() => { clock.offset = 0; });
-function machine(user: string, over: { times?: Partial<Times>; onLimit?: () => void; connect?: (m: any) => AccountBox } = {}) {
-  return new AccountMachine({ user, host: cloud.host, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), now: () => Date.now() + clock.offset,
+function machine(user: string, over: { times?: Partial<Times>; onLimit?: () => void; connect?: (m: any) => AccountBox; engine?: { id: string; startedAt: number; attempt: number } } = {}) {
+  return new AccountMachine({ user, host: cloud.host, engine: over.engine, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), now: () => Date.now() + clock.offset,
     local: localFiles([{ dir: path.join(home(user), 'workspace'), to: '' }, { dir: path.join(home(user), 'uploads'), to: 'uploads' }]), times: () => ({ pollMs: 5, waitMs: 500, closeWindowSec: 0.3, closeSettleSec: 0.4, ...over.times }), onLimit: over.onLimit, connect: over.connect });
 }
 const local = (user: string, files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) { const f = path.join(home(user), name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); } };
@@ -534,6 +534,207 @@ suite('engines come and go', () => {
     let ran = false;
     expect((await failure(m.use(async () => { ran = true; }, { changes: true }))).problem).toBe('unknown');
     expect([ran, readFileSync(path.join(home(user), 'workspace/a'), 'utf8')]).toEqual([false, '1']);
+  });
+});
+
+suite('only what was really lost is called lost', () => {
+  const down = () => new HostError('UNREACHABLE', 'no answer', 502);
+  const gone = async (user: string) => { await fetch(`${fake.apiUrl}/sandboxes/${cloud.account(user).box!.id}`, { method: 'DELETE', headers: { 'X-API-KEY': fake.apiKey } }); };
+
+  it('everything was saved, the host stays away until the sandbox has run out', async () => {
+    const user = newUser(), m = machine(user), extend = cloud.host.extend;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '1')); await m.save('task');
+    expect(m.saved).toBe(true);
+    cloud.host.extend = async () => { throw down(); };
+    for (let i = 0; i < 4; i++) { minutes(11); await m.tick(); }
+    expect(m.phase).toBe('open');
+    await gone(user); cloud.host.extend = extend;
+    minutes(11); await m.tick();
+    expect(m.view()).toMatchObject({ phase: 'closed', lost: null, unsavedSince: null });
+  });
+
+  it('closed without an answer, let go, and then the engine restarts', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    let n = 0; cloud.host.close = async (...a) => { if (!n++) await close(...a); throw down(); };
+    expect(await m.close('idle')).toBe(false);
+    cloud.host.close = close;
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(next.view().lost).toBeNull();
+    expect(readFileSync(work(user, 'a'), 'utf8')).toBe('1');
+    await next.close('idle');
+  });
+
+  it('used after the last save: that is lost, and it says since when', async () => {
+    const user = newUser(), m = machine(user), extend = cloud.host.extend;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '1')); await m.save('task');
+    minutes(1); const at = Date.now() + clock.offset;
+    await edit(m, () => writeFileSync(work(user, 'b'), '2'));
+    cloud.host.extend = async () => { throw down(); };
+    await gone(user); cloud.host.extend = extend;
+    await failure(m.save('interval'));
+    expect(m.view().phase).toBe('closed');
+    expect(Math.abs(Date.parse(m.view().lost!.since) - at)).toBeLessThan(5000);
+  });
+
+  it('the engine slept between the last save and closing: it does not close on processes that run again', async () => {
+    const user = newUser(), m = machine(user), extend = cloud.host.extend;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.host.extend = async (...a) => { minutes(12); return extend(...a); };
+    expect(await m.close('idle')).toBe(false);
+    expect(cloud.state.calls).not.toContain('close');
+    cloud.host.extend = extend; expect(await m.close('idle')).toBe(true);
+  });
+
+  it('slept while the request to close was on its way and it was carried out: what may have been written meanwhile is noted', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.host.close = async (...a) => { await close(...a); minutes(12); };
+    await m.close('idle');
+    expect(m.view()).toMatchObject({ phase: 'closed', lost: { since: expect.any(String) } });
+  });
+
+  it('someone works again after closing failed: saved every five minutes, not every minute', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen(); await edit(m, () => writeFileSync(work(user, 'a'), '0'));
+    cloud.host.close = async () => { throw new HostError('UNIT_AUTH_INVALID', 'not now', 401); };
+    expect(await m.close('idle')).toBe(false);
+    cloud.host.close = close;
+    const done = await m.beginTask(), n = cloud.state.calls.filter((c) => c === 'save').length;
+    for (let i = 1; i <= 10; i++) { await edit(m, () => writeFileSync(work(user, 'a'), String(i))); minutes(1); await m.tick(); }
+    expect(cloud.state.calls.filter((c) => c === 'save').length - n).toBeLessThanOrEqual(2);
+    expect(m.view().failure).toBeNull();
+    await done(); await m.close('idle');
+  });
+});
+
+suite('one engine at a time', () => {
+  const engine = (startedAt: number) => ({ id: `engine-${startedAt}`, startedAt, attempt: 0 });
+
+  it('taken over by another engine: it does not open again and does not push the other one out', async () => {
+    const user = newUser(), a = machine(user, { engine: engine(1) });
+    await a.ensureOpen(); await edit(a, () => writeFileSync(work(user, 'a'), '1'));
+    const b = machine(user, { engine: engine(2) });
+    await b.ensureOpen();
+    minutes(1);
+    const n = cloud.state.opens.length;
+    expect((await failure(edit(a, () => writeFileSync(work(user, 'a'), 'from the old engine')))).problem).toBe('unknown');
+    expect((await failure(a.beginTask())).problem).toBe('unknown');
+    expect(readFileSync(work(user, 'a'), 'utf8')).toBe('1');
+    expect(cloud.state.opens.length).toBe(n);
+    await edit(b, () => writeFileSync(work(user, 'a'), '2')); await b.save('task');
+    expect(cloud.saved(user)).toEqual({ a: '2' });
+    await b.close('idle');
+  });
+
+  it('its own late request took effect: it opens again instead of locking itself out', async () => {
+    const user = newUser(), me = engine(1), m = machine(user, { engine: me });
+    await m.ensureOpen();
+    await cloud.host.open(user, { engine: me.id, startedAt: 1, attempt: ++me.attempt }); // an earlier request, carried out now
+    minutes(1);
+    await failure(m.use(async () => {}, { changes: false }));
+    await edit(m, () => writeFileSync(work(user, 'a'), '1')); await m.save('task');
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+    await m.close('idle');
+  });
+
+  it('a host that does not say who holds it: opened again as before', async () => {
+    const user = newUser(), m = machine(user, { engine: engine(1) });
+    cloud.state.namesEngine = false;
+    await m.ensureOpen(); await cloud.host.open(user);
+    minutes(1);
+    await failure(m.use(async () => {}, { changes: false }));
+    await m.use(async () => {}, { changes: false });
+    await m.close('idle');
+  });
+
+  it('every request to open carries a higher number', async () => {
+    const user = newUser(), m = machine(user, { engine: engine(7) }), open = cloud.host.open; let n = 0;
+    cloud.host.open = async (...a) => { if (++n < 3) { cloud.state.opens.push(a[1]); throw new HostError(n === 1 ? 'SANDBOX_STARTING' : 'OPEN_SUPERSEDED', 'x', 409); } return open(...a); };
+    await m.ensureOpen(); await m.close('idle'); await m.ensureOpen();
+    expect(cloud.state.opens).toEqual([1, 2, 3, 4].map((attempt) => ({ engine: 'engine-7', startedAt: 7, attempt })));
+    await m.close('idle');
+  });
+
+  it('the record of a newer engine is never written over, and without a record nothing is changed', async () => {
+    const user = newUser(), file = path.join(home(user), 'account-sandbox.json'), a = machine(user, { engine: engine(1) });
+    await a.ensureOpen(); await edit(a, () => writeFileSync(work(user, 'a'), '1'));
+    const b = machine(user, { engine: engine(2) }); await b.ensureOpen();
+    const record = readFileSync(file, 'utf8');
+    await failure(a.save('task')); await failure(edit(a, () => {}));
+    expect(readFileSync(file, 'utf8')).toBe(record);
+    await b.save('task'); expect(b.saved).toBe(true);
+    if (process.getuid?.() !== 0) {
+      chmodSync(home(user), 0o500);
+      try { let ran = false; await failure(b.use(async () => { ran = true; }, { changes: true })); expect(ran).toBe(false); } finally { chmodSync(home(user), 0o755); }
+    }
+    await b.close('idle');
+  });
+});
+
+suite('before a task and before each use', () => {
+  const down = () => new HostError('UNREACHABLE', 'no answer', 502);
+
+  it('an open sandbox is asked about before a task; no answer means no task', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen(); cloud.state.down = true; minutes(0.1);
+    expect((await failure(m.beginTask())).problem).toBe('unknown');
+    cloud.state.down = false; await (await m.beginTask())(); await m.close('idle');
+  });
+
+  it('in the middle of a task a short silence is bridged, a long one is not', async () => {
+    const user = newUser(), m = machine(user), done = await m.beginTask();
+    cloud.state.down = true; minutes(1);
+    await m.use(async () => {}, { changes: false });
+    minutes(2);
+    expect((await failure(m.use(async () => {}, { changes: false }))).problem).toBe('unknown');
+    cloud.state.down = false; await done(); await m.close('idle');
+  });
+
+  it('the old one cannot be replaced: no new task goes into it', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen(); cloud.host.close = async () => { throw new HostError('UNIT_AUTH_INVALID', 'not now', 401); };
+    minutes(5 * 60 + 1);
+    expect((await failure(m.beginTask())).problem).toBe('closing');
+    cloud.host.close = close; await (await m.beginTask())(); await m.close('idle');
+  });
+
+  it('nothing could be saved for an hour: a task starts only if saving works now', async () => {
+    const user = newUser(), m = machine(user), done = await m.beginTask();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    storage.state.failPuts = 1000; await failure(m.save('interval')); minutes(61); await done();
+    expect((await failure(m.beginTask())).problem).toBe('unsaved');
+    storage.state.failPuts = 0; const again = await m.beginTask();
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+    await again(); await m.close('idle');
+  });
+
+  it('the time is used up and the extra minutes are over: nothing more runs in it, also after reconnecting', async () => {
+    const user = newUser(), m = machine(user), done = await m.beginTask();
+    cloud.state.budget.reached = 'daily'; minutes(11); await m.tick();
+    await m.use(async () => {}, { changes: false });
+    minutes(11);
+    expect((await failure(m.use(async () => {}, { changes: false }))).problem).toBe('limit');
+    await done();
+    const next = machine(user);
+    await next.ensureOpen();
+    expect((await failure(next.use(async () => {}, { changes: false }))).problem).toBe('limit');
+    cloud.state.budget.reached = null; await next.close('idle');
+  });
+});
+
+suite('files of this machine', () => {
+  it('swapped for a link after they were listed: not read', async () => {
+    const user = newUser(), other = path.join(root, 'other'); mkdirSync(path.join(other, 'sub'), { recursive: true });
+    writeFileSync(path.join(other, 'secret'), 'of someone else'); writeFileSync(path.join(other, 'sub/x'), 'of someone else');
+    local(user, { 'workspace/plain': 'mine', 'workspace/secret': 'mine', 'workspace/sub/x': 'mine' });
+    const dir = path.join(home(user), 'workspace'), files = await localFiles([{ dir, to: '' }]).list();
+    rmSync(path.join(dir, 'secret')); symlinkSync(path.join(other, 'secret'), path.join(dir, 'secret'));
+    rmSync(path.join(dir, 'sub'), { recursive: true }); symlinkSync(path.join(other, 'sub'), path.join(dir, 'sub'));
+    const read = async (name: string) => { const t = path.join(root, 'taken'); await files.find((x) => x.path === name)!.take(t); return readFileSync(t, 'utf8'); };
+    expect(await read('plain')).toBe('mine');
+    await failure(read('secret')); await failure(read('sub/x'));
   });
 });
 

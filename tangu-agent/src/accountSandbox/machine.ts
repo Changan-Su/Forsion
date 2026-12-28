@@ -17,8 +17,14 @@
  *   host is asked, or enough time passes that it cannot happen any more. Nothing is guessed from an error.
  * - When the host cannot be asked, the answer is "unknown": tools fail, nothing is assumed to be gone or empty.
  * - Leaving the engine never removes a sandbox. The next engine finds it and saves it first.
+ * - Once another engine holds the sandbox, this one is done with the account: opening again would push that engine out.
+ * - "Changed" and "used" are two things. What this engine cannot be sure of counts as changed and is saved again. Only what
+ *   somebody's command or tool may have written counts as used, and only that can be reported as lost.
  */
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AccountBox, BoxError, type LeftOut, type Mark, type ScanReport } from './box.js';
 import { HostError, URL_BATCH, type AccountSandboxHost, type Budget, type Machine, type Opened } from './host.js';
 import { contentKey, EMPTY_DIGEST, keepEarlier, MAX_FILE_BYTES, parseManifest, type Manifest } from './manifest.js';
@@ -48,10 +54,13 @@ export const TIMES = {
   /** How long a request to close may still be carried out, and how long the processes stay stopped when one got no answer. */
   closeWindowSec: 120,
   closeSettleSec: 125,
+  /** How old the host's word that this engine still holds the sandbox may be before a use, and how long its silence is bridged. */
+  confirmMs: 10_000,
+  bridgeMs: 2 * 60_000,
 };
 export type Times = typeof TIMES;
 
-export type SandboxProblem = 'unknown' | 'limit' | 'busy' | 'not-available' | 'sign-in' | 'open-failed' | 'lost' | 'closing';
+export type SandboxProblem = 'unknown' | 'limit' | 'busy' | 'not-available' | 'sign-in' | 'open-failed' | 'lost' | 'closing' | 'unsaved';
 export class AccountSandboxError extends Error {
   constructor(readonly problem: SandboxProblem, message: string, readonly budget?: Budget) { super(message); this.name = 'AccountSandboxError'; }
 }
@@ -78,6 +87,8 @@ export interface MachineDeps {
   local: LocalFiles;
   store: StateStore;
   connect?: (machine: Machine) => AccountBox;
+  /** Which engine asks to open. One per process unless a test plays several. */
+  engine?: Engine;
   /** Read each time, so changed settings apply without a restart. */
   times?: () => Partial<Times>;
   now?: () => number;
@@ -85,7 +96,10 @@ export interface MachineDeps {
   /** The time is used up and the extra minutes are over: stop this account's tasks. */
   onLimit?: () => void;
 }
-interface Live { box: AccountBox; seq: number; openedAt: number; expiresAt: number; extendedAt: number; digest: string | null; ran: boolean;
+/** The host turns down a request to open that is older than one it carried out, and one of an engine that was replaced. */
+export interface Engine { id: string; startedAt: number; attempt: number }
+const THIS_ENGINE: Engine = { id: randomUUID(), startedAt: Date.now(), attempt: 0 };
+interface Live { box: AccountBox; seq: number; openedAt: number; expiresAt: number; extendedAt: number; confirmedAt: number; stopAt: number | null; digest: string | null; ran: boolean;
   /** The latest revision, once it had to be looked at. */
   last: Manifest | null;
   /** A request to close got no answer: it may be gone, so the host is asked before a tool goes in. */
@@ -142,13 +156,19 @@ export class AccountMachine {
   private lastSave = 0;
   /** Goes up with every use that can change files. */
   private changes = 0;
+  /** The part of them that was somebody's command or tool. */
+  private writes = 0;
   private uses = 0;
+  /** Another engine holds the sandbox. This one never opens it again. */
+  private takenOver = false;
+  private readonly engine: Engine;
   private queue: Promise<unknown> = Promise.resolve();
   private opening: Promise<void> | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: MachineDeps) {
     this.now = deps.now ?? Date.now;
+    this.engine = deps.engine ?? THIS_ENGINE;
     this.lastUse = this.now();
     this.memory = deps.store.load();
   }
@@ -160,9 +180,15 @@ export class AccountMachine {
   }
   private get t(): Times { return { ...TIMES, ...this.deps.times?.() }; }
   private log(text: string): void { this.deps.log?.(`[account-sandbox] ${this.deps.user}: ${text}`); }
-  private remember(patch: Partial<SandboxMemory>): void {
-    this.memory = { ...this.memory, ...patch };
-    try { this.deps.store.save(this.memory); } catch (e) { this.log(`the sandbox record could not be written: ${message(e)}`); }
+  /** `must` = what follows may only happen once this is on disk. */
+  private remember(patch: Partial<SandboxMemory>, must = false): void {
+    const next = { ...this.memory, ...patch };
+    try { this.deps.store.save(next); }
+    catch (e) {
+      this.log(`the sandbox record could not be written: ${message(e)}`);
+      if (must) throw new AccountSandboxError('unknown', 'The sandbox record could not be written, so nothing was changed');
+    }
+    this.memory = next;
   }
 
   view(): SandboxView {
@@ -181,26 +207,71 @@ export class AccountMachine {
 
   /** Opens it if needed, then runs `work` with it. `changes` = it may change files. */
   async use<T>(work: (box: AccountBox) => Promise<T>, opts: { changes: boolean }): Promise<T> {
-    do await this.ensureOpen(); while (this.phase !== 'open' || this.live?.unsure); // it may have started closing just now
-    const live = this.live!;
-    this.users++; this.uses++; this.lastUse = this.now(); live.ran = true;
-    if (opts.changes) { this.writers++; this.touch(); }
+    let live: Live;
+    do { await this.ensureOpen(); live = this.live!; if (live) await this.confirm(live); }
+    while (this.phase !== 'open' || this.live !== live || live.unsure); // it may have started closing just now
+    if (this.over(live)) throw this.limit();
+    if (opts.changes) this.touch(true);
+    this.users++; this.uses++; this.lastUse = this.now(); live.ran = true; this.closeFailure = null;
+    if (opts.changes) this.writers++;
     try { return await work(live.box); }
     catch (e) { if (e instanceof BoxError && e.kind === 'gone') await this.askWhetherItEnded(); throw e; }
     finally {
       this.users--; this.lastUse = this.now();
       // Again at the end: a save may have run in between, and a command writes until it finishes.
-      if (opts.changes) { this.writers--; this.touch(); }
+      if (opts.changes) { this.writers--; try { this.touch(true); } catch { /* the record had it before; what is known here stays right */ } }
     }
   }
-  private touch(): void { this.changes++; if (this.memory.changedAt === null) this.remember({ changedAt: this.now() }); }
+  /** `used` = by a command or tool, not only by this engine being unsure. Then the record must be written before the work starts. */
+  private touch(used: boolean): void {
+    this.changes++; if (used) this.writes++;
+    const now = this.now(), patch = { ...(this.memory.changedAt === null ? { changedAt: now } : {}), ...(used && this.memory.usedAt === null ? { usedAt: now } : {}) };
+    if (Object.keys(patch).length) this.remember(patch, used);
+  }
+  private limit(): AccountSandboxError { return new AccountSandboxError('limit', 'The sandbox time is used up', this.budget ?? undefined); }
+  /** Without a task the time is over at once; a running one has the extra minutes. */
+  private over(live: Live): boolean {
+    const now = this.now();
+    return this.limitedAt !== null && (!this.tasks || now - this.limitedAt >= this.t.limitMs || (live.stopAt !== null && now >= live.stopAt));
+  }
+  private noteBudget(budget: Budget): void { this.budget = budget; this.limitedAt = budget.reached ? this.limitedAt ?? this.now() : null; }
+
+  /** Whether this engine still holds the sandbox. `strict` = silence is not bridged. */
+  private async confirm(live: Live, strict = false): Promise<void> {
+    if (this.now() - live.confirmedAt < (strict ? 1000 : this.t.confirmMs)) return;
+    try {
+      const s = await this.deps.host.status(this.deps.user);
+      if (s.enrolled && s.open && s.seq === live.seq) { live.confirmedAt = this.now(); this.noteBudget(s.budget); return; }
+      // Another number, or none: extending tells. A host that names no number is not asked to extend at every step.
+      if (!strict && s.enrolled && s.open && s.seq === undefined && this.now() - live.extendedAt < 60_000) { live.confirmedAt = this.now(); return; }
+      await this.extend(live);
+    } catch (e) {
+      if (this.live === live && !(e instanceof AccountSandboxError) && !strict && this.now() - live.confirmedAt < this.t.bridgeMs) return;
+      throw this.explain(e);
+    }
+  }
 
   /** A task is about to start. Refuses when there is no time left, and replaces a sandbox that is close to its end. */
   async beginTask(): Promise<() => Promise<void>> {
     this.lastUse = this.now();
-    if (this.live && !this.tasks && this.now() - this.live.openedAt > this.t.replaceMs) await this.close('replace');
-    await this.ensureOpen();
-    if (this.budget?.reached) throw new AccountSandboxError('limit', 'The sandbox time is used up', this.budget);
+    if (this.live && !this.tasks && this.now() - this.live.openedAt > this.t.replaceMs && !(await this.close('replace'))) {
+      throw new AccountSandboxError('closing', 'The sandbox has to be replaced, but its files could not be saved yet');
+    }
+    for (let round = 0; ; round++) {
+      await this.ensureOpen();
+      const live = this.live;
+      if (live) {
+        try { await this.confirm(live, true); }
+        catch (e) { if (round || this.live === live || this.takenOver) throw e; } // it ended while nobody worked: open the next one
+      }
+      if (live && this.live === live) break;
+      if (round > 2) throw new AccountSandboxError('unknown', 'The state of the sandbox could not be checked');
+    }
+    if (this.limitedAt !== null) throw this.limit();
+    if (this.failure && this.now() - this.failure.since > this.t.keepUnsavedMs) {
+      await this.save('task').catch(() => {});
+      if (this.failure) throw new AccountSandboxError('unsaved', 'The files of the sandbox could not be saved for an hour, so nothing new is started');
+    }
     this.tasks++;
     let ended = false;
     return async () => {
@@ -212,12 +283,15 @@ export class AccountMachine {
 
   ensureOpen(): Promise<void> {
     if (this.phase === 'open' && !this.live?.unsure) return Promise.resolve();
+    if (this.takenOver) return Promise.reject(this.taken());
     // Behind whatever is running now: a close that is under way finishes first.
     return this.opening ??= this.exclusive(async () => {
       if (this.phase === 'open' && this.live?.unsure) await this.askWhetherItIsThere(this.live);
       if (this.phase !== 'open') await this.open();
     }).finally(() => { this.opening = null; });
   }
+
+  private taken(): AccountSandboxError { return new AccountSandboxError('unknown', 'Another engine is using the sandbox of this account'); }
 
   /** Sent after the time in which the unanswered request could have been carried out, so a yes settles it. */
   private async askWhetherItIsThere(live: Live): Promise<void> {
@@ -234,8 +308,9 @@ export class AccountMachine {
         const opened = await this.request();
         const box = (this.deps.connect ?? ((m) => new AccountBox(m)))(opened.machine);
         const now = this.now();
-        this.live = { box, seq: opened.seq, openedAt: Date.parse(opened.openedAt), expiresAt: Date.parse(opened.expiresAt), extendedAt: opened.reattached ? 0 : now, digest: null, ran: false, last: null, unsure: false, usesAtClose: null };
-        this.revision = opened.latestRevision; this.budget = opened.budget; this.limitedAt = null; this.pending = null; this.failure = null; this.closeFailure = null; this.report = null; this.removed = 0;
+        this.live = { box, seq: opened.seq, openedAt: Date.parse(opened.openedAt), expiresAt: Date.parse(opened.expiresAt), extendedAt: opened.reattached ? 0 : now, confirmedAt: now, stopAt: null, digest: null, ran: false, last: null, unsure: false, usesAtClose: null };
+        this.revision = opened.latestRevision; this.limitedAt = null; this.noteBudget(opened.budget); this.pending = null; this.failure = null; this.closeFailure = null; this.report = null; this.removed = 0;
+        this.remember({ seq: opened.seq }); // from here on an engine that was replaced cannot write the record
         // Work was in a sandbox that is not this one: whatever was not saved there is gone.
         if (!opened.reattached && this.memory.changedAt !== null) this.noteLost();
         if (opened.savedAt && this.memory.savedAt === null) this.remember({ savedAt: Date.parse(opened.savedAt) });
@@ -266,20 +341,26 @@ export class AccountMachine {
   private async request(): Promise<Opened> {
     const until = this.now() + this.t.waitMs;
     for (;;) {
-      try { return await this.deps.host.open(this.deps.user); }
+      try { return await this.deps.host.open(this.deps.user, { engine: this.engine.id, startedAt: this.engine.startedAt, attempt: ++this.engine.attempt }); }
       catch (e) {
-        if (!(e instanceof HostError) || !['SANDBOX_STARTING', 'SANDBOX_BUSY'].includes(e.code) || this.now() >= until) throw e;
+        if (e instanceof HostError) this.noteHolder(e);
+        if (!(e instanceof HostError) || !['SANDBOX_STARTING', 'SANDBOX_BUSY', 'OPEN_SUPERSEDED'].includes(e.code) || this.now() >= until) throw e;
         await sleep(this.t.pollMs);
       }
     }
   }
 
+  /** Only a named engine that is not this one counts: a late request of its own can replace a number too. */
+  private noteHolder(e: HostError): void { if (e.code === 'SANDBOX_STALE' && typeof e.extra.engine === 'string' && e.extra.engine !== this.engine.id) this.takenOver = true; }
+
   private explain(e: unknown): Error {
     if (e instanceof AccountSandboxError) return e;
+    if (this.takenOver) return this.taken();
     if (!(e instanceof HostError)) return new AccountSandboxError('open-failed', message(e));
     const reason = e.extra.reason;
     if (e.code === 'SANDBOX_LIMIT') { this.budget = { reached: reason === 'monthly' ? 'monthly' : 'daily', dayLeftSec: 0, monthLeftSec: 0, dailyMinutes: Number(e.extra.dailyMinutes) || 0 }; return new AccountSandboxError('limit', 'The sandbox time is used up', this.budget); }
-    if (e.code === 'SANDBOX_BUSY' || e.code === 'SANDBOX_STARTING') return new AccountSandboxError('busy', 'All sandboxes are in use, try again in a moment');
+    if (e.code === 'SANDBOX_BUSY' || e.code === 'SANDBOX_STARTING' || e.code === 'OPEN_SUPERSEDED') return new AccountSandboxError('busy', 'All sandboxes are in use, try again in a moment');
+    if (e.code === 'SANDBOX_GONE' || e.code === 'SANDBOX_STALE') return new AccountSandboxError('lost', 'The sandbox is no longer running');
     if (e.code === 'SANDBOX_NOT_AVAILABLE') return new AccountSandboxError('not-available', 'This account has no sandbox');
     if (e.code === 'VISITOR_AUTH_INVALID') return new AccountSandboxError('sign-in', 'The sandbox opens once the account has signed in again');
     if (e.code === 'SANDBOX_START_FAILED') return new AccountSandboxError('open-failed', 'The sandbox could not be started. The saved files are untouched.');
@@ -288,7 +369,7 @@ export class AccountMachine {
 
   /** It was running and filled: save it before anyone goes on. */
   private async resume(opened: Opened): Promise<void> {
-    this.touch(); // whatever happened since the last save is not known
+    this.touch(false); // whatever happened since the last save is not known
     try { await this.saveNow('resume', this.t.finalPauseSec); }
     catch (e) { if (!this.live) throw e; this.log(`saving after reconnecting failed: ${message(e)}`); } // kept in `failure`; the files are still in the sandbox
     if (this.memory.enrollment !== opened.enrollment) await this.importLocal(opened.enrollment, 'changed');
@@ -341,15 +422,22 @@ export class AccountMachine {
     if (kind === 'first') live.digest = null; // revision 1 exists even for an empty folder: from then on this never runs again
     if (files.length || kind === 'first') {
       const prefix = kind === 'first' ? '' : `${await this.freeName(live, this.deps.local.lateFolder(this.now()))}/`;
+      const sent = new Map<string, string>(), folder = await mkdtemp(join(tmpdir(), 'account-sandbox-'));
       let next = 0;
-      await Promise.all(Array.from({ length: 4 }, async () => { while (next < files.length) { const f = files[next++]; await live.box.put(prefix + f.path, f.file); } }));
+      try {
+        // What is sent and what is hashed is one private copy: the file here may be swapped for another one at any time.
+        await Promise.all(Array.from({ length: 4 }, async () => { while (next < files.length) {
+          const f = files[next++], copy = join(folder, String(next));
+          sent.set(f.path, await f.take(copy)); await live.box.put(prefix + f.path, copy); await rm(copy, { force: true });
+        } }));
+      } finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }
       await this.saveNow('import', this.t.finalPauseSec, { check: async (manifest, report) => {
         const there = new Map(manifest.entries.map((e) => [e.path, e]));
         const skipped = report.skipped.map((s) => `${s.path}/`);
         for (const f of files) {
           const path = prefix + f.path, e = there.get(path);
           if (f.size > MAX_FILE_BYTES || (!e && skipped.some((s) => path.startsWith(s)))) continue; // never saved, and reported as such
-          if (e?.kind !== 'f' || e.sha256 !== await f.sha256()) throw new Error('A file from this account did not arrive in the sandbox');
+          if (e?.kind !== 'f' || e.sha256 !== sent.get(f.path)) throw new Error('A file from this account did not arrive in the sandbox');
         }
         // Noted before the commit. If the engine ends in between, revision 1 does not exist and everything is copied again.
         if (kind === 'first') done();
@@ -389,7 +477,7 @@ export class AccountMachine {
 
   private async saveOnce(reason: string, seconds: number, opts: SaveOptions): Promise<void> {
     const { host, user } = this.deps, live = this.live!;
-    const seen = this.changes, started = this.now();
+    const seen = this.changes, written = this.writes, started = this.now();
     let fresh = false, asked = false;
     for (;;) {
       if (this.pending) await this.askAboutPending(live);
@@ -434,9 +522,12 @@ export class AccountMachine {
       } else this.remember({ savedAt: started });
       this.report = report;
       if (opts.hold && !scan.stopped) throw new BoxError('Some processes in the sandbox could not be stopped', 'failed');
-      // A command that is still running may write after the copying: only a save without one makes everything saved.
-      const changedAt = this.waiting ? this.memory.changedAt ?? started : this.changes === seen && !this.writers ? null : started;
-      this.remember({ changedAt, lost: reason === 'task' ? null : this.memory.lost });
+      // A command that is still running may write after the copying: only a save without one makes everything saved. With
+      // `hold` the ones in the background stand still too.
+      const running = !!this.writers || (scan.background && !opts.hold);
+      const changedAt = this.waiting ? this.memory.changedAt ?? started : this.changes === seen && !running ? null : started;
+      const usedAt = this.waiting ? this.memory.usedAt : this.writes === written && !running ? null : started;
+      this.remember({ changedAt, usedAt, lost: reason === 'task' ? null : this.memory.lost });
       return;
     }
   }
@@ -486,13 +577,15 @@ export class AccountMachine {
       if (this.phase !== 'open') return true;
       if (this.users || (reason === 'idle' && this.tasks)) return false;
       this.phase = 'closing';
-      const live = this.live!, started = this.now(), { finalPauseSec, holdSec, closeSettleSec } = this.t;
+      const live = this.live!, started = this.now(), startedAlso = performance.now(), { finalPauseSec, holdSec, closeSettleSec } = this.t;
+      // One of these clocks may stand still while the computer sleeps, the other may be set back.
+      const passed = (): number => Math.max(this.now() - started, performance.now() - startedAlso);
       const stay = async (why?: string): Promise<boolean> => {
         if (!this.live) return true;
         if (why) { const now = this.now(); this.closeFailure = { since: this.closeFailure?.since ?? now, at: now, message: why }; this.log(why); }
         await live.box.release().catch((e) => this.log(`the processes go on by themselves in a few minutes: ${message(e)}`));
         if (!this.live) return true;
-        this.touch(); // from here on they may write again
+        this.touch(false); // from here on they may write again
         this.phase = 'open';
         return false;
       };
@@ -500,10 +593,12 @@ export class AccountMachine {
       if (this.waiting || this.memory.changedAt !== null) return stay();
       if (this.givenUp) return stay('Closing keeps failing, the sandbox is left to run out');
       // What follows takes up to `closeSettleSec` after an answer, and must be over well before the processes go on by themselves.
-      if (this.now() - started > (holdSec - 240) * 1000) return stay('Saving took too long to close the sandbox afterwards');
+      const late = (): boolean => passed() > (holdSec - 240) * 1000, tooLate = 'Saving took too long to close the sandbox afterwards';
+      if (late()) return stay(tooLate);
       let until: string;
       try { until = this.closeUntil((await this.extend(live, 'save')).now); }
       catch (e) { return stay(`The sandbox could not be closed: ${message(e)}`); }
+      if (late()) return stay(tooLate); // the computer may have slept while it was asked
       const answered = performance.now(), left = (): number => closeSettleSec * 1000 - (performance.now() - answered);
       let unanswered = false, last: unknown = null;
       live.usesAtClose = this.uses;
@@ -511,7 +606,11 @@ export class AccountMachine {
         if (tries > 1) await sleep(Math.min(this.t.pollMs * (tries - 1), left()));
         try {
           await within(this.deps.host.close(this.deps.user, live.seq, this.revision!, until), left());
-          if (this.live === live) { this.live = null; this.phase = 'closed'; this.closeFailure = null; }
+          if (this.live === live) {
+            this.live = null; this.phase = 'closed'; this.closeFailure = null;
+            // The processes had been running again for a while when it was removed.
+            if (passed() > holdSec * 1000) { this.remember({ changedAt: started, usedAt: started }); this.noteLost(); }
+          }
           return true;
         } catch (e) {
           if (!this.live) return true;
@@ -533,13 +632,16 @@ export class AccountMachine {
   private closeUntil(now: string): string { return new Date(Date.parse(now) + this.t.closeWindowSec * 1000).toISOString(); }
 
   private noteLost(): void {
-    this.remember({ lost: { since: this.memory.changedAt!, savedAt: this.memory.savedAt }, changedAt: null });
+    const { usedAt, savedAt, lost } = this.memory;
+    // Nobody used it after the last complete save: this engine was only unsure, and everything is in that save.
+    this.remember({ ...(usedAt === null ? {} : { lost: lost ?? { since: usedAt, savedAt } }), changedAt: null, usedAt: null });
   }
   /** The host said so: this sandbox is over for this engine. */
   private ended(answer: HostError): void {
     this.log(`the sandbox ended (${answer.code}${answer.extra.ended ? `, ${String(answer.extra.ended)}` : ''})`);
     // Closed by this engine's own request, which is only sent once everything is saved, and nobody went in afterwards.
-    if (answer.extra.ended === 'closed' && this.live?.usesAtClose === this.uses) this.remember({ changedAt: null });
+    if (answer.extra.ended === 'closed' && this.live?.usesAtClose === this.uses) this.remember({ changedAt: null, usedAt: null });
+    this.noteHolder(answer);
     this.live = null; this.failure = null; this.closeFailure = null;
     if (this.phase !== 'opening') this.phase = 'closed'; // open() deals with it itself
     // Taken over by a newer engine, the files are there and that engine saves them. Otherwise they are gone.
@@ -555,8 +657,9 @@ export class AccountMachine {
     try {
       const r = await this.deps.host.extend(this.deps.user, live.seq, purpose);
       this.still(live);
-      live.extendedAt = this.now(); live.expiresAt = Date.parse(r.expiresAt);
-      this.budget = r.budget; this.limitedAt = r.budget.reached ? this.limitedAt ?? this.now() : null;
+      live.extendedAt = live.confirmedAt = this.now(); live.expiresAt = Date.parse(r.expiresAt);
+      live.stopAt = r.stopAt && purpose === 'use' ? this.now() + Date.parse(r.stopAt) - Date.parse(r.now) : null;
+      this.noteBudget(r.budget);
       return r;
     } catch (e) {
       if (this.live === live && e instanceof HostError && ENDED.includes(e.code)) this.ended(e);
