@@ -102,6 +102,7 @@ suite('an account whose files are in its sandbox', () => {
       (all) => [{ name: 'kill_process', args: { process_id: /process (p-\S+)/.exec(all.join('\n'))?.[1] } }],
     ]);
     expect(r.run.follow?.status).toBe('done');
+    expect(touched()).toEqual([]);
     const text = r.results.join('\n---\n');
     expect(text).not.toContain('Error');
     expect(r.results[0]).toBe('[file] old.txt (12 bytes)');

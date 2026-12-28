@@ -10,6 +10,7 @@
  * A leaf on purpose: path rules, tools, routes and the task loop all ask here.
  */
 import { currentAccountId } from '../core/accountScope.js';
+import type { ToolDef } from '../tools/toolRegistry.js';
 import type { SandboxAccess } from './access.js';
 
 export type Where = { kind: 'local' } | { kind: 'sandbox'; access: SandboxAccess } | { kind: 'unknown'; why: string };
@@ -21,7 +22,7 @@ export interface GateBackend {
   /** Nobody works for the account any more. */
   left(account: string, access: SandboxAccess): void;
   /** The version of a tool for this place, or null for a tool that is the same everywhere. */
-  tool<T extends { name: string }>(tool: T, where: Exclude<Where, { kind: 'local' }>): T | null;
+  tool<T extends ToolDef>(tool: T, where: Exclude<Where, { kind: 'local' }>): T | null;
   /** Copies the folder of a skill into the sandbox and says where it is there. */
   skill(access: SandboxAccess, dir: string, name: string, signal?: AbortSignal): Promise<string>;
   /** Tools an account only has in a sandbox. */
