@@ -51,6 +51,27 @@ const bills = (): DbFile => ({
     { id: 'v7', name: '填一笔', type: 'form' },
   ],
 })
+/** 问卷(?state=form…):17 题、有一题选项特别多、有一题要选了别的才出现、一个关联列;?answers=n 份回答。short = 只有一题,titled = 起过标题。 */
+const survey = (kind: string): DbFile => {
+  const pick = (id: string, name: string, options: string[], type: 'select' | 'multiselect' = 'select'): DbFile['columns'][number] => ({ id, name, type, options })
+  const all: DbFile['columns'] = [
+    { id: 'q1', name: '怎么称呼你', type: 'text' }, pick('q2', '你住在哪一带', ['城东', '城西', '城南', '城北', '郊区']), pick('q3', '多久来一次', ['每天', '每周', '每月', '很少']), pick('q4', '通常和谁一起来', ['自己', '家人', '朋友', '同事']),
+    pick('q5', '借过哪几类书', Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 类`), 'multiselect'), pick('q6', '参加过活动吗', ['参加过', '没有']), { id: 'q7', name: '参加过哪一场', type: 'text' }, { id: 'q8', name: '一年读几本', type: 'number' },
+    { id: 'q9', name: '哪天方便来', type: 'date' }, { id: 'q10', name: '愿意收到提醒', type: 'checkbox' }, { id: 'q11', name: '想看的分馆', type: 'rowlink', refDb: '分馆.db' }, pick('q12', '座位够不够', ['够', '不够']), pick('q13', '灯光怎么样', ['太亮', '正好', '太暗']),
+    { id: 'q14', name: '最想添什么', type: 'text' }, pick('q15', '会推荐给朋友吗', ['会', '不会', '说不好']), { id: 'q16', name: '还想说什么', type: 'text' }, { id: 'q17', name: '约个时间聊聊', type: 'calendarDate' },
+  ]
+  const columns = kind === 'formshort' ? all.slice(0, 1) : all
+  return {
+    version: 2, name: '读者问卷', tableId: 'tbl-survey', columns,
+    rows: Array.from({ length: Number(q.get('answers') ?? 0) }, (_, i) => ({ id: `a${i}`, cells: { q1: `读者 ${i + 1}`, q2: '城东' } })),
+    views: [{ id: 's1', name: '表格', type: 'table' }, { id: 's2', name: '表单', type: 'form', form: {
+      fields: columns.map((c) => c.id), required: kind === 'formshort' ? ['q1'] : ['q1', 'q2'], ...(kind === 'formtitled' ? { title: '来馆小调查', intro: '两分钟就好' } : {}), ...(kind === 'formgo' ? { after: 'table' as const } : {}),
+      ...(kind === 'formshort' ? {} : { when: { q7: { col: 'q6', in: ['参加过'] } } }),
+    } }],
+  } as DbFile
+}
+const isForm = state.startsWith('form')
+const FILE = isForm ? '读者问卷.db' : '账单.db'
 const base: DbCardParams = { v: 1, db: '账单.db', f: [{ c: 'c3', o: 'eq', v: '餐饮' }, { c: 'c4', o: 'gte', v: '2026-12-01' }], s: [{ c: 'c4', d: 'desc' }], sum: 'c2', was: { n: 11, sum: 749 } }
 const PARAMS: Record<string, DbCardParams> = {
   none: { ...base, f: [{ c: 'c3', o: 'eq', v: '咖啡' }, base.f![1]], was: { n: 0, sum: 0 } },
@@ -60,15 +81,18 @@ const PARAMS: Record<string, DbCardParams> = {
   vault: { ...base, vault: 'v-elsewhere' },
   gone: { ...base, t: 'tbl-bills' },
   dup: { ...base, t: 'tbl-bills' },
+  empty: { v: 1, db: '账单.db' },
 }
-const params: DbCardParams = JSON.parse(JSON.stringify(PARAMS[state] ?? base)) as DbCardParams
+const params: DbCardParams = JSON.parse(JSON.stringify(isForm ? { v: 1, db: FILE, t: 'tbl-survey', ...(q.has('plain') ? {} : { view: 's2' }), was: { n: 0 } } : PARAMS[state] ?? base)) as DbCardParams
 
 const dbs = new Map<string, DbFile>()
 const vers = new Map<string, number>()
 const first = bills()
 if (state === 'since') first.rows.push({ id: 'new', cells: { c1: '午饭', c2: 38, c3: '餐饮', c4: '2026-12-25' } })
 if (state === 'one') first.views = [{ id: 'v1', name: '全部', type: 'table' }]
-if (!['gone', 'dup', 'unread', 'load'].includes(state)) dbs.set('账单.db', first)
+if (!['gone', 'dup', 'unread', 'load'].includes(state)) dbs.set(FILE, isForm ? survey(state) : first)
+if (isForm) dbs.set('分馆.db', { version: 2, name: '分馆', tableId: 'tbl-branch', columns: [{ id: 'b', name: '名字', type: 'text' }], rows: ['河边馆', '山脚馆'].map((n, i) => ({ id: `b${i}`, cells: { b: n } })), views: [{ id: 'v', name: '表格', type: 'table' }] })
+if (state === 'empty') { first.rows = []; first.views = [{ id: 'v1', name: '全部', type: 'table' }] }
 const probe = { dbs, writes: [] as { path: string; data: DbFile }[], opened: [] as unknown[], failWrites: false, files: (window as unknown as { __vault: Map<string, string> }).__vault }
 Object.assign(window, { __dbcard: probe })
 const files = new Map<string, string>()
@@ -147,7 +171,7 @@ void (async () => {
   function Page() {
     const [pins, setPins] = useState<string[]>([])
     const [, again] = useState(0)
-    Object.assign(probe, { rerender: () => again((n) => n + 1), bump: () => vers.set('账单.db', (vers.get('账单.db') ?? 0) + 1), reload: async () => (await import('./amadeus/store/dbStore')).useDbStore.getState().reloadByPath('账单.db'), showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
+    Object.assign(probe, { rerender: () => again((n) => n + 1), bump: () => vers.set(FILE, (vers.get(FILE) ?? 0) + 1), reload: async () => (await import('./amadeus/store/dbStore')).useDbStore.getState().reloadByPath(FILE), showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
     return (
       <div className="t2-chat" style={{ padding: phone ? '14px 16px' : 24, boxSizing: 'border-box', width: width ? width + 48 : '100%' }} data-dbcard-harness>
         {/* a message in the chat is painted inside its own box (chat2.css), which also clips and moves anything fixed in it */}
@@ -162,7 +186,7 @@ void (async () => {
           </div>
         )}
         <p data-after style={{ margin: '14px 0', color: 'var(--text)', font: 'var(--ui-font-body, 14px)/1.7 var(--font-ui)' }}>十二月餐饮一共 ¥749，11 笔。最大的一笔是平安夜的火锅，¥268。</p>
-        {pins.map((id) => <div key={id} data-pin style={{ width: Number(q.get('pw')) || 420, padding: 12, background: 'var(--bg-card)', borderRadius: 12 }}><WidgetHost id={id} surface="dashboard" size="wide" /></div>)}
+        {pins.map((id) => <div key={id} data-pin style={{ width: Number(q.get('pw')) || 420, padding: 12, background: 'var(--bg-card)', borderRadius: 12 }}><WidgetHost id={id} surface={(q.get('at') ?? 'dashboard') as 'dashboard'} size="wide" /></div>)}
       </div>
     )
   }

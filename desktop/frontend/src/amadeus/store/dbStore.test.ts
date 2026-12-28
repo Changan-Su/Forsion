@@ -6,7 +6,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
-import type { OnlineVaultRef } from '@amadeus-shared/ipc'
+import type { DbReadResult, OnlineVaultRef } from '@amadeus-shared/ipc'
+import { fileReferenceKey } from './fileIdentity'
 import { saveOpenMdEditors } from '../../views/openMdEditors'
 
 /** 假磁盘:一份 DbFile + 一个随内容变的票据。 */
@@ -14,7 +15,7 @@ let disk: DbFile
 let version = 'v0'
 const bump = (): void => { version = `v${Number(version.slice(1)) + 1}` }
 
-const readDatabase = vi.fn(async () => ({ status: 'ok' as const, path: 'T.db', data: structuredClone(disk), version }))
+const readDatabase = vi.fn(async (_page: string, _ref: string): Promise<DbReadResult> => ({ status: 'ok', path: 'T.db', data: structuredClone(disk), version }))
 const writeDatabase = vi.fn(async (_p: string, d: DbFile) => { disk = structuredClone(d); bump() })
 const writeDatabaseCas = vi.fn(async (_p: string, d: DbFile, base: string) => {
   if (base !== version) return { ok: false, version }
@@ -518,6 +519,12 @@ describe('保存还没确认时外部重读(追加类改动只能应用一次)',
 it('parks expired-account database edits and replays them only for the same account and root', async () => {
   const { usePageStore } = await import('./pageStore')
   const ref: OnlineVaultRef = { kind: 'online', account: 'A', vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+  const records = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    get length() { return records.size }, key: (i: number) => [...records.keys()][i],
+    getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v),
+    removeItem: (k: string) => records.delete(k),
+  })
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
   try {
     disk = base()
@@ -543,5 +550,220 @@ it('parks expired-account database edits and replays them only for the same acco
   } finally {
     usePageStore.setState({ vaultRoot: null, onlineVault: null })
     warning.mockRestore()
+    vi.unstubAllGlobals()
   }
+})
+
+describe('dbStore late reads and invalidation', () => {
+  const get = useDbStore.getState
+  const path = 'tables/T.db', page = 'notes/n.md', bare = 'T.db', relative = fileReferenceKey(page, path)
+  const moved = 'archive/M.db'
+  const original = { ...base(), tableId: 'original' }
+  const other = { ...base(), name: 'Other', tableId: 'other' }
+  const files = new Map<string, DbFile>()
+  const edit = (name: string) => (data: DbFile) => ({ ...data, name })
+
+  function gate() {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    return { wait, release }
+  }
+
+  // No version ticket on local reads, so a misdirected write would recreate or overwrite the file.
+  function read(from: string, ref: string): DbReadResult {
+    const p = from === page && files.has('notes/' + ref) ? 'notes/' + ref : ref === bare ? path : ref
+    const data = files.get(p)
+    return data ? { status: 'ok', path: p, data: structuredClone(data) } : { status: 'missing' }
+  }
+
+  function delayRead(result?: DbReadResult) {
+    const g = gate()
+    readDatabase.mockImplementationOnce(async (from, ref) => {
+      const reply = result ?? read(from, ref)
+      await g.wait
+      return reply
+    })
+    return g.release
+  }
+
+  function move() {
+    files.set(moved, files.get(path)!)
+    files.delete(path)
+    pathGone(path, 'file', moved)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    useDbStore.setState({ entries: {} })
+    vi.clearAllMocks()
+    files.clear()
+    files.set(path, original)
+    readDatabase.mockImplementation(async (from, ref) => read(from, ref))
+    writeDatabase.mockImplementation(async (p, data) => { files.set(p, structuredClone(data)) })
+  })
+  afterEach(() => {
+    useDbStore.setState({ entries: {} })
+    readDatabase.mockReset()
+    writeDatabase.mockReset()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('keeps a page reference bound to the edited table when a different table answers late', async () => {
+    await get().load(page, path)
+    await get().load(page, bare)
+    files.set('notes/' + path, other)
+    const release = delayRead()
+    const reading = get().reload(page, path)
+    files.delete('notes/' + path)
+    get().mutate(bare, edit('first'))
+    release()
+    expect.soft(await reading).toBe(false)
+    expect.soft(get().entries[relative]).toMatchObject({ path, needsRefresh: true, data: edit('first')(original) })
+    get().mutate(relative, edit('last'))
+    await get().flushAll(true)
+    const mine = edit('last')(original)
+    expect.soft(writeDatabase.mock.calls).toEqual([[path, mine]])
+    expect.soft([...files]).toEqual([[path, mine]])
+    expect(get().entries[relative]).toBe(get().entries[bare])
+    expect(get().entries[relative]).toMatchObject({ status: 'ok', path, data: mine })
+  })
+
+  it('checks the table ID before reusing a newly loaded entry at the same path', async () => {
+    files.set(path, other)
+    const release = delayRead()
+    const loading = get().load(path, path)
+    files.set(path, original)
+    await get().load(page, bare)
+    get().mutate(bare, edit('mine'))
+    files.set(path, other)
+    release()
+    await loading
+    const saved = await get().flushAll(true).then(() => true, () => false)
+    expect.soft(saved).toBe(false)
+    expect.soft(writeDatabase).not.toHaveBeenCalled()
+    expect.soft(files.get(path)).toEqual(other)
+    expect(get().entries[path]).toMatchObject({ status: 'ok', path, data: edit('mine')(original), needsRefresh: true })
+    expect(get().entries[bare]).toBe(get().entries[path])
+  })
+
+  it('limits a late missing result to the requesting key after a path is reused', async () => {
+    await get().load(path, path)
+    get().dropByPath(path)
+    files.delete(path)
+    const release = delayRead()
+    const reading = get().reload(path, path)
+    files.set(path, other)
+    await get().load(page, bare)
+    await get().load(page, path)
+    const fresh = get().entries[bare]
+    release()
+    expect(await reading).toBe(false)
+    expect(get().entries[path].status).toBe('missing')
+    expect(files.get(path)).toEqual(other)
+    expect(writeDatabase).not.toHaveBeenCalled()
+    for (const key of [bare, relative, fresh.identity!]) expect(get().entries[key]).toBe(fresh)
+    expect(fresh).toMatchObject({ status: 'ok', path, data: other })
+  })
+
+  it('reuses a healthy table when a new reference returns corrupt late', async () => {
+    const release = delayRead({ status: 'corrupt', path, message: 'invalid' })
+    const reading = get().reload(page, path, true)
+    await get().load(path, path)
+    const healthy = get().entries[path]
+    release()
+    expect(await reading).toBe(false)
+    expect(files.get(path)).toEqual(original)
+    expect(writeDatabase).not.toHaveBeenCalled()
+    expect(get().entries[relative]).toBe(healthy)
+    expect(get().entries[path]).toBe(healthy)
+    expect(healthy).toMatchObject({ status: 'ok', path, data: original })
+  })
+
+  it('keeps a moved table when the old basename is missing during a save', async () => {
+    await get().load(page, bare)
+    const g = gate()
+    writeDatabase.mockImplementationOnce(async (p, data) => { files.set(p, data); await g.wait })
+    get().mutate(bare, edit('mine'))
+    const saving = get().flushAll(true)
+    move()
+    const reading = get().reload(page, bare)
+    await vi.advanceTimersByTimeAsync(0)
+    const pending = get().entries[moved]
+    g.release()
+    await saving
+    expect(await reading).toBe(false)
+    const mine = edit('mine')(original)
+    expect([...files]).toEqual([[moved, mine]])
+    expect(writeDatabase.mock.calls).toEqual([[path, mine]])
+    expect.soft(get().entries[moved]).toMatchObject({ status: 'ok', path: moved, data: mine })
+    expect(get().entries[bare]).toBe(get().entries[moved])
+    expect(pending.needsRefresh).toBe(true)
+    expect(readDatabase).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns a failed calendar read before the outstanding save answers', async () => {
+    const io = await import('./humanCalendarIo'), cal = io.HUMAN_CAL, g = gate()
+    const readCal = vi.spyOn(io, 'readHumanCal').mockResolvedValue({ status: 'missing', reason: 'absent' })
+      .mockResolvedValueOnce({ status: 'ok', path: cal, data: base(), version: 'v1' })
+    const writeCal = vi.spyOn(io, 'writeHumanCalCas').mockImplementation(async data => {
+      files.set(cal, data)
+      await g.wait
+      return { ok: true, version: 'v2' }
+    })
+    await get().load(cal, cal)
+    get().mutate(cal, edit('mine'))
+    const saving = get().flushAll(true)
+    const done = vi.fn()
+    const reading = get().reload(cal, cal).then(done)
+    await vi.advanceTimersByTimeAsync(0)
+    expect.soft(done).toHaveBeenCalledWith(false)
+    g.release()
+    await Promise.all([saving, reading])
+    const mine = edit('mine')(base())
+    expect(files.get(cal)).toEqual(mine)
+    expect(writeCal.mock.calls).toEqual([[mine, 'v1']])
+    expect.soft(readCal).toHaveBeenCalledTimes(2)
+    expect(get().entries[cal]).toMatchObject({ status: 'ok', data: mine, version: 'v2' })
+  })
+
+  it('skips publishing when dropping a path with no remaining entries', async () => {
+    await get().load(path, path)
+    move()
+    const entries = get().entries, changed = vi.fn()
+    const unsubscribe = useDbStore.subscribe(changed)
+    get().dropByPath(path)
+    unsubscribe()
+    expect([...files]).toEqual([[moved, original]])
+    expect(writeDatabase).not.toHaveBeenCalled()
+    expect(get().entries[moved]).toMatchObject({ status: 'ok', path: moved, data: original })
+    expect.soft(changed).not.toHaveBeenCalled()
+    expect(get().entries).toBe(entries)
+  })
+
+  it('keeps pending calendar edits across account changes without a vault root', async () => {
+    const { usePageStore } = await import('./pageStore')
+    const io = await import('./humanCalendarIo'), cal = io.HUMAN_CAL
+    const vault: OnlineVaultRef = { kind: 'online', account: 'A', vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+    vi.spyOn(io, 'readHumanCal').mockResolvedValue({ status: 'ok', path: cal, data: base(), version: 'v1' })
+    const writeCal = vi.spyOn(io, 'writeHumanCalCas').mockImplementation(async data => {
+      files.set(cal, data)
+      return { ok: true, version: 'v2' }
+    })
+    usePageStore.setState({ vaultRoot: null, onlineVault: vault })
+    try {
+      await get().load(cal, cal)
+      const gen = get().gen
+      get().mutate(cal, edit('mine'))
+      usePageStore.setState({ onlineVault: { ...vault, account: 'B' } })
+      await get().flushAll(true)
+      const mine = edit('mine')(base())
+      expect.soft(get().gen).toBe(gen)
+      expect.soft(writeCal.mock.calls).toEqual([[mine, 'v1']])
+      expect.soft(files.get(cal)).toEqual(mine)
+      expect(get().entries[cal]).toMatchObject({ status: 'ok', data: mine, version: 'v2' })
+    } finally {
+      usePageStore.setState({ onlineVault: null })
+    }
+  })
 })

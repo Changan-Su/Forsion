@@ -5,6 +5,7 @@
  *   「存到仪表盘」:先起名、视图进表、固定的引用不带条件;没写成就什么都不放;取消不写
  *   窄卡:页签和去处永远一行;手机:可点高度 ≥ 48
  *   读不到的几种说法:回收站里真有才说「不在了」
+ *   问卷(form*):表单页签、收起 / 展开、收着点不进去、填写提交、切页签高度不变、短问卷、弹层、卡片区和仪表盘
  *   暗色、另一套皮肤、英文各一遍(标签底色真变暗、界面字真换掉)
  * 跑:npm run check:dbcard(HARNESS_URL 指向本检出起的 vite;没给就在 5219 自起,跑完自收)。
  *    DBCARD_SHOTS=<目录> 另存截图;DBCARD_ONLY=pin,phone 只跑某几组。
@@ -313,6 +314,169 @@ const CASES = {
       check(`起名框还在,填的字也在:${name}`, v === '留着', v)
       const gap = await p.locator('.dbc-name').evaluate((n) => { const b = [...document.querySelectorAll('.dbc-bar > .wgt-meta button, .dbc-bar > .dbc-more')].filter((x) => /存到仪表盘/.test(x.textContent) || x.matches('.dbc-more')).pop().getBoundingClientRect(); return Math.round(n.getBoundingClientRect().top - b.bottom) }).catch(() => null)
       check(`起名框贴着点的那个按钮(消息自己的框不能把它挪走):${name}`, gap !== null && gap >= 0 && gap <= 10, gap)
+      await p.context().close()
+    }
+  },
+  async form(b) {
+    const p = await open(b, 'state=form')
+    const fold = p.locator('[data-act="dbcard-fold"]')
+    check('Agent 指定了表单:卡停在表单,页签带自己的图标', await tab(p, '表单').getAttribute('aria-selected') === 'true' && await tab(p, '表单').locator('svg.lucide-clipboard-list').count() === 1, await p.locator('.dbc').innerText())
+    const face = await p.evaluate(() => { const f = document.querySelector('.dbc-form'); return { h: f.offsetHeight, foot: document.querySelector('.dbc-foot').innerText.replace(/\s+/g, ' ').trim(), title: !!f.querySelector('.amx-db-form-title') } })
+    check('收起:和表格一样高,写着几题、几份回答;没起标题就不写', face.h === 174 && face.foot === '展开全部 17 题 0 份回答 打开问卷' && !face.title, face)
+    await shot(p, 'form-folded')
+    const h = await height(p)
+    await pick(p, '表格')
+    check('切到表格:卡高不变,空表说还没有人填', Math.abs(await height(p) - h) < 0.5 && /还没有人填/.test(await p.locator('.dbc').innerText()), [h, await height(p)])
+    await shot(p, 'form-empty-table')
+    await pick(p, '表单')
+    check('切回来卡高不变,一次没写表', Math.abs(await height(p) - h) < 0.5 && await writes(p) === 0, [h, await height(p)])
+    // 收着:Tab 走一圈进不到题目里
+    await tab(p, '表单').focus()
+    const seen = []
+    for (let i = 0; i < 12; i++) { await p.keyboard.press('Tab'); seen.push(await p.evaluate(() => !!document.activeElement.closest('.dbc-form'))) }
+    check('收着时键盘进不到题目里', !seen.includes(true), seen)
+    // 点露出来的第一题:展开,不是开始填
+    const at = await p.locator('.dbc-form .amx-db-form-field').first().boundingBox()
+    await p.mouse.click(at.x + 80, at.y + at.height - 14)
+    const mid = []
+    for (let i = 0; i < 12; i++) { mid.push(await p.evaluate(() => document.querySelector('.dbc-form').offsetHeight)); await p.waitForTimeout(20) }
+    await p.waitForTimeout(400)
+    const full = await p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, inner: document.querySelector('.dbc-form-in').offsetHeight, fields: document.querySelectorAll('.dbc-form .amx-db-form-field').length, val: document.querySelector('.dbc-form [data-col="q1"]').innerText }))
+    check('点题目露出的地方就展开到完整高度,中间有过渡', full.h > 1000 && Math.abs(full.h - full.inner) < 1 && full.fields === 16 && mid.some((x) => x > 180 && x < full.h - 10), { full, mid })
+    check('按钮变成「收起」', (await fold.innerText()).trim() === '收起' && await fold.getAttribute('aria-expanded') === 'true', await fold.innerText())
+    await p.setViewportSize({ width: 800, height: 1900 })
+    await shot(p, 'form-open')
+    await p.setViewportSize({ width: 800, height: 640 })
+    // 填
+    const text = p.locator('.dbc-form [data-col="q1"]')
+    await text.locator('.amx-db-form-cell').click(); await p.keyboard.type('小夏'); await p.keyboard.press('Tab')
+    await p.locator('.dbc-form [data-col="q6"] .fq-tile', { hasText: /^参加过/ }).click()
+    await p.waitForTimeout(400)
+    check('选了才出现的那道题出来了', await p.locator('.dbc-form [data-col="q7"]').isVisible(), null)
+    // 收起再展开、切走再切回:字还在
+    await fold.scrollIntoViewIfNeeded(); await fold.click(); await p.waitForTimeout(400)
+    const back = await p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, text: document.querySelector('.dbc-form [data-col="q1"]').innerText, head: document.querySelector('.dbc-head').getBoundingClientRect().top }))
+    check('收起回到原高,写的字还在,卡头还在眼前', back.h === 174 && /小夏/.test(back.text) && back.head >= 0 && back.head < 640, back)
+    await pick(p, '表格'); await pick(p, '表单')
+    check('切走再切回来,字也还在', /小夏/.test(await text.innerText()), await text.innerText())
+    await fold.click(); await p.waitForTimeout(400)
+    // 交:先漏一题,再补齐
+    const submit = p.locator('.dbc-form .amx-db-form-submit')
+    // 日期题的弹层也一样
+    await p.locator('.dbc-form [data-col="q17"] button').first().click(); await p.waitForSelector('.amx-cal-pop'); await p.waitForTimeout(300)
+    const cal = await p.evaluate(() => { const a = document.querySelector('.dbc-form [data-col="q17"] button').getBoundingClientRect(), b = document.querySelector('.amx-cal-pop').getBoundingClientRect(); return { dx: Math.abs(a.left - b.left), dy: Math.min(Math.abs(b.top - a.bottom), Math.abs(a.top - b.bottom)), inBody: !document.querySelector('.dbc').contains(document.querySelector('.amx-cal-pop')) } })
+    check('日程题的弹层贴着那一题', cal.dx < 12 && cal.dy < 12 && cal.inBody, cal)
+    await p.keyboard.press('Escape')
+    await submit.click()
+    check('漏了必填的:标出来,没写表', await p.locator('.dbc-form [data-col="q2"][data-err]').count() === 1 && await writes(p) === 0, await writes(p))
+    await p.locator('.dbc-form [data-col="q2"] .fq-tile', { hasText: '城西' }).click()
+    // 关联题的弹层贴着那一题,不被消息裁掉
+    const link = p.locator('.dbc-form [data-col="q11"] button').first()
+    await link.click(); await p.waitForSelector('.amx-db-pop'); await p.waitForTimeout(300)
+    const gap = await p.evaluate(() => { const a = document.querySelector('.dbc-form [data-col="q11"] button').getBoundingClientRect(), b = document.querySelector('.amx-db-pop').getBoundingClientRect(); return { dx: Math.abs(a.left - b.left), dy: Math.min(Math.abs(b.top - a.bottom), Math.abs(a.top - b.bottom)), inBody: !document.querySelector('.dbc').contains(document.querySelector('.amx-db-pop')) } })
+    check('关联题的弹层贴着那一题', gap.dx < 12 && gap.dy < 12 && gap.inBody, gap)
+    await shot(p, 'form-pop')
+    await p.locator('.amx-db-pop .amx-db-opt', { hasText: '山脚馆' }).click(); await p.keyboard.press('Escape'); await p.waitForTimeout(150)
+    await submit.click(); await p.waitForTimeout(900)
+    const saved = await p.evaluate(() => { const d = window.__dbcard.dbs.get('读者问卷.db'); return { rows: d.rows.map((r) => r.cells), views: d.views.length, cols: d.columns.length, n: window.__dbcard.writes.length, foot: document.querySelector('.dbc-foot').innerText, first: document.querySelector('.dbc-form [data-col="q1"]').innerText } })
+    check('交了:表里多一行,别的没动', saved.rows.length === 1 && saved.rows[0].q1 === '小夏' && saved.rows[0].q2 === '城西' && saved.rows[0].q6 === '参加过' && JSON.stringify(saved.rows[0].q11).includes('b1') && saved.views === 2 && saved.cols === 17 && saved.n === 1, saved)
+    check('回答数跟着变,问卷清空等下一份', /1 份回答/.test(saved.foot) && !/小夏/.test(saved.first) && /已提交 1 条/.test(await p.locator('.dbc-form').innerText()), saved)
+    await pick(p, '表格')
+    check('切到表格就看得到,只读视图的写口没放开', await p.locator('.dbc-tr:not(.dbc-th)').count() === 1 && await p.locator('.dbc-face [data-db-cell], .dbc-face input, .amx-db-addrow').count() === 0, null)
+    await pick(p, '表单')
+    check('切回来还是展开着', await fold.getAttribute('aria-expanded') === 'true', null)
+    await p.locator('[data-act="dbcard-open"]').click()
+    check('「打开问卷」停在这份问卷', JSON.stringify(await opened(p)).includes('表单') || JSON.stringify(await opened(p)).includes('s2'), await opened(p))
+    check('没有页面报错', !p.errors.length, p.errors)
+    await p.context().close()
+  },
+  // 交不成:填的字留着、不说已提交、表里不多行;磁盘好了再交一次只多一行。换了表 / 表没了:一个字也不写
+  async formFails(b) {
+    for (const [name, qs, how] of [['桌面', '', 'disk'], ['网页', '&web', 'disk'], ['桌面', '', 'swap'], ['网页', '&web', 'swap'], ['桌面', '', 'gone'], ['网页', '&web', 'gone'], ['桌面', '', 'retype'], ['网页', '&web', 'retype']]) {
+      const p = await open(b, `state=formshort${qs}`)
+      await p.locator('.dbc-form .amx-db-form-cell').click(); await p.keyboard.type('阿北'); await p.keyboard.press('Tab')
+      await p.evaluate((x) => { const d = window.__dbcard; if (x === 'disk') d.failWrites = true; else if (x === 'swap') { d.dbs.get('读者问卷.db').tableId = 'tbl-other'; d.bump() } else if (x === 'retype') { d.dbs.get('读者问卷.db').columns[0].type = 'number'; d.bump() } else d.dbs.delete('读者问卷.db') }, how)
+      await p.locator('.dbc-form .amx-db-form-submit').click()
+      const told = await p.locator('.dbc-form [role=alert]').waitFor({ timeout: 9500 }).then(() => true, () => false)
+      const g = await p.evaluate(() => ({ text: document.querySelector('.dbc').innerText, rows: window.__dbcard.dbs.get('读者问卷.db')?.rows.length ?? null, n: window.__dbcard.writes.length }))
+      // 表换了或没了,整张卡会换成「读不到」,那也算说清楚了
+      check(`${name}/${how}:没交成就说清楚,没写表`, g.n === 0 && (g.rows ?? 0) === 0 && !/已提交/.test(g.text) && (told ? how === 'retype' || /阿北/.test(g.text) : how !== 'disk' && /读不到|不在了/.test(g.text)), { told, ...g })
+      if (how === 'disk') {
+        await p.waitForTimeout(800)
+        await p.evaluate(() => { window.__dbcard.failWrites = false }); await p.waitForTimeout(1500)
+        const later = await p.evaluate(() => window.__dbcard.dbs.get('读者问卷.db').rows.length)
+        await p.locator('.dbc-form .amx-db-form-submit').click(); await p.waitForTimeout(1200)
+        const rows = await p.evaluate(() => window.__dbcard.dbs.get('读者问卷.db').rows.map((r) => r.cells.q1))
+        check(`${name}:没交成的不会过后自己写进去,再交一次只多一行`, later === 0 && rows.join() === '阿北', { later, rows })
+      }
+      await p.context().close()
+    }
+  },
+  async formKinds(b) {
+    const plain = await open(b, 'state=form&plain&answers=3')
+    check('没指定视图:先停在表格', await tab(plain, '表格').getAttribute('aria-selected') === 'true' && await tab(plain, '这次查的').count() === 0 && await plain.locator('.dbc-tr:not(.dbc-th)').count() === 3, await plain.locator('.dbc').innerText())
+    await plain.context().close()
+
+    const titled = await open(b, 'state=formtitled')
+    check('起过标题的照常写', /来馆小调查/.test(await titled.locator('.amx-db-form-title').innerText()) && /两分钟就好/.test(await titled.locator('.dbc-form').innerText()), null)
+    await titled.context().close()
+
+    const short = await open(b, 'state=formshort')
+    const h = await height(short)
+    check('放得下的短问卷:没有「展开全部」,高度和别的视图一样', await short.locator('[data-act="dbcard-fold"]').count() === 0 && await short.evaluate(() => document.querySelector('.dbc-form').offsetHeight) === 174, h)
+    await shot(short, 'form-short')
+    await short.locator('.dbc-form .amx-db-form-submit').click(); await short.waitForTimeout(200)
+    check('短问卷漏填:标出来', await short.locator('.dbc-form [data-err]').count() === 1, null)
+    await short.locator('.dbc-form .amx-db-form-cell').click(); await short.keyboard.type('阿北'); await short.keyboard.press('Tab')
+    await short.locator('.dbc-form .amx-db-form-submit').click(); await short.waitForTimeout(700)
+    check('短问卷不用展开就能交', (await short.evaluate(() => window.__dbcard.dbs.get('读者问卷.db').rows.map((r) => r.cells.q1))).join() === '阿北', null)
+    await short.context().close()
+
+    const go = await open(b, 'state=formgo')
+    await go.locator('[data-act="dbcard-fold"]').click(); await go.waitForTimeout(400)
+    await go.locator('.dbc-form [data-col="q1"] .amx-db-form-cell').click(); await go.keyboard.type('甲'); await go.keyboard.press('Tab')
+    await go.locator('.dbc-form [data-col="q2"] .fq-tile').first().click()
+    await go.locator('.dbc-form .amx-db-form-submit').click(); await go.waitForTimeout(700)
+    check('交完要去表格的问卷:卡切到表格', await tab(go, '表格').getAttribute('aria-selected') === 'true' && await go.locator('.dbc-tr:not(.dbc-th)').count() === 1, await go.locator('.dbc').innerText())
+    await go.context().close()
+
+    const none = await open(b, 'state=empty')
+    check('没有问卷的空表:说还没有记录', /还没有记录/.test(await none.locator('.dbc').innerText()), await none.locator('.dbc').innerText())
+    await none.context().close()
+
+    for (const [name, qs, face] of [['手机', 'ui=mobile', 220], ['窄卡', 'w=330', 220], ['暗色', 'dark', 174]]) {
+      const p = await open(b, `state=form&${qs}`)
+      const read = () => p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, over: document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('.dbc-form-in *')].some((n) => n.getBoundingClientRect().right > document.querySelector('.dbc-form').getBoundingClientRect().right + 1), foot: (() => { const f = document.querySelector('.dbc-foot'), k = [...f.children].map((n) => n.getBoundingClientRect()); return k.at(-1).right <= f.getBoundingClientRect().right + 7 && k.every((r, i) => !i || r.left >= k[i - 1].right - 7) })() }))
+      const a = await read()
+      const before = await height(p)
+      await pick(p, '表格')
+      check(`${name}:收起时不出界、切视图卡高不变`, a.h === face && !a.over && a.foot && Math.abs(await height(p) - before) < 0.5, { a, before, after: await height(p) })
+      await pick(p, '表单')
+      await shot(p, `form-${qs.replace(/\W/g, '')}`)
+      await p.locator('[data-act="dbcard-fold"]').click(); await p.waitForTimeout(400)
+      const c = await read()
+      check(`${name}:展开也不出界`, c.h > 900 && !c.over, c)
+      await shot(p, `form-${qs.replace(/\W/g, '')}-open`)
+      await p.context().close()
+    }
+
+    const en = await open(b, 'state=form&en&answers=1')
+    const text = (await en.locator('.dbc-foot').innerText()).replace(/\s+/g, ' ').trim()
+    check('英文', text === 'Show all 17 questions 1 answer Open form', text)
+    await en.context().close()
+
+    for (const [where, folds] of [['cards', true], ['dashboard', false], ['home', false]]) {
+      const p = await open(b, `state=form&at=${where}`)
+      await p.evaluate(() => window.__dbcard.showPins([{ v: 1, db: '读者问卷.db', view: 's2', t: 'tbl-survey' }]))
+      await p.waitForSelector('[data-pin] .dbc-form'); await p.waitForTimeout(300)
+      const pin = p.locator('[data-pin]')
+      await pin.scrollIntoViewIfNeeded()
+      check(`${where}:先折叠,${folds ? '能' : '不能'}原地展开`, await pin.locator('[data-act="dbcard-fold"]').count() === (folds ? 1 : 0) && await pin.locator('.dbc-form').evaluate((n) => n.offsetHeight) < 230, await pin.innerText())
+      await shot(p, `form-pin-${where}`)
+      const box = await pin.locator('.dbc-form').boundingBox()
+      await p.mouse.click(box.x + 60, box.y + 60); await p.waitForTimeout(400)
+      const tall = await pin.locator('.dbc-form').evaluate((n) => n.offsetHeight)
+      check(`${where}:点一下${folds ? '就展开' : '去完整问卷'}`, folds ? tall > 900 : tall < 230 && /表单|s2/.test(JSON.stringify(await opened(p) ?? null)), [tall, await opened(p)])
       await p.context().close()
     }
   },

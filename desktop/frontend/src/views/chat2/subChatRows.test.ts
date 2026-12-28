@@ -22,6 +22,13 @@ describe('subChatRows(U-04 右栏去重)', () => {
     expect(subChatRows([child], [live], true)).toMatchObject([{ sessionId: 'c1', streaming: true }])
     expect(subChatRows([child], [{ ...live, streaming: false }], true)[0].streaming).toBe(false)
   })
+  it('子代理那行带模型:库里的优先,没轮询到先用实时的;别的后台会话不带', () => {
+    const live: SubChat = { id: 'c1', kind: 'subagent', title: 'W', sessionId: 'c1', model: 'm-live', streaming: true, segs: [] }
+    expect(subChatRows([], [live], true)[0].model).toBe('m-live')
+    expect(subChatRows([bg({ sessionId: 'c1', kind: 'delegate', model: null })], [live], true)[0].model).toBe('m-live')
+    expect(subChatRows([bg({ sessionId: 'c1', kind: 'delegate', model: 'm-row' })], [live], true)[0].model).toBe('m-row')
+    expect(subChatRows([{ ...DISC, model: 'm' }], [], true)[0].model).toBeUndefined()
+  })
   it('Historian 关:旧记录照旧列出(HistorianStatus 不挂载,入口只剩这里)', () => {
     expect(subChatRows([HIST, DISC], [], false).map((r) => r.title)).toEqual(['Historian', '讨论'])
   })

@@ -6,7 +6,7 @@
  * 都是 DatabaseEmbed 的模块私有,这里经 renderCell / renderOptions 回调拿到,别反向 import 成环。
  * 字段集 / 必填 / 清洗的规则全在 formLogic.ts(纯逻辑,有单测)。
  */
-import { Fragment, useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
 import { coerceForDisplay } from '@amadeus-shared/db/coerce'
 import { formColumns, formLabel, questionOf } from '@amadeus-shared/db/formView'
@@ -21,6 +21,7 @@ registerMessages({
   'dbform.noFields': { zh: '没有可填写的字段（计算列与自动编号/创建时间不进表单）。', en: 'No fillable fields — formula, auto-number and created-time columns never appear in a form.' },
   'dbform.required': { zh: '必填', en: 'Required' },
   'dbform.submit': { zh: '提交', en: 'Submit' },
+  'dbform.notSaved': { zh: '没有交成，填的内容还在，请再试一次', en: "Not submitted. Your answers are still here, so you can try again" },
   'dbform.done': { zh: '已提交 {n} 条', en: '{n} submitted' },
   'dbform.defaultUnsupported': { zh: '不支持', en: 'Not supported' },
   'dbform.defaultChecked': { zh: '默认勾选', en: 'Checked by default' },
@@ -34,7 +35,10 @@ export type FormSetCell = (rowId: string, colId: string, v: CellValue | undefine
 /** 草稿行的 id(Cell 的 setCell 契约带 rowId;草稿只有这一行,值不落盘)。 */
 export const FORM_DRAFT_ROW_ID = '__form_draft'
 
-export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmit, onGoTable }: {
+/** 填到一半的内容放在外面:这份问卷卸载了再挂上来,写的字还在。 */
+export interface FormMemo { get(): Record<string, CellValue> | undefined; set(v: Record<string, CellValue> | undefined): void }
+
+export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmit, onGoTable, ownTitle, memo }: {
   db: DbFile
   view: DbView
   /** 渲染一格(DatabaseEmbed 里包一层 <Cell>)。 */
@@ -42,10 +46,13 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   /** select/多选的选项弹层(DatabaseEmbed 里包一层 <OptionsPop>)。 */
   renderOptions: (p: { col: DbColumn; row: DbRow; x: number; y: number; anchorTop?: number; setCell: FormSetCell; onClose: () => void }) => ReactNode
   colIcon: (type: string) => ReactNode
-  /** 提交:调用方就是 addRow(draft),盖章在它里面压最后。 */
-  onSubmit: (draft: Record<string, CellValue>) => void
+  /** 提交:调用方就是 addRow(draft),盖章在它里面压最后。回一个 Promise = 等写成了才清空,false = 没写成,填的字留着。 */
+  onSubmit: (draft: Record<string, CellValue>) => void | Promise<boolean>
   /** after='table' 时跳到本库第一个表格视图。 */
   onGoTable: () => void
+  /** 只写问卷自己起的标题;没起就不写,不拿视图名顶上。 */
+  ownTitle?: boolean
+  memo?: FormMemo
 }) {
   const { t } = useI18n()
   const columns = formColumns(db), fields = formFields(columns, view)
@@ -56,7 +63,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     for (const c of fields) { const q = questionOf(view, c); if (q && q.value === undefined) delete all[c.id] }
     return all
   }
-  const [typed, setDraft] = useState<Record<string, CellValue>>(blank)
+  const [typed, setDraft] = useState<Record<string, CellValue>>(() => memo?.get() ?? blank())
+  const touched = useRef(!!memo?.get())
+  useEffect(() => { memo?.set(touched.current ? typed : undefined) }, [typed]) // eslint-disable-line react-hooks/exhaustive-deps -- 只在填的内容变了时记
   const draft = currentDraft(fields, typed) // 屏幕上、条件里和交上去的,都按题目现在的选项算
   const [errs, setErrs] = useState<Set<string>>(new Set())
   const [done, setDone] = useState(0) // 本次挂载已提交条数(留在表单时给个回执)
@@ -67,6 +76,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 
   // Cell 清空一格给的是 undefined:必须 delete 键,存成 { k: undefined } 会让写盘校验静默拒掉整行。
   const setCell: FormSetCell = (_rowId, colId, v) => {
+    touched.current = true
     setDraft((d) => {
       const n = { ...d }
       if (v === undefined) delete n[colId]
@@ -75,11 +85,22 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     })
     if (errs.has(colId)) setErrs((e) => { const n = new Set(e); n.delete(colId); return n })
   }
+  const [sending, setSending] = useState(false)
+  const [failed, setFailed] = useState(false)
   const submit = (): void => {
+    if (sending) return
     const { missing, cells } = readyRow(db, view, draft)
     if (missing.length) { setErrs(new Set(missing)); return }
-    onSubmit(cells)
+    const wait = onSubmit(cells)
+    if (!wait) { finish(); return }
+    setSending(true)
+    setFailed(false)
+    void wait.catch((e: unknown) => { console.error('[database] submitting the form failed', e); return false }).then((ok) => { setSending(false); if (ok) finish(); else setFailed(true) })
+  }
+  const finish = (): void => {
     // 先清草稿再跳:库里没有表格视图时 onGoTable 是空操作,表单仍挂着,留着刚提交的值 = 再点一下就重复建行
+    touched.current = false
+    memo?.set(undefined) // 等写成的时候可能已经切走了,那边的 effect 不会再跑
     setDraft(blank())
     setErrs(new Set())
     setDone((n) => n + 1)
@@ -91,9 +112,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   const shown = new Set(onScreen(db, view, draft).fields)
   return (
     <div className="amx-db-form" data-view={view.id}>
-      <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>
+      {(cfg.title?.trim() || !ownTitle) && <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>}
       {cfg.intro?.trim() && <div className="amx-db-form-intro">{cfg.intro.trim()}</div>}
-      <div className="amx-db-form-fields">{fields.map((col) => {
+      <div className="amx-db-form-fields" inert={sending}>{fields.map((col) => {
         const bad = errs.has(col.id)
         // 单选、多选只能从已有的选项里挑:表格的选项弹层能新建,填一份问卷不该改到这一列的选项
         const q = col.type === 'select' || col.type === 'multiselect' ? questionOf(view, col, columns) : null
@@ -119,8 +140,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
         return cfg.when?.[col.id] ? <AnimatedCollapse key={col.id} open={shown.has(col)}>{field}</AnimatedCollapse> : <Fragment key={col.id}>{field}</Fragment>
       })}</div>
       <div className="amx-db-form-foot">
-        <button className="amx-db-newbtn amx-db-form-submit" onClick={submit}>{cfg.submitText?.trim() || t('dbform.submit')}</button>
-        {done > 0 && <span className="amx-db-form-done">{t('dbform.done', { n: done })}</span>}
+        <button className="amx-db-newbtn amx-db-form-submit" aria-disabled={sending || undefined} onClick={submit}>{cfg.submitText?.trim() || t('dbform.submit')}</button>
+        {failed && <span className="amx-db-form-err" role="alert">{t('dbform.notSaved')}</span>}
+        {done > 0 && !failed && <span className="amx-db-form-done">{t('dbform.done', { n: done })}</span>}
       </div>
       {opt && optCol && renderOptions({ col: optCol, row, x: opt.x, y: opt.y, anchorTop: opt.anchorTop, setCell, onClose: () => setOpt(null) })}
     </div>

@@ -4,7 +4,7 @@ import { blankDrawing, parseDrawing } from '@amadeus-shared/excalidraw/format'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { serializeDb, type DbFile } from '@amadeus-shared/db/schema'
 
-vi.mock('../amadeus/store/pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { subscribe: () => () => {} } }))
+vi.mock('../amadeus/store/pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { getState: () => ({ vaultRoot: null }), subscribe: () => () => {} } }))
 vi.mock('../amadeus/store/automationKick', () => ({ kickAutomation: () => {} }))
 const state = vi.hoisted(() => ({ bridge: null as any }))
 vi.mock('../amadeus/api', () => ({ amadeus: new Proxy({}, { get: (_t, key) => state.bridge?.[key] }) }))

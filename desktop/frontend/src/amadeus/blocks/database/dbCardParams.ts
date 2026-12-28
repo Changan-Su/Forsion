@@ -98,12 +98,13 @@ export const sameView = (draft: DbView, views: readonly DbView[]): DbView | unde
   return views.find((v) => viewKey(v) === k)
 }
 
-/** 出页签的视图:表单是用来填的、组合视图要接别的来源,都不在卡里出。 */
-export const cardViews = (views: readonly DbView[]): DbView[] => views.filter((v) => v.type !== 'form' && v.type !== 'combined')
+/** 出页签的视图:组合视图要接别的来源,不在卡里出。没存的条件只有表格、图表、日历、看板几种样子,不会和表单视图对上。 */
+export const cardViews = (views: readonly DbView[]): DbView[] => views.filter((v) => v.type !== 'combined')
 
 /** 这些条件现在还用得了吗。列没了、或列改了类型让条件失效时,applyFilters 会把那条条件丢掉 = 显示全部行,所以要先拦。
- *  回:column = 列没了;condition = 列在,条件不适用;null = 都好。 */
+ *  回:column = 列没了;condition = 列在,条件不适用;null = 都好。问卷画的是题目,不受条件影响。 */
 export function staleCondition(view: DbView, db: DbFile, kindOf: (id: string) => ColumnType | null): { kind: 'column' } | { kind: 'condition'; name: string } | null {
+  if (view.type === 'form') return null
   const has = (id: string | undefined): boolean => !id || db.columns.some((c) => c.id === id)
   if (!(view.filters ?? []).every((f) => has(f.colId)) || !sortsOf(view).every((s) => has(s.colId)) || !has(view.groupBy) || !has(view.dateCol)) return { kind: 'column' }
   for (const f of view.filters ?? []) {

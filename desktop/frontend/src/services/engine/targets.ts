@@ -33,7 +33,7 @@
 import type { ModelsResponse, SessionRecord, StoredDesktopConfig, TanguDesktopConfig } from '../../types'
 import { create } from 'zustand'
 import { CALENDAR_SETTINGS_ENDPOINT, SETTINGS_ACCOUNT_HEADER } from '../../../../../tangu-agent/src/contracts/forsionAccount'
-import { forsionAccountId } from '../../../../shared/forsionAccount'
+import { forsionAccountId, forsionTokenUserId } from '../../../../shared/forsionAccount'
 import { authFetch } from '../http'
 import { memberEngineRefuses, memberRefusal } from './memberRoutes'
 import { currentPlatform } from '../platform'
@@ -350,6 +350,16 @@ export function accountStorageId(): string | null {
   if (accountIdMemo?.input !== input) accountIdMemo = { input, id: forsionAccountId(api, token) }
   return accountIdMemo.id
 }
+/** 网页和手机上判断登录的是否还是同一个人。服务器地址可能晚于令牌到达，同一个人重新登录也会换令牌，两者都不算换人。 */
+export function watchCloudLogin(): () => boolean {
+  const token = host?.cfg().token ?? ''
+  const user = forsionTokenUserId(token)
+  return () => {
+    const next = host?.cfg().token ?? ''
+    return next === token || (user !== null && forsionTokenUserId(next) === user)
+  }
+}
+
 const accountStorageListeners = new Set<() => void>()
 export function onAccountStorageChanged(listener: () => void): () => void {
   accountStorageListeners.add(listener)

@@ -2,7 +2,7 @@
  * 消息末尾的两种围栏 —— 助手在回复里写:
  *   ```forsion-suggest  一行一条「用户原话」建议 → 渲染成一排可点芯片(点了=用户把这句话发出去);
  *   ```forsion-task     一张自包含任务卡(title/tldr/track 头部 + `---` + prompt 任务书)→ 渲染成卡片,
- *                        落点:开个子会话 / 在这里做 / 交给 Muse / 忽略(2026-09-10 对标 Claude Code 的 spawn_task;10-17 起 7 天有效、
+ *                        落点:开始(开个子会话)/ 在这里做 / 交给 Muse / 忽略(右上角 ✕)(2026-09-10 对标 Claude Code 的 spawn_task;10-17 起 7 天有效、
  *                        `id:` + 后续 `withdraw: <id>` 撤回、`ask: true` 先问卡)。
  *   ```forsion-approval 一条待审批引用(`{"id":"…"}`,引擎在 ask 档排队时写进收件箱消息,2026-09-11)→ 渲染成审批卡;
  *                        卡上的工具/预览/理由按 id 从 pending_approvals 读,**正文里的字一个不信**(见 InboxBody)。
@@ -23,6 +23,8 @@
  * 故:① 只认「不在任何围栏里」时开的 forsion-suggest / forsion-task 栏;② 反引号与波浪线两种围栏都要认,
  * 收口必须**同一种字符**且反引号数 ≥ 开栏数;③ 缩进 ≤3 空格(4 空格是缩进代码块)。
  */
+
+import type { ThinkingLevel } from './clientTypes.js'
 
 /** 开/收栏行:≤3 空格缩进 + ≥3 个同种字符(` 或 ~)+ info 串。反引号围栏的 info 里不能有反引号(CommonMark)。 */
 const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*\r?$/
@@ -50,13 +52,15 @@ const CREATION_NAME_MAX = 100
 const CREATION_PATH_MAX = 500
 /** 审批 id 只认引擎生成的形态(uuid / 短 id);别的一律当写坏还回正文。 */
 const APPROVAL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
-/** 任务卡 `model:`(模型 id 或名字的一部分,如 `codex/gpt-6-luna`、`Kimi K3`):短、单行、只认 id / 名字里会出现的字符;
+/** 任务卡 `model:`(模型 id 或名字的一部分,如 `codex/gpt-6-luna`、`Kimi K3`):短、单行、不含尖括号、引号这类 id / 名字里不会出现的字符;
  *  写坏了只丢这个键(卡照出,子会话照会话缺省模型开)。引擎那边还会按模型目录再认一遍。 */
-const MODEL_RE = /^[A-Za-z0-9][\w ./:@+-]{0,79}$/
+const MODEL_RE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _./:@+()·-]{0,119}$/u
 const MAX_APPROVALS = 2
+/** 任务卡 `thinking:`(思考档):只认档名,写坏了只丢这个键。`light` 是界面上的叫法,存值是 low。 */
+const THINKING_WORDS: Record<string, ThinkingLevel> = { off: 'off', minimal: 'minimal', low: 'low', light: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', 'x-high': 'xhigh', max: 'max' }
 
 /** 任务卡:title 必填;prompt = 自包含任务书(新会话不共享上下文,路径/症状/文件都得写死在里面);
- *  track=true 表示「不必马上做 / 要持续跟进」→ 卡片主按钮变「交给 Muse 追踪」。 */
+ *  track=true 表示「不必马上做 / 要持续跟进」→ 卡片主按钮变「交给 Muse」。 */
 export interface TaskCard {
   title: string
   tldr?: string
@@ -68,8 +72,10 @@ export interface TaskCard {
   id?: string
   /** 开子会话时交给哪个 Agent(模型写 `agent: coding`;引擎认得这个 slug 才用)。 */
   agent?: string
-  /** 开子会话时用哪个模型(模型写 `model: kimi-k3`;id 或名字的一部分,引擎按模型目录认,11-08)。 */
+  /** 开子会话 / 新会话时用哪个模型(模型写 `model: kimi-k3`;id 或名字的一部分,只有引擎按模型目录认)。 */
   model?: string
+  /** 开子会话 / 新会话时用哪个思考档(模型写 `thinking: low`);不写 = 跟当前会话。 */
+  thinking?: ThinkingLevel
   /** 先问卡(`ask: true`):用户点名的事、但该另开会话 —— 按钮只有「新会话 / 在这里做」,选之前什么都不开始。 */
   ask?: boolean
   /** 撤回标记(只有 `withdraw: <id>` + 可选 `reason:` 的围栏):不画卡,让同会话里那张 id 的卡变成「已撤回」。 */
@@ -143,6 +149,7 @@ export function parseTaskCard(lines: string[], opts?: { todo?: boolean }): TaskC
   let id = ''
   let agent = ''
   let model = ''
+  let thinking: ThinkingLevel | undefined
   let skill = ''
   let ask = false
   let withdraw = ''
@@ -158,6 +165,7 @@ export function parseTaskCard(lines: string[], opts?: { todo?: boolean }): TaskC
     else if (k === 'id') id = m[2]
     else if (k === 'agent') agent = m[2]
     else if (k === 'model') model = m[2]
+    else if (k === 'thinking' || k === 'thinking_level') thinking = Object.hasOwn(THINKING_WORDS, m[2].toLowerCase()) ? THINKING_WORDS[m[2].toLowerCase()] : undefined
     else if (k === 'skill') skill = m[2]
     else if (k === 'ask') ask = /^(true|yes|1)$/i.test(m[2])
     else if (k === 'withdraw') withdraw = m[2]
@@ -178,7 +186,7 @@ export function parseTaskCard(lines: string[], opts?: { todo?: boolean }): TaskC
   title = title.trim().slice(0, TITLE_MAX)
   if (!title || !prompt) return null
   // todo id 与审批 id 同一形态约束;不合法只丢这个键(卡照出,只是不回写 TODO)。
-  return { title, ...(tldr ? { tldr: tldr.slice(0, TLDR_MAX) } : {}), ...(track ? { track: true } : {}), ...(opts?.todo && APPROVAL_ID_RE.test(todo) ? { todo } : {}), ...(APPROVAL_ID_RE.test(agent) ? { agent } : {}), ...(MODEL_RE.test(model) ? { model } : {}), ...(APPROVAL_ID_RE.test(id) ? { id } : {}), ...(ask ? { ask: true } : {}), ...(skilled ? { skill, brief: brief.slice(0, PROMPT_MAX) } : {}), prompt }
+  return { title, ...(tldr ? { tldr: tldr.slice(0, TLDR_MAX) } : {}), ...(track ? { track: true } : {}), ...(opts?.todo && APPROVAL_ID_RE.test(todo) ? { todo } : {}), ...(APPROVAL_ID_RE.test(agent) ? { agent } : {}), ...(MODEL_RE.test(model) ? { model } : {}), ...(thinking ? { thinking } : {}), ...(APPROVAL_ID_RE.test(id) ? { id } : {}), ...(ask ? { ask: true } : {}), ...(skilled ? { skill, brief: brief.slice(0, PROMPT_MAX) } : {}), prompt }
 }
 
 /** 围栏正文 → 作品卡:只认 `key: value` 行(name 必填,path 可选,未知键忽略);写坏的 → null(整块还回正文)。 */
