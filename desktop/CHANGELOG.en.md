@@ -4,6 +4,7 @@
 
 - **See how long a video has been filming** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
 - **A database file that can’t be read is no longer overwritten** — If the file can’t be read for a moment just before saving, Forsion no longer writes over it. Your edits are kept and retried, then saved together with changes made elsewhere once the file can be read. If they still aren’t saved after 3 seconds, a notice above the table says so, with a Retry button.
+- **Editing a database on your phone no longer overwrites other changes** — Before saving a database in a vault on your phone, Forsion checks whether a plugin or another window has changed the file. If it has, both sets of changes are kept instead of one replacing the other. Plugins can now edit databases in phone vaults too.
 
 ## 2.15.17 (2026-12-27)
 

@@ -807,16 +807,26 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     ...(amadeus?.docId ? { documentId: (p: string) => docCall(() => amadeus.docId!(p)) } : {}),
     ...(amadeus?.docVersions ? { listVersions: (p: string) => docCall(() => amadeus.docVersions!(p)) } : {}),
     ...(amadeus?.docReadVersion ? { readVersion: (p: string, id: string) => docCall(() => amadeus.docReadVersion!(p, id)) } : {}),
-    // 多维表比对交换写口(2026-09-02):与 dbStore 同一条 db:write-cas 路。写成功后让渲染端已加载的
-    // 那份热重载(否则表格要等 VaultWatcher 一拍),并踢一下引擎(让盯这张表的 db_changed 规则 ~2s 内看到)。
-    // ⚠️活性判两处:入口一次挡住「已禁用还来调」,`isLive` 闭包挡住「调用中途被禁用」——
-    // readDatabase / 冲突重读 / 等写各是一次 await,只判入口的话吊销后的插件照样能落盘(codex 二轮 high)。
     mutateDb: async (p, fn) => {
       if (!ok()) return { ok: false, error: 'plugin disabled' }
       const personal = p === HUMAN_CAL
       const caps = usePluginStore.getState().plugins.find((plugin) => plugin.id === pluginId)?.capabilities
       if (personal && !(caps?.includes('calendar') && caps.includes('databases'))) return { ok: false, error: 'personal calendar requires calendar and databases capabilities' }
-      const r = personal ? await mutateHumanCalendar(fn, () => alive) : await mutateDbCas(amadeus, p, fn, MUTATE_DB_RETRIES, () => alive)
+      // 手机切库时代理对象不变。首次挂载前库根为空，挂载后按库根和在线账号核对。
+      const initial = usePageStore.getState()
+      let root = initial.vaultRoot
+      let account = initial.onlineVault?.account
+      const sameVault = () => {
+        const current = usePageStore.getState()
+        if (root === null) {
+          root = current.vaultRoot
+          account = current.onlineVault?.account
+        }
+        return root === current.vaultRoot && account === current.onlineVault?.account
+      }
+      const r = personal
+        ? await mutateHumanCalendar(fn, () => alive)
+        : await mutateDbCas(amadeus, p, fn, MUTATE_DB_RETRIES, () => alive, sameVault)
       if (r.ok) {
         void useDbStore.getState().reloadByPath(personal ? HUMAN_CAL : normalizeVaultRel(p)).catch(() => {})
         kickAutomation()
