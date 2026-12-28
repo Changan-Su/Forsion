@@ -221,7 +221,7 @@ describe('样例运行器', () => {
     let from = ''
     const fake = fakeSandbox(home)
     await runner(home, fake, { copy: async (src, to) => { from = src.dir; await copy(src, to) } }).r.run(req)
-    expect(from).toBe(join(realpathSync(join(home, 'plugins')), 'flashcards-next'))
+    expect(from).toBe(join(realpathSync.native(join(home, 'plugins')), 'flashcards-next'))
     expect(JSON.parse(readFileSync(join(from, 'manifest.json'), 'utf8')).id).toBe('flashcards-next')
   })
 

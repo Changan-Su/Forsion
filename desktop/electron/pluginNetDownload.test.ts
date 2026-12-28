@@ -278,6 +278,17 @@ describe('④ stays inside the vault', () => {
     expect(transport).not.toHaveBeenCalled()
   })
 
+  it('rejects a file in the Windows parent chain even when the leaf lookup reports ENOENT', async () => {
+    const transport = vi.fn(fake(() => ({})))
+    const { get } = setup(transport, { platform: 'win32' })
+    const lookup = vi.spyOn(fs, 'lstat').mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
+    try {
+      expect(await get('note.md/new/x')).toMatchObject({ ok: false, code: 'net_bad_request' })
+    } finally { lookup.mockRestore() }
+    expect(transport).not.toHaveBeenCalled()
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+  })
+
   it('rejects invalid Windows file and folder names before connecting or creating folders', async () => {
     const transport = vi.fn(fake(() => ({})))
     const { get } = setup(transport, { platform: 'win32' })
