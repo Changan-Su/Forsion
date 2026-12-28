@@ -1,7 +1,7 @@
 /**
  * A local stand-in for an E2B-compatible sandbox service: the control plane, and envd's commands (Connect streaming
  * JSON) and files. Commands really run, each sandbox in its own directory; the absolute paths a sandbox has
- * (/workspace, /pkgs, /mnt) are mapped into it. This is NOT an isolation boundary: only feed it code you trust.
+ * (/workspace, /work, /pkgs, /mnt, /opt/account-sandbox) are mapped into it. This is NOT an isolation boundary: only feed it code you trust.
  *
  * Checked against the official SDK by scripts/remote-sandbox-trial.mjs --fake.
  * `behaviour` switches faults on; `requests` records what arrived, with headers and bodies.
@@ -14,7 +14,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 
-const MAPPED = /(\/tmp\/\.tangu-sandbox|\/workspace|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
+const MAPPED = /(\/tmp\/\.tangu-sandbox|\/opt\/account-sandbox|\/workspace|\/work|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
 const ONLINE_ONLY = /'probe'/;
 
 export async function startFakeE2b(options = {}) {
@@ -46,9 +46,13 @@ export async function startFakeE2b(options = {}) {
   await new Promise((resolve) => internet.listen(0, '127.0.0.1', resolve));
   const target = `127.0.0.1:${internet.address().port}`;
 
-  const map = (root, value) => value.replace(MAPPED, (found) => path.join(root, found === '/tmp/.tangu-sandbox' ? 'a' : found.slice(1)));
+  // Commands here run on the developer's machine: `sudo` must never reach the real one.
+  const bin = await mkdtemp('/tmp/fe2b-bin-');
+  await writeFile(path.join(bin, 'sudo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+  const map = (root, value) => value.replace(MAPPED, (found) => path.join(root, found === '/tmp/.tangu-sandbox' ? 'a' : found === '/opt/account-sandbox' ? 's' : found.slice(1)));
   const publicView = (box) => ({ sandboxID: box.id, templateID: box.templateID, alias: box.templateID, clientID: 'fake', envdVersion: '0.5.7', domain: null,
-    envdAccessToken: box.token, metadata: box.metadata, state: box.state, cpuCount: behaviour.cpuCount, memoryMB: behaviour.memoryMB,
+    envdAccessToken: box.token, ...(box.trafficToken ? { trafficAccessToken: box.trafficToken } : {}), metadata: box.metadata, state: box.state, cpuCount: behaviour.cpuCount, memoryMB: behaviour.memoryMB,
     startedAt: new Date(box.startedAt).toISOString(), endAt: new Date(box.endAt).toISOString() });
   const lifetime = (box, seconds) => {
     clearTimeout(box.timer);
@@ -78,7 +82,8 @@ export async function startFakeE2b(options = {}) {
       const id = `fake${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const root = await mkdtemp('/tmp/fe2b-'); // short: Unix socket paths are limited to about 100 characters
       const box = { id, root, templateID: input.templateID, metadata: input.metadata ?? {}, token: `tok_${randomUUID()}`, state: 'running', startedAt: Date.now(),
-        online: input.allow_internet_access !== false || behaviour.ignoreOffline, children: new Set() };
+        online: input.allow_internet_access !== false || behaviour.ignoreOffline, children: new Set(),
+        trafficToken: input.network?.allowPublicTraffic === false ? `traffic_${randomUUID()}` : null };
       sandboxes.set(id, box);
       lifetime(box, input.timeout ?? 15);
       if (behaviour.loseCreateAnswer) return res.destroy();
@@ -104,6 +109,7 @@ export async function startFakeE2b(options = {}) {
   async function envd(req, res, url, body, box) {
     if (!box || box.state !== 'running') return json(res, 502, { code: 502, message: 'The sandbox was not found', sandboxId: req.headers['e2b-sandbox-id'] });
     if (req.headers['x-access-token'] !== box.token) return json(res, 401, { code: 401, message: 'invalid access token' });
+    if (box.trafficToken && req.headers['e2b-traffic-access-token'] !== box.trafficToken) return json(res, 403, { code: 403, message: 'public traffic is not allowed' });
     if (url.pathname === '/health') { res.writeHead(204); return res.end(); }
     if (url.pathname === '/files') {
       const file = map(box.root, url.searchParams.get('path'));
@@ -139,7 +145,7 @@ export async function startFakeE2b(options = {}) {
       }
       if (ONLINE_ONLY.test(command)) command = `${command.slice(0, command.indexOf("'probe'"))}'probe' '${box.online ? target : '127.0.0.1:1'}'`;
       const child = spawn('/bin/bash', ['-c', map(box.root, command)], { cwd: input.process.cwd ? map(box.root, input.process.cwd) : box.root, detached: true,
-        env: { PATH: process.env.PATH, HOME: box.root, ...(input.process.envs ?? {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: box.root, ...(input.process.envs ?? {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
       box.children.add(child); children.add(child);
       send({ start: { pid: child.pid } });
       for (const stream of ['stdout', 'stderr']) child[stream].on('data', (data) => { if (!res.destroyed) send({ data: { [stream]: data.toString('base64') } }); });
@@ -175,6 +181,7 @@ export async function startFakeE2b(options = {}) {
     async stop() {
       for (const box of [...sandboxes.values()]) await end(box, 'stopped');
       server.closeAllConnections(); internet.close();
+      await rm(bin, { recursive: true, force: true });
       await new Promise((resolve) => server.close(resolve));
     },
   };

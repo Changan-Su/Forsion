@@ -1,0 +1,487 @@
+/**
+ * An account's sandbox: opening, saving, restoring and closing, against a local sandbox service that really runs the
+ * commands and an in-memory host. Everything goes through the real client, the real helper and real files.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+// @ts-expect-error plain JS helper shared with scripts
+import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
+import { AccountMachine, AccountSandboxError, type Times } from '../src/accountSandbox/machine.js';
+import { localFiles } from '../src/accountSandbox/localFiles.js';
+import { fileStateStore } from '../src/accountSandbox/stateStore.js';
+import { digestOf, ManifestError, parseManifest } from '../src/accountSandbox/manifest.js';
+import { createHttpHost, hostFromEnv, HOST_TOKEN_ENV, HOST_URL_ENV } from '../src/accountSandbox/host.js';
+import { AccountBox } from '../src/accountSandbox/box.js';
+import { memoryHost, newUser, startObjects, type MemoryHost, type Objects } from './helpers/accountSandboxHost.js';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+// A sandbox is always Linux; the local service needs bash.
+const suite = describe.skipIf(process.platform === 'win32');
+
+let fake: any, storage: Objects, cloud: MemoryHost, root: string;
+beforeAll(async () => { fake = await startFakeE2b(); storage = await startObjects(); });
+afterAll(async () => { await fake?.stop(); await storage?.stop(); });
+beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'acct-')); cloud = memoryHost(fake, storage); Object.assign(storage.state, { failPuts: 0, failGets: 0, corruptGets: false, puts: 0, gets: 0 }); });
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+const home = (user: string) => path.join(root, user);
+const clock = { offset: 0 };
+beforeEach(() => { clock.offset = 0; });
+function machine(user: string, over: { times?: Partial<Times>; onLimit?: () => void; connect?: (m: any) => AccountBox } = {}) {
+  return new AccountMachine({ user, host: cloud.host, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), now: () => Date.now() + clock.offset,
+    local: localFiles([{ dir: path.join(home(user), 'workspace'), to: '' }, { dir: path.join(home(user), 'uploads'), to: 'uploads' }]), times: { pollMs: 5, waitMs: 500, ...over.times }, onLimit: over.onLimit, connect: over.connect });
+}
+const local = (user: string, files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) { const f = path.join(home(user), name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); } };
+const boxRoot = (user: string): string => fake.sandboxes.get(cloud.account(user).box!.id).root;
+const work = (user: string, ...p: string[]): string => path.join(boxRoot(user), 'work', ...p);
+/** What a command in the sandbox would do. */
+const edit = (m: AccountMachine, change: () => void) => m.use(async () => { change(); }, { changes: true });
+const failure = async (p: Promise<unknown>): Promise<any> => { try { await p; } catch (e) { return e; } throw new Error('expected it to fail'); };
+
+suite('opening and saving', () => {
+  it('fills the sandbox from this machine once, saves that as revision 1, and brings everything back later', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/notes/a.txt': 'one', 'workspace/run.sh': 'echo', 'uploads/s1/photo.png': 'png' });
+    await m.ensureOpen();
+    expect(cloud.saved(user)).toEqual({ 'notes/a.txt': 'one', 'run.sh': 'echo', 'uploads/s1/photo.png': 'png' });
+    expect(cloud.account(user).latest).toBe(1);
+    await edit(m, () => {
+      writeFileSync(work(user, 'notes/a.txt'), 'two'); chmodSync(work(user, 'run.sh'), 0o755); mkdirSync(work(user, 'empty'));
+      symlinkSync('notes/a.txt', work(user, 'link')); writeFileSync(work(user, '名字 with "quotes"\nand a line.txt'), 'odd'); rmSync(work(user, 'uploads'), { recursive: true });
+      writeFileSync(work(user, 'copy.txt'), 'two');
+    });
+    expect(m.view().unsavedSince).not.toBeNull();
+    expect(await m.close('idle')).toBe(true);
+    expect(cloud.account(user).box).toBeNull();
+    const again = machine(user);
+    await again.ensureOpen();
+    expect(cloud.account(user).latest).toBe(2);
+    expect(readFileSync(work(user, 'link'), 'utf8')).toBe('two');
+    expect(readFileSync(work(user, '名字 with "quotes"\nand a line.txt'), 'utf8')).toBe('odd');
+    expect(cloud.saved(user)).toEqual({ 'notes/a.txt': 'two', 'copy.txt': 'two', 'run.sh': 'echo', empty: '/', link: '-> notes/a.txt', '名字 with "quotes"\nand a line.txt': 'odd' });
+    const { mode } = (await import('node:fs')).statSync(work(user, 'run.sh'));
+    expect(mode & 0o111).toBe(0o111);
+    expect(existsSync(work(user, 'uploads'))).toBe(false);
+    expect(readFileSync(path.join(home(user), 'workspace/notes/a.txt'), 'utf8')).toBe('one'); // never written here
+    // Nothing changed: no new revision
+    await again.use(async () => {}, { changes: true });
+    await again.save('task');
+    expect(cloud.account(user).latest).toBe(2);
+    expect(again.saved).toBe(true);
+    await again.close('idle');
+  });
+
+  it('leaves out what can be installed again, only when it is certain, and says so', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => {
+      const put = (p: string, text = 'x') => { mkdirSync(path.dirname(work(user, p)), { recursive: true }); writeFileSync(work(user, p), text); };
+      put('app/package.json'); put('app/node_modules/dep/index.js'); put('lonely/node_modules/mine.js'); put('env/pyvenv.cfg'); put('env/bin/python');
+      put('src/__pycache__/a.pyc'); put('target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\n'); put('fake/CACHEDIR.TAG', 'not one'); put('dist/out.js'); put('.git/HEAD', 'ref');
+    });
+    await m.save('task');
+    expect(Object.keys(cloud.saved(user)).sort()).toEqual(['.git/HEAD', 'app/package.json', 'dist/out.js', 'fake/CACHEDIR.TAG', 'lonely/node_modules/mine.js', 'src']);
+    expect(m.saved).toBe(true);
+    await m.close('idle'); await m.ensureOpen(); // and such a list can be restored
+    expect(cloud.account(user).box).not.toBeNull();
+    await m.close('idle');
+  });
+
+  it('two accounts never see each other, and a command in one does not reach the other', async () => {
+    const a = newUser(), b = newUser(), ma = machine(a), mb = machine(b);
+    local(a, { 'workspace/secret.txt': 'of a' }); local(b, { 'workspace/secret.txt': 'of b' });
+    await Promise.all([ma.ensureOpen(), mb.ensureOpen()]);
+    expect(cloud.account(a).box!.id).not.toBe(cloud.account(b).box!.id);
+    await edit(ma, () => writeFileSync(work(a, 'only-a'), '1'));
+    await Promise.all([ma.save('task'), mb.save('task')]);
+    expect(cloud.saved(a)).toEqual({ 'secret.txt': 'of a', 'only-a': '1' });
+    expect(cloud.saved(b)).toEqual({ 'secret.txt': 'of b' });
+    await Promise.all([ma.close('idle'), mb.close('idle')]);
+  });
+
+  it('needs the token for inbound traffic on every request', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    const box = fake.sandboxes.get(cloud.account(user).box!.id);
+    const bare = new AccountBox({ sandboxId: box.id, domain: fake.domain, accessToken: box.token, trafficToken: '', sandboxUrl: fake.sandboxUrl });
+    expect((await failure(bare.check())).message).toContain('403');
+    await m.close('idle');
+  });
+});
+
+suite('nothing is lost silently', () => {
+  it('a folder that cannot be read fails the whole save; the old revision stays', async () => {
+    if (process.getuid?.() === 0) return;
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/keep/a': '1', 'workspace/b': '2' });
+    await m.ensureOpen();
+    await edit(m, () => { writeFileSync(work(user, 'b'), 'changed'); chmodSync(work(user, 'keep'), 0); });
+    try {
+      expect((await failure(m.save('task'))).message).toContain('unreadable folder');
+      expect(cloud.saved(user)).toEqual({ 'keep/a': '1', b: '2' });
+      expect(m.saved).toBe(false);
+      expect(m.view()).toMatchObject({ failure: { message: expect.stringContaining('unreadable folder') }, unsavedSince: expect.any(String) });
+      expect(await m.close('idle')).toBe(false); // and it stays open
+    } finally { chmodSync(work(user, 'keep'), 0o755); }
+    await m.save('task');
+    expect(cloud.saved(user)).toEqual({ 'keep/a': '1', b: 'changed' });
+    expect(m.saved).toBe(true);
+    await m.close('idle');
+  });
+
+  it.each(['the work folder was swapped for an empty one', 'the record of the work folder is gone'])('%s: nothing is saved', async (how) => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': '1' });
+    await m.ensureOpen();
+    await edit(m, () => { if (how.includes('empty')) { renameSync(work(user), `${work(user)}-moved`); mkdirSync(work(user)); } else rmSync(path.join(boxRoot(user), 's/mark.json')); });
+    await failure(m.save('task'));
+    expect(cloud.account(user).latest).toBe(1);
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+    expect(m.saved).toBe(false);
+    fake.sandboxes.clear();
+  });
+
+  it('files that cannot be included are named, and the save does not count as complete', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    const { execFileSync } = await import('node:child_process');
+    await edit(m, () => { writeFileSync(work(user, 'good'), '1'); execFileSync('mkfifo', [work(user, 'pipe')]); execFileSync('truncate', ['-s', String(201 * 1024 * 1024), work(user, 'huge.bin')]); });
+    await m.save('task');
+    expect(cloud.saved(user)).toEqual({ good: '1' });
+    expect(m.saved).toBe(false);
+    expect(m.view().leftOut).toEqual([{ path: 'huge.bin', why: 'too large' }, { path: 'pipe', why: 'special' }]);
+    expect(await m.close('idle')).toBe(true); // they never fit: waiting would not help
+  });
+
+  it('uploads fail: the old revision stays, the view says so, and the next save repairs it', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), 'new'));
+    storage.state.failPuts = 1000;
+    await failure(m.save('task'));
+    expect(cloud.saved(user)).toEqual({});
+    expect(m.view().failure).not.toBeNull();
+    expect(m.saved).toBe(false);
+    storage.state.failPuts = 0;
+    await m.save('task');
+    expect(cloud.saved(user)).toEqual({ a: 'new' });
+    expect(m.view().failure).toBeNull();
+    await m.close('idle');
+  });
+
+  it('the storage lost a file the helper believes was sent: it is read and sent again', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': 'first' });
+    await m.ensureOpen();
+    for (const k of [...storage.objects.keys()]) if (k.startsWith(user)) storage.objects.delete(k);
+    await edit(m, () => writeFileSync(work(user, 'b'), 'second'));
+    await m.save('task');
+    expect(cloud.saved(user)).toEqual({ a: 'first', b: 'second' });
+    await m.close('idle');
+  });
+
+  it('the answers to a commit are lost: it is asked again, and counted once', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.state.loseCommitAnswers = 2;
+    await m.save('task');
+    expect([cloud.account(user).latest, m.view().revision, m.saved]).toEqual([2, 2, true]);
+    // Never answered at all: unknown, so not "saved"; the next save finds out first instead of running into a conflict
+    await edit(m, () => writeFileSync(work(user, 'a'), '2'));
+    cloud.state.loseCommitAnswers = 4;
+    await failure(m.save('task'));
+    expect([cloud.account(user).latest, m.view().revision, m.saved]).toEqual([3, 2, false]);
+    await edit(m, () => writeFileSync(work(user, 'a'), '3'));
+    await m.save('task');
+    expect([cloud.account(user).latest, m.view().revision, m.saved]).toEqual([4, 4, true]);
+    expect(cloud.saved(user)).toEqual({ a: '3' });
+    await m.close('idle');
+  });
+
+  it('what is sent is what was hashed, even when files keep changing during a save', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await m.use(async (box) => { await box.sandbox.run(`(for i in $(seq 1 400); do for f in a b c; do echo "$i $RANDOM" >> '/work/'$f; done; done) >/dev/null 2>&1 &`, { cwd: '/work', timeoutMs: 10_000 }); }, { changes: true });
+    for (let i = 0; i < 4; i++) await m.save('task');
+    const { createHash } = await import('node:crypto');
+    for (const [, man] of cloud.account(user).revisions) for (const e of man.entries) if (e.kind === 'f') {
+      const data = storage.objects.get(`${user}/${e.sha256}-${e.md5}-${e.size}`)!;
+      expect(createHash('sha256').update(data).digest('hex')).toBe(e.sha256);
+    }
+    await m.close('idle').catch(() => {});
+    fake.sandboxes.clear();
+  });
+});
+
+suite('restoring', () => {
+  const prepared = async (): Promise<string> => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': '1', 'workspace/b': '2' });
+    await m.ensureOpen(); await m.close('idle');
+    return user;
+  };
+
+  it('a download that fails for a moment is repeated; one that keeps failing opens nothing', async () => {
+    const user = await prepared(), m = machine(user);
+    storage.state.failGets = 2;
+    await m.ensureOpen();
+    expect(readFileSync(work(user, 'b'), 'utf8')).toBe('2');
+    await m.close('idle');
+    storage.state.failGets = 10_000;
+    const e = await failure(m.ensureOpen());
+    expect(e).toBeInstanceOf(AccountSandboxError);
+    expect([e.problem, m.view().phase, cloud.account(user).box]).toEqual(['open-failed', 'closed', null]);
+    expect(cloud.state.calls.filter((c) => c === 'restored').length).toBe(2);
+    storage.state.failGets = 0;
+    await m.ensureOpen(); await m.close('idle');
+    expect(cloud.saved(user)).toEqual({ a: '1', b: '2' });
+  });
+
+  it('contents that do not match are never accepted', async () => {
+    const user = await prepared(), m = machine(user);
+    storage.state.corruptGets = true;
+    expect((await failure(m.ensureOpen())).problem).toBe('open-failed');
+    expect(cloud.account(user).latest).toBe(1);
+    storage.state.corruptGets = false;
+    await m.ensureOpen(); await m.close('idle');
+  });
+
+  it('the engine died while the files were coming back: that sandbox is replaced, never saved', async () => {
+    const user = await prepared();
+    const first = machine(user, { connect: (m) => { const box = new AccountBox(m); box.place = async () => { throw new Error('killed here'); }; return box; } });
+    const close = cloud.host.close;
+    cloud.host.close = async () => { throw new Error('dead engines close nothing'); };
+    await failure(first.ensureOpen());
+    cloud.host.close = close;
+    const left = cloud.account(user).box!.id;
+    expect(cloud.account(user).restored).toBeNull();
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(cloud.account(user).box!.id).not.toBe(left);
+    expect(fake.sandboxes.has(left)).toBe(false);
+    expect([cloud.account(user).latest, readFileSync(work(user, 'a'), 'utf8')]).toEqual([1, '1']);
+    await next.close('idle');
+  });
+});
+
+suite('engines come and go', () => {
+  it('the next engine finds the same sandbox, saves it first, and the old one can no longer save', async () => {
+    const user = newUser(), old = machine(user);
+    await old.ensureOpen();
+    await edit(old, () => writeFileSync(work(user, 'a'), 'not saved yet'));
+    const id = cloud.account(user).box!.id;
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(cloud.account(user).box!.id).toBe(id);
+    expect(cloud.saved(user)).toEqual({ a: 'not saved yet' });
+    expect(next.view().lost).toBeNull();
+    const e = await failure(old.save('task'));
+    expect(e.problem).toBe('lost');
+    expect(old.view()).toMatchObject({ phase: 'closed', lost: null }); // the files are with the newer engine
+    expect(cloud.account(user).latest).toBe(2);
+    await next.close('idle');
+  });
+
+  it('a running sandbox that cannot be reached for a moment is left alone, with its work', async () => {
+    const user = newUser(), first = machine(user);
+    await first.ensureOpen();
+    await edit(first, () => writeFileSync(work(user, 'a'), 'precious'));
+    const blocked = machine(user, { connect: (m) => { const box = new AccountBox(m); box.install = async () => { throw new Error('network'); }; return box; } });
+    expect((await failure(blocked.ensureOpen())).problem).toBe('unknown');
+    expect(fake.sandboxes.has(cloud.account(user).box!.id)).toBe(true);
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(cloud.saved(user)).toEqual({ a: 'precious' });
+    await next.close('idle');
+  });
+
+  it('the sandbox is gone with unsaved work: the view says since when, also after a restart, and the saved files come back', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': 'saved' });
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), 'lost'));
+    fake.sandboxes.delete(cloud.account(user).box!.id);
+    await failure(m.use((box) => box.check(), { changes: false }));
+    expect(m.view()).toMatchObject({ phase: 'closed', unsavedSince: null, lost: { since: expect.any(String), savedAt: expect.any(String) } });
+    const next = machine(user);
+    expect(next.view().lost).not.toBeNull();
+    await next.ensureOpen();
+    expect(readFileSync(work(user, 'a'), 'utf8')).toBe('saved');
+    await next.close('idle');
+  });
+
+  it('ended while no engine was running: the next one knows there was unsaved work', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), 'x'));
+    fake.sandboxes.delete(cloud.account(user).box!.id);
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(next.view().lost).not.toBeNull();
+    await next.close('idle');
+  });
+
+  it('the first copy was interrupted: it is done again from the start', async () => {
+    const user = newUser();
+    local(user, { 'workspace/a': '1', 'workspace/b': '2', 'workspace/c': '3' });
+    let puts = 0;
+    const cut = machine(user, { connect: (m) => { const box = new AccountBox(m), put = box.put.bind(box); box.put = async (...a) => { if (++puts > 1) throw new Error('killed'); return put(...a); }; return box; } });
+    const close = cloud.host.close; cloud.host.close = async () => { throw new Error('dead'); };
+    await failure(cut.ensureOpen());
+    expect(cloud.account(user).latest).toBe(0);
+    cloud.host.close = close;
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(cloud.saved(user)).toEqual({ a: '1', b: '2', c: '3' });
+    await next.close('idle');
+  });
+
+  it('files changed here while the account had no sandbox go into a folder of their own', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': '1', 'workspace/same': 's' });
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), 'in the sandbox'));
+    await m.close('idle');
+    local(user, { 'workspace/a': 'changed here', 'uploads/s/new': 'n' });
+    utimesSync(path.join(home(user), 'workspace/a'), new Date(), new Date(Date.now() + 5000));
+    cloud.account(user).enrollment = 2;
+    await m.ensureOpen();
+    const day = new Date().toISOString().slice(0, 10);
+    const expected = { a: 'in the sandbox', same: 's', [`Files changed while it was off ${day}/a`]: 'changed here', [`Files changed while it was off ${day}/uploads/s/new`]: 'n' };
+    expect(cloud.saved(user)).toEqual(expected);
+    await m.close('idle'); await m.ensureOpen(); await m.close('idle');
+    expect(cloud.saved(user)).toEqual(expected); // once
+  });
+
+  it('the host cannot be asked: tools fail, the folder here is not touched', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/a': '1' });
+    cloud.state.down = true;
+    let ran = false;
+    expect((await failure(m.use(async () => { ran = true; }, { changes: true }))).problem).toBe('unknown');
+    expect([ran, readFileSync(path.join(home(user), 'workspace/a'), 'utf8')]).toEqual([false, '1']);
+  });
+});
+
+suite('what time brings', () => {
+  const minutes = (n: number) => { clock.offset += n * 60_000; };
+
+  it('extends while in use, saves every few minutes if something changed, closes when idle', async () => {
+    const user = newUser(), m = machine(user);
+    const done = await m.beginTask();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    minutes(6); await m.tick();
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+    const saves = () => cloud.state.calls.filter((c) => c === 'save').length, n = saves();
+    minutes(6); await m.tick();
+    expect(saves()).toBe(n); // nothing changed since
+    expect(cloud.state.extends).toEqual(['use']);
+    minutes(60); await m.tick();
+    expect(m.phase).toBe('open'); // a task is running
+    await done();
+    minutes(9); await m.tick();
+    expect(m.phase).toBe('open');
+    minutes(2); await m.tick();
+    expect([m.phase, cloud.account(user).box]).toEqual(['closed', null]);
+  });
+
+  it('only opened, never used: closes after 3 minutes', async () => {
+    const m = machine(newUser());
+    await m.ensureOpen();
+    minutes(2); await m.tick(); expect(m.phase).toBe('open');
+    minutes(1.5); await m.tick(); expect(m.phase).toBe('closed');
+  });
+
+  it('cannot be saved: kept for 60 minutes with a retry every minute, then no longer extended', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    storage.state.failPuts = 1e9;
+    minutes(11); await m.tick();
+    expect(m.phase).toBe('open');
+    const saves = () => cloud.state.calls.filter((c) => c === 'save').length;
+    let n = saves();
+    await m.tick(); expect(saves()).toBe(n);
+    minutes(1.1); await m.tick(); expect(saves()).toBeGreaterThan(n);
+    minutes(40); await m.tick();
+    expect(cloud.state.extends.at(-1)).toBe('save');
+    n = cloud.state.extends.length;
+    minutes(30); await m.tick();
+    expect(cloud.state.extends.length).toBe(n);
+    minutes(10); await m.tick();
+    expect(m.view()).toMatchObject({ phase: 'closed', lost: { since: expect.any(String) } });
+    fake.sandboxes.clear();
+  });
+
+  it('time is used up: no new task, the running one is stopped after 10 minutes, then everything is saved and closed', async () => {
+    const user = newUser(); let stopped = 0;
+    const m = machine(user, { onLimit: () => { stopped++; } });
+    const done = await m.beginTask();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.state.budget = { reached: 'daily', dayLeftSec: 0, monthLeftSec: 1, dailyMinutes: 120 };
+    minutes(11); await m.tick(); expect(stopped).toBe(0);
+    expect((await failure(m.beginTask())).problem).toBe('limit');
+    minutes(11); await m.tick(); expect(stopped).toBe(1);
+    await done(); await m.tick();
+    expect([m.phase, cloud.saved(user)]).toEqual(['closed', { a: '1' }]);
+    const e = await failure(m.beginTask());
+    expect([e.problem, e.budget.reached]).toEqual(['limit', 'daily']);
+  });
+
+  it('an old sandbox is saved and replaced before the next task', async () => {
+    const user = newUser(), m = machine(user);
+    await (await m.beginTask())();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    const id = cloud.account(user).box!.id;
+    minutes(5 * 60 + 1);
+    const done = await m.beginTask();
+    expect(cloud.account(user).box!.id).not.toBe(id);
+    expect(readFileSync(work(user, 'a'), 'utf8')).toBe('1');
+    await done(); await m.close('idle');
+  });
+
+  it('something is using it: it does not close underneath', async () => {
+    const user = newUser(), m = machine(user);
+    let release!: () => void;
+    const using = m.use(() => new Promise<void>((r) => { release = r; }), { changes: true });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(await m.close('replace')).toBe(false);
+    release(); await using;
+    expect(await m.close('replace')).toBe(true);
+  });
+});
+
+describe('lists and records', () => {
+  const f = (p: string, over: unknown[] = []) => { const e: unknown[] = ['f', p, 0, 1, 'a'.repeat(64), 'b'.repeat(32)]; over.forEach((v, i) => { if (v !== undefined) e[i] = v; }); return JSON.stringify(e); };
+  const parse = (lines: string[], over: object = {}) => { const text = lines.map((l) => `${l}\n`).join(''); return parseManifest(text, { entries: lines.length, digest: digestOf(text), ...over }); };
+  it('accepts a good list', () => { expect(parse([f('a'), JSON.stringify(['d', 'b']), JSON.stringify(['l', 'c', '../x'])]).files).toBe(1); });
+  it.each<[string, () => unknown]>([
+    ['fewer entries than declared', () => parse([f('a')], { entries: 2 })], ['no count', () => parse([f('a')], { entries: undefined })], ['another digest', () => parse([f('a')], { digest: 'x' })],
+    ['cut inside the last line', () => { const text = f('a'); return parseManifest(text, { entries: 1, digest: digestOf(text) }); }],
+    ['a missing field', () => parse([JSON.stringify(['f', 'a', 0, 1, 'a'.repeat(64)])])], ['an unknown kind', () => parse([JSON.stringify(['x', 'a'])])], ['a line that is not JSON', () => parse(['nope'])],
+    ['not sorted', () => parse([f('b'), f('a')])], ['a path twice', () => parse([f('a'), f('a')])], ['inside a file', () => parse([f('a'), f('a/b')])], ['inside a link', () => parse([JSON.stringify(['l', 'a', '/etc']), f('a/b')])],
+    ...['../a', '/a', 'a//b', 'a/./b', 'a/', '', 'a\0b'].map((p): [string, () => unknown] => [`path ${JSON.stringify(p)}`, () => parse([f(p)])]),
+    ['spaces between the fields', () => parse([f('a').replaceAll(',', ', ')])], ['a negative size', () => parse([f('a', [, , , -1])])],
+  ])('rejects %s', (_name, run) => { expect(run).toThrow(ManifestError); });
+
+  it('a damaged record counts as unsaved work, a missing one does not', () => {
+    const file = path.join(root, 'r.json');
+    expect(fileStateStore(file).load().changedAt).toBeNull();
+    writeFileSync(file, '{"version":1,"chang');
+    expect(fileStateStore(file).load()).toMatchObject({ changedAt: expect.any(Number), imported: null });
+  });
+
+  it('takes the host credential out of the environment', () => {
+    const env: any = { [HOST_URL_ENV]: 'http://127.0.0.1:1', [HOST_TOKEN_ENV]: 'x'.repeat(32), OTHER: '1' };
+    expect(hostFromEnv(env)).not.toBeNull();
+    expect(env).toEqual({ OTHER: '1' });
+    expect(hostFromEnv({})).toBeNull();
+    expect(() => hostFromEnv({ [HOST_URL_ENV]: 'http://elsewhere.example.com', [HOST_TOKEN_ENV]: 'x'.repeat(32) })).toThrow();
+  });
+  it('no answer from the host is not an answer', async () => {
+    await expect(createHttpHost('http://127.0.0.1:1', 'x'.repeat(32)).status('u')).rejects.toMatchObject({ code: 'UNREACHABLE' });
+  });
+});
