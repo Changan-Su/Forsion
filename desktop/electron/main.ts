@@ -3673,7 +3673,6 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
         from.envelope = undefined
         m.freeResize?.start(from.bounds, envelope, from.radius, from.edge)
-        m.resizeBacking?.begin()
         if (m.freeResize?.request(bounds)) return
       }
       setMiniBounds(m, bounds, false)
@@ -3681,6 +3680,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     resizeBacking, freeResize: null, stopPassThrough: null,
   }
   if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    beginBacking: () => m.resizeBacking?.begin(),
     readBacking: initialBacking ? () => win.isDestroyed() ? undefined : win.getContentBounds() : undefined,
     capture: rect => contents.capturePage(rect, { stayHidden: true, stayAwake: true }),
     cover: (rect, backing, radius, signal) => showMiniResizeCover(win, rect, backing, radius, signal),
