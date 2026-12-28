@@ -51,6 +51,12 @@ export const APPROVAL_UPDATE_OPEN = '<approval_update>'
 /** 挂起询问的答案回灌行(引擎 agentLoop.INQUIRY_UPDATE_OPEN 开头的 user 行,10-23):对人渲染成一行「你答了…」。 */
 export const INQUIRY_UPDATE_OPEN = '<inquiry_update>'
 
+/** 用户在提问卡上点「跳过」时回传的整句答复:客户端发出,引擎逐字认出后原样交给模型(不贴「User answered」),两边共用这一份。
+ *  不认识它的旧引擎会当成普通回答转给模型,所以句子本身要说得清楚。 */
+export const INQUIRY_SKIPPED_ANSWER =
+  '[Skipped] The user chose to skip this question. This is neither an answer nor permission. Do not ask it again. ' +
+  'Continue with your best judgment and tell the user what you assumed; if a step needs their explicit permission, leave it undone and say so.'
+
 /** 按引擎写死的行头 `[answered|no answer] ask_user (call id) — 问题`,其后到收尾那一句之间是交给模型的结果
  *  (`User answered: …` / 系统说明,答案可以有多行)。 */
 export function parseInquiryUpdate(text: string): Array<{ answered: boolean; callId: string; question: string; answer: string }> {
