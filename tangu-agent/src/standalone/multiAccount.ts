@@ -51,7 +51,7 @@ import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket, withMemberGrant } from './m
 import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './accountBackup.js';
 import { announceReady } from './readyLine.js';
 import { hostFromEnv, type AccountSandboxHost } from '../accountSandbox/host.js';
-import { createAccountSandboxes } from '../accountSandbox/manager.js';
+import { createAccountSandboxes } from '../accountSandbox/sandboxes.js';
 import { registerAccountSandboxRoutes } from '../accountSandbox/routes.js';
 
 export interface MultiAccountAppOptions {

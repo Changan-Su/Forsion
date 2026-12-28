@@ -8,15 +8,18 @@
  * Everything it reports is checked again by the engine: the user of the sandbox can change this file.
  */
 export const HELPER_SOURCE = String.raw`
-import errno, hashlib, http.client, json, os, shutil, signal, ssl, stat, sys, threading, time
+import errno, fcntl, hashlib, http.client, json, os, select, shutil, signal, ssl, stat, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 STATE, WORK = sys.argv[2], sys.argv[3]
-STAGE, BLOBS, INDEX, MARK = (os.path.join(STATE, n) for n in ('stage', 'blobs', 'index.json', 'mark.json'))
+STAGE, BLOBS, INDEX, MARK, HOLD, LOCK = (os.path.join(STATE, n) for n in ('stage', 'blobs', 'index.json', 'mark.json', 'hold.json', 'lock'))
 CHUNK = 1 << 20
 CACHE_DIRS = {b'__pycache__', b'.pytest_cache', b'.mypy_cache', b'.ruff_cache'}
 CACHE_TAG = b'Signature: 8a477f597d28d172789f06886806bc55'
+VENV_NAMES = {b'pyvenv.cfg', b'bin', b'lib', b'lib64', b'include', b'share', b'etc', b'.gitignore', b'.lock', b'CACHEDIR.TAG'}
+# How many names of left out files are reported. The count is always complete.
+MAX_NAMES = 40000
 
 class Failed(Exception):
     pass
@@ -56,35 +59,27 @@ def hash_file(path):
 # -- stopping everything else while files are copied --------------------------------------------------------------------
 
 class Freeze:
-    """Stops every other process of the machine. A child process continues them if this one dies."""
-    def __init__(self, wanted):
-        self.pids, self.complete, self.pipe = [], False, None
+    """
+    Stops the other processes of the machine for at most a given time. A child process continues them: when this one is
+    done, when this one dies, or when the time is up. With hold it keeps them stopped after this one has ended, until
+    release() or until that time is up.
+    """
+    def __init__(self, wanted, limit):
+        self.pids, self.pipe, self.child = [], None, 0
+        self.complete = not wanted
         if not wanted or not os.path.isdir('/proc/self'):
             return
-        read, write = os.pipe()
-        if os.fork() == 0:
-            os.close(write)
-            os.setsid()
-            data = b''
-            while True:
-                part = os.read(read, 65536)
-                if not part:
-                    break
-                data += part
-            for pid in data.split():
-                try:
-                    os.kill(int(pid), signal.SIGCONT)
-                except OSError:
-                    pass
-            os._exit(0)
+        read, self.pipe = os.pipe()
+        self.child = os.fork()
+        if self.child == 0:
+            self.keep(read, time.monotonic() + limit)
         os.close(read)
-        self.pipe = write
         for _ in range(5):
             found = self.running()
             if not found:
                 self.complete = True
                 break
-            os.write(write, b''.join(b'%d ' % pid for pid in found))
+            os.write(self.pipe, b''.join(b'%d ' % pid for pid in found))
             for pid in found:
                 try:
                     os.kill(pid, signal.SIGSTOP)
@@ -92,6 +87,38 @@ class Freeze:
                 except OSError:
                     pass
             time.sleep(0.02)
+
+    def keep(self, read, until):
+        data = b''
+        try:
+            def released(*_):
+                raise Failed('released')
+            signal.signal(signal.SIGTERM, released)
+            os.setsid()
+            os.close(self.pipe); os.close(LOCKED)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):  # whoever waits for the output of this call must not wait for this process
+                os.dup2(null, fd)
+            while True:
+                left = until - time.monotonic()
+                if left <= 0 or not select.select([read], [], [], left)[0]:
+                    break
+                part = os.read(read, 65536)
+                if not part:
+                    break
+                data += part
+            head, sep, hold = data.partition(b'hold')
+            data = head
+            if sep:
+                time.sleep(float(hold))
+        except BaseException:
+            pass
+        for pid in data.split(b'hold')[0].split():
+            try:
+                os.kill(int(pid), signal.SIGCONT)
+            except (OSError, ValueError):
+                pass
+        os._exit(0)
 
     def running(self):
         spare, pid = {1}, os.getpid()
@@ -108,16 +135,38 @@ class Freeze:
             out.append(int(name))
         return out
 
-    def end(self):
-        for pid in self.pids:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except OSError:
-                pass
-        self.pids = []
-        if self.pipe is not None:
-            os.close(self.pipe)
-            self.pipe = None
+    def end(self, hold=0):
+        if self.pipe is None:
+            return
+        if hold:
+            store(HOLD, {'pid': self.child})
+            os.write(self.pipe, b'hold%d' % hold)
+        os.close(self.pipe)
+        self.pipe = None
+        if not hold and os.waitpid(self.child, 0)[1] != 0:
+            for pid in self.pids:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except OSError:
+                    pass
+
+def release():
+    """Continues what an earlier call left stopped."""
+    held = load(HOLD)
+    if not held:
+        return
+    try:
+        with open('/proc/%d/cmdline' % held['pid'], 'rb') as f:
+            ours = b'helper.py' in f.read()
+        if ours:
+            os.kill(held['pid'], signal.SIGTERM)
+            for _ in range(100):
+                if info(held['pid'])[0] in 'ZX':
+                    break
+                time.sleep(0.05)
+    except OSError:
+        pass
+    os.unlink(HOLD)
 
 def info(pid):
     try:
@@ -143,7 +192,10 @@ def reinstallable(folder, name, names, full):
         return 'packages'
     if name in CACHE_DIRS:
         return 'cache'
-    if os.path.isfile(os.path.join(full, b'pyvenv.cfg')):
+    # Someone may turn a project folder itself into an environment: then only the installed packages are left out.
+    if os.path.isfile(os.path.join(full, b'pyvenv.cfg')) and set(os.listdir(full)) <= VENV_NAMES:
+        return 'python environment'
+    if name.startswith(b'python') and os.path.basename(folder) == b'lib' and os.path.isfile(os.path.join(os.path.dirname(folder), b'pyvenv.cfg')):
         return 'python environment'
     try:
         with open(os.path.join(full, b'CACHEDIR.TAG'), 'rb') as f:
@@ -152,6 +204,18 @@ def reinstallable(folder, name, names, full):
     except OSError:
         pass
     return None
+
+def listing(root):
+    out = {}
+    for folder, names, files in os.walk(root):
+        for name in names + files:
+            path = os.path.join(folder, name)
+            try:
+                st = os.lstat(path)
+                out[path] = facts(st) + [st.st_mode]
+            except OSError:
+                out[path] = None
+    return out
 
 def facts(st):
     return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
@@ -230,8 +294,10 @@ class Scan:
             try:
                 shutil.copyfile(item, name, follow_symlinks=False)
                 after = os.lstat(item)
-            except FileNotFoundError:
-                return
+            except FileNotFoundError as e:
+                if e.filename == item or not os.path.lexists(item):
+                    return  # deleted just now
+                raise Failed('the copies were removed')
             except OSError as e:
                 return self.leave_out(path, 'no space' if e.errno == errno.ENOSPC else 'unreadable')
             if facts(after) == facts(st):
@@ -261,7 +327,7 @@ class Scan:
         store(INDEX, index)
         text = ''.join(json.dumps(e, ensure_ascii=False, separators=(',', ':')) + '\n' for e in self.entries)
         return {'manifest': text, 'entries': len(self.entries), 'digest': hashlib.sha256(text.encode('utf-8')).hexdigest(),
-                'skipped': self.skipped[:200], 'skippedCount': len(self.skipped), 'unsaved': self.unsaved[:200], 'unsavedCount': len(self.unsaved)}
+                'skipped': self.skipped[:MAX_NAMES], 'skippedCount': len(self.skipped), 'unsaved': self.unsaved[:MAX_NAMES], 'unsavedCount': len(self.unsaved)}
 
 def marked():
     mark = load(MARK)
@@ -276,23 +342,35 @@ def marked():
 def op_check(_):
     return {'mark': marked()}
 
-def op_mark(_):
-    st = os.lstat(WORK)
-    store(MARK, {'folder': [st.st_dev, st.st_ino]})
+def op_release(_):
+    release()
     return {}
 
 def op_scan(options):
+    release()
     mark = marked()
     if mark != 'ok':
         return {'mark': mark}
     fresh_dir(STAGE)
     scan = Scan(WORK, options)
-    freeze = Freeze(options.get('freeze'))
+    scan.deadline = time.monotonic() + options['seconds']
+    freeze, hold = Freeze(options.get('freeze'), options['seconds'] + 5), 0
     try:
-        scan.deadline = time.monotonic() + options['seconds']
+        if options.get('freeze'):
+            os.sync()  # afterwards even a write through mapped memory changes the time of its file
+        before = None if freeze.complete else listing(scan.root)
         scan.folder(b'')
+        if before is not None and listing(scan.root) != before:
+            raise Failed('files kept changing while they were copied')
+        mark = marked()  # the folder may have been swapped meanwhile
+        if time.monotonic() > scan.deadline:
+            raise Failed('time')
+        hold = options.get('hold', 0)
     finally:
-        freeze.end()
+        freeze.end(hold)
+    if mark != 'ok':
+        release()
+        return {'mark': mark}
     out = scan.finish()
     out.update(mark=mark, stopped=freeze.complete)
     return out
@@ -364,7 +442,7 @@ def op_upload(options):
     return each(options['items'], work)
 
 def op_place(options):
-    """Builds the folder next to the final one, reads it back, and only then puts it in place."""
+    """Builds the folder next to the final one, reads it back, and only then puts it in place and marks it."""
     new, old = WORK + '.new', WORK + '.old'
     for path in (new, old):
         shutil.rmtree(path, ignore_errors=True)
@@ -414,7 +492,9 @@ def op_place(options):
         raise Failed('the restored folder does not match the saved list')
     if os.path.lexists(WORK):
         os.rename(WORK, old)
+    st = os.lstat(new)
     os.rename(new, WORK)
+    store(MARK, {'folder': [st.st_dev, st.st_ino]})  # exactly the folder that was just checked
     shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(BLOBS, ignore_errors=True)
     fresh_dir(STAGE)
@@ -424,10 +504,23 @@ def op_clean(_):
     fresh_dir(STAGE)
     return {}
 
+def locked():
+    """One call at a time: a call the engine gave up on may still be running, and they share the folder with the copies."""
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    for _ in range(300):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            time.sleep(0.1)
+    raise Failed('an earlier call is still running')
+
 def main():
+    global LOCKED
     call = os.path.join(STATE, 'io', sys.argv[4])
     os.umask(0o022)
     try:
+        LOCKED = locked()
         with open(call + '.json') as f:
             options = json.load(f)
         out = {'ok': True, **globals()['op_' + sys.argv[1]](options)}
@@ -435,14 +528,14 @@ def main():
         out = {'ok': False, 'why': str(e)}
     except Exception as e:
         out = {'ok': False, 'why': type(e).__name__ + ': ' + str(e)[:200]}
-    text = json.dumps(out)
-    with open(call + '.out', 'w') as f:
+    text = json.dumps(out, ensure_ascii=False).encode('utf-8', 'replace')
+    with open(call + '.out', 'wb') as f:
         f.write(text)
     try:
         os.unlink(call + '.json')
     except OSError:
         pass
-    print(len(text.encode('utf-8')))
+    print(len(text))
 
 main()
 `;

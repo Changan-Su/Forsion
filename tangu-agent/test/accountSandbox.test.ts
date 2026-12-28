@@ -12,7 +12,7 @@ import { AccountMachine, AccountSandboxError, type Times } from '../src/accountS
 import { localFiles } from '../src/accountSandbox/localFiles.js';
 import { fileStateStore } from '../src/accountSandbox/stateStore.js';
 import { digestOf, ManifestError, parseManifest } from '../src/accountSandbox/manifest.js';
-import { createHttpHost, hostFromEnv, HOST_TOKEN_ENV, HOST_URL_ENV } from '../src/accountSandbox/host.js';
+import { createHttpHost, HostError, hostFromEnv, HOST_TOKEN_ENV, HOST_URL_ENV } from '../src/accountSandbox/host.js';
 import { AccountBox } from '../src/accountSandbox/box.js';
 import { memoryHost, newUser, startObjects, type MemoryHost, type Objects } from './helpers/accountSandboxHost.js';
 
@@ -28,6 +28,7 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 const home = (user: string) => path.join(root, user);
 const clock = { offset: 0 };
+const minutes = (n: number) => { clock.offset += n * 60_000; };
 beforeEach(() => { clock.offset = 0; });
 function machine(user: string, over: { times?: Partial<Times>; onLimit?: () => void; connect?: (m: any) => AccountBox } = {}) {
   return new AccountMachine({ user, host: cloud.host, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), now: () => Date.now() + clock.offset,
@@ -155,6 +156,92 @@ suite('nothing is lost silently', () => {
     expect(await m.close('idle')).toBe(true); // they never fit: waiting would not help
   });
 
+  it('a file that cannot be read keeps its earlier contents in the revision, and it stays open until the file is saved', async () => {
+    if (process.getuid?.() === 0) return;
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/dir/a': 'old', 'workspace/b': '1' });
+    await m.ensureOpen();
+    await edit(m, () => { writeFileSync(work(user, 'dir/a'), 'new'); chmodSync(work(user, 'dir/a'), 0); writeFileSync(work(user, 'b'), '2'); });
+    await m.save('task');
+    expect(cloud.saved(user)).toEqual({ 'dir/a': 'old', b: '2' });
+    expect(m.view()).toMatchObject({ leftOut: [{ path: 'dir/a', why: 'unreadable' }], failure: { message: '1 files could not be read' }, unsavedSince: expect.any(String) });
+    const since = m.view().failure!.since;
+    minutes(1); expect(await m.close('idle')).toBe(false);
+    expect(m.view().failure!.since).toBe(since); // the 60 minutes do not start again with every try
+    // the next engine knows the earlier contents too
+    const next = machine(user);
+    await next.ensureOpen();
+    expect(cloud.saved(user)).toEqual({ 'dir/a': 'old', b: '2' });
+    chmodSync(work(user, 'dir/a'), 0o644);
+    expect(await next.close('idle')).toBe(true);
+    expect(cloud.saved(user)).toEqual({ 'dir/a': 'new', b: '2' });
+  });
+
+  it('a folder that is left out from now on keeps what was saved of it; a deleted one does not', async () => {
+    const user = newUser(), m = machine(user);
+    local(user, { 'workspace/data/x': '1', 'workspace/data/deep/y': '2', 'workspace/gone/z': '3' });
+    await m.ensureOpen();
+    await edit(m, () => { writeFileSync(work(user, 'data/CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n'); rmSync(work(user, 'gone'), { recursive: true }); });
+    expect(await m.close('idle')).toBe(true);
+    expect(cloud.saved(user)).toEqual({ 'data/x': '1', 'data/deep/y': '2' });
+    await m.ensureOpen();
+    expect(readFileSync(work(user, 'data/deep/y'), 'utf8')).toBe('2');
+    await m.close('idle');
+  });
+
+  it('a project folder that was made a Python environment itself: only the installed packages are left out', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await edit(m, () => {
+      for (const [p, text] of [['proj/pyvenv.cfg', 'v'], ['proj/main.py', 'mine'], ['proj/lib/helper.py', 'mine too'], ['proj/lib/python3.12/site-packages/x.py', 'theirs'], ['plain/pyvenv.cfg', 'v'], ['plain/bin/python', 'p']]) { mkdirSync(path.dirname(work(user, p)), { recursive: true }); writeFileSync(work(user, p), text); }
+    });
+    await m.close('idle');
+    expect(cloud.saved(user)).toEqual({ 'proj/pyvenv.cfg': 'v', 'proj/main.py': 'mine', 'proj/lib/helper.py': 'mine too' });
+  });
+
+  it('one file that can still be saved is noticed behind hundreds that never can', async () => {
+    if (process.getuid?.() === 0) return;
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    const { execFileSync } = await import('node:child_process');
+    await edit(m, () => { execFileSync('mkfifo', Array.from({ length: 230 }, (_, i) => work(user, `p${i}`))); writeFileSync(work(user, 'z'), '1'); chmodSync(work(user, 'z'), 0); });
+    expect(await m.close('idle')).toBe(false);
+    expect([m.view().leftOut.length, m.view().leftOutCount]).toEqual([200, 231]);
+    chmodSync(work(user, 'z'), 0o644);
+    expect(await m.close('idle')).toBe(true);
+  });
+
+  it('a command that is still running: a save in between does not make it all saved', async () => {
+    const user = newUser(), m = machine(user);
+    await m.ensureOpen();
+    await m.use(async () => { writeFileSync(work(user, 'a'), '1'); await m.save('interval'); expect(m.view().unsavedSince).not.toBeNull(); expect(m.saved).toBe(false); }, { changes: true });
+    await m.save('task');
+    expect(m.saved).toBe(true);
+    await m.close('idle');
+  });
+
+  it('an answer that leaves out numbers is not taken for "nothing was left out"', async () => {
+    const user = newUser(), m = machine(user, { connect: (x) => { const box = new AccountBox(x), call = (box as any).call.bind(box); (box as any).call = async (op: string, ...a: unknown[]) => { const out = await call(op, ...a); if (op === 'scan' && ready) delete out.unsavedCount; return out; }; return box; } });
+    let ready = false;
+    await m.ensureOpen(); ready = true;
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    expect((await failure(m.save('task'))).message).toContain('left out');
+    expect(cloud.account(user).latest).toBe(1);
+    ready = false; await m.close('idle');
+  });
+
+  it('files from this machine are compared before revision 1 is registered; what is never saved does not stand in the way', async () => {
+    const user = newUser(); let bad = true;
+    const m = machine(user, { connect: (x) => { const box = new AccountBox(x), put = box.put.bind(box); box.put = async (p, f) => { await put(p, f); if (bad && p === 'a') writeFileSync(work(user, 'a'), 'cut'); }; return box; } });
+    local(user, { 'workspace/a': 'whole', 'workspace/src/__pycache__/x.pyc': 'c' });
+    await failure(m.ensureOpen());
+    expect(cloud.account(user).latest).toBe(0);
+    bad = false;
+    await m.ensureOpen();
+    expect(cloud.saved(user)).toEqual({ a: 'whole', src: '/' });
+    await m.close('idle');
+  });
+
   it('uploads fail: the old revision stays, the view says so, and the next save repairs it', async () => {
     const user = newUser(), m = machine(user);
     await m.ensureOpen();
@@ -198,6 +285,20 @@ suite('nothing is lost silently', () => {
     await m.save('task');
     expect([cloud.account(user).latest, m.view().revision, m.saved]).toEqual([4, 4, true]);
     expect(cloud.saved(user)).toEqual({ a: '3' });
+    await m.close('idle');
+  });
+
+  it('the host fails after registering a revision: that revision is asked for, not registered again', async () => {
+    const user = newUser(), m = machine(user), commit = cloud.host.commit;
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.host.commit = async (...a) => { await commit(...a); throw new HostError('SANDBOX_FAILED', 'the request failed', 500); };
+    await failure(m.save('task'));
+    expect([cloud.account(user).latest, m.saved]).toEqual([2, false]);
+    cloud.host.commit = commit;
+    await edit(m, () => writeFileSync(work(user, 'a'), '2'));
+    await m.save('task');
+    expect([cloud.account(user).latest, cloud.saved(user)]).toEqual([3, { a: '2' }]);
     await m.close('idle');
   });
 
@@ -333,9 +434,11 @@ suite('engines come and go', () => {
     await failure(cut.ensureOpen());
     expect(cloud.account(user).latest).toBe(0);
     cloud.host.close = close;
+    rmSync(path.join(home(user), 'workspace/a')); // what the first try had copied must not come back with the rest
     const next = machine(user);
     await next.ensureOpen();
-    expect(cloud.saved(user)).toEqual({ a: '1', b: '2', c: '3' });
+    expect(cloud.saved(user)).toEqual({ b: '2', c: '3' });
+    expect(next.view().lost).toBeNull(); // the files are all here, nothing got lost
     await next.close('idle');
   });
 
@@ -349,9 +452,9 @@ suite('engines come and go', () => {
     utimesSync(path.join(home(user), 'workspace/a'), new Date(), new Date(Date.now() + 5000));
     cloud.account(user).enrollment = 2;
     await m.ensureOpen();
-    const day = new Date().toISOString().slice(0, 10);
-    const expected = { a: 'in the sandbox', same: 's', [`Files changed while it was off ${day}/a`]: 'changed here', [`Files changed while it was off ${day}/uploads/s/new`]: 'n' };
-    expect(cloud.saved(user)).toEqual(expected);
+    const expected = cloud.saved(user), late = Object.keys(expected).find((p) => p.endsWith('/uploads/s/new'))!.split('/')[0];
+    expect(late).toMatch(/^Files changed while it was off \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d$/); // to the second: twice on one day must not meet
+    expect(expected).toEqual({ a: 'in the sandbox', same: 's', [`${late}/a`]: 'changed here', [`${late}/uploads/s/new`]: 'n' });
     await m.close('idle'); await m.ensureOpen(); await m.close('idle');
     expect(cloud.saved(user)).toEqual(expected); // once
   });
@@ -367,7 +470,6 @@ suite('engines come and go', () => {
 });
 
 suite('what time brings', () => {
-  const minutes = (n: number) => { clock.offset += n * 60_000; };
 
   it('extends while in use, saves every few minutes if something changed, closes when idle', async () => {
     const user = newUser(), m = machine(user);
@@ -386,6 +488,46 @@ suite('what time brings', () => {
     expect(m.phase).toBe('open');
     minutes(2); await m.tick();
     expect([m.phase, cloud.account(user).box]).toEqual(['closed', null]);
+  });
+
+  it('is extended while a save is still running, and so is one that closes', async () => {
+    const user = newUser(); let go: () => void = () => {}, wait = false;
+    const m = machine(user, { connect: (x) => { const box = new AccountBox(x), scan = box.scan.bind(box); box.scan = async (o) => { if (wait) await new Promise<void>((r) => { go = r; }); return scan(o); }; return box; } });
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    wait = true; const closing = m.close('idle');
+    minutes(11); await m.tick();
+    minutes(11); await m.tick();
+    expect(m.phase).toBe('closing');
+    expect(cloud.state.extends).toEqual(['save', 'save']);
+    wait = false; go();
+    expect(await closing).toBe(false); // the other processes had been running again for a while
+    expect(await m.close('idle')).toBe(true);
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+  });
+
+  it('nobody confirmed that it was removed: asked again until someone does', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen();
+    cloud.host.close = async () => { throw new HostError('UNREACHABLE', 'down'); };
+    expect(await m.close('idle')).toBe(true);
+    cloud.host.close = close;
+    await m.tick(); expect(cloud.account(user).box).not.toBeNull();
+    minutes(1.1); await m.tick(); expect(cloud.account(user).box).toBeNull();
+    const n = cloud.state.calls.length; minutes(2); await m.tick(); expect(cloud.state.calls.length).toBe(n);
+  });
+
+  it('files that cannot be saved do not end a sandbox someone works in; the 60 minutes run from the last use', async () => {
+    const user = newUser(), m = machine(user), begin = cloud.host.beginSave;
+    const done = await m.beginTask();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    cloud.host.beginSave = async () => { throw new HostError('SANDBOX_STORAGE_UNAVAILABLE', 'down', 503); };
+    const extended = async (after: number) => { const n = cloud.state.extends.length; minutes(after); await m.tick(); return cloud.state.extends.length > n; };
+    await extended(6);
+    expect([await extended(90), await extended(11)]).toEqual([true, true]);
+    await done();
+    expect([await extended(30), await extended(25), await extended(11)]).toEqual([true, true, false]);
+    cloud.host.beginSave = begin; await m.close('idle');
   });
 
   it('only opened, never used: closes after 3 minutes', async () => {
@@ -483,5 +625,14 @@ describe('lists and records', () => {
   });
   it('no answer from the host is not an answer', async () => {
     await expect(createHttpHost('http://127.0.0.1:1', 'x'.repeat(32)).status('u')).rejects.toMatchObject({ code: 'UNREACHABLE' });
+    let answer = '{}';
+    const server = (await import('node:http')).createServer((_q, res) => { res.setHeader('Content-Type', 'application/json'); res.end(answer); });
+    await new Promise<void>((r) => { server.listen(0, '127.0.0.1', () => r()); });
+    try {
+      const host = createHttpHost(`http://127.0.0.1:${(server.address() as any).port}`, 'x'.repeat(32));
+      for (const ask of [host.commit('u', 1, 's'), host.close('u', 1, 1), host.open('u'), host.extend('u', 1, 'use'), host.status('u')]) await expect(ask).rejects.toMatchObject({ code: 'UNREACHABLE' }); // 200, but it says nothing
+      answer = '{"revision":3,"savedAt":"2026-01-01T00:00:00Z","removed":0}';
+      expect((await host.commit('u', 1, 's') as any).revision).toBe(3);
+    } finally { server.closeAllConnections(); server.close(); }
   });
 });

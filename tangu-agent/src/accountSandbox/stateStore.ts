@@ -5,7 +5,7 @@
  * Missing = nothing happened yet. Unreadable = unknown: then unsaved work is assumed, and every local file counts as
  * changed (they are copied into a folder of their own, nothing is overwritten).
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export interface SandboxMemory {
@@ -20,7 +20,7 @@ export interface SandboxMemory {
 export interface StateStore { load(): SandboxMemory; save(m: SandboxMemory): void }
 
 const NOTHING: SandboxMemory = { changedAt: null, savedAt: null, lost: null, enrollment: null, imported: null };
-const time = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
+const time = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Math.abs(v) <= 8.64e15);
 
 export function fileStateStore(file: string, log: (m: string) => void = () => {}): StateStore {
   return {
@@ -30,11 +30,15 @@ export function fileStateStore(file: string, log: (m: string) => void = () => {}
       catch (e: any) { if (e?.code === 'ENOENT') return { ...NOTHING }; log(`the sandbox record cannot be read (${e?.code})`); return { ...NOTHING, changedAt: Date.now() }; }
       try {
         const m = JSON.parse(text);
-        if (m?.version !== 1 || !time(m.changedAt) || !time(m.savedAt) || !time(m.enrollment) || (m.lost !== null && (!m.lost || typeof m.lost.since !== 'number' || !time(m.lost.savedAt)))
+        if (m?.version !== 1 || !time(m.changedAt) || !time(m.savedAt) || !time(m.enrollment) || (m.lost !== null && (!m.lost || m.lost.since === null || !time(m.lost.since) || !time(m.lost.savedAt)))
           || (m.imported !== null && (typeof m.imported !== 'object' || Array.isArray(m.imported)))) throw new Error('shape');
         const { version: _v, ...memory } = m;
         return memory;
-      } catch { log('the sandbox record is damaged'); return { ...NOTHING, changedAt: Date.now() }; }
+      } catch {
+        log('the sandbox record is damaged, a copy is kept');
+        try { copyFileSync(file, `${file}.damaged`); } catch { /* the log line has to do */ }
+        return { ...NOTHING, changedAt: Date.now() };
+      }
     },
     save(m) {
       mkdirSync(dirname(file), { recursive: true });

@@ -41,7 +41,7 @@ function entry(raw: unknown): ManifestEntry {
   const [kind, path] = raw;
   if (kind === 'f' && raw.length === 6) {
     const [, , exec, size, sha256, md5] = raw;
-    if ((exec !== 0 && exec !== 1) || !Number.isSafeInteger(size) || size < 0 || !/^[0-9a-f]{64}$/.test(String(sha256)) || !/^[0-9a-f]{32}$/.test(String(md5))) return bad();
+    if ((exec !== 0 && exec !== 1) || !Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) || typeof md5 !== 'string' || !/^[0-9a-f]{32}$/.test(md5)) return bad();
     if (size > MAX_FILE_BYTES) throw new ManifestError('too-large', 'The file list contains a file that is too large');
     return { kind, path, exec: exec === 1, size, sha256, md5 };
   }
@@ -77,4 +77,19 @@ export function parseManifest(text: string, declared: { entries: unknown; digest
   if (files > MAX_FILES) throw new ManifestError('too-many', `At most ${MAX_FILES} files can be saved, this has ${files}`);
   if (bytes > MAX_TOTAL_BYTES) throw new ManifestError('too-large', `At most ${MAX_TOTAL_BYTES} bytes can be saved, this has ${bytes}`);
   return { text, digest, entries, files, bytes };
+}
+
+/**
+ * Something that is still in the folder but not in the new list must not look deleted: a file that could not be read this
+ * time (`files`), or a folder that is left out from now on (`folders`). Both keep what the revision before had of them.
+ */
+export function keepEarlier(now: Manifest, before: Manifest, files: string[], folders: string[]): Manifest {
+  const exact = new Set(files), below = new Set(folders), have = new Set(now.entries.map((e) => e.path));
+  const parents = (path: string): string[] => { const out: string[] = []; for (let at = path.indexOf('/'); at > 0; at = path.indexOf('/', at + 1)) out.push(path.slice(0, at)); return out; };
+  const kept = before.entries.filter((e) => !have.has(e.path) && ((e.kind !== 'd' && exact.has(e.path)) || parents(e.path).some((p) => below.has(p))));
+  if (!kept.length) return now;
+  const filled = new Set(kept.flatMap((e) => parents(e.path))); // these are not empty folders any more
+  const entries = [...now.entries.filter((e) => e.kind !== 'd' || !filled.has(e.path)), ...kept].sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  const text = entries.map(line).join('');
+  return parseManifest(text, { entries: entries.length, digest: digestOf(text) });
 }

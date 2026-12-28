@@ -25,14 +25,18 @@ const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 /** Works for a template whose commands run as root, and for one where the user has password-free sudo. */
 const ROOT = `S=; [ "$(id -u)" = 0 ] || { sudo -n true 2>/dev/null && S='sudo -n'; }`;
 
-function leftOut(raw: unknown): LeftOut[] {
-  return (Array.isArray(raw) ? raw : []).slice(0, 200).filter((x) => typeof x?.path === 'string').map((x) => ({ path: x.path.slice(0, 500), why: String(x.why ?? '').slice(0, 40) }));
+/** The names may be cut at MAX_NAMES, the count never is. Numbers that do not fit together mean the answer cannot be used. */
+const MAX_NAMES = 40_000;
+function leftOut(raw: unknown, total: unknown): LeftOut[] {
+  if (!Array.isArray(raw) || !Number.isSafeInteger(total) || (total as number) < raw.length || raw.length !== Math.min(total as number, MAX_NAMES) || !raw.every((x) => typeof x?.path === 'string' && typeof x.why === 'string')) {
+    throw new BoxError('The sandbox did not say properly which files were left out', 'failed');
+  }
+  return raw.map((x) => ({ path: x.path, why: x.why.slice(0, 40) }));
 }
-const count = (n: unknown): number => (Number.isSafeInteger(n) && (n as number) >= 0 ? n as number : 0);
 
 export class AccountBox {
   readonly sandbox: E2bSandbox;
-  /** Only in a real sandbox: stopping "every other process" of a developer's machine would be a disaster. */
+  /** Only in a real sandbox. With a local test service it would stop the processes of the machine the test runs on. */
   private readonly freeze: boolean;
 
   constructor(machine: Machine) {
@@ -51,7 +55,8 @@ export class AccountBox {
 
   async install(): Promise<void> {
     try {
-      const dirs = await this.sandbox.run(`${ROOT}; $S mkdir -p ${quote(`${STATE_DIR}/io`)} && $S chown -R "$(id -u)" ${quote(STATE_DIR)}`, { timeoutMs: 30_000 });
+      // The engine before this one may have left calls behind that would still write. The brackets keep the pattern from finding this very command.
+      const dirs = await this.sandbox.run(`${ROOT}; $S pkill -f ${quote(`${STATE_DIR}/[h]elper.py`)} 2>/dev/null && sleep 0.3; $S mkdir -p ${quote(`${STATE_DIR}/io`)} && $S chown -R "$(id -u)" ${quote(STATE_DIR)}`, { timeoutMs: 30_000 });
       if (dirs.exitCode !== 0) throw new BoxError('The sandbox could not be prepared', 'failed');
       await this.sandbox.write(`${STATE_DIR}/helper.py`, HELPER_SOURCE, { timeoutMs: 30_000 });
     } catch (e) { this.fail(e); }
@@ -77,18 +82,18 @@ export class AccountBox {
 
   /** Whether the work folder is still the one that was filled. */
   async check(): Promise<Mark> { const { mark } = await this.call('check', {}, 30_000); return mark === 'ok' || mark === 'missing' ? mark : 'replaced'; }
-  async mark(): Promise<void> { await this.call('mark', {}, 30_000); }
 
   /**
    * Lists the work folder and sets aside a copy of everything that changed since the last time. `seconds` bounds how long
-   * the machine's other processes stand still.
+   * the machine's other processes stand still. With `hold` they stay stopped for so many seconds more, or until `release`.
    */
-  async scan(opts: { seconds: number; fresh?: boolean }): Promise<{ mark: Mark; manifest: Manifest; report: ScanReport } | { mark: Exclude<Mark, 'ok'> }> {
-    const out = await this.call('scan', { maxFile: MAX_FILE_BYTES, freeze: this.freeze, seconds: opts.seconds, fresh: !!opts.fresh }, opts.seconds * 1000 + 300_000);
+  async scan(opts: { seconds: number; fresh?: boolean; hold?: number }): Promise<{ mark: Mark; manifest: Manifest; report: ScanReport } | { mark: Exclude<Mark, 'ok'> }> {
+    const out = await this.call('scan', { maxFile: MAX_FILE_BYTES, freeze: this.freeze, seconds: opts.seconds, fresh: !!opts.fresh, hold: opts.hold ?? 0 }, opts.seconds * 1000 + 300_000);
     if (out.mark !== 'ok') return { mark: out.mark === 'missing' ? 'missing' : 'replaced' };
     const manifest = parseManifest(String(out.manifest), { entries: out.entries, digest: out.digest });
-    return { mark: 'ok', manifest, report: { skipped: leftOut(out.skipped), skippedCount: count(out.skippedCount), unsaved: leftOut(out.unsaved), unsavedCount: count(out.unsavedCount) } };
+    return { mark: 'ok', manifest, report: { skipped: leftOut(out.skipped, out.skippedCount), skippedCount: out.skippedCount, unsaved: leftOut(out.unsaved, out.unsavedCount), unsavedCount: out.unsavedCount } };
   }
+  async release(): Promise<void> { if (this.freeze) await this.call('release', {}, 30_000); }
 
   private async transfer(op: 'fetch' | 'upload', items: Array<{ key: string }>): Promise<LeftOut[]> {
     const { failed } = await this.call(op, { items }, 20 * 60_000);
@@ -99,7 +104,7 @@ export class AccountBox {
   fetch(items: Array<{ key: string; url: string }>): Promise<LeftOut[]> { return this.transfer('fetch', items); }
   upload(items: Array<{ key: string; url: string; headers: Record<string, string> }>): Promise<LeftOut[]> { return this.transfer('upload', items); }
 
-  /** Fills an empty work folder from the fetched contents. Throws unless the folder reads back as exactly this list. */
+  /** Fills an empty work folder from the fetched contents and marks it as the one that may be saved. Throws unless the folder reads back as exactly this list. */
   async place(manifest: Manifest): Promise<void> {
     const out = await this.call('place', { manifest: manifest.text, digest: manifest.digest, maxFile: MAX_FILE_BYTES }, 15 * 60_000);
     if (out.digest !== manifest.digest || out.entries !== manifest.entries.length) throw new BoxError('The restored folder does not match the saved list', 'failed');

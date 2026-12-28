@@ -5,7 +5,7 @@
  *   POST /agent/account-sandbox/open  start it in the background (the page opened a conversation)
  */
 import type { Router } from 'express';
-import type { AccountSandboxes } from './manager.js';
+import type { AccountSandboxes } from './sandboxes.js';
 
 export function registerAccountSandboxRoutes(router: Router, sandboxes: AccountSandboxes, notAvailable: object): void {
   router.get('/agent/account-sandbox', (req, res) => {

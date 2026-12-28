@@ -33,6 +33,8 @@ export interface AccountSandboxHost {
 /** `code` is the host's own; 'UNREACHABLE' = no answer, so what happened there is unknown. */
 export class HostError extends Error {
   constructor(readonly code: string, message: string, readonly status = 0, readonly extra: Record<string, unknown> = {}) { super(message); this.name = 'HostError'; }
+  /** The host looked at the request and turned it down. Anything else may have been carried out all the same. */
+  get refused(): boolean { return (this.status >= 400 && this.status < 500) || this.code === 'SANDBOX_STORAGE_UNAVAILABLE'; }
 }
 
 export const HOST_URL_ENV = 'TANGU_ACCOUNT_SANDBOX_URL';
@@ -68,16 +70,23 @@ export function createHttpHost(base: string, token: string): AccountSandboxHost 
     catch (e: any) { throw e instanceof HostError ? e : new HostError('UNREACHABLE', `The host cannot be reached (${String(e?.cause?.code || e?.name || 'network')})`); }
     finally { clearTimeout(timer); }
   }
+  /** An answer without what was asked for says nothing about what happened. */
+  const whole = <T>(answer: T, good: boolean): T => { if (!good) throw new HostError('UNREACHABLE', 'The host sent an incomplete answer', 200); return answer; };
+  const date = (v: unknown): boolean => typeof v === 'string' && !Number.isNaN(Date.parse(v));
+  const version = (v: unknown): boolean => Number.isSafeInteger(v) && (v as number) >= 0;
   return {
-    status: (user) => call('status', { user }, 15_000),
-    open: (user) => call('open', { user }, 100_000),
+    status: async (user) => { const r = await call<any>('status', { user }, 15_000); return whole(r, r.enrolled === false || (r.enrolled === true && version(r.enrollment) && version(r.latestRevision) && !!r.budget)); },
+    open: async (user) => {
+      const r = await call<Opened>('open', { user }, 100_000);
+      return whole(r, version(r.seq) && version(r.enrollment) && version(r.latestRevision) && (r.restoredRevision === null || version(r.restoredRevision)) && typeof r.reattached === 'boolean' && date(r.openedAt) && date(r.expiresAt) && !!r.budget && typeof r.machine?.sandboxId === 'string');
+    },
     restored: async (user, seq, revision) => { await call('restored', { user, seq, revision }); },
-    extend: (user, seq, purpose) => call('extend', { user, seq, purpose }),
+    extend: async (user, seq, purpose) => { const r = await call<any>('extend', { user, seq, purpose }); return whole(r, date(r.expiresAt) && !!r.budget); },
     manifest: (user, revision) => call('manifest', { user, ...(revision === undefined ? {} : { revision }) }, 100_000),
     downloads: async (user, keys) => (await call<{ downloads: Array<{ key: string; url: string }> }>('downloads', { user, keys })).downloads,
-    beginSave: (user, seq, save) => call('saves', { user, seq, ...save }, 100_000),
+    beginSave: async (user, seq, save) => { const r = await call<any>('saves', { ...save, user, seq }, 100_000); return whole(r, Array.isArray(r.missing)); },
     uploads: async (user, seq, saveId, keys) => (await call<{ uploads: Array<{ key: string; url: string; headers: Record<string, string> }> }>(`saves/${encodeURIComponent(saveId)}/uploads`, { user, seq, keys })).uploads,
-    commit: (user, seq, saveId) => call(`saves/${encodeURIComponent(saveId)}/commit`, { user, seq }, 100_000),
-    close: async (user, seq, revision) => { await call('close', { user, seq, revision }, 60_000); },
+    commit: async (user, seq, saveId) => { const r = await call<any>(`saves/${encodeURIComponent(saveId)}/commit`, { user, seq }, 100_000); return whole(r, r.remaining > 0 || (version(r.revision) && r.revision > 0 && date(r.savedAt) && version(r.removed))); },
+    close: async (user, seq, revision) => { const r = await call<any>('close', { user, seq, revision }, 60_000); whole(r, typeof r.removed === 'boolean'); },
   };
 }
