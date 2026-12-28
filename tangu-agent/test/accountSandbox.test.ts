@@ -619,12 +619,31 @@ suite('one engine at a time', () => {
     await b.ensureOpen();
     minutes(1);
     const n = cloud.state.opens.length;
-    expect((await failure(edit(a, () => writeFileSync(work(user, 'a'), 'from the old engine')))).problem).toBe('unknown');
-    expect((await failure(a.beginTask())).problem).toBe('unknown');
+    expect((await failure(edit(a, () => writeFileSync(work(user, 'a'), 'from the old engine')))).problem).toBe('lost');
+    for (let i = 0; i < 3; i++) expect((await failure(a.beginTask())).problem).toBe('unknown');
     expect(readFileSync(work(user, 'a'), 'utf8')).toBe('1');
-    expect(cloud.state.opens.length).toBe(n);
+    expect(cloud.state.opens.length).toBe(n + 1); // asked once, turned down, and not again
     await edit(b, () => writeFileSync(work(user, 'a'), '2')); await b.save('task');
     expect(cloud.saved(user)).toEqual({ a: '2' });
+    await b.close('idle');
+  });
+
+  it('the newer engine lost its sandbox and the older one opened first: the newer one gets it back, and says what is gone', async () => {
+    const user = newUser(), a = machine(user, { engine: engine(1) }), b = machine(user, { engine: engine(2) });
+    await b.ensureOpen(); await edit(b, () => writeFileSync(work(user, 'kept'), '1')); await b.save('task');
+    minutes(1); await edit(b, () => writeFileSync(work(user, 'unsaved'), '1'));
+    await fetch(`${fake.apiUrl}/sandboxes/${cloud.account(user).box!.id}`, { method: 'DELETE', headers: { 'X-API-KEY': fake.apiKey } });
+    cloud.account(user).box = null; // the host found out when it was asked by the older one
+    await a.ensureOpen();
+    minutes(1);
+    await failure(b.use(async () => {}, { changes: false }));
+    await edit(b, () => writeFileSync(work(user, 'again'), '2'));
+    expect(b.view().lost).not.toBeNull();
+    await b.save('task');
+    expect(cloud.saved(user)).toEqual({ kept: '1', again: '2' });
+    minutes(1);
+    await failure(a.use(async () => {}, { changes: false }));
+    expect((await failure(a.beginTask())).problem).toBe('unknown');
     await b.close('idle');
   });
 

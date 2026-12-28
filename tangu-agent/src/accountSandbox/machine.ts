@@ -161,6 +161,8 @@ export class AccountMachine {
   private uses = 0;
   /** Another engine holds the sandbox. This one never opens it again. */
   private takenOver = false;
+  /** The sandbox this engine had last. */
+  private lastBox: string | null = null;
   private readonly engine: Engine;
   private queue: Promise<unknown> = Promise.resolve();
   private opening: Promise<void> | null = null;
@@ -333,7 +335,9 @@ export class AccountMachine {
         this.revision = opened.latestRevision; this.limitedAt = null; this.noteBudget(opened.budget); this.pending = null; this.failure = null; this.closeFailure = null; this.report = null; this.removed = 0;
         this.remember({ seq: opened.seq }); // from here on an engine that was replaced cannot write the record
         // Work was in a sandbox that is not this one: whatever was not saved there is gone.
-        if (!opened.reattached && this.memory.changedAt !== null) this.noteLost();
+        const another = this.lastBox !== null && this.lastBox !== opened.machine.sandboxId;
+        this.lastBox = opened.machine.sandboxId;
+        if ((!opened.reattached || another) && this.memory.changedAt !== null) this.noteLost();
         if (opened.savedAt && this.memory.savedAt === null) this.remember({ savedAt: Date.parse(opened.savedAt) });
         try {
           await box.install();
@@ -371,7 +375,11 @@ export class AccountMachine {
     }
   }
 
-  /** Only a named engine that is not this one counts: a late request of its own can replace a number too. */
+  /**
+   * Only the answer to `open` tells who should hold the sandbox: there the host compares the engines. Any other call with an
+   * old number also fails for the newer engine, when its sandbox was gone and an older one opened first; it opens again.
+   * And only a named engine that is not this one counts: a late request of its own can replace a number too.
+   */
   private noteHolder(e: HostError): void { if (e.code === 'SANDBOX_STALE' && typeof e.extra.engine === 'string' && e.extra.engine !== this.engine.id) this.takenOver = true; }
 
   private explain(e: unknown): Error {
@@ -662,7 +670,6 @@ export class AccountMachine {
     this.log(`the sandbox ended (${answer.code}${answer.extra.ended ? `, ${String(answer.extra.ended)}` : ''})`);
     // Closed by this engine's own request, which is only sent once everything is saved, and nobody went in afterwards.
     if (answer.extra.ended === 'closed' && this.live?.usesAtClose === this.uses) this.remember({ changedAt: null, usedAt: null });
-    this.noteHolder(answer);
     this.live = null; this.failure = null; this.closeFailure = null;
     if (this.phase !== 'opening') this.phase = 'closed'; // open() deals with it itself
     // Taken over by a newer engine, the files are there and that engine saves them. Otherwise they are gone.
