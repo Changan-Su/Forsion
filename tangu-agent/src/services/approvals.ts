@@ -1,8 +1,8 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
-import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
+import { createTablePreview, isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
 import { widgetTableGate } from '../tools/builtin/widgetTable.js';
 import type { WidgetPlace } from './widgetStore.js';
-import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
+import { TABLE_CREATE_TOOL, TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
 const passThrough = <T>(_runId: string, p: Promise<T>): Promise<T> => p;
@@ -1456,6 +1456,13 @@ export async function gateToolCall(
     table = dry.approval;
     approvedChange = dry.approved;
   }
+  // 新建多维表跟随档位(和新建一篇笔记一样)。要问之前先整份校验:参数不对直接回模型,不拿建不成的表问用户。
+  let newTable: string | undefined;
+  if (name === TABLE_CREATE_TOOL && ctx.execMode === 'host' && !ctx.unattended && !ctx.approvalDeferral) {
+    const dry = await createTablePreview(parseCallArgs(call), {});
+    if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
+    newTable = dry.text;
+  }
 
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
@@ -1465,6 +1472,7 @@ export async function gateToolCall(
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
     : table ? previewText(tableApprovalText(table))
+    : newTable ? previewText(newTable)
     : name === 'git_commit' || name === 'git_push' || name === 'git_pull' || name === 'git_publish' ? await gitPreview(call, ctx.projectPath, ctx.profile, ctx.extraRoots)
     : approvalPreview(call, { profile: ctx.profile });
   const preview = protectedAsk

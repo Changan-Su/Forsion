@@ -141,7 +141,7 @@ export const applyPatchProvider: ToolProvider = {
           for (const p of [...writes.keys(), ...deletes]) {
             const guard = checkWritePath(ctx, resolvePath(ctx, p));
             if (guard.hardDeny) return `Error: ${guard.reason}`;
-            const table = tableFileRefusal(ctx, resolvePath(ctx, p));
+            const table = tableFileRefusal(ctx, resolvePath(ctx, p), writes.get(p)); // writes 里已是补丁套完的全文,改名后的目标也在
             if (table) return `Error: ${table}`;
           }
         }

@@ -1,6 +1,8 @@
 /* 多维表改动卡(TableChangeCards.tsx):外框 = .sketch-card(同白板卡、日程卡),行由 TableRowsView 画。 */
 .tcc { padding: 8px 4px 8px; }
 .tcc-head { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px 0 8px; }
+/* 新建了一张表:没有外框,一行字挂在表格卡上方。 */
+.tcc-made > .tcc-head, .tcc-made > .tcc-note { padding-inline: 2px; }
 .tcc-ic { flex: none; color: var(--text-muted); }
 .tcc-title {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

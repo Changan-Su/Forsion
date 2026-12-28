@@ -65,7 +65,7 @@ export const CODING_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'browser_task', 'browser_tabs', 'web_search', 'web_fetch',
   'amadeus_list_notes', 'amadeus_list_calendars', 'amadeus_list_events',
   'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event',
-  'amadeus_list_tables', 'amadeus_query_table', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows',
+  'amadeus_list_tables', 'amadeus_query_table', 'amadeus_create_table', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows',
   'inbox_send', 'agent_mail', 'display_file', 'read_session', 'search_sessions', 'read_document',
   'remember', 'log_event', 'read_log', 'read_computer_history',
   // 10-04 起 manage_harness 在 work 面常驻;coding 面保持按需(与此前逐字节一致):同一份取证里 log_event 被反射式调了 80 次,
@@ -142,7 +142,7 @@ export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
   'list_processes', 'read_process_output',
   // 一步到位的设置、日程、提醒、管理
   'manage_schedule', 'manage_automation', 'manage_agent', 'manage_skill', 'manage_mcp', 'add_muse_todo', 'kill_process',
-  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows', 'forsion_account_action',
+  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'amadeus_create_table', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows', 'forsion_account_action',
   'list_ui_commands', 'run_ui_command', 'set_ui_setting', 'app_settings', 'update_app_settings', 'session_settings', 'update_session_settings',
   'read_plugin_settings', 'propose_muse_settings', 'propose_muse_cloud', 'propose_muse_routine', 'propose_muse_config',
   'set_next_wake', 'set_chat_starters', 'set_automation_suggestions',
