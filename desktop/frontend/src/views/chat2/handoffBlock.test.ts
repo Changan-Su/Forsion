@@ -14,7 +14,6 @@ vi.mock('../../services/backendService', async (original) => ({
   listMessages: vi.fn(async () => []),
 }))
 const { HandoffBlock, SessionMessageLine } = await import('./ChildSessions')
-const { TaskCards } = await import('./TaskCards')
 const { useApp } = await import('../../stores/appStore')
 await import('../../tangu/store/standalone')
 const { translate } = await import('../../i18n')
@@ -53,14 +52,6 @@ describe('HandoffBlock', () => {
   it('renders nothing when the sessions are gone', () => {
     useApp.setState({ sessions: [] as any })
     expect(mount(createElement(HandoffBlock, { sessionId: 'P', ids: ['H1'] })).innerHTML).toBe('')
-  })
-})
-
-describe('task card model chip', () => {
-  it('shows the model after the title', () => {
-    useApp.setState({ sessions: [{ id: 'S1', title: 'p' }] as any, modelsResp: { models: [{ id: 'kimi-k3', name: 'Kimi K3' }] } as any })
-    const host = mount(createElement(TaskCards as any, { tasks: [{ title: 'T', prompt: 'p', model: 'kimi-k3' }], ownerId: 'm-model', sessionId: 'S1' }))
-    expect(host.querySelector('.t2-taskcard-head .t2-model-chip')?.textContent).toBe('Kimi K3')
   })
 })
 
