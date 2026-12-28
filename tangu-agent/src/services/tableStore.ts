@@ -6,8 +6,8 @@
  *
  * Journal: <checkpoints>/<sessionId>/tables/<runId>/<changeId>.json. It goes away with the session.
  */
-import { promises as fs } from 'node:fs';
-import { randomInt, randomUUID } from 'node:crypto';
+import { promises as fs, readFileSync } from 'node:fs';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { checkpointsDir } from '../core/tanguHome.js';
 import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProtocol.js';
@@ -181,8 +181,10 @@ export async function createTableFile(src: TableSource, rel: string, db: DbFile,
     try { await fs.link(tmp, abs); } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code;
       if (code === 'EEXIST') throw taken();
-      await fs.writeFile(abs, serializeDb(db), { encoding: 'utf8', flag: 'wx' }).catch((x) => { throw x?.code === 'EEXIST' ? taken() : x; });
-    } finally { await fs.rm(tmp, { force: true }); }
+      const fh = await fs.open(abs, 'wx').catch((x) => { throw x?.code === 'EEXIST' ? taken() : x; });
+      // Half a table (disk full) must not stay: the name was free, so the file is ours.
+      try { try { await fh.writeFile(serializeDb(db), 'utf8'); } finally { await fh.close(); } } catch (x) { await fs.rm(abs, { force: true }).catch(() => {}); throw x; }
+    } finally { await fs.rm(tmp, { force: true }).catch(() => {}); } // a leftover temporary file does not undo a table that is there
     return;
   }
   const lifecycle = amadeusWorkLifecycle();
@@ -197,7 +199,7 @@ export async function createTableFile(src: TableSource, rel: string, db: DbFile,
     if (e instanceof VaultCutoverWriteError || !db.tableId) throw e;
     // The answer may have been lost on the way back: the table's own id tells whether it is there.
     if (!observed) observe?.(rel, null);
-    const now = await src.notes.read(rel).then((r) => parseTable(r.content).tableId ?? '', (x) => (x instanceof AmadeusNotFoundError ? null : undefined));
+    const now = await src.notes.read(rel).then((r) => parseTable(r.content).tableId ?? '').catch((x) => (x instanceof AmadeusNotFoundError ? null : undefined));
     if (now === undefined) throw new UnconfirmedWriteError();
     if (now !== db.tableId) throw e;
   }
@@ -222,10 +224,14 @@ async function removeUntouched(src: TableSource, rel: string, made: DbFile): Pro
     await fs.lstat(abs).catch(gone);
     return withDbLock(abs, async () => {
       if ((await fs.lstat(abs).catch(gone)).isSymbolicLink()) return 'changed';
-      const why = differs(parseTable((await readDb(rel, src.root).catch(gone)).raw));
+      const { raw } = await readDb(rel, src.root).catch(gone);
+      const why = differs(parseTable(raw));
       if (why) return why;
       const name = path.basename(abs);
-      if (!await moveToTrash({ kind: 'file', ref: name, name, paths: [{ path: abs }] })) throw new TableGoneError();
+      // The lock binds only our own programs: look once more right before the move.
+      let swapped = false;
+      const beforeMove = (): void => { try { swapped = readFileSync(abs, 'utf8') !== raw; } catch { swapped = true; } if (swapped) throw new Error('The table changed just now.'); };
+      try { if (!await moveToTrash({ kind: 'file', ref: name, name, paths: [{ path: abs }], beforeMove })) throw new TableGoneError(); } catch (e) { if (swapped) return 'changed'; throw e; }
       return 'removed';
     });
   }
@@ -245,6 +251,10 @@ async function removeUntouched(src: TableSource, rel: string, made: DbFile): Pro
     if (now?.fileId === ticket.fileId) { if (now.seq !== ticket.seq) return 'changed'; throw e; }
     if (now) return 'table_replaced';
   }
+  // The server also says yes when nothing was at that path any more: renamed on another device a moment ago, the table is still there.
+  const hash = createHash('sha256').update(file.bytes).digest('hex');
+  const tree = await work.tree({ metadataOnly: true }).catch(() => null);
+  if (tree && [...tree.files].some(([p, f]) => p !== rel && f.hash === hash)) return 'changed';
   return 'removed';
 }
 
@@ -309,14 +319,16 @@ function parseJournal(text: string): TableJournal | null {
 const runsWithTables = (sessionId: string): Promise<string[]> =>
   fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
 
-/** Every readable entry of the session. Only for finding later changes to fold into; what cannot be read is left out. */
-export async function allJournals(sessionId: string): Promise<TableJournal[]> {
+/** Every readable entry of the session, for finding later changes. What cannot be read is left out, or with `strict` an error:
+ *  before a table is removed, unknown is not none. */
+export async function allJournals(sessionId: string, strict = false): Promise<TableJournal[]> {
   const out: TableJournal[] = [];
   for (const run of await runsWithTables(sessionId)) {
     const dir = path.join(tablesDir(sessionId), run);
-    for (const f of (await fs.readdir(dir).catch(() => [] as string[])).filter((x) => x.endsWith('.json'))) {
-      const j = parseJournal(await fs.readFile(path.join(dir, f), 'utf8').catch(() => ''));
+    for (const f of (await fs.readdir(dir).catch((e) => { if (strict) throw e; return [] as string[]; })).filter((x) => x.endsWith('.json'))) {
+      const j = parseJournal(await fs.readFile(path.join(dir, f), 'utf8').catch((e) => { if (strict) throw e; return ''; }));
       if (j) out.push(j);
+      else if (strict) throw new Error('An undo record of this conversation cannot be read.');
     }
   }
   return out;
@@ -407,9 +419,9 @@ export function undoChanges(
     }
     const made = open.find((j) => j.created), rows = open.filter((j) => !j.created);
     const done = new Set(list.map((j) => j.id));
-    const laterOf = async (): Promise<TableJournal[]> => (await allJournals(sessionId).catch(() => [])).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
+    const laterOf = async (strict = false): Promise<TableJournal[]> => (await allJournals(sessionId, strict).catch((e) => { if (strict) throw e; return [] as TableJournal[]; })).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
     // The table itself goes only when nothing else of the agent's is left in it.
-    if (made && !rows.length && (await laterOf()).length) return { ok: false, reason: 'later_changes' };
+    if (made && !rows.length && (await laterOf(true)).length) return { ok: false, reason: 'later_changes' };
     const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
@@ -429,15 +441,18 @@ export function undoChanges(
       throw e;
     }
     if (replaced) return { ok: false, reason: 'table_replaced' };
+    // Undo may be tried again for the table alone when what stopped it can pass.
+    let retry = false;
     if (made) {
-      let gone: 'removed' | 'changed' | 'table_replaced' = 'changed';
-      try { if (!(await laterOf()).length) gone = await removeUntouched(src, at, made.created!); } catch (e) {
+      let gone: 'removed' | 'changed' | 'table_replaced' | 'later' | 'failed' = 'failed';
+      try { gone = (await laterOf(true)).length ? 'later' : await removeUntouched(src, at, made.created!); } catch (e) {
         // The rows are taken back by now: say so, and keep the table.
         if (!rows.length) { if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' }; throw e; }
         console.warn('[tables] could not remove a new table:', e instanceof Error ? e.message : e);
       }
-      if (gone !== 'removed' && !rows.length) return { ok: false, reason: gone === 'changed' ? 'table_changed' : gone };
-      result = { ...result, table: gone === 'removed' ? 'removed' : 'kept' };
+      if (!rows.length && gone !== 'removed') return { ok: false, reason: gone === 'table_replaced' ? gone : gone === 'later' ? 'later_changes' : 'table_changed' };
+      retry = gone === 'later' || gone === 'failed';
+      result = { ...result, table: gone === 'removed' ? 'removed' : retry ? 'failed' : 'kept' };
     }
     // A later change of the agent may sit on top of these: it now starts from what was there before them, so taking that
     // one back too leaves nothing of the agent's behind.
@@ -448,7 +463,7 @@ export function undoChanges(
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
     const when = Date.now();
-    for (const [i, j] of open.entries()) {
+    for (const [i, j] of open.filter((x) => !(retry && x === made)).entries()) {
       await saveJournal(sessionId, { ...j, undone: { at: when, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
         .catch((e) => console.warn('[tables] could not record the undo:', e instanceof Error ? e.message : e));
     }

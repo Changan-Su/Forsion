@@ -321,7 +321,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         const approval = gateToolCall(ctx.runId, requested, {
           sessionId: ctx.sessionId, userId: ctx.userId, execMode: 'host', cwd: ctx.cwd, approvalMode: ctx.approvalMode,
           // 交接的桥照 Tangu 循环:只有输入框发的轮才按会话现档读(approvalModeSessionId);插件任务那条路照旧跟会话
-          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath, widgetPlace: placeOf(toolCtx),
+          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath, widgetPlace: placeOf(toolCtx), uiLocale: toolCtx.uiLocale,
           ...(() => { try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; } })(), // 来自拓展的工具:审批卡写来路(只作展示)
         }, signal);
         const decision: ApprovalDecision = await (budget ? approval : waitForStart(approval, signal));

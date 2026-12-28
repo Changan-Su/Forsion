@@ -154,7 +154,7 @@ export interface DbView {
   autoSize?: boolean
   /** 表格视图页脚统计:colId → 统计方式(count/sum/avg/min/max/checked/unchecked)。 */
   stats?: Record<string, string>
-  /** form(表单视图,type='form'):字段集 = columns 序 − hidden − 计算列 − 盖章列(渲染端算,不落盘);
+  /** form(表单视图,type='form'):题目 = form.fields;缺它的老表单按 columns 序 − hidden − 计算列 − 盖章列推(formView.ts 的 formFields);
    *  提交 = 一次 addRow(整行一个 mutate / 一次落盘 / 引擎一次 row_added)。 */
   form?: DbViewForm
   /** gantt(甘特视图,type='gantt'):横条的起止列与缩放;只读 v1(无拖拽改期)。 */
@@ -229,7 +229,8 @@ export interface DbFile {
   rows: DbRow[] // 经典表:数组顺序 = 行的规范顺序;笔记视图:恒为 []
   /** 命名视图列表;缺 = 单「表格」默认视图(旧文件零迁移,首次增改视图时才物化)。 */
   views?: DbView[]
-  /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
+  /** Stable identity of this table, independent of its path and rows. Written when the table is made, or when a card's to-do target
+   *  claims an older one, and then
    *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
   tableId?: string
   /** 问卷:链接 → 已经并进来第几份(formView.ts 的 mergeResponses)。只增不减。 */

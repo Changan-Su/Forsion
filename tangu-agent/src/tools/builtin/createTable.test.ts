@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { DbFile } from '../../contracts/db/types.js';
@@ -18,6 +19,8 @@ import { tablesProvider } from './tables.js';
 
 const published = vi.hoisted(() => [] as Array<{ type: string; payload: any }>);
 vi.mock('../../services/eventBus.js', async (orig) => ({ ...(await orig<object>()), publish: async (_run: string, type: string, payload: any) => { published.push({ type, payload }); } }));
+const swap = vi.hoisted(() => ({ before: undefined as undefined | (() => void) }));
+vi.mock('../../services/trash.js', async (orig) => { const m = await orig<typeof import('../../services/trash.js')>(); return { ...m, moveToTrash: (i: Parameters<typeof m.moveToTrash>[0]) => { swap.before?.(); return m.moveToTrash(i); } }; });
 
 let tmp: string, vault: string, env: Record<string, string | undefined>;
 const ENV = ['TANGU_HOME', 'FORSION_AMADEUS_VAULT', 'FORSION_AMADEUS_CONFIG'];
@@ -159,6 +162,12 @@ describe('making a table', () => {
     ['a question without a column', form([{ column: 'Z' }]), /no such column/],
     ['a follow-up that is itself a question', form([{ column: 'S', ask_more: [{ option: 'x', column: 'B' }] }, { column: 'B' }]), /name of its own/],
     ['two follow-ups into one column', form([{ column: 'S', ask_more: [{ option: 'x', column: 'M' }, { option: 'y', column: 'M' }] }]), /column of its own/],
+    ['a column without a type', { name: 'Bad', columns: [{ name: 'A' }] }, /needs a type/],
+    ['a view without a type', { name: 'Bad', columns: [T], views: [{ name: 'V' }] }, /needs a type/],
+    ['an empty list of questions', form([]), /is empty/],
+    ['an option that cannot be stored', { name: 'Bad', columns: [{ name: 'S', type: 'select', options: ['__proto__'] }] }, /cannot be stored/],
+    ['a name Windows keeps for itself', { name: 'CON.list', columns: [T] }, /file name/],
+    ['a folder the app skips', { name: 'Bad', folder: 'node_modules', columns: [T] }, /not one for tables/],
     ['a form key nobody knows', form([{ column: 'A' }], { theme: 'dark' }), /keys that are not known/],
   ])('makes nothing for %s', async (_what, args, why) => {
     const out = await create(args);
@@ -166,6 +175,13 @@ describe('making a table', () => {
     expect(readdirSync(vault)).toEqual([]); expect(results).toEqual([]); expect(journals()).toEqual([]);
   });
 
+  it('a second form without questions does not ask for the follow-up of the first, nor for a link', async () => {
+    put('To.db', { version: 2, name: 'To', columns: [{ id: 't', name: 'T', type: 'text' }], rows: [], tableId: 'to' });
+    expect(await create({ name: 'Two', columns: [T, S, { name: 'L', type: 'link', links_to: 'To.db' }], views: [
+      { name: 'one', type: 'form', form: { questions: [{ column: 'S', ask_more: [{ option: 'x', column: 'More' }] }] } }, { name: 'two', type: 'form' }] })).toMatch(/^Created/);
+    const db = get('Two.db');
+    expect(formFields(db.columns, db.views![1]!).map((c) => c.name)).toEqual(['A', 'S']);
+  });
   it('a follow-up column that was also listed as a column is used, not made twice', async () => {
     expect(await create(form([{ column: 'S', ask_more: [{ option: 'x', column: 'B' }] }]))).toMatch(/^Created/);
     expect(get('Bad.db').columns.map((c) => c.name)).toEqual(['A', 'S', 'B']);
@@ -252,6 +268,26 @@ describe('taking a new table back', () => {
     expect(await undoChanges('s1', [madeId(), ...rowIds()])).toMatchObject({ ok: true, result: { removed: 1, kept: 1, table: 'kept' } });
     expect(get('New.db').rows).toHaveLength(1);
   });
+  it('leaves a file that another program put there after the comparison', async () => {
+    await create(SMALL);
+    swap.before = () => writeFileSync(file('New.db'), '{"mine":true}');
+    try { expect(await undoChanges('s1', [madeId()])).toEqual({ ok: false, reason: 'table_changed' }); } finally { swap.before = undefined; }
+    expect(readFileSync(file('New.db'), 'utf8')).toBe('{"mine":true}'); expect(await listTrash()).toEqual([]);
+  });
+  it('keeps a row that got a field this version does not know', async () => {
+    await create(SMALL);
+    await run('amadeus_add_rows', { table: 'New.db', rows: [{ A: 'one' }] });
+    const db = get('New.db'); (db.rows[0] as any).comments = ['hi']; put('New.db', db);
+    expect(await undoChanges('s1', [madeId(), ...rowIds()])).toMatchObject({ ok: true, result: { removed: 0, kept: 1, table: 'kept' } });
+    expect(get('New.db')).toEqual(db);
+  });
+  it('keeps the table while an undo record of the conversation cannot be read', async () => {
+    await create(SMALL);
+    const one = journals()[0]!, dir = path.dirname(path.join(tmp, 'home', one));
+    writeFileSync(path.join(dir, 'tc_broken.json'), '{');
+    await expect(undoChanges('s1', [madeId()])).rejects.toThrow(/cannot be read/);
+    expect(existsSync(file('New.db'))).toBe(true);
+  });
   it('does not touch another table at the same place, or one that is gone', async () => {
     await create(SMALL);
     const other = { ...get('New.db'), tableId: 'another' }; put('New.db', other);
@@ -278,6 +314,7 @@ describe('the online library', () => {
       work: {
         removable: () => removable,
         read: async (p: string) => { const f = files.get(p); return f ? { seq: f.seq, fileId: f.fileId, bytes: Buffer.from(f.content), hash: 'h', size: 1, kind: 'db', scope } : null; },
+        tree: async () => ({ cursor: 1, files: new Map([...files].map(([p, f]) => [p, { seq: f.seq, hash: createHash('sha256').update(f.content).digest('hex'), size: 1, kind: 'db' }])) }),
         remove: async (p: string, base: { seq: number; fileId: string }) => { const f = files.get(p); if (!f || f.seq !== base.seq || f.fileId !== base.fileId) throw new Error('409'); files.delete(p); },
       },
     } as unknown as AmadeusNotes;
@@ -296,6 +333,33 @@ describe('the online library', () => {
     f.content = was; f.seq++;
     expect(await undoChanges('s1', [madeId()], async () => o.notes)).toMatchObject({ ok: true, result: { table: 'removed' } });
     expect(o.files.size).toBe(0);
+  });
+  it('a table renamed on another device in between is not reported as removed', async () => {
+    const o = online();
+    await create(SMALL, o.over);
+    // The server answers yes for a path with nothing at it.
+    o.notes.work!.remove = async (p) => { o.files.set('Renamed.db', o.files.get(p)!); o.files.delete(p); };
+    expect(await undoChanges('s1', [madeId()], async () => o.notes)).toEqual({ ok: false, reason: 'table_changed' });
+    expect([...o.files.keys()]).toEqual(['Renamed.db']);
+    expect(await changesStatus('s1', [madeId()])).toEqual({ known: true });
+  });
+  it('rows undone but the table not removed: the table can be undone again', async () => {
+    const o = online();
+    await create(SMALL, o.over);
+    await run('amadeus_add_rows', { table: 'New.db', rows: [{ A: 'one' }] }, o.over);
+    const { remove } = o.notes.work!, ids = [madeId(), ...rowIds()];
+    o.notes.work!.remove = async () => { throw new Error('offline'); };
+    expect(await undoChanges('s1', ids, async () => o.notes)).toMatchObject({ ok: true, result: { removed: 1, table: 'failed' } });
+    expect(await changesStatus('s1', ids)).toEqual({ known: true });
+    o.notes.work!.remove = remove;
+    expect(await undoChanges('s1', ids, async () => o.notes)).toMatchObject({ ok: true, result: { table: 'removed' } });
+    expect(o.files.size).toBe(0);
+  });
+  it('a save whose answer was lost and that reads back as something else keeps the undo record', async () => {
+    const o = online(), { read } = o.notes;
+    o.notes.write = async () => { o.notes.read = async (p) => ({ ...(await read(p).catch(() => ({ seq: 1, fileId: 'f' }))), content: '<html>' }) as any; throw new Error('socket hang up'); };
+    await expect(create(SMALL, o.over)).rejects.toThrow(/may or may not/);
+    expect(journals()).toHaveLength(1);
   });
   it('offers no undo where a single file cannot be removed', async () => {
     const o = online(false);
@@ -323,7 +387,7 @@ describe('when to ask', () => {
     const asked = gate(FORM, { approvalMode: 'readonly' });
     await vi.waitFor(() => expect(published.some((e) => e.type === 'approval_request')).toBe(true));
     const { payload } = published.find((e) => e.type === 'approval_request')!;
-    expect(payload.preview).toContain('create table 活动报名问卷.db'); expect(payload.preview).toContain('想参加哪场 · select: 读书会, 放映, 其他'); expect(payload.preview).toContain('form with 3 question(s)');
+    expect(payload.preview).toContain('create table 活动报名问卷.db'); expect(payload.preview).toContain('想参加哪场 · select: 读书会, 放映, 其他'); expect(payload.preview).toContain('2. 你想参加哪一场？ → 想参加哪场 (required) (其他: fill in 其他活动)\n  3. 带几个人 (only if 想参加哪场: 读书会)');
     resolveApproval(payload.approvalId, { action: 'approve' });
     expect((await asked).action).toBe('approve');
   });
@@ -335,8 +399,8 @@ describe('when to ask', () => {
 
 describe('file tools do not make tables', () => {
   const TABLE = JSON.stringify({ version: 2, name: 'x', columns: [{ id: 'a', name: 'A', type: 'text' }], rows: [], views: [] });
-  const write = (p: string, content: string, over: object = {}) => hostExecProvider.tools().find((t) => t.name === 'write_file')!.execute({ path: p, content }, ctx({ cwd: tmp, approvalMode: 'full-auto', ...over })) as Promise<string>;
-  const patch = (text: string) => applyPatchProvider.tools()[0]!.execute({ patch: text }, ctx({ cwd: vault, approvalMode: 'full-auto' })) as Promise<string>;
+  const write = (p: string, content: string, over: object = {}) => hostExecProvider.tools().find((t) => t.name === 'write_file')!.execute({ path: p, content }, ctx({ cwd: tmp, approvalMode: 'full-auto', unlockTools: () => {}, ...over })) as Promise<string>;
+  const patch = (text: string) => applyPatchProvider.tools()[0]!.execute({ patch: text }, ctx({ cwd: vault, approvalMode: 'full-auto', unlockTools: () => {} })) as Promise<string>;
   const REFUSED = /^Error: File tools do not make tables.*amadeus_create_table/;
   it('in the library, also half right, over another kind of file, and as the new name in a patch', async () => {
     expect(await write(file('new.db'), TABLE)).toMatch(REFUSED);
@@ -347,11 +411,19 @@ describe('file tools do not make tables', () => {
     expect(await patch('*** Begin Patch\n*** Update File: draft.json\n*** Move to: new.db\n@@\n-x\n*** End Patch')).toMatch(REFUSED);
     expect(existsSync(file('new.db'))).toBe(false); expect(existsSync(file('draft.json'))).toBe(true);
   });
+  it('also through a link whose name is no .db', async () => {
+    put('real.db', JSON.parse(TABLE)); symlinkSync(file('real.db'), file('notes.txt'));
+    expect(await write(file('notes.txt'), 'x')).toMatch(/^Error: This file is one of the user's tables/);
+    expect(get('real.db').name).toBe('x');
+  });
   it('but other .db files, other folders, widget data and runs without the tool are left alone', async () => {
     expect(await write(file('app.db'), 'SQLite')).not.toMatch(/^Error/);
     expect(await write(file('conf.db'), '{"port":1}')).not.toMatch(/^Error/);
     mkdirSync(path.join(tmp, 'project')); expect(await write(path.join(tmp, 'project', 'x.db'), TABLE)).not.toMatch(/^Error/);
     mkdirSync(file('WidgetData/w1'), { recursive: true }); expect(await write(file('WidgetData/w1/data.db'), TABLE)).not.toMatch(/^Error/);
+    expect(await write(file('locked.db'), TABLE, { unlockTools: undefined })).not.toMatch(/^Error/);
+    const other = path.join(tmp, 'second'); mkdirSync(other);
+    expect(await write(path.join(other, 'x.db'), TABLE, { amadeusVault: { kind: 'local', root: vault, protectedRoots: [vault], registeredRoots: [vault, other], managed: false, generation: 'g' } })).not.toMatch(/^Error/);
     expect(await write(file('strict.db'), TABLE, { toolsStrict: true, toolsList: ['write_file'], toolsMode: 'allow' })).not.toMatch(/^Error/);
   });
 });

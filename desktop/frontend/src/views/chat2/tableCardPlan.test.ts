@@ -93,7 +93,7 @@ describe('joinChanges', () => {
 describe('texts', () => {
   it('title and undo note', () => {
     expect(tableCardTitle({ name: '账单', counts: { added: 2, edited: 0, deleted: 0 } }, t)).toBe('账单 · 加了 2 行')
-    expect(tableUndoNote({ removed: 2, restored: 0, reinserted: 0, kept: 0 }, t)).toBe('移除了 2 行新加的')
+    expect(tableUndoNote({ removed: 2, restored: 0, reinserted: 0, kept: 0 }, t)).toBe('已撤销新增的 2 行')
     expect(tableUndoNote({ removed: 0, restored: 3, reinserted: 0, kept: 1 }, t)).toBe('还原了 3 处，1 处之后又改过，保留未动')
     setLocaleGlobal('en')
     expect(tableCardTitle({ name: 'Bills', counts: { added: 1, edited: 4, deleted: 0 } }, t)).toBe('Bills · added 1 row, changed 4 rows')
@@ -135,9 +135,11 @@ describe('a table the message made', () => {
     const none = { restored: 0, removed: 0, reinserted: 0, kept: 0 }
     expect(tableMadeTitle(design, t)).toBe('新建了「New」：3 列、1 个视图')
     expect(tableUndoNote({ ...none, removed: 2, table: 'removed' }, t)).toBe('这张表已移到回收站')
-    expect(tableUndoNote({ ...none, removed: 1, table: 'kept' }, t)).toBe('移除了 1 行新加的，表后来有改动，留着没动')
+    expect(tableUndoNote({ ...none, removed: 2, table: 'removed' }, t, true)).toBe('这张表已从在线智库里移除')
+    expect(tableUndoNote({ ...none, removed: 1, table: 'failed' }, t)).toBe('已撤销新增的 1 行。表还在，这次没能移除，可以再撤销一次')
+    expect(tableUndoNote({ ...none, removed: 1, table: 'kept' }, t)).toBe('已撤销新增的 1 行。表后来有改动，已保留整张表')
     setLocaleGlobal('en')
     expect(tableMadeTitle(design, t)).toBe('Created “New”: 3 columns, 1 view')
-    expect(tableUndoNote({ ...none, removed: 1, table: 'kept' }, t)).toBe('Removed 1 added row, the table changed since, so it stays')
+    expect(tableUndoNote({ ...none, removed: 1, table: 'kept' }, t)).toBe('Removed 1 added row. The table changed since, so it stays')
   })
 })

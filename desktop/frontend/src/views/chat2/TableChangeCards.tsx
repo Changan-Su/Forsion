@@ -35,14 +35,19 @@ registerMessages({
   'tablecard.made.viewsOne': { zh: '1 个视图', en: '1 view' },
   'tablecard.made.byHand': { zh: '不要的话，去文件列表里删', en: 'To remove it, delete it in the file list' },
   'tablecard.undone.tableRemoved': { zh: '这张表已移到回收站', en: 'The table is in the trash' },
-  'tablecard.undone.tableKept': { zh: '表后来有改动，留着没动', en: 'the table changed since, so it stays' },
+  'tablecard.undone.tableRemovedOnline': { zh: '这张表已从在线智库里移除', en: 'The table was removed from the online library' },
+  'tablecard.undone.tableKept': { zh: '表后来有改动，已保留整张表', en: 'The table changed since, so it stays' },
+  'tablecard.undone.tableFailed': { zh: '表还在，这次没能移除，可以再撤销一次', en: 'The table could not be removed this time; undo can be tried again' },
+  'tablecard.undone.then': { zh: '{a}。{b}', en: '{a}. {b}' },
+  'tablecard.undoNamed': { zh: '撤销对「{name}」的改动', en: 'Undo the changes to “{name}”' },
+  'tablecard.undoMade': { zh: '撤销新建「{name}」', en: 'Undo creating “{name}”' },
   'tablecard.failed.table_changed': { zh: '没有撤销：这张表后来有改动。不要的话，去文件列表里删', en: 'Not undone: the table has changed since. To remove it, delete it in the file list' },
   'tablecard.failed.later_changes': { zh: '没有撤销：后面还往这张表里写过内容，先撤销那几次', en: 'Not undone: rows were written to this table later. Undo those first' },
   'tablecard.undo': { zh: '撤销', en: 'Undo' },
   'tablecard.undoing': { zh: '正在撤销…', en: 'Undoing…' },
   'tablecard.undone': { zh: '已撤销', en: 'Undone' },
-  'tablecard.undone.removed': { zh: '移除了 {n} 行新加的', en: 'removed {n} added rows' },
-  'tablecard.undone.removedOne': { zh: '移除了 1 行新加的', en: 'removed 1 added row' },
+  'tablecard.undone.removed': { zh: '已撤销新增的 {n} 行', en: 'removed {n} added rows' },
+  'tablecard.undone.removedOne': { zh: '已撤销新增的 1 行', en: 'removed 1 added row' },
   'tablecard.undone.restored': { zh: '还原了 {n} 处', en: 'restored {n} cells' },
   'tablecard.undone.restoredOne': { zh: '还原了 1 处', en: 'restored 1 cell' },
   'tablecard.undone.reinserted': { zh: '放回了 {n} 行', en: 'put back {n} rows' },
@@ -69,12 +74,15 @@ export function tableCardTitle(spec: Pick<TableCardSpec, 'name' | 'counts'>, t: 
   return `${cleanTableText(spec.name)} · ${what || t('tablecard.same')}`
 }
 
-export function tableUndoNote(r: TableUndoResult, t: T): string {
-  if (r.table === 'removed') return t('tablecard.undone.tableRemoved')
+export function tableUndoNote(r: TableUndoResult, t: T, online = false): string {
+  if (r.table === 'removed') return t(online ? 'tablecard.undone.tableRemovedOnline' : 'tablecard.undone.tableRemoved')
   const done = [counted(t, 'tablecard.undone.removed', r.removed), counted(t, 'tablecard.undone.restored', r.restored), counted(t, 'tablecard.undone.reinserted', r.reinserted)]
   if (!done.some(Boolean) && !r.table) return t(r.kept ? 'tablecard.undone.none' : 'tablecard.undone.already')
-  const text = join(t, [...done, r.kept ? t('tablecard.undone.kept', { n: r.kept }) : '', r.table === 'kept' ? t('tablecard.undone.tableKept') : ''])
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  const text = join(t, [...done, r.kept ? t('tablecard.undone.kept', { n: r.kept }) : ''])
+  const rows = text.charAt(0).toUpperCase() + text.slice(1)
+  if (!r.table) return rows
+  const table = t(r.table === 'failed' ? 'tablecard.undone.tableFailed' : 'tablecard.undone.tableKept')
+  return rows ? t('tablecard.undone.then', { a: rows, b: table }) : table
 }
 
 /** `新建了「报名问卷」：3 列、2 个视图`. */
@@ -104,7 +112,7 @@ function useOpen(sessionId: string | undefined, spec: { db: string; vault?: stri
 }
 
 /** What the engine still knows about these changes, and taking them back. */
-function useTableUndo(ids: string[], sessionId: string | undefined) {
+function useTableUndo(ids: string[], sessionId: string | undefined, label: string) {
   const { t } = useI18n()
   const [status, setStatus] = useState<{ for: string; known: boolean; undone?: TableUndoResult } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -120,6 +128,7 @@ function useTableUndo(ids: string[], sessionId: string | undefined) {
   }, [here, sessionId, idKey])
   const now = status?.for === idKey ? status : null
   const undone = now?.undone
+  const again = undone?.table === 'failed'
   const undo = (): void => {
     if (!sessionId || busy) return
     setBusy(true); setError('')
@@ -127,16 +136,16 @@ function useTableUndo(ids: string[], sessionId: string | undefined) {
       .then((r) => { if (r.ok) setStatus({ for: idKey, known: true, undone: r.result }); else setError(t(`tablecard.failed.${r.reason}`)) }, () => setError(t('tablecard.failed')))
       .finally(() => setBusy(false))
   }
-  const button = undone ? <span className="tcc-state">{t('tablecard.undone')}</span>
-    : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
+  const button = undone && !again ? <span className="tcc-state">{t('tablecard.undone')}</span>
+    : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" aria-label={busy ? undefined : label} disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
     : null
-  return { here, undone, button, error: undone ? '' : error }
+  return { here, undone, button, error: undone && !again ? '' : error }
 }
 
 export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sessionId?: string }) {
   const { t } = useI18n()
   const open = useOpen(sessionId, spec)
-  const { undone, button, error } = useTableUndo(spec.ids, sessionId)
+  const { here, undone, button, error } = useTableUndo(spec.ids, sessionId, t('tablecard.undoNamed', { name: cleanTableText(spec.name) }))
   const openButton = open && <button type="button" className="tcc-btn" data-table-open="" onClick={open}>{t('tablecard.open')}</button>
   const empty = !spec.added.length && !spec.edited.length && !spec.deleted.length
   return (
@@ -147,9 +156,11 @@ export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sess
         <span className="tcc-title">{tableCardTitle(spec, t)}</span>
         {button}
       </div>
-      {undone || empty ? <div className="tcc-note tcc-line"><span>{undone ? tableUndoNote(undone, t) : ''}</span>{undone?.table !== 'removed' && openButton}</div>
+      {undone || empty ? <div className="tcc-note tcc-line"><span role="status">{undone ? tableUndoNote(undone, t, !!spec.vault) : ''}</span>{undone?.table !== 'removed' && openButton}</div>
         : <TableRowsView rows={spec} first={5} mode="record" foot={openButton} />}
       {error && <div className="tcc-note" role="status">{error}</div>}
+      {/* Undo here covers the rows only. */}
+      {here && spec.made && !spec.made.changeId && <div className="tcc-note">{t('tablecard.made.byHand')}</div>}
     </div>
   )
 }
@@ -165,7 +176,7 @@ export function TableQueryCard({ spec, sessionId }: { spec: TableQuerySpec; sess
 /** The line above the card of a table this message made. Once undone there is no table left to draw. */
 function TableMade({ made, sessionId, children }: { made: TableDesign; sessionId?: string; children: ReactNode }) {
   const { t } = useI18n()
-  const { here, undone, button, error } = useTableUndo(made.changeId ? [made.changeId] : [], sessionId)
+  const { here, undone, button, error } = useTableUndo(made.changeId ? [made.changeId] : [], sessionId, t('tablecard.undoMade', { name: cleanTableText(made.name) }))
   return (
     <div className="tcc-made" data-table-made="" data-undone={undone ? '' : undefined}>
       <div className="tcc-head">
@@ -173,7 +184,7 @@ function TableMade({ made, sessionId, children }: { made: TableDesign; sessionId
         <span className="tcc-title">{tableMadeTitle(made, t)}</span>
         {button}
       </div>
-      {undone ? <div className="tcc-note">{tableUndoNote(undone, t)}</div>
+      {undone ? <div className="tcc-note" role="status">{tableUndoNote(undone, t, !!made.vault)}</div>
         : error ? <div className="tcc-note" role="status">{error}</div>
         : here && !made.changeId ? <div className="tcc-note">{t('tablecard.made.byHand')}</div> : null}
       {undone?.table === 'removed' ? null : children}

@@ -1142,6 +1142,8 @@ export interface GateCtx {
   approvalTurnIsCurrent?: () => boolean;
   /** 无人值守 run(Muse ask/agent 档):需要人决定时不 await 订阅者,改走 pendingApprovals(排队 / 代批)。 */
   approvalDeferral?: 'queue' | 'agent'; userId?: string; agentSlug?: string;
+  /** Language of the app: a preview shows the names the tool will give (ToolContext.uiLocale). */
+  uiLocale?: string;
   /** 本次调用**此刻真正的执行身份**(具名子代理的展示 slug),与 agentSlug(run 的归属 agent)不同时才给。
    *  两个用处:① PermissionRequest hook 的 agent_slug 用它(hook 按执行身份裁决);
    *  ② pendingApprovals:ALS 作用域的工具不能排队等事后重放,否则会写到 agentSlug 那个 agent 头上。 */
@@ -1459,7 +1461,7 @@ export async function gateToolCall(
   // 新建多维表跟随档位(和新建一篇笔记一样)。要问之前先整份校验:参数不对直接回模型,不拿建不成的表问用户。
   let newTable: string | undefined;
   if (name === TABLE_CREATE_TOOL && ctx.execMode === 'host' && !ctx.unattended && !ctx.approvalDeferral) {
-    const dry = await createTablePreview(parseCallArgs(call), {});
+    const dry = await createTablePreview(parseCallArgs(call), { uiLocale: ctx.uiLocale });
     if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
     newTable = dry.text;
   }

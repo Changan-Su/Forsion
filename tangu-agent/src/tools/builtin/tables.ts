@@ -128,8 +128,11 @@ async function listTables(args: Record<string, any>, ctx: ToolContext): Promise<
 async function tableStructure(src: TableSource, asked: unknown): Promise<string> {
   const rel = await resolveTable(src, asked);
   const { db } = await readTable(src, rel);
-  return `The full setup of this table: columns, views, and the questions of its forms. For another table like it, pass columns and views to amadeus_create_table without id, readOnly and settings.\n${fence({
-    path: rel, name: db.name, ...(db.source ? { rowsAreNotes: true, notesFolder: db.source.folder } : { rows: db.rows.length }), ...describeTable(db),
+  let setup: Record<string, unknown>;
+  // A part the app would skip can stop the description; the reason may quote the table, so it is not passed on.
+  try { setup = describeTable(db); } catch { throw new Error('The setup of this table cannot be read: part of it is damaged. Its rows can still be queried.'); }
+  return `The full setup of this table: columns, views, and the questions of its forms. For another table like it, pass columns and views to amadeus_create_table without id, readOnly, moreOptions and settings; formula and lookup columns and other column or view types that tool does not list have to be made in the app.\n${fence({
+    path: rel, name: db.name, ...(db.source ? { rowsAreNotes: true, notesFolder: db.source.folder } : { rows: db.rows.length }), ...setup,
   })}`;
 }
 
@@ -143,7 +146,7 @@ async function newTableFile(src: TableSource, raw: Record<string, any>, locale?:
   const name = designName(args.name, 'name');
   const folder = (textArg(args.folder, 'folder', 1000) ?? '').replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
   const rel = tablePath(folder ? `${folder}/${name}.db` : `${name}.db`);
-  if (rel.split('/').some((s) => s.startsWith('.'))) throw new TableInputError('That folder is not one for tables.', { folder });
+  if (rel.split('/').some((s) => s.startsWith('.') || s === 'node_modules')) throw new TableInputError('That folder is not one for tables.', { folder });
   if (folder && !await folderExists(src, folder)) throw new TableInputError('There is no such folder in the library. Leave folder out to put the table at the top level.', { folder });
   if (await isDefaultCalendarCopy(src, rel)) throw new TableInputError('That name belongs to the default calendar; choose another.', { path: rel });
   const there = await readTable(src, rel).then(() => true, (e) => { if (e instanceof TableGoneError) return false; throw e; });
@@ -159,17 +162,28 @@ async function newTableFile(src: TableSource, raw: Record<string, any>, locale?:
   return { rel, db, links: new Map([...linked.values()].map((t) => [t.rel, t.db])) };
 }
 
-/** What the approval card says about a new table. Only the model's own words: nothing here comes from an existing table. */
+/** What the approval card says about a new table: everything that will be set up, except ids. */
 export async function createTablePreview(args: Record<string, any>, ctx: Pick<ToolContext, 'amadeusVault' | 'uiLocale'>): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   try {
     const { rel, db } = await newTableFile(sourceFor(ctx), args, ctx.uiLocale);
-    const { columns, views } = describeTable(db) as { columns: Array<{ name: string; type: string; options?: string[] }>; views: Array<{ name: string; type: string; form?: { questions: unknown[] } }> };
+    type Question = { column: string; label?: string; required?: boolean; show_if?: { column: string; any_of: string[] }; ask_more?: Array<{ option: string; column: string }> };
+    type View = { id: string; name: string; type: string; form?: { title?: string; intro?: string; submit_text?: string; questions: Question[] }; filters?: Array<{ column: string; op: string; value?: unknown }>; match?: string; sort?: Array<{ column: string; dir: string }>; hidden?: string[] };
+    const { columns, views } = describeTable(db) as { columns: Array<{ name: string; type: string; options?: string[]; links_to?: string }>; views: View[] };
     const line = (s: string): string => s.replace(/\s*\n\s*/g, ' ');
+    const shown = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v) ?? '');
+    const look = ({ id: _id, name: _name, type: _type, form: _form, filters: _filters, match: _match, sort: _sort, hidden: _hidden, ...rest }: View): string[] => Object.entries(rest).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${shown(v)}`);
     return { ok: true, text: [
       `create table ${rel}`,
-      ...columns.map((c) => line(`  │ ${c.name} · ${c.type}${c.options?.length ? `: ${c.options.join(', ')}` : ''}`)),
-      ...views.map((v) => line(`view "${v.name}" · ${v.type}${v.form ? ` with ${v.form.questions.length} question(s)` : ''}`)),
-    ].join('\n') };
+      ...columns.map((c) => `  │ ${c.name} · ${c.type}${c.options?.length ? `: ${c.options.join(', ')}` : ''}${c.links_to ? ` → ${c.links_to}` : ''}`),
+      ...views.flatMap((v) => [
+        [`view "${v.name}" · ${v.type}`, ...look(v),
+          ...(v.filters ? [`only rows where ${v.filters.map((f) => `${f.column} ${f.op}${f.value === undefined ? '' : ` ${shown(f.value)}`}`).join(v.match === 'or' ? ' or ' : ' and ')}`] : []),
+          ...(v.sort ? [`sorted by ${v.sort.map((s) => `${s.column} ${s.dir}`).join(', ')}`] : []), ...(v.hidden ? [`hidden: ${v.hidden.join(', ')}`] : []),
+          ...(v.form ? [[v.form.title, v.form.intro, v.form.submit_text].filter(Boolean).join(' / ')].filter(Boolean) : [])].join(' · '),
+        ...(v.form?.questions ?? []).map((q, i) => `  ${i + 1}. ${q.label ?? q.column}${q.label ? ` → ${q.column}` : ''}${q.required ? ' (required)' : ''}` +
+          `${q.show_if ? ` (only if ${q.show_if.column}: ${q.show_if.any_of.join(' / ')})` : ''}${(q.ask_more ?? []).map((m) => ` (${m.option}: fill in ${m.column})`).join('')}`),
+      ]),
+    ].map(line).join('\n') };
   } catch (e) {
     try { return { ok: false, error: failText(e) }; } catch { return { ok: false, error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
   }
@@ -188,13 +202,15 @@ async function createTable(args: Record<string, any>, ctx: ToolContext): Promise
       throw e;
     }
     const open = views.find((v) => v.type === 'form') ?? views[0]!;
+    const { card } = queryTable(db, { view: open.id, limit: 0 }, links, { db: rel, ...vault });
+    const drawn = !ctx.remote && !!card && !card.none;
     ctx.noteTableResult?.({
       tableDesign: { v: 1, action: 'create', ...(id ? { changeId: id } : {}), db: rel, ...vault, name: db.name, columns: db.columns.length, views: views.length },
-      dbCard: queryTable(db, { view: open.id, limit: 0 }, links, { db: rel, ...vault }).card,
+      dbCard: card,
     });
     return [
       `Created the table: ${db.columns.length} column(s), ${views.length} view(s), no rows yet.`,
-      ctx.remote ? '' : open.type === 'form' ? 'The user already sees this form in the chat, with all its questions. Do not query the table to show it, and do not list the questions again; just answer.'
+      !drawn ? '' : open.type === 'form' ? 'The user already sees this form in the chat, with all its questions. Do not query the table to show it, and do not list the questions again; just answer.'
         : 'The user already sees the new table in the chat. Do not query it to show it, and do not list its columns again; just answer.',
       open.type === 'form' && needsClientIntake(db) ? 'If this form is shared by link, answers from other people appear in the table once the user opens the app, not right away. Tell the user in one short sentence.' : '',
       fence({ path: rel, name: db.name, columns: db.columns.map((c) => c.name), views: views.map((v) => v.name) }),
@@ -448,18 +464,18 @@ export const tablesProvider: ToolProvider = {
   tools: (): ToolDef[] => [
     tool('amadeus_list_tables',
       "Find the user's tables (multi-dimensional tables, .db files in their library): path, name, columns with their options, saved views and row count. " +
-        'Start here: the other table tools need the path and the column names. Pass table for the full setup of one table, including the questions of its forms. A table with a calendarDate column is also a calendar.',
+        'Start here: the other table tools need the path and the column names. Pass table for the full setup of one table, to make another like it. A table with a calendarDate column is also a calendar.',
       "Find the user's tables: columns, options, views, row counts (start here; loads the whole table set).",
       { query: { type: 'string', description: 'Optional; only tables whose path, name or column names contain this text.' },
-        table: { type: 'string', description: 'Optional; path or name of one table: returns all its column settings, view conditions and form questions instead of the list.' } },
+        table: { type: 'string', description: 'Optional; path or name of one table: returns all its column settings, view conditions and form setup instead of the list. For your own use: to show the user a form, query it with its form view.' } },
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. After changing a form (a table with a form view), query it with that view: the user then sees the form itself.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. To show the user a form and its questions (a table with a form view), also after changing one, query it with that view: the user then sees the form itself, so the reply does not list the questions.",
       {
         table: TABLE,
         view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further. It is also the view the card in the chat opens on, as long as filters, sort and show_as are left out. " +
-          'Pass the form view (type form) only to show the questions: right after changing a form, and when the user asks about its questions. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
+          'Pass the form view (type form) only to show the questions: when the user asks about them or wants to see them, and right after changing a form. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
         filters: {
           type: 'array', description: 'Optional conditions.',
           items: {
@@ -484,7 +500,7 @@ export const tablesProvider: ToolProvider = {
       ['table'], READ_CAPS, query),
     tool(TABLE_CREATE_TOOL,
       'Create a new table in the user\'s library in one call: its columns, its views and, with a form view, a questionnaire or sign-up form people can fill in. ' +
-        'This is the only way to make a table; never write a .db file yourself. If anything in the call is wrong, nothing is created. It makes no rows: add them afterwards with amadeus_add_rows. ' +
+        'Never write a .db file yourself. If anything in the call is wrong, nothing is created. It makes no rows: add them afterwards with amadeus_add_rows. ' +
         'The user sees the new table in the chat right away.',
       'Create a new table (expenses, a tracker, a list…) or a form / questionnaire / sign-up sheet in the user\'s library: columns, views and questions in one call.',
       {
@@ -534,7 +550,7 @@ export const tablesProvider: ToolProvider = {
                         label: { type: 'string', description: 'Optional wording of the question; without it the column name.' },
                         required: { type: 'boolean' },
                         show_if: { type: 'object', required: ['column', 'any_of'], properties: { column: { type: 'string' }, any_of: { type: 'array', items: { type: 'string' } } }, description: 'Only ask when an earlier select or multiselect question has one of these options.' },
-                        ask_more: { type: 'array', items: { type: 'object', required: ['option', 'column'], properties: { option: { type: 'string' }, column: { type: 'string' } } }, description: 'A blank to fill in when this option is picked, e.g. for "Other". column names a new text column; it is made for you.' },
+                        ask_more: { type: 'array', items: { type: 'object', required: ['option', 'column'], properties: { option: { type: 'string' }, column: { type: 'string' } } }, description: 'A blank to fill in when this option is picked, e.g. for "Other". column names the text column for it; it is made for you when it is not in columns.' },
                       },
                     },
                   },

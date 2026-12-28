@@ -691,7 +691,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         hookCall,
         {
           // 无人值守父 run(Muse ask/agent 档)的异步审批档随父 ctx 下来:否则子代理越界会挂在没人应答的同步审批上(Codex 09-10 P1-7)。
-          approvalDeferral: parentCtx.approvalDeferral, userId: parentCtx.userId, agentSlug: parentCtx.agentSlug,
+          approvalDeferral: parentCtx.approvalDeferral, userId: parentCtx.userId, agentSlug: parentCtx.agentSlug, uiLocale: subCtx.uiLocale,
           // 执行身份 ≠ run 归属身份:具名子代理此刻按 skillSlug 跑(下面 runWithAgentSlug 的展示 slug),
           // 而排队行只存得下 agentSlug。ALS 作用域的工具(manage_harness/…)因此不能排队等事后重放,
           // 否则同一笔会写到父代理头上 —— 判定在 pendingApprovals,这里只把真实身份如实报上去。

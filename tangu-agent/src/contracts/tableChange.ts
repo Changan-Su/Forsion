@@ -76,8 +76,9 @@ export interface TableUndoResult {
   reinserted: number;
   /** Cells and rows left alone because they changed after the agent wrote them. */
   kept: number;
-  /** The undo included making the table: it is in the trash now, or it stayed because it had changed since. */
-  table?: 'removed' | 'kept';
+  /** The undo included making the table: it is removed now, it stayed because it had changed since, or it could not be removed
+   *  this time and undo can be tried again. */
+  table?: 'removed' | 'kept' | 'failed';
 }
 
 /** `metadata.tableDesign`: a table the agent made. Next to it comes a `dbCard` that opens the new table. */

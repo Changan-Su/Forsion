@@ -5,7 +5,7 @@
  * The app skips what it cannot make sense of (a condition on a later question, a filter on a column that is gone). That is
  * right for a file on screen and wrong for a new one: here every such thing is an error, and so is a key nobody knows.
  */
-import { addFill, fillsOf, formFields, formLabel, isFillable, whenOf, withFields } from '../contracts/db/formView.js';
+import { addFill, fillsOf, formColumns, formFields, formLabel, isFillable, whenOf, withFields } from '../contracts/db/formView.js';
 import { sortsOf, viewsOf, type DbColumn, type DbFile, type DbFormWhen, type DbView, type DbViewFilter } from '../contracts/db/types.js';
 import { checkFilter, findColumn, isComputedCol, isDateish, isLinkCol, kindOf, matchOption, TableInputError, type LinkedTables } from './tableQuery.js';
 
@@ -74,7 +74,7 @@ export function designName(raw: unknown, where: string): string {
   const name = (text(raw, where) ?? '').replace(/\.db$/i, '').trim();
   // 200 bytes: the temporary file next to it adds a suffix, and a file name holds 255.
   if (!name || name.length > 80 || Buffer.byteLength(name, 'utf8') > 200 || /[\\/:*?"<>|\u0000-\u001f]/.test(name) || /^\.|\.$/.test(name) ||
-    /^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) fail(`${where} needs a name that can be a file name.`, { name });
+    /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name)) fail(`${where} needs a name that can be a file name.`, { name });
   return name;
 }
 
@@ -92,12 +92,15 @@ export function designColumns(raw: unknown, ctx: Pick<DesignContext, 'newId' | '
     const where = `columns[${i}]`;
     const c = record(x, where, ['name', 'type', 'options', ...(types.includes('link') ? ['links_to', 'multiple'] : [])]);
     const name = text(c.name, `${where}.name`) ?? fail(`${where} needs a name.`);
-    const type = spoken(text(c.type, `${where}.type`) ?? 'text');
+    const type = spoken(text(c.type, `${where}.type`) ?? fail(`${where} needs a type: ${types.join(', ')}.`, { column: name }));
     if (!types.includes(type)) fail(`${where}: column types are ${types.join(', ')}.`, { column: name, type });
     const choice = type === 'select' || type === 'multiselect', link = type === 'link';
     const options = texts(c.options, `${where}.options`);
     if (options?.length && !choice) fail(`${where}: only select and multiselect columns have options.`, { column: name, type });
     if (options && options.length > MAX_OPTIONS) fail(`${where}: at most ${MAX_OPTIONS} options.`, { column: name });
+    // The form page drops control characters, and this one name cannot be a key in a saved table.
+    const odd = options?.find((o) => /[\u0000-\u001f]/.test(o) || o === '__proto__');
+    if (odd !== undefined) fail(`${where}: this option cannot be stored. Write it as one line of plain text.`, { column: name, option: odd });
     const same = options && twice(options);
     if (same !== undefined) fail(`${where}: an option is listed twice.`, { column: name, option: same });
     const to = text(c.links_to, `${where}.links_to`, 1000);
@@ -137,13 +140,14 @@ const ALL_VIEW_KEYS = [...new Set(Object.values(VIEW_KEYS).flat())];
 
 export function designTable(spec: { name: string; columns: unknown; views?: unknown }, ctx: DesignContext): DbFile {
   let db: DbFile = { version: 2, name: spec.name, columns: designColumns(spec.columns, ctx), rows: [], views: [], tableId: ctx.tableId };
+  const listed = db.columns;
   const given = items(spec.views, 'views');
   const list = given?.length ? given : [{ type: 'table' }];
   if (list.length > MAX_VIEWS) fail(`At most ${MAX_VIEWS} views.`);
   const heads = list.map((x, i) => {
     const where = `views[${i}]`;
     const v = record(x, where, ['name', 'type', ...ALL_VIEW_KEYS]);
-    const type = spoken(text(v.type, `${where}.type`) ?? 'table');
+    const type = spoken(text(v.type, `${where}.type`) ?? fail(`${where} needs a type: ${DESIGN_VIEW_TYPES.join(', ')}.`));
     if (!Object.hasOwn(VIEW_KEYS, type)) fail(`${where}: view types are ${DESIGN_VIEW_TYPES.join(', ')}.`, { type });
     const wrong = Object.keys(v).filter((k) => !['name', 'type', ...VIEW_KEYS[type]!].includes(k) && !absent(v[k]));
     if (wrong.length) fail(`${where}: a ${type} view does not take ${wrong.join(', ')}. Besides name and type it takes: ${VIEW_KEYS[type]!.join(', ')}.`);
@@ -166,7 +170,7 @@ export function designTable(spec: { name: string; columns: unknown; views?: unkn
     while (ids.has(id)) id = `v-${ctx.newId()}`;
     ids.add(id);
     const view: DbView = { id, name: h.name ?? nameFor(h.type), type: STORED[h.type] ?? h.type };
-    if (h.type === 'form') db = designForm({ ...db, views: [...db.views!, view] }, view, h.v.form, `${h.where}.form`, ctx.newId);
+    if (h.type === 'form') db = designForm({ ...db, views: [...db.views!, view] }, view, h.v.form, `${h.where}.form`, ctx.newId, listed);
     else db = { ...db, views: [...db.views!, { ...view, ...viewLook(db, h.type, h.v, h.where), ...viewRows(db, h.v, h.where, links) }] };
   }
   return db;
@@ -213,7 +217,7 @@ function viewRows(db: DbFile, v: Obj, where: string, links: LinkedTables): Parti
     return checkFilter(db, f as { column: string; op: string }, links);
   });
   const match = text(v.match, `${where}.match`);
-  if (match && match !== 'and' && match !== 'or') fail(`${where}.match is and, or or.`, { match });
+  if (match && match !== 'and' && match !== 'or') fail(`${where}.match: use "and" or "or".`, { match });
   const sorts = items(v.sort, `${where}.sort`)?.map((x, i) => {
     const s = record(x, `${where}.sort[${i}]`, ['column', 'dir']), dir = low(text(s.dir, `${where}.sort[${i}].dir`) ?? 'asc');
     if (dir !== 'asc' && dir !== 'desc') return fail(`${where}.sort[${i}].dir is asc or desc.`, { dir });
@@ -229,18 +233,21 @@ function viewRows(db: DbFile, v: Obj, where: string, links: LinkedTables): Parti
   };
 }
 
-/** Fill in the form of the last view. Every question, condition and follow-up is read back the way the app reads it. */
-function designForm(db: DbFile, view: DbView, raw: unknown, where: string, newId: () => string): DbFile {
+/** Fill in the form of the last view. Every question, condition and follow-up is read back the way the app reads it.
+ *  `listed`: the columns the call named. A column an earlier form made for its ask_more is no question of this one, and a link
+ *  column becomes one only when asked for: the shared page of a form cannot show it. */
+function designForm(db: DbFile, view: DbView, raw: unknown, where: string, newId: () => string, listed: DbColumn[]): DbFile {
   const f = absent(raw) ? {} : record(raw, where, ['title', 'intro', 'submit_text', 'questions']);
   const title = text(f.title, `${where}.title`), intro = text(f.intro, `${where}.intro`, 5000), submitText = text(f.submit_text, `${where}.submit_text`);
   const given = items(f.questions, `${where}.questions`);
+  if (given && !given.length) fail(`${where}.questions is empty. Leave it out to ask for every column a person can fill in.`);
   const asked = given?.length ? given.map((x, i) => {
     const at = `${where}.questions[${i}]`;
     const q = record(x, at, ['column', 'label', 'required', 'show_if', 'ask_more']);
     const col = findColumn(db, text(q.column, `${at}.column`) ?? fail(`${at} needs column, the name of the column it fills in.`));
     if (!isFillable(col.type)) fail(`${at}: the app fills this column in by itself, so it cannot be a question.`, { column: col.name });
     return { at, q, col, label: text(q.label, `${at}.label`, 1000), required: flag(q.required, `${at}.required`) };
-  }) : db.columns.filter((c) => isFillable(c.type)).map((col) => ({ at: where, q: {} as Obj, col, label: undefined, required: false }));
+  }) : listed.filter((c) => isFillable(c.type) && !isLinkCol(c)).map((col) => ({ at: where, q: {} as Obj, col, label: undefined, required: false }));
   if (!asked.length) fail(`${where}: the table has no column a person can fill in.`);
   const same = asked.find((x, i) => asked.findIndex((y) => y.col.id === x.col.id) !== i);
   if (same) fail(`${same.at}: this column is already a question of the form.`, { column: same.col.name });
@@ -275,6 +282,7 @@ function designForm(db: DbFile, view: DbView, raw: unknown, where: string, newId
   // Each new column goes right after its question, so the last one is added first.
   for (const m of more.reverse()) {
     const had = next.columns.find((c) => low(c.name) === low(m.name));
+    if (next.columns.some((c) => low(c.id) === low(m.name))) fail(`${m.at}: give this column another name.`, { column: m.name });
     if (had && (had.type !== 'text' || asked.some((x) => x.col.id === had.id) || had.id === next.columns[0]!.id)) fail(`${m.at}: that column is already used for something else. Give the answer a column name of its own.`, { column: m.name });
     const id = had?.id ?? freshId(newId, [...next.columns, { id: '', name: m.name, type: 'text' }]);
     next = addFill(next, view.id, m.col.id, m.option, { id, name: had?.name ?? m.name });
@@ -318,7 +326,7 @@ export function describeTable(db: DbFile): Obj {
       // A form hides what is not a question; its list of questions says the same.
       ...(!form && v.hidden?.length ? { hidden: v.hidden.map(name) } : {}),
       ...(form ? { form: describeForm(db, v, name) } : {}),
-      ...rest(v, ['id', 'name', 'type', 'groupBy', 'dateCol', 'gantt', 'chartKind', 'filters', 'filterMode', 'sort', 'sorts', 'hidden', 'form', 'previousNames', 'order', 'widths', 'autoSize',
+      ...rest({ ...v, scale: v.gantt?.scale }, ['id', 'name', 'type', 'groupBy', 'dateCol', 'gantt', 'chartKind', 'filters', 'filterMode', 'sort', 'sorts', 'hidden', 'form', 'previousNames', 'order', 'widths', 'autoSize',
         ...(v.agg === undefined || v.agg === 'count' || (v.agg === 'sum' && v.valueCol) ? ['agg', 'valueCol'] : [])]),
     };
   });
@@ -329,15 +337,17 @@ function describeForm(db: DbFile, v: DbView, name: (id: string) => string): Obj 
   const f = v.form ?? {};
   return {
     ...(f.title ? { title: f.title } : {}), ...(f.intro ? { intro: f.intro } : {}), ...(f.submitText ? { submit_text: f.submitText } : {}),
-    questions: formFields(db.columns, v).map((c) => {
+    questions: formFields(formColumns(db), v).map((c) => {
       const label = formLabel(v, c), when = whenOf(db.columns, v, c.id), fills = fillsOf(db.columns, v, c);
+      const more = { ...(f.desc?.[c.id] ? { desc: f.desc[c.id] } : {}), ...(f.defaults && Object.hasOwn(f.defaults, c.id) ? { default: f.defaults[c.id] } : {}), ...(f.layout?.[c.id] ? { layout: f.layout[c.id] } : {}) };
       return {
         column: c.name, ...(label !== c.name ? { label } : {}), ...(f.required?.includes(c.id) ? { required: true } : {}),
         ...(when ? { show_if: { column: name(when.id), any_of: when.in } } : {}),
-        ...(fills.length ? { ask_more: fills.map((x) => ({ option: x.option, column: name(x.id) })) } : {}),
-        ...(f.desc?.[c.id] ? { settings: { desc: f.desc[c.id] } } : {}),
+        ...(fills.length ? { ask_more: fills.map((x) => ({ option: x.option, column: name(x.id), ...(x.required ? {} : { settings: { optional: true } }) })) } : {}),
+        ...(Object.keys(more).length ? { settings: more } : {}),
       };
     }),
+    ...(f.after || f.submitterCol ? { settings: { ...(f.after ? { after: f.after } : {}), ...(f.submitterCol ? { name_of_signed_in_person_goes_to: name(f.submitterCol) } : {}) } } : {}),
   };
 }
 

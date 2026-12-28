@@ -167,5 +167,7 @@ const FIELD_COLUMN_TYPES = ['text', 'number', 'date', 'select', 'multiselect', '
 function newTable(raw: unknown): DbFile {
   const spec = record(raw, 'new_table', ['name', 'columns']);
   const newId = (): string => randomUUID().replace(/-/g, '').slice(0, 8);
-  return { version: 2, name: designName(spec.name, 'new_table'), columns: designColumns(spec.columns, { newId, linked: new Map() }, FIELD_COLUMN_TYPES), rows: [], tableId: randomUUID() };
+  const columns = designColumns(spec.columns, { newId, linked: new Map() }, FIELD_COLUMN_TYPES);
+  // Records are plain days; `calendarDate` would put the table among the user's calendars.
+  return { version: 2, name: designName(spec.name, 'new_table'), columns: columns.map((c) => (c.type === 'calendarDate' ? { ...c, type: 'date' } : c)), rows: [], tableId: randomUUID() };
 }
