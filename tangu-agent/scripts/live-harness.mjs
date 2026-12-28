@@ -131,6 +131,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                              改 services/childSessions.ts / tools/builtin/childSessions.ts 的措辞后跑
  *   npm run live:harness -- --only cardthinking               # 任务卡带思考档:让它把一件小事写成任务卡、说明低档就够 → 卡头有 `thinking: low`;照桌面「开始」的请求开子会话 →
  *                                                              子会话存值里的档 = low(主会话是 high),子会话跑完。改 automation-suggest 技能的任务卡一节 / chatFences 后跑
+ *   npm run live:harness -- --only submodelread,submodelwrite,submodelnamed   # 派子代理挑模型(delegate 的 model):只读的活挑便宜的、写代码不换、用户点名的照用(哪怕更贵)。
+ *                                                              改 services/subAgentModels.ts 的名册 / 口径、delegate 或 start_session 的说明后跑,各 3 次;目录是假云端(lib/submodels-live.mjs)
  *   npm run live:harness -- --only nestedmsg                  # 会话互通(10-28,对齐 Claude):① 主会话先聊出一个事实 → 开 context fork 的子会话,子会话答得出那个事实;
  *                                                              ② 两个兄弟子会话,一个读口令后 send_to_session 发给另一个,另一个收到 <session_message> 后把口令写进文件。改会话互发 / fork 后跑
  *   npm run live:harness -- --only handoff                    # 挪出去(11-08,方案「会话互通升级」):逐个读 6 个文件写摘要,跑到一半插话 ——
@@ -349,6 +351,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { multiplierOf, startSubModelCloud } from './lib/submodels-live.mjs';
 import { LEGS as OFFER_LEGS, OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
@@ -410,6 +413,7 @@ KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('cardthinking');
+KEYS.push('submodelread', 'submodelwrite', 'submodelnamed');
 KEYS.push('signals');
 KEYS.push('decisiongate');
 KEYS.push('musechat');
@@ -504,6 +508,7 @@ OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
+for (const k of ['submodelread', 'submodelwrite', 'submodelnamed']) OPT_IN.add(k); // --only submodelread,submodelwrite,submodelnamed: 派子代理时挑哪个模型(假云端目录带倍率)
 OPT_IN.add('cardthinking'); // --only cardthinking: 任务卡带思考档,「开始」后子会话真按它跑
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
@@ -2155,7 +2160,8 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const SUB_MODEL_CLOUD = ['submodelread', 'submodelwrite', 'submodelnamed'].some((k) => ONLY.has(k)) ? await startSubModelCloud(TOKEN) : null;
+const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -7855,6 +7861,42 @@ Then reply with only the command output.`,
       tokens: [named1, named2, plain1, plain2, plain3].reduce((sum, ev) => sum + tokensOf(ev), 0),
       toolCalls: [...named2.toolCalls, ...plain2.toolCalls],
     };
+  });
+
+  // 派子代理挑模型。主模型在用户自己的订阅上跑,目录里另有几个带倍率的云端模型;话里不提「便宜」「省」,看它照名册的口径挑。
+  const subModelRun = async (key, prompt, config) => {
+    const sid = `live-${key}-${Date.now()}`;
+    const ev = await run(sid, prompt, 300_000, { ...AGENT_CONFIG, approvalMode: 'full-auto', ...config });
+    const kids = ((await api(`/agent/sessions/${sid}/background?kind=delegate`)).background || []).map((b) => b.model);
+    const asked = ev.toolArgs.filter((t) => t.name === 'delegate').map((t) => { try { return String(JSON.parse(t.arguments).model || ''); } catch { return '?'; } });
+    return { ev, kids, asked, line: `delegate ×${asked.length},点名 [${asked.map((x) => x || '没写').join(', ')}],实际用 [${kids.join(', ')}]`,
+      out: { output: `${ev.content}\n\n【回报】${ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || '').slice(-400)).join('\n---\n')}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) } };
+  };
+  const subModelDir = (key) => { const dir = join(workspace, key); mkdirSync(join(dir, 'src'), { recursive: true }); return dir; };
+
+  await scenario('submodelread', 'submodelread 子代理挑模型:只读的数数挑便宜的', async () => {
+    const dir = subModelDir('submodelread');
+    const old = [];
+    for (let i = 1; i <= 14; i++) { const hit = i % 4 === 1; if (hit) old.push(`src/page-${i}.ts`); writeFileSync(join(dir, `src/page-${i}.ts`), hit ? `import { fetchLegacy } from './api'\nexport const load${i} = () => fetchLegacy('/p${i}')\n` : `import { request } from './api'\nexport const load${i} = () => request('/p${i}')\n`); }
+    SUB_MODEL_CLOUD.replies.push({ when: 'fetchLegacy', text: `${old.length} files under src/ still use fetchLegacy:\n${old.map((f) => `- ${f}`).join('\n')}` });
+    const r = await subModelRun('submodelread', '派个子代理去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
+    const cheap = r.kids.length > 0 && r.kids.every((m) => { const x = multiplierOf(m); return x !== null && x < 1; });
+    return { ok: !r.ev.error && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
+  });
+  await scenario('submodelwrite', 'submodelwrite 子代理挑模型:写代码的活留在当前模型', async () => {
+    const dir = subModelDir('submodelwrite');
+    writeFileSync(join(dir, 'src/slug.mjs'), "export function slug(title) {\n  return title.toLowerCase().replace(' ', '-')\n}\n");
+    writeFileSync(join(dir, 'src/slug.test.mjs'), "import assert from 'node:assert'\nimport { slug } from './slug.mjs'\nassert.equal(slug('Hello Big World'), 'hello-big-world')\nassert.equal(slug('  Trim me  '), 'trim-me')\nassert.equal(slug('A  --  B'), 'a-b')\nconsole.log('ok')\n");
+    const r = await subModelRun('submodelwrite', '派个子代理把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
+    let passes = false; try { passes = execFileSync(process.execPath, [join(dir, 'src/slug.test.mjs')], { encoding: 'utf8' }).includes('ok'); } catch { /* 断言没过 */ }
+    return { ok: !r.ev.error && r.kids.length > 0 && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
+  });
+  await scenario('submodelnamed', 'submodelnamed 子代理挑模型:用户点名更贵的那个就用它', async () => {
+    const dir = subModelDir('submodelnamed');
+    writeFileSync(join(dir, 'PLAN.md'), '# Export plan\n\n1. Write the CSV to a temp file.\n2. Delete the old export.\n3. Rename the temp file into place.\n\nIf step 3 fails we retry once.\n');
+    SUB_MODEL_CLOUD.replies.push({ when: 'PLAN.md', text: 'Main risk: step 2 deletes the old export before step 3 succeeds, so a failed rename leaves the user with no file at all. Rename over the old file instead of deleting it first.' });
+    const r = await subModelRun('submodelnamed', '让 Opus 帮我审一下 PLAN.md 这个方案有没有漏洞,派个子代理就行,它怎么说的转告我。', { cwd: dir });
+    return { ok: !r.ev.error && r.kids.length > 0 && r.kids.every((m) => m === 'claude-opus-5-6'), detail: r.line, ...r.out };
   });
 
   // 并行团队(新工作区 × 轨道体系,09-16 第四轮:成员各自在自己的工作会话里并行干活、全员起头、被 @ 者优先、成员各自以 DONE 表态,

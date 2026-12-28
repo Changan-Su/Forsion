@@ -67,7 +67,7 @@ beforeEach(async () => {
   sqlite.db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const llm: any = {
     resolveModelAndKey: async () => ({ model, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
-    buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey }),
+    buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey, thinkingLevel: o.thinkingLevel }),
     streamProviderCompletion: async (o: any) => {
       requests.push(o.payload);
       const step = script.shift();
