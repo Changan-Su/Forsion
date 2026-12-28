@@ -789,7 +789,8 @@ export function approvalModeSessionId(p: { fromClient: boolean; sessionId: strin
 function multiAccountCwd(cwd: string | undefined): string | undefined {
   if (!isMultiAccount()) return cwd;
   // The files are in the account's own sandbox: every folder of it that a conversation can work in is below the work folder.
-  const place = sandboxPlace(cwd || accountWorkspaceDir(requireAccountId('run cwd')));
+  const usual = cwd || accountWorkspaceDir(requireAccountId('run cwd')), place = sandboxPlace(usual);
+  if (place && !sandboxAccess()) return usual; // nobody can say where the files are: only a name, nothing looks at it
   if (place) return 'box' in place && inWork(place.box) ? place.box : WORK_DIR;
   if (cwd) {
     const bad = accountCwdDenied(cwd);

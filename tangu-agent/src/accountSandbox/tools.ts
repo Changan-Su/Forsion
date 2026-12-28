@@ -507,6 +507,6 @@ export function toolFor<T extends ToolDef>(tool: T, where: Exclude<Where, { kind
     const p = typeof args.path === 'string' && args.path.trim() && ['read_file', 'write_file', 'edit_file', 'multi_edit', 'list_dir'].includes(tool.name) ? place(ctx, args.path) : null;
     return p && isHere(p) ? here({ ...args, path: p.here }, ctx) : UNKNOWN_PLACE;
   };
-  if (where.kind === 'unknown') return { ...tool, execute };
+  if (where.kind === 'unknown') return { ...tool, execute, elsewhere: true };
   return { ...tool, execute, elsewhere: true, definition: forBox(tool.name, tool.definition), ...(tool.definitionFor ? { definitionFor: (ctx: ToolContext) => forBox(tool.name, tool.definitionFor!(ctx)!) } : {}) };
 }
