@@ -749,6 +749,84 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
+  it('keeps the native background transparent until the opening cover is ready, even after a quick release', async () => {
+    const { envelope, surface } = resizeFixture()
+    const beginBacking = vi.fn()
+    let show!: (close: () => void) => void
+    const cover = vi.fn(() => new Promise<() => void>(resolve => { show = resolve }))
+    const host = { ...surface, cover, beginBacking }
+    const gesture = createMiniFreeResize(host)
+    const close = vi.fn()
+    gesture.start(start, envelope, 16, 'nw')
+    gesture.request({ x: 60, y: 160, width: 390, height: 320 })
+    gesture.release()
+    expect(surface.setShape).toHaveBeenCalledOnce()
+    expect(beginBacking).not.toHaveBeenCalled()
+    expect(surface.setBounds).not.toHaveBeenCalled()
+    expect(surface.send).not.toHaveBeenCalled()
+    show(close)
+    await vi.waitFor(() => expect(surface.send).toHaveBeenCalledOnce())
+    expect(beginBacking).not.toHaveBeenCalled()
+    gesture.painted(surface.send.mock.lastCall![0].id)
+    expect(beginBacking).toHaveBeenCalledOnce()
+    expect(beginBacking.mock.invocationCallOrder[0]).toBeLessThan(surface.setBounds.mock.invocationCallOrder[0])
+    gesture.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('does not activate a stale native background after cancelling a pending cover', async () => {
+    const { envelope, surface } = resizeFixture()
+    const beginBacking = vi.fn(), close = vi.fn()
+    const host = { ...surface, cover: vi.fn().mockResolvedValue(close), beginBacking }
+    const gesture = createMiniFreeResize(host)
+    gesture.start(start, envelope, 16, 'nw')
+    gesture.dispose()
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(beginBacking).not.toHaveBeenCalled()
+  })
+
+  it('keeps an interrupted resize transparent while cancelling its pending snapshot', async () => {
+    const { envelope, surface } = resizeFixture()
+    const beginBacking = vi.fn(), close = vi.fn()
+    const host = { ...surface, cover: vi.fn().mockResolvedValue(close), beginBacking }
+    const gesture = createMiniFreeResize(host)
+    gesture.start(start, envelope, 16, 'nw')
+    const target = { x: 60, y: 160, width: 390, height: 320 }
+    gesture.request(target)
+    expect(beginBacking).not.toHaveBeenCalled()
+    gesture.finish()
+    expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(target)
+    expect(beginBacking).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(beginBacking).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty', 'error'])('allows the mask to settle when the snapshot is %s', async result => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const beginBacking = vi.fn()
+      const cover = async () => {
+        if (result === 'error') throw new Error('capture failed')
+        return undefined
+      }
+      const gesture = createMiniFreeResize({ ...surface, cover, beginBacking })
+      gesture.start(start, envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(47)
+      expect(surface.send).not.toHaveBeenCalled()
+      expect(beginBacking).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(surface.send).toHaveBeenCalledOnce()
+      expect(beginBacking).not.toHaveBeenCalled()
+      gesture.painted(surface.send.mock.lastCall![0].id)
+      expect(beginBacking).toHaveBeenCalledOnce()
+      expect(beginBacking.mock.invocationCallOrder[0]).toBeLessThan(surface.setBounds.mock.invocationCallOrder[0])
+      gesture.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts ordinary paint if a transient cover never prepares', async () => {
     vi.useFakeTimers()
     try {
@@ -756,11 +834,17 @@ describe('Windows Mini free resize surface', () => {
       const cover = vi.fn<(rect: Rect, origin: Rect, radius: number, signal: AbortSignal) => Promise<undefined>>(
         () => new Promise(() => {}),
       )
-      const gesture = createMiniFreeResize({ ...surface, cover })
+      const beginBacking = vi.fn()
+      const host = { ...surface, cover, beginBacking }
+      const gesture = createMiniFreeResize(host)
       gesture.start(start, envelope, 0, 'nw')
+      expect(beginBacking).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(250)
+      expect(beginBacking).not.toHaveBeenCalled()
       expect(cover.mock.lastCall![3].aborted).toBe(true)
       expect(surface.send.mock.lastCall![0].rect).toEqual({ ...start, x: 0, y: 0 })
+      gesture.painted(surface.send.mock.lastCall![0].id)
+      expect(beginBacking).toHaveBeenCalledOnce()
       gesture.dispose()
     } finally {
       vi.useRealTimers()

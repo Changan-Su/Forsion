@@ -22,7 +22,7 @@ import { isRosterEngine } from '../tangu/agentEngine'
 import { Archive, ArrowLeft, Blocks, EyeOff, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { museAvailable } from '../features/runtime'
-import { useCommandStore, useListFirst, useNativeChromeExtras, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
+import { useCommandStore, useListFirst, useNativeChromeExtras, useSegDir, useShownLeft, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
 import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
 import { ListChips, ListFab, ListHint } from '../components/phoneList'
@@ -153,6 +153,19 @@ export function AgentsSidebar({ children }: { children: React.ReactNode }) {
 export function AutomationSidebar({ children }: { children: React.ReactNode }) {
   const { t } = useI18n()
   return <DrillSidebar title={t('space.automation')} act="automation-back">{children}</DrillSidebar>
+}
+
+// An older host has no way to tell us when Android starts revealing the list.
+// Keep its updates synchronous throughout the gesture.
+const useListOnScreen = useShownLeft ?? (() => true)
+
+// 手机进入对话后列表仍挂着。让消息先显示，返回预览、切回列表或切换账号时立即用最新内容。
+function OrbitProjects({ phone, scope, children }: { phone: boolean; scope: symbol; children: React.ReactNode }) {
+  const onScreen = useListOnScreen()
+  const hidden = useWorkspace((s) => phone && !onScreen && !s.leftVisible && !('leftDocked' in s && s.leftDocked))
+  const current = useMemo(() => ({ scope, children }), [scope, children])
+  const deferred = React.useDeferredValue(hidden ? current : null)
+  return <div className="t2o-projects">{hidden && deferred?.scope === scope ? deferred.children : children}</div>
 }
 
 /** 把按钮的矩形换成菜单锚点(贴左下角,留 4px 缝)。 */
@@ -715,7 +728,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           onClick={() => pickFilter(kind)}>{t(`orbits.filter.${kind}`)}</button>)}
       </div>}
       {/* 项目轨道 + 上面的轨道行:整段复用 SidebarPane(折叠持久化 / 多选 / 右键菜单全白拿;activity 排序下组拖拽禁用)。 */}
-      <div className="t2o-projects">
+      <OrbitProjects phone={phone} scope={scope}>
         <SidebarPane
           collapsed={false}
           // 手机:「项目」之外的三档都是一条按时间排的两行列表;「项目」照旧按项目分组(项目级的操作都在组头上)。
@@ -772,7 +785,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           sessionWorkspaceKeyOf={(session) => inOrbit(session) ? null : sessionWorkspaceKey(session, workspaces)}
           deviceSections={runLocationsAvailable() && (filter === 'all' || filter === 'project') ? <DeviceSessionSections activeId={selectedSessionId} runningIds={runningIds} unreadIds={s.unread} rowBadge={(x) => attentionBadge(attentionIds, x.id)} /> : undefined}
         />
-      </div>
+      </OrbitProjects>
 
       {phone && <ListFab label={primaryCreate.label} icon={<SquarePen />} onClick={primaryCreate.run} onMenu={(at) => { setRowMenu(null); setPlusMenu(at) }} />}
 
