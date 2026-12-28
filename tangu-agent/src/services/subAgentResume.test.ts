@@ -195,6 +195,18 @@ describe('delegate resume', () => {
     expect(requests).toEqual([]);
   }, 20_000);
 
+  it('续用固定在第一次的模型和思考档:父会话换了模型也不跟;model / thinkingLevel 与 resume 同传都拒', async () => {
+    script = [() => reply('first'), () => reply('second')];
+    const first = await execute({ task: 'a', thinkingLevel: 'low' }, ctxOf());
+    const id = /\[subagent id: ([0-9a-f]{8})/.exec(first)![1];
+    expect(first).toContain('[ran on: m1 · thinking low]');
+    const later = { ...ctxOf(), modelId: 'm2', thinkingLevel: 'high' } as ToolContext;
+    expect(await execute({ task: 'b', resume: id }, later)).toContain('[ran on: m1 · thinking low]');
+    expect(requests.map((r) => r.thinkingLevel)).toEqual(['low', 'low']);
+    expect(await execute({ task: 'b', resume: id, model: 'm2' }, later)).toMatch(/model cannot be combined with resume/);
+    expect(await execute({ task: 'b', resume: id, thinkingLevel: 'high' }, later)).toMatch(/thinkingLevel cannot be combined with resume/);
+  }, 20_000);
+
   it('授予按当前口径重验:父代理已失去的工具续不了,还在的原样沿用', async () => {
     await insertDelegate(GRANTED, { subAgentGrants: ['manage_agent'] });
     const denied = await execute({ task: 'x', resume: GRANTED }, ctxOf()); // sandbox 形态下 manage_agent 不可达

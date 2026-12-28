@@ -11,6 +11,7 @@ import { inheritBinding, inheritChildRows, refForSession, targetForSession } fro
 import { registerMessages, useI18n } from '../../i18n'
 import { ChatView } from '../ChatView'
 import { useDeskGrip, useExpandedDeskWidth } from './AgentDesk'
+import { RanOnChip } from '../../components/DelegateModel'
 import { subChatRows, type SubChatRow } from './subChatRows'
 import { BtwPanel } from './BtwPanel'
 import { agentName, agentNames } from '../../agentName'
@@ -73,6 +74,7 @@ export function SubChatStatus({ sessionId }: { sessionId: string }) {
   const done = rows.filter((r) => !r.streaming)
   const row = (r: SubChatRow) => <button key={r.id} type="button" className="t2o-desk-row" onClick={() => useChildChat.getState().open(sessionId, r)}>
     <SubAgentGlyph title={r.title} working={r.streaming} /><span className="t2o-desk-name">{r.title}</span>
+    {r.model && <RanOnChip model={r.model} />}
     <span className="t2o-desk-activity">{t(r.streaming ? 'teamdesk.status.working' : 'teamdesk.status.done')}</span>
     <ChevronRight size={12} />
   </button>

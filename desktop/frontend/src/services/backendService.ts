@@ -391,6 +391,8 @@ export interface BackgroundSessionInfo {
   createdAt: string
   runId: string | null
   runStatus: string | null
+  /** 这个子会话的模型(子代理那一行写它);老引擎没有。 */
+  model?: string | null
   /** 团队成员的工作会话(kind=teamwork):归属的成员 slug;老引擎 / 其他 kind 没有。 */
   agentSlug?: string | null
 }
