@@ -20,8 +20,6 @@ export interface ToolModelRequest {
   images?: string[];
   /** 'low' = 这次最多用低思考档;缺省沿用对话的档位。 */
   thinking?: 'low';
-  /** First action for a spoken request. Hosts may skip reasoning when the model supports it. */
-  liveAction?: boolean;
   maxTokens?: number;
   /** 正文每来一段回调一次。模型把一次回复拆成几段时,段间补一个换行。抛错会中止这次请求。 */
   onText?: (delta: string) => void;
@@ -104,11 +102,9 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal, liveTu
     try {
       if (!(await billing.canConsumeTokenPoints(user.id, estimate)).ok) throw new Error('token_quota_exceeded');
       const level = run.thinkingLevel();
-      const skipReasoning = request.liveAction === true && current !== undefined && request.thinking === 'low'
-        && modelId === 'codex/gpt-6-luna' && apiModelId === 'gpt-6-luna';
       const payload = await llm.buildProviderPayload({
         model, apiModelId, messages, projectSource: '', usageSource: run.appId, client: run.client, maxTokens, stream: true, signal,
-        thinkingLevel: skipReasoning ? 'off' : request.thinking === 'low' && level !== 'off' && level !== 'minimal' ? 'low' : level,
+        thinkingLevel: request.thinking === 'low' && level !== 'off' && level !== 'minimal' ? 'low' : level,
         ...(run.fast ? { fast: run.fast } : {}), cacheKey: `${run.sessionId}:tool`, runId: run.runId, reasoningSummary: 'none',
       } as Parameters<typeof llm.buildProviderPayload>[0]);
       signal.throwIfAborted();
