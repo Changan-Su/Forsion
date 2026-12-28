@@ -287,6 +287,7 @@ function outsideAccount(abs: string): string | null {
   if (segs.some((s) => s[0] === '.scratch')) return 'Access denied: that folder holds temporary files of plugin scripts and cannot be written.';
   // 账号自己的库文件(services/accountStorage.ts 不把 -wal / -shm / -journal 算进磁盘上限):文件工具不许碰
   if (segs.some((s) => s.length === 1 && ACCOUNT_DB_FILES.has(s[0]))) return 'Access denied: that is the account database and cannot be written with file tools.';
+  if (segs.some((s) => s.length === 1 && s[0].startsWith('account-sandbox.json'))) return 'Access denied: the engine keeps its record of the cloud computer there.';
   if (insidePlain(abs, root)) return null;
   return `Access denied: you can only write inside your account folder (${root}); ${abs} is outside it.`;
 }

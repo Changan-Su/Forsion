@@ -3528,7 +3528,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 私聊里 @ 了的项目:派遣工具只在「本会话是 Agent 私聊 + 本轮确有项目提及」时可见,且只能派往这些 realpath(creview 09-16 P0:
       // 否则任何 host 会话都能把 / 或家目录升级成新会话工作区)。
       const dispatchTargets: string[] = typeof agentConfig.soloAgentSlug === 'string' && Array.isArray(agentConfig.mentionedProjects)
-        ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
+        ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' && !sandboxPlace(p.path) ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
         : [];
       // 会话属于一个本机项目 → remember 露出「项目级」(定义多一段说明和一个参数);别的会话拿到的是精简定义。
       const projectRef = profile.capabilities.hostExec && !standIn ? await resolveProjectMemory(userId, sessionId) : null;
@@ -4718,7 +4718,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;
-      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
+      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && !sandboxAccess() && isKnownSafeBash(command, cwd)
         ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
       let frame: Capture | undefined;
       const eligible = () => !ptc && tracker.active && !request.signal?.aborted && !ac.signal.aborted && request.turn === activeUserTurn();

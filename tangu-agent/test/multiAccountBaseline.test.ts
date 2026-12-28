@@ -2,8 +2,8 @@
  * An account without a sandbox of its own must not notice that the feature exists: what the model is sent (every system
  * message in full, every tool definition in order) stays byte for byte what it was before.
  *
- * test/fixtures/multiAccountBaseline.json was written by this file at commit 837bea8b8, before the feature. To write it
- * again after a wanted change of prompts or tools: BASELINE_WRITE=1 npx vitest run test/multiAccountBaseline.test.ts
+ * test/fixtures/multiAccountBaseline.json is what was sent at commit 837bea8b8, without the feature. To write it again
+ * after a wanted change of prompts or tools: BASELINE_WRITE=1 npx vitest run test/multiAccountBaseline.test.ts
  *
  * The account, the clock, the time zone and the facts about this computer are fixed. Only the engine folder is replaced
  * afterwards: it is a random path, so nothing else can contain it.

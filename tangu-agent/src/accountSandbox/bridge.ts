@@ -2,10 +2,11 @@
  * The few things that still run on this machine and need files of the sandbox, or the other way round: scripts of plugins,
  * transcription, skill folders. Files are copied for the one call and removed afterwards; nothing here is a second home.
  */
-import { randomUUID } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
-import { basename, join, posix } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { accountHome } from '../core/accountScope.js';
 import type { SandboxAccess } from './access.js';
 import { BoxRefusal, WORK_DIR, type AccountBox } from './box.js';
@@ -13,6 +14,7 @@ import { MAX_FILE_BYTES } from './manifest.js';
 import { placeOf } from './paths.js';
 
 const SKILL_BYTES = 20 << 20, SKILL_FILES = 500;
+const digest = async (file: string): Promise<string> => { const h = createHash('sha256'); await pipeline(createReadStream(file), h); return h.digest('hex'); };
 const plain = (name: string): string => name.replace(/[^\p{L}\p{N}._-]/gu, '_').replace(/^\.+/, '').slice(0, 100) || 'file';
 
 /** Regular files below a folder; links are left out. */
@@ -72,6 +74,7 @@ export async function withScriptFiles(access: SandboxAccess, account: string, cw
   const id = randomUUID().slice(0, 8), dir = join(accountHome(account), `.plugin-files-${id}`), given = join(dir, 'given'), made = join(dir, 'made');
   await mkdir(given, { recursive: true }); await mkdir(made, { recursive: true });
   try {
+    const copies: Array<{ rel: string; file: string; was: string }> = [];
     const local = await access.use(async (box) => {
       const out: string[] = [];
       for (const [i, arg] of args.entries()) {
@@ -83,6 +86,7 @@ export async function withScriptFiles(access: SandboxAccess, account: string, cw
           const copy = join(given, String(i), plain(posix.basename(place.box)));
           await mkdir(join(copy, '..'), { recursive: true });
           await fetchFile(box, place.box, copy, signal);
+          copies.push({ rel: `${i}/${basename(copy)}`, file: copy, was: await digest(copy) });
           out.push(flag + copy);
         } else if (kind === null && !/^[~/]/.test(value)) out.push(arg); // a word, or a new file: the script starts in the temporary folder
         else {
@@ -94,6 +98,8 @@ export async function withScriptFiles(access: SandboxAccess, account: string, cw
       return out;
     }, { changes: false });
     const result = await run(made, local);
+    // A script may also have changed a file it was given: that is a result too.
+    for (const c of copies) if (await digest(c.file).catch(() => c.was) !== c.was) { const to = join(made, 'changed-input', c.rel); await mkdir(dirname(to), { recursive: true }); await rename(c.file, to); }
     const files = filesOf(made, { files: 2000, bytes: 1 << 30 });
     const target = `${WORK_DIR}/plugin-output/${id}`;
     if (files.length) await access.use(async (box) => { for (const f of files) await box.put(`plugin-output/${id}/${f.rel}`, join(made, f.rel)); }, { changes: true });

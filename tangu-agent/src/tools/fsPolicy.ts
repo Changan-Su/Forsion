@@ -225,7 +225,7 @@ export function checkWritePath(ctx: ToolContext, abs: string): WritePathVerdict 
     }
   } catch { /* run 上下文缺席(测试等)→ 不加此判 */ }
   if (path.basename(resolved).toLowerCase() === 'human.md' && (
-    pathWithin(resolved, realResolve(agentsDir())) || (ctx.cwd && ['HUMAN.md', '.tangu/HUMAN.md', '.forsion/HUMAN.md'].some(rel => realResolve(path.join(ctx.cwd!, rel)) === resolved))
+    pathWithin(resolved, realResolve(agentsDir())) || (ctx.cwd && !sandboxPlace(ctx.cwd) && ['HUMAN.md', '.tangu/HUMAN.md', '.forsion/HUMAN.md'].some(rel => realResolve(path.join(ctx.cwd!, rel)) === resolved))
   )) {
     return { ok: false, hardDeny: true, reason: 'Update HUMAN.md through manage_human so the user receives version history and an undo card.' };
   }

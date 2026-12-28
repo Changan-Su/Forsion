@@ -161,6 +161,8 @@ export class AccountMachine {
   private uses = 0;
   /** Another engine holds the sandbox. This one never opens it again. */
   private takenOver = false;
+  /** The last scan found registered programs running in the background. */
+  private background = false;
   /** The sandbox this engine had last. */
   private lastBox: string | null = null;
   private readonly engine: Engine;
@@ -230,16 +232,16 @@ export class AccountMachine {
     const live = this.live;
     if (this.phase !== 'open' || !live || live.unsure) return null;
     await this.confirm(live);
-    if (this.live !== live) return null;
+    if (this.live !== live || (this.phase as string) !== 'open') return null; // it may have started closing while the host was asked
     this.users++;
     try { return { value: await work(live.box) }; }
     catch (e) { if (e instanceof BoxError && e.kind === 'gone') await this.askWhetherItEnded(); throw e; }
     finally { this.users--; }
   }
-  /** The last saved list. Only what counts while no sandbox is open. */
+  /** The last saved list. null = there is none, or a sandbox is running and has to be asked. */
   async savedFiles(): Promise<Manifest | null> {
     const s = await this.deps.host.status(this.deps.user);
-    if (!s.enrolled || !s.latestRevision) return null;
+    if (!s.enrolled || !s.latestRevision || (s.open && !s.budget.reached)) return null;
     const m = await this.deps.host.manifest(this.deps.user);
     return parseManifest(m.manifest, m);
   }
@@ -387,7 +389,7 @@ export class AccountMachine {
     if (this.takenOver) return this.taken();
     if (!(e instanceof HostError)) return new AccountSandboxError('open-failed', message(e));
     const reason = e.extra.reason;
-    if (e.code === 'SANDBOX_LIMIT') { this.budget = { reached: reason === 'monthly' ? 'monthly' : 'daily', dayLeftSec: 0, monthLeftSec: 0, dailyMinutes: Number(e.extra.dailyMinutes) || 0 }; return new AccountSandboxError('limit', 'The sandbox time is used up', this.budget); }
+    if (e.code === 'SANDBOX_LIMIT') { this.budget = { reached: reason === 'monthly' || reason === 'stopped' ? reason : 'daily', dayLeftSec: 0, monthLeftSec: 0, dailyMinutes: Number(e.extra.dailyMinutes) || 0 }; return new AccountSandboxError('limit', 'The sandbox time is used up', this.budget); }
     if (e.code === 'SANDBOX_BUSY' || e.code === 'SANDBOX_STARTING' || e.code === 'OPEN_SUPERSEDED') return new AccountSandboxError('busy', 'All sandboxes are in use, try again in a moment');
     if (e.code === 'SANDBOX_GONE' || e.code === 'SANDBOX_STALE') return new AccountSandboxError('lost', 'The sandbox is no longer running');
     if (e.code === 'SANDBOX_NOT_AVAILABLE') return new AccountSandboxError('not-available', 'This account has no sandbox');
@@ -455,10 +457,11 @@ export class AccountMachine {
       let next = 0;
       try {
         // What is sent and what is hashed is one private copy: the file here may be swapped for another one at any time.
-        await Promise.all(Array.from({ length: 4 }, async () => { while (next < files.length) {
+        const copied = await Promise.allSettled(Array.from({ length: 4 }, async () => { while (next < files.length) {
           const f = files[next++], copy = join(folder, String(next));
           sent.set(f.path, await f.take(copy)); await live.box.put(prefix + f.path, copy); await rm(copy, { force: true });
         } }));
+        for (const c of copied) if (c.status === 'rejected') throw c.reason; // after all of them have stopped
       } finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }
       await this.saveNow('import', this.t.finalPauseSec, { check: async (manifest, report) => {
         const there = new Map(manifest.entries.map((e) => [e.path, e]));
@@ -550,6 +553,7 @@ export class AccountMachine {
         this.still(live);
       } else this.remember({ savedAt: started });
       this.report = report;
+      this.background = scan.background;
       if (opts.hold && !scan.stopped) throw new BoxError('Some processes in the sandbox could not be stopped', 'failed');
       // A command that is still running may write after the copying: only a save without one makes everything saved. With
       // `hold` the ones in the background stand still too.
@@ -614,7 +618,8 @@ export class AccountMachine {
         if (why) { const now = this.now(); this.closeFailure = { since: this.closeFailure?.since ?? now, at: now, message: why }; this.log(why); }
         await live.box.release().catch((e) => this.log(`the processes go on by themselves in a few minutes: ${message(e)}`));
         if (!this.live) return true;
-        this.touch(false); // from here on they may write again
+        // From here on they may write again. With programs in the background that is work, not only doubt.
+        try { this.touch(this.background); } catch { /* noted in memory; the record is written with the next change */ }
         this.phase = 'open';
         return false;
       };

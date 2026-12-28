@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 export interface LocalFile {
@@ -42,7 +42,10 @@ export function localFiles(roots: Array<{ dir: string; to: string }>): LocalFile
         // The folder itself could be a link into another account. Missing is fine: the account never had one.
         const top = await lstat(r.dir).catch((e: any) => { if (e?.code === 'ENOENT') return null; throw e; });
         if (top && !top.isDirectory()) throw new Error('A folder of this account is not a real folder');
-        if (top) await walk(await realpath(r.dir), r.to);
+        if (!top) continue;
+        const dir = join(await realpath(dirname(r.dir)), basename(r.dir));
+        if (await realpath(r.dir) !== dir) throw new Error('A folder of this account is not a real folder');
+        await walk(dir, r.to);
       }
       return out;
     },

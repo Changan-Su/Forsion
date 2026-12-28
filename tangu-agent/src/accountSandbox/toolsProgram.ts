@@ -14,7 +14,7 @@
  * - Runs as the user of the sandbox, not as root. Everything it reports is checked again by the engine.
  */
 export const TOOLS_SOURCE = String.raw`
-import base64, errno, hashlib, json, os, re, select, shutil, signal, stat, subprocess, sys, time
+import base64, contextlib, errno, fcntl, hashlib, json, os, re, select, shutil, signal, stat, subprocess, sys, time
 
 OP, STATE, CALL = sys.argv[1], sys.argv[2], sys.argv[3]
 CALLS, CMD = os.path.join(STATE, 'tools', 'calls'), os.path.join(STATE, 'tools', 'cmd')
@@ -387,6 +387,13 @@ def op_sha(o):
     regular(o['path'], o['limit'])
     return {'sha256': sha_of(o['path']), 'size': os.stat(o['path']).st_size}
 
+@contextlib.contextmanager
+def alone():
+    """Between looking at a file and replacing it, no other call of this program changes one. Commands do not ask."""
+    with open(os.path.join(STATE, 'tools', 'write.lock'), 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
 def checked(path, expect):
     """expect: absent key = no matter, None = it must not exist, otherwise the sha256 it must have."""
     try:
@@ -413,9 +420,10 @@ def op_write(o):
             shutil.copymode(path, tmp)
         except FileNotFoundError:
             pass
-        if 'expect' in o:
-            checked(path, o['expect'])
-        os.replace(tmp, path)
+        with alone():
+            if 'expect' in o:
+                checked(path, o['expect'])
+            os.replace(tmp, path)
     finally:
         try:
             os.unlink(tmp)
@@ -461,6 +469,10 @@ def moving(o, verb):
     return source, target
 
 def op_move(o):
+    with alone():
+        return move(o)
+
+def move(o):
     global o_work
     o_work = o['work']
     broad(o['from'])
@@ -481,11 +493,21 @@ def op_copy(o):
         shutil.copytree(source, target, symlinks=True)
     else:
         tmp = '%s.%s.tmp' % (target, CALL[:8])
-        shutil.copy2(source, tmp, follow_symlinks=False)
-        os.replace(tmp, target)
+        try:
+            shutil.copy2(source, tmp, follow_symlinks=False)
+            with alone():
+                moving(o, 'copy')
+                os.replace(tmp, target)
+        finally:
+            if lexists(tmp):
+                os.unlink(tmp)
     return {'from': source, 'to': target, 'folder': folder}
 
 def op_delete(o):
+    with alone():
+        return delete(o)
+
+def delete(o):
     global o_work
     o_work = o['work']
     path = os.path.normpath(o['path'])
@@ -494,6 +516,8 @@ def op_delete(o):
     if 'expect' in o:
         checked(path, o['expect'])
     folder = os.path.isdir(path) and not os.path.islink(path)
+    if folder and o.get('fileOnly'):
+        raise Failed('EISDIR: %s is a folder' % path, 'EISDIR')
     if folder or os.path.isdir(path):
         broad(path)
     if folder:
@@ -526,7 +550,10 @@ def op_search(o):
             continue
         try:
             st = os.lstat(full)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 5 << 20:
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_size > 5 << 20:
+                unread += 1
                 continue
             with open(full, 'rb') as f:
                 raw = f.read()
@@ -652,14 +679,16 @@ def main():
     os.umask(0o022)
     for folder in (CALLS, CMD):
         os.makedirs(folder, exist_ok=True)
-    source = os.path.join(CALLS, CALL + '.in')
-    if sys.argv[4] == '-':
+    source, before = os.path.join(CALLS, CALL + '.in'), load(os.path.join(CALLS, CALL + '.out')) if OP in ONCE else None
+    if before: # asked again because the answer got lost; the input is gone by now
+        o = {}
+    elif sys.argv[4] == '-':
         with open(source) as f:
             o = json.load(f)
     else:
         o = json.loads(base64.b64decode(sys.argv[4]))
     work = globals()['op_' + OP]
-    out = once(work, o) if OP in ONCE else answer(work, o)
+    out = before or (once(work, o) if OP in ONCE else answer(work, o))
     now = time.time()
     for e in list(os.scandir(CALLS)):
         try:

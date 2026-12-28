@@ -122,6 +122,20 @@ suite('files', () => {
     expect((await box.tool('readdir', { path: '/work/d' })).entries.map((e: any) => e.name)).toEqual(['a.txt']); // no half files left
   });
 
+  it('several at the same time: only one of them replaces what they all had read', async () => {
+    await write('/work/r.txt', 'start', { expect: null });
+    const tries = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => write('/work/r.txt', `${i}`.repeat(2_000_000), { expect: sha('start') })));
+    expect(tries.filter((t) => t.status === 'fulfilled')).toHaveLength(1);
+    for (const t of tries) if (t.status === 'rejected') expect(t.reason.code).toBe('CHANGED');
+    expect((await box.tool('readdir', { path: '/work' })).entries.filter((e: any) => e.name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('what is meant as a file is never deleted as a folder', async () => {
+    await write('/work/dir/in.txt', 'x', { parents: true });
+    expect((await failure(box.tool('delete', { path: '/work/dir', work: '/work', fileOnly: true }))).code).toBe('EISDIR');
+    expect(await read('/work/dir/in.txt')).toBe('x');
+  });
+
   it('a write asked for twice is done once, and a large one goes through', async () => {
     const big = 'x'.repeat(300_000);
     fake.behaviour.dropCommands = /tools\.py' 'write'/; fake.behaviour.dropAfterMs = 600;

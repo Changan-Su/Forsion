@@ -69,7 +69,7 @@ export class AccountBox {
   async install(): Promise<void> {
     try {
       // The engine before this one may have left calls behind that would still write. The brackets keep the pattern from finding this very command.
-      const dirs = await this.sandbox.run(`${ROOT}; $S pkill -f ${quote(`${STATE_DIR}/[h]elper.py`)} 2>/dev/null && sleep 0.3; $S mkdir -p ${quote(`${STATE_DIR}/io`)} && $S chown -R "$(id -u)" ${quote(STATE_DIR)}`, { timeoutMs: 30_000 });
+      const dirs = await this.sandbox.run(`${ROOT}; $S pkill -f ${quote(`${STATE_DIR}/[h]elper.py`)} 2>/dev/null && sleep 0.3; $S mkdir -p ${quote(`${STATE_DIR}/io`)} ${quote(`${STATE_DIR}/tools/calls`)} && $S chown -R "$(id -u)" ${quote(STATE_DIR)}`, { timeoutMs: 30_000 });
       if (dirs.exitCode !== 0) throw new BoxError('The sandbox could not be prepared', 'failed');
       await this.sandbox.write(`${STATE_DIR}/helper.py`, HELPER_SOURCE, { timeoutMs: 30_000 });
       await this.sandbox.write(`${STATE_DIR}/tools.py`, TOOLS_SOURCE, { timeoutMs: 30_000 });

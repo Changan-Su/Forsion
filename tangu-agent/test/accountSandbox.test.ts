@@ -2,6 +2,7 @@
  * An account's sandbox: opening, saving, restoring and closing, against a local sandbox service that really runs the
  * commands and an in-memory host. Everything goes through the real client, the real helper and real files.
  */
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -564,6 +565,28 @@ suite('only what was really lost is called lost', () => {
     expect(next.view().lost).toBeNull();
     expect(readFileSync(work(user, 'a'), 'utf8')).toBe('1');
     await next.close('idle');
+  });
+
+  it('closing was turned down while a program runs in the background: what it writes afterwards counts as work', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    const command = 'while true; do date > log; sleep 0.2; done';
+    await m.use((box) => box.tool('start', { id: randomUUID(), command, sha256: createHash('sha256').update(command).digest('hex'), cwd: '/work', session: 's', background: true, wait: 0.3, timeout: null }), { changes: true });
+    cloud.host.close = async () => { throw new HostError('REVISION_CONFLICT', 'no', 409); };
+    try { expect(await m.close('idle')).toBe(false); } finally { cloud.host.close = close; }
+    await fetch(`${fake.apiUrl}/sandboxes/${cloud.account(user).box!.id}`, { method: 'DELETE', headers: { 'X-API-KEY': fake.apiKey } });
+    minutes(1); await failure(m.use((box) => box.tool('stat', { path: '/work' }), { changes: false }));
+    expect(m.view().lost).not.toBeNull();
+    await m.close('idle');
+  });
+
+  it('a sandbox runs that this engine does not hold yet: the saved list is not given as what is there', async () => {
+    const user = newUser(), a = machine(user, { engine: { id: 'one', startedAt: 1, attempt: 0 } });
+    await edit(a, () => writeFileSync(work(user, 'a'), '1')); await a.save('task');
+    const b = machine(user, { engine: { id: 'two', startedAt: 2, attempt: 0 } });
+    expect(await b.savedFiles()).toBeNull();
+    await b.ensureOpen(); await b.close('idle');
+    expect((await b.savedFiles())?.entries.map((e) => e.path)).toEqual(['a']);
   });
 
   it('used after the last save: that is lost, and it says since when', async () => {

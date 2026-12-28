@@ -1,8 +1,7 @@
 /**
- * The tools of an account whose files and commands are in its sandbox. Same names and parameters as on a machine of one's
- * own, but written anew on top of AccountBox: the ones in src/tools/ look at the local disk in many small places, and one
- * that was overlooked would silently work on the wrong files. Only what belongs to the account's folder on this machine
- * (agents, skills, memory) is handed to them.
+ * The tools of an account whose files and commands are in its sandbox: same names and parameters as on a machine of one's
+ * own, on top of AccountBox. They never call the ones in src/tools/, which read the local disk in many places, except for
+ * what belongs to the account's folder on this machine (agents, skills, memory).
  *
  * What the model reads is English. Nothing here says that files are saved; SandboxAccess.news says when they are not.
  */
@@ -32,6 +31,8 @@ type Run = (args: Args, ctx: ToolContext, access: SandboxAccess, here: (args: Ar
 
 const TEXT_MAX = 5 << 20, IMAGE_MAX = 5 << 20, DOC_MAX = 50 << 20;
 export const COMMAND_DEFAULT_MS = 120_000, COMMAND_MAX_MS = minutesMs(30);
+/** Longer than the longest command with an opening before it. */
+const CALL_MS = minutesMs(45);
 const POLL_SEC = 5, SHOWN = 20_000;
 const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
 
@@ -207,17 +208,19 @@ const applyPatch: Run = async (args, ctx, access) => {
       f.after = null; t.after = next; said.push(`moved ${name} → ${shown(ctx, target)}`);
     }
     const done: string[] = [];
+    let working = '';
     try {
       // New contents first: if this stops halfway, nothing was deleted whose content is not somewhere else.
       for (const [path, f] of [...files].sort(([, a], [, b]) => Number(a.after === null) - Number(b.after === null))) {
         if (f.after === f.before) continue;
+        working = shown(ctx, path);
         if (f.after === null) { await box.tool('delete', { path, work: WORK_DIR, expect: f.sha }); note(ctx, path, null); }
         else { const sha = await writeText(box, path, f.after, f.sha), last = known(ctx).get(path); if (last === undefined || last === f.sha) note(ctx, path, sha); }
         done.push(shown(ctx, path));
       }
     } catch (e) {
       const why = e instanceof BoxRefusal && e.code === 'CHANGED' ? 'a file changed while the patch was applied' : access.explain(e).replace(/^Error: /, '');
-      return refuse(`${why}. ${done.length ? `Already changed: ${done.join(', ')}. The rest was not.` : 'No file was changed.'} Read the files again before going on`);
+      return refuse(`${why}. ${done.length ? `Already changed: ${done.join(', ')}. ` : ''}${e instanceof BoxRefusal ? (done.length ? 'The rest was not.' : 'No file was changed.') : `It is not known whether ${working} was changed; the files after it were not.`} Read the files again before going on`);
     }
     return `applied patch: ${done.length} file(s) [${said.join('; ')}]`;
   }, { changes: true });
@@ -388,6 +391,7 @@ const runBash: Run = async (args, ctx, access) => {
 const runBackground: Run = async (args, ctx, access) => {
   const { command, sha } = commandOf(args), id = `p-${randomUUID().slice(0, 13)}`;
   return access.use(async (box) => {
+    ctx.signal?.throwIfAborted();
     const r = await box.tool<CommandAnswer>('start', { id, command, sha256: sha, cwd: cwdOf(ctx), session: ctx.sessionId, background: true, merge: true, stdin: true, timeout: null, wait: 1 }, { answerMs: 15_000 });
     sameCommand(r, sha);
     const early = r.status.state === 'running' ? '' : `\nIt has already ended with exit code ${r.status.code}.${r.out?.text ? `\n${clip(r.out.text, 4000, 1500)}` : ''}`;
@@ -417,7 +421,7 @@ const killProcess: Run = (args, ctx, access) => {
   }, { changes: true });
 };
 const writeInput: Run = (args, ctx, access) => {
-  const id = String(args.process_id ?? ''), session = ctx.sessionId, input = String(args.input ?? '');
+  const id = String(args.process_id ?? ''), session = ctx.sessionId, input = typeof args.input === 'string' ? args.input : '';
   const wait = Math.min(15_000, Math.max(250, Number(args.yield_ms) || 8000)) / 1000;
   return access.use(async (box) => {
     const before = await process(box.tool<{ data: Stream }>('output', { id, session, offset: null, limit: 1 }, signalOf(ctx)), id);
@@ -469,13 +473,14 @@ function describe(name: string, definition: Tool): Tool {
     : name === 'run_plugin_script' ? "Run a script that ships inside an installed plugin's skill folder, on the service that runs you rather than on your cloud computer. Use it when a skill tells you to. " +
       'Give the skill name and the script path inside that skill folder. Arguments are a list, passed exactly as given. A file of your cloud computer that is named in an argument is copied for the script, ' +
       'and files the script writes are put into /work/plugin-output/; the result says where. Only one script runs at a time, for a few minutes at most. Your own scripts run with run_bash.'
-    : name === 'delete_path' ? 'Delete a file or folder on your cloud computer. There is no trash.'
+    : name === 'delete_path' ? 'Delete a file or folder on your cloud computer, for good: there is no trash.'
     : name === 'read_process_output' ? 'Read the output of a background process (stdout and stderr together). offset is a byte offset; omit it to read the end.'
     : String(f.description ?? '').replace(/(?:user's |this |the )machine/g, 'your cloud computer').replace(/on your your/g, 'on your').replace(/ The cloud workspace currently supports only Add\/Update\./, '')
       .replace(/; works the same on macOS, Windows and Linux \([^)]*\)/, '').replace(' Use this tool when you need to "look at / read an image"; do not use read_file (it only returns a text hint for images).', '');
   const parameters = JSON.parse(JSON.stringify(f.parameters ?? {}));
   const props = parameters.properties ?? {};
   if (name === 'multi_edit') delete props.note_columns;
+  if (name === 'delete_path') delete props.permanent;
   if (name === 'read_document') { delete props.ocr; delete props.revisionDetails; }
   if (name === 'run_bash' && props.timeout_ms) props.timeout_ms.description = `Timeout in milliseconds (default ${COMMAND_DEFAULT_MS}, at most ${COMMAND_MAX_MS})`;
   if (name === 'read_process_output' && props.offset) props.offset.description = `Starting byte offset (default: the last ${SHOWN} bytes)`;
@@ -507,6 +512,8 @@ export function toolFor<T extends ToolDef>(tool: T, where: Exclude<Where, { kind
     const p = typeof args.path === 'string' && args.path.trim() && ['read_file', 'write_file', 'edit_file', 'multi_edit', 'list_dir'].includes(tool.name) ? place(ctx, args.path) : null;
     return p && isHere(p) ? here({ ...args, path: p.here }, ctx) : UNKNOWN_PLACE;
   };
+  // The first one may have to wait until the sandbox is open and the files are back. Every request has a limit of its own.
+  const capabilities = { ...tool.capabilities, defaultTimeoutMs: Math.max(tool.capabilities?.defaultTimeoutMs ?? 0, CALL_MS) } as ToolDef['capabilities'];
   if (where.kind === 'unknown') return { ...tool, execute, elsewhere: true };
-  return { ...tool, execute, elsewhere: true, definition: forBox(tool.name, tool.definition), ...(tool.definitionFor ? { definitionFor: (ctx: ToolContext) => forBox(tool.name, tool.definitionFor!(ctx)!) } : {}) };
+  return { ...tool, execute, elsewhere: true, capabilities, definition: forBox(tool.name, tool.definition), ...(tool.definitionFor ? { definitionFor: (ctx: ToolContext) => forBox(tool.name, tool.definitionFor!(ctx)!) } : {}) };
 }

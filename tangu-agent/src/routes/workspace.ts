@@ -52,13 +52,14 @@ const maError = (res: any, e: any, what: string): void => {
 /** Runs `work` when the account's files are in its own sandbox. False = they are on this machine, and nothing was answered. */
 async function inPanel(req: any, res: any, sessionId: string, work: (panel: SandboxPanel, me: string) => Promise<unknown>): Promise<boolean> {
   if (!SESSION_UUID_RE.test(sessionId)) return false;
-  let panel: SandboxPanel | null = null;
+  let leave = (): void => {};
   try {
-    panel = await sandboxPanel(sessionId);
-    if (!panel) return false;
-    await work(panel, sessionId);
+    const at = await sandboxPanel(sessionId);
+    if (!at.panel) { if (res.closed) at.leave(); else res.once('close', at.leave); return false; } // stays here until this request is answered
+    leave = at.leave;
+    await work(at.panel, sessionId);
   } catch (e) { const { status, code, message } = panelError(e); if (!res.headersSent) res.status(status).json({ code, detail: message }); }
-  finally { panel?.close(); }
+  finally { leave(); }
   return true;
 }
 const recentUpload = (sessionId: string, p: string): boolean => isWorkspaceUpload(sessionId, path.posix.join('/work/uploads', sessionId.toLowerCase(), path.posix.normalize(`/${p}`)));

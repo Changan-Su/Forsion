@@ -5,6 +5,7 @@
  * 会起子进程的(run_bash、run_background、git、view_video、read_document 的转换、view_image 的缩图…)一律不进;唯一的例外是
  * run_plugin_script:只跑插件包目录里自带的脚本(services/pluginScripts.ts)。用进程那一份云端凭据替人办事的(账号、发布、商店、
  * 收件箱、生图、网页搜索 / 抓取)也不进。文件工具另受账号文件夹的读写根约束(services/accessDomain.ts 的账号域)。
+ * 文件和命令在账号自己的远程沙箱里时,另有一份只在那里给的工具(accountSandbox/tools.ts 的 SANDBOX_ONLY_TOOLS),不走这张名单。
  * 加一个名字之前:读过它的实现,确认它只经按人分流的库 / 路径 / 缓存拿数据、不起子进程、不用进程级云端凭据。
  */
 import { isMultiAccount } from '../core/accountScope.js';

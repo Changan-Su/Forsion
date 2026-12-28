@@ -39,6 +39,7 @@ import path from 'node:path';
 import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
 import { bootMultiAccount, runToEnd, steps, type MaEngine, type StepOut } from './helpers/multiAccountHarness.js';
 import { spawnLog } from './helpers/multiAccountSpawnSpy.js';
+import { AccountBox } from '../src/accountSandbox/box.js';
 import { diskSpy } from './helpers/localDiskSpy.js';
 import { memoryHost, newUser, startObjects, type MemoryHost, type Objects } from './helpers/accountSandboxHost.js';
 
@@ -56,6 +57,11 @@ beforeAll(async () => {
 });
 afterAll(async () => { await E?.dispose(); await fake?.stop(); await storage?.stop(); rmSync(env.root, { recursive: true, force: true }); });
 
+/** Asks the program in an account's sandbox, past the engine. */
+const cloudTool = async (who: string, op: string, input: object): Promise<any> => {
+  const box = fake.sandboxes.get(cloud.account(who).box!.id);
+  return new AccountBox({ sandboxId: box.id, domain: fake.domain, accessToken: box.token, trafficToken: box.trafficToken, sandboxUrl: fake.sandboxUrl }).tool(op, input);
+};
 let user: string;
 beforeEach(() => {
   user = newUser();
@@ -66,9 +72,9 @@ beforeEach(() => {
 afterEach(() => { diskSpy().forbidden = []; });
 /**
  * What touched this machine's copy of the files. Not counted: the first copying into the sandbox, making the account's empty
- * folders when it is opened, adding up how much disk an account takes, and looking for links scripts left behind. None of them reads or changes a file for a task.
+ * folders when it is opened, adding up how much disk an account takes, looking for links scripts left behind, and checking that a folder a client names is inside the account. None of them reads or changes a file for a task.
  */
-const FINE = /accountSandbox\/localFiles|Object\.provision|services\/accountStorage|walkAccount/;
+const FINE = /accountSandbox\/localFiles|Object\.provision|services\/accountStorage|walkAccount|accountCwdDenied/;
 /** Programs of this machine that were started in one of these folders, or with one as an argument. */
 const started = () => spawnLog().filter((c) => !/lib\/fake-e2b/.test(c.stack)).filter((c) => [c.cwd ?? '', ...c.command.split(/[\s'"=:]+/)].some((p) => diskSpy().forbidden.some((f) => f(p))))
   .map((c) => ({ fn: `${c.fn} ${c.command.slice(0, 80)} in`, path: c.cwd ?? '', stack: c.stack }));
@@ -183,10 +189,10 @@ suite('an account whose files are in its sandbox', () => {
     const alive = () => { try { return execFileSync('pgrep', ['-f', `sleep ${mark}`]).toString().trim().split('\n').length; } catch { return 0; } };
     const started = await startRun(E.client, user, script, {});
     const following = E.client.follow(user, started.runId!, { timeoutMs: 50_000 });
-    await vi.waitFor(() => { expect(alive()).toBeGreaterThan(1); }, { timeout: 20_000 });
+    await vi.waitFor(() => { expect(alive()).toBeGreaterThan(1); }, { timeout: 20_000, interval: 500 }); // each look holds up the engine, which runs in this process
     await E.client.call(user, 'POST', `/agent/runs/${started.runId}/abort`);
     await following;
-    await vi.waitFor(() => { expect(alive()).toBe(0); }, { timeout: 20_000 });
+    await vi.waitFor(() => { expect(alive()).toBe(0); }, { timeout: 20_000, interval: 500 });
   });
 
   it('a file that changed after it was read is not overwritten', async () => {
@@ -241,7 +247,9 @@ suite('an account whose files are in its sandbox', () => {
       ahead = 11 * 60_000; // the next extension brings the news
       await vi.waitFor(async () => { expect((await E.client.call(user, 'GET', '/agent/account-sandbox')).json.budget.reached).toBe('daily'); }, { timeout: 15_000 });
       ahead = 22 * 60_000;
-      expect((await following).status).not.toBe('done');
+      const end = await following;
+      expect([end.status, JSON.stringify(end.events.at(-1))]).toEqual(['error', expect.stringContaining('sandbox_time_limit')]);
+      await vi.waitFor(async () => { expect((await cloudTool(user, 'list', { session: started.sessionId })).commands.every((c: any) => c.status.state !== 'running')).toBe(true); }, { timeout: 10_000 });
     } finally { clock.mockRestore(); cloud.state.budget = { ...cloud.state.budget, reached: null }; }
   });
 
@@ -249,7 +257,11 @@ suite('an account whose files are in its sandbox', () => {
     const other = newUser(), session = randomUUID();
     await ask(user, [[{ name: 'write_file', args: { path: 'secret.txt', content: 'of the first' } }], [{ name: 'run_background', args: { command: 'echo first; sleep 20' } }]], { sessionId: session }).then(async (a) => {
       const id = /process (p-\S+)/.exec(a.results.join('\n'))![1];
+      const own = await ask(other, [[{ name: 'write_file', args: { path: 'mine.txt', content: 'of the second' } }, { name: 'read_file', args: { path: 'mine.txt' } }]]);
+      expect(own.results[1]).toContain('of the second'); // its tools do work
       const b = await ask(other, [[{ name: 'read_file', args: { path: accountDir(user, 'workspace', 'secret.txt') } }, { name: 'read_file', args: { path: '/work/secret.txt' } }, { name: 'read_process_output', args: { process_id: id } }, { name: 'kill_process', args: { process_id: id } }]]);
+      expect(b.results).toHaveLength(4);
+      expect((await cloudTool(user, 'list', { session })).commands[0]).toMatchObject({ id, status: { state: 'running' } });
       for (const text of b.results) { expect(text).toMatch(/^Error: /); expect(text).not.toContain('of the first'); }
       expect((await E.client.call(other, 'GET', `/agent/workspace/read?sessionId=${session}&path=secret.txt`)).status).toBe(404);
     });
@@ -274,6 +286,19 @@ suite('an account whose files are in its sandbox', () => {
     expect(cloud.account(user).box).toBeNull(); // looking did not start it
     expect((await E.client.call(user, 'POST', '/agent/workspace/delete', { body: { sessionId: session, path: '/report.docx' } })).json.ok).toBe(true);
     expect(files(await at('list'))).not.toContain('/report.docx');
+    expect(touched()).toEqual([]);
+  });
+
+  it('a conversation that belonged to a project folder here: the folder is not read any more, the one in the sandbox is used', async () => {
+    const old = accountDir(user, 'workspace', 'shop');
+    await E.client.call(user, 'GET', '/agent/sessions');
+    quietly(() => { mkdirSync(path.join(old, '.git'), { recursive: true }); writeFileSync(path.join(old, 'HUMAN.md'), 'OLD-LOCAL-RULES'); writeFileSync(path.join(old, 'AGENTS.md'), 'OLD-LOCAL-RULES'); writeFileSync(path.join(old, 'price.txt'), '5'); });
+    const made = await E.client.call(user, 'POST', '/agent/sessions', { body: { title: 'shop', project_path: old } });
+    expect(made.status).toBe(200);
+    diskSpy().log.length = 0;
+    const r = await ask(user, [[{ name: 'read_file', args: { path: 'price.txt' } }, { name: 'run_bash', args: { user_note: 'x', command: 'pwd' } }]], { sessionId: made.json.id ?? made.json.session?.id, agentConfig: { cwd: old } });
+    expect(r.results.join('\n')).toMatch(/5[^]*\/work\/shop/);
+    expect(r.sent.map((s: any) => JSON.stringify(s)).join('')).not.toContain('OLD-LOCAL-RULES');
     expect(touched()).toEqual([]);
   });
 

@@ -25,10 +25,9 @@ function inside(root: string, raw: string): string {
 const file = (m: Manifest, path: string) => m.entries.find((e) => e.kind === 'f' && `${WORK_DIR}/${e.path}` === path);
 
 export class SandboxPanel {
-  constructor(private readonly access: SandboxAccess, private readonly session: string, private readonly leave: () => void) {}
-  close(): void { this.leave(); }
+  constructor(private readonly access: SandboxAccess, private readonly session: string) {}
 
-  /** Nothing was ever saved: the files still have to be brought in, which opening does. */
+  /** null = ask the sandbox: nothing was ever saved and the files still have to be brought in, or one is running that this engine does not hold yet, and it may have newer files. */
   private async saved(): Promise<Manifest | null> { return this.access.machine.savedFiles(); }
 
   async list(): Promise<PanelFile[]> {
@@ -73,9 +72,9 @@ export class SandboxPanel {
     return this.access.use(async (box) => {
       try {
         if ((await box.tool<{ kind: string }>('stat', { path, follow: false })).kind === 'dir') return null;
-        await box.tool('delete', { path, work: WORK_DIR });
+        await box.tool('delete', { path, work: WORK_DIR, fileOnly: true });
         return path;
-      } catch (e) { if (e instanceof BoxRefusal && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return null; throw e; }
+      } catch (e) { if (e instanceof BoxRefusal && ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(e.code)) return null; throw e; }
     }, { changes: true });
   }
 
@@ -86,13 +85,16 @@ export class SandboxPanel {
   }
 }
 
-/** null = the files of this account are on this machine. Throws when that cannot be told. Call `close` when done. */
-export async function sandboxPanel(session: string): Promise<SandboxPanel | null> {
-  if (!currentAccountId()) return null;
+/**
+ * panel null = the files of this account are on this machine, and stay there until `leave` is called: a sandbox filled
+ * meanwhile would miss what is being written. Throws when that cannot be told.
+ */
+export async function sandboxPanel(session: string): Promise<{ panel: SandboxPanel | null; leave: () => void }> {
+  if (!currentAccountId()) return { panel: null, leave: () => {} };
   const leave = await enterAccountSandbox(), where = sandboxWhere();
-  if (where.kind === 'sandbox') return new SandboxPanel(where.access, session, leave);
+  if (where.kind === 'sandbox') return { panel: new SandboxPanel(where.access, session), leave };
+  if (where.kind === 'local') return { panel: null, leave };
   leave();
-  if (where.kind === 'local') return null;
   throw new PanelError(503, 'SANDBOX_UNKNOWN', 'It cannot be checked right now where the files of this account are');
 }
 /** What the page gets to know about an error of the sandbox. */

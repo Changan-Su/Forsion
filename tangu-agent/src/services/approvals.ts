@@ -442,7 +442,7 @@ function rawPreview(call: ToolCall, opts: { keptActions?: unknown[] | null; prof
   if (name === 'run_background') return `bg$ ${String(args.command ?? '').trim()}`;
   if (name === 'move_path') return `move ${pathLine(args.from)} → ${pathLine(args.to)}${args.overwrite === true ? ' (overwrite)' : ''}`;
   if (name === 'copy_path') return `copy ${pathLine(args.from)} → ${pathLine(args.to)}${args.overwrite === true ? ' (overwrite)' : ''}`;
-  if (name === 'delete_path') return `${args.permanent === true ? 'delete permanently' : 'move to trash'} ${pathLine(args.path)}`;
+  if (name === 'delete_path') return `${args.permanent === true || sandboxAccess() ? 'delete permanently' : 'move to trash'} ${pathLine(args.path)}`;
   if (name === 'open_path') return `open ${pathLine(args.path)}`;
   if (name === 'muse_space') return widgetWrite(call) ? `save Muse widget ${pathLine(args.name ?? '')}` : `update Muse's Space layout`;
   // 带 widget 的卡:不把整份 HTML 铺到卡上
@@ -1462,16 +1462,17 @@ export async function gateToolCall(
     approvedChange = dry.approved;
   }
 
+  // In the account's sandbox a card shows the whole command, or nobody is asked.
+  if (sandboxAccess() && ['run_bash', 'run_background', 'write_process_input'].includes(name)) {
+    const length = approvalPreview(call, { profile: ctx.profile }).length;
+    if (length > MAX_CARD_COMMAND) return { action: 'reject', rejectReason: `The command is too long to be shown in full to the user who decides (${length} characters, at most ${MAX_CARD_COMMAND}), so nobody was asked. Write it into a script file and run that.` };
+  }
+
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   // 多维表里每次都要问的(删行、超过行数):改过的参数动的是另外几行,卡上没列过,重新问。
   if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
 
-  // In the account's sandbox a card shows the whole command, or nobody is asked.
-  if (sandboxAccess() && (name === 'run_bash' || name === 'run_background')) {
-    const length = approvalPreview(call, { profile: ctx.profile }).length;
-    if (length > MAX_CARD_COMMAND) return { action: 'reject', rejectReason: `The command is too long to be shown in full to the user who decides (${length} characters, at most ${MAX_CARD_COMMAND}), so nobody was asked. Write it into a script file and run that.` };
-  }
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1572,7 +1573,7 @@ async function capWouldAsk(
 ): Promise<boolean> {
   if (cap === 'full-auto') return false;
   const name = call.function.name;
-  if (name === 'run_bash' && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) return false;
+  if (name === 'run_bash' && !sandboxAccess() && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) return false;
   if (ctx.execMode === 'host' && writeEscalationNeeded(call, { cwd: ctx.cwd, remote })) return true; // 远程不认额外可写根,也不认 C8 禁用的 cwd
   const userBrowser = USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral && await userBrowserActionGated(ctx.sessionId || '');
   return toolNeedsApproval(name, cap, { userBrowser, widgetWrite: widgetWrite(call), profile: ctx.profile });
