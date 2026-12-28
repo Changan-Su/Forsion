@@ -64,8 +64,11 @@ const missing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) ===
 const exists = (): NetError => new NetError('net_exists', 'something already exists at this path')
 /** 路径本身存不了(名字太长、路径中间是个文件):只跟这一个文件有关,不是磁盘出了问题。 */
 const BAD_PATH = new Set(['ENAMETOOLONG', 'ENOTDIR', 'EINVAL', 'EILSEQ'])
-/** Windows 文件名里不许有的字符。`:` 还会写进已有文件的附加数据流。 */
-const WINDOWS_FORBIDDEN = /[<>:"|?*\x00-\x1f]/
+/** Windows 逐段识别设备名，带扩展名或扩展名前有空格也算。 */
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i
+function invalidWindowsName(name: string): boolean {
+  return name.length > 255 || /[<>:"|?*\x00-\x1f]|[. ]$/.test(name) || WINDOWS_DEVICE.test(name)
+}
 function writeFailure(e: unknown): NetError {
   if (e instanceof NetError) return e
   const code = codeOf(e)
@@ -122,7 +125,9 @@ export function createPluginDownloads(deps: DownloadDeps) {
     let target: { abs: string; rel: string }
     try { target = deps.vault.resolve(rel) } catch { return refuse('net_bad_request', 'path leads outside the vault') }
     if (target.abs === root) return refuse('net_bad_request', 'path must name a file inside the vault')
-    if ((deps.platform ?? process.platform) === 'win32' && WINDOWS_FORBIDDEN.test(target.rel)) return refuse('net_bad_request', 'path has characters that Windows does not allow in file names')
+    if ((deps.platform ?? process.platform) === 'win32' && target.rel.split('/').some(invalidWindowsName)) {
+      return refuse('net_bad_request', 'path contains an invalid Windows file or folder name')
+    }
 
     const ctl = new AbortController()
     let reason: StopReason | null = null
