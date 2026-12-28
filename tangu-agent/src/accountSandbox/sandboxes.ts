@@ -3,13 +3,14 @@
  * Only assembled when the host offers it (hostFromEnv). An account that is not on the host's list never gets a machine
  * here, and everything else works for it as if this did not exist.
  */
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountHome, accountWorkspaceDir } from '../core/accountScope.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
 import { SandboxAccess } from './access.js';
 import { setAccountSandboxGate, worksLocally, type Where } from './gate.js';
 import type { AccountSandboxHost, HostStatus } from './host.js';
+import { noteAnswer, saidNo } from './lastAnswer.js';
 import { localFiles } from './localFiles.js';
 import { AccountMachine, type MachineDeps, type SandboxView } from './machine.js';
 import { fileStateStore } from './stateStore.js';
@@ -20,7 +21,10 @@ const STATUS_MS = 60_000;
 const TICK_MS = 5000;
 
 export interface AccountSandboxes {
-  /** Asked of the host at most once a minute. Throws when it cannot be asked: unknown is not "no". */
+  /**
+   * Asked of the host at most once a minute. When it cannot be asked, this throws: unknown is not "no". The exception is an
+   * account that never had a sandbox here and was not on the list the last time the host answered.
+   */
   enrolled(account: string): Promise<boolean>;
   machine(account: string): AccountMachine;
   /** Starts it ahead of its first use. False = something still works with the files of this machine. */
@@ -34,10 +38,18 @@ export function createAccountSandboxes(opts: { host: AccountSandboxHost; log?: (
   const log = opts.log ?? ((m: string) => console.log(m));
   const machines = new Map<string, AccountMachine>();
   const known = new Map<string, { at: number; answer: Promise<HostStatus>; no?: boolean }>();
+  const recordFile = (account: string): string => join(accountHome(account), 'account-sandbox.json');
+  /** A sandbox was opened for it here at some time. A record that cannot be looked at counts as one. */
+  const hadOne = (account: string): boolean => {
+    if (machines.has(account)) return true;
+    try { lstatSync(recordFile(account)); return true; } catch (e: any) { return e?.code !== 'ENOENT'; }
+  };
   const status = (account: string): Promise<HostStatus> => {
     const last = known.get(account);
     if (last && Date.now() - last.at < STATUS_MS) return last.answer;
-    const answer = opts.host.status(account);
+    const answer = opts.host.status(account).then(
+      (s) => { noteAnswer(account, s.enrolled, log); return s; },
+      (e): HostStatus => { if (!hadOne(account) && saidNo(account)) return { enrolled: false }; throw e; });
     const entry: { at: number; answer: Promise<HostStatus>; no?: boolean } = { at: Date.now(), answer };
     known.set(account, entry);
     answer.then((s) => { entry.no = !s.enrolled; }, () => {});
@@ -50,7 +62,7 @@ export function createAccountSandboxes(opts: { host: AccountSandboxHost; log?: (
     if (!m) {
       const idle = (): number => minutesMs(multiAccountLimits().sandboxIdleMinutes);
       m = new AccountMachine({ user: account, host: opts.host, log, connect: opts.connect, onLimit: () => opts.onLimit?.(account),
-        store: fileStateStore(join(accountHome(account), 'account-sandbox.json'), log),
+        store: fileStateStore(recordFile(account), log),
         local: localFiles([{ dir: accountWorkspaceDir(account), to: '' }, { dir: join(accountHome(account), 'uploads'), to: 'uploads' }]),
         times: () => ({ idleMs: idle(), idleUnusedMs: Math.min(minutesMs(3), idle()) }) });
       machines.set(account, m);
@@ -70,7 +82,7 @@ export function createAccountSandboxes(opts: { host: AccountSandboxHost; log?: (
     return { kind: 'local' };
   };
   setAccountSandboxGate({ where, tool: toolFor, extra: SANDBOX_ONLY_TOOLS, skill: stageSkill,
-    may: (account) => machines.has(account) || (known.get(account)?.no !== true && existsSync(join(accountHome(account), 'account-sandbox.json'))),
+    may: (account) => machines.has(account) || (known.get(account)?.no !== true && hadOne(account)),
     left: (account, access) => { void access.finish().catch((e) => log(`[account-sandbox] ${account}: ${String(e?.message || e)}`)); } });
   return {
     openAhead(account) {

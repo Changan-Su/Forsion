@@ -314,8 +314,8 @@ export function defaultPromptSections(ctx: ScopedPrompt): PromptSections {
     guidance: [memoryLogGuidance(ctx)],
     environment:
       ctx.execMode === 'host'
-        ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引
-          [hostEnvSection(cwd, ctx.extraRoots, { ...ctx, tools }), online ?? amadeusPromptSection(ctx)].filter((s): s is string => !!s)
+        ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引。文件在远程沙箱里的账号够不到本机的 vault,不提
+          [hostEnvSection(cwd, ctx.extraRoots, { ...ctx, tools }), online ?? (sandboxAccess() ? null : amadeusPromptSection(ctx))].filter((s): s is string => !!s)
         : // 非 host:沙箱段 + (若云端 amadeus facet 已装配,如 thin worker)云笔记库指引
           [sandboxOutputSection(pyExec, { tools }), efficiencySection(pyExec), online ?? (ctx.amadeusVault?.managed ? null : amadeusCloudPromptSection())].filter(
             (s): s is string => !!s,

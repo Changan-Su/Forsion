@@ -33,7 +33,7 @@ vi.mock('node:child_process', async (orig) => (await import('./helpers/multiAcco
 vi.mock('child_process', async (orig) => (await import('./helpers/multiAccountSpawnSpy.js')).wrapChildProcess(await orig()));
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 // @ts-expect-error plain JS helper shared with scripts
 import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
@@ -163,6 +163,85 @@ suite('an account whose files are in its sandbox', () => {
     } finally { cloud.state.down = false; }
     expect(touched()).toEqual([]);
     expect(quietly(() => existsSync(accountDir(user, 'workspace', 'new.txt')))).toBe(false);
+  });
+
+  describe('the host cannot be asked', () => {
+    const unlisted = () => path.join(env.home, 'account-sandbox-unlisted', `${user}.json`);
+    const record = () => accountDir(user, 'account-sandbox.json');
+    /** One task that reads a file of this machine. `answers` = the host still answers during it. */
+    const look = async (answers: boolean) => { cloud.state.down = !answers; try { return await ask(user, [[{ name: 'read_file', args: { path: 'old.txt' } }]]); } finally { cloud.state.down = false; } };
+    const UNKNOWN = 'it cannot be checked right now where the files of this account are';
+    /** Past the minute for which an answer is kept in memory. */
+    const later = () => { const real = Date.now, from = real(); return vi.spyOn(Date, 'now').mockImplementation(() => real() + 61_000 + (real() - from)); };
+    beforeEach(() => quietly(() => { mkdirSync(accountDir(user, 'workspace'), { recursive: true }); writeFileSync(accountDir(user, 'workspace', 'old.txt'), 'from here'); }));
+    afterEach(() => { vi.restoreAllMocks(); });
+    const saidNoOnce = async () => { cloud.account(user).enrolled = false; const r = await look(true); expect(r.results[0]).toContain('from here'); expect(existsSync(unlisted())).toBe(true); later(); return r; };
+
+    it('last answer "not on the list", never had a sandbox here: works with this machine, and is told exactly the same', async () => {
+      const before = await saidNoOnce();
+      const r = await look(false);
+      expect(r.results[0]).toContain('from here');
+      const same = (x: typeof r) => JSON.stringify([x.sent[0].tools, systemOf(x.sent[0])]).replace(/\d\d:\d\d(:\d\d)?/g, 'TIME');
+      expect(same(r)).toBe(same(before));
+      cloud.state.down = true;
+      vi.restoreAllMocks(); later();
+      try { expect((await E.client.call(user, 'GET', '/agent/account-sandbox')).status).toBe(403); } finally { cloud.state.down = false; }
+    });
+    it('the same after a restart: the answer is read from the disk', async () => {
+      await saidNoOnce();
+      const { createAccountSandboxes } = await import('../src/accountSandbox/sandboxes.js'), gate = await import('../src/accountSandbox/gate.js');
+      const running = gate.accountSandboxGate();
+      const next = createAccountSandboxes({ host: { ...cloud.host, status: async () => { throw new Error('down'); } }, log: () => {} });
+      try { expect(await E.scope.runWithAccount(user, () => next.enrolled(user))).toBe(false); } finally { next.dispose(); gate.setAccountSandboxGate(running); }
+    });
+    it('never answered: not known', async () => {
+      const r = await look(false);
+      expect(r.results[0]).toContain(UNKNOWN); expect(existsSync(unlisted())).toBe(false);
+    });
+    it('the last answer cannot be read: not known', async () => {
+      await saidNoOnce();
+      for (const bad of ['', '{"version":1', '{"version":1,"account":"someone-else","enrolled":false}', '{"version":2}']) {
+        writeFileSync(unlisted(), bad);
+        expect((await look(false)).results[0]).toContain(UNKNOWN);
+      }
+    });
+    it('a sandbox was opened here before, also when its record cannot be read: not known', async () => {
+      await saidNoOnce();
+      writeFileSync(record(), '');
+      expect((await look(false)).results[0]).toContain(UNKNOWN);
+      rmSync(record()); symlinkSync('account-sandbox.json', record()); // there, but nothing can be read from it
+      expect((await look(false)).results[0]).toContain(UNKNOWN);
+      rmSync(record());
+      expect((await look(false)).results[0]).toContain('from here');
+    });
+    it('a sandbox was used by this process: not known, and the old answer is gone', async () => {
+      await saidNoOnce();
+      cloud.account(user).enrolled = true;
+      const there = await ask(user, [[{ name: 'write_file', args: { path: 'there.txt', content: 't' } }]]);
+      expect(there.results[0]).not.toContain('Error'); expect(existsSync(unlisted())).toBe(false);
+      vi.restoreAllMocks(); const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 200_000);
+      expect((await look(false)).results[0]).toContain(UNKNOWN);
+    });
+    it('an old answer that cannot be removed: not known, the sandbox is not used with it in place', async () => {
+      await saidNoOnce();
+      rmSync(unlisted()); mkdirSync(path.join(unlisted(), 'x'), { recursive: true });
+      cloud.account(user).enrolled = true;
+      expect((await look(true)).results[0]).toContain(UNKNOWN);
+      rmSync(unlisted(), { recursive: true });
+    });
+  });
+
+  it('a note library on this machine is not mentioned to an account that cannot reach it', async () => {
+    const library = path.join(env.root, 'user-home', 'Forsion', 'Amadeus');
+    mkdirSync(library, { recursive: true });
+    try {
+      const r = await ask(user, [[{ name: 'write_file', args: { path: 'notes.md', content: 'x' } }]]);
+      expect(systemOf(r.sent[0])).toContain('## Your Cloud Computer');
+      expect(systemOf(r.sent[0])).not.toContain(library);
+      expect(systemOf(r.sent[0])).not.toContain('Amadeus Notes');
+      const other = newUser(); cloud.account(other).enrolled = false;
+      expect(systemOf((await ask(other, [[{ name: 'list_dir', args: {} }]])).sent[0])).toContain(library);
+    } finally { rmSync(path.join(env.root, 'user-home', 'Forsion'), { recursive: true, force: true }); }
   });
 
   it('commands run without a question, and with one where the conversation asks for it', async () => {
