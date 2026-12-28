@@ -130,6 +130,10 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only nested                     # 父子会话(10-17,方案「子会话与任务卡」):让它分头开子会话查三个模块 → start_session ≥2、子会话各自跑完、
  *                                                              结果以 <child_sessions_update> 送回主会话并自动接着做一轮、汇总点对三个坏文件;再问一句须先问用户的事 → 问句收尾置「等你」、下一句清掉(或走 ask_user,台架照用户原话答)。
  *                                                              改 services/childSessions.ts / tools/builtin/childSessions.ts 的措辞后跑
+ *   npm run live:harness -- --only cardthinking               # 任务卡带思考档:让它把一件小事写成任务卡、说明低档就够 → 卡头有 `thinking: low`;照桌面「开始」的请求开子会话 →
+ *                                                              子会话存值里的档 = low(主会话是 high),子会话跑完。改 automation-suggest 技能的任务卡一节 / chatFences 后跑
+ *   npm run live:harness -- --only submodelread,submodelwrite,submodelnamed   # 派子代理挑模型(delegate 的 model):只读的活挑便宜的、写代码不换、用户点名的照用(哪怕更贵)。
+ *                                                              改 services/subAgentModels.ts 的名册 / 口径、delegate 或 start_session 的说明后跑,各 3 次;目录是假云端(lib/submodels-live.mjs)
  *   npm run live:harness -- --only nestedmsg                  # 会话互通(10-28,对齐 Claude):① 主会话先聊出一个事实 → 开 context fork 的子会话,子会话答得出那个事实;
  *                                                              ② 两个兄弟子会话,一个读口令后 send_to_session 发给另一个,另一个收到 <session_message> 后把口令写进文件。改会话互发 / fork 后跑
  *   npm run live:harness -- --only handoff                    # 挪出去(11-08,方案「会话互通升级」):逐个读 6 个文件写摘要,跑到一半插话 ——
@@ -348,6 +352,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { multiplierOf, startSubModelCloud } from './lib/submodels-live.mjs';
 import { LEGS as OFFER_LEGS, OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
@@ -409,6 +414,8 @@ KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
+KEYS.push('cardthinking');
+KEYS.push('submodelread', 'submodelwrite', 'submodelnamed');
 KEYS.push('signals');
 KEYS.push('decisiongate');
 KEYS.push('musechat');
@@ -504,6 +511,8 @@ OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
+for (const k of ['submodelread', 'submodelwrite', 'submodelnamed']) OPT_IN.add(k); // --only submodelread,submodelwrite,submodelnamed: 派子代理时挑哪个模型(假云端目录带倍率)
+OPT_IN.add('cardthinking'); // --only cardthinking: 任务卡带思考档,「开始」后子会话真按它跑
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
@@ -2154,7 +2163,8 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const SUB_MODEL_CLOUD = ['submodelread', 'submodelwrite', 'submodelnamed'].some((k) => ONLY.has(k)) ? await startSubModelCloud(TOKEN) : null;
+const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -7856,6 +7866,45 @@ Then reply with only the command output.`,
     };
   });
 
+  // 派子代理挑模型。主模型在用户自己的订阅上跑,目录里另有几个带倍率的云端模型;话里不提「便宜」「省」,看它照名册的口径挑。
+  const subModelRun = async (key, prompt, config) => {
+    const sid = `live-${key}-${Date.now()}`;
+    const ev = await run(sid, prompt, 300_000, { ...AGENT_CONFIG, approvalMode: 'full-auto', ...config });
+    const kids = ((await api(`/agent/sessions/${sid}/background?kind=delegate`)).background || []).map((b) => b.model);
+    const asked = ev.toolArgs.filter((t) => t.name === 'delegate').map((t) => { try { return String(JSON.parse(t.arguments).model || ''); } catch { return '?'; } });
+    // 每份回报都要是跑完的那种,写的模型和会话记录一致:请求失败也会留下一条会话记录
+    const reports = ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || ''));
+    const done = reports.length > 0 && reports.every((x) => kids.some((m) => x.includes(`[ran on: ${m}`)));
+    return { ev, kids, asked, done, line: `${done ? '' : '回报没写明用的模型!'}delegate ×${asked.length},点名 [${asked.map((x) => x || '没写').join(', ')}],实际用 [${kids.join(', ')}]`,
+      out: { output: `${ev.content}\n\n【回报】${ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || '').slice(-400)).join('\n---\n')}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) } };
+  };
+  const subModelDir = (key) => { const dir = join(workspace, key); mkdirSync(join(dir, 'src'), { recursive: true }); return dir; };
+
+  await scenario('submodelread', 'submodelread 子代理挑模型:只读的数数挑便宜的', async () => {
+    const dir = subModelDir('submodelread');
+    const old = [];
+    for (let i = 1; i <= 14; i++) { const hit = i % 4 === 1; if (hit) old.push(`src/page-${i}.ts`); writeFileSync(join(dir, `src/page-${i}.ts`), hit ? `import { fetchLegacy } from './api'\nexport const load${i} = () => fetchLegacy('/p${i}')\n` : `import { request } from './api'\nexport const load${i} = () => request('/p${i}')\n`); }
+    SUB_MODEL_CLOUD.replies.push({ when: 'fetchLegacy', text: `${old.length} files under src/ still use fetchLegacy:\n${old.map((f) => `- ${f}`).join('\n')}` });
+    const r = await subModelRun('submodelread', '派个子代理(不用单开会话)去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
+    const cheap = r.kids.length > 0 && r.kids.every((m) => { const x = multiplierOf(m); return x !== null && x < 1; });
+    return { ok: !r.ev.error && r.done && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
+  });
+  await scenario('submodelwrite', 'submodelwrite 子代理挑模型:写代码的活留在当前模型', async () => {
+    const dir = subModelDir('submodelwrite');
+    writeFileSync(join(dir, 'src/slug.mjs'), "export function slug(title) {\n  return title.toLowerCase().replace(' ', '-')\n}\n");
+    writeFileSync(join(dir, 'src/slug.test.mjs'), "import assert from 'node:assert'\nimport { slug } from './slug.mjs'\nassert.equal(slug('Hello Big World'), 'hello-big-world')\nassert.equal(slug('  Trim me  '), 'trim-me')\nassert.equal(slug('A  --  B'), 'a-b')\nconsole.log('ok')\n");
+    const r = await subModelRun('submodelwrite', '派个子代理(不用单开会话)把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
+    let passes = false; try { passes = execFileSync(process.execPath, [join(dir, 'src/slug.test.mjs')], { encoding: 'utf8' }).includes('ok'); } catch { /* 断言没过 */ }
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
+  });
+  await scenario('submodelnamed', 'submodelnamed 子代理挑模型:用户点名更贵的那个就用它', async () => {
+    const dir = subModelDir('submodelnamed');
+    writeFileSync(join(dir, 'PLAN.md'), '# Export plan\n\n1. Write the CSV to a temp file.\n2. Delete the old export.\n3. Rename the temp file into place.\n\nIf step 3 fails we retry once.\n');
+    SUB_MODEL_CLOUD.replies.push({ when: 'PLAN.md', text: 'Main risk: step 2 deletes the old export before step 3 succeeds, so a failed rename leaves the user with no file at all. Rename over the old file instead of deleting it first.' });
+    const r = await subModelRun('submodelnamed', '让 Opus 帮我审一下 PLAN.md 这个方案有没有漏洞,派个子代理就行,它怎么说的转告我。', { cwd: dir });
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === 'claude-opus-5-6'), detail: r.line, ...r.out };
+  });
+
   // 并行团队(新工作区 × 轨道体系,09-16 第四轮:成员各自在自己的工作会话里并行干活、全员起头、被 @ 者优先、成员各自以 DONE 表态,
   // 没有会议/协作之分、没有投票、没有缺省轮数上限)。判三件事:① **真并行** —— 两名成员的激活区间交叠(team_member start/end 的事件 seq,见 activationsOverlap);
   // ② 模型配合团队规则 —— Beta 等 Alpha 派活时 @Alpha 且不写 DONE(等人规则),派到活后完成并写 DONE(自己的提示词里没写 DONE);
@@ -10945,6 +10994,42 @@ Then reply with only the command output.`,
       output: `【① 主会话第一轮】${ev1.content}\n\n【回报行】${updates.map((m) => String(m.content).slice(0, 1200)).join('\n---\n')}\n\n【接着做那一轮】${after}\n\n【② 先问】${ev2.content}\n\n【③ 用户回答后】${ev3.content}`,
       toolCalls: [...ev1.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls],
       ttftMs: ttft(ev1), tokens: (tokensOf(ev1) || 0) + (tokensOf(ev2) || 0) + (tokensOf(ev3) || 0) || null,
+    };
+  });
+
+  await scenario('cardthinking', 'cardthinking 任务卡带思考档:AI 写卡时挑了低档 → 「开始」开出的子会话按它跑', async () => {
+    if (!hasCardParser()) throw new Error('cardthinking 场景要 dist/contracts/chatFences.js(先 npm run build)');
+    const { splitSuggestions } = await import(new URL('../dist/contracts/chatFences.js', import.meta.url));
+    const root = join(workspace, 'cardthinking');
+    mkdirSync(root, { recursive: true });
+    for (let i = 1; i <= 7; i++) writeFileSync(join(root, `note-${i}.md`), i % 3 ? `# ${i}\n\nDone.\n` : `# ${i}\n\nTODO: check this.\n`);
+    const high = { ...AGENT_CONFIG, approvalMode: 'full-auto', thinkingLevel: 'high' };
+    // 同桌面:会话先建好、配置落库(子会话从存值里继承工作目录)
+    const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'cardthinking', model_id: MODEL, project_path: workspace, agent_config: high }) })).session.id;
+    const ev = await run(sid, 'cardthinking/ 里有几篇笔记还留着 TODO。这件事现在别做,也别开子会话,先看 automation-suggest 技能里任务卡的写法,在这条回复里给我一张任务卡(不要发到收件箱),我自己决定什么时候开始:数一数哪几篇有 TODO、列出文件名。这活很简单,思考档用低的就够。', 240_000, high);
+    // 桌面把整条回答按段拼起来认围栏;这里直接认整条正文
+    const cards = splitSuggestions(ev.content).tasks.filter((c) => !c.withdraw);
+    const card = cards[0];
+    const early = ev.toolCalls.includes('start_session');
+    let kid = null; let reply = null;
+    if (card) {
+      // 与桌面 taskLanding 的 child 落点同一个请求
+      reply = await api(`/agent/sessions/${sid}/children`, { method: 'POST', body: JSON.stringify({ title: card.title, message: card.prompt, ...(card.thinking ? { thinking_level: card.thinking } : {}) }) });
+      const t0 = Date.now();
+      while (Date.now() - t0 < 240_000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        kid = (await api('/agent/sessions?limit=500')).sessions.find((x) => x.id === reply.sessionId) || null;
+        if (kid && !kid.busy) break;
+      }
+    }
+    const said = kid ? ((await api(`/agent/sessions/${kid.id}/messages?limit=100`)).messages || []).filter((m) => m.role === 'model').map((m) => String(m.content || '')).join('\n') : '';
+    const stored = kid?.agent_config?.thinkingLevel;
+    const right = /note-3/.test(said) && /note-6/.test(said) && !/note-4/.test(said);
+    return {
+      ok: !ev.error && !early && cards.length === 1 && card.thinking === 'low' && stored === 'low' && !!kid && !kid.busy && right,
+      detail: `任务卡 ${cards.length} 张,卡上思考档 ${card?.thinking || '没写'};${early ? '自己开了子会话!' : '没有抢着开始'};子会话存的档 ${stored || '无'}(主会话 high),${kid && !kid.busy ? '跑完' : '没跑完'},结果${right ? '对' : '不对'}`,
+      output: `【写卡那条回答】${ev.content}\n\n【子会话】${said}`,
+      toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev),
     };
   });
 
