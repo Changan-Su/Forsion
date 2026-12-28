@@ -262,6 +262,9 @@ describe('collections in the Add-ons tab', () => {
     expect([...calls('POST'), ...calls('DELETE')].map((r) => (r as any).expectAccountId)).toEqual(['acc-1', 'acc-1'])
     expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/own1/subscription'])
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2']) // never the plugin install for content
+    const host = q('[data-collection-confirm="c1"] .mk-addon-review')
+    expect(host).toBeInstanceOf(HTMLElement)
+    for (const call of store.install.mock.calls) expect(call.at(1)).toBe(host)
     expect((window as any).tangu.marketContentInstall.mock.calls).toEqual([['cx', { folder: 'Plugins/market-cx', vault: '/v' }]])
     expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('installed')
     expect(q('[data-collection-confirm-entry="cx"]')!.dataset.collectionConfirmOutcome).toBe('installed')
@@ -288,6 +291,40 @@ describe('collections in the Add-ons tab', () => {
     expect(store.install).not.toHaveBeenCalled()
     expect(q('[data-collection-confirm]')).toBeNull()
     expect(q('[data-collection-subscribe="c1"]')).toBeNull()
+  })
+
+  it('cancel an original on a server without skip lists: no subscriptions, the same choices are ready to retry', async () => {
+    usePluginStore.setState({ plugins: [] })
+    const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
+    ;(window as any).tangu.addonDataAccess = grantTestBridge({})
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) => (it.addonId === 'a1' || it.addonId === 'a2' ? { ...it, item: { ...it.item, installSlug: SL(it.addonId) } } : it)) } })
+    ;(window as any).tangu.marketList = vi.fn()
+    ;(window as any).tangu.marketDetail = vi.fn(async () => ({ id: 'p-tally', name: 'Tally', type: 'amadeus-plugin', installSlug: 'market-p-tally', latestVersion: '1.2.0' }))
+    store.install.mockResolvedValueOnce({ ok: false, cancelled: true })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    const go = q('[data-collection-confirm-go]') as HTMLButtonElement
+    await click(go)
+    expect(store.install.mock.calls.map((c) => [c[0].id, c.at(2)])).toEqual([['p-tally', 'base']])
+    expect(calls('POST')).toEqual([])
+    expect(calls('PUT')).toEqual([])
+    expect(calls('DELETE')).toEqual([])
+    expect(collectionRecords('acc-1')).toEqual([])
+    expect(q('[data-collection-confirm-done]')).toBeNull()
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+    expect(q('[data-collection-confirm-go]')).toBe(go)
+    expect(go.disabled).toBe(false)
+    store.install.mockImplementationOnce(async () => {
+      usePluginStore.setState({ plugins: [tally] })
+      return { ok: true }
+    })
+    await click(go)
+    expect(calls('POST', '/market/collections/c1/subscribe')).toHaveLength(1)
+    expect(store.install.mock.calls.map((c) => c.at(2))).toEqual(['base', 'base', 'addon', 'addon'])
+    expect(calls('PUT').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': false } }, { dataAccess: { 'p-tally': false } }])
+    expect(q('[data-collection-confirm-done]')).toBeTruthy()
   })
 
   it('C3: one data row per original the code add-ons sit on (content: none); unticked → kept here and on the account as "no" for each one subscribed', async () => {
