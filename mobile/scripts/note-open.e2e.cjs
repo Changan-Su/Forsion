@@ -169,12 +169,12 @@ async function main() {
     // ⚠️ 上面两发**盖不住**当年那个病灶(2026-08-25 实测:把 LeafHost 的 params 订阅改坏,竖屏两发
     //    照样全绿)。原因:点行会自动收抽屉 → leftVisible 变 → SingleColumnHost 自己重渲 → 它 JSX 里的
     //    LeafHost 跟着重渲,于是 getState() 读到的新 params 照样进得去,订阅坏了也看不出来。
-    //    宽屏(>4:3)左栏是 docked 常驻、点行**不收**,主区换笔记时 Host 一点状态都没变 —— 只有
+    //    宽屏(扣除空间栏后至少 820px)左栏是 docked 常驻、点行**不收**,主区换笔记时 Host 一点状态都没变 —— 只有
     //    LeafHost 真订阅了 params 对象身份才喂得进新笔记。这才是 params-only 的独木桥。
-    await page.setViewportSize({ width: 844, height: 390 })
+    await page.setViewportSize({ width: 1180, height: 820 })
     await page.waitForTimeout(1000)
-    if (!(await page.$('.mb-sidecol'))) { // 宽屏进来左栏应自动并排展开;没有就自己开一次
-      await tap(page.locator('.mb-topbar .mb-icon-btn').first())
+    if (!(await page.locator('.mb-sidecol').isVisible())) { // 宽屏进来左栏应自动并排展开;没有就自己开一次
+      await page.locator('.mb-topbar .mb-icon-btn').first().tap()
       await page.waitForTimeout(700)
     }
     // 捕获阶段记一笔「click 到底落在谁身上」——「编辑器没换」有两种可能(点没点中 / 点中了但没导航),
@@ -197,7 +197,7 @@ async function main() {
       //    在这儿会静默空转,把「点没点中」伪装成「导航没生效」。locator.tap() 自己管触摸模拟。
       await row.tap()
       await page.waitForTimeout(1100)
-      if (!(await page.$('.mb-sidecol'))) { fails.push(`${label}: 宽屏 docked 左栏被收掉了(它不该收)`); return }
+      if (!(await page.locator('.mb-sidecol').isVisible())) { fails.push(`${label}: 宽屏 docked 左栏被收掉了(它不该收)`); return }
       const got = await editorTitle()
       if (got !== name) {
         // 分诊:行有没有被点中(.active 跟着走了没)/ 是不是开去了别的 tab / 主区还是不是编辑器。
