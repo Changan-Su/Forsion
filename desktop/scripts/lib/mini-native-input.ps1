@@ -88,6 +88,7 @@ public static class MiniNativeInput {
     if(GetForegroundWindow()!=h) throw new Exception("Owned main window did not receive foreground");
   }
   public sealed class Frame {
+    internal Rectangle imageCard;
     public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
@@ -217,6 +218,13 @@ public static class MiniNativeInput {
         }
       }
       card.Offset(-clip.X,-clip.Y);
+      frame.imageCard=card;
+    } catch { bitmap.Dispose(); throw; }
+    image=bitmap;
+    return frame;
+  }
+  static void InspectPixels(Frame frame,Bitmap bitmap) {
+      var card=frame.imageCard;
       frame.clearBackdrop=true;
       for(int y=0;y<bitmap.Height&&frame.clearBackdrop;y++) {
         bool acrossCard=y>=card.Top&&y<card.Bottom;
@@ -240,9 +248,6 @@ public static class MiniNativeInput {
           foreach(int y in new[]{frame.height/4,frame.height/3,frame.height/2,2*frame.height/3,3*frame.height/4})
             if(Light(clientImage.GetPixel(x,y))) frame.lightInterior++;
       }
-    } catch { bitmap.Dispose(); throw; }
-    image=bitmap;
-    return frame;
   }
   sealed class Recorder {
     readonly long window;
@@ -271,9 +276,13 @@ public static class MiniNativeInput {
     }
     void Capture() {
       var watch=Stopwatch.StartNew();
+      // The slow gesture alone takes 4.33 s including release. Allow six
+      // seconds of frames at the target cadence, bounded even on a stuck drag.
+      const int interval=16, maxFrames=6000/interval;
+      int next=0;
       SetThreadDpiAwarenessContext(new IntPtr(-4));
       try {
-        while(!stop && frames.Count<260) {
+        while(!stop && frames.Count<maxFrames) {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
           var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
@@ -281,7 +290,12 @@ public static class MiniNativeInput {
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
           images.Add(image);
-          int delay=16-(int)watch.ElapsedMilliseconds+start;
+          // Schedule from the same clock so timer overshoot does not
+          // accumulate. Drop a missed tick after a longer stall.
+          next+=interval;
+          int now=(int)watch.ElapsedMilliseconds;
+          if(now>next+interval) next=now;
+          int delay=next-now;
           if(delay>0) Thread.Sleep(delay);
         }
       } catch(Exception error) { failure=error; }
@@ -291,7 +305,12 @@ public static class MiniNativeInput {
       if(!thread.Join(2000)) throw new Exception("Mini compositor capture could not stop");
       try {
         if(failure!=null) throw failure;
-        for(int i=0;i<frames.Count;i++) images[i].Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+        // Inspect every original bitmap, including unstable frames. Per-pixel
+        // reads between captures can miss the next native geometry change.
+        for(int i=0;i<frames.Count;i++) {
+          InspectPixels(frames[i],images[i]);
+          images[i].Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+        }
         return frames.ToArray();
       } finally { foreach(var image in images) image.Dispose(); }
     }
