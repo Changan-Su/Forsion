@@ -60,6 +60,7 @@ export const CLASSIFICATION = {
   'POST /agent/runs/:id/compaction/skip': [A, 'skip an optional idle summary for an owned run and operation'],
   'POST /agent/runs/:id/steer': [A, 'steer a running run'],
   'POST /agent/runs/:id/partial': [D, 'words still being spoken in a voice call on this computer, for a tool that controls its apps'],
+  'POST /agent/runs/voice-start/abort': [D, 'cancel a task that a voice call on this computer is starting'],
   'DELETE /agent/runs/:id/steer/:messageId': [A, 'withdraw a queued steer message'],
 
   // ── approvals.ts ──
