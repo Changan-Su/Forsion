@@ -1,6 +1,11 @@
 # Forsion changelog
 
-## Unreleased (2026-12-27)
+## 2.15.18 (2026-12-28)
+
+- **Codex sign-in on Mac** — Forsion can now receive the OpenAI callback over both IPv4 and IPv6. The browser confirms sign-in only after your credentials are saved on this computer. If the sign-in port is busy, Forsion lets you know before opening the browser.
+- **Choose a model for subagents** — Set a default model for subagents in Settings and see which model each subagent is using in the conversation.
+- **Keep note drafts when quitting** — If you edit notes in several windows, Forsion can restore drafts from each window when you reopen the app.
+- **Easier controls in small windows** — Collection actions stay visible in narrow plugin store windows. On Windows with one display, scaling up to 100%, and a work area of up to 2,097,152 pixels, resizing a Mini window now keeps cards aligned with their click targets.
 
 - **See and fill in forms right in the chat** — After an Agent makes or changes a form, the table card opens on it and shows the first questions. "Show all" unfolds it in place, and submitting adds a row to the table. To edit the questions or see results, use "Open form". Ask who answered, and the card shows the table instead.
 - **See what the agent is doing** — While the agent works, the live line no longer jumps back to “Edited N files · Ran N commands” after every step. What the current step is for stays up longer, and quick reads and writes no longer push it off. The totals are back once it finishes, and you can open the line to see every step.
