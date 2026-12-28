@@ -633,6 +633,17 @@ describe('withOutboundMasking', () => {
       return { content: reply, reasoning: '', toolCalls: [{ id: 't', type: 'function', function: { name: 'bash', arguments: args } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
     },
   });
+  it('10 keeps split placeholders masked for speech while restoring the display', async () => {
+    const ph = placeholderFor('API_KEY', KEY);
+    const llm = withOutboundMasking(fake(() => {}, 'Value ' + ph + '.', '{}'), () => ON);
+    let spoken = '', display = '';
+    const result = await llm.streamProviderCompletion({ apiKey: '', baseUrl: '', payload: { messages: [{ content: ENV }] },
+      onToken: (delta, speech) => { display += delta; spoken += speech ?? delta; } });
+    expect(result.restoredText).toBe(true);
+    expect(display).toContain(KEY);
+    expect(spoken).not.toContain(KEY);
+    expect(spoken).toContain(ph);
+  });
   it('sends placeholders out and hands real values back to the loop', async () => {
     let sent: any;
     const ph = placeholderFor('API_KEY', KEY);

@@ -342,6 +342,7 @@ import { judgeMobileLayers, loadLayers, judgeVisualLayers } from './lib/visual-l
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
+import { cascadeVoiceLive, loadCascadeHint } from './lib/cascade-voice-live.mjs';
 import { tiersLive } from './lib/tiers-live.mjs';
 import { projTiersLive } from './lib/projtiers-live.mjs';
 import { portraitMoveLive } from './lib/portrait-move-live.mjs';
@@ -478,6 +479,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'askskip', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+KEYS.push('cascade'); OPT_IN.add('cascade');
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('reach'); OPT_IN.add('reach'); // Agent 主动通道消息:隔离假通道 + 假桌面 presence,不进缺省集合
 KEYS.push('remotesandbox'); OPT_IN.add('remotesandbox'); // --only remotesandbox: the local fake runs the model's code on this machine without isolation
@@ -1795,7 +1797,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   // realtime / voiceclone:把开发机上的百炼 provider 抄进隔离 config(只这一个 provider;id 钉成 bailian,场景按 bailian/<model> 叫)
   let realtimeProviders = null;
   // 云端线路(TANGU_LIVE_REALTIME_CLOUD_MODEL)不抄:引擎手里一把百炼 key 都没有,接得通就只能是经 Forsion 服务端中转的
-  if ((ONLY.has('realtime') && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone')) {
+  if ((ONLY.has('realtime') && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone') || ONLY.has('cascade')) {
     const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
     const p = (JSON.parse(readFileSync(src, 'utf8')).providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
     if (!p) { console.error(`realtime:${src} 里没有带 key 的百炼 provider`); process.exit(2); }
@@ -2462,6 +2464,8 @@ async function phoneResponder(runId, p, phone) {
   return rec;
 }
 
+const VOICE_HINT = process.env.TANGU_LIVE_VOICE_HINT === '1' ? loadCascadeHint() : '';
+
 /** 起 run 并消费 SSE 到 done/error;approval_request 一律代批(记数),单 run 超时算 error。
  *  onApproval(p):代批前先回调(teamapproval D 腿在第一张审批卡出现时切档,模拟用户在输入区中途切到完全通行);
  *  回调返回 'reject' = 这一张代**拒**(remotesession 探针腿:模型要跑的命令只记下、一条都不在本机执行)。 */
@@ -2471,7 +2475,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
   if (approvalMode && !['readonly', 'auto-edit', 'full-auto', 'custom'].includes(approvalMode)) throw new Error(`unknown approvalMode "${approvalMode}"`);
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.make ? { make: opts.make } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(VOICE_HINT ? { ephemeral_hint: VOICE_HINT } : {}), ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.make ? { make: opts.make } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
@@ -12559,6 +12563,18 @@ Then reply with only the command output.`,
       output: rows.map((r) => `${r.model}\n  voice=${r.voice || '-'} kind=${r.kind || '-'}\n  ${r.error || `ok;样本与合成音频在 ${relative(root, OUT)}/voiceclone-*`}`).join('\n'),
     };
   });
+  await scenario('cascade', `Voice call latency, short answers and corrections ×${SELF_ROUNDS}`, async () => {
+    const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
+    const cfg = JSON.parse(readFileSync(src, 'utf8'));
+    const p = (cfg.providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
+    const stored = String(cfg.tts?.modelId || '');
+    const bailianTts = /^[^/]+\/(qwen|cosyvoice)/i.test(stored) && /bailian|dashscope|BailianTTS/i.test(stored.split('/')[0]);
+    const tts = process.env.TANGU_LIVE_CASCADE_TTS
+      ? { model: process.env.TANGU_LIVE_CASCADE_TTS, voice: process.env.TANGU_LIVE_CASCADE_VOICE || '' }
+      : bailianTts ? { model: 'bailian/' + stored.split('/').slice(1).join('/'), voice: cfg.tts?.voice || '' } : { model: 'bailian/qwen3-tts-flash', voice: 'Cherry' };
+    return cascadeVoiceLive({ base, token: TOKEN, api, OUT, MODEL, AGENT_CONFIG, workspace, dash: { baseUrl: p.baseUrl, apiKey: p.apiKey }, tts, rounds: SELF_ROUNDS, runHintOf, runThinkingOf });
+  });
+
   await scenario('realtime', 'realtime 实时语音通话:百炼 speech-to-speech × ask_tangu 委派', async () => {
     if (process.platform !== 'darwin') return { ok: false, skipped: true, detail: '需要 macOS 的 say 合成测试语音' };
     const WS = createRequire(import.meta.url)('ws');

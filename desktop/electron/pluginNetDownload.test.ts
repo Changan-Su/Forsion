@@ -127,7 +127,7 @@ describe('② never overwrites', () => {
     const transport = vi.fn(fake(() => ({ body: [Buffer.from('new')] })))
     const { get } = setup(transport)
     mkdirSync(path.join(root, 'Folder'))
-    symlinkSync(path.join(root, 'nowhere'), path.join(root, 'dangling'))
+    symlinkSync(path.join(root, 'nowhere'), path.join(root, 'dangling'), process.platform === 'win32' ? 'junction' : 'file')
     for (const p of ['note.md', 'Folder', 'dangling']) expect(await get(p), p).toMatchObject({ ok: false, code: 'net_exists' })
     expect(transport).not.toHaveBeenCalled()
     expect(snapshot()['note.md']).toBe('mine')
@@ -153,6 +153,20 @@ describe('② never overwrites', () => {
     const stuck = { ...noLinks, rename: async () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) } } as unknown as DownloadDeps['io']
     expect(await setup(fake(body), { io: stuck }).get('New/b.bin')).toMatchObject({ ok: false, code: 'net_write_failed' })
     expect(snapshot()).toEqual({ 'note.md': 'mine', 'a.bin': 'data' })
+  })
+
+  it('publishes a long Windows path without hard links and refuses a second download', async () => {
+    const transport = vi.fn(fake(() => ({ body: [Buffer.from('first')] })))
+    const { get } = setup(transport, { platform: 'win32', io: noLinks })
+    const name = `Files/${'a'.repeat(140)}/${'b'.repeat(120)}/data.zip`
+    expect(await get(name)).toMatchObject({ ok: true, path: name, bytes: 5 })
+    const saved = snapshot()
+    expect(saved[name]).toBe('first')
+    expect(readdirSync(root).sort()).toEqual(['Files', 'note.md'])
+    expect(await get(name)).toMatchObject({ ok: false, code: 'net_exists' })
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(snapshot()).toEqual(saved)
+    expect(committed).toEqual([[name, 5]])
   })
 })
 
@@ -249,7 +263,7 @@ describe('④ stays inside the vault', () => {
     const { get } = setup(transport)
     const outside = path.join(dir, 'outside')
     mkdirSync(outside)
-    symlinkSync(outside, path.join(root, 'out'))
+    symlinkSync(outside, path.join(root, 'out'), process.platform === 'win32' ? 'junction' : 'dir')
     for (const p of ['', '.', '../x', '/etc/x', 'a/', 'a\0b', 'out/x', 'out/new/x', 5, null]) expect(await get(p), String(p)).toMatchObject({ ok: false, code: 'net_bad_request' })
     for (const maxBytes of [0, -1, NaN, 'big']) expect(await get('a', { init: { maxBytes } }), String(maxBytes)).toMatchObject({ ok: false, code: 'net_bad_request' })
     expect(await get('a', { plugin: '../x' })).toMatchObject({ ok: false, code: 'net_bad_request' })
@@ -261,10 +275,43 @@ describe('④ stays inside the vault', () => {
     const transport = vi.fn(fake(() => ({})))
     const { get } = setup(transport)
     for (const p of ['note.md/x', 'note.md/new/x', 'x'.repeat(300)]) expect(await get(p), p).toMatchObject({ ok: false, code: 'net_bad_request' })
-    const windows = setup(transport, { platform: 'win32' })
-    for (const p of ['what?.png', 'note.md:hidden', 'a/b|c']) expect(await windows.get(p), p).toMatchObject({ ok: false, code: 'net_bad_request' })
     expect(transport).not.toHaveBeenCalled()
-    expect(await setup(fake(() => ({}))).get('what? (第 1 版).png')).toMatchObject({ ok: true })
+  })
+
+  it('rejects a file in the Windows parent chain even when the leaf lookup reports ENOENT', async () => {
+    const transport = vi.fn(fake(() => ({})))
+    const { get } = setup(transport, { platform: 'win32' })
+    const lookup = vi.spyOn(fs, 'lstat').mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
+    try {
+      expect(await get('note.md/new/x')).toMatchObject({ ok: false, code: 'net_bad_request' })
+    } finally { lookup.mockRestore() }
+    expect(transport).not.toHaveBeenCalled()
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+  })
+
+  it('rejects invalid Windows file and folder names before connecting or creating folders', async () => {
+    const transport = vi.fn(fake(() => ({})))
+    const { get } = setup(transport, { platform: 'win32' })
+    for (const p of [
+      'what?.png', 'note.md:hidden', 'a/b|c', 'New/CON.txt', 'New/aux .zip', 'conIn$/x', 'New/lPt¹.bin',
+      'New/Nul/archive.zip', 'New/file.', 'New/file ', 'New./file', 'New /file', 'New/' + 'x'.repeat(256) + '/file',
+    ]) expect(await get(p), p).toMatchObject({ ok: false, code: 'net_bad_request' })
+    expect(transport).not.toHaveBeenCalled()
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+    expect(committed).toEqual([])
+  })
+
+  it('keeps valid Windows names and returns the canonical relative path', async () => {
+    const { get } = setup(fake(() => ({ body: [Buffer.from('data')] })), { platform: 'win32' })
+    const name = 'Console/COM10/第 1 版.png'
+    expect(await get('./Console//COM10/第 1 版.png')).toMatchObject({ ok: true, path: name })
+    expect(snapshot()[name]).toBe('data')
+    expect(committed).toEqual([[name, 4]])
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps names that are legal on POSIX', async () => {
+    const { get } = setup(fake(() => ({})))
+    for (const p of ['what? (第 1 版).png', 'CON.txt', 'file.', 'file ']) expect(await get(p), p).toMatchObject({ ok: true, path: p })
   })
 
   it('a folder replaced by a link to the outside during the download', async () => {
@@ -274,7 +321,7 @@ describe('④ stays inside the vault', () => {
     const { get } = setup(fake(() => ({ body: half.body })))
     const run = get('Files/new/a.bin')
     await half.reached
-    symlinkSync(outside, path.join(root, 'Files'))
+    symlinkSync(outside, path.join(root, 'Files'), process.platform === 'win32' ? 'junction' : 'dir')
     half.go()
     expect(await run).toMatchObject({ ok: false, code: 'net_bad_request' })
     expect(readdirSync(outside)).toEqual([])

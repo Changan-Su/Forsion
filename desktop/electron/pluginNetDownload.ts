@@ -64,8 +64,11 @@ const missing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) ===
 const exists = (): NetError => new NetError('net_exists', 'something already exists at this path')
 /** 路径本身存不了(名字太长、路径中间是个文件):只跟这一个文件有关,不是磁盘出了问题。 */
 const BAD_PATH = new Set(['ENAMETOOLONG', 'ENOTDIR', 'EINVAL', 'EILSEQ'])
-/** Windows 文件名里不许有的字符。`:` 还会写进已有文件的附加数据流。 */
-const WINDOWS_FORBIDDEN = /[<>:"|?*\x00-\x1f]/
+/** Windows 逐段识别设备名，带扩展名或扩展名前有空格也算。 */
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i
+function invalidWindowsName(name: string): boolean {
+  return name.length > 255 || /[<>:"|?*\x00-\x1f]|[. ]$/.test(name) || WINDOWS_DEVICE.test(name)
+}
 function writeFailure(e: unknown): NetError {
   if (e instanceof NetError) return e
   const code = codeOf(e)
@@ -99,6 +102,7 @@ export async function linkIntoPlace(temp: string, abs: string, io: Pick<typeof f
 
 export function createPluginDownloads(deps: DownloadDeps) {
   const io = { open: fs.open, link: fs.link, rename: fs.rename, ...deps.io }
+  const windows = (deps.platform ?? process.platform) === 'win32'
   const jobs = new Map<string, Job>()
   /** 这个进程正在写的临时文件。电脑睡了半小时再醒,它们的修改时间也会很旧。 */
   const live = new Set<string>()
@@ -122,7 +126,9 @@ export function createPluginDownloads(deps: DownloadDeps) {
     let target: { abs: string; rel: string }
     try { target = deps.vault.resolve(rel) } catch { return refuse('net_bad_request', 'path leads outside the vault') }
     if (target.abs === root) return refuse('net_bad_request', 'path must name a file inside the vault')
-    if ((deps.platform ?? process.platform) === 'win32' && WINDOWS_FORBIDDEN.test(target.rel)) return refuse('net_bad_request', 'path has characters that Windows does not allow in file names')
+    if (windows && target.rel.split('/').some(invalidWindowsName)) {
+      return refuse('net_bad_request', 'path contains an invalid Windows file or folder name')
+    }
 
     const ctl = new AbortController()
     let reason: StopReason | null = null
@@ -156,7 +162,7 @@ export function createPluginDownloads(deps: DownloadDeps) {
     live.add(temp)
     try {
       await sweep(root)
-      await assertFree(root, target.abs)
+      await assertFree(root, target)
       const patterns = (await deps.patternsFor(pluginId).catch(() => null)) ?? []
       let res: NetHopResponse
       try {
@@ -234,9 +240,22 @@ export function createPluginDownloads(deps: DownloadDeps) {
   }
 
   /** 目标路径上什么都没有才往下走。读不出来 = 不知道,按失败算,不当成没有。 */
-  async function assertFree(root: string, abs: string): Promise<void> {
-    const found = await assertInside(root, abs).then(() => fs.lstat(abs).catch((e) => { if (codeOf(e) === 'ENOENT') return null; throw e })).catch((e) => { throw writeFailure(e) })
-    if (found) throw exists()
+  async function assertFree(root: string, { abs, rel }: { abs: string; rel: string }): Promise<void> {
+    try {
+      await assertInside(root, abs)
+      if (windows) {
+        // Windows 查 note.md/x 时可能报 ENOENT。联网前查清已有的父路径是不是目录。
+        let parent = root
+        for (const part of rel.split('/').slice(0, -1)) {
+          parent = path.join(parent, part)
+          const info = await fs.stat(parent).catch((e) => { if (codeOf(e) === 'ENOENT') return null; throw e })
+          if (!info) break
+          if (!info.isDirectory()) throw new NetError('net_bad_request', 'a parent path is not a directory')
+        }
+      }
+      const found = await fs.lstat(abs).catch((e) => { if (codeOf(e) === 'ENOENT') return null; throw e })
+      if (found) throw exists()
+    } catch (e) { throw writeFailure(e) }
   }
 
   /** assertWanted:已经取消就抛。过了最后一次检查才到的取消算晚了,文件照样进库,调用按成功返回。 */

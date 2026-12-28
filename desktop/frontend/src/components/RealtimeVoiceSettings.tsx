@@ -56,8 +56,8 @@ export function saveRealtimeModel(next: string | undefined, stored: StoredDeskto
 registerMessages({
   'settings.realtime.title': { zh: '语音通话', en: 'Voice call' },
   'settings.realtime.off': { zh: '已关闭。输入框的发送键不再变成通话键；你的音色都还在。', en: 'Off. The send button stays as send, and your voices are kept.' },
-  'settings.realtime.billing': { zh: '走阿里云百炼的实时语音模型（Qwen-Omni / Qwen-Audio），费用由百炼按各模型的价格收取，不同模型差别很大。', en: 'Runs on Alibaba Cloud Bailian realtime voice models (Qwen-Omni / Qwen-Audio). Bailian bills each model at its own rate, and rates differ a lot between models.' },
-  'settings.realtime.billingCloud': { zh: '走 Forsion 云端的实时语音模型，不用配密钥；通话用量从你的额度里扣。', en: 'Runs on the Forsion cloud voice model, with no key to set up. Calls use your quota.' },
+  'settings.realtime.billing': { zh: '实时语音按百炼模型的费率计费。主模型通话按听写、会话模型和朗读各自的费率计费。', en: 'Realtime voice uses Bailian model rates. Chat model calls use the respective rates for dictation, the chat model and read-aloud.' },
+  'settings.realtime.billingCloud': { zh: '实时语音使用 Forsion 云端额度，无需密钥。主模型通话按听写、会话模型和朗读各自的费率计费。', en: 'Realtime voice uses your Forsion cloud quota without an API key. Chat model calls use the respective rates for dictation, the chat model and read-aloud.' },
   'settings.realtime.needProvider': { zh: '需要先在「模型 → 提供方」里添加一个阿里云百炼（DashScope）提供方。', en: 'Add an Alibaba Cloud Bailian (DashScope) provider under Models → Providers first.' },
   'settings.realtime.needProviderOrSignIn': { zh: '登录 Forsion 账号就能直接打；也可以用自己的阿里云百炼连接。', en: 'Sign in to your Forsion account to call right away, or use your own Alibaba Cloud Bailian connection.' },
   'settings.realtime.signIn': { zh: '登录', en: 'Sign in' },
@@ -168,9 +168,11 @@ export function RealtimeVoiceSettings({ stored, providers, onSaved, cloudModel =
   const action = candidates.length
     ? <SettingsSwitch checked={on} label={t('settings.realtime.title')} className="realtime-switch" onChange={toggle} />
     : signInBtn ?? (onOpen ? <button type="button" className="btn ghost sm" onClick={() => onOpen('providers')}>{t('settings.voice.addProvider')}</button> : undefined)
+  const showMode = !!window.tangu?.openMini && !window.tangu.mobile
   const desc = on
     ? t(onCloud ? 'settings.realtime.billingCloud' : 'settings.realtime.billing')
     : t(!candidates.length ? (cloudAccount ? 'settings.realtime.needProviderOrSignIn' : 'settings.realtime.needProvider') : 'settings.realtime.off')
+      + (showMode ? ' ' + t('settings.realtime.modeHint') : '')
   const modelName = onCloud ? `Forsion · ${cloudModel!.name}` : apiModel
   return (
     <SettingsPanel className="settings-voice-call" icon={<Phone size={16} />} title={t('settings.realtime.title')} description={desc} actions={action}>
@@ -179,6 +181,16 @@ export function RealtimeVoiceSettings({ stored, providers, onSaved, cloudModel =
           <SettingsRow fit="inline" label={t('settings.realtime.model')} control={
             <button type="button" className="voice-link realtime-model-link" onClick={() => onOpen?.('call-model')}>{modelName}<ChevronRight size={13} /></button>
           } />
+          {showMode && (
+            <SettingsRow fit="inline" anchor="voice-call-mode" label={t('settings.realtime.mode')} description={t('settings.realtime.modeHint')} control={
+              <select aria-label={t('settings.realtime.mode')} disabled={stored.voiceCallMode === null} value={stored.voiceCallMode === null ? '' : stored.voiceCallMode ?? 'realtime'}
+                onChange={(e) => void save({ voiceCallMode: e.target.value === 'chat' ? 'chat' : 'realtime' }).catch(() => setNote(t('livecall.saveFailed')))}>
+                {stored.voiceCallMode === null && <option value="">{t('livecall.configFailed')}</option>}
+                <option value="realtime">{t('settings.realtime.modeRealtime')}</option>
+                <option value="chat">{t('settings.realtime.modeChat')}</option>
+              </select>
+            } />
+          )}
         </div>
       )}
       {on && <VoiceGallery title={t('settings.realtime.voice')} system={system} mine={mine} value={effectiveVoice} previewScope="call" onPick={pickItem}

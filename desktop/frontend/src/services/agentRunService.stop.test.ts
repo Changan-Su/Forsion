@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { abortRun, abortRunAndWait, expediteSteer, listActiveRuns, skipRunCompaction } from './agentRunService'
+import { steerRun, startRun, abortRun, abortRunAndWait, expediteSteer, listActiveRuns, skipRunCompaction } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 
 const cfg = { backendUrl: 'https://example.test', token: 'test' } as any
@@ -93,4 +93,19 @@ describe('stop transport must not report false success', () => {
     await vi.advanceTimersByTimeAsync(5100)
     await stopping
   })
+})
+
+
+it.each(['start', 'steer'])('14 bounds the entire voice %s request including a stalled response body', async kind => {
+  vi.useFakeTimers()
+  const json = vi.fn(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json })))
+  const params = { message: 'hello', voiceCall: true, sessionId: 's' }
+  const target = connectionTarget(cfg)
+  const outcome = vi.fn()
+  const task = kind === 'start' ? startRun(target, params) : steerRun(target, 'A', params)
+  void task.then(outcome, outcome)
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(json).toHaveBeenCalled()
+  expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
 })

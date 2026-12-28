@@ -11,6 +11,7 @@ import { requestChatRight } from '../chatRight'
 import { dmTaskParents, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
+import { CASCADE_VOICE_HINT } from '../../services/voiceCascadeHint'
 import { sessionOnScreen, useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
@@ -28,6 +29,7 @@ import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, set
 import { abortRunAndWait, checkRunReceipt, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
 import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
+import { sessionCallMode } from '../../services/realtimeCall'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
 import { restoreStoppedInput, sessionCreatedFor } from '../../views/chat2/composerDrafts'
@@ -111,9 +113,25 @@ export type SpecialKind = 'agents' | 'workspace'
 /** send 的附加选项(放在位置参数之后,免得再往那串位置参数里加)。newTopic:运行中这条按「另起话题」插话(11-08)。 */
 type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
 type RetryTarget = RetrySource & { make?: ComposerMake; userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
+function sessionModel(state: AppState, sessionId: string): string | undefined {
+  return state.sessions.find(s => s.id === sessionId)?.model_id || useChildChat.getState().sessions[sessionId]?.model_id
+    || defaultModelOf(state, refForSession(sessionId)) || state.modelsResp?.defaultModelId || undefined
+}
+
+function runDefaults(state: AppState, agentConfig: AgentConfig, onUnit: boolean): AgentConfig {
+  agentConfig = settleModes(agentConfig)
+  if (!onUnit && !agentConfig.imageModelId && state.cfg.imageModelId) agentConfig.imageModelId = state.cfg.imageModelId
+  if (!onUnit && !agentConfig.videoModelId && state.desktopConfig?.videoModelId) agentConfig.videoModelId = state.desktopConfig?.videoModelId
+  // 辅助视觉模型:本端刚改完就生效(不必等引擎那边 config.json 的 60s 槽缓存过期)。
+  if (!onUnit && !agentConfig.visionModelId && state.cfg.visionModelId) agentConfig.visionModelId = state.cfg.visionModelId
+  // 同理带上「何时转写」档:云端会话的引擎读不到本机 config.json,不带就永远按 auto 跑。
+  if (!onUnit && !agentConfig.visionMode && state.cfg.visionMode) agentConfig.visionMode = state.cfg.visionMode
+  return agentConfig
+}
+
 /** make:这条发出时输入框参数行的设置。插话、排队、重试、编辑重发都带原来那份,不取当下的。 */
 /** fresh:只管这一次隐式新建的会话用什么模型 / 思考档(任务卡「新会话」),不经过空白新对话的草稿 —— 那是用户正在写的下一条的。 */
-export interface SendOpts { fresh?: { model?: string; thinkingLevel?: AgentConfig['thinkingLevel'] }; make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+export interface SendOpts { voiceStarted?: (runId: string) => void; fresh?: { model?: string; thinkingLevel?: AgentConfig['thinkingLevel'] }; make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
 
 function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -1567,7 +1585,7 @@ export interface TanguState {
   /** 不是当前会话、但要它在跑的 run 的事件(审批卡):补加载历史、接上它还在跑的 run。私聊里等你批准的子会话用(审批卡进私聊的卡片堆)。 */
   attachSessionRuns(sessionId: string): Promise<void>
   /** 实时语音通话代跑 Tangu run 用的模型与 agent_config(与 sendMessage 起 run 同一套取法,只读不固化)。 */
-  voiceRunParams(sessionId: string): { modelId: string; agentConfig: AgentConfig }
+  voiceRunParams(sessionId: string, chatCall?: boolean): { modelId: string; agentConfig: AgentConfig }
   /** 选择会话。Space 的被动账本恢复传 revealWorkspace:false,只恢复聊天、不替用户展开 Project。 */
   setActiveId(id: string | null, opts?: { revealWorkspace?: boolean }): void
   setActiveWorkspaceKey(key: string | null): void
@@ -2447,7 +2465,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         set((s) => touchSessionActivity(s, sessionId))
         // 自动朗读:仅当前活跃会话的新完成回复(历史加载走 loadSessionHistory 不经本 reducer,无误触发)。
         // 每次 done 实时拉 config 而非用 store 缓存:设置模态开着改的开关/音色立即生效(store 副本只在关模态时刷新)。
-        if (sessionId === get().activeId && window.tangu?.getConfig) {
+        // The call already reads this reply sentence by sentence.
+        if (sessionId === get().activeId && window.tangu?.getConfig && sessionCallMode(sessionId) !== 'chat') {
           void window.tangu.getConfig().then((raw) => {
             const st = get()
             const dc = effectiveTtsConfig(raw, st.modelsResp, !!st.authInfo?.loggedIn && st.authInfo.tokenValid !== false)
@@ -3179,7 +3198,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  voiceRunParams: (sessionId) => {
+  voiceRunParams: (sessionId, chatCall = false) => {
     const stored = get().configBySession[sessionId] || {}
     const ref = refForSession(sessionId)
     const agentConfig: AgentConfig = { ...(ref.kind === 'unit' ? stored : withAmadeusWorkspace(stored, activeAmadeusRoot())) }
@@ -3187,6 +3206,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     delete (agentConfig as Record<string, unknown>).groupIntensity
     // 只读不固化:通话的人设和它代跑的 run 要是同一个 Agent。插件任务会话给引擎那边的内置默认(实时通话侧没带 slug 会回落用户缺省)。
     if (!agentConfig.agentSlug) { const slug = sessionAgentSlug(agentConfig, get().defaultAgentSlug); if (slug) agentConfig.agentSlug = slug }
+    if (chatCall) return {
+      modelId: sessionModel(get(), sessionId) || '',
+      agentConfig: runDefaults(get(), agentConfig, ref.kind === 'unit'),
+    }
     const modelId = get().sessions.find((x) => x.id === sessionId)?.model_id || defaultModelOf(get(), ref) || get().modelsResp?.defaultModelId || ''
     return { modelId, agentConfig }
   },
@@ -4084,13 +4107,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (mentions?.mentionAgents?.length) agentConfig.mentionedAgentSlugs = mentions.mentionAgents
     if (mentions?.mentionProjects?.length) agentConfig.mentionedProjects = mentions.mentionProjects // 私聊里 @项目派遣(run 事实,不落库)
     // Ultra 的资格按本条 run 的实际配置结算(换过引擎 / 进了团队模式 / 档位不是 max 的会话不带它),与药丸显示同一口径;团队模式下不带计划模式。
-    agentConfig = settleModes(agentConfig)
-    if (!onUnit && !agentConfig.imageModelId && get().cfg.imageModelId) agentConfig.imageModelId = get().cfg.imageModelId
-    if (!onUnit && !agentConfig.videoModelId && get().desktopConfig?.videoModelId) agentConfig.videoModelId = get().desktopConfig?.videoModelId
-    // 辅助视觉模型:本端刚改完就生效(不必等引擎那边 config.json 的 60s 槽缓存过期)。
-    if (!onUnit && !agentConfig.visionModelId && get().cfg.visionModelId) agentConfig.visionModelId = get().cfg.visionModelId
-    // 同理带上「何时转写」档:云端会话的引擎读不到本机 config.json,不带就永远按 auto 跑。
-    if (!onUnit && !agentConfig.visionMode && get().cfg.visionMode) agentConfig.visionMode = get().cfg.visionMode
+    agentConfig = runDefaults(get(), agentConfig, onUnit)
     try { if (localStorage.getItem(SHOW_SYSTEM_PROMPT_KEY) === '1') agentConfig.debugSystemPrompt = true } catch { /* ignore */ }
     if (workspaceFiles?.length) {
       try {
@@ -4159,7 +4176,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 否则新会话(未显式选模型、cloud.defaultModel 又空)会发出空 model_id → 后端 400「model_id required」。
     const sessionModelId = wasNewChat
       ? (implicitModelId || newChatModelId(get()))
-      : (get().sessions.find((s) => s.id === sessionId)?.model_id || useChildChat.getState().sessions[sessionId]?.model_id || defaultModelOf(get(), refForSession(sessionId)) || get().modelsResp?.defaultModelId || undefined)
+      : sessionModel(get(), sessionId)
     const quotaFallback = Date.now() - (quotaFallbackNext.get(sessionId) ?? 0) < 15_000
     quotaFallbackNext.delete(sessionId)
     // 卡片上用户做过、模型还没看到的(勾选 / 输入 / 按钮改过的值,#1086 03a):随这条消息带给引擎,只进本轮上下文。
@@ -4172,7 +4189,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
       const target = targetForSession(sessionId)
-      const receiptRequest = startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}), ...(opts?.make ? { make: opts.make } : {}) })
+      const receiptRequest = startRun(target, { sessionId, requestId, ...(opts?.voiceStarted && { voiceCall: true, ephemeralHint: CASCADE_VOICE_HINT }), retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}), ...(opts?.make ? { make: opts.make } : {}) })
       const starting: PendingStart = { receipt: receiptRequest, scope }
       set(s => controlPatch(s, sessionId, { starting }))
       let r: Awaited<typeof receiptRequest>
@@ -4180,6 +4197,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (get().runControlBySession[sessionId]?.starting === starting) set(s => controlPatch(s, sessionId, { starting: undefined }))
       }
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+      opts?.voiceStarted?.(r.runId)
       // A status read can identify and stop the run before the POST returns.
       if (starting.stoppedId === r.runId) return true
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。

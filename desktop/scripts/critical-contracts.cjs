@@ -15,7 +15,8 @@ const suites = {
     'src/services/automationEdited.test.ts', 'src/routes/museRuleRead.test.ts',
     // 商店自动化:导出不带私密值、只读严格列表、market 来源只落 w-、换新版保留停用;共用夹具能打开
     'src/plugins/marketAutomation.test.ts', 'src/routes/special.marketAutomation.test.ts', 'test/marketTemplateFixtures.test.ts',
-    'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
+    'src/services/agentLoop.delivery.test.ts', 'src/services/toolModel.test.ts', 'src/services/liveInput.test.ts',
+    'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts', 'src/services/phoneScreenRetention.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
@@ -40,7 +41,7 @@ const suites = {
     'src/workspace/gitCopy.test.ts', 'src/workspace/tasks.test.ts', 'src/workspace/toolSurface.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
-    'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
+    'src/llm/outboundMask.marks.test.ts', 'src/llm/outboundMask.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
     'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
@@ -215,8 +216,12 @@ const suites = {
     'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',
     'frontend/src/components/intelligentUiSnapshot.test.ts',
     'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
+    'frontend/src/services/cascadeCall.test.ts', 'frontend/src/services/cascadeCall.stream.test.ts',
+    'frontend/src/services/realtimeModel.voiceCallMode.test.ts', 'frontend/src/mini/VoiceCallView.test.tsx',
+    'frontend/src/components/VoiceSettingsPage.test.ts',
+    'frontend/src/services/speechChunker.test.ts', 'frontend/src/services/voiceProgress.test.ts', 'frontend/src/services/voiceStopWords.test.ts',
     'frontend/src/stores/appStore.continue.test.ts', 'frontend/src/stores/appStore.stop.test.ts', 'frontend/src/stores/appStore.queue.test.ts',
-    'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
+    'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/services/agentRunService.stop.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
     'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
     'frontend/src/stores/appStore.clientCmd.test.ts',
     // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
