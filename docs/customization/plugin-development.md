@@ -58,7 +58,7 @@ ctx.listCapabilities?.includes('tree' | 'items' | 'rename')
 
 每次读取返回 `{ text, final, seq }`。半句（`final: false`）只用来提前准备。客户端向 `POST /agent/runs/:id/partial` 发送 `{ readerId, utteranceId, text, seq }`，每次最多 2,000 个字符。使用 `live_input` 状态事件中的当前接收器 ID，每句话用独立的 ID，序号用递增的非负整数。整句发到 `/steer` 时带上这两个 ID。要撤回半句，向 `/partial` 发送两个 ID、序号和 `withdraw: true`。引擎只在内存保留最新半句，拒绝过期或缺少 ID 的半句。
 
-直接交给工具的整句在工具读取前写入会话并通知订阅端，回执含 `delivered: "tool"` 和 `userMessageId`。关闭时没读的整句回到普通队列。另起话题、带图片或视频生成设置、带附件的消息会关闭接收器，走普通队列。每次更正都会取消待审批操作并撤销其他工具的 `userTurnSignal`。可选的 `ctx.liveInput.voice` 表示最初的请求或最近读到的整句是否来自主模型通话，不能据此判断用户是否听到了回复。
+直接交给工具的整句在工具读取前写入会话并通知订阅端，回执含 `delivered: "tool"` 和 `userMessageId`。关闭时没读的整句回到普通队列。另起话题、带图片或视频生成设置、带附件的消息会关闭接收器，走普通队列。每次更正都会取消待审批操作并撤销其他工具的 `userTurnSignal`。可选的 `ctx.liveInput.voice` 表示最初的请求或最近读到的整句是否来自主模型通话，不能据此判断用户是否听到了回复。可选的 `ctx.liveInput.said` 按先后列出用户在本轮发来的原话。工具参数是模型的转述，要判断用户有没有要求发送这类操作，看 `said`。
 
 `ctx.say(text)` 在声明了 `persistPlaceholder` 的工具中不发事件，也不附加文字。其他工具发出含 `{ callId, text }` 的 `tool_say` 事件，文字附在工具结果末尾。「只提醒」模式会保留原文，遮罩只能覆盖识别出的值。请勿朗读隐私内容。客户端决定是否朗读。空白内容、单次超过 400 个字符或一次工具调用中超过 60 次都会抛错。同时声明 `hostModel` 后，接收器打开期间，每读到一个整句，模型请求次数重新从 60 次算起。半句和重新打开接收器都不增加次数。一次工具调用累计最多请求 600 次。
 

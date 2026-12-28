@@ -5,6 +5,8 @@ interface Input { text: string; final: boolean; seq: number }
 export interface LiveInput {
   /** Whether the initial request or the last final read came from a chat-model call. */
   voice: boolean;
+  /** What the user sent in this run, oldest first. Tool arguments are the model's wording, not the user's. */
+  readonly said: readonly string[];
   open(): { next(signal?: AbortSignal): Promise<Input>; close(): void };
 }
 
@@ -109,6 +111,7 @@ export class LiveInputRun {
   private reader?: Reader;
   private closeReader?: () => void;
   private writes = Promise.resolve();
+  private words: string[] = [];
 
   constructor(
     readonly emit: (callId: string, text: string, userMessageId?: string) => Promise<unknown>,
@@ -117,6 +120,10 @@ export class LiveInputRun {
     private readonly readerChanged?: (readerId: string | null) => void,
     private readonly superseded?: () => boolean,
   ) {}
+
+  get said(): readonly string[] { return this.words; }
+
+  heard(text: string): void { this.words = [...this.words, text].slice(-20); }
 
   get active(): boolean { return !!this.reader; }
 
@@ -188,6 +195,7 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   signal.addEventListener('abort', () => turnSignal?.removeEventListener('abort', revoke), { once: true });
   const liveInput: LiveInput = {
     get voice() { return run.voice; },
+    get said() { return run.said; },
     open() {
       const reader = run.open(signal, id => { turn++; userMessageId = id; }, () => {
         current = undefined;

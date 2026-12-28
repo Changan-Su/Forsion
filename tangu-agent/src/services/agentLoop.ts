@@ -4080,6 +4080,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       readerId => { void publish(runId, 'status', { phase: 'live_input', readerId }); },
       () => !!steerQueue.get(runId)?.some(m => !m.machine && !m.liveStored),
     );
+    if (!machineInput && typeof input.message === 'string' && input.message.trim()) liveRun.heard(input.message);
     const userRow = (m: SteerMsg) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) });
     scope.live = {
       run: liveRun, history: liveHistory, position: 0,
@@ -4180,6 +4181,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       // Tools called from here on answer the newest of these messages, with the settings it was sent with.
+      for (const m of humanSteers) liveRun.heard(m.content);
       if (humanSteers.length) liveRun.voice = !!humanSteers.at(-1)!.voice;
       if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);

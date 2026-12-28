@@ -477,6 +477,9 @@ it('35 publishes the optional voice flag and distinguishes background hints from
   await run(async ctx => {
     const reader = ctx.liveInput!.open();
     expect(ctx.liveInput!.voice).toBe(false);
+    const before = ctx.liveInput!.said;
+    // The first message only. The reader below hands over what comes later.
+    expect(before).toHaveLength(1);
     await post('steer', { message: 'spoken', voice_call: true });
     await reader.next();
     expect(ctx.liveInput!.voice).toBe(true);

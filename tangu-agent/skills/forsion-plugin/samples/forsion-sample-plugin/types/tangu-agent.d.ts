@@ -83,6 +83,8 @@ export interface ToolContext {
   liveInput?: {
     /** Whether the initial request or the last final read came from a chat-model call. */
     readonly voice?: boolean;
+    /** What the user sent in this run, oldest first, at most 20 messages. Decide permission from this, not from tool arguments, which are the model's wording. */
+    readonly said?: readonly string[];
     open(): {
       /** Rejects on abort, close or tool return. Only the newest partial is kept. */
       next(signal?: AbortSignal): Promise<{ text: string; final: boolean; seq: number }>;
