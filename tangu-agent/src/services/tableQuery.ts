@@ -10,7 +10,7 @@ import { isBackLookup, computeRowsLookups } from '../contracts/db/lookup.js';
 import { isLinksProjection } from '../contracts/db/backlink.js';
 import { evalRowFormulas, isErrorValue, nowStr, todayStr } from '../contracts/db/formula.js';
 import { FILTER_OPS, STAT_LABEL, UNARY_OPS, applyFilters, applySorts, computeStat, resolveDateBound } from '../contracts/db/viewQuery.js';
-import type { CellValue, ColumnType, DbColumn, DbFile, DbRow, DbViewFilter } from '../contracts/db/types.js';
+import { sortsOf, type CellValue, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView, type DbViewFilter } from '../contracts/db/types.js';
 import { DB_CARD_MAX_BYTES, type DbCardParams } from '../contracts/tableChange.js';
 
 /** The message is the engine's own words; anything from the table goes in `data`, which the tool fences. */
@@ -147,24 +147,17 @@ export interface TableQueryInput {
 export const QUERY_ROW_LIMIT = 50;
 const GROUP_LIMIT = 100;
 
-interface SavedView {
-  id: string; name: string; type?: string; combined?: unknown;
-  filters?: DbViewFilter[]; filterMode?: string;
-  sort?: { colId: string; dir: 'asc' | 'desc' }; sorts?: Array<{ colId: string; dir: 'asc' | 'desc' }>;
-  hidden?: string[]; order?: string[]; dateCol?: string;
-}
-export const savedViews = (db: DbFile): SavedView[] =>
-  (Array.isArray(db.views) ? db.views : []).filter((v): v is SavedView => !!v && typeof v === 'object' && typeof (v as SavedView).id === 'string');
-const sortsOf = (v: SavedView): Array<{ colId: string; dir: 'asc' | 'desc' }> => (v.sorts?.length ? v.sorts : v.sort ? [v.sort] : []);
+export const savedViews = (db: DbFile): DbView[] =>
+  (Array.isArray(db.views) ? db.views : []).filter((v) => !!v && typeof v === 'object' && typeof v.id === 'string');
 
 /** Rows in the order a saved view shows them; sorts on columns that are gone are left out, as the app does. */
-export function inViewOrder(db: DbFile, view: SavedView | undefined, rows: DbRow[], links: LinkedTables): { rows: DbRow[]; sorted: boolean } {
+export function inViewOrder(db: DbFile, view: DbView | undefined, rows: DbRow[], links: LinkedTables): { rows: DbRow[]; sorted: boolean } {
   const byId = new Map(db.columns.map((c) => [c.id, c]));
   const sorts = view ? sortsOf(view).filter((s) => byId.has(s.colId)) : [];
   return { rows: applySorts(rows, sorts, (r, id) => sortKey(byId.get(id)!, r.cells[id], links)), sorted: sorts.length > 0 };
 }
 
-function findView(db: DbFile, ref: string): SavedView {
+function findView(db: DbFile, ref: string): DbView {
   const views = savedViews(db);
   const want = ref.trim();
   const hits = views.filter((v) => v.id === want);
@@ -177,7 +170,7 @@ function findView(db: DbFile, ref: string): SavedView {
   return named[0];
 }
 
-function checkFilter(db: DbFile, raw: { column: string; op: string; value?: unknown }, links: LinkedTables): DbViewFilter {
+export function checkFilter(db: DbFile, raw: { column: string; op: string; value?: unknown }, links: LinkedTables): DbViewFilter {
   const col = findColumn(db, raw?.column);
   const kind = kindOf(col);
   const op = String(raw?.op ?? '').trim();
@@ -394,7 +387,7 @@ export function queryTable(
 
 const LOOK_TYPE: Record<string, string> = { chart: 'chart', line: 'chart', calendar: 'calendar', board: 'kanban', table: 'table' };
 /** Why the card is not on the saved view the query named. undefined = it is, or it draws the same kind of view anyway. */
-function viewNote(view: SavedView, card: DbCardParams, narrowed: boolean): string | undefined {
+function viewNote(view: DbView, card: DbCardParams, narrowed: boolean): string | undefined {
   if (card.view) return undefined;
   const form = view.type === 'form';
   if (form && !card.none) return 'The card shows the matching rows, not the form: filters, sort and show_as are about the rows. Leave all three out to show the form.';
@@ -410,7 +403,7 @@ const canonFilters = (list: DbViewFilter[], mode: string, sorts: Array<{ colId: 
   JSON.stringify([list.map((f) => JSON.stringify([f.colId, f.op, f.value ?? null])).sort(), list.length > 1 ? mode : '', sorts.map((s) => [s.colId, s.dir])]);
 
 function cardOf(db: DbFile, where: { db: string; vault?: string }, q: {
-  view?: SavedView; viewFilters: DbViewFilter[]; viewMatch: 'and' | 'or'; own: DbViewFilter[]; match: 'and' | 'or';
+  view?: DbView; viewFilters: DbViewFilter[]; viewMatch: 'and' | 'or'; own: DbViewFilter[]; match: 'and' | 'or';
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>; total: number; stats: Array<{ col: DbColumn; stat: string; value: string }>; groupCol?: DbColumn; shape: { as?: DbCardParams['as']; by?: DbColumn };
 }): DbCardParams {
   const sum = q.stats.find((s) => s.stat === 'sum' && kindOf(s.col) === 'number');
