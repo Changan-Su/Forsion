@@ -86,12 +86,13 @@ export class AccountBox {
   /**
    * Lists the work folder and sets aside a copy of everything that changed since the last time. `seconds` bounds how long
    * the machine's other processes stand still. With `hold` they stay stopped for so many seconds more, or until `release`.
+   * `stopped` = every one of them could be stopped.
    */
-  async scan(opts: { seconds: number; fresh?: boolean; hold?: number }): Promise<{ mark: Mark; manifest: Manifest; report: ScanReport } | { mark: Exclude<Mark, 'ok'> }> {
+  async scan(opts: { seconds: number; fresh?: boolean; hold?: number }): Promise<{ mark: Mark; manifest: Manifest; report: ScanReport; stopped: boolean } | { mark: Exclude<Mark, 'ok'> }> {
     const out = await this.call('scan', { maxFile: MAX_FILE_BYTES, freeze: this.freeze, seconds: opts.seconds, fresh: !!opts.fresh, hold: opts.hold ?? 0 }, opts.seconds * 1000 + 300_000);
     if (out.mark !== 'ok') return { mark: out.mark === 'missing' ? 'missing' : 'replaced' };
     const manifest = parseManifest(String(out.manifest), { entries: out.entries, digest: out.digest });
-    return { mark: 'ok', manifest, report: { skipped: leftOut(out.skipped, out.skippedCount), skippedCount: out.skippedCount, unsaved: leftOut(out.unsaved, out.unsavedCount), unsavedCount: out.unsavedCount } };
+    return { mark: 'ok', manifest, stopped: out.stopped === true, report: { skipped: leftOut(out.skipped, out.skippedCount), skippedCount: out.skippedCount, unsaved: leftOut(out.unsaved, out.unsavedCount), unsavedCount: out.unsavedCount } };
   }
   async release(): Promise<void> { if (this.freeze) await this.call('release', {}, 30_000); }
 

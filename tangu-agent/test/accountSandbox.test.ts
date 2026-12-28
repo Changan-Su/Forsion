@@ -11,7 +11,7 @@ import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
 import { AccountMachine, AccountSandboxError, type Times } from '../src/accountSandbox/machine.js';
 import { localFiles } from '../src/accountSandbox/localFiles.js';
 import { fileStateStore } from '../src/accountSandbox/stateStore.js';
-import { digestOf, ManifestError, parseManifest } from '../src/accountSandbox/manifest.js';
+import { digestOf, keepEarlier, ManifestError, parseManifest } from '../src/accountSandbox/manifest.js';
 import { createHttpHost, HostError, hostFromEnv, HOST_TOKEN_ENV, HOST_URL_ENV } from '../src/accountSandbox/host.js';
 import { AccountBox } from '../src/accountSandbox/box.js';
 import { memoryHost, newUser, startObjects, type MemoryHost, type Objects } from './helpers/accountSandboxHost.js';
@@ -295,10 +295,17 @@ suite('nothing is lost silently', () => {
     cloud.host.commit = async (...a) => { await commit(...a); throw new HostError('SANDBOX_FAILED', 'the request failed', 500); };
     await failure(m.save('task'));
     expect([cloud.account(user).latest, m.saved]).toEqual([2, false]);
+    // Turned away for another reason: that says nothing about the first try. The old contents must not pass for saved.
+    await edit(m, () => rmSync(work(user, 'a')));
+    cloud.host.commit = async () => { throw new HostError('RATE_LIMITED', 'too many requests', 429); };
+    await failure(m.save('task'));
+    expect(m.saved).toBe(false);
     cloud.host.commit = commit;
+    await m.save('task');
+    expect([cloud.account(user).latest, cloud.saved(user), m.saved]).toEqual([3, {}, true]);
     await edit(m, () => writeFileSync(work(user, 'a'), '2'));
     await m.save('task');
-    expect([cloud.account(user).latest, cloud.saved(user)]).toEqual([3, { a: '2' }]);
+    expect([cloud.account(user).latest, cloud.saved(user)]).toEqual([4, { a: '2' }]);
     await m.close('idle');
   });
 
@@ -459,6 +466,23 @@ suite('engines come and go', () => {
     expect(cloud.saved(user)).toEqual(expected); // once
   });
 
+  it('a folder of the account that is a link is not followed', async () => {
+    const user = newUser(), other = newUser(), m = machine(user);
+    local(other, { 'workspace/secret': 'of someone else' });
+    mkdirSync(home(user), { recursive: true }); symlinkSync(path.join(home(other), 'workspace'), path.join(home(user), 'workspace'));
+    await failure(m.ensureOpen());
+    expect(cloud.account(user).latest).toBe(0);
+  });
+
+  it('twice in the same second: the second folder gets another name', async () => {
+    const user = newUser(), fixed = localFiles([{ dir: path.join(home(user), 'workspace'), to: '' }]);
+    const m = new AccountMachine({ user, host: cloud.host, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), local: { list: fixed.list, lateFolder: () => 'late' }, times: () => ({ pollMs: 5 }) });
+    await m.ensureOpen();
+    for (const n of [2, 3]) { await m.close('idle'); local(user, { 'workspace/a': `${n}` }); cloud.account(user).enrollment = n; await m.ensureOpen(); }
+    expect(cloud.saved(user)).toEqual({ 'late/a': '2', 'late (2)/a': '3' });
+    await m.close('idle');
+  });
+
   it('the host cannot be asked: tools fail, the folder here is not touched', async () => {
     const user = newUser(), m = machine(user);
     local(user, { 'workspace/a': '1' });
@@ -506,15 +530,56 @@ suite('what time brings', () => {
     expect(cloud.saved(user)).toEqual({ a: '1' });
   });
 
-  it('nobody confirmed that it was removed: asked again until someone does', async () => {
+  it('nobody confirmed that it was removed: it stays open and counts as changed, and is closed later', async () => {
     const user = newUser(), m = machine(user), close = cloud.host.close;
     await m.ensureOpen();
-    cloud.host.close = async () => { throw new HostError('UNREACHABLE', 'down'); };
-    expect(await m.close('idle')).toBe(true);
+    for (const error of [new HostError('UNREACHABLE', 'down'), new HostError('RATE_LIMITED', 'too many', 429)]) {
+      cloud.host.close = async () => { throw error; };
+      expect(await m.close('idle')).toBe(false);
+      expect(m.view()).toMatchObject({ phase: 'open', unsavedSince: expect.any(String), failure: { message: expect.stringContaining('Closing was not confirmed') } });
+    }
     cloud.host.close = close;
-    await m.tick(); expect(cloud.account(user).box).not.toBeNull();
-    minutes(1.1); await m.tick(); expect(cloud.account(user).box).toBeNull();
-    const n = cloud.state.calls.length; minutes(2); await m.tick(); expect(cloud.state.calls.length).toBe(n);
+    writeFileSync(work(user, 'late'), 'written by something in the background');
+    minutes(4); await m.tick();
+    expect([m.phase, cloud.account(user).box, cloud.saved(user)]).toEqual(['closed', null, { late: 'written by something in the background' }]);
+  });
+
+  it('it was removed but the answer got lost: nothing is reported as lost', async () => {
+    const user = newUser(), m = machine(user), close = cloud.host.close;
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    let first = true;
+    cloud.host.close = async (...a) => { if (first) { first = false; await close(...a); } throw new HostError('UNREACHABLE', 'the answer was lost'); };
+    expect(await m.close('idle')).toBe(false);
+    cloud.host.close = close;
+    minutes(11); await m.tick();
+    expect(m.view()).toMatchObject({ phase: 'closed', lost: null, unsavedSince: null });
+    expect(cloud.saved(user)).toEqual({ a: '1' });
+  });
+
+  it('something in the sandbox cannot be stopped: it is saved, but not removed', async () => {
+    const user = newUser(); let stopped = false;
+    const m = machine(user, { connect: (x) => { const box = new AccountBox(x), scan = box.scan.bind(box); box.scan = async (o) => ({ ...await scan(o), stopped }) as any; return box; } });
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    expect(await m.close('idle')).toBe(false);
+    expect([m.phase, cloud.saved(user), m.saved]).toEqual(['open', { a: '1' }, false]);
+    stopped = true;
+    expect(await m.close('idle')).toBe(true);
+  });
+
+  it('the sandbox ends while a save is running: what was noted about the loss stays', async () => {
+    const user = newUser(); let go = () => {}, reached = () => {}, wait = false; const there = new Promise<void>((r) => { reached = r; });
+    const m = machine(user, { connect: (x) => { const box = new AccountBox(x), clean = box.clean.bind(box); box.clean = async () => { if (wait) { reached(); await new Promise<void>((r) => { go = r; }); } await clean(); }; return box; } });
+    await m.ensureOpen();
+    await edit(m, () => writeFileSync(work(user, 'a'), '1'));
+    wait = true; const saving = failure(m.save('task')); await there;
+    await edit(m, () => writeFileSync(work(user, 'a'), '2'));
+    fake.sandboxes.delete(cloud.account(user).box!.id);
+    minutes(11); await m.tick(); go();
+    expect((await saving).problem).toBe('lost');
+    expect(m.view()).toMatchObject({ phase: 'closed', lost: { since: expect.any(String) } });
+    expect(m.saved).toBe(false);
   });
 
   it('files that cannot be saved do not end a sandbox someone works in; the 60 minutes run from the last use', async () => {
@@ -599,6 +664,12 @@ suite('what time brings', () => {
 describe('lists and records', () => {
   const f = (p: string, over: unknown[] = []) => { const e: unknown[] = ['f', p, 0, 1, 'a'.repeat(64), 'b'.repeat(32)]; over.forEach((v, i) => { if (v !== undefined) e[i] = v; }); return JSON.stringify(e); };
   const parse = (lines: string[], over: object = {}) => { const text = lines.map((l) => `${l}\n`).join(''); return parseManifest(text, { entries: lines.length, digest: digestOf(text), ...over }); };
+  it('keeping earlier contents never drops them silently: over the limit it throws', () => {
+    const list = (paths: string[]) => { const text = paths.sort().map((p) => `${f(p)}\n`).join(''); return parseManifest(text, { entries: paths.length, digest: digestOf(text) }); };
+    const before = list(Array.from({ length: 20_000 }, (_, i) => `a/${String(i).padStart(5, '0')}`));
+    expect(keepEarlier(list([]), before, [], ['a']).files).toBe(20_000);
+    expect(() => keepEarlier(list(['b']), before, [], ['a'])).toThrow(ManifestError);
+  });
   it('accepts a good list', () => { expect(parse([f('a'), JSON.stringify(['d', 'b']), JSON.stringify(['l', 'c', '../x'])]).files).toBe(1); });
   it.each<[string, () => unknown]>([
     ['fewer entries than declared', () => parse([f('a')], { entries: 2 })], ['no count', () => parse([f('a')], { entries: undefined })], ['another digest', () => parse([f('a')], { digest: 'x' })],

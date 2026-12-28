@@ -345,6 +345,11 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     return allowedLayers.some((l) => l.route?.methods?.[method] === true && l.match(req.path));
   };
   app.use((req, res, next) => { if (listed(req)) return next(); res.status(403).json(NOT_AVAILABLE); });
+  // 没有沙箱的账号问沙箱:在开户之前就回和没有这条路由时一样的 403
+  if (sandboxes) app.use('/agent/account-sandbox', (req, res, next) => {
+    sandboxes.enrolled((req as any).accountId).then((yes) => { if (yes) next(); else res.status(403).json(NOT_AVAILABLE); },
+      () => res.status(503).json({ code: 'SANDBOX_UNKNOWN', detail: 'The state of the sandbox could not be checked' }));
+  });
   // ②b 宿主口令开着时:做副本那几秒排队;冷账号 / 没 admit 的账号 409、恢复 / 清本机进行中 503(都在计数和开户之前)
   if (hostBackup) app.use(hostBackup.visitorGate);
   // ②c 在途请求(含 SSE 长连接)计数:淘汰不关正被用着的账号库;做副本等写请求走完、清本机等全部走完

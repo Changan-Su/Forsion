@@ -70,9 +70,12 @@ class Freeze:
         if not wanted or not os.path.isdir('/proc/self'):
             return
         read, self.pipe = os.pipe()
+        # Whoever ends this process may send the same signal to the child, which has to go on until everything runs again.
+        before = signal.signal(signal.SIGTERM, signal.SIG_IGN)
         self.child = os.fork()
         if self.child == 0:
             self.keep(read, time.monotonic() + limit)
+        signal.signal(signal.SIGTERM, before)
         os.close(read)
         for _ in range(5):
             found = self.running()
@@ -91,29 +94,25 @@ class Freeze:
     def keep(self, read, until):
         data = b''
         try:
-            def released(*_):
-                raise Failed('released')
-            signal.signal(signal.SIGTERM, released)
             os.setsid()
             os.close(self.pipe); os.close(LOCKED)
             null = os.open(os.devnull, os.O_RDWR)
             for fd in (0, 1, 2):  # whoever waits for the output of this call must not wait for this process
                 os.dup2(null, fd)
-            while True:
-                left = until - time.monotonic()
-                if left <= 0 or not select.select([read], [], [], left)[0]:
-                    break
+            while select.select([read], [], [], max(0, until - time.monotonic()))[0]:
                 part = os.read(read, 65536)
                 if not part:
                     break
                 data += part
-            head, sep, hold = data.partition(b'hold')
-            data = head
-            if sep:
+            data, _, hold = data.partition(b'hold')
+            if hold:
+                def released(*_):
+                    raise Failed('released')
+                signal.signal(signal.SIGTERM, released)
                 time.sleep(float(hold))
         except BaseException:
             pass
-        for pid in data.split(b'hold')[0].split():
+        for pid in data.partition(b'hold')[0].split():
             try:
                 os.kill(int(pid), signal.SIGCONT)
             except (OSError, ValueError):
@@ -158,12 +157,11 @@ def release():
     try:
         with open('/proc/%d/cmdline' % held['pid'], 'rb') as f:
             ours = b'helper.py' in f.read()
-        if ours:
+        for _ in range(100 if ours else 0):
+            if info(held['pid'])[0] in 'ZX':
+                break
             os.kill(held['pid'], signal.SIGTERM)
-            for _ in range(100):
-                if info(held['pid'])[0] in 'ZX':
-                    break
-                time.sleep(0.05)
+            time.sleep(0.05)
     except OSError:
         pass
     os.unlink(HOLD)
@@ -264,10 +262,11 @@ class Scan:
                 found += 1
             elif stat.S_ISLNK(st.st_mode):
                 try:
-                    target = os.readlink(item).decode('utf-8')
-                    self.entries.append(['l', text, target])
-                except (OSError, UnicodeDecodeError):
+                    self.entries.append(['l', text, os.readlink(item).decode('utf-8')])
+                except UnicodeDecodeError:
                     self.leave_out(path, 'link')
+                except OSError:
+                    self.leave_out(path, 'unreadable')
                 found += 1
             elif stat.S_ISREG(st.st_mode):
                 self.file(path, text, item, st); found += 1

@@ -15,20 +15,21 @@ export function localFiles(roots: Array<{ dir: string; to: string }>): LocalFile
   return {
     async list() {
       const out: LocalFile[] = [];
-      const walk = async (dir: string, to: string, top: boolean): Promise<void> => {
-        let entries;
-        try { entries = await readdir(dir, { withFileTypes: true }); }
-        catch (e: any) { if (top && e?.code === 'ENOENT') return; throw e; }
-        for (const e of entries) {
+      const walk = async (dir: string, to: string): Promise<void> => {
+        for (const e of await readdir(dir, { withFileTypes: true })) {
           const file = join(dir, e.name), path = to ? `${to}/${e.name}` : e.name;
-          if (e.isDirectory()) await walk(file, path, false);
+          if (e.isDirectory()) await walk(file, path);
           else if (e.isFile()) { const s = await lstat(file, { bigint: true }); out.push({ path, file, size: Number(s.size), stamp: `${s.size}:${s.mtimeNs}`, sha256: () => sha256(file) }); }
         }
       };
-      for (const r of roots) await walk(r.dir, r.to, true);
+      for (const r of roots) {
+        // The folder itself could be a link into another account. Missing is fine: the account never had one.
+        const top = await lstat(r.dir).catch((e: any) => { if (e?.code === 'ENOENT') return null; throw e; });
+        if (top && !top.isDirectory()) throw new Error('A folder of this account is not a real folder');
+        if (top) await walk(r.dir, r.to);
+      }
       return out;
     },
-    // To the second: a second time on the same day must not write over files the account has worked on since.
     lateFolder: (now) => `Files changed while it was off ${new Date(now).toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '.')}`,
   };
 }
