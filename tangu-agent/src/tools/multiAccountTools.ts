@@ -8,6 +8,7 @@
  * 加一个名字之前:读过它的实现,确认它只经按人分流的库 / 路径 / 缓存拿数据、不起子进程、不用进程级云端凭据。
  */
 import { isMultiAccount } from '../core/accountScope.js';
+import { accountSandboxGate, sandboxAccess } from '../accountSandbox/gate.js';
 
 export const MULTI_ACCOUNT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   // 对话本身
@@ -35,5 +36,6 @@ export function multiAccountToolAllowed(name: string, mode?: 'host' | 'sandbox' 
   if (!isMultiAccount()) return true;
   // sandbox 版的同名工具(云工作区 read_file / write_file 等)走进程那一份云端存储凭据:不给。
   if (mode === 'sandbox') return false;
-  return MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name);
+  // 账号有自己的远程沙箱时多出来的(命令、后台进程等):只有沙箱版,在那台机器上执行,本机一样不起进程
+  return MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name) || (!!sandboxAccess() && !!accountSandboxGate()?.extra.has(name));
 }

@@ -80,7 +80,7 @@ suite('commands', () => {
     expect((await box.tool('list', { session: 's1' })).commands.map((c: any) => c.id)).toEqual([id]);
     expect((await box.tool('list', { session: 's2' })).commands).toEqual([]);
     await box.tool('stdin', { id, session: 's1', text: 'one\n' });
-    const seen = await box.tool('output', { id, offset: 6, limit: 1000, wait: 3 });
+    const seen = await box.tool('output', { id, session: 's1', offset: 6, limit: 1000, wait: 3 });
     expect(seen.data).toMatchObject({ text: 'got one\n', from: 6, to: 14 });
     expect((await failure(box.tool('stop', { id, session: 's2' }))).code).toBe('NO_COMMAND');
     expect((await box.tool('stop', { id, session: 's1' })).gone).toBe(true);

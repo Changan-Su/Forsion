@@ -14,6 +14,11 @@ import { currentAgentSlug, currentDisplayAgentSlug } from '../seams/runContext.j
 import { protectedHostPaths, credentialPaths, forsionConfigPaths, matchProtected, credentialReadTarget, remoteForbiddenRoot, withinForsionDomains, remoteHomeStartupTarget, remoteCwdForbidden, foldCase, canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { standInOf, standInReadDenied, standInWriteDenied } from '../services/accessDomain.js';
+import { inWork, sandboxPlace } from '../accountSandbox/paths.js';
+
+/** A path of the account's own sandbox. It is settled before anything below looks at the disk of this machine. */
+const sandboxPath = (abs: string): string | null => { const p = sandboxPlace(abs); return p && 'box' in p ? p.box : null; };
+const NOT_HERE = 'Access denied: the files of this account are not on this machine.';
 
 /** agent 自己目录里的身份/自进化文件:generic 写工具(write_file/edit_file/apply_patch…)一律硬拒——
  *  人格(SOUL/config)归用户在设置里改;工作笔记必须走 manage_harness 的快照/封顶/脱敏管线,
@@ -163,6 +168,7 @@ export function protectedRemoteWrite(abs: string): string | null {
 /** 契约 C4 · 本机 run 写凭据 / ~/.forsion(-dev) 配置:每次都要人批(完全通行也要,不吃「总允许」)。
  *  刻意不含宿主沙箱那张全表 —— 引擎包目录也在里头,本机完全通行地开发 tangu-agent 会被每次写都问一遍。 */
 export function protectedLocalWrite(abs: string): string | null {
+  if (sandboxPath(abs) !== null) return null; // nothing of this machine
   return matchProtected(abs, [...credentialPaths(), ...forsionConfigPaths()]);
 }
 
@@ -172,6 +178,7 @@ export interface ReadPathVerdict { ok: boolean; reason: string }
  *  ⚠️ shell(run_bash / run_background)读同一个文件不在这里:known-safe 捷径碰到凭据就不再免批、改走审批 —— 审批是 D1 下的同意,
  *  不是硬拒;要彻底隔离得开宿主沙箱(方案 §6.8)。 */
 export function checkReadPath(abs: string, ctx?: Pick<ToolContext, 'standIn' | 'noteToolFailure'>): ReadPathVerdict {
+  if (sandboxPath(abs) !== null) return { ok: false, reason: NOT_HERE };
   const hit = credentialReadTarget(abs);
   if (hit) {
     ctx?.noteToolFailure?.({ reason: 'credential_read_denied', path: abs });
@@ -184,6 +191,7 @@ export function checkReadPath(abs: string, ctx?: Pick<ToolContext, 'standIn' | '
 
 /** 判定一次 host 写入路径。abs 应为已解析的绝对路径;内部再做 realpath 归一(防软链)。 */
 export function checkWritePath(ctx: ToolContext, abs: string): WritePathVerdict {
+  if (sandboxPath(abs) !== null) return { ok: false, hardDeny: true, reason: NOT_HERE }; // the tools of the sandbox do not ask here
   const resolved = realResolve(abs);
   // 分身(11-09):自己的文件夹和工作目录之外一律硬拒(不进审批 —— 通道里能点「批准」的是别人)
   const standIn = standInWriteDenied(standInOf(ctx), abs);
@@ -260,6 +268,8 @@ export function checkWritePath(ctx: ToolContext, abs: string): WritePathVerdict 
 
 /** 审批闸用:目标是否为「越界写」(工作区外但非硬拒保护路径)→ 需升级审批。 */
 export function isOutsideWorkspace(ctx: ToolContext, abs: string): boolean {
+  const there = sandboxPath(abs);
+  if (there !== null) return !inWork(there);
   const v = checkWritePath(ctx, path.resolve(abs));
   return !v.ok && !v.hardDeny;
 }

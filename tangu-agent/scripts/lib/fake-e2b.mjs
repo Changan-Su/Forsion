@@ -18,7 +18,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-const MAPPED = /(\/tmp\/\.tangu-sandbox|\/opt\/account-sandbox|\/workspace|\/work|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
+const MAPPED = /(\/tmp\/\.tangu-sandbox|\/opt\/account-sandbox|\/opt\/skills|\/workspace|\/work|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
 const ONLINE_ONLY = /'probe'/;
 /** A call of the program for the engine's tools: its input is base64, so the paths in it are mapped here, and back in the answer. */
 const TOOL_CALL = /(tools\.py' '[a-z]+' '[^']+' '[^']+' ')([A-Za-z0-9+/=]+)(')/;

@@ -222,6 +222,27 @@ export class AccountMachine {
       if (opts.changes) { this.writers--; try { this.touch(true); } catch { /* the record had it before; what is known here stays right */ } }
     }
   }
+  /** Looks into a sandbox that is running, without keeping it for that: a page asks again and again. null = none is open. */
+  async look<T>(work: (box: AccountBox) => Promise<T>): Promise<{ value: T } | null> {
+    if (this.phase !== 'closed') await (this.opening ?? this.queue.catch(() => {}));
+    const live = this.live;
+    if (this.phase !== 'open' || !live || live.unsure) return null;
+    await this.confirm(live);
+    if (this.live !== live) return null;
+    this.users++;
+    try { return { value: await work(live.box) }; }
+    catch (e) { if (e instanceof BoxError && e.kind === 'gone') await this.askWhetherItEnded(); throw e; }
+    finally { this.users--; }
+  }
+  /** The last saved list. Only what counts while no sandbox is open. */
+  async savedFiles(): Promise<Manifest | null> {
+    const s = await this.deps.host.status(this.deps.user);
+    if (!s.enrolled || !s.latestRevision) return null;
+    const m = await this.deps.host.manifest(this.deps.user);
+    return parseManifest(m.manifest, m);
+  }
+  async savedFileUrl(key: string): Promise<string> { return (await this.deps.host.downloads(this.deps.user, [key]))[0]?.url ?? ''; }
+
   /** `used` = by a command or tool, not only by this engine being unsure. Then the record must be written before the work starts. */
   private touch(used: boolean): void {
     this.changes++; if (used) this.writes++;

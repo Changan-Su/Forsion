@@ -11,7 +11,8 @@ import { TOOLS_SOURCE } from './toolsProgram.js';
 import type { Machine } from './host.js';
 import { MAX_FILE_BYTES, MAX_MANIFEST_BYTES, parseManifest, type Manifest } from './manifest.js';
 
-export const WORK_DIR = '/work';
+import { WORK_DIR } from './paths.js';
+export { WORK_DIR };
 export const STATE_DIR = '/opt/account-sandbox';
 
 /** `gone` = the sandbox itself does not answer as one any more; the host decides whether it really ended. */
@@ -32,7 +33,7 @@ export type Mark = 'ok' | 'missing' | 'replaced';
 
 /** The longest a normal save keeps everything here stopped. A closing one takes longer, but then no tool is at work. */
 const STANDSTILL_MS = 75_000;
-const READ_ONLY = new Set(['wait', 'output', 'list', 'stat', 'readdir', 'read', 'sha', 'search', 'glob', 'document']);
+const READ_ONLY = new Set(['wait', 'output', 'list', 'stat', 'readdir', 'read', 'sha', 'search', 'glob', 'tree', 'document']);
 const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 /** Works for a template whose commands run as root, and for one where the user has password-free sudo. */
 const ROOT = `S=; [ "$(id -u)" = 0 ] || { sudo -n true 2>/dev/null && S='sudo -n'; }`;

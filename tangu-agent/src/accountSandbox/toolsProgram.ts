@@ -264,7 +264,7 @@ def op_wait(o):
     return out
 
 def op_output(o):
-    folder = folder_of(o['id'])
+    folder = of_session(o)
     s = status_of(folder)
     until = time.monotonic() + o.get('wait', 0)
     seen = None
@@ -282,7 +282,7 @@ def op_list(o):
     for name in os.listdir(CMD):
         folder = os.path.join(CMD, name)
         meta = load(os.path.join(folder, 'meta.json'))
-        if not meta or not meta['background'] or meta['session'] != o['session']:
+        if not meta or meta['session'] != o['session'] or not (meta['background'] or os.path.exists(os.path.join(folder, 'kept'))):
             continue
         try:
             with open(os.path.join(folder, 'command'), newline='') as f:
@@ -298,6 +298,11 @@ def of_session(o):
     if not meta or meta['session'] != o['session']:
         raise Failed('no such command', 'NO_COMMAND')
     return folder
+
+def op_keep(o):
+    """A command somebody waited for goes on in the background."""
+    open(os.path.join(of_session(o), 'kept'), 'w').close()
+    return {}
 
 def op_stop(o):
     folder = of_session(o)
@@ -537,6 +542,38 @@ def op_search(o):
                     return {'hits': hits, 'capped': True, 'unread': unread}
     return {'hits': hits, 'capped': False, 'unread': unread}
 
+def op_tree(o):
+    out = []
+    for rel, full in files_below(o['path']):
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            out.append([rel, st.st_size, st.st_mtime_ns // 1000000])
+            if len(out) >= o['max']:
+                break
+    return {'files': out}
+
+def op_unpack(o):
+    """A folder of small files in one go, in place of what was there."""
+    root = o['path']
+    if not os.path.isdir(os.path.dirname(root)):
+        parent = os.path.dirname(root)
+        make = 'mkdir -p "$0" && chown "$1" "$0"'
+        for program in ([], ['sudo', '-n']):
+            if subprocess.call(program + ['sh', '-c', make, parent, str(os.getuid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
+                break
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    for rel, data, run in o['files']:
+        full = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, 'wb') as f:
+            f.write(base64.b64decode(data))
+        os.chmod(full, 0o755 if run else 0o644)
+    return {}
+
 def op_glob(o):
     if not os.path.isdir(o['path']):
         raise Failed('%s does not exist' % o['path'], 'ENOENT')
@@ -582,7 +619,7 @@ def op_document(o):
 
 # -- calls ---------------------------------------------------------------------------------------------------------------
 
-ONCE = {'write', 'mkdir', 'move', 'copy', 'delete', 'stdin', 'stop'}
+ONCE = {'unpack', 'write', 'mkdir', 'move', 'copy', 'delete', 'stdin', 'stop'}
 
 def answer(work, o):
     try:

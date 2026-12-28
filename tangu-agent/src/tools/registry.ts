@@ -6,7 +6,9 @@ import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { assertAccountStorage, markAccountUsageDirty, StorageLimitError } from '../services/accountStorage.js';
-import { MULTI_ACCOUNT_STORAGE_TOOLS, MULTI_ACCOUNT_TOOL_ALLOWLIST } from './multiAccountTools.js';
+import { MULTI_ACCOUNT_STORAGE_TOOLS, multiAccountToolAllowed } from './multiAccountTools.js';
+import { inAccountSandbox } from '../accountSandbox/gate.js';
+import { writesInSandbox } from '../accountSandbox/paths.js';
 import { readOnlyCodeProvider } from './builtin/readOnlyCode.js';
 /**
  * 工具系统门面(G3 拆分后)。工具实现按域拆在 builtin/* 各 provider,经 toolRegistry 自注册;
@@ -586,13 +588,17 @@ class BeforeToolStart extends Error {
 }
 
 /** 执行一个工具调用。先查（按模式/profile 过滤的）内置，再查本 run 的自定义工具；未知工具返回 isError。 */
-export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
+export function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
+  // Not every call comes from a task that has already settled where the account's files are (automation, a late approval).
+  return inAccountSandbox(() => executeToolHere(call, ctx, step));
+}
+async function executeToolHere(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
   ctx.signal?.throwIfAborted();
   // Legacy/internal callers still receive the trusted policy before executing a covered tool.
   if (ctx.execMode === 'host' && !ctx.hostSandbox) ctx = { ...ctx, hostSandbox: resolveHostSandboxPolicy() };
   const name = canonicalToolName(call.function.name);
   // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
-  if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
+  if (isMultiAccount() && !multiAccountToolAllowed(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
   if (outsideStrictList(ctx, name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
@@ -628,7 +634,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
 
   // 多账号模式:往账号文件夹里写东西的工具先看磁盘上限(services/accountStorage.ts);超了不执行,告诉模型怎么回事。
-  if (isMultiAccount() && MULTI_ACCOUNT_STORAGE_TOOLS.has(name)) {
+  if (isMultiAccount() && MULTI_ACCOUNT_STORAGE_TOOLS.has(name) && !writesInSandbox(name, args, ctx.cwd)) {
     const id = requireAccountId('executeTool storage');
     try {
       await assertAccountStorage(id, incomingBytes(args));
@@ -732,7 +738,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // 写锁可重入(见 writeLock.ts),所以工具自己内部那层 withWriteLock 变成直通,不会死锁。
     // 只有写类工具进锁:读类工具没必要排队(判据与 snapshotForCheckpoint 内的门禁同一份)。
     const changesWork = !!ctx.amadeusWorkAccess && (WRITE_TOOLS.has(name) || name === 'run_bash');
-    const needsLock = changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
+    const needsLock = !impl.elsewhere && (changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId);
     const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn, scopedCtx.signal) : fn());
     const run = async () => {
       await prepareAmadeusTool(scopedCtx, canonicalCall, args);
@@ -752,7 +758,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             if (targets.has(abs)) await recordExclusiveCreate(ctx.sessionId, ctx.runId!, abs, text).catch(() => {});
           };
         }
-        const undo = restricted || revisions ? null : await snapshotForCheckpoint(name, call, ctx);
+        const undo = restricted || revisions || impl.elsewhere ? null : await snapshotForCheckpoint(name, call, ctx);
         try {
           scopedCtx.signal?.throwIfAborted();
           const execute = async () => {
