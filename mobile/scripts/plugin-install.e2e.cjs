@@ -386,7 +386,7 @@ async function main() {
     }
     const openMore = async (ribbonId) => {
       // 从左抽屉底部进的设置,关掉后回到的还是开着的抽屉,它盖住顶栏的「⋯」—— 先收起(被推到右边的那颗左栏钮还点得到)。
-      if (await page.locator('.mb-drawer--left.open').count()) await tap(page.locator('.mb-topbar [aria-label="left panel"]'), '收起左抽屉')
+      if (await page.locator('.mb-drawer--left.open').count()) await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'), '收起左抽屉')
       await tap(page.locator('.mb-topbar [aria-label="more"]'), '「⋯」')
       await tap(page.locator(`.mb-sheet [data-ribbon-id="${ribbonId}"]`), ribbonId)
     }
@@ -415,7 +415,7 @@ async function main() {
     const spaceListed = async () => {
       // Space 条抽屉关着也在 DOM 里,数得到就不去开抽屉。⚠️ 设置盖着时顶栏那颗键点不到:落点上是设置自己的返回键,
       // 一点就把设置翻回首页(手机主页改成一页之后,插件视图开在它自己的 Space;关掉插件 → 换 Space → 抽屉收起,这里才会走到)。
-      if ((await page.locator('.mb-spacebar [data-space]').count()) < 2 && !(await page.locator('.mb-drawer--left.open').count())) await tap(page.locator('.mb-topbar [aria-label="left panel"]'), '左抽屉')
+      if ((await page.locator('.mb-spacebar [data-space]').count()) < 2 && !(await page.locator('.mb-drawer--left.open').count())) await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'), '左抽屉')
       const builtin = await page.locator('.mb-spacebar [data-space]').count()
       if (builtin < 2) throw new Error(`Space 条不在 DOM 里(只数到 ${builtin} 格),这一问答不了`)
       return (await spaceTab.count()) > 0
@@ -566,7 +566,7 @@ async function main() {
     const row = page.locator(`[data-plugin-id="${PLUGIN_ID}"]`)
     /** 抽屉 → 设置 → 插件 → Forsion 插件(设置会记住上次的页 / 展开态:已在目标页就不再点)。 */
     const openPluginSettings = async () => {
-      await tap(page.locator('.mb-topbar [aria-label="left panel"]'), '左抽屉')
+      await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'), '左抽屉')
       await tap(page.locator('.mb-drawer--left.open .mb-foot-row .mb-icon-btn[aria-label="settings"]'), '设置钮')
       if (await row.first().isVisible().catch(() => false)) return
       if (!(await page.locator('[data-settings-sub="pl-forsion"]').first().isVisible().catch(() => false))) {
