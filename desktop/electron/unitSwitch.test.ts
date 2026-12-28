@@ -277,13 +277,13 @@ describe('反悔', () => {
     for (const diesWhileHiding of [false, true]) {
       let up = true
       const org = real(ORG, false, async () => {})
-      const me = real('default', true, async () => {}, { alive: () => up })
-      me.d.hide.mockImplementation(async () => { me.w.seen = false; up = false })
+      const hide = vi.fn(async () => { me.w.seen = false; up = false })
+      const me = real('default', true, async () => {}, { alive: () => up, hide })
       org.u.listen()
       up = diesWhileHiding
       const r = await me.u.switchTo(ORG, null)
       expect([r.ok, me.w.seen]).toEqual([diesWhileHiding, true])
-      expect(me.d.hide).toHaveBeenCalledTimes(diesWhileHiding ? 1 : 0)
+      expect(hide).toHaveBeenCalledTimes(diesWhileHiding ? 1 : 0)
       org.u.dispose(); me.u.dispose()
     }
   })
