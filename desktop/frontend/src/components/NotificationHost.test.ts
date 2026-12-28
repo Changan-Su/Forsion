@@ -12,6 +12,7 @@ import { onNativeBannerEvent, setNativeBannerPresenter, type NativeBannerPayload
 
 vi.mock('@lcl/engine', () => ({ useSpaceStore: (sel: (s: { activeSpaceId: string }) => unknown) => sel({ activeSpaceId: 'home' }) }))
 const { NotificationHost } = await import('./NotificationHost')
+const { setViewerLayer } = await import('./viewerLayer')
 
 let host: HTMLDivElement
 let root: Root
@@ -111,6 +112,20 @@ it('还有别的卡片时:指针在通知区里移动保持暂停,移出通知�
   expect(useNotifications.getState().paused).toBe(false)
 })
 
+
+it('看图器开着时通知挂进看图器(不然被它盖住),关掉后回到页面', async () => {
+  const viewer = document.body.appendChild(document.createElement('div'))
+  notifyApp({ text: 'Saved to Photos' })
+  await act(async () => root.render(React.createElement(NotificationHost)))
+  expect(host.querySelector('.ntf-wrap .ntf')).not.toBeNull()
+  await act(async () => setViewerLayer(viewer))
+  expect(viewer.querySelector('.ntf-wrap .ntf-text')!.textContent).toBe('Saved to Photos')
+  expect(host.querySelector('.ntf-wrap')).toBeNull()
+  // 看图器连同它的根一起卸掉
+  viewer.remove()
+  await act(async () => setViewerLayer(null))
+  expect(host.querySelector('.ntf-wrap .ntf')).not.toBeNull()
+})
 
 // ── 手机横幅(MobileRoot 挂 <NotificationHost phone />):窄于 640 才是横幅,有原生 presenter 交原生、没有画 DOM ──
 const narrow = (on: boolean): void => {

@@ -1,0 +1,14 @@
+{
+  "id": "sample-board",
+  "name": "示例看板",
+  "nameEn": "Sample board",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "extensionPoints": [
+    { "name": "toolbar", "kind": "mount" },
+    { "name": "card.menu", "kind": "menu" },
+    { "name": "export.formats", "kind": "collection" },
+    { "name": "cards", "kind": "data", "version": 2 }
+  ]
+}

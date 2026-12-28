@@ -1,21 +1,24 @@
 /** Property-based table groups. View settings never mutate the underlying rows. */
 import type { CellValue, DbColumn, DbRow, DbView } from './schema'
+import { coerceForDisplay } from './coerce'
 import { dateGroupKey, dateGroupUnitOf } from './groupDate'
 
 export const GROUP_TYPES = new Set(['text', 'page', 'url', 'select', 'multiselect', 'checkbox', 'number', 'date'])
 export interface RowGroup { key: string; value: CellValue; rows: DbRow[] }
 export const groupValueKey = (value: CellValue): string => value === null || value === '' ? 'empty:' : `value:${JSON.stringify(value)}`
 
-/** `kind` is resolved by the property registry at the rendering boundary. */
+/** `kind` is resolved by the property registry at the rendering boundary.
+ *  Values are read the way the cells show them: a column keeps its stored values when its type changes. */
 export function rowGroupValues(value: CellValue | undefined, kind: string, unit?: string): CellValue[] {
   if (kind === 'date') return [dateGroupKey(value, dateGroupUnitOf(unit)) || null]
   if (kind === 'checkbox') return [value === true]
   if (kind === 'multiselect') {
-    const values = Array.isArray(value) ? [...new Set(value.filter(Boolean))].map(String) : []
+    const values = [...new Set((coerceForDisplay(value, 'multiselect') as string[]).filter(Boolean))].map(String)
     return values.length ? values : [null]
   }
   if (value == null || value === '') return [null]
-  if (kind === 'number') return [typeof value === 'number' && Number.isFinite(value) ? value : null]
+  if (kind === 'number') return [coerceForDisplay(value, 'number')]
+  if (kind === 'select') return [String(coerceForDisplay(value, 'select')) || (Array.isArray(value) ? null : String(value))]
   return [String(value)]
 }
 

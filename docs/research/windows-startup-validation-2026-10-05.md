@@ -1,3 +1,8 @@
+---
+title: Windows 树影开屏验证
+description: 在 Windows 11 上用独立的用户数据目录验证树影开屏，保留系统缩放和动画设置。
+---
+
 # Windows 树影开屏验证（2026-10-05）
 
 对应 [Issue #6](https://github.com/Changan-Su/Forsion/issues/6)。基线为 main `60a7c984`，Windows 11 Pro 10.0.26200，Node 22.22.3，Electron 40。本报告使用隔离的用户数据目录，未更改系统显示比例、系统动画开关或用户的 Forsion 配置。

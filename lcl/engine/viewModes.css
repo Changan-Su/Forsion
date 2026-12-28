@@ -72,6 +72,8 @@
 }
 .lcl-vmode .lcl-vmode-pill > button:hover { background: none; color: var(--text-muted, var(--text)); }
 .lcl-vmode .lcl-vmode-pill > button.on { color: var(--text); }
+/* 单格禁用(ViewModeOption.disabled):字退到最淡、不响应悬停 */
+.lcl-vmode .lcl-vmode-pill > button:disabled { color: var(--text-faint, var(--text-muted)); opacity: 0.45; cursor: default; }
 /* 宽时只显示文字;图标留给窄档 */
 .lcl-vmode .lcl-vmode-ic { display: none; flex-shrink: 0; }
 

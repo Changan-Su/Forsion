@@ -28,6 +28,7 @@ import type { ModelsResponse, NormalAgentDef, SpecialAgentsConfig } from '../../
 import { SettingsSwitch } from '../SettingsPrimitives'
 import { AgentAvatar } from '../AgentAvatar'
 import { ModelSelect } from '../ModelSelect'
+import { catalogStatusOf } from '../modelDisplayName'
 import { BackgroundQuotaTag } from '../BackgroundQuotaTag'
 import { backgroundQuotaModel, useAccountQuota } from '../../services/useAccountQuota'
 import { usePopDismiss } from './usePopDismiss'
@@ -60,7 +61,8 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
   const [loadError, setLoadError] = useState('')
   const [agents, setAgents] = useState<NormalAgentDef[]>([])
   const [defaultSlug, setDefaultSlug] = useState('xyra')
-  const [models, setModels] = useState<ModelsResponse | null>(null)
+  /** undefined = 还没读;null = 读失败(读失败 ≠ 空) */
+  const [models, setModels] = useState<ModelsResponse | null | undefined>(undefined)
   /** 本机「设置 › 模型 › 后台任务」那一格(config.json models.background):引擎先认它,再认云端(resolveBackgroundModelId)。 */
   const [localBg, setLocalBg] = useState('')
   const quota = useAccountQuota(signedIn)
@@ -234,7 +236,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
           <Cpu size={16} aria-hidden="true" />
           <div><strong>{t('ob3.muse.model', { muse: museName })}</strong><small>{hint}</small></div>
           <ModelSelect models={llms} value={modelId} onChange={(id) => { setModelId(id); setQuotaOpen(false) }} disabled={!museOn || !config} ariaLabel={t('ob3.muse.model', { muse: museName })}
-            defaultLabel={emptyLabel} cloudDefaultId={cloudBg || undefined} tagFor={tagFor} />
+            defaultLabel={emptyLabel} cloudDefaultId={cloudBg || undefined} tagFor={tagFor} namingCatalog={models?.models} catalogStatus={models === undefined ? 'loading' : catalogStatusOf(models, true)} />
           {bgOther && quotaOpen && <div className="ob3-pop ob3-quota-pop" role="dialog" aria-label={t('ob3.quota.title')} data-motion="enter" data-ob-quota-pop="">
             <b>{t('ob3.quota.title')}</b>
             <ul>

@@ -4,7 +4,7 @@
 .amx-palette-head { margin-bottom: 6px; }
 .amx-color-popover button { border: 0; color: inherit; background: transparent; cursor: pointer; font: inherit; border-radius: var(--radius-sm); padding: 5px 8px; }
 .amx-color-popover button:hover, .amx-color-popover button[aria-selected='true'] { background: var(--menu-hover); }
-.amx-color-popover button:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+.amx-color-popover button:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal); outline-offset: 1px; }
 .amx-palette-close { margin-left: auto; display: flex; }
 .amx-palette-option { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; min-height: 30px; }
 .amx-palette-option > span { flex: 1; }

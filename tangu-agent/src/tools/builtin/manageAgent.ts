@@ -1,3 +1,5 @@
+import { protectedPersona } from '../../contracts/personaMigration.js';
+import { suggestAgentName } from '../../contracts/agentNames.js';
 /**
  * manage_agent —— 让运行中的 agent 自创建/改写本地 Normal Agent 定义（参考 hermes 的 skill_manage：
  * agent 沉淀「人格」为可复用资产）。落盘 `~/.tangu/agents/<slug>.md`，created_by=agent。
@@ -39,13 +41,13 @@ export const manageAgentProvider: ToolProvider = {
           description:
             'Create/update/delete/list local "Normal Agents" (a reusable conversational persona = system prompt + model + tools + settings). ' +
             'When you discover a role/way of working worth reusing, use action="create" to capture it as an agent for the user to select later. ' +
-            'action ∈ create | update | delete | list. create/update require name and system_prompt.',
+            'action ∈ create | update | delete | list. Both require system_prompt. For create, omit names and slug unless requested. Forsion picks available names automatically.',
           parameters: {
             type: 'object',
             properties: {
               action: { type: 'string', enum: ['create', 'update', 'delete', 'list'], description: 'The operation' },
               slug: { type: 'string', description: 'Unique agent identifier (lowercase alphanumerics and hyphens); required for update/delete. Optional for create when an English name is given; required for a Chinese-only name' },
-              name: { type: 'string', description: 'Display name (required for create/update)' },
+              name: { type: 'string', description: 'Display name (required for update)' },
               name_zh: { type: 'string', description: 'Chinese name, shown when the app is in Chinese (optional)' },
               name_en: { type: 'string', description: 'English name, shown when the app is in English; no Chinese characters (optional)' },
               description: { type: 'string', description: 'One-sentence summary' },
@@ -88,6 +90,13 @@ export const manageAgentProvider: ToolProvider = {
             // 审批档只归用户(H2):schema 里已删,模型照旧传 → 报错且不落盘(同 update_session_settings 的先例)。
             // 错误语要告诉模型怎么改:捆绑技能等旧材料可能还教它传 approval_mode,别让它卡在这一步。
             if (args.approval_mode !== undefined) return 'Error: approval_mode can only be changed by the user in Settings. Nothing was saved; call again without approval_mode.';
+            const unnamed = action === 'create' && ![args.name, args.name_zh, args.name_en].some(n => String(n ?? '').trim());
+            if (unnamed) {
+              const pick = suggestAgentName(await listAgents());
+              args = { ...args, name: pick.nameZh, name_zh: pick.nameZh, name_en: pick.nameEn };
+            } else if (action === 'create' && !String(args.name ?? '').trim()) {
+              args = { ...args, name: String(args.name_zh ?? '').trim() || args.name_en };
+            }
             if (!args.name || !args.system_prompt) return 'Error: create/update requires name and system_prompt.';
             // slug 归一必须与 saveAgent 的落盘规则一致(非法 slug → 由名字推),否则可以用
             // 大写等非法变体让守卫查不到 existing、saveAgent 却归一回自己的 slug(Codex 评审 #2)。
@@ -95,6 +104,8 @@ export const manageAgentProvider: ToolProvider = {
             const slug = requested && isValidSlug(requested) ? requested : slugFromNames(args.name_en, args.name);
             if (!slug) return 'Error: a Chinese-only name cannot produce a slug. Nothing was saved; call again with slug (lowercase letters, digits, hyphens).';
             const existing = await getAgent(slug);
+            if (protectedPersona(slug)) return 'Error: built-in identity is read-only. Create a personal agent with a new id.';
+            if (unnamed && existing) return 'Error: that id is already used. Choose a different id.';
             if (action === 'update' && !existing) return `Error: agent not found: ${slug} (use action=list to see agents).`;
             // 守卫对「某一份」agent 快照判:预读判一次(快速失败、报错顺序照旧);覆盖已有 agent 的路径在 patchAgent 里
             // 对**锁内现读**的 cur 再判一次 —— 只判预读的话,预读到落盘之间用户改了人格 / 调高了轮数,模型「原样回传」的旧 prompt、

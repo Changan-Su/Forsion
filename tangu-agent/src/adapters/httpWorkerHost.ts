@@ -68,19 +68,19 @@ export function createHttpWorkerHost(opts?: { fleetSecret?: string }): { host: H
  */
 /**
  * 解析本 worker 的**配对密钥**(一 worker 一密钥):env TANGU_WORKER_KEY > ~/.tangu/worker-key(持久) >
- * 自动生成并持久化。返回密钥 + 来源(供打印)。
+ * 自动生成并持久化。返回密钥 + 来源(供打印)+ 是不是这次新生成的。
  */
-function resolveWorkerKey(explicit?: string): { key: string; source: string } {
-  if (explicit && explicit.trim()) return { key: explicit.trim(), source: 'env TANGU_WORKER_KEY' };
+function resolveWorkerKey(explicit?: string): { key: string; source: string; generated: boolean } {
+  if (explicit && explicit.trim()) return { key: explicit.trim(), source: 'env TANGU_WORKER_KEY', generated: false };
   const dir = process.env.TANGU_HOME || path.join(os.homedir(), '.tangu');
   const file = path.join(dir, 'worker-key');
   try {
     const k = readFileSync(file, 'utf8').trim();
-    if (k) return { key: k, source: file };
+    if (k) return { key: k, source: file, generated: false };
   } catch { /* 不存在 → 生成 */ }
   const k = randomBytes(24).toString('hex');
   try { mkdirSync(dir, { recursive: true }); writeFileSync(file, k + '\n', { mode: 0o600 }); } catch { /* 持久化失败也用 */ }
-  return { key: k, source: `自动生成并持久化到 ${file}` };
+  return { key: k, source: `自动生成并持久化到 ${file}`, generated: true };
 }
 
 export function createThinWorker(cfg: { cloudUrl: string; workerKey?: string }): {
@@ -91,13 +91,14 @@ export function createThinWorker(cfg: { cloudUrl: string; workerKey?: string }):
   /** 实际生效的配对密钥(env 或生成持久值):供 worker 调网关 X-Fleet-Auth 闸的其它端点(如 profile-overrides)。 */
   workerKey: string;
 } {
-  const { key, source } = resolveWorkerKey(cfg.workerKey);
-  // 打印配对密钥:admin 在「实例管理」登记本 worker 时填它,配对一致才放行。
+  const { key, source, generated } = resolveWorkerKey(cfg.workerKey);
+  // admin 在「实例管理」登记本 worker 时填配对密钥,配对一致才放行。新生成的没有别处可查,打印一次;
+  // 已有的只说来源:拿着它能从 server 读到这台节点的设置,里面可能有第三方沙箱的密钥,不留在每次启动的日志里。
   const line = '─'.repeat(66);
   console.log(`\n${line}`);
   console.log('[tangu-worker] 配对密钥 (WORKER KEY) —— 在 Forsion admin →「实例管理」登记本 worker 时填入「配对密钥」:');
-  console.log(`\n    ${key}\n`);
-  console.log(`  来源: ${source}`);
+  if (generated) console.log(`\n    ${key}\n`);
+  console.log(`  来源: ${source}${generated ? '' : '(已有,不打印)'}`);
   console.log('  固定: 设 env TANGU_WORKER_KEY=<key>(否则用 ~/.tangu/worker-key 的持久值,重启不变)。');
   console.log(`${line}\n`);
 

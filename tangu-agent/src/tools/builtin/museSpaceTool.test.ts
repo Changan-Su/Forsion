@@ -65,6 +65,7 @@ describe('read', () => {
     writeFileSync(musePlacementFile(), JSON.stringify({ schemaVersion: 1, rev: 2, order: null, hidden: ['tracking'], added: [], tombstones: [{ key: 'focus-week', at: '2026-11-07T18:20:00Z' }] }));
     const out = JSON.parse(await call({ action: 'read' }));
     expect(out).toMatchObject({ rev: 0, message: null, cards: ['todos', 'today'], hiddenByUser: ['tracking'], rejectedKeys: ['focus-week'], pendingProposals: [], thisRun: { messageChangesLeft: 1, proposalsLeft: 1 } });
+    expect(out.hint).toContain('action "update"');
     expect(out.hint).toMatch(/^Your message is empty: write one line now with update \{ expectedRev: 0, hero \}/); // live 首跑:空着也不写
     await call({ action: 'update', expectedRev: 0, hero: 'hi' });
     expect(JSON.parse(await call({ action: 'read' }))).not.toHaveProperty('hint');

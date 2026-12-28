@@ -28,7 +28,7 @@ installTanguSlice(TANGU_SLICE)
 const q = new URLSearchParams(location.search)
 const which = q.get('case') ?? 'model'
 setLocaleGlobal(q.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
 
 /** 把被测控件压到窗口底部:上面一块撑满,锚点贴底。 */
 const AtBottom = ({ children }: { children: ReactNode }) => (
@@ -71,7 +71,7 @@ function Root(): ReactNode {
   if (which === 'bg') {
     const procs = Array.from({ length: 14 }, (_, i) => ({ id: `p${i}`, sessionId: 's1', command: `npm run task-${i + 1}`, status: 'running' as const, exitCode: null, startedAt: Date.now() - i * 1000, endedAt: null, origin: 'local' as const, url: null, last: '' }))
     useProcesses.setState({ bySession: { s1: procs } })
-    return <AtBottom><BgStrip sessionId="s1" /></AtBottom>
+    return <AtBottom><BgStrip sessionId="s1" messages={[]} /></AtBottom>
   }
   const models = Array.from({ length: 24 }, (_, i) => ({ id: `m${i}`, name: `Model ${i + 1}`, provider: i < 12 ? 'openai' : 'anthropic', source: 'forsion' })) as unknown as ModelInfo[]
   return <AtBottom><ModelSelect models={models} value="m3" onChange={() => {}} /></AtBottom>

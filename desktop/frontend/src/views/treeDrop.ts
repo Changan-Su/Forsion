@@ -3,6 +3,7 @@
 // 收不了正文的行(白板 / 仪表盘 / 插件文件类型 / 附件)一律归它所在的文件夹。
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isNotebookPath } from '@amadeus-shared/notebook'
 
 /** buildTree 把两种分隔符都当分隔并用 '/' 连接文件夹路径;父级计算必须说同一种「方言」,
  *  否则拖拽守卫/展开集合与树节点路径对不上(Windows 反斜杠路径、含 '\' 的文件名)。 */
@@ -15,7 +16,7 @@ export type DropTarget = { page: string } | { folder: string }
  *  @param pluginFile 该路径归某个插件文件类型(.mindmap.md 之类):磁盘是 .md 但绝不进笔记编辑器。 */
 export function rowDropTarget(path: string, o?: { mergedFd?: string; pluginFile?: boolean }): DropTarget {
   if (o?.mergedFd != null) return { folder: o.mergedFd }
-  const plain = /\.md$/i.test(path) && !isDrawingPath(path) && !isDashboardPath(path) && !o?.pluginFile
+  const plain = /\.md$/i.test(path) && !isDrawingPath(path) && !isNotebookPath(path) && !isDashboardPath(path) && !o?.pluginFile
   return plain ? { page: path } : { folder: parentOf(path) }
 }
 

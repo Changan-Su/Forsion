@@ -23,49 +23,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 
-export type CellValue = string | number | boolean | string[] | null;
-
-/** 与 desktop/shared/amadeus/db/schema.ts 的 DbColumn 对齐(引擎只认它需要的字段;字段语义见那边)。
- *  计算列(formula/lookup)相关字段给 dbLookup/dbFormula(vendor 自 desktop)物化用;multiple 给 coerceCell。 */
-export interface DbColumn {
-  id: string;
-  name: string;
-  type: string;
-  options?: string[];
-  width?: number;
-  /** type='formula':表达式源码。 */
-  formula?: string;
-  /** type='rowlink':目标表路径;type='lookup' 反向模式(与 lookupBackCol 同在):要扫的目标表。 */
-  refDb?: string;
-  /** type='rowlink':多选(cell 为 string[]);缺 = 单选(cell 为 string)。 */
-  multiple?: boolean;
-  /** type='lookup' 正向:本表 rowlink 列 id。 */
-  lookupRel?: string;
-  /** type='lookup' 反向:目标表里指回本表的 rowlink 列 id。 */
-  lookupBackCol?: string;
-  /** type='lookup':目标表里要引用的列 id。 */
-  lookupCol?: string;
-  /** type='lookup':聚合(first/count/sum/avg/join);缺 = first。 */
-  lookupAgg?: string;
-  /** type='lookup' 反向模式:'links' = 可编辑投影列(值 = 指回本行的目标行 id 数组,cell 不落盘;
-   *  动作写它 = 翻译成对侧表的 rowlink 写,见 automationDbAction)。 */
-  lookupKind?: 'links';
-  /** type='autonumber':显示前缀(cell 仍存纯数字)。 */
-  prefix?: string;
-}
-export interface DbRow {
-  id: string;
-  cells: Record<string, CellValue>;
-}
-export interface DbFile {
-  version: number;
-  name: string;
-  /** 存在 = 「笔记视图」:行来自文件夹里的笔记,`rows` 恒为空。自动化一律拒绝这种库。 */
-  source?: { folder: string };
-  columns: DbColumn[];
-  rows: DbRow[];
-  views?: unknown[];
-}
+import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
+export type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
 
 /** 与桌面 serializeDb 逐字节同款(2 空格缩进 + 尾换行),否则 vault 的 git diff 会整份翻红。 */
 export function serializeDb(db: DbFile): string {
@@ -118,7 +77,9 @@ export interface ParsedDb {
 export async function readDb(rel: string, root = amadeusVaultPath()): Promise<ParsedDb> {
   const abs = await inVaultDb(rel, root);
   const raw = await fs.readFile(abs, 'utf8');
-  const data = JSON.parse(raw);
+  let data: DbFile;
+  // The parser's own message quotes the file: a table's text would reach the model outside the untrusted-data fence.
+  try { data = JSON.parse(raw) as DbFile; } catch { throw new Error(`not a valid .db file (damaged JSON): ${rel}`); }
   if (!data || typeof data !== 'object' || !Array.isArray(data.columns) || !Array.isArray(data.rows)) {
     throw new Error(`not a valid .db file: ${rel}`);
   }
@@ -215,8 +176,9 @@ export async function withDbLock<T>(abs: string, fn: () => Promise<T>): Promise<
 /**
  * 读-改-写(串行 + 原子 + 跨进程互斥)。`fn` 拿到的是**刚从磁盘读出来**的最新副本,直接就地改即可;
  * 返回 false = 什么都没改(不落盘,也就不会白白触发别人的 watcher)。
+ * `beforeWrite` 在 fn 之后、落盘之前跑(仍在锁里);它抛错 = 不落盘(Agent 改表先写撤销记录用)。
  */
-export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, root = amadeusVaultPath()): Promise<void> {
+export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, root = amadeusVaultPath(), beforeWrite?: () => Promise<void>): Promise<void> {
   const run = async (): Promise<void> => {
     const abs = await inVaultDb(rel, root);
     // 锁必须裹住**读**:只裹写的话,我们读到的仍可能是对方写之前的版本,rename 照样抹掉它。
@@ -224,6 +186,7 @@ export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, 
       const { db } = await readDb(rel, root);
       assertAutomatable(rel, db);
       if (fn(db) === false) return;
+      await beforeWrite?.();
       // 后缀三段(pid-时间戳-序号)是与桌面 vaultManager.atomicWrite 对齐的约定:watcher 的
       // ignored 与同步的 isIgnoredName 都按 `\.tmp-\d+-\d+-\d+$` 认它。少一段就滤不掉,
       // 这个临时文件会被当成用户文件报给界面、甚至传上云。

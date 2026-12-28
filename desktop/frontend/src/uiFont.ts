@@ -19,6 +19,7 @@
 import { FONT_UI_KEY, FONT_BODY_KEY, FONT_MONO_KEY } from './types'
 import { getFont, migrateLegacyValue, subscribeFonts } from './fontPresets'
 import { broadcastPrefs } from './uiPrefsBus'
+import { applyWindowsType } from './windowsType'
 
 export type FontSlot = 'ui' | 'body' | 'mono'
 
@@ -84,6 +85,13 @@ export function buildFontCss(fonts: Partial<Record<FontSlot, string>>): string {
 /** 注册表变化(插件装/卸)后要重算一遍 —— 外置插件是异步装的,启动那趟 applyUiFonts 早跑完了。
  *  首次 applyUiFonts 时挂上,之后由 fontPresets 反向通知(codex 评审 2026-08-28)。 */
 let subscribed = false
+const appliedListeners = new Set<() => void>()
+
+/** Keep an open settings panel in sync with preference replays and plugin changes. */
+export function subscribeAppliedFonts(listener: () => void): () => void {
+  appliedListeners.add(listener)
+  return () => { appliedListeners.delete(listener) }
+}
 
 /** 读 localStorage → 刷新注入的 <style>。改设置后调用即刻生效。 */
 export function applyUiFonts(): void {
@@ -91,13 +99,18 @@ export function applyUiFonts(): void {
     subscribed = true
     subscribeFonts(() => applyUiFonts())
   }
-  const css = buildFontCss({ ui: readFont('ui'), body: readFont('body'), mono: readFont('mono') })
+  const ui = readFont('ui')
+  applyWindowsType(ui)
+  const css = buildFontCss({ ui, body: readFont('body'), mono: readFont('mono') })
   let el = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!css) { el?.remove(); return }
-  if (!el) {
-    el = document.createElement('style')
-    el.id = STYLE_ID
-    document.head.appendChild(el) // 末位追加:同特异性时也赢在源序
+  if (!css) el?.remove()
+  else {
+    if (!el) {
+      el = document.createElement('style')
+      el.id = STYLE_ID
+      document.head.appendChild(el) // 末位追加:同特异性时也赢在源序
+    }
+    el.textContent = css
   }
-  el.textContent = css
+  appliedListeners.forEach(fn => fn())
 }

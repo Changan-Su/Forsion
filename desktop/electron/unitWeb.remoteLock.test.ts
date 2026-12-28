@@ -91,6 +91,18 @@ const raw = (base: string, method: string, path: string, headers: Record<string,
 const code = (r: { body: string }): string | undefined => { try { return JSON.parse(r.body).code } catch { return undefined } }
 
 describe('unitWeb × 远程锁定(P1-K2 S3)', () => {
+  it('forwards an owned retry receipt query intact without opening the write gate', async () => {
+    const b = await boot({ locked: () => true })
+    try {
+      const tunnel = { 'x-unit-internal': b.handle.internalSecret }
+      const query = new URLSearchParams({ session_id: 'test + session', client_request_id: '824dadaa-cddd-4056-9ed1-5258f277ed06', retry_of: '598423a5-163d-46d0-9504-96e0df232b21' })
+      const route = '/agent/runs/receipt?' + query
+      expect((await raw(b.base, 'GET', '/engine' + route, tunnel)).status).toBe(200)
+      expect((await raw(b.base, 'POST', '/engine/agent/runs', tunnel, '{}')).status).toBe(423)
+      expect(b.engine.seen).toEqual([{ method: 'GET', path: route }])
+    } finally { b.close() }
+  })
+
   it('锁定:/engine 只剩读 + 中止;写一律 423 且到不了引擎;锁定检查先于会话档闸', async () => {
     const b = await boot({ locked: () => true })
     try {

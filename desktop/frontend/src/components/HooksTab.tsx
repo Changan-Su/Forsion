@@ -214,7 +214,7 @@ export const HooksTab: React.FC<{ cfg: TanguDesktopConfig }> = ({ cfg }) => {
                       {h.plugin && badge(t('hookstab.fromPlugin', { name: h.plugin.name }), 'var(--text-faint)')}
                       {h.plugin && badge(t('hookstab.observeOnly'), 'var(--text-faint)')}
                       {h.source !== 'user' && !h.plugin && badge(h.source, 'var(--text-faint)')}
-                      {h.trust === 'needs-review' && badge(t('hookstab.needsReview'), 'var(--warn, #b8860b)')}
+                      {h.trust === 'needs-review' && badge(t('hookstab.needsReview'), 'var(--warning)')}
                       {!h.enabled && badge(t('hookstab.disabled'), 'var(--text-faint)')}
                     </div>
                     <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 'var(--ui-font-meta, 12px)', marginTop: 3, wordBreak: 'break-all' }}>{h.command}</div>

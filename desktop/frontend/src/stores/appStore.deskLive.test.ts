@@ -61,3 +61,40 @@ describe('Agent Desk 直播 × 真 store', () => {
     expect(desk().items.map((x) => [x.path, !!x.live])).toEqual([['/p/report.md', false], ['/p/notes.txt', false]])
   })
 })
+
+describe('Computer use and browser share one reply card', () => {
+  const view = { type: 'view', view: 'plugin:tangu-computer-use:live' }
+  const auto = { views: [view], size: 'half' }
+  const card = () => useApp.getState().messagesBySession[SID][0].operation
+  it('preserves both occupied slots and a collapsed preview across repeated input and browser calls', async () => {
+    const before = desk()
+    emit('desk_present', auto)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(card()).toEqual({ runId: 'desk-run', computer: true })
+    useApp.getState().patchMessage(SID, 'a', m => ({ ...m, operation: { ...m.operation!, hidden: true } }))
+    emit('desk_present', auto)
+    emit('tool_call', { id: 'web', name: 'computer_use_browser', arguments: '{}' })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(card()).toEqual({ runId: 'desk-run', computer: true, hidden: true })
+    expect(desk()).toBe(before)
+    emit('tool_result', { id: 'web', result: '{"tab":"t","status":"ready","state":"x"}' })
+    emit('turn_boundary', { finalizedAssistantId: 'a', newAssistantId: 'b', userMessages: [{ id: 'new', content: 'Continue' }] })
+    await vi.advanceTimersByTimeAsync(50)
+    const withCard = useApp.getState().messagesBySession[SID].filter(m => m.operation)
+    expect(withCard).toHaveLength(1)
+    expect(withCard[0]).toMatchObject({ id: 'b', operation: { hidden: true, computer: true, previousBrowser: true } })
+  })
+  it('creates a browser-only card without opening a panel', async () => {
+    emit('tool_call', { id: 'web', name: 'computer_use_browser', arguments: '{}' })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(card()).toEqual({ runId: 'desk-run' })
+    expect(desk().mode).toBeUndefined()
+  })
+  it('keeps a named wide presentation in the regular desk', async () => {
+    emit('desk_present', { views: [{ ...view, name: 'Preview' }], size: 'wide' })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(desk().items[0].name).toBe('Preview')
+    expect(desk().mode).toBe('open')
+    expect(card()).toBeUndefined()
+  })
+})

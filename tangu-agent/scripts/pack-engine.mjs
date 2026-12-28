@@ -6,7 +6,7 @@
 // --stage-only:只暂存 + 签名,不调 npm 打 tgz(端到端核对用:暂存目录就是装机后的样子,不依赖 npm / tar)。
 // --root:从另一份引擎包根取 dist / skills / package.json(端到端核对用;缺省是本脚本所在的这份)。
 //
-// 包里只有运行要用的东西:dist 下的 .js、skills、agent-skills、LICENSE、package.json、SIGNATURE,
+// 包里只有运行要用的东西:dist 下的代码和旧版头像、skills、agent-skills、LICENSE、package.json、SIGNATURE,
 // 外加界面半身(界面热更新 4c):ui/main.js(desktop 的 node scripts/build-tangu-ui.mjs 打出来的,先跑它)+ manifest.json。
 // 不改本包 package.json 的 `files` —— server 的 vendor:tangu 靠那份白名单打自己要的 tgz(含类型声明)。
 //
@@ -39,7 +39,7 @@ const fail = (m) => {
 
 const overlayJs = path.join(root, 'dist', 'boot', 'overlay.js')
 if (!existsSync(overlayJs)) fail('dist/boot/overlay.js is missing; run `npm run build` first.')
-const { ENGINE_ENTRIES, SCHEMA_FILES, SIGNATURE_FILE, UI_FILES, canonicalFiles, verifyEngineSignature } = await import(pathToFileURL(overlayJs).href)
+const { ENGINE_BUNDLE, ENGINE_ENTRIES, SCHEMA_FILES, SIGNATURE_FILE, UI_FILES, canonicalFiles, verifyEngineSignature } = await import(pathToFileURL(overlayJs).href)
 if (!UI_FILES) fail('dist/boot/overlay.js predates the UI half; run `npm run build` first.')
 
 const LOCAL_KEY = path.join(os.homedir(), '.forsion-dev', 'secrets', 'tangu-engine-signing', 'key.pem')
@@ -68,13 +68,19 @@ const uiCode = readFileSync(uiSrc, 'utf8')
 if (!uiCode.startsWith('"use strict";') || !uiCode.trimEnd().endsWith(UI_SOURCE_URL)) fail(`${UI_FILES.main} is not a complete build-tangu-ui.mjs bundle (expected "use strict"; … ${UI_SOURCE_URL}).`)
 const outDir = path.resolve(arg('--out') || path.join(root, '.engine-pack'))
 const stage = path.join(outDir, 'package')
+// Always bundled here, from the dist about to be signed, so the two cannot come from different builds. No key for the child.
+const { TANGU_ENGINE_SIGNING_KEY: _key, ...bundleEnv } = process.env
+try {
+  execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'bundle-engine.mjs'), '--root', root], { env: bundleEnv, stdio: ['ignore', 'ignore', 'inherit'] })
+} catch { fail('Cannot build the single-file engine (dist/bundle).') }
 rmSync(stage, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 
-// Runtime .js/.mjs only; declarations and source maps are not needed.
+// Include the original virtual portraits alongside the runtime modules.
 cpSync(path.join(root, 'dist'), path.join(stage, 'dist'), {
   recursive: true,
-  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from),
+  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from) || from === path.join(root, 'dist', 'bundle', 'LICENSES.txt') ||
+    (path.dirname(from) === path.join(root, 'dist', 'agents', 'legacyPortraits') && /^(xyra|aria|recita)\.jpg$/.test(path.basename(from))),
 })
 for (const dir of ['skills', 'agent-skills']) cpSync(path.join(root, dir), path.join(stage, dir), { recursive: true })
 mkdirSync(path.join(stage, path.dirname(UI_FILES.main)), { recursive: true })
@@ -107,7 +113,7 @@ function listFiles(dir, rel = '') {
   })
 }
 const rels = listFiles(stage)
-for (const need of [...Object.values(ENGINE_ENTRIES), ...SCHEMA_FILES, ...Object.values(UI_FILES)]) {
+for (const need of [...Object.values(ENGINE_ENTRIES), ENGINE_BUNDLE, 'dist/bundle/LICENSES.txt', ...SCHEMA_FILES, ...Object.values(UI_FILES)]) {
   if (!rels.includes(need)) fail(`${need} is not in the package (stale or partial build?).`)
 }
 const files = Object.fromEntries(rels.map((rel) => [rel, createHash('sha256').update(readFileSync(path.join(stage, rel))).digest('hex')]))

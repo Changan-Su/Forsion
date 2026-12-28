@@ -50,3 +50,36 @@
   .feedback-kinds .btn { flex-direction: column; gap: 5px; }
   .feedback-report-status { align-items: flex-start; flex-wrap: wrap; }
 }
+
+/* Floating panels already have a window title. */
+.floating-native-content .feedback-head, .floating-panel-chrome ~ * .feedback-head { display: none; }
+[data-mobile-feedback] .feedback-heading p { display: none; }
+.feedback-modal .feedback-body { display: flex; flex-direction: column; padding-top: 18px; }
+.feedback-body > * { flex-shrink: 0; }
+.feedback-modal .feedback-kinds { gap: 4px; margin-bottom: 14px; }
+.feedback-modal .feedback-kinds .btn { flex: none; padding: 7px 12px; border: none; box-shadow: none; flex-direction: row; }
+.feedback-modal .feedback-description { flex: 1 0 auto; border-radius: var(--radius-lg); background: var(--overlay-subtle); padding: 14px; }
+.feedback-description[data-dragging] { background: var(--accent-soft); }
+.feedback-modal .feedback-description textarea { flex: 1 0 auto; min-height: 94px; max-height: none; background: transparent; resize: none; border: none; box-shadow: none; padding: 0; }
+.feedback-tools, .feedback-summary, .feedback-tray, .feedback-chip { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.feedback-tools, .feedback-tray { flex-wrap: wrap; }
+.feedback-tools, .feedback-chip small { font-size: var(--ui-font-caption); }
+.feedback-tools .btn, .feedback-summary .btn { display: inline-flex; align-items: center; gap: 5px; border: none; box-shadow: none; color: var(--accent-ink); font-size: var(--ui-font-meta); flex-shrink: 0; }
+.feedback-tools #feedback-count { margin: 0 0 0 auto; align-self: center; }
+.feedback-summary { margin-top: 12px; }
+.feedback-summary .btn { margin-left: auto; }
+.feedback-summary [aria-expanded=true] svg { transform: rotate(180deg); }
+.feedback-summary > svg { flex-shrink: 0; }
+.feedback-chip { max-width: 100%; padding: 6px 8px; background: var(--bg-card); border-radius: var(--radius-md); }
+.feedback-chip > div { min-width: 0; }
+.feedback-chip strong { display: block; color: var(--text); font-weight: 500; max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feedback-thumb { padding: 0; background: transparent; border: none; cursor: zoom-in; }
+.feedback-thumb img { display: block; width: 62px; height: 44px; object-fit: cover; border-radius: var(--radius-sm); }
+.feedback-zoom { max-width: 100%; align-self: center; }
+.feedback-modal .feedback-footer { border: none; padding-top: 10px; }
+.feedback-modal .feedback-body [hidden] { display: none; }
+@media (max-width: 560px) {
+  .feedback-modal .feedback-kinds .btn { flex: 1; padding: 7px 2px; flex-wrap: wrap; }
+  .feedback-tools > span:first-of-type { order: 1; width: 100%; }
+  .feedback-chip .icon-btn { min-width: 36px; min-height: 36px; }
+}

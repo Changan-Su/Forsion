@@ -4,15 +4,21 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { HOME_REF } from '@/services/engine/target'
 
-vi.mock('@lcl/engine', () => ({ addRibbonIcon: vi.fn() }))
+vi.mock('@lcl/engine', () => ({
+  addRibbonIcon: vi.fn(), closePhonePage: vi.fn(), switchSpace: vi.fn(),
+  useSpaceStore: (select: (s: { spaces: unknown[] }) => unknown) => select({ spaces: [] }),
+}))
+// The sheet resolves a plugin's main Space for directory rows; the real stores pull in the database layer.
+vi.mock('@/amadeus/plugins/pluginStore', () => ({ usePluginStore: (select: (s: { plugins: unknown[] }) => unknown) => select({ plugins: [] }) }))
+vi.mock('@/stores/spaceProgress', () => ({ pluginSpaceOwner: () => undefined }))
 vi.mock('@/services/engine/targets', () => ({
   focusRef: () => HOME_REF,
+  cloudApiBase: () => 'https://cloud.example.com/api',
   onFocusChange: () => () => {},
 }))
 vi.mock('@/stores/appStore', () => ({ useApp: { getState: () => ({ toast: vi.fn() }) } }))
 vi.mock('@/amadeus/store/pageStore', () => ({ usePageStore: (select: (s: { vaultSide: string }) => unknown) => select({ vaultSide: 'cloud' }) }))
 vi.mock('@/stores/runLocationStore', () => ({ installRunLocationChooser: vi.fn(), setDraftLocation: vi.fn() }))
-vi.mock('@/services/deviceMarks', () => ({ clearDeviceSticky: vi.fn(), noteDeviceProbe: vi.fn(), noteDeviceSticky: vi.fn() }))
 
 const mobileSource = '../../../../mobile/src/UnitsSheet'
 const { MobileUnitsSheet, useUnitsSheet } = await import(mobileSource) as {

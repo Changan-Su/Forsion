@@ -13,7 +13,8 @@ import {
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar,
   cloudReadAgentsMeta, cloudWriteAgentsMeta,
 } from '../src/agents/cloudAgentStore.js';
-import { DEFAULT_AGENTS } from '../src/agents/agentRegistry.js';
+import { legacyAgentAvatar } from '../src/agents/builtinAvatars.js';
+import { builtinAgentDef, serializeAgentConfig, DEFAULT_AGENTS, stockDshConfig } from '../src/agents/agentRegistry.js';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
 
 type Row = { content?: string; contentBase64?: string; isBinary: boolean; mtimeMs: number; size: number; deleted: boolean };
@@ -71,11 +72,45 @@ describe('cloudAgentsEnabled', () => {
 });
 
 describe('cloudListAgents — 虚拟预设(零落库)', () => {
-  it('shows the five current presets and serves built-in portraits without storage writes', async () => {
-    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
-    for (const slug of ['xyra', 'aria', 'recita']) {
-      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('avatar.jpg');
-      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/jpeg');
+  it('handles unavailable storage without replacing custom portraits or writing defaults', async () => {
+    await cloudSaveAgentAvatar('u1', 'aria', Buffer.from('mine').toString('base64'), 'image/jpeg');
+    const getFile = agentFiles.getFile;
+    const before = [...agentFiles.store.entries()];
+    agentFiles.getFile = async (user, slug, rel) => {
+      if (rel.startsWith('Library/')) throw new Error('storage unavailable');
+      return getFile(user, slug, rel);
+    };
+    expect((await cloudReadAgentAvatar('u1', 'muse'))?.mimeType).toBe('image/webp');
+    expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
+    expect([...agentFiles.store.entries()]).toEqual(before);
+  });
+
+  it('hides an unused stock DSH synced from desktop while keeping its files and custom definitions', async () => {
+    const content = stockDshConfig('2026-11-15T00:00:00.000Z');
+    await agentFiles.putFile('u1', 'dsh', 'config.toml', { content, mtimeMs: 1, size: content.length });
+    await agentFiles.putFile('u1', 'dsh', 'SOUL.md', { content: '', mtimeMs: 1, size: 0 });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(false);
+    expect((await agentFiles.getFile('u1', 'dsh', 'config.toml'))?.content).toBe(content);
+    expect((await cloudGetAgent('u1', 'dsh'))?.engine).toBe('dsh');
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'dsh' });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    const getFile = agentFiles.getFile;
+    agentFiles.getFile = async (uid, slug, rel) => {
+      if (slug === '__meta__') throw new Error('Metadata storage temporarily unavailable');
+      return getFile(uid, slug, rel);
+    };
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    agentFiles.getFile = getFile;
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'xyra' });
+    await cloudSaveAgent('u1', 'dsh', { description: 'Customized on desktop' });
+    expect((await cloudListAgents('u1')).find((a) => a.slug === 'dsh')?.description).toBe('Customized on desktop');
+  });
+
+  it('shows the four current presets and serves built-in portraits without storage writes', async () => {
+    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('builtin-avatar.webp');
+      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/webp');
     }
     expect(agentFiles.store.size).toBe(0);
     await cloudDeleteAgentAvatar('u1', 'aria');
@@ -83,10 +118,17 @@ describe('cloudListAgents — 虚拟预设(零落库)', () => {
     expect(await cloudReadAgentAvatar('u2', 'aria')).not.toBeNull();
   });
 
+  it('keeps a custom JPEG for an existing preset and leaves the other account on the default', async () => {
+    const photo = Buffer.from('custom JPEG fixture');
+    await cloudSaveAgentAvatar('u1', 'xyra', photo.toString('base64'), 'image/jpeg');
+    expect(await cloudReadAgentAvatar('u1', 'xyra')).toEqual({ data: photo, mimeType: 'image/jpeg' });
+    expect((await cloudReadAgentAvatar('u2', 'xyra'))?.mimeType).toBe('image/webp');
+  });
+
   it('retires stored preset identities regardless of customized fields or default selection, without deleting history', async () => {
     for (const old of LEGACY_PERSONAS.slice(1)) await cloudSaveAgent('u1', old.slug, old as any);
     const before = agentFiles.store.size;
-    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
+    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     expect(agentFiles.store.size).toBe(before);
     expect((await cloudGetAgent('u1', 'code-reviewer'))?.systemPrompt).toBe(LEGACY_PERSONAS[2].systemPrompt);
     await cloudSaveAgent('u1', 'code-reviewer', { ...LEGACY_PERSONAS[2], name: 'My reviewer' } as any);
@@ -163,7 +205,7 @@ describe('cloudDeleteAgent', () => {
     expect(agentFiles.store.size).toBe(0);
     // PATCH 路由语义:cur=cloudGetAgent(虚拟预设兜底命中),未传字段用 cur 回填
     const cur = await cloudGetAgent('u1', 'recita');
-    expect(cur?.systemPrompt).toContain('clear-eyed, critical, and pragmatic');
+    expect(cur?.systemPrompt).toBe(DEFAULT_AGENTS.find(a => a.slug === 'recita')!.systemPrompt);
     const updated = await cloudSaveAgent('u1', 'recita', {
       slug: 'recita', name: '我的审查员', systemPrompt: cur!.systemPrompt,
     });
@@ -177,6 +219,24 @@ describe('cloudDeleteAgent', () => {
 
 describe('avatar 往返', () => {
   const PNG_B64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+
+  it('keeps virtual and stored JPEGs with the cloud persona and respects tombstones', async () => {
+    const stock = builtinAgentDef('aria')!;
+    const jpeg = (await legacyAgentAvatar('aria'))!;
+    await agentFiles.putFile('u1', 'aria', 'SOUL.md', { content: stock.soul });
+    for (const edited of [true, false]) {
+      await agentFiles.putFile('u1', 'aria', 'config.toml', {
+        content: serializeAgentConfig({ ...stock, avatar: 'avatar.jpg', nameZh: edited ? 'My Aria' : stock.nameZh }),
+      });
+      expect((await cloudReadAgentAvatar('u1', 'aria'))?.mimeType).toBe(edited ? 'image/jpeg' : 'image/webp');
+      if (edited) {
+        await agentFiles.putFile('u1', 'aria', 'Library/avatar.jpg', { isBinary: true, contentBase64: jpeg.data.toString('base64') });
+        expect((await cloudReadAgentAvatar('u1', 'aria'))?.data.equals(jpeg.data)).toBe(true);
+      }
+    }
+    await agentFiles.deleteFile('u1', 'aria', 'Library/avatar.jpg', 1);
+    expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
+  });
 
   it('save → read round-trips bytes and updates config.avatar; delete clears it', async () => {
     await cloudSaveAgent('u1', 'ava', { slug: 'ava', name: 'Ava', systemPrompt: 'x' });

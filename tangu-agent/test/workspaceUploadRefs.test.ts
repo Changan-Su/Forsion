@@ -100,7 +100,8 @@ async function runToSettled(sid: string, id: string, msg: string, extra: Record<
   }
 }
 const textOf = (m: any): string => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
-const lastUser = (payload: any): string => textOf([...(payload.messages as any[])].reverse().find((m) => m.role === 'user'));
+/** 本轮用户那一句(后面贴着引擎的尾部提醒,略过)。 */
+const lastUser = (payload: any): string => textOf([...(payload.messages as any[])].reverse().find((m) => m.role === 'user' && !textOf(m).startsWith('[Opening, not written by the user')));
 const userRow = async (id: string): Promise<string> => String((await query<any[]>(`SELECT content FROM chat_messages WHERE id = ?`, [id]))[0]?.content ?? '');
 
 describe('withUploadRefs:与桌面 fileChip 同一格式', () => {

@@ -150,7 +150,7 @@ async function main() {
       const live = panelsOf(await mainLayout()).some((p) => typeof p.imagePath === 'string')
       return !live && (await rightStash()).some((v) => v.params && v.params.imagePath === '资料/图.png')
     })
-    check('S1b 折叠后图片视图只在 stash 里(没有挂载的面板)', stashed, JSON.stringify(await rightStash()))
+    check('S1b 折叠后图片视图只在 stash 里(没有挂载的面板)', stashed, JSON.stringify({ stash: await rightStash(), live: panelsOf(await mainLayout()).filter((p) => typeof p.imagePath === 'string') }))
     await shot('s1-stashed')
 
     // ── S2 PDF 标签移到新窗口 ──────────────────────────────────────────────
@@ -193,10 +193,10 @@ async function main() {
 
     // 笔记里的内嵌表:引用 ![[表.db]] 没变,dbStore 里那条是改名前载入的 —— 接着改一个格子
     await win.locator('.dv-tab', { hasText: /^笔记$/ }).first().click()
-    // 文本格平时是只读显示(.amx-db-value-display),点一下才换成输入框;打的字是草稿,Enter / 失焦才提交
+    // 文本格平时是只读显示(.amx-db-value-display),点一下是选中,再点一下才换成输入框;打的字是草稿,Enter / 失焦才提交
     const cellDisplay = win.locator('.amx-db-value-display').first()
     await cellDisplay.waitFor({ timeout: 15_000 })
-    await cellDisplay.click()
+    await cellDisplay.dblclick()
     const cellInput = win.locator('.amx-db-input').first()
     await cellInput.waitFor({ timeout: 5000 })
     await cellInput.pressSequentially('跟过去', { delay: 20 })

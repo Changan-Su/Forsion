@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { configureTangu } from '../src/seams/runtime.js';
 import { createTanguProfile } from '../src/profiles/index.js';
-import { defaultPromptSections, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
+import { defaultPromptSections, directChatContract, DIRECT_CHAT_CONTRACT_SECTION, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
 import { executeTool } from '../src/tools/registry.js';
 import type { ToolContext } from '../src/tools/registry.js';
 
@@ -25,14 +25,16 @@ describe('responseStyleSection', () => {
     expect(plain).not.toContain('GitHub-flavored');
     // 共同骨架:答案先行 + 跟随用户语言 + 如实汇报
     for (const s of [md, plain]) {
-      expect(s).toContain('Lead with the answer');
+      expect(s).toContain('lead with the answer');
       expect(s).toContain('language the user writes in');
     }
   });
 
   it('进度播报指引只进气泡变体(通道纯文本会话不鼓励碎片旁白)', () => {
-    expect(responseStyleSection(false)).toContain('say in one short sentence what you are about to do');
-    expect(responseStyleSection(true)).not.toContain('say in one short sentence what you are about to do');
+    expect(responseStyleSection(false)).toContain('Speak before you act');
+    expect(responseStyleSection(false)).toMatch(/exact format, omit all progress text, including before tools/);
+    expect(responseStyleSection(true)).not.toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('Speak before you act');
   });
 
   it('契约段不进可覆盖的 guidance(per-app 整段替换不得丢契约,由 agentLoop 直接注入)', () => {
@@ -105,12 +107,46 @@ describe('额外工作文件夹(工作范围)', () => {
   });
 });
 
+describe('directChatContract:后台任务那几段提示和 directChat 标记都跟着它走', () => {
+  it('普通私聊有;计划模式、通道会话、后台轮、非私聊都没有', () => {
+    expect(directChatContract({ soloAgentSlug: 'aria' })).toBe(DIRECT_CHAT_CONTRACT_SECTION);
+    expect(directChatContract({})).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', planMode: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', channelSession: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', background: 'muse' })).toBeNull();
+  });
+});
+
 describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与终稿定标冲突)', () => {
   it('noPreamble:true 去掉进度播报行,其余骨架不变', async () => {
     const { responseStyleSection } = await import('../src/profiles/promptSections.js');
     const s = responseStyleSection(false, { noPreamble: true });
-    expect(s).not.toContain('say in one short sentence what you are about to do');
-    expect(s).toContain('Lead with the answer');
+    expect(s).not.toContain('Speak before you act');
+    expect(s).toContain('lead with the answer');
     expect(s).toContain('GitHub-flavored');
+  });
+});
+
+describe('sayFirstReminder:贴在用户消息尾部的「先说打算再调工具」', () => {
+  const typed = { message: '帮我核对这六个月的账', foreground: true };
+  it('用户自己发来的普通一句有,并写明两种不说话的例外', async () => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    const s = sayFirstReminder(typed);
+    expect(s).toContain('not written by the user');
+    expect(s).toContain('before your first tool call');
+    expect(s).toContain('more than one quick lookup');
+    expect(s).toContain('only the result or an exact format');
+  });
+  it.each([
+    ['不是用户从输入框发的(后台、自动化、子会话、语音代跑、插件)', { foreground: false }],
+    ['没有新消息的续跑', { message: '  ' }],
+    ['通道会话', { channelSession: true }],
+    ['编码预设', { noPreamble: true }],
+    ['私聊', { directChat: true }],
+    ['群聊成员', { teamMember: true }],
+    ['/skill、/refine、插件模式', { stepsSet: true }],
+  ])('%s 没有', async (_name, turn) => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    expect(sayFirstReminder({ ...typed, ...turn })).toBeNull();
   });
 });

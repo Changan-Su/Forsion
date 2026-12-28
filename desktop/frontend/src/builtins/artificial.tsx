@@ -32,6 +32,7 @@ import { registerDeepLinkOpener } from '../deepLinkInstall'
 import { productIdFromParams } from '../views/artificial/productKinds'
 import '../views/artificial/artificialMessages' // 插件卡的说明文案在启动期就要在场(视图是懒载的)
 import { translate } from '../i18n'
+import { artificialInTangu } from '../spaceLanding'
 
 const ArtificialView = lazyRetry(() => import('../views/artificial/ArtificialView').then((m) => ({ default: m.ArtificialView })))
 const ProductView = lazyRetry(() => import('../views/artificial/ProductView').then((m) => ({ default: m.ProductView })))
@@ -112,6 +113,8 @@ export function installArtificialViews(): void {
 
 /** Space + ribbon 图标(幂等:启动那次由 registerSpaces 按槽位注册过就不重复)。 */
 export function installArtificialSpace(): void {
+  // 有 Tangu 时造物并进 Tangu(左栏「造物」行 + 主区标签),不再注册独立 Space(12-12)。
+  if (artificialInTangu()) return
   if (useSpaceStore.getState().spaces.some((s) => s.id === artificialSpace.id)) return
   registerSpace(artificialSpace)
   addRibbonIcon({

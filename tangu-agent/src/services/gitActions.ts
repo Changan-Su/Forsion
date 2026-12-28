@@ -94,6 +94,7 @@ export async function readGit(cwd: string, args: string[], opts: { input?: strin
  *  credentials = 凭据接缝给这一次的东西(runRemoteAction 传进来):那三项环境变量只进这一个子进程;
  *  带了凭据就先摘掉跟踪开关,输出在离开这个函数之前遮掉密文 —— 之后无论进错误 detail 还是回给界面都是遮过的。 */
 export async function runAction(cwd: string, args: string[], opts: { timeoutMs?: number; input?: string; credentials?: GitCredentialGrant; /** 要认 git 的原文时固定成英文。 */ english?: boolean; /** 只给这一个子进程加的环境变量(提交身份)。 */ env?: Record<string, string>;
+  /** `key=value` git settings for this one process (`git -c`), ahead of the repository's own. */ config?: string[];
   /** 关跟踪、遮 Authorization 头(凭据回退那一次:用户自己的助手给的凭据也不许经 stderr 回到界面 / 日志)。 */ quiet?: boolean } = {}): Promise<RunResult> {
   const env = baseEnv();
   if (opts.env) Object.assign(env, opts.env);
@@ -117,7 +118,7 @@ export async function runAction(cwd: string, args: string[], opts: { timeoutMs?:
   // 提供方参与的这一次(带了凭据,或者它说暂时取不到)要认 git 的原文来判「是不是认证失败」:消息固定成英文
   // (LANGUAGE 只管 gettext 取哪种语言,不动字符集;没有本地化的 git 不受影响)。别的远端不碰,原文照用户的语言。
   if (secrets.length || grant?.unavailable || opts.english) env.LANGUAGE = 'en';
-  const raw = await runBoundedProcess(gitExecutable(), ['--no-pager', '-c', 'core.quotepath=false', ...scoped, '-C', cwd, ...args], {
+  const raw = await runBoundedProcess(gitExecutable(), ['--no-pager', '-c', 'core.quotepath=false', ...(opts.config ?? []).flatMap((c) => ['-c', c]), ...scoped, '-C', cwd, ...args], {
     cwd, env, input: opts.input, timeoutMs: opts.timeoutMs ?? ACTION_TIMEOUT_MS, maxOutputBytes: 1024 * 1024,
   });
   const r = secrets.length || opts.quiet ? { ...raw, stdout: scrubGitSecrets(raw.stdout, secrets), stderr: scrubGitSecrets(raw.stderr, secrets) } : raw;
@@ -162,7 +163,7 @@ async function runRemoteAction(cwd: string, remote: string, direction: 'push' | 
 }
 
 /** runRemoteAction 的后半:远端地址直接给(克隆时还没有仓库,也就没有远端名可查)。url 为空 = 不带凭据照跑。 */
-export async function runWithRemoteCredentials(cwd: string, url: string, direction: 'push' | 'fetch', args: string[], timeoutMs: number, trust: boolean | undefined): Promise<RunResult> {
+export async function runWithRemoteCredentials(cwd: string, url: string, direction: 'push' | 'fetch', args: string[], timeoutMs: number, trust: boolean | undefined, /** see runAction */ config?: string[]): Promise<RunResult> {
   const ask = async (again?: GitCredentialGrant): Promise<GitCredentialGrant> => {
     try { return again ? await refreshGitCredential(url, again) : await gitCredentialEnv(url); } catch (e) {
       if (e instanceof GitCredentialError) throw credentialFailure(e);
@@ -177,7 +178,7 @@ export async function runWithRemoteCredentials(cwd: string, url: string, directi
   // ls-remote 只列引用,本来就不进子模块,也不认这个选项。
   const bare = (g: GitCredentialGrant): boolean => !!g.credential && args[0] !== 'ls-remote' && !args.includes('--no-recurse-submodules');
   const run = (g: GitCredentialGrant): Promise<RunResult> =>
-    runAction(cwd, bare(g) ? [args[0], '--no-recurse-submodules', ...args.slice(1)] : args, { timeoutMs, credentials: g, english: direction === 'fetch' });
+    runAction(cwd, bare(g) ? [args[0], '--no-recurse-submodules', ...args.slice(1)] : args, { timeoutMs, credentials: g, english: direction === 'fetch', config });
   let r = await run(grant);
   if (r.code !== 0 && grant.credential && isGitAuthFailure(r.stderr)) {
     grant = await ask(grant);
@@ -185,7 +186,7 @@ export async function runWithRemoteCredentials(cwd: string, url: string, directi
   }
   if (r.code !== 0 && grant.unavailable && isGitAuthFailure(r.stderr)) throw credentialFailure(grant.unavailable);
   if (r.code !== 0 && carried && isRemoteDenial(r.stderr)) {
-    const own = await runAction(cwd, args, { timeoutMs, english: true, quiet: true });
+    const own = await runAction(cwd, args, { timeoutMs, english: true, quiet: true, config });
     if (own.code === 0) return { ...own, ownCredentials: true };
     return isRemoteDenial(own.stderr) ? { ...r, denied: true } : own;
   }

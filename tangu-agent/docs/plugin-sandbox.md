@@ -78,6 +78,7 @@ model → plugin_sandbox / plugin_sandbox_inspect(tangu-agent builtin,deferred)�
 | 工具 | 动作 | 审批 | 说明 |
 |---|---|---|---|
 | `plugin_sandbox` | `start {path}` / `stop` / `reset` | `approval: 'command'`(与 run_bash 同档) | start 的相对路径按会话工作目录解析;同一个插件再 start = 就地重载,另一个插件 = 先停前一个。reset = 清空沙箱目录后重起 |
+| `plugin_sandbox` | `install_zip {path}` | `command` 和桌面原生确认 | 仅本机托管桌面声明 `plugin.install-zip` 时提供。在用户明示要求下安装已提供的本地插件 ZIP，见 §3.4。 |
 | `plugin_sandbox_inspect` | `status` / `screenshot {view?}` / `logs` / `command {command, args?, screenshot?}` / `samples`(12-09) | 无 | 只读状态,或在沙箱里跑插件自己注册的命令(参数原样交给 `run(args)`;`screenshot:true` 落定后截一张;带回返回值);`samples` 跑被测拓展自带的样例(§3.3) |
 | 同上(11-03) | `read {target?}` / `click {target}` / `type {target?, text, append?}` / `press {key, target?}` / `scroll {target?, amount?}` / `space {space}` / `files {paths?, mode?}` | 无 | 在沙箱里动手,见 §3.1 |
 | 同上(11-15) | `settings {close?}`;read / click / type / press / scroll / screenshot 多一个 `window: 'main' \| 'settings'` | 无 | 插件的设置页在独立的设置窗口里,见 §3.2 |
@@ -172,6 +173,16 @@ start / reset 的结果末尾挂 `<sandbox-status>{JSON}</sandbox-status>`(尖�
 
 失败码沿用 phone-control §3.4,另加:`no_sandbox`(没有在跑的沙箱,先 start)、`invalid_args`(不是绝对路径 / 没有 manifest.json /
 manifest id 不合规或是商店身份 `market-*`)。
+
+### 3.4 安装现成的本地 ZIP
+
+沿用按需工具 `plugin_sandbox` 和 `plugin` 命名空间的 claim、result 协议。安装动作独立于沙箱起停，不能经 `plugin_sandbox_inspect` 或沙箱子窗口执行。开发中的插件仍在沙箱里验证。安装只接收文件路径，桌面从包内读取 ID、版本和网络声明，原生确认框默认取消。用户取消、超时或请求失效时不得绕过确认重试。
+
+支持普通 Forsion 插件和带内嵌引擎插件的捆绑包。主进程在扫描目录外暂存并检查兼容性，在独占锁内重新核对内容。首次安装不能覆盖同名目录。相同副本只重载，不同副本、商店同名包或无法确定的状态均保留原件。独立引擎包、插件拓展和升级沿用各自的现有流程。
+
+回执分别报告安装结果、本窗口的实际加载状态、每个内嵌引擎插件的运行状态。只有来源和内容一致才报告 `running` 或 `active`。不改用户禁用项，不自动重启，不表示已测试向导或业务功能。
+
+在 `desktop` 和 `tangu-agent` 各自构建后，桌面运行 `npm run check:pluginzip` 验证临时目录、真实托管引擎和模拟的原生确认选择。引擎的 live 台架用 `--only pluginzip` 验证真模型和模拟桌面回执。
 
 ## 4. 状态(`contracts/pluginSandbox.ts` 的 `SandboxStatus`)
 

@@ -17,7 +17,7 @@ import type { ToolProvider } from '../toolRegistry.js';
  * a no-replace rename (Node has no RENAME_NOREPLACE) one window stays open: a non-empty file put under this task's
  * fresh name between the reservation and the rename would be replaced. Nothing but this delivery knows the name yet.
  */
-async function publishWithoutReplacing(temp: string, file: string) {
+export async function publishWithoutReplacing(temp: string, file: string) {
   try { await fs.link(temp, file); await syncDirectory(path.dirname(file)); return; }
   catch (error: any) {
     if (error?.code === 'EEXIST' && !(await isReservation(file))) throw error;
@@ -44,7 +44,7 @@ async function syncDirectory(dir: string) {
 }
 
 /** Save every result before acknowledging delivery. A write failure leaves the hosted task uncharged. */
-export async function deliverImages(result: ImageGenResult, ctx: ToolContext, source: 'generate_image' | 'edit_image') {
+export async function deliverImages(result: ImageGenResult, ctx: ToolContext, source: 'generate_image' | 'edit_image' | 'recover_image') {
   if (!ctx.displayFile) throw new Error('This environment cannot display images.');
   if (!result.images.length) throw new Error('The image service returned no images.');
   const names: string[] = [];
@@ -106,7 +106,7 @@ export const recoverImageTool: ReturnType<ToolProvider['tools']>[number] = {
     try {
       if (!args.request_id) return JSON.stringify(await images.listPending());
       const result = await images.recover(String(args.request_id), ctx.signal);
-      const names = await deliverImages(result, ctx, 'generate_image');
+      const names = await deliverImages(result, ctx, 'recover_image');
       return `Recovered ${names.length} image(s): ${names.join(', ')}. Results are displayed. Do not generate them again or call display_file.`;
     } catch (error) {
       if (ctx.signal?.aborted) throw error;

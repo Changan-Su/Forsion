@@ -1,3 +1,5 @@
+import { localChatImage, type CreationEntry } from './creationEntry'
+import { useCanvasEntry } from '../useCanvasEntry'
 /**
  * 看图(10-17,借鉴 Claude 第二轮 A2):点对话里的图,在当前窗口里铺开看。
  * - 范围 = 同一条对话流(.t2-stream-inner)里所有标了 data-viewable 的图,按出现顺序;「1 / N」。
@@ -14,13 +16,14 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ChevronLeft, ChevronRight, Copy, CornerDownRight, Download, ExternalLink, LayoutGrid, Minus, MoreHorizontal, PenLine, Plus, Scan, X } from 'lucide-react'
+import { Images, ChevronLeft, ChevronRight, Copy, CornerDownRight, Download, ExternalLink, LayoutGrid, Minus, MoreHorizontal, PenLine, Plus, Scan, X } from 'lucide-react'
 import { useNativeChromeClaim, useNativeChromeInstalled, type NativeChromeClaim } from '@lcl/engine'
 import { registerMessages, translate as tr } from '../i18n'
 import { saveResponseAs } from '../services/nativeDownload'
 import { writeImageToClipboard } from '../lib/imageClipboard'
 import { pushMobileBack } from '../amadeus/lib/mobileBack'
 import { useApp } from '../stores/appStore'
+import { setViewerLayer } from './viewerLayer'
 import './imageViewer.css'
 import { motion } from '../theme/motionTokens'
 import { reducedMotion } from '@lcl/engine/spring'
@@ -31,6 +34,8 @@ import { ImageGrid } from './ImageGrid'
 import { readTanguDrafts } from '../amadeus/plugins/tanguSeam'
 
 registerMessages({
+  'viewer.canvas': { zh: '在画布中编辑', en: 'Edit on canvas' },
+  'viewer.canvasFailed': { zh: '无法将图片加入画布', en: 'Could not add images to canvas' },
   'viewer.open': { zh: '查看图片 {name}', en: 'View image {name}' },
   'viewer.prev': { zh: '上一张 (←)', en: 'Previous (←)' },
   'viewer.next': { zh: '下一张 (→)', en: 'Next (→)' },
@@ -55,7 +60,7 @@ registerMessages({
 })
 
 /** edit:对话里能接着改的图(生图 / 改图的产出、用户发的图)—— 标注修改发回这个会话,用这张继续放进它的输入框 */
-export interface ViewMeta { name: string; alt?: { label: string; run: () => void }; edit?: { sessionId: string } }
+export interface ViewMeta { name: string; alt?: { label: string; run: () => void }; edit?: { sessionId: string; canvas?: CreationEntry['images'] } }
 interface Item extends ViewMeta { el: HTMLImageElement; src: string; w: number; h: number }
 interface View { s: number; tx: number; ty: number }
 
@@ -290,6 +295,8 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
   }, [closing, items, idx, v, dims, onDone]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }) }, [])
+  // 通知挂进这一层,不然存图、复制的结果被看图器盖住
+  useLayoutEffect(() => { setViewerLayer(rootRef.current); return () => setViewerLayer(null) }, [])
   // 舞台尺寸变了(转屏、改窗口、改界面缩放):放大中的视图重新贴边;小于新的适应比例就回到适应窗口
   useEffect(() => {
     setView((cur) => (!cur ? cur : cur.s <= fitOf(idx).s * 1.05 ? null : clamp(cur)))
@@ -515,6 +522,7 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
       setBusy(false)
     }
   }
+  const canvasEnabled = useCanvasEntry()
   const sendAllRef = useRef(sendAll)
   sendAllRef.current = sendAll
   const useThis = async (): Promise<void> => {
@@ -524,6 +532,11 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
     ? [{ key: 'grid', icon: <LayoutGrid size={14} />, label: tr('viewer.allOpen'), run: () => { setMenu(false); setGrid(true) } }] : []
   const editActs = editable ? [
     { key: 'markup', icon: <PenLine size={14} />, label: tr('viewer.markup'), run: () => { setMenu(false); setMarkup(true) } },
+    ...(canvasEnabled && item.edit && (!window.tangu?.mobile || item.edit.canvas) && localChatImage(item.src) ? [{key:'canvas',icon:<Images size={14}/>,label:tr('viewer.canvas'),run: async () => {
+      const edit = item.edit!
+      const ok = edit.canvas ? await edit.canvas([item], 0) : await import('../views/imageStudio/fromChat').then(m => m.editChatImages(edit.sessionId, [item]))
+      if (ok) close()
+    }}] : []),
     { key: 'use', icon: <CornerDownRight size={14} />, label: tr('viewer.useThis'), run: () => void useThis() },
   ] : []
   const actions = [

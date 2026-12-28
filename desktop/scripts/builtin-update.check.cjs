@@ -5,7 +5,7 @@
  *  用法(desktop/):先 `npx electron-vite build`(量的是 out/ 产物),再 `npm run check:builtinupdate`;SHOT_DIR 指定截图目录。 */
 const assert = require('assert/strict')
 const path = require('path')
-const { launch, boot, enterSpace, shotDir } = require('./lib/uiux-electron.cjs')
+const { launch, boot, openAgents, shotDir } = require('./lib/uiux-electron.cjs')
 
 const OLD = ['You are Coding, an app-building partner inside Forsion.', '', 'Work in small, verified steps.', 'State assumptions where things are unclear.', 'Keep the preview running while you edit.'].join('\n')
 const NEW = ['You are Coding, an app-building partner inside Forsion.', '', 'Work in small, verified steps.', 'State assumptions where things are unclear; stop and confirm scope before changes over 200 lines.', 'Run one diff self-check before you commit.', 'Keep the preview running while you edit.'].join('\n')
@@ -44,7 +44,7 @@ async function run() {
     const notice = win.locator('[data-builtin-update]')
     const reload = async () => { await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.dv-groupview', { timeout: 30_000 }); await win.waitForTimeout(1500); await quiet() }
     const openCoding = async () => {
-      await enterSpace(win, 'agents'); await win.locator('[data-agents-space]').waitFor()
+      await openAgents(win); await win.locator('[data-agents-space]').waitFor()
       await win.locator('.agents-roster-item').filter({ hasText: 'Coding' }).first().click()
       await notice.waitFor(); await notice.evaluate((e) => { e.scrollIntoView({ block: 'start' }); let p = e.parentElement; while (p && p.scrollHeight <= p.clientHeight + 1) p = p.parentElement; if (p) p.scrollTop -= 60 })
       await win.waitForTimeout(500)

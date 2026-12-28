@@ -1,4 +1,5 @@
 import { assertMarketplaceRequirements } from '../../../desktop/shared/marketplace'
+import { MARKET_REVIEW_PARAM, withMarketReview } from '../../../desktop/shared/marketReview'
 /**
  * Android App 的应用市场数据层(2026-10-02):`window.tangu.market*` 六件,请求 / 返回形状**逐字对齐**桌面主进程
  * (desktop/electron/main.ts 的 market:list / detail / install / installed / uninstall + installProgress 事件),
@@ -11,7 +12,7 @@ import { assertMarketplaceRequirements } from '../../../desktop/shared/marketpla
  *    且每个字节都要以 base64 过一遍 Capacitor 桥)+ 解压总量与条目数上限(防 zip 炸弹;三道闸见 zipUnpack.ts:
  *    解析前看条目数、解压前看声明大小、解压时按实际字节流式封顶)。
  *  · 下载地址只认 `https:`(file: / content: / 明文 http 一律不下载);allowLoopbackHttp 只给 debug 包的台架开回环明文。
- *  · manifest `isDesktopOnly: true`、`platforms` 不含 android、Forsion 版本不在 min/maxAppVersion 之内、声明了 `requiresApp`(依赖装在电脑上的应用)、入口文件(manifest.main,缺省 main.js)不在包里
+ *  · manifest `isDesktopOnly: true`、`platforms` 不含 android(iOS 上:既不含 ios 也不含 android)、Forsion 版本不在 min/maxAppVersion 之内、声明了 `requiresApp`(依赖装在电脑上的应用)、入口文件(manifest.main,缺省 main.js)不在包里
  *    → 拒装,且在**写下第一个字节之前**判。
  *  · 落盘不碰正在用的那一版:新版先完整写进暂存目录,再「旧 → 备份、暂存 → 正式、删备份」;写到一半失败 / 被杀,
  *    旧版原样可用,残留由 pluginHost.recoverPluginDirs 在下次清点 / 安装时收拾。
@@ -58,6 +59,8 @@ export type MarketDownload = (url: string, opts: { maxBytes: number; onProgress:
 export interface MobileMarketDeps {
   fs: PluginFs
   appVersion?: () => string
+  /** 缺省 android */
+  platform?: 'android' | 'ios'
   /** Forsion 云端 API 基址(含 /api,无尾斜杠;= window.tangu.getConfig().cloudApiBase)。 */
   cloudApiBase: () => string
   fetch: (input: string, init?: RequestInit) => Promise<Response>
@@ -225,10 +228,10 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
     if (!deps.appVersion) return
     const current = deps.appVersion()
     try {
-      assertMarketplaceRequirements(item as any, current, 'android')
+      assertMarketplaceRequirements(item as any, current, deps.platform ?? 'android')
     } catch (e) {
       const msg = (e as Error)?.message || ''
-      if (msg === 'install: unsupported platform') throw new MarketUserError(deps.t('mobilemarket.unsupportedPlatform'))
+      if (msg === 'install: unsupported platform') throw new MarketUserError(deps.t(deps.platform === 'ios' ? 'mobilemarket.unsupportedIos' : 'mobilemarket.unsupportedPlatform'))
       if (msg.startsWith('install: requires Forsion ')) {
         const req = [item.minAppVersion && `≥ ${item.minAppVersion}`, item.maxAppVersion && `< ${item.maxAppVersion}`].filter(Boolean).join(', ')
         throw new MarketUserError(deps.t('mobilemarket.incompatibleVersion', { req, current }))
@@ -250,7 +253,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
     return it
   }
   const getJson = async (url: string): Promise<unknown> => {
-    const r = await deps.fetch(url)
+    const r = await deps.fetch(withMarketReview(url))
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   }
@@ -295,7 +298,8 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketList(type) {
       const b = base()
-      const q = type ? `?type=${encodeURIComponent(type)}` : ''
+      // kinds = 认识的、默认不列的种类:自动化条目手机上也列出来看(添加要电脑,第 3 步)
+      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
       const data = (await getJson(`${b}/market/items${q}`)) as { items?: Array<Record<string, unknown>> }
       for (const it of data?.items || []) absIcon(b, it)
       return { ...data, items: data?.items || [] }
@@ -308,7 +312,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketDetail(id) {
       const b = base()
-      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}`)) as Record<string, unknown>)
+      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}?kinds=automation`)) as Record<string, unknown>)
     },
 
     onMarketInstallProgress(cb) {
@@ -324,7 +328,8 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
       const timer = setTimeout(() => ac.abort(), 30_000)
       let res: Response
       try {
-        res = await deps.fetch(`${b}/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&platform=android&appVersion=${encodeURIComponent(deps.appVersion?.() || '')}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { signal: ac.signal })
+        // iOS 不报平台:服务端按字面比,会拒掉只写了 android 的插件。平台和版本由下面两次 assertRequirements 核(条目信息、包内 manifest)。
+        res = await deps.fetch(`${b}/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&${MARKET_REVIEW_PARAM}${deps.platform === 'ios' ? '' : '&platform=android'}&appVersion=${encodeURIComponent(deps.appVersion?.() || '')}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { signal: ac.signal })
       } catch (e) {
         throw new Error(`resolve: ${(e as Error)?.name === 'AbortError' ? 'timeout' : (e as Error)?.message || String(e)}`)
       } finally {

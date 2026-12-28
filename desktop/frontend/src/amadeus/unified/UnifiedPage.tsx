@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 // ── v4 统一实例编辑器(生产路径,spec §9 step 3 绞杀者)────────────────────────────
 // 服务对象:v4 素文件(含一切外来 md)与 v4 结构化文件;v3 标记文件不进这里(router.ts 分流)。
@@ -25,6 +26,7 @@ import { amadeus } from '../api'
 import { getAttachmentPrefs } from '../lib/attachments'
 import { useMobileBackClose } from '../lib/mobileBack'
 import { touchScrollMarginPlugin } from './touchScroll'
+import { useMdMarkStore } from '../store/mdMarkStore'
 import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typingGuard'
 import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDraftPlugin, type TypingDraftPacer } from './typingDraft'
 import {
@@ -38,9 +40,10 @@ import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
 import { fdDirOf, isFdDir, noteOfFd } from '../lib/fd'
 import { askString } from '../components/askString'
-import { resolvePageName } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../lib/renderPageLink'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
+import { InDashboardCard } from '../plugins/databaseCore'
 import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
@@ -53,7 +56,7 @@ import { unfoldCalloutsForInsert } from '../blocks/markdown/callout'
 import type { TextWriteResult } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { formatDateTime } from '../../format/time'
-import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
+import { SAVE_RETRY_MS, SaveFailureText, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
 import { docHeadings } from './outline'
 import { revealBlockAtTop } from './revealScroll'
 import { createStatsReader, createStatsTicker } from './noteStats'
@@ -62,6 +65,7 @@ import { createCaretMemory } from './caretMemory'
 import { findTextHit, unfoldToReveal } from './revealText'
 import { isLoneBlockId, trailingBlockId } from '@amadeus-shared/pdfLink'
 import { editorModeOf, useUiOverlay } from '../../amadeusOverlayStore'
+import { NoteCanvasBackground } from '../../views/DashboardBackground'
 import { CanvasSegPortal, canvasModesSpec } from './CanvasModeSeg'
 import { nestedPanelPlacement, rectAnchor, useViewModes } from '@lcl/engine'
 import { claimCanvasToggle, releaseCanvasToggle } from './canvasToggleCommand'
@@ -140,6 +144,7 @@ import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
 import { claimMoveHandoff, hasMoveHandoff, registerMoveHandoff, type MoveHandoff, type MoveSnapshot } from './moveHandoff'
+import { markNoteSwitchTiming, type NoteSwitchTiming } from './noteSwitchTiming'
 
 registerMessages({
   'selbar.speakFailedNote': { zh: '朗读没有完成：{e}', en: 'Read aloud did not finish: {e}' },
@@ -254,7 +259,7 @@ async function saveOneFile(page: string, f: File): Promise<string | null> {
  *  ⚠️ **不能给 PM 渲染出来的节点直接加 class**:ProseMirror 的 DOMObserver 把 contenteditable 里的
  *  外来 DOM 改动当脏数据,同一拍就把节点重绘回去 —— 实测类是挂上了(MutationObserver 抓得到),
  *  但同一个元素在下一个 setTimeout(0) 里已经 isConnected:false,屏幕上一帧都没闪。
- *  所以画一片贴在 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
+ *  所以画一片贴在预览容器或 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
  *
  *  三条纪律(Codex 评审):①全局单例,连点两条只留最后一片;②端级 zoom 下 rect 是视口 px 而写进
  *  style 的长度会再乘一次 zoom,必须反补偿(老坑);③fixed 跟不了滚动 —— 用户一滚就撤,比错位地
@@ -270,13 +275,15 @@ function dropCiteTip(): void {
   citeTip.el.remove()
   citeTip = null
 }
-function flashCiteTip(r: DOMRect): void {
+function flashCiteTip(r: DOMRect, target: Element | null): void {
   dropCiteTip()
   if (r.width < 1 || r.height < 1) return
   const el = document.createElement('div')
   el.className = 'am-citeflash'
   el.style.cssText = 'position:fixed;pointer-events:none;z-index:60;left:0;top:0'
-  document.body.appendChild(el)
+  // Keep the flash above its own editor and remove it when the preview changes entry.
+  const layer = target?.closest('.lcl-preview-body') ?? document.body
+  layer.appendChild(el)
   const z = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom || 1
   el.style.left = `${(r.left - 4) / z}px`
   el.style.top = `${(r.top - 2) / z}px`
@@ -356,6 +363,8 @@ interface Pipe {
   /** 写盘串行链(Codex P0):并发 writeNow 一律排队,且**执行时**才 compose——
    *  旧内容的大写入绝不可能后完成盖掉新状态。 */
   chain: Promise<void>
+  /** 本次打开期间写成功过:离开时据此刷新一次 `@` 标记投影。 */
+  wrote?: boolean
   /** 只读实例(公开分享页):writeNow / 生命周期 flush 在此短路。挂在 pipe 上而不是闭包读 prop ——
    *  writeFailures.test 把 writeNow 与 flush 两段源码切出来单独求值,闭包里的自由标识符会让它炸。 */
   readOnly: boolean
@@ -435,7 +444,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt, switchTiming }: {
   path: string
   pageDir: string
   body: string
@@ -447,6 +456,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   skipFinalFlush: () => boolean
   /** 编辑器此刻被藏着(源码模式,C-06):textarea 才是真源,异步回来的结果不许写进隐藏的 doc(Codex 复核 inst P1-3)。 */
   hidden?: () => boolean
+  /** hidden 时失败 / 取消的 slash 项:先记下,回到可编辑状态再放回原文字。 */
+  deferSlashRestore: (restore: () => boolean) => void
   apiRef: { current: HostApi | null }
   probe?: Record<string, unknown>
   extraPlugins?: MilkdownPlugin[]
@@ -465,6 +476,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
   /** `/ai`(G3-07):消费掉 '/ai' 之后在光标处开 AI 面板。 */
   onAiPrompt?: (view: EditorView) => void
+  /** UnifiedPage 的本地切换计时，不参与编辑器行为。 */
+  switchTiming?: NoteSwitchTiming
 }): ReactElement {
   const [, getInstance] = useInstance()
   const store = useScopedPageStore()
@@ -819,15 +832,15 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (!(el instanceof HTMLElement)) return
     const r = el.getBoundingClientRect()
     if (r.top < 0 || r.top > window.innerHeight - 40) revealBlockAtTop(el)
-    flashCiteTip(el.getBoundingClientRect())
+    flashCiteTip(el.getBoundingClientRect(), el)
   }
 
-  /** 异步 slash 项的锚(评审 G3-06,见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
+  /** 异步 slash 项的锚(见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
    *  不插在完成那一刻的光标处、不抢别的输入框的焦点、不在唤起处留空段。编辑器已拆 = null。
    *  visible=false:只记位置不画占位(弹对话框问地址的那几项,对话框开着时画「进行中」是噪音)。 */
-  const pinPending = (label: string, visible = true, widget?: PendingWidget): PendingAnchor | null => {
+  const pinPending = (label: string, visible = true, widget?: PendingWidget, afterCancel?: () => void): PendingAnchor | null => {
     let a: PendingAnchor | null = null
-    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget) })
+    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget, afterCancel) })
     return a
   }
   const dropPending = (a: PendingAnchor | null): void => {
@@ -879,6 +892,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
    *  登记必须跟着焦点走,而焦点信号在宿主的 `.unified-body` 上。这里只负责把 applySlash
    *  经 HostApi 交出去,并保持 ref 型身份 —— apiRef 是挂载期一次性组装的,直接放 applySlash
    *  会把闭包钉死在首帧。 */
+  const restoreConsumedSlash = (restore: () => boolean): void => {
+    if (hidden?.()) {
+      deferSlashRestore(restore)
+      return
+    }
+    restore()
+  }
   const applySlashRef = useRef<(it: SlashItem) => void>(() => {})
 
   /** slash 选中项 → 统一实例的落地(v3 MarkdownBlock.applySlash 的对位实现)。
@@ -930,7 +950,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
       })
       return
     }
-    ops.consume() // 返回值是「整篇是否空」,统一实例用不着:空块判定在 insertMd 里按当前顶层块算
+    const consumed = ops.consume() // 还带受保护的恢复操作,异步插件失败或取消时恢复原 slash
     if (item.scaffold === S.event) {
       typeAt()
       return
@@ -959,12 +979,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (item.run) {
       // 插件注册的「先干活再插入」项。插件是 new Function 装载的第三方 JS,返回值一律当外部输入校验
       // (与 v3 同一套闸:非字符串会毒化文档,NUL/控制字符会污染笔记文件)。
-      const a = pinPending(item.label) // 「进行中…」占位 + 取消(G3-06)
+      const a = pinPending(item.label, true, undefined, () => restoreConsumedSlash(consumed.restore)) // 「进行中…」占位
       void (async () => {
         try {
           const md = await item.run!({ pagePath: path, folder: fdDirOf(path) })
           if (md === '' || md == null) {
             dropPending(a)
+            restoreConsumedSlash(consumed.restore)
             return
           }
           if (typeof md !== 'string') throw new Error(translate('unipage.plugin.notString', { type: typeof md }))
@@ -977,6 +998,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
           void store.getState().syncFdChildren(path)
         } catch (e) {
           dropPending(a)
+          restoreConsumedSlash(consumed.restore)
           if (a?.cancelled()) return // 用户已取消:结果与失败一并不提
           console.error('[plugin] slash item failed', e)
           window.dispatchEvent(new CustomEvent('amadeus:toast', {
@@ -1125,15 +1147,15 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         saveFiles={saveFiles}
         uploadImage={(f: File) => uploadIntoBody([f], true)}
         // 没带修饰键的点击 / 「打开光标处链接」:文件类目标开在旁边那半屏(openWikiLink 的 split;笔记目标不认它,照旧就地)。
-        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { split: true })}
+        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { legacySplit: true })}
         getPageNames={() => store.getState().pages}
         slashOpsRef={slashOps}
         onSlashPick={applySlash}
         getFiles={() => (wikiFilesEnabled() ? store.getState().files : [])}
         isWikiResolved={(n) =>
-          !!resolvePageName(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
+          !!resolveRenderPage(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
         wikiIcon={(n) => {
-          const p = resolvePageName(n, store.getState().pages, path)
+          const p = resolveRenderPage(n, store.getState().pages, path)
           return p ? store.getState().icons[p] : undefined
         }}
         focusPlace={focusPlace}
@@ -1142,6 +1164,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         attachmentPagePath={path}
         extraPlugins={extraPlugins}
         readOnly={readOnly}
+        switchTiming={switchTiming}
         onAskTangu={onAskTangu}
         aiMenu={aiMenu}
       />
@@ -1392,7 +1415,7 @@ export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): Reac
   return <UnifiedPageInner {...props} {...prepared} />
 }
 
-function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret }: {
+function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret, switchTiming }: {
   /** Present only while this note has opted into centering the typing line. */
   onExitCenterLine?: () => void
   initialReading?: boolean
@@ -1400,6 +1423,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   onReadingChange?: (reading: boolean) => void
   inheritedMove?: boolean
   moveCaret?: MoveSnapshot['caret']
+  switchTiming?: NoteSwitchTiming
   /** Mini Panel keeps a small editable title and body, without page decoration or metadata. */
   compact?: boolean
   path: string
@@ -1443,6 +1467,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const vaultRoot = scoped.getState().vaultRoot
   /** 所属 leaf(不在面板里 = null):同篇多开时的实例身份 —— 草稿槽位、改名聚焦的认领、openNote 落点都认它(G1-02)。 */
   const scope = useContext(PageScopeCtx)
+  const inDashboard = useContext(InDashboardCard) !== null
   const activeScope = useActivePageScope()
   // 源码模式按 leaf 记(`</>`,评审 C-08:分屏另一侧不再被动切走、重建);不在面板里的实例跟随活动面板。
   // 只读实例(分享页 / 收件箱消息 / 库外预览)一律钉在所见即所得 —— 源码 textarea 可编辑但
@@ -1502,6 +1527,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 卸载时同一套语义(同步 / 插入 / 大纲 / 跳转 / 移动端撤销都认 textarea 为唯一真源,隐藏的旧 doc 不许写回 pipe)。
   // 只有回灌与恢复草稿、以及回可视那一下会直接用 hostRaw 去喂隐藏的编辑器。
   const hostRaw = useRef<HostApi | null>(null)
+  const deferredSlashRestores = useRef<Array<() => boolean>>([])
   const srcRef = useRef(mode === 'source')
   const hostApi = useMemo<{ readonly current: HostApi | null }>(() => ({ get current() { return srcRef.current ? null : hostRaw.current } }), [])
   if (srcRef.current !== (mode === 'source')) {
@@ -1589,7 +1615,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  触屏笔记本上分屏两篇 v4,最后挂载的那篇会抢走落点,点「+」插进背景那篇里去。
    *  所以照抄 v3 的口径:挂载先登记一次(新开一篇不点正文也能用「+」),焦点进本页再登记一次。
    *  卸载只撤自己那份;applySlash 经 hostApi 走,实例没了就是 null → fail-closed。 */
-  const stableApply = useRef((it: SlashItem) => { if (!readingRef.current) hostApi.current?.applySlashItem(it) }).current
+  const stableApply = useRef((it: SlashItem) => { if (!pipeRef.current?.readOnly && !readingRef.current) hostApi.current?.applySlashItem(it) }).current
   useEffect(() => {
     setFocusedBlockApply(stableApply)
     return () => { if (getFocusedBlockApply() === stableApply) setFocusedBlockApply(null) }
@@ -1912,9 +1938,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 折叠失败时这个回调根本不会被调,清零动作放在它里面就永远等不到。
         (refs) => { for (const r of refs) pipe.ownedCards.add(r) },
       ),
-      ...createEmbedLayer({ path, readOnly, flash: flashCiteTip,
+      ...createEmbedLayer({ path, readOnly, shareTables: !inDashboard, flash: rect => flashCiteTip(rect, bodyRef.current),
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
-        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { split: true }),
+        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { legacySplit: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
         flush: async () => {
           if (pipe.dead || pipe.retired || pipe.readOnly || srcRef.current) throw new Error(translate('documentTask.sourceGone'))
@@ -1959,7 +1985,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       ...(hardBreaks ? hardBreakRemark : []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layer, path, readOnly, hardBreaks],
+    [layer, path, readOnly, hardBreaks, inDashboard],
   )
   useEffect(() => {
     if (!blockMenu) return
@@ -2889,6 +2915,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   /** 写成功:收掉「未保存」;通知同窗同路径的其它实例回灌(G1-01,跨窗那半在主进程)。 */
   const noteWriteOk = (written: string): void => {
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
+    pipe.wrote = true
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
   }
@@ -3286,7 +3313,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
 
   // 外部回灌:等静默 → 重读 → fm 换状态 + 正文同实例最小差异。回灌期间冻结保存。
   useEffect(() => {
-    const reconcile = async (): Promise<void> => {
+    switchTiming?.commit()
+    const reconcile = async (mountTiming?: NoteSwitchTiming): Promise<void> => {
       pipe.reconcileBusy++
       try {
         await awaitTypingQuiet()
@@ -3294,7 +3322,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // **自己**刚写出去的那版,而 lastSaved 还停在上一版 → 下面会把它当外部改动保全成冲突副本。
         // chain 恒不 reject;写链从不等回灌(CAS 让位那条是 fire-and-forget),这里等不出死锁。
         await pipe.chain
-        const rawDisk = await amadeus.readTextFile(path)
+        let rawDisk: string | null
+        try {
+          rawDisk = await amadeus.readTextFile(path)
+        } finally {
+          if (mountTiming) markNoteSwitchTiming(mountTiming, 'secondRead')
+        }
         if (rawDisk == null || pipe.dead || pipe.retired) return // 读失败/已卸载:保持现状,绝不清空
         const read = fromDisk(rawDisk) // D-19:内存一律 LF,行尾跟盘上走
         pipe.eol = read.eol
@@ -3370,7 +3403,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     })
     // 路由读文件 → 本效应装订阅之间有一扇空窗(Codex P1):装完补读一次,
     // 空窗里若有外部写入,走同一条回灌路径;无变化则 raw===lastSaved 直接返回。
-    void reconcile()
+    void reconcile(switchTiming)
     return () => {
       reconcileRef.current = null
       off?.()
@@ -3434,6 +3467,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pipe.dead = true
       window.removeEventListener('beforeunload', onUnload)
       flush()
+      // 写过的笔记离开时刷新 `@` 标记投影(与 v3 换页同一个 load)。等写链落定:flush 刚排的那发还在路上。
+      void pipe.chain.then(() => { if (pipe.wrote) void useMdMarkStore.getState().load() })
       // D-17:改名后交给新实例的「接着写」按**卸载这一刻**的 doc / 选区刷新(新实例在渲染期已拿到同一个对象,
       // 它的编辑器异步建好后才读)—— 改名 IPC 到重建之间打进旧实例的字不随旧实例一起消失。
       // 放在 flush 外面:writeFailures.test 把 flush 的源码单独切出来求值,不往里加自由标识符。
@@ -3710,7 +3745,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         revealBlockAtTop(el)
         // 引用条落点闪一下 —— 覆盖片走 flashCiteTip(为什么不能直接给标题节点加类,见那边的注释)。
         // 位置同步读:上面的滚动是同步写 scrollTop,此刻的 rect 就是最终位置。
-        if (flash) flashCiteTip(el.getBoundingClientRect())
+        if (flash) flashCiteTip(el.getBoundingClientRect(), el)
       },
       revealBlock: (id, flash) => {
         const v = liveView()
@@ -3736,7 +3771,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(pos))
           if (!el) return false
           revealBlockAtTop(el)
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 先 focus、再放选区、显式贴顶滚动 —— 理由同 revealHeading(C-03)。
@@ -3746,7 +3781,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         if (el instanceof HTMLElement) {
           revealBlockAtTop(el)
           // 位置同步读:滚动是同步写 scrollTop,此刻的 rect 就是最终位置(同标题锚)。
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
         }
         return true
       },
@@ -3772,7 +3807,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(hit.block))
           if (!el) return false
           revealBlockAtTop(el)
-          if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+          if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 顺序是死的(G4-01 / C-03):① 先展开藏着命中的会话折叠 —— 两个折叠插件的光标守卫会把放进隐藏区的
@@ -3790,7 +3825,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         if (!(el instanceof HTMLElement) || el === v.dom) return true
         revealBlockAtTop(el)
-        if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+        if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
         return true
       },
       retire: (movedTo) => {
@@ -4154,6 +4189,16 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try { host.scrollTop += v.coordsAtPos(sel.head).top - hostTop(host) - r.y } catch { /* 量不出就不校准 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
+  // 源码 / 阅读模式里失败或取消的 slash 项,回到可编辑状态再放回原文字。
+  // readingBusy 也要跟:切进阅读要先存盘,这段时间里登记的,切换失败时 reading 从头到尾没变过。
+  useLayoutEffect(() => {
+    const held = (): boolean => srcRef.current || readingRef.current
+    if (held() || !deferredSlashRestores.current.length) return
+    requestAnimationFrame(() => {
+      if (held()) return
+      for (const restore of deferredSlashRestores.current.splice(0)) restore()
+    })
+  }, [mode, reading, readingBusy])
   // 源码 textarea 自动撑高(v3 SourceEditor 的 grow 同款):.amx-source 是 overflow:hidden,
   // 滚动交给外层容器 —— unified 首版漏带这一手,超过 min-height(60vh) 的尾部被整段裁掉且
   // 滚不到(真机第5振「粘贴图片后源码后面的内容不显示」,文件本身完好)。
@@ -4277,7 +4322,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         {!readOnly && saveFailed && (
           <div className="mk-notice is-error unified-savebar" data-save="failed" role="alert">
             <AlertCircle size={15} />
-            <div className="mk-notice-body"><span>{t('unisave.failed.bar')}</span></div>
+            <div className="mk-notice-body"><span><SaveFailureText /></span></div>
             <button type="button" className="btn sm" onClick={() => {
               if (pipe.retryTimer) {
                 clearTimeout(pipe.retryTimer)
@@ -4339,7 +4384,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             if (heading) revealBlockAtTop(heading)
           } else if (hrefKind(href) === 'external') window.open(normalizeHref(href)!, '_blank', 'noopener,noreferrer')
           else if (hrefKind(href) === 'note') void scoped.getState().openWikiLink(noteLinkTarget(href, path, scoped.getState().pages), path)
-          else if (hrefKind(href) === 'file') void amadeus.openAttachment(path, href)
+          else if (hrefKind(href) === 'file' && !requestLink({ inner: href, src: path, attachment: true })) void amadeus.openAttachment(path, href)
         }}
       />}
       {/* Source and reading surfaces leave the owning editor mounted, preserving undo and pending transactions. */}
@@ -4355,6 +4400,20 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         >
           {/* 模式钮(AFFiNE 同位:页面右上)。整篇零画布数据时也照常显示 —— 画布是任意笔记随时
               可用的能力,不是某种文件类型的特权;点进去只是换视角,不写盘(见 toggleCanvas)。 */}
+          {fullCanvas && !readOnly && !compact && <NoteCanvasBackground page={path} binding={{
+            read: () => foreignFmText(pipe.fm),
+            write: async (yaml) => {
+              if (pipe.readOnly || pipe.retired || pipe.dead || pipe.held) throw Error('Inactive document')
+              const next = setForeignFm(pipe.fm, yaml)
+              if (foreignFmText(next).trim() !== yaml.trim()) throw Error('Invalid metadata')
+              pipe.fm = next
+              setFmVer((v) => v + 1)
+              syncSrcDraft()
+              pipe.pending = true
+              await writeNow(true)
+              if (pipe.retired || pipe.dead || pipe.gone != null) throw Error('Document unavailable')
+            },
+          }} />}
           <CanvasStage
             path={path}
             vaultRoot={vaultRoot}
@@ -4399,8 +4458,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 }}
                 skipFinalFlush={() => pipe.reconcileBusy > 0 || srcRef.current}
                 hidden={() => srcRef.current || readingRef.current}
+                deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
+                switchTiming={switchTiming}
                 extraPlugins={editorPlugins}
                 focusPlace={bodyFocus != null && typeof bodyFocus === 'object' ? 'start' : bodyFocus}
                 onFocused={() => {
@@ -4522,7 +4583,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             )}
             {/* 「转换为 ›」(10-02 用户拍板 c2):12 个转换项不再平铺,收成一行 + 侧拉子菜单(与 Chat「添加会话 ›」同一种二级菜单);
                 行尾灰字 = 当前类型,子菜单里同一项打勾。子菜单是 portal 里的兄弟浮层(不嵌在本菜单里:毛玻璃会让本菜单成为
-                fixed 后代的包含块,见 genesis-glass theme.css 的长警告)。 */}
+                fixed 后代的包含块,见 DESIGN.md §4)。 */}
             {(() => {
               const items = turnIntoItems()
               if (!items.length) return null

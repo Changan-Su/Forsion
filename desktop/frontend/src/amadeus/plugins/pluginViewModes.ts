@@ -6,6 +6,7 @@
  * 只认插件视图宿主(PluginViewHost)那颗挂载点里的元素;同一个视图再调一次 = 覆盖上一份(上一份的句柄作废)。
  * 这里不依赖 pluginStore / pluginViews(两边都引它,避免成环)。
  */
+import { motionSurface } from './pluginMotion'
 export interface PluginViewModeOption {
   id: string
   label: string
@@ -119,6 +120,7 @@ export function setPluginViewHead(
   if (!host) throw new Error('setViewHead only works inside a plugin view (pass the element mount() received)')
   const actions = document.createElement('div')
   actions.className = 'plugin-viewhead-actions'
+  motionSurface(actions)
   actions.style.cssText = 'display:flex;align-items:center;gap:2px;min-width:0'
   const put = (a: unknown): void => { for (const x of Array.isArray(a) ? a : a ? [a] : []) if (x instanceof HTMLElement) actions.append(x) }
   put(opts?.actions)

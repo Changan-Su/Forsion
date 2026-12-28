@@ -5,25 +5,57 @@
  * 换号(resetAccountQuotaScope)→ 清成 null 并按新账号重读;旧账号的回包晚到丢掉(倍率上限别把 A 的带给 B)。
  */
 import { useEffect, useState } from 'react'
-import { accountQuotaEpoch, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView } from './accountQuota'
+import { weeklyResetTime, accountQuotaEpoch, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView } from './accountQuota'
 
-export function useAccountQuota(enabled = true): AccountQuotaView | null {
+export function useAccountQuota(enabled = true, weekly?: { settingsOpen: boolean }): AccountQuotaView | null {
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
+  const watchWeek = !!weekly
+  const paused = !!weekly?.settingsOpen
   const [scope, setScope] = useState(accountQuotaEpoch)
   useEffect(() => subscribeAccountQuotaScope(() => setScope(accountQuotaEpoch())), [])
   useEffect(() => {
     setQuota(null)
-    if (!enabled) return
-    let alive = true
-    let pushed = false
+    if (!enabled || paused) return // 内嵌设置页关闭后重读，独立设置窗靠 focus。
     const epoch = accountQuotaEpoch()
-    // null 广播 = 登出 / 切号 / 读失败:清掉,别留着上一个账号的计入模型
-    const off = subscribeAccountQuota((q) => { if (alive) { pushed = true; setQuota(q) } })
-    void window.tangu?.accountQuota?.().then((r) => {
-      if (alive && !pushed && epoch === accountQuotaEpoch() && r?.status === 200 && r.json) setQuota(r.json)
-    }).catch(() => {})
-    return () => { alive = false; off() }
-  }, [enabled, scope])
+    let revision = 0
+    let timer: number | undefined
+    const accept = (q: AccountQuotaView | null): void => {
+      const reset = watchWeek ? weeklyResetTime(q?.weeklyResetAt)?.getTime() : undefined
+      const wait = reset == null ? null : reset - Date.now()
+      // 上周广播晚到，不能清掉本周数据或作废正等着的新读数。
+      if (wait != null && wait <= 0) return
+      ++revision
+      window.clearTimeout(timer)
+      setQuota(q)
+      if (wait != null && wait < 2147483000) {
+        timer = window.setTimeout(() => { setQuota(null); read() }, wait + 500)
+      }
+    }
+    function read(): void {
+      const request = ++revision
+      void window.tangu?.accountQuota?.().then((r) => {
+        if (request !== revision || epoch !== accountQuotaEpoch()) return
+        if (r?.status === 200 && r.json) accept(r.json)
+        else if (watchWeek) accept(null)
+      }).catch(() => {
+        if (watchWeek && request === revision && epoch === accountQuotaEpoch()) accept(null)
+      })
+    }
+    const off = subscribeAccountQuota(accept)
+    read()
+    if (watchWeek) {
+      window.addEventListener('focus', read)
+      window.addEventListener('online', read)
+    }
+    return () => {
+      ++revision
+      off()
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', read)
+      window.removeEventListener('online', read)
+    }
+  }, [enabled, scope, watchWeek, paused])
+  if (watchWeek && (!enabled || paused)) return null
   return quota
 }
 

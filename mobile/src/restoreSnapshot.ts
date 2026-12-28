@@ -8,12 +8,17 @@
  * ⚠️ 不能只在退到后台那一下存:WebView 的 localStorage 隔几秒才落盘,刚切走就被杀(模拟器 am kill 实测)这一下就丢了。
  * 所以三样东西一变就存(1s 节流),切走时再补一次。
  */
-import { listFirstNow, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { listFirstNow, WINDOW_SPACE_ID, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 import { launchRestored } from '@/spaces'
 import { useApp } from '@/stores/appStore'
 import { readTanguDrafts } from '@/amadeus/plugins/tanguSeam'
 
-const KEY = 'forsion_restore_v1'
+// mobileShim establishes the account scope before importing this module. Never
+// adopt an unowned legacy draft, or let an old window save into a new account.
+const base = WINDOW_SPACE_ID ? `forsion_restore_v1_space_${WINDOW_SPACE_ID}` : 'forsion_restore_v1'
+const KEY = contentStorageKey(base)
+let pendingMain: string | null = null
 
 interface Snapshot { activeId: string | null; drafts: Record<string, string>; pastes?: Record<string, string[]>; onMain?: boolean }
 
@@ -21,9 +26,11 @@ interface Snapshot { activeId: string | null; drafts: Record<string, string>; pa
 let tookOver = false
 
 function save(): void {
+  const source = readTanguDrafts()?.read()
+  if (!source) return
   const drafts: Record<string, string> = {}
   const pastes: Record<string, string[]> = {}
-  for (const [key, d] of Object.entries(readTanguDrafts()?.read() ?? {})) {
+  for (const [key, d] of Object.entries(source)) {
     if (d.text) drafts[key] = d.text
     if (d.pastes.length) pastes[key] = d.pastes
   }
@@ -32,13 +39,25 @@ function save(): void {
 }
 
 function read(): Snapshot | null {
-  try { return JSON.parse(localStorage.getItem(KEY) || 'null') as Snapshot | null } catch { return null }
+  const raw = localStorage.getItem(KEY)
+  if (raw === null) return null
+  const value = JSON.parse(raw)
+  const record = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v)
+  if (!record(value) || !(value.activeId === null || typeof value.activeId === 'string')
+    || !record(value.drafts) || !Object.values(value.drafts).every(v => typeof v === 'string')
+    || (value.pastes !== undefined && (!record(value.pastes) ||
+      !Object.values(value.pastes).every(v => Array.isArray(v) && v.every(s => typeof s === 'string'))))
+    || (value.onMain !== undefined && typeof value.onMain !== 'boolean')) throw new Error('Invalid restore snapshot')
+  return value
 }
 
 export function installRestoreSnapshot(): void {
-  if (!window.tangu?.mobile) return
+  if (!window.tangu?.mobile || KEY === base || KEY.startsWith(base + ':account:anonymous%3A')) return
   // 先读后挂:挂上之后的第一次存就会盖掉它。
-  const snap = launchRestored() ? read() : null
+  let snap: Snapshot | null
+  // An unreadable snapshot is not an empty one. Do not install writers in that window.
+  try { snap = read() } catch { return }
+  if (!launchRestored()) snap = null
 
   let timer = 0
   const later = (): void => { if (!timer) timer = window.setTimeout(() => { timer = 0; save() }, 1000) }
@@ -50,17 +69,18 @@ export function installRestoreSnapshot(): void {
 
   if (!snap) return
   const takeOver = (): void => { tookOver = true }
-  for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, takeOver, { capture: true, once: true })
+  for (const ev of ['pointerdown', 'keydown', 'forsion:chrome-interaction'] as const) window.addEventListener(ev, takeOver, { capture: true, once: true })
   const drafts = readTanguDrafts()
   for (const key of new Set([...Object.keys(snap.drafts ?? {}), ...Object.keys(snap.pastes ?? {})])) {
     drafts?.fill(key, { text: snap.drafts?.[key] ?? '', pastes: snap.pastes?.[key] ?? [] })
   }
-  if (snap.onMain) backIntoMain()
+  if (snap.onMain) pendingMain = useSpaceStore.getState().activeSpaceId
   // 会话:列表是异步拉的,本窗口首次连上时还会兜底选第一条(appStore.connect)—— 那不是人选的,照样换回上次那条;
   // 上次是空白新对话(null)就等兜底选完再换回空白。
+  const origin = useSpaceStore.getState().activeSpaceId
   const want = snap.activeId
   const settle = (): boolean => {
-    if (tookOver) return true
+    if (tookOver || origin !== useSpaceStore.getState().activeSpaceId) return true
     const a = useApp.getState()
     if (want === null) {
       if (!a.activeId) return false
@@ -77,17 +97,12 @@ export function installRestoreSnapshot(): void {
   window.setTimeout(off, 30_000)
 }
 
-/** 回到里面那一页:等宿主冷启动落到列表层(landOnList)之后,收起列表 = 进主区,返回照旧回列表。
- *  落列表层在启动时会连着来不止一下(布局还原、Space 交接各一次,同一拍里),所以看到落下后再等一小会儿才进。 */
-function backIntoMain(): void {
-  const space = useSpaceStore.getState().activeSpaceId
-  const landed = (): boolean => !tookOver && useSpaceStore.getState().activeSpaceId === space && useWorkspace.getState().leftVisible && listFirstNow()
-  // ponytail: 250ms 是看台架(两下落点隔 ~1ms)估的余量;晚到的落点再多就要换成宿主报「落定了」。
-  const enter = (): void => { window.setTimeout(() => { if (landed()) useWorkspace.getState().toggleSidebar('left') }, 250) }
-  if (landed()) { enter(); return }
-  const off = useWorkspace.subscribe(() => {
-    if (useSpaceStore.getState().activeSpaceId !== space) { off(); return } // 人已经换了 Space:不再替他进里面那页
-    if (landed()) { off(); enter() }
-  })
-  window.setTimeout(off, 10_000) // 落到的 Space 没有列表层(主页 / 日历)就永远等不到,10s 后不再等
+// The parent effect runs after SingleColumnHost has restored its layout and
+// completed landOnEntry. Consume once, without displaying the list for 250ms.
+export function finishRestoreLanding(): void {
+  const space = pendingMain
+  pendingMain = null
+  if (!space || tookOver || space !== useSpaceStore.getState().activeSpaceId || !listFirstNow()) return
+  const ws = useWorkspace.getState()
+  if (ws.leftVisible) ws.toggleSidebar('left')
 }

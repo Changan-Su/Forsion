@@ -133,3 +133,16 @@ describe('sharedFramePrefix', () => {
     expect(sharedFramePrefix(`https://${ID}.units.example.test/api/units/${ID}/proxy/web/`, ID)).toBe(`https://${ID}.units.example.test/api/units/${ID}/proxy/`)
   })
 })
+
+it('isolates member login from both the owner frame and the local plugin fallback', () => {
+  const url = `/units/${ID}/open?member=1`
+  for (const enter of ['none', 'frame']) {
+    const parsed = parseSharedUnit(row({}, { enter, workspacePath: url, open: { kind: 'space', plugin: 'example' } }))
+    expect(parsed?.shared.workspacePath).toBe(url)
+    expect(parsed?.shared.enter).toBe('none')
+    expect(parsed?.shared.open).toBeUndefined()
+    expect(parsed?.webUrl).toBeUndefined()
+  }
+  for (const invalid of [url + '#fragment', url + '?extra', url.replace(ID, OTHER), 'https://' + ID + '.other.test/api' + url, url.replace('/open','/proxy/web/')])
+    expect(parseSharedUnit(row({}, { workspacePath: invalid }))).toBeNull()
+})

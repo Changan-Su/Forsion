@@ -98,6 +98,7 @@ describe('thinking level helpers', () => {
     expect(parseThinkingArg(' HIGH ')).toBe('high');
     expect(parseThinkingArg('none')).toBe('off');
     expect(parseThinkingArg('ultra')).toBe('max');
+    expect(parseThinkingArg('light')).toBe('low'); // 低档显示名 Light(12-18)
     expect(parseThinkingArg('bogus')).toBeNull();
     expect(parseThinkingArg('')).toBeNull();
   });

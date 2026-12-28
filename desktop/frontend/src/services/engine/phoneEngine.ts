@@ -79,6 +79,7 @@ export interface PhoneEngineState {
 }
 
 export interface PhoneEngineUsage { environment?: number; home?: number; workspace?: number; downloads?: number }
+export interface PhoneHumanSyncSetting { on: boolean; accountSession: string }
 
 /** 宿主桥(mobile/src/localEngine.ts)。全部异步;拒绝时带 code。 */
 export interface PhoneEngineHost {
@@ -94,6 +95,8 @@ export interface PhoneEngineHost {
   stop(): Promise<PhoneEngineState>
   usage(): Promise<PhoneEngineUsage>
   metered(): Promise<{ metered: boolean }>
+  humanSync?(): Promise<PhoneHumanSyncSetting>
+  setHumanSync?(on: boolean, accountSession: string): Promise<{ on: boolean }>
   configure(strings: { channel: string; title: string; text: string; stop: string }): Promise<unknown>
   onState(cb: (s: PhoneEngineState) => void): () => void
 }

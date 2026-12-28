@@ -46,7 +46,7 @@ public class UnitRelayTest {
         UnitError fail;
 
         @Override
-        public synchronized String get(boolean force) throws UnitError {
+        public synchronized String get(boolean force, boolean existingCallerOnly) throws UnitError {
             if (fail != null) throw fail;
             gets++;
             if (force) forced++;

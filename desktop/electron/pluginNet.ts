@@ -6,13 +6,17 @@
  *  · 白名单只从磁盘上的 manifest 读(`patternsFor` 由调用方按插件 id 自己定位目录),绝不信渲染层递来的清单 ——
  *    插件代码跑在渲染层主世界,能直接调这条 IPC。也因此任何插件都能冒用别的插件的 id:真正的边界是「所有已装插件
  *    声明过的域名之并」,这些域名都给用户看过。
- *  · 只走 https、只走默认端口 443,不带 userinfo;IP 字面量一律拒(白名单只收主机名)。
+ *  · ctx.net requires HTTPS on port 443. Only media reads can opt into higher ports (1024+).
+ *    All requests reject credentials in URLs and IP literals.
  *  · DNS 在**连接那一刻**解析并逐个判(guardedLookup 挂进 https.request 的 lookup):回环 / 私网 / 链路本地 / CGNAT /
  *    组播 / 保留段(v4、v6、v4 映射形)只要出现一个就整次拒 —— 先解析、再 fetch 会解析两次,中间可以被 DNS rebinding 换掉。
  *  · 重定向自己跟(最多 5 跳),每一跳重判协议 / 端口 / 白名单 / IP;换主机时摘掉 Authorization / Cookie。
  *  · 用 Node 的 https,不用 Electron net / session:应用的 Cookie、代理凭据、客户端证书一样都带不上。
  *  · 响应(解压后)≤ 10 MB,边读边数、超了就断;超时缺省 30 s、最多 60 s,覆盖全部跳转与读正文。
  * 失败不抛:回 `{ ok: false, code }`(ipcRenderer.invoke 会把抛出的错误包一层,码就丢了),渲染层再还原成带 code 的 Error。
+ *
+ * ctx.net.download(pluginNetDownload.ts)、用户逐个允许的网站和视频读取(pluginSites/)的联网部分也走这里的 followHops,
+ * 同一套检查只有这一份。用户允许的网站不经 `plugins:net-request` 放行:那条通道认不出是哪个插件在叫,只认清单里的域名。
  */
 import https from 'node:https'
 import { promises as dns } from 'node:dns'
@@ -32,16 +36,19 @@ export type PluginNetErrorCode =
   | 'net_bad_url'
   | 'net_bad_request'
   | 'net_failed'
+  | 'net_exists' // 只有 ctx.net.download 用:目标路径上已经有东西
+  | 'net_write_failed' // 只有 ctx.net.download 用:网络没问题,是文件存不下来
 
 export interface PluginNetResponse { status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
-export type PluginNetResult = ({ ok: true } & PluginNetResponse) | { ok: false; code: PluginNetErrorCode; message: string }
+/** host:只有 net_domain_not_declared 带,是被拦下的那个主机名(可能是中途某次跳转的目标)。 */
+export type PluginNetResult = ({ ok: true } & PluginNetResponse) | { ok: false; code: PluginNetErrorCode; message: string; host?: string }
 
 export const NET_MAX_BYTES = 10 * 1024 * 1024
 export const NET_DEFAULT_TIMEOUT_MS = 30_000
 export const NET_MAX_TIMEOUT_MS = 60_000
 export const NET_MAX_REDIRECTS = 5
 
-const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/
 /** 插件不许自己写的头:逐跳头与 Host / 长度由传输层定,写了就是想走私请求。 */
@@ -53,8 +60,9 @@ const FORBIDDEN_HEADERS = new Set([
 const CREDENTIAL_HEADERS = ['authorization', 'cookie']
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
-class NetError extends Error {
-  constructor(readonly code: PluginNetErrorCode, message: string) { super(message) }
+export class NetError extends Error {
+  /** status:服务器回了话但不是成功,HTTP 状态码。host:没有允许访问的那个主机名。 */
+  constructor(readonly code: PluginNetErrorCode, message: string, readonly status?: number, readonly host?: string) { super(message) }
 }
 
 /** DNS 解析的接缝(测试替换):全部地址,带族。 */
@@ -69,6 +77,8 @@ export interface NetHop {
   body: Uint8Array | null
   lookup: LookupFunction
   signal: AbortSignal
+  /** 正文要原样存成文件:请服务器别压缩;它照样压了的话,压缩流缺尾巴算出错,不把解开的那半截当成整份。 */
+  wholeFile?: boolean
 }
 export interface NetHopResponse {
   status: number
@@ -81,9 +91,16 @@ export interface NetHopResponse {
 }
 export type NetTransport = (hop: NetHop) => Promise<NetHopResponse>
 
+/** 哪些主机名放行。函数形每一跳现问,中途收回许可,下一跳就过不去。 */
+export type HostRule = readonly string[] | ((hostname: string) => boolean)
+
 export interface PluginNetDeps {
   /** 这个插件的 manifest `network`(规范形),主进程自己从磁盘读;插件不存在 → null。 */
-  patternsFor(pluginId: string): Promise<readonly string[] | null>
+  patternsFor(pluginId: string): Promise<HostRule | null>
+  /** 用户在验证窗口里通过之后留下的 Cookie(pluginSites/pages.ts),每一跳按地址现取。给了它,响应里的 Set-Cookie 就不交给插件。 */
+  cookieFor?(url: URL): Promise<string>
+  /** 停用插件时断掉在途的请求。 */
+  signal?: AbortSignal
   resolve?: NetResolver
   transport?: NetTransport
   /** 测试用:把本机地址当公网(仅限集成测试连本机 TLS 服务)。生产恒为 isPrivateIp。 */
@@ -119,16 +136,18 @@ const flattenHeaders = (h: Record<string, string | string[] | undefined>): Recor
   return out
 }
 
-/** 生产传输:Node https,每跳一条新连接(agent:false,不复用、不共享任何会话状态),正文按 content-encoding 解压。
- *  参数只给集成测试连本机自签证书的 TLS 服务用;生产恒用缺省(443、系统 CA、校验证书)。 */
+/** Node https: a fresh connection per hop (no shared state), bodies decoded by content-encoding, certificates checked against
+ *  the system CAs. The parameters exist for local tests only. Production uses the port in the address. */
 export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: boolean; port?: number } = {}): NetTransport {
   return (hop) => new Promise<NetHopResponse>((resolve, reject) => {
-    const headers: Record<string, string> = { ...hop.headers, 'accept-encoding': 'gzip, deflate, br' }
+    const headers: Record<string, string> = { ...hop.headers, 'accept-encoding': hop.wholeFile ? 'identity' : 'gzip, deflate, br' }
+    // Keep the original Host when a test remaps the connection.
+    if (tls.port != null) headers.host = hop.url.host
     if (hop.body) headers['content-length'] = String(hop.body.byteLength)
     const req = https.request({
       protocol: 'https:',
       hostname: hop.url.hostname,
-      port: tls.port ?? 443,
+      port: tls.port ?? Number(hop.url.port || 443),
       path: `${hop.url.pathname}${hop.url.search}`,
       method: hop.method,
       headers,
@@ -158,10 +177,10 @@ export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: bo
         return
       }
       const decoders = codings.reverse().map((c) => {
-        // 收尾宽容(同浏览器 / undici):空正文、少了尾部校验的压缩流照常交出已解开的部分,不当成网络错误
-        const d = c === 'br' ? zlib.createBrotliDecompress({ finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })
-          : c === 'deflate' ? zlib.createInflate({ finishFlush: zlib.constants.Z_SYNC_FLUSH })
-          : zlib.createGunzip({ finishFlush: zlib.constants.Z_SYNC_FLUSH })
+        // 收尾宽容(同浏览器 / undici):空正文、少了尾部校验的压缩流照常交出已解开的部分,不当成网络错误。存文件(wholeFile)时不宽容
+        const d = c === 'br' ? zlib.createBrotliDecompress(hop.wholeFile ? {} : { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })
+          : c === 'deflate' ? zlib.createInflate(hop.wholeFile ? {} : { finishFlush: zlib.constants.Z_SYNC_FLUSH })
+          : zlib.createGunzip(hop.wholeFile ? {} : { finishFlush: zlib.constants.Z_SYNC_FLUSH })
         d.on('error', () => {}) // 同上:错误经 pipeline 传给读的那一头,这里只防「没人读」时炸主进程
         return d
       })
@@ -182,17 +201,21 @@ export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: bo
 const defaultTransport = createHttpsTransport()
 
 /** URL 一跳的闸:返回规范化后的 URL(去掉主机名末尾的点)或抛 NetError。 */
-function checkUrl(raw: string | URL, patterns: readonly string[]): URL {
+function checkUrl(raw: string | URL, { patterns, allowMediaPorts }: Pick<FollowOptions, 'patterns' | 'allowMediaPorts'>): URL {
   let url: URL
   try { url = new URL(String(raw)) } catch { throw new NetError('net_bad_url', 'not a valid absolute URL') }
   if (url.protocol !== 'https:') throw new NetError('net_bad_url', 'only https URLs are allowed')
   if (url.username || url.password) throw new NetError('net_bad_url', 'URLs with credentials are not allowed')
-  if (url.port && url.port !== '443') throw new NetError('net_bad_url', 'only the default https port (443) is allowed')
+  if (url.port && (!allowMediaPorts || Number(url.port) < 1024)) {
+    throw new NetError('net_bad_url', allowMediaPorts ? 'media requires port 443 or a port above 1023' : 'only the default https port (443) is allowed')
+  }
   const bare = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(bare)) throw new NetError('net_blocked_address', 'IP address targets are not allowed; declare and use a host name')
   if (url.hostname.endsWith('.')) url.hostname = url.hostname.slice(0, -1)
-  if (!hostMatchesNetworkPatterns(url.hostname, patterns)) {
-    throw new NetError('net_domain_not_declared', `${url.hostname} is not in this plugin's manifest "network" list`)
+  if (typeof patterns === 'function' ? !patterns(url.hostname) : !hostMatchesNetworkPatterns(url.hostname, patterns)) {
+    throw new NetError('net_domain_not_declared', typeof patterns === 'function'
+      ? `${url.hostname} has not been allowed for this plugin`
+      : `${url.hostname} is not in this plugin's manifest "network" list`, undefined, url.hostname)
   }
   url.hash = ''
   return url
@@ -238,6 +261,59 @@ function parseInit(raw: unknown): ParsedInit {
   return { method, headers, body, timeoutMs }
 }
 
+export interface FollowOptions {
+  rawUrl: unknown
+  method: string
+  headers: Record<string, string>
+  body: Uint8Array | null
+  patterns: HostRule
+  /** Only the host's media reader may opt in. */
+  allowMediaPorts?: boolean
+  signal: AbortSignal
+  /** DNS 闸拒过一次就置真,供 netFailure 归类。 */
+  state: { blocked: boolean }
+  wholeFile?: boolean
+  /** 每收到一跳的响应头叫一次(下载按「多久没有新数据」计时)。 */
+  onHop?(): void
+}
+/** 发请求并跟重定向,回最后一跳的响应,正文还没读(不要了由调用方 discard)。每一跳都重过 checkUrl 和连接时的 DNS 闸。 */
+export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 'resolve' | 'transport' | 'isBlockedIp' | 'userAgent' | 'cookieFor'>): Promise<{ res: NetHopResponse; url: URL; method: string }> {
+  if (typeof o.rawUrl !== 'string' || o.rawUrl.length > 8192) throw new NetError('net_bad_url', 'url must be a string')
+  const transport = deps.transport ?? defaultTransport
+  const lookup = guardedLookup(deps.resolve ?? systemResolver, deps.isBlockedIp ?? isPrivateIp, o.state)
+  let url = checkUrl(o.rawUrl, o)
+  let { method, body } = o
+  const headers: Record<string, string> = { 'user-agent': deps.userAgent ?? 'Forsion', ...o.headers }
+  for (let hop = 0; ; hop++) {
+    const jar = await deps.cookieFor?.(url)
+    const sent = jar ? { ...headers, cookie: [headers.cookie, jar].filter(Boolean).join('; ') } : { ...headers }
+    const res = await transport({ url, method, headers: sent, body, lookup, signal: o.signal, ...(o.wholeFile ? { wholeFile: true } : {}) })
+    if (deps.cookieFor) delete res.headers['set-cookie']
+    o.onHop?.()
+    const location = res.headers.location
+    if (!REDIRECTS.has(res.status) || !location) return { res, url, method }
+    res.discard()
+    if (hop >= NET_MAX_REDIRECTS) throw new NetError('net_failed', `too many redirects (more than ${NET_MAX_REDIRECTS})`)
+    let next: URL
+    try { next = new URL(location, url) } catch { throw new NetError('net_bad_url', 'redirect to an invalid URL') }
+    next = checkUrl(next, o)
+    if (next.hostname !== url.hostname) for (const h of CREDENTIAL_HEADERS) delete headers[h]
+    // fetch 同款:303 一律改 GET;301 / 302 上的 POST 改 GET。改了就丢正文与描述正文的头
+    if (res.status === 303 ? method !== 'GET' && method !== 'HEAD' : (res.status === 301 || res.status === 302) && method === 'POST') {
+      method = 'GET'
+      body = null
+      for (const h of ['content-type', 'content-language', 'content-location']) delete headers[h]
+    }
+    url = next
+  }
+}
+/** 把联网途中抛出的东西归成一个错误码。 */
+export function netFailure(e: unknown, state: { blocked: boolean }): NetError {
+  if (e instanceof NetError) return e
+  if (state.blocked) return new NetError('net_blocked_address', 'the host resolves to a local or private address')
+  return new NetError('net_failed', (e instanceof Error ? e.message : String(e)).slice(0, 300))
+}
+
 /** 同时在飞的请求上限:每个最多攒 10 MB 在主进程内存里,不设上限的话一个插件并发打自己声明的域名就能把主进程撑爆。 */
 export const NET_MAX_IN_FLIGHT_PER_PLUGIN = 8
 export const NET_MAX_IN_FLIGHT = 24
@@ -262,76 +338,52 @@ export async function pluginNetRequest(pluginId: unknown, rawUrl: unknown, rawIn
 }
 
 async function requestOnce(pluginId: string, rawUrl: unknown, rawInit: unknown, deps: PluginNetDeps): Promise<PluginNetResult> {
-  const fail = (code: PluginNetErrorCode, message: string): PluginNetResult => ({ ok: false, code, message })
+  const fail = (code: PluginNetErrorCode, message: string, host?: string): PluginNetResult => ({ ok: false, code, message, ...(host ? { host } : {}) })
   if (typeof rawUrl !== 'string' || rawUrl.length > 8192) return fail('net_bad_url', 'url must be a string')
   let init: ParsedInit
   try { init = parseInit(rawInit) } catch (e) { return e instanceof NetError ? fail(e.code, e.message) : fail('net_bad_request', 'invalid init') }
-  let patterns: readonly string[]
+  let patterns: HostRule
   try { patterns = (await deps.patternsFor(pluginId)) ?? [] } catch { patterns = [] }
 
-  const transport = deps.transport ?? defaultTransport
-  const resolve = deps.resolve ?? systemResolver
-  const isBlocked = deps.isBlockedIp ?? isPrivateIp
   const ctl = new AbortController()
   let timedOut = false
   const state = { blocked: false }
   let current: NetHopResponse | null = null
   // 超时:断掉在途的请求,并销毁正在读的正文(只 abort 请求的话,读到一半的响应可能被静默截断而不是报错)
   const timer = setTimeout(() => { timedOut = true; ctl.abort(); current?.discard() }, init.timeoutMs)
+  const stop = (): void => { ctl.abort(); current?.discard() }
+  deps.signal?.addEventListener('abort', stop, { once: true })
   try {
-    let url = checkUrl(rawUrl, patterns)
-    let { method, body } = init
-    const headers: Record<string, string> = { 'user-agent': deps.userAgent ?? 'Forsion', ...init.headers }
-    for (let hop = 0; ; hop++) {
-      current = await transport({ url, method, headers: { ...headers }, body, lookup: guardedLookup(resolve, isBlocked, state), signal: ctl.signal })
-      const res = current
-      const location = res.headers.location
-      if (REDIRECTS.has(res.status) && location) {
-        res.discard()
-        current = null
-        if (hop >= NET_MAX_REDIRECTS) throw new NetError('net_failed', `too many redirects (more than ${NET_MAX_REDIRECTS})`)
-        let next: URL
-        try { next = new URL(location, url) } catch { throw new NetError('net_bad_url', 'redirect to an invalid URL') }
-        next = checkUrl(next, patterns)
-        if (next.hostname !== url.hostname) for (const h of CREDENTIAL_HEADERS) delete headers[h]
-        // fetch 同款:303 一律改 GET;301 / 302 上的 POST 改 GET。改了就丢正文与描述正文的头
-        if (res.status === 303 ? method !== 'GET' && method !== 'HEAD' : (res.status === 301 || res.status === 302) && method === 'POST') {
-          method = 'GET'
-          body = null
-          for (const h of ['content-type', 'content-language', 'content-location']) delete headers[h]
-        }
-        url = next
-        continue
+    if (deps.signal?.aborted) throw new NetError('net_failed', 'plugin disabled')
+    const { res, url, method } = await followHops({ rawUrl, method: init.method, headers: init.headers, body: init.body, patterns, signal: ctl.signal, state }, deps)
+    current = res
+    const declared = Number(res.headers['content-length'])
+    // HEAD 的 Content-Length 说的是资源多大,不是这次要读多少
+    if (method !== 'HEAD' && Number.isFinite(declared) && declared > NET_MAX_BYTES) throw new NetError('net_too_large', 'response is larger than 10 MB')
+    const chunks: Uint8Array[] = []
+    let total = 0
+    if (method !== 'HEAD') {
+      for await (const chunk of res.body) {
+        total += chunk.byteLength
+        if (total > NET_MAX_BYTES) throw new NetError('net_too_large', 'response is larger than 10 MB')
+        chunks.push(chunk)
       }
-      const declared = Number(res.headers['content-length'])
-      // HEAD 的 Content-Length 说的是资源多大,不是这次要读多少
-      if (method !== 'HEAD' && Number.isFinite(declared) && declared > NET_MAX_BYTES) throw new NetError('net_too_large', 'response is larger than 10 MB')
-      const chunks: Uint8Array[] = []
-      let total = 0
-      if (method !== 'HEAD') {
-        for await (const chunk of res.body) {
-          total += chunk.byteLength
-          if (total > NET_MAX_BYTES) throw new NetError('net_too_large', 'response is larger than 10 MB')
-          chunks.push(chunk)
-        }
-      }
-      if (timedOut) throw new NetError('net_timeout', `request timed out after ${init.timeoutMs} ms`)
-      current = null
-      // 拷进一块自己独占的内存:Buffer.concat 的小结果(<4 KB)切自 Node 的共享 8 KB 池,而 IPC 会把整块底层
-      // ArrayBuffer 发给渲染层 —— 插件经 bytes.buffer 就能读到池里相邻的数据(别的插件的响应、密钥……,独立评审实测)
-      const bytes = new Uint8Array(total)
-      let at = 0
-      for (const c of chunks) { bytes.set(c, at); at += c.byteLength }
-      return { ok: true, status: res.status, headers: res.headers, bytes, url: url.toString() }
     }
+    if (timedOut) throw new NetError('net_timeout', `request timed out after ${init.timeoutMs} ms`)
+    current = null
+    // 拷进一块自己独占的内存:Buffer.concat 的小结果(<4 KB)切自 Node 的共享 8 KB 池,而 IPC 会把整块底层
+    // ArrayBuffer 发给渲染层 —— 插件经 bytes.buffer 就能读到池里相邻的数据(别的插件的响应、密钥……,独立评审实测)
+    const bytes = new Uint8Array(total)
+    let at = 0
+    for (const c of chunks) { bytes.set(c, at); at += c.byteLength }
+    return { ok: true, status: res.status, headers: res.headers, bytes, url: url.toString() }
   } catch (e) {
     current?.discard()
     if (timedOut) return fail('net_timeout', `request timed out after ${init.timeoutMs} ms`)
-    if (e instanceof NetError) return fail(e.code, e.message)
-    if (state.blocked) return fail('net_blocked_address', 'the host resolves to a local or private address')
-    const msg = e instanceof Error ? e.message : String(e)
-    return fail('net_failed', msg.slice(0, 300))
+    const failure = netFailure(e, state)
+    return fail(failure.code, failure.message, failure.host)
   } finally {
+    deps.signal?.removeEventListener('abort', stop)
     clearTimeout(timer)
   }
 }
@@ -345,6 +397,17 @@ export interface ManifestLookupDeps {
   warn?(msg: string): void
 }
 
+/** 按插件 id 读它此刻被装载的那份 manifest。读不到、解析不了、id 对不上 → null。 */
+export function createManifestReader(deps: Pick<ManifestLookupDeps, 'sourceDir' | 'idOf'>): (pluginId: string) => Promise<Record<string, unknown> | null> {
+  return async (pluginId) => {
+    const dir = await deps.sourceDir(pluginId).catch(() => null)
+    if (!dir) return null
+    let m: Record<string, unknown>
+    try { m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) } catch { return null }
+    return m && typeof m === 'object' && !Array.isArray(m) && deps.idOf(path.basename(dir), m.id) === pluginId ? m : null
+  }
+}
+
 /**
  * 按插件 id 从磁盘读它的 `network` 白名单(ctx.net 唯一信的来源)。目录由 sourceDir 给(= 装载器选中的那份),
  * manifest 每次请求都重读:插件升级删掉一个域名,下一次请求就不再放行;目录里的 manifest 换成了别的 id → 不认。
@@ -352,12 +415,10 @@ export interface ManifestLookupDeps {
  */
 export function createManifestPatternLookup(deps: ManifestLookupDeps): (pluginId: string) => Promise<string[] | null> {
   const warned = new Set<string>()
+  const read = createManifestReader(deps)
   return async (pluginId) => {
-    const dir = await deps.sourceDir(pluginId).catch(() => null)
-    if (!dir) return null
-    let m: { id?: unknown; network?: unknown }
-    try { m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) } catch { return null }
-    if (!m || typeof m !== 'object' || deps.idOf(path.basename(dir), m.id) !== pluginId) return null
+    const m = await read(pluginId)
+    if (!m) return null
     const { patterns, invalid } = sanitizeNetworkPatterns(m.network)
     const key = `${pluginId}:${invalid.join(',')}`
     if (invalid.length && !warned.has(key)) {

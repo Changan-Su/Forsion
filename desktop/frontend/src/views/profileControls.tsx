@@ -1,5 +1,4 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Search } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { Markdown } from '../components/Markdown'
 import type { ModelInfo, ThinkingLevel } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -7,9 +6,10 @@ import { THINKING_LEVELS } from '../../../../tangu-agent/src/contracts/clientTyp
 import { DEFAULT_APPROVAL, DEFAULT_THINKING } from '../../../../tangu-agent/src/contracts/sessionDefaults'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { APPROVAL_MODE_ORDER, MODE_KEY } from '../approvalReason'
-import { isCoarsePointer } from '../touch'
+import { useApp } from '../stores/appStore'
+import { ModelSelect, useFocusCatalogStatus, type NameableModel } from '../components/ModelSelect'
 import { zoomOf, reducedMotion } from '@lcl/engine'
-import { moveOptionFocus, type SelectOption as ProfileSelectOption } from '../components/SelectField'
+import type { SelectOption as ProfileSelectOption } from '../components/SelectField'
 import './agentProfileMessages'
 import './profileControls.css'
 
@@ -32,37 +32,28 @@ export function useSectionNavSlide<T extends HTMLElement = HTMLElement>(selected
   return ref
 }
 
-/** Inline disclosure keeps the searchable picker inside narrow docked panels, including at UI zoom. */
-export function ProfileModelField({ models, value, onChange, label, disabled, field }: {
-  models: ModelInfo[]; value: string; onChange: (id: string) => void; label: string; disabled?: boolean; field?: string
+/**
+ * 资料页(Agent 概览 / 本会话 / Super Agent、团队临时成员、项目设置)的模型字段:12-18 起是 ModelSelect 的薄包装(模型选择器统一,方案 A)。
+ * 列表和输入框药丸同一套规则 —— 不画 ID、遵守「模型选择」偏好、按来源和分组排、锁住的能看不能选;能填目录外的自定义 ID。
+ * 触发器仍是 .profile-model-trigger(和思考档位 / 审批模式同一种字段外观),菜单贴着按钮弹出(不再就地展开)。
+ * `followModelId`:留空时实际用的模型,写成「跟随默认 · 模型名」;缺省取决于场合(会话)时不传,只写「跟随默认设置」。
+ * `defaultLabel`:留空那一项另有说法时用(团队临时成员 = 跟随会话模型,和群聊设置里的临时 Agent 同一句)。
+ * 调用方都读焦点目录(appStore.modelsResp),目录状态从那里取;`namingCatalog` 见 ModelSelect(models 筛过时传筛之前的)。
+ */
+export function ProfileModelField({ models, value, onChange, label, disabled, field, followModelId, defaultLabel, namingCatalog, tagFor, autoOpen, onOpen }: {
+  models: ModelInfo[]; value: string; onChange: (id: string) => void; label: string; disabled?: boolean; field?: string; followModelId?: string | null
+  defaultLabel?: string; namingCatalog?: readonly NameableModel[]; tagFor?: (id: string) => ReactNode; autoOpen?: boolean; onOpen?: () => void
 }) {
   const { t } = useI18n()
-  const [query, setQuery] = useState('')
-  const [open, setOpen] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
   const id = useId()
-  const filtered = models.filter((m) => `${m.name} ${m.id}`.toLowerCase().includes(query.trim().toLowerCase()))
-  // 目录外的自定义 id 是支持的用法(下方「使用模型 ID」),不告警;只标一枚小签,免得像是目录名显示坏了(U-28a)。
-  const known = models.find((m) => m.id === value)
-  const custom = !!value && !known && models.length > 0
-  const choose = (model: string) => { onChange(model); setOpen(false); setQuery(''); trigger.current?.focus() }
+  const catalogStatus = useFocusCatalogStatus()
   return <div className="profile-model-field agent-field" data-profile-field={field}>
     <span id={`${id}-label`}>{label}</span>
-    <button ref={trigger} className="profile-model-trigger" disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} aria-expanded={open} aria-controls={`${id}-options`} onClick={() => setOpen(!open)}>
-      <span id={`${id}-value`}>{known?.name || value || t('agentProfile.default')}{custom && <small className="profile-model-custom">{t('agentProfile.customModelId')}</small>}</span><ChevronDown size={15} />
-    </button>
-    {open && <div className="profile-model-options" id={`${id}-options`} onKeyDown={(e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); trigger.current?.focus(); return }
-      moveOptionFocus(e)
-    }}>
-      <label className="profile-search"><Search size={14} /><input autoFocus={!isCoarsePointer()} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('agentProfile.searchModels')} aria-label={t('agentProfile.searchModels')} /></label>
-      <div className="profile-model-results">
-        <button aria-pressed={!value} onClick={() => choose('')}><span>{t('agentProfile.default')}</span>{!value && <Check size={14} />}</button>
-        {filtered.map((m) => <button key={`${m.source}-${m.id}`} aria-pressed={value === m.id} onClick={() => choose(m.id)}><span><strong>{m.name}</strong><small>{m.id}</small></span>{value === m.id && <Check size={14} />}</button>)}
-        {!filtered.length && <p className="agent-profile-muted">{t('agentProfile.noResults')}</p>}
-        {query.trim() && !filtered.length && <button onClick={() => choose(query.trim())}>{t('agentProfile.useModelId', { id: query.trim() })}</button>}
-      </div>
-    </div>}
+    <ModelSelect models={models} value={value} onChange={onChange} disabled={disabled} labelId={`${id}-label`} allowCustomId
+      buttonClassName="profile-model-trigger" cloudDefaultId={followModelId || undefined}
+      defaultLabel={defaultLabel ?? (followModelId ? t('agentProfile.followDefault') : t('agentProfile.default'))} catalogStatus={catalogStatus} namingCatalog={namingCatalog}
+      tagFor={tagFor} autoOpen={autoOpen} onOpen={onOpen}
+      footer={{ label: t('msel.manage'), onClick: () => useApp.getState().openSettings('model/m-display') }} />
   </div>
 }
 
@@ -89,15 +80,17 @@ export function approvalOptions(t: Translate, opts: { knownDefault?: boolean } =
     ...APPROVAL_MODE_ORDER.map((mode) => ({ value: mode, label: t(MODE_KEY[mode]) }))]
 }
 
-export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder }: {
-  label: string; value: string; onChange: (value: string) => void; rows?: number; maxLength?: number; hint?: string; placeholder?: string
+export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder, readOnly, required }: {
+  label: string; value: string; onChange: (value: string) => void; readOnly?: boolean; rows?: number; maxLength?: number; hint?: string; placeholder?: string
+  /** 标题旁写「必填」(创建页的工作指令);不进 label 文字,按 label 找字段的照旧 */
+  required?: boolean
 }) {
   const { t } = useI18n()
   const [preview, setPreview] = useState(false)
   const id = useId()
   return <div className="profile-text-editor">
-    <div className="profile-editor-heading"><label htmlFor={id}>{label}</label><button type="button" className="profile-text-action" aria-pressed={preview} onClick={() => setPreview(!preview)}>{t(preview ? 'agentProfile.edit' : 'agentProfile.preview')}</button></div>
-    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} />}
+    <div className="profile-editor-heading"><span className="profile-editor-label"><label htmlFor={id}>{label}</label>{required && <small className="profile-editor-required">{t('agentProfile.required')}</small>}</span><button type="button" className="profile-text-action" aria-pressed={preview} onClick={() => setPreview(!preview)}>{t(preview ? 'agentProfile.edit' : 'agentProfile.preview')}</button></div>
+    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea readOnly={readOnly} id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} required={required} aria-required={required || undefined} />}
     <small className="profile-editor-hint">{hint}<span>{t('agentProfile.characters', { count: value.length })}</span></small>
   </div>
 }

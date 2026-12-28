@@ -9,6 +9,7 @@ import { fmtCalDateL } from '@amadeus/lib/calDateFmt'
 import { pageKey } from '@amadeus-shared/links'
 import { fuzzyScore } from '../../lib/fuzzy'
 import { usePageStore } from '../../store/pageStore'
+import { LeftoverText } from './LeftoverText'
 import { registerPropertyType, type PropCellProps } from './propertyTypes'
 import { OverlayAt } from '../../lib/clampMenu'
 import { dbIcon } from './databaseIcons'
@@ -129,7 +130,7 @@ function CalendarDateCell({ value, onChange }: PropCellProps) {
   return (
     <>
       <button ref={trigger} className="amx-db-cellbtn" onClick={open}>
-        {cur ? <span className="amx-cal-chip">{fmtCalDateL(cur)}</span> : <span className="amx-db-blank">{t('dbbuiltins.empty')}</span>}
+        {cur ? <span className="amx-cal-chip">{fmtCalDateL(cur)}</span> : raw ? <LeftoverText text={raw} type={t('dbbuiltins.type.calendarDate')} /> : <span className="amx-db-blank">{t('dbbuiltins.empty')}</span>}
       </button>
       {pos && (
         <div className="amx-db-popwrap" onMouseDown={close} onKeyDown={(event) => {
@@ -140,7 +141,7 @@ function CalendarDateCell({ value, onChange }: PropCellProps) {
         }}>
           <OverlayAt className="amx-db-pop amx-cal-pop" x={pos.x} y={pos.y} anchorTop={pos.anchorTop} onMouseDown={(e) => e.stopPropagation()}>
             <CalDateFields value={raw} onChange={onChange} autoFocus />
-            {cur && (
+            {raw && (
               <button className="amx-db-opt amx-db-opt-clear" onClick={() => onChange(undefined)}>{t('dbbuiltins.clear')}</button>
             )}
           </OverlayAt>
@@ -171,6 +172,7 @@ function RelationCell({ value, onChange }: PropCellProps) {
             className="amx-db-wikilink"
             onClick={() => { if (!openAppRefInner(inner)) usePageStore.getState().openWikiLink(inner.split('|')[0].trim().replace(/\.md$/i, '')) }}
             title={inner}
+            data-hover-wiki={/^(?:app|window):\/\//i.test(inner) ? undefined : inner.split('|')[0].split('#')[0].trim() || undefined}
           >
             {label}
           </button>

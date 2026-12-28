@@ -17,6 +17,16 @@ describe('deviceStatus —— K7 §3.2 表 + R-10', () => {
     expect(deviceStatus(live('starting'), { ok: true }, null, T0)).toBe('starting')
   })
 
+  it('a successful probe updates the observed starting report, while a later restart wins', () => {
+    const row = { ...live('starting'), capsAt: 'rev-a' }
+    const probe = { ok: true as const, observedCapsAt: 'rev-a' }
+    expect(deviceStatus(row, probe)).toBe('ready')
+    expect(deviceStatus(live('starting'), { ok: true, observedCapsAt: null })).toBe('starting')
+    expect(deviceStatus({ ...row, capsAt: 'rev-b' }, probe)).toBe('starting')
+    expect(deviceStatus(row, fail(503, 'ENGINE_NOT_READY'))).toBe('starting')
+    expect(deviceStatus({ ...row, online: false }, probe)).toBe('offline')
+  })
+
   it('capsLive=false 时 caps 不算数:报过 stopped 也当未知,交给探针', () => {
     const stale: RosterUnit = online({ capsLive: false, caps: { engine: 'stopped' } })
     expect(deviceStatus(stale, null, null, T0)).toBe('checking')

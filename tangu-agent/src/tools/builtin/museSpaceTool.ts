@@ -80,7 +80,7 @@ async function layoutText(s: MuseSpaceState, ctx: ToolContext): Promise<string> 
     ...(s.problems.length ? { problems: s.problems.map((p) => p.message) } : {}),
     ...(s.placementUnknown ? { note: 'The user\'s arrangement cannot be read right now, so proposals are paused.' } : {}),
     // live 首跑(11-08):读到那句话是空的也不写。回执就在它眼前,点一句比只靠简报里的规矩管用
-    ...(!doc?.hero && !used.hero ? { hint: `Your message is empty: write one line now with update { expectedRev: ${doc?.rev ?? 0}, hero }.` } : {}),
+    ...(!doc?.hero && !used.hero ? { hint: `Your message is empty: write one line now with update { expectedRev: ${doc?.rev ?? 0}, hero }. Before moving on, call muse_space with action "update" and only that revision and one factual hero line based on what you know. A journal entry does not fill this message. Check the update result.` } : {}),
   };
   return JSON.stringify(out);
 }

@@ -12,10 +12,11 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import { IPC } from '@amadeus-shared/ipc'
 import type { VaultFace } from './amadeus/ipc'
-import { newPairStore, startUnitWeb, VAULT_RPC_ALLOW, VAULT_RPC_LOCAL_ONLY, engineRouteAccess, engineTarget, normalizeEnginePath, type PairStore, type PairedDevice, type UnitWebDeps, startClipEntrance } from './unitWeb'
+import { finishDoorbellApproval, newPairStore, startUnitWeb, VAULT_RPC_ALLOW, VAULT_RPC_LOCAL_ONLY, engineRouteAccess, engineTarget, normalizeEnginePath, type PairStore, type PairedDevice, type UnitWebDeps, startClipEntrance } from './unitWeb'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
 import { PRODUCT } from './product'
 import { signProxyCaller, type ProxyCaller, type UnitCaller } from './unitCaller'
@@ -85,7 +86,7 @@ async function boot(distDir: string | null = null, vaultRoot?: string, p2pAnswer
     root: () => vaultRoot || null,
   }
   const deps: UnitWebDeps = {
-    getEngine: () => ({ url: engine.url, token: 'ENGINE_TOKEN', remoteMark: 'REMOTE_MARK' }),
+    getEngine: () => ({ url: engine.url, token: 'ENGINE_TOKEN', remoteMark: 'REMOTE_MARK', signShoot: (id) => `signed:${id}` }),
     confirmPair: () => new Promise<boolean>((r) => { approveFn = r }),
     pairedDevices: { list: () => paired, add: async (d) => { paired.push(d) } },
     readPlugins: async () => [{ id: 'demo' }],
@@ -217,6 +218,23 @@ describe('unitWeb', () => {
       const dp = await (await fetch(`${b.base}/unit/pair/poll?id=${d1.requestId}`)).json() as any
       expect(dp.status).toBe('denied')
     } finally { b.close() }
+  })
+
+  it('distinguishes a late approval and host startup failure from a user refusal', async () => {
+    for (const result of ['expired', 'unavailable'] as const) {
+      let starts = 0
+      const b = await boot(null, undefined, undefined, {
+        confirmPair: async ({ expires }) => finishDoorbellApproval(result === 'expired' ? Date.now() + 9000 : expires, async () => { starts++; return false }),
+      })
+      try {
+        const req = await (await fetch(`${b.base}/unit/pair/request`, { method: 'POST', body: '{}' })).json() as any
+        await tick()
+        const poll = await (await fetch(`${b.base}/unit/pair/poll?id=${req.requestId}`)).json()
+        expect(starts).toBe(result === 'expired' ? 0 : 1)
+        expect(poll).toEqual(result === 'expired' ? { status: 'expired' } : { status: 'expired', code: 'PAIR_START_FAILED' })
+        expect(b.paired).toHaveLength(0)
+      } finally { b.close() }
+    }
   })
 
   it('互联关着时的门铃:只开配对流、只认 Clip 的 Origin;门铃收下的请求在打开互联后由正式服务交出令牌', async () => {
@@ -644,11 +662,13 @@ describe('unitWeb', () => {
       'GET /agent/special/config', // 渲染层的鉴权探针(AUTH_PROBE_PATH),拒了设备页连接判定会走样
     ]) expect(access(k), k).toBe('allow')
     for (const k of [
-      'POST /agent/plugins/install', 'PUT /agent/engines/:id', 'PUT /agent/channels/:kind/config', 'POST /agent/channels/:kind/connect',
+      'GET /agent/plugins/:id/runtime', 'POST /agent/plugins/install', 'PUT /agent/engines/:id', 'PUT /agent/channels/:kind/config', 'POST /agent/channels/:kind/connect',
       'POST /agent/wechat/login/start', 'PUT /agent/approval-rules', 'PUT /agent/hooks', 'PUT /agent/websearch', 'POST /agent/providers/fetch-models',
+      'GET /agent/persona-migration', 'POST /agent/persona-migration',
       'PUT /agent/models/overrides', 'POST /agent/agents', 'PATCH /agent/agents/:slug', 'PUT /agent/agents/:slug/memory',
       'POST /agent/agents/:slug/memory/entries', 'POST /agent/agents/:slug/harness/rollback', 'PUT /agent/project-context/doc',
       'POST /agent/skills/catalog/import', 'POST /agent/skills/upload', 'POST /agent/sessions/:id/checkpoints/restore',
+      'GET /agent/special/muse/runtime', 'POST /agent/sessions/usage-matches',
       'POST /agent/workspace/delete', 'POST /agent/sync', 'POST /agent/special/config', 'POST /agent/special/muse/triggers',
       'POST /agent/special/automation/triggers/:id/fire', 'POST /agent/special/automation/kick',
       'POST /agent/special/schedule/:slug/entries', 'POST /agent/special/muse/todos/inject', 'PUT /agent/sessions/:id/config',
@@ -701,6 +721,85 @@ describe('unitWeb', () => {
       r.end()
     })
 
+  const rawBytes = (base: string, method: string, path: string, headers: Record<string, string>): Promise<{ status: number; body: Buffer; headers: http.IncomingHttpHeaders }> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(base)
+      const r = http.request({ host: u.hostname, port: u.port, method, path, headers }, (resp) => {
+        const chunks: Buffer[] = []
+        resp.on('data', (c: Buffer) => chunks.push(c))
+        resp.on('end', () => resolve({ status: resp.statusCode || 0, body: Buffer.concat(chunks), headers: resp.headers }))
+      })
+      r.on('error', reject)
+      r.end()
+    })
+
+  it('直连静态文本按 Accept-Encoding gzip 流式响应,不带协商头仍返回原文', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'unitweb-gzip-'))
+    await mkdir(join(dist, 'assets'))
+    const source = 'const repeated = "static text";\n'.repeat(4096)
+    await writeFile(join(dist, 'assets', 'app.js'), source)
+    const b = await boot(dist)
+    try {
+      const compressed = await rawBytes(b.base, 'GET', '/assets/app.js', { 'Accept-Encoding': 'gzip' })
+      expect(compressed.status).toBe(200)
+      expect(compressed.headers['content-encoding']).toBe('gzip')
+      expect(compressed.headers.vary).toBe('Accept-Encoding')
+      expect(compressed.body.length).toBeLessThan(Buffer.byteLength(source))
+      expect(gunzipSync(compressed.body)).toEqual(Buffer.from(source))
+
+      const plain = await rawBytes(b.base, 'GET', '/assets/app.js', {})
+      expect(plain.headers['content-encoding']).toBeUndefined()
+      expect(plain.headers.vary).toBe('Accept-Encoding')
+      expect(plain.body).toEqual(Buffer.from(source))
+
+      const relayed = await rawBytes(b.base, 'GET', '/assets/app.js', { 'Accept-Encoding': 'gzip', 'x-unit-internal': b.handle.internalSecret })
+      expect(relayed.headers['content-encoding']).toBeUndefined()
+
+      const ranged = await rawBytes(b.base, 'GET', '/assets/app.js', { Range: 'bytes=0-3', 'Accept-Encoding': 'gzip' })
+      expect(ranged.headers['content-encoding']).toBeUndefined()
+      expect(ranged.body).toEqual(Buffer.from(source))
+
+      const head = await rawBytes(b.base, 'HEAD', '/assets/app.js', { 'Accept-Encoding': 'gzip' })
+      expect(head.headers['content-encoding']).toBeUndefined()
+      expect(head.headers['content-length']).toBe(String(Buffer.byteLength(source)))
+      expect(head.body).toHaveLength(0)
+    } finally { b.close() }
+  })
+
+  it('直连插件清单按内容哈希返回 ETag,命中 If-None-Match 返回空 304,内容变化生成新 ETag', async () => {
+    let plugins: unknown[] = [{ id: 'demo' }]
+    const b = await boot(null, undefined, undefined, { readPlugins: async () => plugins })
+    try {
+      const token = await pairUp(b)
+      const first = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' })
+      expect(first.status).toBe(200)
+      expect(first.headers.etag).toMatch(/^"[0-9a-f]{64}"$/)
+      expect(first.headers['content-encoding']).toBe('gzip')
+      expect(JSON.parse(gunzipSync(first.body).toString())).toEqual({ appVersion: '9.9.9', plugins: [{ id: 'demo' }] })
+
+      const hit = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip', 'If-None-Match': first.headers.etag! })
+      expect(hit.status).toBe(304)
+      expect(hit.body).toHaveLength(0)
+      expect(hit.headers.etag).toBe(first.headers.etag)
+
+      for (const condition of [`W/${first.headers.etag!}`, '*']) {
+        const weakOrWildcard = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'If-None-Match': condition })
+        expect(weakOrWildcard.status).toBe(304)
+        expect(weakOrWildcard.body).toHaveLength(0)
+      }
+
+      plugins = [{ id: 'changed' }]
+      const changed = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip', 'If-None-Match': first.headers.etag! })
+      expect(changed.status).toBe(200)
+      expect(changed.headers.etag).not.toBe(first.headers.etag)
+      expect(JSON.parse(gunzipSync(changed.body).toString())).toEqual({ appVersion: '9.9.9', plugins: [{ id: 'changed' }] })
+
+      const relayed = await rawBytes(b.base, 'GET', '/unit/plugins', { 'x-unit-internal': b.handle.internalSecret, 'Accept-Encoding': 'gzip' })
+      expect(relayed.headers.etag).toBeUndefined()
+      expect(relayed.headers['content-encoding']).toBeUndefined()
+    } finally { b.close() }
+  })
+
   it('default-deny:危险路由 / 未知路由 403 LOCAL_ONLY 且到不了引擎;歧义路径 400;放行的路径以规整形态转发、query 不动', async () => {
     const b = await boot()
     try {
@@ -734,6 +833,25 @@ describe('unitWeb', () => {
       expect(b.engine.seen.at(-1)!.path).toBe('/agent/Sessions?limit=5&q=a%2Fb') // 判的与转的是同一串;query 原样
       const head = await raw(b.base, 'HEAD', '/engine/agent/sessions', h)
       expect(head.status).toBe(200)
+    } finally { b.close() }
+  })
+
+  it('开拍凭证:只给隧道和 P2P 来的开拍请求签,局域网不签;入站带来的不透传', async () => {
+    const b = await boot(null, undefined, undefined, { remoteAccess: { ...fakeGate({ enabled: true }).gate, gateEngine: () => ({ ok: true }) } })
+    try {
+      const HEADER = 'x-forsion-shoot-permit', shoot = '/engine/agent/video-tickets/vt_0123456789abcdef0123/shoot'
+      const lan = { Authorization: `Bearer ${await pairUp(b)}` }, tunnel = { 'x-unit-internal': b.handle.internalSecret }, p2p = { 'x-unit-p2p': b.handle.p2pSecret }
+      const permitOf = async (path: string, headers: Record<string, string>, method = 'POST') => {
+        const before = b.engine.seen.length
+        const r = await fetch(b.base + path, { method, headers: { [HEADER]: 'forged', ...headers }, ...(method === 'POST' ? { body: '{}' } : {}) })
+        expect([b.engine.seen.length - before, r.status], await r.text()).toEqual([1, 200])
+        return b.engine.seen.at(-1)!.headers[HEADER]
+      }
+      expect(await permitOf(shoot, tunnel)).toBe('signed:vt_0123456789abcdef0123')
+      expect(await permitOf(`${shoot}/?x=1`, p2p)).toBe('signed:vt_0123456789abcdef0123')
+      expect(await permitOf(shoot, lan)).toBeUndefined()
+      expect(await permitOf(shoot.replace('/shoot', '/quote'), tunnel)).toBeUndefined()
+      expect(await permitOf('/engine/agent/sessions', tunnel, 'GET')).toBeUndefined()
     } finally { b.close() }
   })
 

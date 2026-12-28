@@ -6,7 +6,19 @@
  *  - 截图:发送时并进这条消息的图片附件(同「引用窗口」的截图)—— 磁贴上只放图标,截图只给模型。
  * 找落点、送事件的那一半在宿主:builtins/elementPickDelivery.ts。
  */
+import type { Mark } from '../../components/InlineFiles'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
+
+// A local file uses its known host path. For a service the selected same-origin
+// document can be a nested route. Never include query, fragment or credentials.
+export function pickedPage(work: { path?: string; url: string }, selected: string): string | null {
+  if (work.path) return work.path
+  try {
+    const url = new URL(selected)
+    if (url.origin !== new URL(work.url).origin || !/^https?:$/.test(url.protocol)) return null
+    return url.origin + url.pathname
+  } catch { return null }
+}
 
 export interface ElementPick {
   /** 草稿里认这张磁贴用(删 / React key) */
@@ -19,6 +31,9 @@ export interface ElementPick {
   text: string
   /** 元素截图;截不到就只发文字 */
   image: Attachment | null
+  note?: string
+  revision?: number
+  canvas?: { message(offset: number): string; marks: Mark[]; copy: Attachment | null; w: number; h: number }
 }
 
 /** 宿主(内置浏览器)→ 输入卡的事件与输入卡身上的标记。宿主侧 builtins/elementPickDelivery.ts 写同样的字面值
@@ -42,23 +57,30 @@ export function selectorTail(selector: string): string {
 }
 
 /** 模型读的那一段(英文,同其它给模型读的文字)。 */
-export function formatElementBlock(pick: Pick<ElementPick, 'url' | 'selector' | 'text' | 'image' | 'title'>): string {
+export function formatElementBlock(pick: Pick<ElementPick, 'url' | 'selector' | 'text' | 'image' | 'title' | 'note' | 'canvas' | 'revision'>, offset = 0): string {
+  if (pick.canvas) return pick.canvas.message(offset)
   const lines = ['[Web element picked in the built-in browser]', `URL: ${pick.url}`]
+  if (pick.revision) lines.push('File modified: ' + new Date(pick.revision).toISOString())
   if (pick.title) lines.push(`Page title: ${pick.title}`)
   lines.push(`Selector: ${pick.selector}`)
   lines.push(pick.text ? `Text: ${JSON.stringify(pick.text)}` : 'Text: (none)')
   if (pick.image) lines.push('Screenshot of the element is attached.')
+  if (pick.note?.trim()) lines.push(pick.note.trim())
   return lines.join('\n')
 }
 
 /** 发出的正文:你写的(含粘贴块)在前,每个元素一段接在后面。 */
-export function composeElements(body: string, elements: readonly ElementPick[]): string {
-  return [body, ...elements.map(formatElementBlock)].filter(Boolean).join('\n\n')
+export function composeElements(body: string, elements: readonly ElementPick[], offset = 0): string {
+  return [body, ...elements.map(el => {
+    const block = formatElementBlock(el, offset)
+    offset += Number(!!el.image) + Number(!!el.canvas?.copy)
+    return block
+  })].filter(Boolean).join('\n\n')
 }
 
 /** 随这条消息发的元素截图(按挂上的顺序)。 */
 export function elementImages(elements: readonly ElementPick[]): Attachment[] {
-  return elements.flatMap((e) => (e.image ? [e.image] : []))
+  return elements.flatMap((e) => (e.image ? e.canvas?.copy ? [e.image, e.canvas.copy] : [e.image] : []))
 }
 
 /** 输入卡获得焦点时盖上的时刻(毫秒):屏上同时有几张时,宿主那边挑最近用过的那张(builtins/elementPickDelivery.ts)。 */

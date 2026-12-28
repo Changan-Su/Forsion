@@ -56,3 +56,14 @@ it('sends no message body for unchanged browser history and returns newly commit
   expect((await changed.json()).messages.map((m: { id: string }) => m.id)).toEqual(['m1', 'm2']);
   expect((await history('other', etag!)).status).toBe(404);
 });
+
+it('projects only the final segment and refreshes a known page on late commit', async () => {
+  await query("INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('end-id','s','assistant','text',90001)");
+  const read = async (suffix: string) => (await fetch(base + '/agent/sessions/s/messages?limit=3' + suffix, { headers: { Authorization: 'Bearer x' } })).json();
+  const before = await read('&view=page');
+  const delivery = { v: 1, finalMessageId: 'end-id', stopReason: 'normal', items: [], evidence: [] };
+  await query("INSERT INTO agent_runs (id, session_id, user_id, status, input, result) VALUES ('delivery-test','s','u','done','{}',?)", [JSON.stringify({ delivery })]);
+  const page = await read('&view=page&known=' + encodeURIComponent(JSON.stringify(before.page.versions)));
+  expect(page.messages.find((m: any) => m.id === 'end-id')?.delivery).toEqual(delivery);
+  expect((await read('')).messages.filter((m: any) => m.delivery)).toHaveLength(1);
+});

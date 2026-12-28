@@ -16,8 +16,9 @@ const run = (src: string, names: Record<string, UIValue> = {}, inputs: Record<st
 describe('Intelligent UI v2 gallery', () => {
   it('every gallery document validates and shows no failed value at its initial values', () => {
     for (const [name, doc] of Object.entries(gallery)) {
-      const parsed = validateUIDocument(doc)
-      expect(parsed.version, name).toBe(2)
+      // layers 是给回放台架截分层结构图的 v1 文档,要报了能力才收
+      const parsed = validateUIDocument(doc, { layers: true })
+      expect(parsed.version, name).toBe(name === 'layers' ? 1 : 2)
       expect(uiDocumentIssues(parsed, 'zh'), name).toEqual([])
       expect(uiDocumentIssues(parsed, 'en'), name).toEqual([])
     }
@@ -68,7 +69,8 @@ describe('Intelligent UI skill examples', () => {
     const skill = readFileSync(new URL('../../skills/intelligent-ui/SKILL.md', import.meta.url), 'utf8')
     const examples = [...skill.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]))
     expect(examples.length).toBeGreaterThanOrEqual(2)
-    for (const doc of examples) expect(uiDocumentIssues(validateUIDocument(doc), 'zh')).toEqual([])
+    // 数据视图的示例(#1088)要 data 开关,与报了 intelligent-ui-data.v1 的客户端同口径
+    for (const doc of examples) expect(uiDocumentIssues(validateUIDocument(doc, { data: true }), 'zh')).toEqual([])
     expect(examples).toContainEqual(gallery.loan)
   })
 })

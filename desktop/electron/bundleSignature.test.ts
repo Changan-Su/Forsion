@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { verifyBundleSignature, SIGNATURE_FILE, canonicalFiles } from './bundleSignature'
+import { verifyBundleSignature, SIGNATURE_FILE, canonicalFiles, isDeferredFile } from './bundleSignature'
+import { normalizeAssetPath } from '../shared/pluginAssetPath'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
 let dir: string
@@ -84,6 +85,23 @@ describe('verifyBundleSignature 文件数上限', () => {
     expect(capped.ok).toBe(false)
     if (!capped.ok) expect(capped.reason).toContain('lists 5004 files')
     expect(await verifyBundleSignature(dir, key.publicKeyPem, ['manifest.json'], 10_000)).toMatchObject({ ok: true })
+  })
+})
+
+describe('延后验的分类(isDeferredFile)', () => {
+  it('= 资产协议能送出的路径(同一个判定);不规范的 assets 路径不算', () => {
+    for (const rel of ['assets/engine.js', 'assets/fonts/a.woff2', 'Assets/x.js', 'assets/.hidden', 'assets', 'dist/assets/x.js', 'assets/../main.js', 'main.js', 'manifest.json']) {
+      expect(isDeferredFile(rel), rel).toBe(normalizeAssetPath(rel) === rel)
+    }
+    expect(isDeferredFile('assets/engine.js')).toBe(true)
+    expect(isDeferredFile('Assets/x.js')).toBe(false)
+  })
+
+  it('带主进程半身的包照旧全量:assets/ 下的分块改了一个字节,verifyBundleSignature 就拒', async () => {
+    await write('assets/engine.js', 'export const engine = 1')
+    await signDir(dir, key.privateKey)
+    await write('assets/engine.js', 'export const engine = 2')
+    expect(await verifyBundleSignature(dir, key.publicKeyPem, ['dist/desktop.mjs', 'manifest.json'])).toMatchObject({ ok: false, reason: 'assets/engine.js does not match its signed hash' })
   })
 })
 

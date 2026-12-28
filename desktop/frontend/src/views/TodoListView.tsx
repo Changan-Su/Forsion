@@ -20,7 +20,8 @@
  *  · 新建框可选落到哪张表(≥ 2 张可写表才出现);点开的浮卡贴着标题文字,不按整行算(整行算右边永远放不下)。
  *  · 拖一行到「今天 / 明天 / 未排期」组头 = 改日期,只换日子不换钟点,带撤销;键盘 N / ↑↓ / 空格 / 回车。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { WidgetSession } from './widgetSession'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
 import { Check, ChevronRight, Clock, ExternalLink, FileText, List, Plus } from 'lucide-react'
@@ -40,6 +41,8 @@ import { useStableCalendarColors } from '../amadeus/store/calendarColors'
 import { EventCard, type Anchor, type CardTarget } from './calendar/EventCard'
 import { rescheduleCalendarRow, rescheduleNoteTask } from './calendar/eventActions'
 import { todoDueMeta } from './calendar/todoMeta'
+import { readTodoParams, type TodoParams } from './calendar/todoParams'
+export { readTodoParams, type TodoParams } from './calendar/todoParams'
 import { BUCKET_LABEL, COLLAPSED_BY_DEFAULT, ORDER, VIEWS, bucketOf, dropDay, inView, moveToDay, sortTimeOf, type TodoBucket, type TodoView } from './calendar/todoGroups'
 import { dragGrab, landWhenMoved, releasePoint, zoomOf, type LandPoint, type Leaf } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
@@ -88,32 +91,6 @@ const WIDE_MIN = 480
 /** 正文任务拖动的私有载荷:日历不认它(日历只收多维表行),只在本视图的分组头之间用。 */
 const MD_DRAG_MIME = 'application/x-forsion-todo-md'
 
-export interface TodoParams {
-  /** 只看这一个来源库(vault 相对 .db 路径);缺省 = 全部。 */
-  db?: string
-  /** 数据源:多维表行 / 笔记正文任务 / 全部(缺省)。 */
-  src: 'db' | 'md' | 'all'
-  /** 住在日历右栏(calendar-side)里:N 聚焦快速添加、拖进日历排时段。 */
-  side?: boolean
-  /** 顶栏筛选:今天 / 计划 / 全部(缺省)。 */
-  view: TodoView
-}
-
-/** params 读端 —— **只许有这一个**。
- *  Dashboard 卡片(dashboardViewCard)只落标量且一律 `String(v)`,所以到这里的值可能是
- *  `'true'` 这种字符串;侧栏/主区 openView 传的则是原类型。两侧都得能吃。 */
-export function readTodoParams(p?: Record<string, unknown>): TodoParams {
-  const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
-  const src = str(p?.src)
-  const view = str(p?.view)
-  return {
-    db: str(p?.db) || undefined,
-    src: src === 'db' || src === 'md' ? src : 'all',
-    side: p?.side === true || p?.side === 'true',
-    view: (VIEWS as string[]).includes(view) ? view as TodoView : 'all',
-  }
-}
-
 /** 列表里的一行 —— 多维表行与正文任务合流后的统一形态。 */
 interface Row {
   key: string
@@ -156,6 +133,7 @@ function useWide(ref: RefObject<HTMLElement | null>): boolean {
 
 export function TodoListView({ params, leaf }: { params?: Record<string, unknown>; leaf?: Leaf } = {}) {
   const opts = readTodoParams(params)
+  const cardSession = useContext(WidgetSession)
   const { t } = useI18n()
   const members = useCalendarMembers()
   const mdMarks = useMdMarks()
@@ -172,14 +150,14 @@ export function TodoListView({ params, leaf }: { params?: Record<string, unknown
   useEffect(() => { setViewState(opts.view) }, [opts.view])
   useEffect(() => {
     setListState((l) => (l.db === opts.db && l.src === opts.src ? l : { db: opts.db, src: opts.src }))
-    setAddTo(null)
-  }, [opts.db, opts.src])
-  const setList = (l: { db?: string; src: TodoParams['src'] }): void => { setListState(l); setAddTo(null); leaf?.setParams({ db: l.db ?? '', src: l.src }) }
+    if (!cardSession?.draft) setAddTo(null)
+  }, [opts.db, opts.src, cardSession])
+  const setList = (l: { db?: string; src: TodoParams['src'] }): void => { setListState(l); if (!cardSession?.draft) setAddTo(null); leaf?.setParams({ db: l.db ?? '', src: l.src }) }
 
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set([...COLLAPSED_BY_DEFAULT, DONE_KEY]))
   const [card, setCard] = useState<{ dbPath: string; rowId: string; at: Anchor } | null>(null)
-  const [draft, setDraft] = useState('')
-  const [addTo, setAddTo] = useState<string | null>(null)
+  const [draft, setDraft] = useState(() => cardSession?.draft ?? '')
+  const [addTo, setAddTo] = useState<string | null>(() => cardSession?.destination ?? null)
   const [dropAt, setDropAt] = useState<TodoBucket | null>(null)
   const dragRow = useRef<Row | null>(null)
   /** 拖起时指针在行里的位置:换组之后那一行从松手处滑进新组(LCL land),不是在新位置凭空出现。 */
@@ -287,9 +265,16 @@ export function TodoListView({ params, leaf }: { params?: Record<string, unknown
   // 缺省:手选的 > 当前筛到的那张 > 左栏标星的默认日历 > 第一张。
   const addTargets = useMemo(() => sources.filter((m) => !m.db.readonly && !m.db.isNoteView), [sources])
   const addTarget = useMemo(() => {
+    if (cardSession && draft && addTo) return addTargets.find(m => m.db.path === addTo)
     const def = defaultDbPath(vault, byVault)
     return addTargets.find((m) => m.db.path === addTo) ?? addTargets.find((m) => m.db.path === list.db) ?? addTargets.find((m) => m.db.path === def) ?? addTargets[0]
-  }, [addTargets, addTo, list.db, vault, byVault])
+  }, [addTargets, addTo, list.db, vault, byVault, cardSession, draft])
+  useLayoutEffect(() => {
+    if (!cardSession) return
+    cardSession.draft = draft
+    cardSession.destination = draft ? addTo ?? addTarget?.db.path ?? null : null
+    if (draft && !addTo && addTarget) setAddTo(addTarget.db.path)
+  }, [cardSession, draft, addTo, addTarget])
   // 打字时就认日期:认出来的写在输入框下面(连同会加到哪张表);没认出 = 今天(原来的缺省)。
   const parsed = useMemo(() => (draft.trim() ? parseQuickAdd(draft) : null), [draft])
   const submitDraft = (): void => {

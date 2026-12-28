@@ -1,0 +1,237 @@
+import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
+import { miniResizeShape } from './miniResizeShape'
+import { resizeFromEdge, type Rect } from './windowGeometry'
+
+const WAIT_MS = 500
+const COVER_WAIT_MS = 250
+const COVER_HOLD_MS = 48
+const same = (a: Rect, b: Rect) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
+const originMoves = (a: Rect, b: Rect): boolean => a.x !== b.x || a.y !== b.y
+
+type RectSize = Pick<Rect, 'width' | 'height'>
+const contains = (outer: Rect, inner: Rect): boolean =>
+  outer.x <= inner.x && outer.y <= inner.y &&
+  outer.x + outer.width >= inner.x + inner.width && outer.y + outer.height >= inner.y + inner.height
+
+/** The farthest valid rect contains every rect for this grip. North and west
+ * grips share the opposite anchor by offsetting the card within that surface. */
+export function miniFreeResizeEnvelope(start: Rect, edge: string, min: RectSize, max: RectSize, workArea: Rect): Rect | undefined {
+  const dx = edge.includes('w') ? -max.width : edge.includes('e') ? max.width : 0
+  const dy = edge.includes('n') ? -max.height : edge.includes('s') ? max.height : 0
+  const envelope = resizeFromEdge(start, edge, dx, dy, min, max, workArea)
+  if (contains(workArea, envelope) && contains(envelope, start)) return envelope
+}
+
+// A fractional-DPI HWND can round its content rect out by one DIP. All
+// logical rectangles must still fit inside it and stay at their screen anchors.
+const coversRoundedEnvelope = (actual: Rect, envelope: Rect): boolean =>
+  contains(actual, envelope) && envelope.x - actual.x <= 1 && envelope.y - actual.y <= 1 &&
+  actual.x + actual.width - envelope.x - envelope.width <= 1 &&
+  actual.y + actual.height - envelope.y - envelope.height <= 1
+
+const relative = (rect: Rect, origin: Rect): Rect => ({ ...rect, x: rect.x - origin.x, y: rect.y - origin.y })
+
+interface FreeResizeSurface {
+  setBounds(rect: Rect): Rect | undefined
+  setShape(rects: Rect[]): void
+  send(layout: MiniFreeResizeLayout): void
+  finished(rect: Rect, radius: number): void
+  cover?(rect: Rect, backing: Rect, radius: number, signal: AbortSignal): Promise<(() => void) | undefined>
+}
+
+interface Gesture {
+  start: Rect
+  envelope: Rect
+  requested: Rect
+  painted: Rect
+  radius: number
+  anchorRight: boolean
+  anchorBottom: boolean
+  backing?: Rect
+  cover?: () => void
+  coverAttempt?: AbortController
+  coverHold?: ReturnType<typeof setTimeout>
+  compactPaint?: number
+  released: boolean
+  pending?: { id: number; rect: Rect }
+}
+
+export function createMiniFreeResize(surface: FreeResizeSurface) {
+  let gesture: Gesture | undefined
+  let sequence = 0
+  let deadline: ReturnType<typeof setTimeout> | undefined
+
+  const setShape = (rect: Rect, origin: Rect, radius: number): void => {
+    const { x, y } = relative(rect, origin)
+    const rounded = miniResizeShape(rect.width, rect.height, radius)
+    surface.setShape(rounded.length
+      ? rounded.map(row => ({ ...row, x: row.x + x, y: row.y + y }))
+      : [{ x, y, width: rect.width, height: rect.height }])
+  }
+  const dropCover = (current: Gesture): void => {
+    current.coverAttempt?.abort()
+    current.coverAttempt = undefined
+    current.cover?.()
+    current.cover = undefined
+    clearTimeout(current.coverHold)
+    current.coverHold = undefined
+  }
+  const end = (current: Gesture): void => {
+    gesture = undefined
+    clearTimeout(deadline)
+    dropCover(current)
+  }
+  const arm = (callback: () => void): void => {
+    clearTimeout(deadline)
+    deadline = setTimeout(callback, WAIT_MS)
+    deadline.unref?.()
+  }
+  const holdPaint = (current: Gesture, callback: () => void): void => {
+    current.coverHold = setTimeout(() => {
+      current.coverHold = undefined
+      if (gesture === current) callback()
+    }, COVER_HOLD_MS)
+    current.coverHold.unref?.()
+  }
+  const compact = (current: Gesture, keepCover: boolean): void => {
+    clearTimeout(deadline)
+    current.released = true
+    current.pending = undefined
+    if (!keepCover || !same(current.requested, current.painted)) dropCover(current)
+    const actual = surface.setBounds(current.requested)
+    if (!actual) { end(current); return }
+    setShape(actual, actual, current.radius)
+    const id = ++sequence
+    if (keepCover && current.cover) {
+      current.compactPaint = id
+      current.requested = actual
+      arm(() => end(current))
+    } else end(current)
+    const layout: MiniFreeResizeLayout = { id, rect: null }
+    if (current.compactPaint !== undefined) layout.viewport = { width: actual.width, height: actual.height }
+    surface.send(layout)
+    surface.finished(actual, current.radius)
+  }
+  const finish = (): void => {
+    const current = gesture
+    if (!current) return
+    if (current.compactPaint) end(current)
+    else compact(current, false)
+  }
+  const takeCover = (current: Gesture, rect: Rect, origin: Rect, next: () => void): void => {
+    if (!surface.cover) { next(); return }
+    const attempt = new AbortController()
+    current.coverAttempt = attempt
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => { attempt.abort(); resolve(undefined) }, COVER_WAIT_MS)
+      timer.unref?.()
+    })
+    const showing = surface.cover(rect, origin, current.radius, attempt.signal).catch(() => undefined)
+    void Promise.race([showing, timedOut]).then(cover => {
+      clearTimeout(timer)
+      if (gesture !== current || current.coverAttempt !== attempt) { cover?.(); return }
+      current.coverAttempt = undefined
+      current.cover = cover
+      next()
+    })
+  }
+  const askToPaint = (current: Gesture, rect: Rect, origin: Rect): void => {
+    const id = ++sequence
+    current.pending = { id, rect }
+    arm(() => compact(current, current.released))
+    const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
+    if (current.anchorRight) layout.right = origin.x + origin.width - rect.x - rect.width
+    if (current.anchorBottom) layout.bottom = origin.y + origin.height - rect.y - rect.height
+    if (current.cover && current.backing) layout.viewport = { width: origin.width, height: origin.height }
+    surface.send(layout)
+  }
+  const next = (current: Gesture): void => {
+    const backing = current.backing
+    if (current.pending || current.coverAttempt || current.coverHold || current.compactPaint || !backing) return
+    if (!same(current.requested, current.painted)) {
+      askToPaint(current, current.requested, backing)
+    } else if (current.released) {
+      if (originMoves(backing, current.requested)) {
+        takeCover(current, current.painted, backing, () => compact(current, true))
+      } else compact(current, false)
+    }
+  }
+
+  return {
+    start(start: Rect, envelope: Rect, radius: number, edge: string): void {
+      const current: Gesture = {
+        start, envelope, requested: start, painted: start, radius, released: false,
+        anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
+      }
+      gesture = current
+      // Mask the old HWND before painting the opaque backing into its viewport.
+      setShape(start, start, radius)
+      const prime = () => {
+        if (current.released && !current.cover) compact(current, false)
+        else askToPaint(current, start, start)
+      }
+      if (originMoves(start, envelope)) takeCover(current, start, start, prime)
+      else prime()
+    },
+    request(rect: Rect): boolean {
+      if (!gesture) return false
+      if (gesture.released) return true
+      if (!contains(gesture.envelope, rect)) {
+        finish()
+        return false
+      }
+      gesture.requested = rect
+      next(gesture)
+      return true
+    },
+    release(): boolean {
+      const current = gesture
+      if (!current) return false
+      if (current.released) return true
+      current.released = true
+      if (!current.backing) {
+        if (same(current.start, current.requested) || (!current.coverAttempt && !current.cover)) compact(current, false)
+      } else next(current)
+      return true
+    },
+    painted(id: number): void {
+      const current = gesture
+      if (!current) return
+      if (current.compactPaint !== undefined) {
+        if (current.compactPaint === id && !current.coverHold) {
+          clearTimeout(deadline)
+          holdPaint(current, () => end(current))
+        }
+        return
+      }
+      const request = current.pending
+      if (request?.id !== id) return
+      clearTimeout(deadline)
+      current.pending = undefined
+      if (!current.backing) {
+        const actual = surface.setBounds(current.envelope)
+        if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { compact(current, true); return }
+        current.backing = actual
+        setShape(current.start, actual, current.radius)
+        // Repaint directly underneath the opening snapshot before moving it.
+        askToPaint(current, current.cover ? current.start : current.requested, actual)
+        return
+      }
+      const backing = current.backing
+      const commit = (): void => {
+        current.painted = request.rect
+        setShape(request.rect, backing, current.radius)
+        dropCover(current)
+        next(current)
+      }
+      if (current.cover) holdPaint(current, commit)
+      else commit()
+    },
+    bounds: () => gesture?.requested,
+    finish,
+    dispose(): void { if (gesture) end(gesture) },
+  }
+}

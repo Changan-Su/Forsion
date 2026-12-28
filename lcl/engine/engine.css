@@ -3,6 +3,14 @@
  * 默认「扁平纸张 Lovable」;soft 语言(data-theme=soft)由 theme.css 给浮卡观感 + Dockview gap。
  */
 
+/* menuAnchor reads viewport pixels before applying each surface's CSS zoom. */
+:root {
+  --menu-safe-top: env(safe-area-inset-top, 0px);
+  --menu-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --menu-safe-left: env(safe-area-inset-left, 0px);
+  --menu-safe-right: env(safe-area-inset-right, 0px);
+}
+
 /* ===== 外壳骨架 ===== */
 .shell {
   display: flex;
@@ -64,9 +72,6 @@
   -webkit-app-region: drag;
 }
 [data-platform='mac'] .rb { padding-top: var(--rb-mac-top, 30px); }
-/* mac:交通灯落在 ribbon 左上角,会越过 44px ribbon 约 20px → 仅把紧邻 ribbon 的「左」侧栏图标 tab 右移避让
- * (右栏远离交通灯,不动 → 用 .wb-tab--left 精确只命中左栏组)。 */
-[data-platform='mac'] .dockview-theme-lcl .dv-groupview:has(.wb-tab--left) .dv-tabs-and-actions-container { padding-left: 26px; }
 .rb-group { display: flex; flex-direction: column; gap: 4px; align-items: center; }
 /* 两区弹性分配:head+Spaces 靠上,命令+账号靠下(margin-top:auto 把命令区连同其后一起推到底)。 */
 .rb-head { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
@@ -89,8 +94,11 @@
 /* 滚轮翻看的滑动框(10-02):框只露 n 格高,里面整区一列按窗口起点 translateY。overflow:clip 不建滚动容器
    (不会被 scrollIntoView / 键盘滚走);留 4px 裁切余量给焦点环、插入线、未读角标。窗外占位 .rb-cell 与槽等高。 */
 .rb-strip { flex-shrink: 0; overflow: clip; overflow-clip-margin: 4px; transition: height 0.2s var(--ease-out, ease-out); }
-.rb-strip-in { display: flex; flex-direction: column; gap: 4px; align-items: center; transition: transform 0.2s var(--ease-out, ease-out); }
+.rb-strip-in { position: relative; display: flex; flex-direction: column; gap: 4px; align-items: center; transition: transform 0.2s var(--ease-out, ease-out); }
 .rb-cell { display: flex; justify-content: center; pointer-events: none; }
+/* 分隔线位于统一滑动列的槽间距中,与图标一起滚动。 */
+.rb-sep { position: absolute; pointer-events: none; align-self: center; width: 16px; height: 1px; background: var(--overlay-medium, rgba(28, 28, 28, 0.09)); }
+.rb-expanded .rb-sep { align-self: stretch; width: auto; left: 8px; right: 8px; }
 .rb-expanded .rb-strip-in { align-items: stretch; }
 .rb-expanded .rb-cell { width: 100%; justify-content: stretch; }
 /* 开合时框高与列位移必须同速，命令区底部图标才不会先跳再滑。 */
@@ -182,8 +190,8 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
 .rb-pointer-shield { position: fixed; inset: 0; z-index: 2147483646; -webkit-app-region: no-drag; }
 /* 落点提示 = 让位动画本身(手机桌面那套排斥占位):图标整槽平移让出空位,ghost 滑进去,松手即落。
  * transition 只在 .rb-dragging 期间挂 —— 松手那一帧 DOM 顺序变了、transform 归零,带着过渡会从错位飞回来。 */
-.rb-dragging .rb-slot { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
-@media (prefers-reduced-motion: reduce) { .rb-dragging .rb-slot { transition: none; } }
+.rb-dragging :is(.rb-slot, .rb-sep) { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
+@media (prefers-reduced-motion: reduce) { .rb-dragging :is(.rb-slot, .rb-sep) { transition: none; } }
 /* 被拖项不在本条上(从收纳夹/「…」浮层拖回来)→ 没得让位,画插入线标落点。 */
 .rb-slot::before {
   content: ''; position: absolute; left: 4px; right: 4px; top: -3px;
@@ -191,6 +199,7 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
   opacity: 0; scale: .6 1; transform-origin: left center; transition: var(--lcl-drop-leave);
 }
 .rb-slot.drag-over::before { opacity: 1; scale: 1; transition: var(--lcl-drop-enter); } /* 落点线常驻透明,换落点原地淡出淡入(dropIndicator.css) */
+.rb-slot.drag-over.below::before { top: 100%; }
 .rb-label { font-size: var(--ui-font-body, 13px); line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* .rb 的宽度过渡在文件末尾「Ribbon 开合零位移」一段(2026-11-26 起 --duration-base × --ease-surface) */
 /* ribbon 内可交互元素一律 no-drag(否则落在 -webkit-app-region:drag 的 .rb 上会被当成拖窗)。 */
@@ -306,9 +315,6 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
   color: var(--text-muted);
   font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-weight: 600;
 }
-/* 盖在展开着的左栏上时卡片顶到窗口最上(Ribbon.tsx 的 peekStyle 给 --rb-peek-lights):mac 交通灯越过 Ribbon 约 20px,
-   头部同左栏标签条一样右移 26px 让开。收起时的摆法在标签条下面,碰不到灯,变量不给。 */
-[data-platform='mac'] .rb-peek-head { padding-left: calc(12px + var(--rb-peek-lights, 0px)); }
 .rb-peek-enter {
   display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
   height: 26px; margin-left: -6px; padding: 0 6px; border: 0; border-radius: var(--radius-sm, 8px);
@@ -500,7 +506,7 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 .cmd-command-row { display: flex; align-items: center; gap: 4px; }
 .cmd-command-row > .cmd-item { flex: 1; min-width: 0; }
 .cmd-command-row .cmd-hotkey { flex-shrink: 0; white-space: nowrap; }
-.cmd-title-text { overflow: hidden; text-overflow: ellipsis; }
+.cmd-title-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .cmd-pin {
   display: grid;
   place-items: center;
@@ -556,11 +562,14 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 .cmd-foot-count { margin-left: auto; } /* 手机上没有按键说明那一段时,条数照旧靠右 */
 
 /* ===== Dockview 的 LCL 皮肤:把 --dv-* 别名到 LCL token(叠在 dockview-theme-light|dark 之上) ===== */
+.shell-work,
 .dockview-theme-lcl {
   /* 32 而非 36:tab 胶囊本身 29.2px,36 时上下各余 3.4px,再叠主区纸卡的 8px 顶边距,主区上边界要掉到
      44px —— 比 ribbon 第一个按钮(mac 交通灯避让后 30px)低 14px,就是用户实报的「tab 与 main view
      之间有一块空白」。32 + 纸卡贴顶 → 主区上边界 32,与 ribbon 只差 2px。真机实测见开发日志。 */
   --dv-tabs-and-actions-container-height: 32px;
+}
+.dockview-theme-lcl {
   /* 2026-07-10:侧栏去掉「第二层纸面底」——组底/空区一律 --sidebar-bg 与 ribbon/tab 栏连成统一 chrome,
      纸面(--bg)只由中心主区的 .dv-react-part 圆角卡自己画(见下方主区卡片规则)。 */
   --dv-background-color: var(--sidebar-bg);
@@ -615,7 +624,9 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
      → 底部回 4px(比其他三边窄 4px,可忽略),零副作用。 */
   /* 顶边距 0:纸卡直接吊在 tab 栏下沿(tab 与其内容归属更明确,也把主区上边界从 44 提到 32)。
      左右/底部仍留 8px —— 浮卡观感靠这三边 + 圆角维持。 */
-  padding: 0 8px calc(4px + var(--sb-h, 0px));
+  /* 内缩量走 --lcl-card-inset(缺省 8px):设计语言可把主区摊平成满铺纸面。
+     sashAffordance.ts 的 tick 偏移读同一个变量,两边一起跟。 */
+  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));
 }
 .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container > .dv-react-part {
   border-radius: var(--radius-lg, 16px);
@@ -656,14 +667,14 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 }
 /* 邻侧为主区浮卡时线与热区贴到卡缘(±8px 与主区卡 padding 同步;data-lcl-shift 由 sashAffordance 校准,
    end=浮卡在右/下,start=浮卡在左/上;热区只扩到卡缘为止,不侵入卡内滚动条)。 */
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { left: calc(50% + 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { left: calc(50% - 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { right: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { left: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { top: calc(50% + 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { top: calc(50% - 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { bottom: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { top: -6px; }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { left: calc(50% + var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { left: calc(50% - var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { right: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { left: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { top: calc(50% + var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { top: calc(50% - var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { bottom: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { top: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
 .dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled {
   cursor: col-resize;
 }
@@ -695,10 +706,10 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 .dockview-theme-lcl .dv-tabs-and-actions-container {
   font-family: var(--font-ui);
   font-size: var(--ui-font-meta, 12px);
-  height: 32px;
-  min-height: 32px;
+  height: var(--dv-tabs-and-actions-container-height);
+  min-height: var(--dv-tabs-and-actions-container-height);
   align-items: center;
-  padding: 0 4px;
+  padding: 0 4px 0 var(--dv-left-edge-inset, 4px);
 }
 .dockview-theme-lcl .dv-tabs-container .dv-tab {
   padding: 0 3px;
@@ -790,7 +801,6 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 /* tab 栏空白处可拖整个窗口(mac frameless,同 ribbon)。tab/前后缀按钮 no-drag 保持可点。 */
 .dockview-theme-lcl .dv-tabs-and-actions-container { -webkit-app-region: drag; }
 .dockview-theme-lcl .dv-tab,
-.dockview-theme-lcl .dv-prefix,
 .dockview-theme-lcl .dv-new-tab,
 .dockview-theme-lcl .dv-nav-btn,
 .dockview-theme-lcl .dv-edge-toggle { -webkit-app-region: no-drag; }
@@ -802,14 +812,14 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 .dockview-theme-lcl .dv-view-container > .dv-view:not(.visible) { display: none; }
 /* 拖拽面板期间(WorkspaceHost 打 data-dv-dragging)临时关掉 tab 栏 / 侧栏的窗口拖拽区:
  * app-region:drag 会吞掉 Dockview 落点探测所需的 pointer/DnD 事件 → 否则拖到 tab 栏/侧栏上看不到落点框。 */
+html[data-local-file-drag] .dockview-theme-lcl .dv-tabs-and-actions-container,
+html[data-local-file-drag] .dockview-theme-lcl .dv-void-container,
 html[data-dv-dragging] .dockview-theme-lcl .dv-tabs-and-actions-container,
 html[data-dv-dragging] .dockview-theme-lcl .dv-void-container,
 html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 
-/* 主区标签栏左前缀:每组导航 + 最左组的左栏折叠钮。 */
+/* 主区标签栏左前缀:每组自己的导航。 */
 .dv-prefix { display: inline-flex; align-items: center; gap: 2px; padding-left: 4px; }
-/* 左栏收起 → 主区折叠钮成为最左,躲开 mac 交通灯(与左栏 tab 同款避让)。 */
-[data-platform='mac'] .dv-prefix--edge { padding-left: 26px; }
 .dv-nav-btn,
 .dv-new-tab,
 .dv-edge-toggle {
@@ -825,26 +835,36 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 .dv-edge-toggle:hover,
 .dv-nav-btn:hover:not(:disabled) { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
 .dv-nav-btn:disabled { opacity: 0.32; cursor: default; }
-/* 右上角浮钮组(恢复布局 / 小窗 / 底部面板 / 右栏):浮在工作区右上角(=右panel最右缘),侧栏收起后仍在原处。
- * flex 排队而非逐枚写死 right 偏移 —— 小窗钮只在桌面有,web 少一枚也不留空洞。 */
-.dv-edge-actions {
+/* 更多和右栏开关固定在窗口右缘。 */
+.dv-edge-actions,
+.dv-edge-actions-left {
   position: absolute;
-  top: 5px;
-  right: 6px;
+  top: 0;
+  height: var(--dv-tabs-and-actions-container-height, 32px);
   z-index: 6;
   display: flex;
+  align-items: center;
   gap: 2px;
-  -webkit-app-region: no-drag;
+}
+.dv-edge-actions { right: 6px; }
+.dv-edge-actions > .dv-edge-toggle,
+.dv-edge-accessory { -webkit-app-region: no-drag; }
+.dv-edge-actions-left { left: 0; padding-left: 6px; pointer-events: none; }
+.dv-edge-left { pointer-events: auto; -webkit-app-region: no-drag; }
+[data-platform='mac'] .dv-edge-actions-left {
+  padding-left: calc(6px + max(0px, (max(70px, var(--mac-lights-end, 0px)) - var(--dv-work-left, 0px)) / var(--uiz, 1)));
 }
 /* 宿主的窗口级附件(edgeAccessory.ts,如插件沙箱):排在浮钮组最前,和浮钮之间空出一截;高度跟浮钮对齐。 */
 .dv-edge-accessory { display: flex; align-items: center; gap: 4px; height: 26px; margin-right: 8px; }
-/* 保持 (0,1,0):别写成 .dv-edge-actions > .dv-edge-toggle,那会压过上面的 :hover 底色。 */
-.dv-edge-reset,
-.dv-edge-mini,
-.dv-edge-bottom,
-.dv-edge-right { background: var(--sidebar-bg); }
-/* 展开态高亮:底部面板不像左右栏那样一眼可见「有没有开」(它可能被拖得很矮),故钮自己表达开合。 */
-.dv-edge-bottom.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
+.dv-edge-more[aria-expanded="true"] { background: var(--overlay-light); }
+.ctx-menu.dv-edge-menu { min-width: min(220px, 90vw); }
+.ctx-menu.dv-edge-menu button { white-space: nowrap; }
+
+/* BasePanelView sets overflow:hidden inline. Release only the extended title row. */
+.dockview-theme-lcl .dv-view:has(> .dv-groupview > .dv-edge-extended),
+.dockview-theme-lcl .dv-groupview:has(> .dv-edge-extended) { overflow: visible !important; }
+.dockview-theme-lcl .dv-edge-extended > .dv-scrollable { position: relative; z-index: var(--z-space-float, 100); }
+.dockview-theme-lcl .dv-edge-extended + .dv-content-container { overflow: clip; }
 
 /* 侧栏图标-only tab:仅图标(名入 tooltip),贴合 Obsidian 侧栏,免文字 tab 溢出 */
 .wb-tab--icon { gap: 0; padding: 0 5px; }
@@ -896,7 +916,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
  *      ① dockview 的组元素类名是 `.dv-groupview`,**没有** `.dv-group`(本行原来写错,空侧栏一直挂着
  *         一枚 PanelLeft 图标 tab —— 长得跟侧栏折叠钮一模一样、点了又没反应);
  *      ② 限侧栏(`.wb-tab--icon` 只有左右栏 tab 有)。主区 home 空态的 tab 条要留着:
- *         前进/后退、＋、左栏折叠钮、以及 mac 的拖窗区全在这条上。 ── */
+ *         前进/后退、＋、以及 mac 的拖窗区都在这条上。 ── */
 .dockview-theme-lcl .dv-groupview:has(.wb-tab--icon.wb-tab--empty):not(:has(.wb-tab:not(.wb-tab--empty))) .dv-tabs-and-actions-container { display: none; }
 .wb-sidebar-empty {
   height: 100%; display: flex; align-items: center; justify-content: center;
@@ -923,7 +943,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 
 /* ===== uiux-c(09-25 UI/UX 评审)追加块:放文件末尾,同特异性覆盖在前面规则之后生效 ===== */
 /* U-06:右上角浮钮组压着的那条标签头(WorkspaceHost 按几何打 .dv-under-edge)让出浮钮组的宽度,
-   否则右栏第一个 tab 的点击会被「恢复默认布局」钮截走。 */
+   避免浮钮挡住右栏标签。 */
 .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-edge { padding-right: var(--dv-edge-actions-w, 0px); }
 /* U-06:左右栏折叠钮与底部面板钮一样用颜色表达开合(aria-pressed 同步给读屏)。 */
 .dv-edge-toggle.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
@@ -979,7 +999,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
   .dockview-theme-lcl .dv-single-tab .dv-tab.dv-active-tab:not(:hover):not(:focus-within) .wb-tab-close { opacity: 0; pointer-events: none; }
   .dockview-theme-lcl .dv-pre-actions-container,
   .dockview-theme-lcl .dv-right-actions-container,
-  .dv-edge-actions > .dv-edge-toggle:not(.is-on) {
+  :is(.dv-edge-actions, .dv-edge-actions-left) > .dv-edge-toggle:not(.is-on) {
     opacity: 0.38;
     transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
   }
@@ -987,13 +1007,12 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
   .dockview-theme-lcl .dv-tabs-and-actions-container:hover > .dv-right-actions-container,
   .dockview-theme-lcl .dv-pre-actions-container:focus-within,
   .dockview-theme-lcl .dv-right-actions-container:focus-within,
-  .dv-edge-actions:hover > .dv-edge-toggle,
-  .dv-edge-actions > .dv-edge-toggle:focus-visible { opacity: 1; }
-  /* Ribbon 两区的「+」(加 Space / 钉命令):v1 实拍里不在,平时整个收起,指针进 Ribbon 才以原来的 0.4 露出。 */
-  .rb:not(:hover) .rb-plus:not(:focus-visible) { opacity: 0; }
-  /* 侧栏只有一个 tab(第二轮 v5):那枚图标不是「在多个里选」,平时不画;指针进这条、或键盘焦点进来才出。
-     它仍是拖动面板的抓手,所以只淡不删。 */
-  .dockview-theme-lcl .dv-single-tab .wb-tab--icon { opacity: 0; transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)); }
+  :is(.dv-edge-actions, .dv-edge-actions-left):hover > .dv-edge-toggle,
+  :is(.dv-edge-actions, .dv-edge-actions-left) > .dv-edge-toggle:focus-visible { opacity: 1; }
+  /* Keep the two non-draggable button hit areas visible even at rest. */
+  .rb:not(:hover) .rb-plus:not(:focus-visible) { opacity: 0.32; }
+  /* The single tab is still a panel drag handle. Keep its footprint visible. */
+  .dockview-theme-lcl .dv-single-tab .wb-tab--icon { opacity: 0.38; transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)); }
   .dockview-theme-lcl .dv-single-tab:hover .wb-tab--icon,
   .dockview-theme-lcl .dv-single-tab:focus-within .wb-tab--icon { opacity: 1; }
 }
@@ -1001,12 +1020,13 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 /* 独立窗 / Space 窗口(Shell noRibbon,mac):没有 ribbon 垫在交通灯下面,标签栏又顶到了窗口最上(同主窗,不另留标题带)→
  * 压在交通灯下面的那条标签头(WorkspaceHost 按几何打 .dv-under-lights)自己让出整段宽度:主窗是 ribbon 44px + 26px,这里 70px 全由它出。
  * 交通灯是原生的、不跟界面缩放走,所以除以 --uiz:放大时不多留白,缩小时不压到灯。让出来的这段仍是拖窗区。
- * 第二条:主窗那份「越过 ribbon 的 26px」在这里不再叠加。放文件末尾:第一条与上面左栏那条 26px 同特异性(DESIGN §7)。
  * 空左栏不画标签条(见「空侧栏占位」),那时交通灯浮在空白侧栏的左上角。 */
 /* 红绿灯跟着界面缩放重摆(desktop tabTitleBar.ts installMacTrafficLights,左距 = 上距)后,放大到 120% 以上第三颗灯的右缘会越过 70px:
  * 宿主把右缘写进 --mac-lights-end(视口 px),让位 = max(70, 右缘 − 2)(原生位置时右缘 ≈71.75,本来就伸进让位区约 2pt);
  * 100% / 110% / 120% 时右缘 69 / 71 / 72,仍是 70,150% 起才跟着加宽。 */
-[data-platform='mac'] .shell--noribbon .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-lights { padding-left: calc(max(70px, var(--mac-lights-end, 0px) - 2px) / var(--uiz, 1)); }
+[data-platform='mac'] .shell--noribbon .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-lights {
+  padding-left: var(--dv-left-edge-inset, calc(max(70px, var(--mac-lights-end, 0px) - 2px) / var(--uiz, 1)));
+}
 
 /* Native Windows caption buttons share the top tab row. Padding expands the
  * toolbar's measured box so WorkspaceHost's existing overlap guard reserves
@@ -1014,7 +1034,6 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 [data-tab-titlebar] .dv-edge-actions {
   padding-right: calc(var(--windows-caption-width, 138px) / var(--uiz, 1));
 }
-[data-platform='mac'] .shell--noribbon .dv-prefix--edge { padding-left: 4px; }
 
 /* ===== 换 Space 的过渡(spaceTransition.ts;2026-10-16 用户选 C「沿 ribbon 方向推移」) =====
  * 只在 <html data-space-switch> 挂着时起名,平时不带 view-transition-name —— 明暗切换(themeStore 的整页淡入)不受影响。
@@ -1120,13 +1139,46 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   width: var(--lcl-panel-w) !important; height: var(--lcl-panel-h) !important;
   box-sizing: border-box;
 }
+.dv-render-overlay[data-lcl-clip] { overflow: clip; transition: opacity var(--duration-instant) var(--ease-surface); }
+.dv-render-overlay[data-lcl-folding] { opacity: 0; pointer-events: none; }
 .dv-render-overlay[data-lcl-visible='false'] { display: none !important; visibility: hidden !important; pointer-events: none !important; }
 .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) {
-  padding: 0 8px calc(4px + var(--sb-h, 0px));
+  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));
 }
 .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) > .dv-react-part {
   border-radius: var(--radius-lg, 16px); overflow: hidden; background: var(--bg);
 }
+/* 右栏并进主区的纸(12-19 用户定方案 B,DESIGN §6「左栏 = 底板导航,主区 + 右栏 = 一张纸」):
+ * 右栏开着时主区纸 + 右栏内容区是一个圆角矩形 —— 主区纸右侧不内缩、无右圆角;右栏内容区铺 --bg,右 / 底内缩与圆角同主区,
+ * 两者之间一条短淡线(12-19 第二轮,用户在实机上比过 A 无线后定 B):1px --border、浓度 .55、上下各让 16px 不碰纸边;
+ * 画在右栏纸的 ::after 上(z-index 盖过视图自己铺的底色)。图标标签条留在底板上。
+ * --lcl-join(0..1)由 layoutCoordinator.paperJoin 按右栏此刻宽度每帧写在紧挨右栏的主区 overlay 和它的 react-part 上
+ * (不继承:每帧改它不会重算整棵视图树);右栏收着 = 0 = 原样。开合不做淡入淡出,内缩和圆角跟着右栏宽度一起走。 */
+@property --lcl-join { syntax: '<number>'; inherits: false; initial-value: 0; }
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='main'][data-lcl-join] {
+  padding-right: calc(var(--lcl-card-inset, 8px) * (1 - var(--lcl-join)));
+}
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='main'][data-lcl-join] > .dv-react-part {
+  border-top-right-radius: calc(var(--radius-lg, 16px) * (1 - var(--lcl-join)));
+  border-bottom-right-radius: calc(var(--radius-lg, 16px) * (1 - var(--lcl-join)));
+}
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] {
+  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px)) 0;
+}
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] > .dv-react-part {
+  box-sizing: border-box; overflow: hidden; background: var(--bg);
+  border-radius: 0 var(--radius-lg, 16px) var(--radius-lg, 16px) 0;
+  position: relative;
+}
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] > .dv-react-part::after {
+  content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 1px;
+  background: var(--border); opacity: .55; z-index: 3; pointer-events: none;
+}
+/* 空右栏(只剩 sidebar-empty 占位,标签条已隐藏)不铺纸:否则纸从窗口顶铺下来盖住顶栏;主区也不接(layoutCoordinator.isPlaceholderSide)。 */
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right']:has(.wb-sidebar-empty) > .dv-react-part {
+  background: transparent;
+}
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right']:has(.wb-sidebar-empty) > .dv-react-part::after { content: none; }
 /* Upstream's GPU hint/containment would rebase fixed menus inside a View. Geometry already
  * moves via native layout; these contents need the same fixed-position semantics as before. */
 .dv-render-overlay[data-lcl-group] { transform: none; will-change: auto; contain: none; }
@@ -1171,13 +1223,15 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 /* 展开:条宽那一项不变,只换 --rb-ink 那一项的时长 / 曲线 / 延迟(晚 60ms 淡入;收起 80ms 先淡掉)。顺序与上面 transition 的两项一致 */
 .rb.rb-expanded {
   --rb-ink: 1;
+  --rb-ink-delay: calc(var(--duration-fast, 0.15s) * 0.4);
   transition-duration: var(--duration-base, 0.2s), var(--duration-fast, 0.15s);
   transition-timing-function: var(--ease-surface, ease), var(--ease-calm, ease);
-  transition-delay: 0s, calc(var(--duration-fast, 0.15s) * 0.4);
+  transition-delay: 0s, var(--rb-ink-delay);
 }
 .rb > :is(.rb-head, .rb-group) { align-items: stretch; padding: 0 6px; }
 .rb > .rb-group :is(.rb-slot, .rb-recent-slot, .rb-cell) { width: 100%; justify-content: stretch; }
 .rb > .rb-group .rb-strip-in { align-items: stretch; }
+.rb > .rb-group .rb-sep { width: auto; left: 8px; right: 8px; }
 .rb > :is(.rb-head, .rb-group) .rb-btn { width: 100%; height: 32px; justify-content: flex-start; gap: 8px; padding: 0 7px; }
 /* 名字定宽后会伸出还没长开的按钮:按钮裁掉,余量 6px = 组的内距(裁在条的右缘;收起态 top:-3px 的数字角标、右缘 35px 也都在里面) */
 .rb > :is(.rb-head, .rb-group) .rb-btn { overflow: clip; overflow-clip-margin: 6px; }
@@ -1207,6 +1261,19 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 .rb.rb-expanded > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
   visibility: visible;
   transition: visibility 0s, opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
+}
+/* The Windows raster path can apply the same ink alpha in the existing
+   edge mask. Leave the separate calm-mode opacity transition intact. */
+[data-platform='win'] .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
+  filter: none;
+  mask-image: linear-gradient(to right, rgb(0 0 0 / var(--rb-ink)) calc(100% - 12px), transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Keep fully transparent masks out of the first width frames. The second
+     transition is calm-mode opacity, which must still respond immediately. */
+  [data-platform='win'] .rb.rb-expanded > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
+    transition-delay: var(--rb-ink-delay), 0s;
+  }
 }
 /* 折叠钮:一枚 »,展开转 180° 成 «,跟条宽同一只表。特异性压过 calm.css 的 `.rb .rb-btn > *`(它的 transition 只写 opacity,会把旋转吞成一跳),
  * 所以它那条 opacity 过渡也一并带上。 */

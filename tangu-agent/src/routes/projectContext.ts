@@ -49,7 +49,8 @@
  * project_path(桌面项目分组键)—— 能写的只有用户已经在里面工作的目录,`hostExec` 说明的是引擎形态,不是路径授权(codex 评审)。
  */
 import { Router, type Response } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import {
@@ -64,6 +65,7 @@ import { GitActionError, generateCommitMessage, gitCommit, gitCreateBranch, gitE
 import { extraRootsOf, invalidateRepos, repoCwd, resolveRepo, type ProjectRepo } from '../services/gitRepos.js';
 import { DEFAULT_GIT_SETTINGS, gitSettings, updateGitSettings } from '../services/gitSettings.js';
 import { forsionPublishInfo, publishToForsionGit } from '../services/forsionGitPublish.js';
+import { readPullReview } from '../services/pullReview.js';
 import { GITHUB_ORIGIN, githubLinkInfo } from '../services/githubGit.js';
 import { githubRepoName, publishToGithub } from '../services/githubPublish.js';
 import { gitClone, listForsionGitRepos, listGithubRepos } from '../services/gitClone.js';
@@ -490,8 +492,27 @@ router.get('/agent/project-context/git/hosting', authMiddleware, async (req: Aut
 
 /** Forsion Git 上等这个人审的合并请求(Git 卡的那一行;人是用户层的,不按项目筛)。只读;读不到 = null。 */
 router.get('/agent/project-context/git/reviews', authMiddleware, async (req: AuthRequest, res) => {
-  if (!(await projectDirOf(req, res, req.query.sessionId))) return;
-  res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
+  try {
+    if (!(await projectDirOf(req, res, req.query.sessionId))) return;
+    res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取待处理的合并请求', 'Git review lookup failed'));
+  }
+});
+
+router.get('/agent/project-context/git/pull-review', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const project = await projectDirOf(req, res, req.query.sessionId);
+    if (!project) return;
+    const repo = await repoFor(req, res, project, req.query.sessionId, req.query.repo);
+    if (repo === undefined) return;
+    if (typeof req.query.web !== 'string') return res.sendStatus(400);
+    const git = await gitSummary(repo ? repoCwd(repo) : project);
+    const number = req.query.number === undefined ? undefined : Number(req.query.number);
+    res.set('Cache-Control', 'no-store').json(await readPullReview(git, req.query.web, number));
+  } catch {
+    res.status(502).json({ detail: 'Pull request unavailable' });
+  }
 });
 
 /** 待提交清单(提交框完整列出;有已暂存的只列已暂存的)。只读,不排队。 */

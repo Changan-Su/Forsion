@@ -28,6 +28,8 @@ export interface Leaf {
   readonly id: string
   readonly type: string
   /** 所在区域(主区/左右侧栏),来自 panel 的 __loc。统一工作区等视图按侧自适应。 */
+  /** Transient view, with an optional strict save before navigating away. */
+  readonly preview?: { beforeLeave?: () => Promise<void | (() => void)> }
   readonly loc: ViewLocation
   /** 当前可序列化参数(如 {sessionId})。视图据此从 store 重建。 */
   readonly params: Record<string, unknown>
@@ -108,6 +110,8 @@ export interface ViewDefinition {
   singleton?: boolean
   /** 默认可关。主区视图通常可关;侧栏固定视图设 false。 */
   closable?: boolean
+  /** 用户关这个标签之前问一句:返回 false = 不关(如自动化画布有没保存的修改)。强关(force)不问。 */
+  closeGuard?: () => boolean
   /** 视图分类,缺省 'page'。deep link 白名单与「最近使用」按它分流。 */
   kind?: ViewKind
   /** entity 类:身份参数名(如 'notePath' / 'sessionId')——params[idParam] 即该实例的身份。 */
@@ -139,6 +143,9 @@ export interface ViewDefinition {
    *  (主区对话跟着当前会话走:不钉的话副本 / 新窗口会跟随到别的会话)。拿到的是去掉引擎私有键的用户参数;缺省 = 原样带走。
    *  返回 null = 此刻做不出一份不同的副本(新对话还没有会话可钉):菜单不给拆分 / 在新窗口打开;搬走(移到新窗口 / 拖出)照原参数走。 */
   copyParams?: (params: Record<string, unknown>) => Record<string, unknown> | null
+  /** 链接预览卡上点「当前页」或「新标签页」时先问视图自己:返回 true = 已经开好(如会话切到它自己的 Space 打开),
+   *  引擎不再把卡上这份参数放进主区。 */
+  openInMain?: (params: Record<string, unknown>, mode: 'current' | 'newTab') => boolean
   /** 能用哪几种样子(见 ViewForms)。缺省 = 全都行。workspace.open 按它挑紧凑视图、按回落规则换位置。 */
   forms?: ViewForms
 }
@@ -184,6 +191,8 @@ export interface Command {
   keywords?: string
   /** 形如 'mod+k' / 'mod+shift+p';mod = mac⌘ / 其它 Ctrl。 */
   hotkey?: string
+  /** Bindable in shortcut settings without an entry in the palette or its Ribbon picker. */
+  shortcutOnly?: boolean
   /** 命令面板行首 + 钉进 ribbon 命令区时的图标;缺省用通用图标。 */
   icon?: LucideIcon
   /** agent 面 opt-in(见 CommandInvoke)。不声明 = 模型看不见这条命令。 */
@@ -205,6 +214,8 @@ export interface Command {
 /** ribbon 竖条上的一个图标(≈ Obsidian addRibbonIcon)。 */
 export interface RibbonItem {
   id: string
+  /** Default desktop navigation may group a Space under another live Space. Keep explicit orders and folders. */
+  defaultParentSpace?: string
   /** 普通项:图标钮(component 缺省时必填)。 */
   icon?: LucideIcon
   /** 图标钮的悬浮名;ribbon 展开时也作为图标右侧的名称。 */
@@ -269,6 +280,9 @@ export interface SpaceDefinition {
   icon?: SpaceIcon
   /** 构建该 Space 的默认布局(开它的几个视图)。无已存命名布局时调用。 */
   build(): void
+  /** 已存布局还原成这个 Space 之后调(切进来 applyNamed 成功、冷启动 tryRestoreLayout 成功;独立视图窗不调)。
+   *  build() 那一路不调。给「升级后对已存布局补做一次」的事用,自己判只做一次;抛错不连累换布局。 */
+  restored?(): void
   /** 该 Space 的侧栏默认内容;每次切换都重设(applyNamed 不会跑 build)。
    *  `bottom` 可选:底部面板默认是**空停靠区**,只有明确要预置内容的 Space 才写(如 Tangu 预置终端)。
    *  写了也不等于展开 —— 展开与否由 build() 里的 initializeSidebar('bottom', …) 决定,缺省折叠。 */
@@ -278,7 +292,10 @@ export interface SpaceDefinition {
   newPage?(target?: { groupId?: string; open(type: string, params?: Record<string, unknown>): Leaf | null }): void
   /** 哪些侧栏「可自由拖宽 + 持久化」。**2026-08-14 起缺省两侧都开**(用户要求:拖过的宽度要常驻,
    *  折叠/展开、切 Space、重启都不丢)——本字段因此变成**opt-out**:显式写 false 的那侧才钉黄金分割。 */
-  resizableSides?: { left?: boolean; right?: boolean }
+  resizableSides?: {
+    left?: boolean
+    right?: boolean
+  }
   /** 侧栏「首次无记录」的默认宽 = 黄金分割 × 本系数;**缺省 1 = 与其他 Space 同宽**。
    *  只有确实需要更宽起手的 Space 才设(如 Coding 对话栏 1.2)。用户拖过之后一律以记住的宽度为准。 */
   sideDefaultScale?: { left?: number; right?: number }

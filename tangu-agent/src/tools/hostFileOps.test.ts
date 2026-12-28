@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { promises as fs, linkSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HOST_FILE_OP_TOOLS, openPathKnownSafe } from './hostFileOps.js';
 import { listTrash, restoreTrashItems, trashDir } from '../services/trash.js';
 import type { ToolContext } from './toolTypes.js';
@@ -126,5 +126,125 @@ describe('open_path approval', () => {
     expect(openPathKnownSafe('looks.pdf', ws)).toBe(false);
     expect(openPathKnownSafe('nothing.pdf', ws)).toBe(false);
     expect(openPathKnownSafe('//attacker/share/report.pdf', ws)).toBe(false); // UNC: never even looked at
+  });
+});
+
+describe('local vault copy identities', () => {
+  const marker = '.forsion-sync-id.json';
+  const identity = '{"version":1,"id":"8ca5b210-f680-4334-935f-c0e72d97bcd9"}\n';
+  const vault = { kind: 'local', root: path.join(ws, 'notes'), generation: 'test', protectedRoots: [], managed: false } as const;
+  const copy = async (from: string, to: string, amadeusVault: ToolContext['amadeusVault'] = vault) =>
+    String(await HOST_FILE_OP_TOOLS.copy_path.execute({ from, to, overwrite: true }, { ...ctx, amadeusVault }));
+  const read = (rel: string) => readFileSync(path.join(ws, rel), 'utf8');
+
+  it('detaches only the two identities and keeps notes, images and dotfiles', async () => {
+    put('notes/A/one.md', '![](images/dot.png)');
+    put('notes/A/.hidden');
+    put('notes/A/images/dot.png');
+    for (const dir of ['A', 'A/images']) put(`notes/${dir}/${marker}`, identity);
+    const result = await copy('notes/A', 'notes/new/B');
+    for (const dir of ['', 'images']) {
+      expect(existsSync(path.join(ws, 'notes/new/B', dir, marker))).toBe(false);
+      expect(read(path.join('notes/A', dir, marker))).toBe(identity);
+    }
+    for (const file of ['one.md', '.hidden', 'images/dot.png']) expect(read('notes/new/B/' + file)).toBe(read('notes/A/' + file));
+    expect(result).toMatch(/skipped 2 folder identity/i);
+    expect(result).not.toMatch(/pending sync/i);
+  });
+  it.each(['user content', identity.trim(), identity.replace('"version":1', '"version":2'),
+    identity.replace('{', '{"extra":1,'), identity.replace('4334', '7334')])('stops on uncertain marker %s', async data => {
+    put('notes/uncertain/sub/' + marker, data);
+    expect(await copy('notes/uncertain', 'notes/rejected')).toMatch(/^Error: .*identity/);
+    expect(existsSync(path.join(ws, 'notes/rejected'))).toBe(false);
+    expect(read('notes/uncertain/sub/' + marker)).toBe(data);
+  });
+
+  it('preserves markers in external backups and moves including EXDEV', async () => {
+    put('notes/moving/' + marker, identity);
+    mkdirSync(path.join(ws, 'outside'));
+    symlinkSync(path.join(ws, 'outside'), path.join(ws, 'notes/alias'));
+    expect(await copy('notes/moving', 'notes/alias/deep/backup')).toMatch(/^Copied/);
+    expect(read('outside/deep/backup/' + marker)).toBe(identity);
+    expect(await copy('outside/deep/backup', 'notes/import')).toMatch(/^Error: .*identity/);
+    expect(await call('move_path', { from: 'notes/moving', to: 'notes/renamed' })).toMatch(/^Moved/);
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error(), { code: 'EXDEV' }));
+    try {
+      expect(await call('move_path', { from: 'notes/renamed', to: 'notes/moved' })).toMatch(/^Moved/);
+      expect(read('notes/moved/' + marker)).toBe(identity);
+    } finally { rename.mockRestore(); }
+  });
+
+  it('rejects linked markers, unconfirmed vaults, merges and direct replacement', async () => {
+    const orig = put('notes/local/' + marker, identity);
+    for (const [name, link] of [['hard', linkSync], ['soft', symlinkSync]] as const) {
+      mkdirSync(path.join(ws, 'notes', name));
+      link(orig, path.join(ws, 'notes', name, marker));
+      expect(await copy('notes/' + name, 'notes/no')).toMatch(/^Error/);
+      rmSync(path.join(ws, 'notes', name, marker));
+    }
+    expect(await copy('notes/local', 'notes/no', { ...vault, kind: 'none' })).toMatch(/^Error/);
+    expect(await copy('notes/local', 'notes/no', { ...vault, root: path.join(ws, 'missing') })).toMatch(/^Error/);
+    put('notes/box/local/keep');
+    expect(await copy('notes/local', 'notes/box')).toMatch(/^Error/);
+    expect(await copy('notes/box/local/keep', 'notes/local/' + marker)).toMatch(/^Error/);
+    expect(await copy('notes/local/' + marker, 'notes/saved.txt')).toMatch(/^Copied/);
+    expect(read('notes/saved.txt')).toBe(identity);
+    expect(read('notes/local/' + marker)).toBe(identity);
+  });
+
+  it('blocks destination-only markers and real-path self copies, preserving ordinary merges', async () => {
+    put('notes/clean/note', 'copy');
+    put('notes/target/clean/' + marker, identity);
+    put('notes/target/clean/note', 'original');
+    expect(await copy('notes/clean', 'notes/target')).toMatch(/^Error: .*identity/);
+    expect(read('notes/target/clean/note')).toBe('original');
+    symlinkSync(path.join(ws, 'notes/clean'), path.join(ws, 'back'));
+    expect(await copy('notes/clean', 'back/sub/deep')).toMatch(/into itself/);
+    put('notes/ordinary/clean/keep');
+    expect(await copy('notes/clean', 'notes/ordinary')).toMatch(/^Copied/);
+    expect(read('notes/ordinary/clean/note')).toBe('copy');
+    expect(read('notes/ordinary/clean/keep')).toBe('notes/ordinary/clean/keep');
+  });
+
+  it('reports an interrupted copy and leaves partial user data intact', async () => {
+    put('notes/broken/file');
+    const spy = vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (_, dst) => {
+      writeFileSync(dst, 'partial');
+      throw new Error('disk full');
+    });
+    try {
+      expect(await copy('notes/broken', 'notes/partial')).toMatch(/^Error: disk full.*partial/);
+      expect(read('notes/partial/file')).toBe('partial');
+      expect(read('notes/broken/file')).toBe('notes/broken/file');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('preserves a marker added while writing and does not report a detached copy', async () => {
+    put('notes/source-id/' + marker, identity);
+    put('notes/source-id/note.md');
+    const copyFile = fs.copyFile;
+    const spy = vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (src, dst, mode) => {
+      await copyFile(src, dst, mode);
+      put('notes/racing-id/' + marker, 'concurrent');
+    });
+    try {
+      expect(await copy('notes/source-id', 'notes/racing-id')).toMatch(/^Error: .*identity.*partial/);
+      expect(read('notes/racing-id/' + marker)).toBe('concurrent');
+      expect(read('notes/source-id/' + marker)).toBe(identity);
+      expect(await copy('notes/source-id/note.md', 'notes/' + marker.toUpperCase() + '. ')).toMatch(/^Error: .*identity/);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('does not replace a concurrently created destination', async () => {
+    put('notes/race/file');
+    const mkdir = fs.mkdir;
+    const spy = vi.spyOn(fs, 'mkdir').mockImplementation(async (p, opts) => {
+      if (p === path.join(ws, 'notes/raced')) put('notes/raced/file', 'keep');
+      return mkdir(p, opts);
+    });
+    try {
+      expect(await copy('notes/race', 'notes/raced')).toMatch(/^Error: .*partial/);
+      expect(read('notes/raced/file')).toBe('keep');
+    } finally { spy.mockRestore(); }
   });
 });

@@ -245,6 +245,8 @@ describe('Coding Studio project watcher', () => {
   // 时间戳粒度粗:紧跟上次写入的同尺寸改写 mtime 不变,轮询看不见(2026-09-11 windows-2022 实测)。
   it('prunes dependency and hidden build directories during startup', async () => {
     await put('tokens.ts', 'initial')
+    // Same-length edits need a distinguishable mtime on a fast Windows filesystem.
+    await fs.utimes(path.join(root, 'tokens.ts'), 1_700_000_000, 1_700_000_000)
     await put('node_modules/big/package/src/main.ts', 'do not watch')
     await put('.next/server/chunks/bundle.js', 'do not watch')
     await put('dist/assets/bundle.js', 'do not watch')
@@ -347,6 +349,8 @@ describe('Coding Studio project watcher', () => {
 
   it('follows real external changes and newly added folders while ignoring dependencies, hidden files and symlinks', async () => {
     await put('index.html', 'initial')
+    // Same-length edits need a distinguishable mtime on a fast Windows filesystem.
+    await fs.utimes(path.join(root, 'index.html'), 1_700_000_000, 1_700_000_000)
     await put('node_modules/x/a.js', 'initial')
     const outside = path.join(home, 'outside')
     await fs.mkdir(outside)

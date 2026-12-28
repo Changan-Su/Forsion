@@ -58,12 +58,14 @@ async function main() {
     // 引导是两条 IPC 回来后才异步挂上的:当场看一眼会漏(main 加了首启新一屏后就漏了),走共用的等待版
     check('首启引导已跳过', await skipOnboarding(win))
     const view = win.locator('.t2-chat-view').first()
+    // 卡片栈(任务概览 / Desk 卡)12-18 搬进右栏「概览」:portal 进 .t2-summary-host,不在 .t2-chat-view 里
+    const sum = win.locator('.t2-summary-host')
     await view.waitFor({ timeout: 30000 })
     await view.locator('.t2c-row .agent-select-strip .compact-chat-picker').waitFor({ timeout: 30000 })
     // 真 Electron 会沿用系统指针位置；缩宽恰好把指针压在某个控件上会改变它的样子。
     await win.mouse.move(1, 1)
     await win.waitForTimeout(700)
-    check('未开始的新会话不挂载 Agent Desk 卡片与侧板', await view.locator('.agent-desk-card, .agent-desk').count() === 0)
+    check('未开始的新会话不挂载 Agent Desk 卡片与侧板', await win.locator('.agent-desk-card, .agent-desk').count() === 0)
 
     const resize = async (width, height, zoom = 1) => {
       await view.evaluate((el, size) => {
@@ -116,6 +118,9 @@ async function main() {
     const picks = () => pop.locator('.chat-pick-row[aria-selected="true"]').evaluateAll((els) => els
       .map((el) => ({ id: el.dataset.pickId, at: Number(el.querySelector('.chat-pick-index')?.textContent || 0) }))
       .sort((x, y) => x.at - y.at).map((x) => x.id.replace(/^engine:/, '')))
+    // 胶囊浮层收起要倒放一段动画(6f8e8c8cb 起;33bb10f17 起芯片带 is-retracting),走完才卸:等活浮层卸掉,不按固定毫秒数看。
+    // 只认活的那只(淡出替身 data-lcl-exit 另算);3s 是给负载重的机器留的,正常 ~300ms
+    const popGone = () => pop.waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false)
     const openPop = async () => { if (!(await pop.count())) await chip.click(); await pop.waitFor() }
 
     await resize(800, 820)
@@ -162,7 +167,16 @@ async function main() {
     await win.waitForTimeout(150)
     check('两人 = 团队,序号按点选顺序', (await picks()).join(',') === 'agent:agent-17,agent:agent-3', (await picks()).join(','))
     check('团队芯片叠头像、写「X 等 N 位」', (await chipName()) === `${agents[17].name} 等 2 位` && await chip.locator('.chat-pick-stack > *').count() === 2, await chipName())
-    check('模式芯片照旧写「团队」', /团队/.test(await view.locator('.mode-pill-btn .t2c-pill-label').textContent()))
+    check('模式芯片写「团队 · N 人」(B2,团队算模式)', (await view.locator('.mode-pill-btn .t2c-pill-label').textContent()) === '团队 · 2 人')
+    // 团队算模式:菜单里「团队…」紧跟「任务」同组,计划 / 不开子会话另成一组(间隔落在团队之后)
+    await view.locator('.mode-pill-btn').click()
+    await win.waitForTimeout(200)
+    const menuRows = await view.locator('.composer-menu--mode').evaluate((m) => [...m.children].map((c) => c.classList.contains('mode-menu-gap') ? '|' : (c.querySelector('.grow')?.textContent || c.textContent || '').trim()).filter(Boolean))
+    check('模式菜单:任务、团队同组,间隔在团队之后', menuRows.slice(0, 3).join(',') === '任务,团队…,|', JSON.stringify(menuRows))
+    await view.locator('.composer-menu--mode').screenshot({ path: path.join(home, 'mode-menu.png') })
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(150)
+    if (!(await pop.isVisible())) { await chip.click(); await pop.waitFor() } // 点药丸会收起选人浮层,下面接着测它
     await search.focus()
     await win.keyboard.press('ArrowDown')
     await win.keyboard.press('ArrowDown')
@@ -181,16 +195,17 @@ async function main() {
     check('设为默认写进名册、标随之挪过去', meta.defaultSlug === 'agent-5' && (await row('agent:agent-5').textContent()).includes('默认') && !(await row('agent:xyra').textContent()).includes('默认'), meta)
     await win.keyboard.press('Escape')
     await win.waitForTimeout(150)
-    check('Esc 收起浮层', (await pop.count()) === 0)
+    check('Esc 收起浮层', await popGone())
     await openPop()
     await row('engine:codex').click()
     await win.waitForTimeout(150)
-    check('选引擎后浮层收起', (await pop.count()) === 0)
+    check('选引擎后浮层收起', await popGone())
     await openPop()
     // 「外部引擎与 Agent 互斥」的老意图:选中集只剩引擎那一枚。
     const enginePicked = await picks()
     check('选外部引擎即清空 Agent(单选互斥)', enginePicked.length === 1 && enginePicked[0] === 'codex', enginePicked.join(','))
     await win.keyboard.press('Escape')
+    check('Esc 收起浮层(选了引擎之后)', await popGone())
     await view.locator('.agent-select-strip .compact-chat-picker:not([aria-busy])').waitFor({ timeout: 30000 })
     await openPop()
     await row('agent:xyra').click()
@@ -199,11 +214,12 @@ async function main() {
     check('再选 Agent 即退掉外部引擎', agentPicked.length === 1 && agentPicked[0] === 'agent:xyra', agentPicked.join(','))
     await row('').click()
     await win.waitForTimeout(150)
-    check('默认 Agent = 清空并收起', (await pop.count()) === 0)
+    check('默认 Agent = 清空并收起', await popGone())
     await openPop()
     const cleared = await picks()
     check('清空后什么都没勾,只有「默认 Agent」行打勾', cleared.length === 1 && cleared[0] === '', cleared)
     await win.keyboard.press('Escape')
+    check('Esc 收起浮层(清空之后)', await popGone())
     // ⌘⇧A / 命令面板「换 Agent」
     await view.locator('.t2c-ta').focus()
     await win.keyboard.press('Meta+Shift+A')
@@ -211,7 +227,7 @@ async function main() {
     check('⌘⇧A 打开浮层且搜索框聚焦', await search.evaluate((el) => document.activeElement === el))
     await win.keyboard.press('Meta+Shift+A')
     await win.waitForTimeout(150)
-    check('再按 ⌘⇧A 收起', (await pop.count()) === 0)
+    check('再按 ⌘⇧A 收起', await popGone())
     await win.keyboard.press('Meta+k')
     await win.locator('.cmd-input').fill('换 Agent')
     await win.locator('.cmd-item', { hasText: '换 Agent' }).click()
@@ -298,14 +314,16 @@ async function main() {
     await view.locator('.t2-empty-mark').waitFor()
     await resize(1000, 820)
     await win.waitForTimeout(550)
-    check('已有空会话显示任务概览', await view.locator('.t2-tsum.show').isVisible())
-    check('已有 ID 但未发消息的会话也不挂载 Agent Desk', await view.locator('.agent-desk-card, .agent-desk').count() === 0)
+    check('已有空会话在右栏概览里显示任务概览', await sum.locator('.t2-tsum.show').isVisible())
+    check('已有 ID 但未发消息的会话也不挂载 Agent Desk', await win.locator('.agent-desk-card, .agent-desk').count() === 0)
     await view.screenshot({ path: path.join(home, 'empty-summary.png') })
     await safe('任务概览在场')
     for (const width of [760, 759, 620]) {
       await resize(width, 720)
       await win.waitForTimeout(550)
-      check(`${width}px: 任务概览按阈值显示`, await view.locator('.t2-tsum.show').isVisible() === (width >= 760))
+      // 搬家后对话列不再给卡片让位,也没有内联的那叠卡(那是单列 / 平板的形态)
+      const lane = await view.evaluate((el) => ({ inline: el.querySelectorAll('.t2-rail--inline').length, pad: getComputedStyle(el.querySelector('.composer-anchor')).paddingRight }))
+      check(`${width}px: 对话列不为卡片让位、没有内联卡片栈`, lane.inline === 0 && lane.pad === '0px', lane)
       await safe(`${width}px 任务概览响应式`)
     }
     await resize(1000, 640, 1.25)
@@ -315,7 +333,7 @@ async function main() {
     await win.waitForTimeout(550)
     // 卡片内容出现/消失时，两条中线在整个让位动画中都要重合。
     const shifts = await view.evaluate(async (el) => {
-      const card = el.querySelector('.t2-tsum')
+      const card = document.querySelector('.t2-summary-host .t2-tsum')
       const logo = el.querySelector('.t2-empty-mark')
       const input = el.querySelector('.t2c-inner')
       const errors = []
@@ -337,17 +355,17 @@ async function main() {
     // 真正发送首条消息后才上场;零条目仍保留卡片。回到草稿必须卸载,再次打开历史后恢复。
     await view.locator('.t2c-ta').fill('Start the session')
     await view.locator('.t2c-ta').press('Enter')
-    await view.locator('.agent-desk-card[data-desk-session="empty-with-summary"]').waitFor({ state: 'visible' })
-    check('首条消息发出后 Agent Desk 卡片显示', await view.locator('.agent-desk-card').isVisible())
+    await sum.locator('.agent-desk-card[data-desk-session="empty-with-summary"]').waitFor({ state: 'visible' })
+    check('首条消息发出后 Agent Desk 卡片显示', await sum.locator('.agent-desk-card').isVisible())
     await view.screenshot({ path: path.join(home, 'started-desk.png') })
     await win.locator('button[data-act="new-chat"]').first().click()
     await view.locator('.t2-empty-mark').waitFor()
-    check('重新新建会话卸载 Agent Desk', await view.locator('.agent-desk-card, .agent-desk').count() === 0)
+    check('重新新建会话卸载 Agent Desk', await win.locator('.agent-desk-card, .agent-desk').count() === 0)
     await view.screenshot({ path: path.join(home, 'new-session-no-desk.png') })
     stub.state.messages = [{ id: 'layout-first-message', role: 'user', content: 'Start the session', created_at: '2026-09-30 00:00:00' }]
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Empty with task summary' }).first().click()
-    await view.locator('.agent-desk-card[data-desk-session="empty-with-summary"]').waitFor({ state: 'visible' })
-    check('切回已开始的历史会话恢复 Agent Desk', await view.locator('.agent-desk-card').isVisible())
+    await sum.locator('.agent-desk-card[data-desk-session="empty-with-summary"]').waitFor({ state: 'visible' })
+    check('切回已开始的历史会话恢复 Agent Desk', await sum.locator('.agent-desk-card').isVisible())
     console.log(`${checks}/${checks} passed; screenshots: ${home}`)
   } catch (error) {
     const win = app?.windows()[0]

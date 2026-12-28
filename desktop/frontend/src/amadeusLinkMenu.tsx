@@ -7,35 +7,45 @@
  * 钉在根上的 `data-amx-src`(与点击、悬停预览同一个源:嵌在别的笔记里的内容按它自己的所有者解析),没钉的宿主退回当前活动页。
  * 另管一件:按下双链时把它所在的那一栏设成活动栏(见 activatePaneOf),点击的「开在旁边」和菜单里的两项才有准头。
  *
- * 只放对「一条链接指向的文件」说得通、且现成流程接得住的几项。重命名(12-04 用户要的)与文件树那一行共用 lib/entryRename 的
- * 按类型分派(笔记改名连带全库反链、多维表走 renameDb、插件复合后缀补回;PDF 等附件没有改名流程就不给这一项),别在这儿另写一套。
+ * 重命名与文件树共用 lib/entryRename 的按类型分派。
  * 移动 / 删除仍只在文件树上。
  */
 import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, TextCursorInput } from 'lucide-react'
-import { OverlayAt, useWorkspace } from '@lcl/engine'
+import { Columns2, Unlink, FileText, Copy, Expand, Eye, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, SquareArrowOutUpRight, TextCursorInput } from 'lucide-react'
+import { canPreview, buildObjectMenu, MenuSurface, useNativeSheetMenu, type SheetMenu, type SheetMenuItem, useWorkspace, viewCopyable, workspace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { canOpenAttachment, canRevealInFileManager } from '@amadeus/lib/hostCaps'
-import { resolveWikiTarget, type WikiTarget } from '@amadeus/lib/wikiTarget'
-import { isPdfLinkInner, parseBlockSubpath, parseMediaLinkInner } from '@amadeus-shared/pdfLink'
-import { openNote, opensAsTab, revealBlockWhenReady, revealHeadingWhenReady } from './amadeusNav'
+import { resolveWikiTarget, unambiguousWikiFileEmbed, type WikiTarget } from '@amadeus/lib/wikiTarget'
+import { isPdfLinkInner, parseMediaLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
+import { followView, linkView } from './linkNavigation'
+import { openNote, opensAsTab, revealNoteSubpath } from './amadeusNav'
 import { extHit } from './viewFileMatch'
 import { registerMessages, useI18n } from './i18n'
 import { vaultClipboardPath } from './lib/vaultClipboardPath'
 import { renameDraft, renameVaultEntry } from '@amadeus/lib/entryRename'
 import { askString } from '@amadeus/components/askString'
-import { locateInSidebar, sidebarHasNoteTree } from './amadeusLocate'
+import { sidebarHasNoteTree } from './amadeusLocate'
+import { revealInTree } from './services/marketContent'
+import { noteRef } from './objects/note'
+import { clearNoteClip } from './noteClipboard'
 import { wikilinkText } from './wikilinkCopy'
 import { openMiniWindow } from './mini/openMiniWindow'
 import { miniFeatureAvailable } from './features/runtime'
 import { windowKind } from './windowKind'
 
 registerMessages({
+  'linkmenu.openAs': { zh: '打开方式', en: 'Open with' },
+  'linkmenu.files': { zh: '文件操作', en: 'File actions' },
+  'linkmenu.links': { zh: '复制链接与路径', en: 'Copy link or path' },
+  'linkmenu.unlink': { zh: '移除链接', en: 'Remove link' },
   'linkmenu.aria': { zh: '链接菜单', en: 'Link menu' },
+  'linkmenu.preview': { zh: '预览', en: 'Preview' },
+  'linkmenu.current': { zh: '在当前页打开', en: 'Open in current tab' },
   'linkmenu.newTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'linkmenu.split': { zh: '在分屏中打开', en: 'Open in split' },
+  'linkmenu.openWindow': { zh: '在新窗口中打开', en: 'Open in new window' },
   'linkmenu.system': { zh: '用系统程序打开', en: 'Open with the system app' },
   'linkmenu.reveal': { zh: '在文件管理器中显示', en: 'Show in file manager' },
   'linkmenu.copyPath': { zh: '复制相对路径', en: 'Copy relative path' },
@@ -48,7 +58,7 @@ registerMessages({
   'linkmenu.renameTitle': { zh: '重命名「{name}」', en: 'Rename “{name}”' },
   'linkmenu.renameConfirm': { zh: '重命名', en: 'Rename' },
   'linkmenu.mini': { zh: '在 Mini Panel 中打开', en: 'Open in Mini Panel' },
-  'linkmenu.locate': { zh: '在左栏中定位', en: 'Reveal in sidebar' },
+  'linkmenu.locate': { zh: '在文件中显示', en: 'Show in files' },
   'linkmenu.copyWikilink': { zh: '复制为双链', en: 'Copy as wikilink' },
 })
 
@@ -63,8 +73,8 @@ function activatePaneOf(el: Element): void {
 }
 
 /** embed = 右键的是一块嵌入(embedLayer 派的):网页嵌入也接,给「浏览器 / 复制链接 / 编辑」;正文里的外链照旧交系统菜单。 */
-interface MenuDetail { inner?: string; x?: number; y?: number; edit?: () => void; embed?: boolean; attachment?: boolean }
-interface LinkMenu { x: number; y: number; inner: string; src?: string; target: WikiTarget; edit?: () => void; host: HTMLElement; attachment?: boolean; embed?: boolean; vaultRoot: string | null }
+interface MenuDetail { inner?: string; x?: number; y?: number; edit?: () => void; unlink?: () => void; embed?: boolean; attachment?: boolean; mediaLocation?: MediaLoc | null }
+interface LinkMenu { x: number; y: number; inner: string; src?: string; target: WikiTarget; edit?: () => void; unlink?: () => void; host: HTMLElement; attachment?: boolean; embed?: boolean; mediaLocation?: MediaLoc | null; vaultRoot: string | null }
 
 export function WikiLinkMenuHost(): ReactElement | null {
   const { t } = useI18n()
@@ -86,7 +96,7 @@ export function WikiLinkMenuHost(): ReactElement | null {
       if (target.kind === 'missing' && !d.edit && (isPdfLinkInner(inner) || !!parseMediaLinkInner(inner) || attachment)) return
       e.preventDefault()
       // 挂到链接所在的 .am-app 下:菜单的主题作用域与编辑器自己的块菜单一致(同 OverlayPortal 的做法)。
-      setMenu({ x: d.x, y: d.y, inner, src, target, edit: d.edit, attachment, embed: !!d.embed, vaultRoot: st.vaultRoot, host: el?.closest?.<HTMLElement>('.am-app') ?? document.body })
+      setMenu({ x: d.x, y: d.y, inner, src, target, edit: d.edit, unlink: d.unlink, attachment, embed: !!d.embed, mediaLocation: d.mediaLocation, vaultRoot: st.vaultRoot, host: el?.closest?.<HTMLElement>('.am-app') ?? document.body })
     }
     // 捕获阶段:赶在部件自己的 mousedown(当场就开)之前,左键 / 中键 / 右键都算。
     const onDown = (e: MouseEvent): void => {
@@ -101,49 +111,29 @@ export function WikiLinkMenuHost(): ReactElement | null {
     }
   }, [])
 
-  useEffect(() => {
-    if (!menu) return
-    const close = (e: Event): void => {
-      if ((e.target as HTMLElement | null)?.closest?.('.amx-link-menu')) return
-      setMenu(null)
-    }
-    // 按任何键都收:菜单只认鼠标,而快捷键(后退 / 换标签…)会把链接所在的页面换走,留着的菜单指的就是一份过期的目标。
-    const drop = (): void => setMenu(null)
-    window.addEventListener('pointerdown', close, true)
-    window.addEventListener('wheel', close, true)
-    window.addEventListener('keydown', drop, true)
-    window.addEventListener('blur', drop)
-    return () => {
-      window.removeEventListener('pointerdown', close, true)
-      window.removeEventListener('wheel', close, true)
-      window.removeEventListener('keydown', drop, true)
-      window.removeEventListener('blur', drop)
-    }
-  }, [menu])
-
   if (!menu) return null
   const { target, inner, src } = menu
-  const run = (fn: () => void) => (): void => { setMenu(null); fn() }
   const open = (opts?: { newTab?: boolean; split?: boolean }): void => usePageStore.getState().openWikiLink(inner, src, opts)
   // 笔记的「在分屏中打开」:openWikiLink 的 split 只认文件(点击的默认,笔记要留在原地),这里是显式要分屏 → 直接走 openNote。
   const noteBeside = async (path: string, subpath?: string): Promise<void> => {
     await openNote(path, { split: true })
-    const block = subpath ? parseBlockSubpath(subpath) : null
-    if (block) await revealBlockWhenReady(path, block)
-    else if (subpath && !subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath)
+    if (subpath) await revealNoteSubpath(path, subpath)
   }
   // 「新标签页 / 分屏」只给应用里开得成标签的目标:交系统程序的文件给了也是空话。单列壳(手机)没有分屏;图片不分屏(用户定)。
   const asTab = target.kind === 'note' || (target.kind === 'file' && opensAsTab(target.path))
   const canSplit = asTab && !!useWorkspace.getState().api && !(target.kind === 'file' && extHit(target.path, 'amadeus-image'))
-  // 重命名:与文件树同一套分派(lib/entryRename);没有改名流程的文件(PDF / 图片 / 媒体…)不给。改名会把全库链到它的地方
-  // (包括这条链接所在的笔记)一起改写,开着的编辑器按外部变更对账 —— 菜单这边不碰正文。
-  // 只给改名后「这条链接会跟着变」的:普通笔记(note)与 .db(renameDb 自己改全库引用)。插件复合后缀(`x.mindmap.md`、
-  // 白板 `x.excalidraw.md`)不在主进程的页表(listPages)里,改名不重写指向它的链接 —— 从这里改,发起的这条链接当场断掉。
-  // 闸放在菜单这边:renameDraft 树上也用,那里改的是文件本身、不是从某条链接出发。
-  const draft = target.kind === 'note' || (target.kind === 'file' && /\.db$/i.test(target.path)) ? renameDraft(target.path) : null
+  const safeTarget = target.kind === 'note' || (target.kind === 'file'
+    && (!menu.attachment || unambiguousWikiFileEmbed(inner, target.path, usePageStore.getState().files, src)))
+  const view = asTab && safeTarget ? linkView(target, inner, menu.mediaLocation ?? undefined) : null
+  const preview = view && canPreview(view.type)
+  const windowView = view && viewCopyable(view.type).window ? view : null
+  const openWindow = (): void => {
+    if (windowView) void workspace.open(windowView, { mode: 'newWindow' })
+  }
+  const draft = safeTarget ? renameDraft(target.path) : null
   const rename = async (path: string, from: string): Promise<void> => {
     const name = await askString(t('linkmenu.renameTitle', { name: from }), from, { confirmLabel: t('linkmenu.renameConfirm') })
-    if (name != null) await renameVaultEntry(path, name)
+    if (name != null && usePageStore.getState().vaultRoot === menu.vaultRoot) await renameVaultEntry(path, name)
   }
   // 在 Mini Panel 中打开(12-04):只给笔记(Mini 的笔记那一格只开 .md);有 Mini 的桌面端才给,Mini / 浮窗里不给(那里直接点就是就地跳)。
   // 与 Mini 笔记视图注册同一个判断(miniFeatureAvailable('amadeus'))。同一篇已开着 Mini 时主进程按实体复用那一扇。
@@ -155,65 +145,79 @@ export function WikiLinkMenuHost(): ReactElement | null {
   const copyWiki = (): void => {
     const st = usePageStore.getState()
     const text = wikilinkText(target, st.pages, st.files, menu.embed, inner)
-    if (text) void navigator.clipboard?.writeText(text).catch(() => {})
+    if (text) void navigator.clipboard?.writeText(text).then(clearNoteClip).catch(() => {})
   }
   // 嵌入的附件丢了(`![[设计稿.zip]]` 文件被删):不给「创建笔记」—— 那会建出一篇叫 `设计稿.zip` 的笔记。只剩「编辑链接」。
   const creatable = target.kind === 'missing' && !isPdfLinkInner(inner) && !parseMediaLinkInner(inner) && !menu.attachment
 
+  const primary: SheetMenuItem[] = [], files: SheetMenuItem[] = [], edit: SheetMenuItem[] = []
+  const row = (id: string, key: string, icon: ReactElement, run: () => void): SheetMenuItem => ({
+    id, act: id, label: t(key), icon, run: () => {
+      if (usePageStore.getState().vaultRoot === menu.vaultRoot) return run()
+    },
+  })
+  const branch = (id: string, key: string, icon: ReactElement, items: SheetMenuItem[]): SheetMenuItem =>
+    ({ id, act: id, label: t(key), icon, children: [{ items }] })
   if (target.kind === 'external') {
-    const browse = (): void => { if (window.tangu?.openExternal) void window.tangu.openExternal(inner); else window.open(inner, '_blank', 'noopener') }
-    return createPortal(
-      <OverlayAt className="ctx-menu amx-link-menu" role="menu" aria-label={t('linkmenu.aria')} x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-        <button data-act="browser" onClick={run(browse)}><ExternalLink size={13} /> {t('linkmenu.browser')}</button>
-        <button data-act="copylink" onClick={run(() => void navigator.clipboard?.writeText(inner).catch(() => {}))}><Copy size={13} /> {t('linkmenu.copyLink')}</button>
-        {menu.edit && <button data-act="edit" onClick={run(menu.edit)}><Pencil size={13} /> {t('linkmenu.edit')}</button>}
-      </OverlayAt>,
-      menu.host,
-    )
+    primary.push(row('browser', 'linkmenu.browser', <ExternalLink size={13} />, () => {
+      if (window.tangu?.openExternal) void window.tangu.openExternal(inner)
+      else window.open(inner, '_blank', 'noopener')
+    }), row('copylink', 'linkmenu.copyLink', <Copy size={13} />, () => navigator.clipboard.writeText(inner).then(clearNoteClip)))
+  } else if (target.kind === 'missing') {
+    if (creatable) primary.push(row('create', 'linkmenu.create', <FilePlus size={13} />, () => open()),
+      row('copywikilink', 'linkmenu.copyWikilink', <Link2 size={13} />, copyWiki))
+  } else {
+    if (preview) primary.push(row('preview', 'linkmenu.preview', <Eye size={13} />, () => followView(view, 'preview')),
+      row('current', 'linkmenu.current', <Expand size={13} />, () => followView(view, 'current')))
+    if (asTab) primary.push(row('newtab', 'linkmenu.newTab', <Plus size={13} />, () => {
+      if (!followView(view, 'newTab')) open({ newTab: true })
+    }))
+    const modes: SheetMenuItem[] = []
+    if (canSplit) modes.push(row('split', 'linkmenu.split', <Columns2 size={13} />, () => {
+      if (followView(view, 'split')) return
+      if (target.kind === 'note') void noteBeside(target.path, target.subpath)
+      else open({ split: true })
+    }))
+    if (windowView) modes.push(row('open-window', 'linkmenu.openWindow', <SquareArrowOutUpRight size={13} />, openWindow))
+    if (canMini) modes.push(row('mini', 'linkmenu.mini', <PanelTopOpen size={13} />, () => openMiniWindow({ spaceId: 'amadeus', params: { notePath: target.path } })))
+    if (target.kind === 'file' && canOpenAttachment()) modes.push(row('system', 'linkmenu.system', <ExternalLink size={13} />, () => amadeus.openVaultFile(target.path)))
+    if (modes.length) primary.push(branch('open-as', 'linkmenu.openAs', <ExternalLink size={13} />, modes))
+    if (canLocate) files.push(row('locate', 'linkmenu.locate', <LocateFixed size={13} />, () => revealInTree(target.path)))
+    if (canRevealInFileManager()) files.push(row('reveal', 'linkmenu.reveal', <FolderOpen size={13} />, () => {
+      if (canRevealInFileManager()) return amadeus.revealInFileManager(target.path)
+    }))
+    const links = [row('copywikilink', 'linkmenu.copyWikilink', <Link2 size={13} />, copyWiki),
+      row('copypath', 'linkmenu.copyPath', <Copy size={13} />, () => navigator.clipboard.writeText(target.path).then(clearNoteClip))]
+    const absolute = vaultClipboardPath(menu.vaultRoot, target.path)
+    if (absolute) links.push(row('copyabsolutepath', 'linkmenu.copyAbsolutePath', <Copy size={13} />, () => navigator.clipboard.writeText(absolute).then(clearNoteClip)))
+    files.push(branch('links', 'linkmenu.links', <Link2 size={13} />, links))
+    const actions = safeTarget && usePageStore.getState().vaultRoot === menu.vaultRoot
+      ? buildObjectMenu({ refs: [noteRef(target.path)], place: { kind: 'link' } }).sections.flatMap(s => s.items)
+        .filter(item => ['note.cutFile', 'note.copyFile', 'note.duplicate'].includes(item.id)) : []
+    if (draft != null) actions.push(row('rename', 'linkmenu.rename', <TextCursorInput size={13} />, () => rename(target.path, draft)))
+    if (actions.length) files.push(branch('file-actions', 'linkmenu.files', <FileText size={13} />, actions))
   }
+  if (menu.edit) edit.push(row('edit', 'linkmenu.edit', <Pencil size={13} />, menu.edit))
+  if (menu.unlink && target.kind !== 'missing') edit.push({ ...row('unlink', 'linkmenu.unlink', <Unlink size={13} />, menu.unlink), danger: true })
+  return <LinkSurface subject={menu} close={() => setMenu(null)}
+    menu={{ title: t('linkmenu.aria'), sections: [primary, files, edit].map(items => ({ items })) }} />
+}
 
-  return createPortal(
-    <OverlayAt className="ctx-menu amx-link-menu" role="menu" aria-label={t('linkmenu.aria')} x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-      {target.kind === 'missing' ? (
-        <>
-          {creatable && <button data-act="create" onClick={run(() => open())}><FilePlus size={13} /> {t('linkmenu.create')}</button>}
-          {creatable && <button data-act="copywikilink" onClick={run(copyWiki)}><Link2 size={13} /> {t('linkmenu.copyWikilink')}</button>}
-        </>
-      ) : (
-        <>
-          {asTab && <button data-act="newtab" onClick={run(() => open({ newTab: true }))}><Plus size={13} /> {t('linkmenu.newTab')}</button>}
-          {canSplit && (
-            <button data-act="split" onClick={run(() => { if (target.kind === 'note') void noteBeside(target.path, target.subpath); else open({ split: true }) })}>
-              <Columns2 size={13} /> {t('linkmenu.split')}
-            </button>
-          )}
-          {canMini && target.kind === 'note' && (
-            <button data-act="mini" onClick={run(() => void openMiniWindow({ spaceId: 'amadeus', params: { notePath: target.path } }))}><PanelTopOpen size={13} /> {t('linkmenu.mini')}</button>
-          )}
-          {target.kind === 'file' && canOpenAttachment() && (
-            <button data-act="system" onClick={run(() => void amadeus.openVaultFile(target.path).catch(() => {}))}><ExternalLink size={13} /> {t('linkmenu.system')}</button>
-          )}
-          {canLocate && (target.kind === 'note' || target.kind === 'file') && (
-            <button data-act="locate" onClick={run(() => locateInSidebar(target.path))}><LocateFixed size={13} /> {t('linkmenu.locate')}</button>
-          )}
-          {canRevealInFileManager() && (
-            <button data-act="reveal" onClick={run(() => void amadeus.revealInFileManager(target.path))}><FolderOpen size={13} /> {t('linkmenu.reveal')}</button>
-          )}
-          {draft != null && (
-            <button data-act="rename" onClick={run(() => void rename(target.path, draft))}><TextCursorInput size={13} /> {t('linkmenu.rename')}</button>
-          )}
-          <button data-act="copywikilink" onClick={run(copyWiki)}><Link2 size={13} /> {t('linkmenu.copyWikilink')}</button>
-          <button data-act="copypath" onClick={run(() => void navigator.clipboard?.writeText(target.path).catch(() => {}))}><Copy size={13} /> {t('linkmenu.copyPath')}</button>
-          {vaultClipboardPath(menu.vaultRoot, target.path) && (
-            <button data-act="copyabsolutepath" onClick={run(() => {
-              const path = vaultClipboardPath(menu.vaultRoot, target.path)
-              if (path) void navigator.clipboard?.writeText(path).catch(() => {})
-            })}><Copy size={13} /> {t('linkmenu.copyAbsolutePath')}</button>
-          )}
-        </>
-      )}
-      {menu.edit && <button data-act="edit" onClick={run(menu.edit)}><Pencil size={13} /> {t('linkmenu.edit')}</button>}
-    </OverlayAt>,
-    menu.host,
-  )
+function LinkSurface({ subject, menu, close }: { subject: LinkMenu; menu: SheetMenu; close: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab') close() }
+    const scroll = (e: Event) => { if (!(e.target instanceof Element && e.target.closest('.ctx-menu'))) close() }
+    const off = usePageStore.subscribe((next, prev) => {
+      if (next.vaultRoot !== prev.vaultRoot || next.activePage !== prev.activePage) close()
+    })
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('scroll', scroll, true)
+    return () => {
+      off()
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('scroll', scroll, true)
+    }
+  }, [subject])
+  const web = useNativeSheetMenu(subject, () => menu, close)
+  return web ? createPortal(<MenuSurface className="amx-link-menu" menu={menu} x={subject.x} y={subject.y} onClose={close} />, subject.host) : null
 }

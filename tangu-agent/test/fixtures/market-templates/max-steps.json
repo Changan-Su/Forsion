@@ -1,0 +1,112 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "rule": {
+    "cond_type": "manual",
+    "actions": [
+      {
+        "type": "notify",
+        "title": "Step 1"
+      },
+      {
+        "type": "notify",
+        "title": "Step 2"
+      },
+      {
+        "type": "notify",
+        "title": "Step 3"
+      },
+      {
+        "type": "notify",
+        "title": "Step 4"
+      },
+      {
+        "type": "notify",
+        "title": "Step 5"
+      },
+      {
+        "type": "notify",
+        "title": "Step 6"
+      },
+      {
+        "type": "notify",
+        "title": "Step 7"
+      },
+      {
+        "type": "notify",
+        "title": "Step 8"
+      },
+      {
+        "type": "notify",
+        "title": "Step 9"
+      },
+      {
+        "type": "notify",
+        "title": "Step 10"
+      },
+      {
+        "type": "notify",
+        "title": "Step 11"
+      },
+      {
+        "type": "notify",
+        "title": "Step 12"
+      },
+      {
+        "type": "notify",
+        "title": "Step 13"
+      },
+      {
+        "type": "notify",
+        "title": "Step 14"
+      },
+      {
+        "type": "notify",
+        "title": "Step 15"
+      },
+      {
+        "type": "notify",
+        "title": "Step 16"
+      },
+      {
+        "type": "notify",
+        "title": "Step 17"
+      },
+      {
+        "type": "notify",
+        "title": "Step 18"
+      },
+      {
+        "type": "notify",
+        "title": "Step 19"
+      },
+      {
+        "type": "notify",
+        "title": "Step 20"
+      },
+      {
+        "type": "notify",
+        "title": "Step 21"
+      },
+      {
+        "type": "notify",
+        "title": "Step 22"
+      },
+      {
+        "type": "notify",
+        "title": "Step 23"
+      },
+      {
+        "type": "notify",
+        "title": "Step 24"
+      }
+    ]
+  }
+}

@@ -1,3 +1,4 @@
+import { displayAvatar, displayAccountOf } from '../../services/backendService'
 /**
  * Tangu 的 store 半身:会话 / 消息 / run / 输入框 / Desk / 插话排队 / 工作区导航这一侧的状态与动作。
  * 核心插件化第 2a 步从 stores/appStore.ts 原样搬来(方案 docs/ToBeImproved/Tangu核心插件化方案_2026-10-17.md 第 9 节)。
@@ -6,9 +7,16 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
-import { useChildChat } from '../../stores/childChatStore'
+import { requestChatRight } from '../chatRight'
+import { dmTaskParents, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
+import type { EnginePluginMode } from '../../views/chatModes'
+import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
+import { sessionOnScreen, useChildChat } from '../../stores/childChatStore'
+import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
-import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import { publishUIArrivals, uiArrivalKey } from './intelligentUiArrivals'
+import type { ComposerMake } from '../../../../../tangu-agent/src/contracts/composerMake'
+import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, MessageMakeRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
 import { tanguDelegatedAdmin } from '../delegatedRole'
 import { DEFAULT_CLOUD_PROJECT, DEFAULT_LOCAL_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, cloudProjectKey, isHomeSession, isIndependentOrbitConfig, isTeamImageAvatar, sessionWorkspaceKey, SHOW_SYSTEM_PROMPT_KEY, THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -17,29 +25,35 @@ import { bindSession, focusRef, focusTarget, forgetSession, homeTarget, inheritB
 import { capsForRef } from '../../services/engine/targetCaps'
 import { healthOf, isTerminal } from '../../services/engine/health'
 import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, settleModes, settlePlanMode } from '../../stores/projectSettings'
-import { abortRunAndWait, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
+import { abortRunAndWait, checkRunReceipt, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
+import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
+import { restoreStoppedInput, sessionCreatedFor } from '../../views/chat2/composerDrafts'
 import type { ChatRef } from '../../components/chatDragRef'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
 import { openWsFile } from '../../views/wsFileNav'
 import { effectiveSessionMode } from '../../views/sessionMode'
 import { track } from '../../achievements/store'
-import { tanguCount, tanguModelCount, tanguQuotaPrompt, tanguSetting } from '../telemetry'
+import { tanguCount, tanguModelCount, tanguSetting } from '../telemetry'
 import { initFirstRun, noteRunEnded, noteSessionsListed } from '../firstRun'
 import { finishRunStats, stepRunStats, type RunStats } from '../../stores/runStats'
 import { AGENT_WRITE_TOOLS, DESK_EDIT_TOOLS, DESK_PERSIST_KEY, agentSlot, agentWriteChecks, deskIdentity, deskItemFor, deskPathId, deskReduce, deskSessionsChanged, adoptDeskArrangement, extractStreamingString, isDuplicateShow, liveDeskPath, packDeskMap, resolveDeskPath, unpackDeskMap, type DeskAction, type DeskCore, type DeskItem, type DeskSnapshot } from '../../stores/deskPlan'
 import { deskAcceptsFiles } from '../../amadeus/plugins/deskCompanion'
 import { HUMAN_DESK_PERSIST_KEY, adoptHumanDesk, deskSideOf, humanDeskPauseMs, humanDeskReduce, humanDeskSessionsChanged, humanWatching, packHumanDeskMap, unpackHumanDeskMap, type DeskSide, type HumanDeskAction, type HumanDeskCore, type HumanDeskState } from '../../stores/humanDeskPlan'
 import { usePageStore } from '../../amadeus/store/pageStore'
-import { registerMessages, translate, translationValues } from '../../i18n'
+import { currentLocale, registerMessages, translate, translationValues } from '../../i18n'
 import { pointsReadToken, publishAccountQuota, reconcilePointsRead } from '../../services/accountQuota'
-import { sanitizeAnswerBy, sanitizeApprovalBrowser, sanitizeApprovalPreviewI18n, sanitizeApprovalReason, sanitizeApprovalRemote } from '../../approvalReason'
+import { sanitizeAnswerBy, sanitizeApprovalAddon, sanitizeApprovalBrowser, sanitizeApprovalPreviewI18n, sanitizeApprovalReason, sanitizeApprovalRemote } from '../../approvalReason'
 import { normalizeSessionEmoji } from '../../../../../tangu-agent/src/contracts/sessionEmoji'
 import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight } from '../inflightTool'
+import { forgetUICardsSent, markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
+import { forgetUIStateForSession, uiStateKey } from '../../components/intelligentUiState'
+import { uiStateReceipt } from '../../../../../tangu-agent/src/contracts/intelligentUiReceipt'
+import { savedChatWidget, savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
 import { DEFAULT_APPROVAL, applyPreset, stickyDefaults, withAmadeusWorkspace } from '../../../../../tangu-agent/src/contracts/sessionDefaults'
@@ -47,17 +61,24 @@ export { DEFAULT_APPROVAL, DEFAULT_THINKING, applyPreset, stickyDefaults, withAm
 import type { StoreApi } from 'zustand'
 import { defaultModelOf, newChatModelId, rememberedModelId, reloadDesktopConfig, writeFocusModel, type AppState } from '../../stores/appStore'
 import '../messages' // Tangu 自己的文案片段(核心插件化 2c)
-import { failReason, landedAnyway, type FailedSend } from './failedSend'
+import { failReason, requireUploaded, type FailedSend } from './failedSend'
 import { notifySteerDropped } from './steerDropped'
 import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
+import { parseTableApproval, tableResultMeta } from '../../../../../tangu-agent/src/contracts/tableChange'
 import type { WebSource } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { agentName, agentNames } from '../../agentName'
+import { pinsDefaultAgent, sessionAgentSlug } from '../../../../../tangu-agent/src/contracts/sessionAgent'
 
 
 // 本文件自带的词条片段(命名空间 `appstore.*`,与其它文件不重叠)。
 // store 活在 React 之外,取词一律走模块级 `translate`,不能用 hook。
 registerMessages({
+  'chat.retryOriginal': { zh: '重试原消息', en: 'Retry original message' },
+  'chat.retryUnknown': { zh: '暂时无法确认是否送达，请先核对会话', en: 'Delivery is uncertain. Check the conversation first.' },
+  'chat.retryReview': { zh: '请核对原消息和上次进度后再发送', en: 'Review the original message and previous progress before sending.' },
+  'chat.retryEdit': { zh: '放入输入框', en: 'Add to composer' },
+  'chat.retryCheck': { zh: '核对后重试', en: 'Check and retry' },
   'appstore.dispatchStarted': { zh: '已在 {name} 新建会话开工', en: 'Started a session in {name}' },
   // 团队模式下没有计划模式(成员不吃它):开团队时顺手关掉 / 团队会话里开不了
   'appstore.planOffForTeam': { zh: '计划模式已关闭：团队模式下不能用', en: 'Plan mode was turned off: it is not available in team mode' },
@@ -88,7 +109,23 @@ registerMessages({
 /** 主区特殊视图(从侧栏特殊卡片打开;作主区 leaf,与对话同组 tab)。 */
 export type SpecialKind = 'agents' | 'workspace'
 /** send 的附加选项(放在位置参数之后,免得再往那串位置参数里加)。newTopic:运行中这条按「另起话题」插话(11-08)。 */
-export interface SendOpts { newTopic?: boolean }
+type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
+type RetryTarget = RetrySource & { make?: ComposerMake; userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
+/** make:这条发出时输入框参数行的设置。插话、排队、重试、编辑重发都带原来那份,不取当下的。 */
+export interface SendOpts { make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+
+function newRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function retryMatches(rows: UiMessage[], pin: RetryTarget): boolean {
+  const user = rows.slice().reverse().find(m => m.role === 'user' && !isContinuationRow(m.content))
+  return rows.at(-1)?.id === pin.tailId && user?.id === pin.userId && user.content === pin.text &&
+    (user.attachments?.length ?? 0) === pin.attachments.length && pin.attachments.every((a, i) => {
+      const other = user.attachments?.[i]
+      return other?.name === a.name && other.mimeType === a.mimeType && other.size === a.size && other.data === a.data
+    })
+}
 
 const VOICE_MESSAGE_PLUGIN_ID = 'voice-message' // 语音消息插件 id(与 plugins/voice-message 一致)
 /** 按账号区分的未读键:第一次用时(建 store 那一刻,host 已就位)取一次就定住 —— 与原先模块加载时取一次同一时机。 */
@@ -101,9 +138,6 @@ function saveUnread(s: Set<string>): void {
   try { localStorage.setItem(UNREAD_KEY(), JSON.stringify([...s])) } catch { /* ignore */ }
 }
 
-/** 群聊发言落库为 `**🗣 名字**\n\n正文`(DB 无结构化发言人列)。重载时据此还原发言人身份并剥前缀。 */
-const GROUP_SPEAKER_RE = /^\*\*🗣\s*([^*\n]+?)\s*\*\*\n+([\s\S]*)$/
-
 /** sketch 工具事件 → 卡片载荷。只认**有结果**且非错的调用:引擎尺寸闸拒掉的不画;
  *  result 闸兼防重载分歧——recordToUi 对历史事件一律 done:true,run 中止在 tool_result 前的调用
  *  只有它能挡住(直播路径没画过的卡,重载也不该补画)。参数残缺=当没有。 */
@@ -111,11 +145,12 @@ const GROUP_SPEAKER_RE = /^\*\*🗣\s*([^*\n]+?)\s*\*\*\n+([\s\S]*)$/
 export const isHtmlCardTool = (name: string): boolean => name === 'intelligent_ui_html' || name === 'sketch'
 
 export function sketchFromToolEvent(ev: ToolEvent): SketchItem | undefined {
-  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || ev.result === undefined || !ev.arguments) return undefined
+  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || /^Error[:\s]/i.test(ev.result ?? '') || ev.result === undefined || !ev.arguments) return undefined
   try {
     const a = JSON.parse(ev.arguments)
     const html = typeof a.html === 'string' ? a.html.trim() : ''
-    if (!html) return undefined
+    // Only a committed edit may reserve a slot without inline HTML. ChatSketch reads its saved revision.
+    if (!html && !(Array.isArray(a.edits) && savedChatWidget(ev))) return undefined
     return { callId: ev.id, html, title: typeof a.title === 'string' && a.title ? a.title : undefined }
   } catch { return undefined }
 }
@@ -151,12 +186,11 @@ export function recordToUi(r: any, resolveGroup?: (name: string, slug?: string) 
   let teamDone = false
   let agentColor: string | undefined
   if (role === 'assistant' && resolveGroup) {
-    const m = GROUP_SPEAKER_RE.exec(content)
-    if (m) {
-      agentName = m[1].trim()
-      content = m[2]
-      const dm = splitDoneMark(content)
-      if (dm.done) { content = dm.text; teamDone = true }
+    const speech = readGroupSpeech(content)
+    if (speech) {
+      agentName = speech.name
+      content = speech.text
+      teamDone = speech.done
       const g = resolveGroup(agentName, r.agent_slug)
       agentId = g.slug
       agentName = g.name || agentName
@@ -172,6 +206,7 @@ export function recordToUi(r: any, resolveGroup?: (name: string, slug?: string) 
   const msg: UiMessage = {
     id: r.id, role, content, reasoning: r.reasoning || undefined,
     attachments: r.attachments || undefined,
+    ...(r.delivery?.v === 1 && r.delivery.finalMessageId === r.id && { delivery: r.delivery }),
     displayFiles: Array.isArray(r.display_files) && r.display_files.length ? r.display_files : undefined,
     status: 'done', timestamp: Number(r.timestamp) || 0,
     ...(r.history_order != null ? { historyOrder: r.history_order } : {}),
@@ -196,6 +231,7 @@ export function recordToUi(r: any, resolveGroup?: (name: string, slug?: string) 
         ...(inflight ? { inflight } : {}),
         ...(Array.isArray(res?.masked) && res.masked.length ? { masked: res.masked } : {}),
         ...(sourcesOfResult(c.function?.name || c.name, res) ?? {}),
+        ...tableResultMeta(c.function?.name || c.name, res?.metadata),
         startedAt: res?.startedAt, elapsedMs: res?.elapsedMs, outputChars: res?.outputChars,
         parallelGroup: res?.parallelGroup, artifactPath: res?.artifactPath, done: true,
         ...(res?.parked === true ? { parked: true } : {}),
@@ -243,6 +279,29 @@ export function replayRow(m: UiMessage): UiMessage {
  * 原因只在 run 上:有半截回答落了库的,在那一行上补失败状态与原因;没有的,按在线时那个气泡的 id 补一行(排在用户那一句后面)。
  * 原因是 run 上记的原串,与在线 error 事件同一串,渲染层照旧翻译。已是失败 / 停止状态的不动。
  */
+/**
+ * Reopened chats: the cards each user message carried (#1097), from the messages endpoint (services/uiStateSeen.ts). Merged by
+ * id: rows without a record keep what they have (a receipt shown while sending, an engine that could not look it up);
+ * absent receipts (an older engine) change nothing. Unchanged rows keep their identity.
+ */
+export function withUICarry(ui: UiMessage[], receipts: UIStateSeenRecord[] | undefined): UiMessage[] {
+  if (!receipts?.length) return ui
+  const byId = new Map(receipts.map(r => [r.user_message_id, r.cards]))
+  return ui.map(m => {
+    const cards = m.role === 'user' ? byId.get(m.id) : undefined
+    if (!cards?.length || JSON.stringify(m.uiCarry?.cards) === JSON.stringify(cards)) return m
+    return { ...m, uiCarry: { ...m.uiCarry, cards } }
+  })
+}
+/** 重开对话时把每条消息发出时的参数行设置接回去(引擎 services/messageMakes.ts);没有记录的行不动。 */
+export function withMakes(ui: UiMessage[], makes: MessageMakeRecord[] | undefined): UiMessage[] {
+  if (!makes?.length) return ui
+  const byId = new Map(makes.map(r => [r.user_message_id, r.make]))
+  return ui.map(m => (m.role === 'user' && !m.make && byId.has(m.id) ? { ...m, make: byId.get(m.id) } : m))
+}
+const receiptsChange = (rows: UiMessage[], receipts: UIStateSeenRecord[] | undefined): boolean =>
+  !!receipts?.some(r => { const m = rows.find(x => x.id === r.user_message_id); return !!m && JSON.stringify(m.uiCarry?.cards) !== JSON.stringify(r.cards) })
+
 export function withFailedRuns(ui: UiMessage[], failed: FailedRunRecord[], stamp: { agentId?: string; agentName?: string } = {}): UiMessage[] {
   if (!failed.length) return ui
   const out = [...ui]
@@ -250,13 +309,14 @@ export function withFailedRuns(ui: UiMessage[], failed: FailedRunRecord[], stamp
     if (!f?.assistant_message_id) continue
     // 不是用户按停的中断(interrupted:<原因>)不是失败:引擎会在后面补一行说明原因 / 自动接着做,这里不画红色失败行
     if (isInterruptedRunError(f.error)) continue
+    const retrySource: RetrySource = { failedRunId: f.failedRunId }
     const error = f.error || 'error'
     const i = out.findIndex((m) => m.id === f.assistant_message_id)
     if (i >= 0) {
-      if (out[i].role === 'assistant' && out[i].status !== 'error' && out[i].status !== 'stopped') out[i] = { ...out[i], status: 'error', error }
+      if (out[i].role === 'assistant' && out[i].status !== 'error' && out[i].status !== 'stopped') out[i] = { ...out[i], ...retrySource, status: 'error', error }
       continue
     }
-    out.push({ id: f.assistant_message_id, role: 'assistant', content: '', status: 'error', error, timestamp: Number(f.timestamp) || Date.now(), ...stamp })
+    out.push({ ...retrySource, id: f.assistant_message_id, role: 'assistant', content: '', status: 'error', error, timestamp: Number(f.timestamp) || Date.now(), ...stamp })
   }
   return out
 }
@@ -333,15 +393,7 @@ export interface TeamWorkMember {
   activity?: string
   since: number
 }
-/** 团队成员发言末尾的 DONE(独占一行或缀在末句;与引擎 isDoneSpeech 同口径):剥掉,气泡上改用「已完成」标记。 */
-export function splitDoneMark(text: string): { text: string; done: boolean } {
-  const lines = text.trimEnd().split('\n')
-  const last = (lines[lines.length - 1] || '').trim()
-  if (last === 'DONE') return { text: lines.slice(0, -1).join('\n').trimEnd(), done: true }
-  const m = /^(.*?)(?:^|\s)DONE[.。!！]?$/.exec(last)
-  if (m && !/\bNOT\s+DONE[.。!！]?$/.test(last)) return { text: [...lines.slice(0, -1), m[1].trimEnd()].join('\n').trimEnd(), done: true }
-  return { text, done: false }
-}
+export { splitDoneMark }
 /** 团队成员转发的审批 / 询问按它本次激活的占位气泡落;没带 messageId(普通 run / 老引擎)落当前发言人气泡。 */
 const targetOfFor = (get: () => AppState, sessionId: string, current: () => string) => (pl: any): string => {
   const mid = typeof pl?.messageId === 'string' ? pl.messageId : ''
@@ -382,6 +434,8 @@ export function pushTextSeg(segs: MsgSeg[] | undefined, delta: string): MsgSeg[]
   return next
 }
 export function pushToolSeg(segs: MsgSeg[] | undefined, id: string): MsgSeg[] {
+  // 一个调用只登记一次位置:子会话的 tool_stream 每个参数增量和收尾的 tool 都会再报同一 id(否则一段里出 [c1,c1,c1])
+  if (segs?.some((s) => s.t === 'tools' && s.ids.includes(id))) return segs
   const next = (segs || []).slice()
   const last = next[next.length - 1]
   if (last && last.t === 'tools') next[next.length - 1] = { t: 'tools', ids: [...last.ids, id] }
@@ -454,7 +508,7 @@ function agentStamp(s: Pick<AppState, 'engines' | 'agentDefs' | 'defaultAgentSlu
     const eng = s.engines.find((e) => e.id === config.engineId)
     return { agentName: eng?.name || config.engineId }
   }
-  const slug = config?.agentSlug || s.defaultAgentSlug
+  const slug = sessionAgentSlug(config, s.defaultAgentSlug)
   if (!config?.groupChat && slug) {
     const a = s.agentDefs.find((x) => x.slug === slug)
     if (a) return { agentId: a.slug, agentName: agentName(a) }
@@ -467,6 +521,28 @@ const subscribedRuns = new Set<string>()
 /** 「换之前先问我」卡上点了「改用 X」:regenerate 过了门槛才记,紧接着那一次 send 带上 quota_fallback(引擎这一轮直接用后备)。
  *  只认几秒内的:重发半路失败没走到 send,也不会漏到之后哪条消息上。 */
 const quotaFallbackNext = new Map<string, number>()
+// Only a pending abort defers terminal events and recovery. A failed abort releases both.
+// User Stop pauses this session's queue until manual input. Its version outlives resume
+// so a late steer conflict cannot start a new run. A pending start owns its receipt.
+interface RunControl {
+  starting?: PendingStart
+  detached?: boolean
+  stopVersion?: number
+  paused?: boolean
+  unconfirmed?: boolean
+}
+
+interface PendingStart {
+  scope: string
+  receipt: ReturnType<typeof startRun>
+  discovered?: (runId: string) => void
+  stoppedId?: string
+}
+
+function controlPatch(s: AppState, sid: string, patch: Partial<RunControl>) {
+  return { runControlBySession: { ...s.runControlBySession, [sid]: { ...s.runControlBySession[sid], ...patch } } }
+}
+
 const stoppedRuns = new Set<string>()
 const stopRequests = new Map<string, Promise<boolean>>()
 const stopTerminals = new Map<string, { assistantId: string; event: AgentRunEvent }>()
@@ -487,11 +563,15 @@ const planAutoStart = new Set<string>()
  * deskCapture 不需要这道闸是因为它的效果朝**引擎**去(截图 POST 回去),引擎侧先到先得、其余
  * 410;而界面动作是终局的、朝渲染端去,引擎那边没有可仲裁的位置。
  *
- * ⚠️ 已知降级(接受):渲染端 reload 会连着模块级 Set 一起没,该 run 后续的界面动作在所有窗口
+ * ⚠️ 已知降级(接受):渲染端 reload 会连着模块级 Map 一起没,该 run 后续的界面动作在所有窗口
  *    都不会执行 → 引擎 8s 超时,超时文案已写明「回到那个窗口 / 让用户自己去设置里改」。
  * 所有终结路径统一在 endRun 清理(同 planAutoStart)。
  */
-const uiActionOwnedRuns = new Set<string>()
+// 值 = 发起 / 转向时用的来路:手机指令要回到那台引擎领取,而焦点与会话绑定可能在指令到达前就变了。
+const uiActionOwnedRuns = new Map<string, EngineTarget['via']>()
+// HTML 卡渲染回执(#1089)的出口:只有本窗口发起的 run 的卡会被 markLiveSketch(同 G2 归属),回执打到会话所在的引擎。
+// 热更新的界面包跑在旧宿主上时这几个导出是 undefined(旧宿主也不报回执能力,引擎不会等):先判再调。
+if (typeof setSketchReceiptSink === 'function') setSketchReceiptSink((run, callId, body) => { void sendRenderReceipt(targetForSession(run.sessionId), run.runId, callId, body) })
 /**
  * G3 · 已处理过的 ackId。**G2 的按 run 归属挡不住这一格**:
  * 云端 worker 上报事件是**至少一次**语义 —— `httpStateStore` 的注释写得很直白:server 已提交但
@@ -502,15 +582,15 @@ const uiActionOwnedRuns = new Set<string>()
  */
 const uiActionDoneAcks = new Set<string>()
 const MAX_DONE_ACKS = 2000
-// run 级预支:撞限的 run 服务端放行到跑完,跑完这里立刻查一次额度并提示「已用尽」。
-// 判定用 remaining<=0 而非取整后的 percent(99.5% 会被四舍五入成 100 误报,codex2#9);
-// 只在「未耗尽→耗尽」的状态迁移上弹一次(时间节流会吞真通知又重复旧通知,codex2#10);
-// busy 闸防并发 done 重复请求。直连 key 的 run 不消耗托管额度,查询本身无副作用。
+// 收尾或额度拦截后刷新消息末尾的额度提示。旧读在途时，结束后补一次额度拦截触发的新读取。
 let quotaCheckBusy = false
-let lastQuotaExhaustState = ''
-function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: string) => string): void {
+let quotaErrorRefreshPending = false
+function refreshRunQuota(blocked = false): void {
   if (typeof window === 'undefined' || !window.tangu?.accountQuota) return
-  if (quotaCheckBusy) return
+  if (quotaCheckBusy) {
+    if (blocked) quotaErrorRefreshPending = true
+    return
+  }
   quotaCheckBusy = true
   const generation = host.authGen()
   const pointsToken = pointsReadToken()
@@ -520,19 +600,15 @@ function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: 
     const j = reconcilePointsRead(r?.status === 200 ? r.json : null, pointsToken)
     if (!j) return
     // Chat View 的内联额度提示与 run 收尾共用这份刚拉到的真值，避免结束瞬间再打一遍额度请求。
-    publishAccountQuota(j)
-    const weekly = j.weeklyLimit >= 0 && Number(j.weeklyRemaining) <= 0
-    const daily = j.dailyLimit >= 0 && Number(j.dailyRemaining) <= 0
-    const state = weekly ? 'weekly' : daily ? 'daily' : ''
-    if (state && state !== lastQuotaExhaustState) {
-      // 开着「用积分继续」且还有积分:额度虽尽,下一轮照样能跑 —— 只是告知,不是错误(积分为 0 / 读不到照旧报已用尽)
-      const pointsOn = j.pointsAutoDeduct === true && typeof j.pointsBalance === 'number' && j.pointsBalance > 0
-      if (pointsOn) toast(tr('quota.exhausted.pointsOn'))
-      else toast(tr(state === 'weekly' ? 'quota.exhausted.weekly' : 'quota.exhausted.daily'), true)
-      tanguQuotaPrompt('run-toast', 'shown') // 匿名遥测 v3:run 收尾那条额度提示露出一次(toast 上没有按钮,只计露出)
+    publishAccountQuota(j, pointsToken)
+  }).catch(() => {}).finally(() => {
+    if (generation !== host.authGen()) return
+    quotaCheckBusy = false
+    if (quotaErrorRefreshPending) {
+      quotaErrorRefreshPending = false
+      refreshRunQuota(true)
     }
-    lastQuotaExhaustState = state
-  }).catch(() => {}).finally(() => { if (generation === host.authGen()) quotaCheckBusy = false })
+  })
 }
 // 卡死兜底:SSE 偶尔丢「终止帧」(后端 run 挂死/被 orphan janitor 标失败但事件没进流)→ 助手消息永远停在
 // streaming。看门狗周期性查:该 run 已不在后端活跃集 → 重载消息收尾(有内容标 done,无则 error),解除卡死。
@@ -609,6 +685,7 @@ export function composerReady(s: Pick<AppState, 'connState'>, sessionId: string 
 }
 /** unit 会话的轮询间隔(home 仍是 bootstrap 的 4s):经 hub 的每条请求都吃全局限流。按目标记上次轮询的时刻(S4:会话可能在不同的电脑上)。 */
 const UNIT_POLL_MS = 12_000
+const AUTO_TITLE_RETRY_MS = 25_000 // two more tries span 50 s of the relay's one-minute window
 
 /** 新对话在「没有显式 Project 选择」时的真实落点。
  *
@@ -1112,8 +1189,10 @@ async function rotateSoloImpl(get: () => AppState, set: (fn: (st: AppState) => P
         const olds = st.sessions.filter((s) => s.id !== r.session.id && st.configBySession[s.id]?.[key] === id)
         if (!olds.length) return {}
         const ids = new Set(olds.map((s) => s.id))
+        // 引擎把旧私聊下的话题(子会话)挂到了新的那条上:本地跟着挂过去,新私聊的「话题 N」不用等下一次整表刷新
+        const moved = (s: SessionRecord): SessionRecord => (s.parent_session_id && ids.has(s.parent_session_id) && !s.fork_message_id && !(s.agent_config as { handoffFrom?: unknown } | null)?.handoffFrom ? { ...s, parent_session_id: r.session.id } : s) // 同引擎 continueTopics:分支、交接的不挪
         return {
-          sessions: st.sessions.filter((s) => !ids.has(s.id)),
+          sessions: st.sessions.filter((s) => !ids.has(s.id)).map(moved),
           archivedSessions: [...olds.map((s) => ({ ...s, archived: true })), ...st.archivedSessions],
         }
       })
@@ -1151,7 +1230,7 @@ export interface TanguSliceDeps {
   /** 诊断里的界面动作记录(diag 的 recordUiAction;客户端动作的每个出口都记,含被闸拦掉的)。 */
   recordUiAction(entry: Record<string, unknown>): void
   /** 本端能力面(手机操控等;services/clientSurfaces)。 */
-  getClientSurface(ns: string): { exec(req: { runId: string; ackId: string; body: string }): void | Promise<void> } | undefined
+  getClientSurface(ns: string): { exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void> } | undefined
   notifyClientSurfaces(event: 'runEnd', runId: string): void
   /** 引擎目标的目录缓存(services/engine/catalog)。 */
   catalogFor(key: TargetKey): { models: ModelsResponse | null } | null
@@ -1179,6 +1258,7 @@ type SessionMode = 'chat' | 'work'
 /** 界面动作 / Agent 命令的结果(与 agentCommands 的 UiActionResult 同形)。 */
 type UiCommandResult = { ok: boolean; error?: string; state?: string; result?: string; pending?: boolean }
 let sessionRefreshSequence = 0
+let pluginModeRefreshSequence = 0
 let appliedSessionRefresh = 0
 let host: TanguSliceDeps
 /** 组装时绑定的 store 句柄:模块级辅助函数(不在 createTanguSlice 闭包里)经它读写,不 import useApp。 */
@@ -1198,16 +1278,55 @@ export function compareHistoryRows(a: UiMessage, b: UiMessage): number {
 
 function reconcileHistory(rows: UiMessage[], reply: HistoryReply, state: AppState, sid: string): UiMessage[] {
   const withFailures = withFailedRuns(rows, reply.failedRuns, agentStamp(state, state.configBySession[sid]))
-  return withInterruptedTurns(withFailures.sort(compareHistoryRows))
+  return withInterruptedTurns(withMakes(withUICarry(withFailures.sort(compareHistoryRows), reply.uiStateSeen), reply.makes))
 }
 
-function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage): void {
+// A missed turn_boundary can leave several persisted messages after the streaming bubble.
+// Only anchor at that bubble or a confirmed steer: the engine omits an empty first segment.
+function recoveredTurn(
+  records: HistoryReply['messages'], cur: UiMessage, state: AppState, sid: string, otherRuns: Set<string>,
+): UiMessage[] | undefined {
+  let start = records.findIndex(r => r.id === cur.id)
+  if (start >= 0) {
+    if (!['model', 'assistant'].includes(records[start].role)) return
+  } else {
+    if (cur.content || cur.toolEvents?.length || cur.displayFiles?.length || cur.work || cur.approvals?.length || cur.inquiries?.length) return
+    const pending = new Set((state.steerPendingBySession[sid] || []).filter(p => !p.localOnly).map(p => p.id))
+    start = records.findIndex(r => r.role === 'user' && pending.has(r.id))
+    if (start < 0) return
+  }
+  // A different run may have started on another client. Its question and streaming
+  // reply must never inherit this run's terminal status.
+  let end = records.findIndex((r, i) => i > start && otherRuns.has(r.id))
+  if (end < 0) end = records.length
+  else while (end > start && records[end - 1].role === 'user') end--
+  const messages = records.slice(start, end)
+  if (messages.some(r => !r.id || (typeof r.content !== 'string' && r.content !== null) || !['model', 'assistant', 'user'].includes(r.role))) return
+  const rows = historyRows({ messages, failedRuns: [] }, state)
+  if (!rows.some(m => m.role === 'assistant' && (m.content || m.toolEvents?.length || m.displayFiles?.length || m.refused))) return
+  return rows
+}
+
+// Retain local run details (approvals, timing, identity) while replacing the persisted payload
+// as a unit. Optional parts absent from the final answer must not leak out of a discarded draft.
+function restoreReply(saved: UiMessage, local?: UiMessage): UiMessage {
+  const content = capContent(saved.content)
+  return {
+    ...local, ...saved, ...(local && endThink(local)), content, live: undefined,
+    timestamp: saved.timestamp || local?.timestamp || 0,
+    agentId: saved.agentId ?? local?.agentId, agentName: saved.agentName ?? local?.agentName, agentColor: saved.agentColor ?? local?.agentColor,
+    toolEvents: saved.toolEvents, segments: content === saved.content ? saved.segments : segmentsFromHistory(content, saved.toolEvents),
+    sketches: saved.sketches, planProposal: saved.planProposal, todos: saved.todos, refused: saved.refused,
+  }
+}
+
+function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage, awaitingRuns = false): void {
   store.set(s => {
     const existing = s.messagesBySession[sid] || []
     const removed = new Set(reply.page?.removed)
     const resetPersisted = !!previous?.ids.length && previous.ids.every(id => removed.has(id))
     if (resetPersisted) expandedHistory.delete(sid)
-    if (!reply.messages.length && !reply.failedRuns.length && !removed.size) return s
+    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen) && !reply.makes?.some(r => existing.some(m => m.id === r.user_message_id && !m.make))) return s
     const byId = new Map(historyRows(reply, s).map(m => [m.id, m]))
     for (const m of existing) {
       if ((removed.has(m.id) || (resetPersisted && m.historyOrder !== undefined)) && m.status !== 'streaming') continue
@@ -1223,16 +1342,39 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage)
     }
     const merged = reconcileHistory([...byId.values()], reply, s, sid)
     if (merged.length === existing.length && merged.every((m, i) => existing[i] === m)) return s
-    return { messagesBySession: { ...s.messagesBySession, [sid]: merged } }
+    // Persisted tool results can precede the run's terminal event. Publish the guard with
+    // the new rows, without delaying history or making an unchanged poll unfold old cards.
+    const pending = awaitingRuns && !s.runningBySession[sid] && merged.some(m => m.uiCarry?.cards.length)
+    return { messagesBySession: { ...s.messagesBySession, [sid]: merged },
+      ...(pending ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sid]: 'pending' as const } } : {}) }
   })
 }
 
-function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listActiveRuns>>): void {
+type SessionRuns = Awaited<ReturnType<typeof listActiveRuns>>
+
+function runsForSession(s: AppState, sid: string, runs: SessionRuns): SessionRuns {
+  const foreign = new Set(Object.entries(s.runningBySession).filter(([id]) => id !== sid).map(([, run]) => run))
+  return runs.filter(r => (!r.session_id || r.session_id === sid) && (!r.sessionId || r.sessionId === sid) && !foreign.has(r.id))
+}
+
+function recoverActiveRuns(sid: string, runs: SessionRuns): void {
   const state = store.get()
   const stamp = agentStamp(state, state.configBySession[sid])
-  for (const run of active) {
-    const id = run.assistant_message_id
-    if (!id || subscribedRuns.has(run.id) || (run.status !== 'running' && run.status !== 'queued')) continue
+  const active = runsForSession(state, sid, runs)
+  if (runs.length && !active.length) return
+  // Queued runs can be stopped but must not displace the running stream.
+  const run = active.find(r => r.status === 'running' && r.assistant_message_id)
+  const live = run ?? active.find(r => r.status === 'running' || r.status === 'queued')
+  const control = state.runControlBySession[sid]
+  const detached = !run && !!live
+  if (!!control?.detached !== detached || (!live && control?.unconfirmed && !state.runningBySession[sid])) {
+    store.set(s => controlPatch(s, sid, { detached, ...(!live ? { unconfirmed: false } : {}) }))
+  }
+  if (live && control?.starting?.discovered && control.starting.scope === sessionTargetScope(targetForSession(sid))) {
+    control.starting.discovered(live.id)
+  }
+  const id = run?.assistant_message_id
+  if (run && id && !state.runningBySession[sid] && !subscribedRuns.has(run.id)) {
     store.set(s => {
       const list = s.messagesBySession[sid] || []
       const messages: UiMessage[] = list.some(m => m.id === id)
@@ -1242,6 +1384,19 @@ function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listAc
     })
     store.get().subscribeRun(sid, run.id, id)
   }
+  // Active rows are now streaming. Keep any contrary terminal evidence even if the
+  // history projection itself says done (e.g. a tool result persisted before a stop).
+  const unresolved = active.some(r => !r.assistant_message_id && !['done', 'failed', 'aborted', 'interrupted'].includes(r.status))
+  const blocked = active.flatMap(r => r.assistant_message_id && !['running', 'queued', 'done'].includes(r.status) ? [r.assistant_message_id] : [])
+  const check = unresolved ? 'pending' : blocked.length ? blocked : undefined
+  store.set(s => {
+    const prev = s.uiRunCheckBySession[sid]
+    if (prev === check || (Array.isArray(prev) && Array.isArray(check) && prev.length === check.length && prev.every((id, i) => id === check[i]))) return s
+    const next = { ...s.uiRunCheckBySession }
+    if (check) next[sid] = check
+    else delete next[sid]
+    return { uiRunCheckBySession: next }
+  })
 }
 
 function sessionTargetScope(target: EngineTarget): string {
@@ -1250,6 +1405,12 @@ function sessionTargetScope(target: EngineTarget): string {
 
 function historyConnectionKey(target: EngineTarget): string {
   return JSON.stringify([sessionTargetScope(target), host.connectionGen?.(target.key)])
+}
+
+/** 这条会话的历史读到没有（正在读不算），以及它此刻要向哪个连接读。连接变了，途中的读取会作废。 */
+export function historyReadState(sid: string): { loaded: boolean; connection: string; home: boolean } {
+  const target = targetForSession(sid)
+  return { loaded: loadedHistory.has(sid) && !historyInflight.has(sid), connection: historyConnectionKey(target), home: target.ref.kind === 'home' }
 }
 
 function historyProtocol(target: EngineTarget, scope = historyConnectionKey(target)): boolean | undefined {
@@ -1350,6 +1511,7 @@ export interface TanguState {
   projectIconUrls: Record<string, string>
   /** 拉项目图标图片;force = 换图 / 移除后重拉(旧 URL revoke)。 */
   loadProjectIcon(path: string, force?: boolean): Promise<void>
+  runControlBySession: Record<string, RunControl | undefined>
   stoppingBySession: Record<string, string | undefined>
   groupVoting: Record<string, boolean>
   /** LLM 瞬时失败重试中 / 断网等网中(引擎 status/llm_retry、llm_wait_network):渲染那行黄字。任何后续非 status 事件即清除。 */
@@ -1381,8 +1543,8 @@ export interface TanguState {
   activeSpecial: SpecialKind | null
   pushNotice(text: string): void
   patchMessage(sessionId: string, messageId: string, fn: (m: UiMessage) => UiMessage): void
-  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string }, ev: AgentRunEvent): void
-  subscribeRun(sessionId: string, runId: string, assistantId: string): void
+  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string; liveCards?: Set<string> }, ev: AgentRunEvent): void
+  subscribeRun(sessionId: string, runId: string, assistantId: string, fresh?: boolean): void
   refreshSessions(c: TanguDesktopConfig): Promise<SessionRecord[]>
   refreshCloudProjects(c: TanguDesktopConfig): Promise<void>
   /** 新建云端 Project 并选为 new chat 目标。 */
@@ -1392,11 +1554,17 @@ export interface TanguState {
   refreshAgents(): void
   /** 历史拉取在途(按会话):ChatView 据此显示会话骨架屏而非空状态(module 级 loadedHistory 不响应式)。 */
   historyLoading: Record<string, boolean>
-  loadSessionHistory(sessionId: string): Promise<void>
+  /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
+  uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
+  clearUnread(ids: readonly string[]): void
+  /** quiet：给不是用户点出来的补读用。missing = 会话已经不在了（404）时不弹提示，恢复出来的旧标签页可能指着删掉的会话；all = 失败都不弹。 */
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean; quiet?: 'missing' | 'all' }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
   pollSession(sessionId: string): Promise<void>
+  /** 不是当前会话、但要它在跑的 run 的事件(审批卡):补加载历史、接上它还在跑的 run。私聊里等你批准的子会话用(审批卡进私聊的卡片堆)。 */
+  attachSessionRuns(sessionId: string): Promise<void>
   /** 实时语音通话代跑 Tangu run 用的模型与 agent_config(与 sendMessage 起 run 同一套取法,只读不固化)。 */
   voiceRunParams(sessionId: string): { modelId: string; agentConfig: AgentConfig }
   /** 选择会话。Space 的被动账本恢复传 revealWorkspace:false,只恢复聊天、不替用户展开 Project。 */
@@ -1408,8 +1576,13 @@ export interface TanguState {
   defaultWorkspace(): WorkspaceDescriptor
   /** here = 这个工作区是**本端**的(侧栏分组的「+」、添加本地项目):桌面上运行位置若停在别的电脑上,先切回这台电脑再建 ——
    *  不然这台电脑的路径会被拿去那台电脑上当项目目录。手机 / 网页版不认这个参数(那里本端 = 云端,没有本机路径)。 */
-  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean }): Promise<void>
+  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean; mode?: string }): Promise<void>
   newSession(): Promise<void>
+  /** 引擎报来的插件模式(闸关 / 老引擎 = 空)。菜单里的插件行读它。 */
+  pluginModes: EnginePluginMode[]
+  refreshPluginModes(): Promise<void>
+  /** 用一个插件模式另开一条会话(本机、和当前会话同一个项目;mode 随建会话请求原子落库,之后改不了)。 */
+  newModeSession(mode: string): Promise<void>
   addLocalWorkspace(): Promise<void>
   /** 从 Git 克隆:弹克隆对话框,克隆成功后把那个文件夹加成项目(同 addLocalWorkspace 的落点)。 */
   cloneGitProject(): Promise<void>
@@ -1439,11 +1612,11 @@ export interface TanguState {
   withdrawSteer(sessionId: string, msgId: string): Promise<{ text: string; attachments?: Attachment[] } | null>
   /** 「立即插话」:打断当前 run,把等待区消息按序强发。 */
   steerNow(sessionId?: string | null): Promise<void>
-  stop(sessionId?: string | null): Promise<boolean>
+  stop(sessionId?: string | null, source?: 'user' | 'automatic'): Promise<boolean>
   /** false = 没重发出去(已回滚并提示)。fromQueue:排队出队时调用,跳过排队判定。 */
-  truncateAndResend(fromIndex: number, text: string, attachments: Attachment[], sessionId?: string | null, fromQueue?: boolean): Promise<boolean>
-  /** /retry:重跑最后一条用户消息。运行中 / 有排队项时排到本轮结束后,到时再取「最后一条」。 */
-  retry(sessionId?: string | null, fromQueue?: boolean): Promise<boolean>
+  truncateAndResend(fromIndex: number, text: string, attachments: Attachment[], sessionId?: string | null, fromQueue?: boolean, pin?: RetryTarget): Promise<boolean>
+  /** /retry:重跑最后一条用户消息。运行中 / 有排队项时排到本轮结束后,点击时锁定原消息。 */
+  retry(sessionId?: string | null, pin?: RetryTarget, expectedTail?: string): Promise<boolean>
   /** 「继续生成」:回答因报错 / 额度用完 / 写到输出上限 / 被用户停下而停在半截 → 什么都不删,发一条 <turn_resume> 机器行让模型接着写
    *  (retry / regenerate 是删掉重来)。reason 决定那一行怎么跟模型说停下的原因,缺省 error。
    *  quotaFallback:额度卡上点了「改用 X」,这一次直接走后备。false = 没发出去(在跑 / 发送失败,已 toast)。 */
@@ -1462,9 +1635,10 @@ export interface TanguState {
   setJumpTarget(sessionId: string, messageId?: string): void
   clearJumpTarget(): void
   /** false = 没送达(网络 / 超时 / 非 2xx),托盘据此解锁重试;已不在等待(410)也算送达过了。 */
-  decideApproval(messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>, sessionId?: string | null): Promise<boolean>
+  /** 'gone' = 引擎 410(别处已答 / 过期):卡不再待批,但这一端的决定**没有**被接受 —— 别写「已批准」回执 */
+  decideApproval(messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>, sessionId?: string | null): Promise<boolean | 'gone'>
   /** 兑现一次询问。返回 false = 没送达(网络/非 2xx)→ 调用方(计划卡)得解锁按钮重试。 */
-  answerInquiry(messageId: string, inquiryId: string, answer: string, sessionId?: string | null): Promise<boolean>
+  answerInquiry(messageId: string, inquiryId: string, answer: string, sessionId?: string | null): Promise<boolean | 'gone'>
   /** Agent Desk:接收 desk_present 事件(白名单校验/静音/档位策略都在这)。 */
   deskPresent(sessionId: string, spec: Record<string, any>): void
   /** Agent Desk:编辑类工具成功后把目标文件自动搬上顶格(host 会话限定)。 */
@@ -1476,6 +1650,9 @@ export interface TanguState {
   /** Agent Desk:用户主动点开某文件(TaskSummary「正在编辑」入口):解除静音并上台。 */
   /** view 省略 = 按文件类型自动路由;给了(如 PDF 引用要跳到第 N 页)就照它挂原生视图。 */
   deskShowFile(sessionId: string, path: string, view?: { type: string; params?: Record<string, unknown> }, name?: string): void
+  /** Agent Desk:会话模式声明的作品 / 分镜放上来(落位见 deskPlan 的 'mode' 动作)。open = 同时展开 —— 只在用户点了、
+   *  或这条会话唯一一次自动展开时给。返回 false = Desk 不收东西(设置里关了 / 被伴随面整块占着),什么都没做;收成卡片时照收,返回 true。 */
+  deskShowMode(sessionId: string, view: { type: string; params?: Record<string, unknown> }, opts?: { place?: boolean; keep?: boolean; show?: boolean; open?: boolean }): boolean
   patchDesk(sessionId: string, patch: Partial<DeskState>): void
   /** Agent Desk 摆法动作(手动控制 ▾ / ⋯ / 拖放 / 钉住 / 清空;纯决策在 deskPlan.deskReduce)。立刻落盘。 */
   deskAct(sessionId: string, action: DeskAction): void
@@ -1566,7 +1743,7 @@ const focusKey = (): TargetKey => targetKeyOf(focusRef())
 /** 换号(onAuthChanged)时 Tangu 这一侧的模块级状态复位:额度提示的去重、已拉过历史的会话集合。 */
 export function resetTanguAuthScope(): void {
   quotaCheckBusy = false
-  lastQuotaExhaustState = ''
+  quotaErrorRefreshPending = false
   loadedHistory.clear()
   tailPages.clear()
   expandedHistory.clear()
@@ -1625,6 +1802,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   filePreview: null,
   messagesBySession: {},
   historyLoading: {},
+  uiRunCheckBySession: {},
   configBySession: {},
   // 上次各会话展示的内容随快照复活("上次展示的东西还展示着");直播格是瞬态,不在快照里
   deskBySession: typeof localStorage !== 'undefined' ? unpackDeskMap(localStorage.getItem(DESK_PERSIST_KEY)) : {},
@@ -1634,6 +1812,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   runningBySession: {},
   projectSettingsByPath: {},
   projectIconUrls: {},
+  runControlBySession: {},
   stoppingBySession: {},
   groupVoting: {},
   llmRetryBySession: {},
@@ -1766,6 +1945,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           host.noteAgentWriteStart(String(pl.id), agentWriteChecks(String(pl.name), typeof pl.arguments === 'string' ? pl.arguments : JSON.stringify(pl.arguments ?? {}), cwd))
         }
         patchMessage(sessionId, assistantId, (m) => {
+          if (pl.name === BROWSER_TOOL && m.operation?.runId !== runId) m = { ...m, operation: { runId } }
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
           // inflight: undefined —— 历史里的占位(断在半截)这会儿在线接上了,别再画成「被打断」
@@ -1781,6 +1961,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const owner = list.find((m) => m.id === assistantId)?.toolEvents?.some((tt) => tt.id === pl.id)
           ? assistantId
           : [...list].reverse().find((m) => m.toolEvents?.some((tt) => tt.id === pl.id))?.id ?? assistantId
+        let liveSketch = ''
+        let savedEdit = false
         patchMessage(sessionId, owner, (m) => {
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
@@ -1792,31 +1974,45 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
               parked: pl.parked === true || undefined,
               masked: Array.isArray(pl.masked) && pl.masked.length ? pl.masked : undefined,
               sources: sourcesFromMetadata(evs[i].name || pl.name, pl.metadata),
+              ...tableResultMeta(evs[i].name || pl.name, pl.metadata),
             } as ToolEventWithInflight
             // sketch 完成即上卡(挂 tool_result 不挂 tool_call:引擎尺寸闸拒掉的不画;callId 去重防 SSE 重放双画)
             const sk = sketchFromToolEvent(evs[i])
             if (sk && !(m.sketches || []).some((s) => s.callId === sk.callId)) {
+              liveSketch = sk.callId
+              savedEdit = !sk.html
               return { ...m, toolEvents: evs, sketches: [...(m.sketches || []), sk] }
             }
           }
           return { ...m, toolEvents: evs }
         })
+        // 渲染回执(#1089):本窗口发起、没在停止的 run 里新画出的卡,从此回报画没画成(历史回放不走这条,不回报)
+        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function' && typeof sketchReceiptKey === 'function') markLiveSketch(sketchReceiptKey(`${sessionId}:${owner}`, liveSketch), { runId, sessionId, callId: liveSketch }, savedEdit) // 键与 EditorialMessage 给卡的 stateScope(会话:消息)同形
         host.noteAgentWriteEnd(String(pl.id), !pl.isError) // 归属账本:成功 → 宽限期;失败 → 立即撤销(不是写类工具的 id 查不到,无操作)
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)
         if (!pl.isError && !pl.parked) void import('../../components/PluginToolCard').then((m) => m.placeLiveToolCard(sessionId, String(pl.id))).catch(() => {})
+        const call = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)
+        if (call?.name === 'intelligent_ui' && !call.done && !pl.isError && !pl.parked) {
+          assistantRef.liveCards?.add(uiArrivalKey(sessionId, owner, call.id))
+        }
         // 动过小组件的工具回来 → 卡片区 / 仪表盘 / 主页上同一张原件重读
-        const toolName = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)?.name
-        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(toolName)).catch(() => {})
+        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(call?.name)).catch(() => {})
         get().deskLiveClear(sessionId, String(pl.id)) // 失败/未切换成功的直播格残留在此清场(成功路径上是 no-op)
         break
       }
       case 'display_file':
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.source ? { source: pl.source } : {}) }],
+          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}), ...(pl.note ? { note: pl.note } : {}) }],
         }))
         break
       case 'desk_present':
+        if (isAutoLiveView(pl, get().messagesBySession[sessionId]?.find(m => m.id === assistantId))) {
+          patchMessage(sessionId, assistantId, m => ({
+            ...m, operation: { ...(m.operation?.runId === runId ? m.operation : {}), runId, computer: true },
+          }))
+          break
+        }
         get().deskPresent(sessionId, pl)
         break
       // desk_screenshot:引擎在等一张图 —— 截 Desk 面板回传(懒加载防 store↔views 循环依赖)。
@@ -1865,9 +2061,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const ackId = typeof pl.ackId === 'string' ? pl.ackId : ''
         const ns = typeof pl.ns === 'string' ? pl.ns : ''
         const body = typeof pl.body === 'string' ? pl.body : ''
+        const via = uiActionOwnedRuns.get(runId)
         const surface = ns ? host.getClientSurface(ns) : undefined
         const drop = !ackId ? 'no-ackId' : !ns || !body ? 'invalid'
-          : !uiActionOwnedRuns.has(runId) ? 'not-owner' : uiActionDoneAcks.has(ackId) ? 'duplicate'
+          : !via ? 'not-owner' : uiActionDoneAcks.has(ackId) ? 'duplicate'
+          : ns === 'phone' && via !== 'phone' && via !== 'cloud' ? 'unsupported-target'
           : stoppedRuns.has(runId) ? 'stopped' : !surface ? 'no-surface' : ''
         const rec = { runId, ackId, kind: 'client', id: ns }
         if (drop || !surface) { host.recordUiAction({ ...rec, drop }); break }
@@ -1876,7 +2074,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         host.recordUiAction(rec)
         const fail = (e: unknown) => host.recordUiAction({ ...rec, drop: 'exception', error: String((e as Error)?.message || e) })
         // 能力面抛错(同步或异步)不许炸掉事件流;引擎那侧 claim 超时自会兜住。
-        try { void Promise.resolve(surface.exec({ runId, ackId, body })).catch(fail) } catch (e) { fail(e) }
+        try { void Promise.resolve(surface.exec({ runId, ackId, body, ...(ns === 'phone' && via === 'phone' ? { local: true } : {}) })).catch(fail) } catch (e) { fail(e) }
         break
       }
       case 'desk_capture_request':
@@ -1890,11 +2088,13 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const remote = sanitizeApprovalRemote(pl.remote) // P1-K1:远程会话来源(同样白名单清洗)
         const previewI18n = sanitizeApprovalPreviewI18n(pl.previewI18n) // 散文类预览的结构化版(卡上按界面语言渲染)
         const browser = sanitizeApprovalBrowser(pl.browser) // 12-07 按网站放行:动作落在用户自己的浏览器标签上
+        const addon = sanitizeApprovalAddon(pl.addon) // 工具来自拓展:卡上写来路
+        const table = parseTableApproval(pl.table) // 改多维表:逐行列出
         // 落点:团队成员的转发事件带 messageId(它本次激活的占位气泡)与子 runId;普通 run 落当前气泡(群聊里首位发言人的占位已被改名成持久 id,
         // 用闭包常量 assistantId 会落到一条不存在的消息上 —— 一律走 ref.current)。
         patchMessage(sessionId, targetOf(pl), (m) => ({
           ...m, live: undefined, work: m.work ? { ...m.work, waiting: true } : m.work,
-          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(browser ? { browser } : {}), ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
+          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(browser ? { browser } : {}), ...(addon ? { addon } : {}), ...(table ? { table } : {}), ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
         }))
         if (typeof pl.agentSlug === 'string') setTeamStatus(sessionId, pl.agentSlug, 'waiting')
         break
@@ -1927,6 +2127,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           options: Array.isArray(pl.options) ? pl.options : [], status: 'pending' as const,
           // kind='plan' → 渲染专属计划卡(批准 / 编辑后批准 / 打回);未知值当通用问答。
           ...(pl.kind === 'plan' ? { kind: 'plan' as const } : {}),
+          ...(pl.allowFreeText === false ? { allowFreeText: false as const } : {}),
         }
         const gref = assistantRef as GroupRef
         if (gref.group && gref.groupEnded) {
@@ -2168,11 +2369,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       }
       case 'turn_boundary': {
         const newId = pl.newAssistantId
-        const users: Array<{ id: string; content: string }> = Array.isArray(pl.userMessages) ? pl.userMessages : []
+        const users: Array<{ id: string; content: string; make?: ComposerMake }> = Array.isArray(pl.userMessages) ? pl.userMessages : []
         // 附件随注入迁移(Codex 评审 #2):turn_boundary 刻意只带 id/content(附件可达数 MB,不过 SSE),
         // 附件从等待区条目上就地合并进新用户消息;引擎落库时存了 attachments,刷新后两边一致。
         const pendAtt = new Map((get().steerPendingBySession[sessionId] || [])
           .filter((p) => p.attachments?.length).map((p) => [p.id, p.attachments!] as const))
+        const pendMake = new Map((get().steerPendingBySession[sessionId] || []).map((p) => [p.id, p.make] as const))
         // 注入达成:这些消息离开 steer 等待区(下方 additions 负责把它们插进对话)。
         if (users.length) {
           const injected = new Set(users.map((u) => u.id))
@@ -2191,24 +2393,26 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const keep = (m: UiMessage): boolean => !!m.work || (m.approvals || []).some((a) => a.status === 'pending') || (m.inquiries || []).some((q) => q.status === 'pending')
           // 任务清单挪进新段(不抄):旧段原来各留一份快照,一轮插两次话就多出两行像卡住的「2/4 …」
           const carryTodos = !!(newId && newId !== finalizedId && prevSeg?.todos?.length)
+          const operation = !grp && newId && newId !== finalizedId && prevSeg
+            ? nextReplyOperation(prevSeg, runId) : undefined
           const next = list
             .map((m) => (carryTodos && m.id === finalizedId ? { ...m, todos: undefined } : m))
             .map((m) => (finalizedId && m.id === finalizedId && !m.work ? {
-              ...m, content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
+              ...m, ...(operation && { operation: undefined }), content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
               toolEvents: m.toolEvents?.map((tool) => !tool.done && tool.startedAt == null
                 ? { ...tool, done: true, isError: true, result: translate('appstore.steerDiscardedCall') } : tool),
             } : m))
             .filter((m) => !(finalizedId && m.id === finalizedId && !m.content.trim() && !(m.toolEvents?.length) && !keep(m)))
           const additions: UiMessage[] = []
-          for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), status: 'done', timestamp: Date.now() })
+          for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), ...((u.make ?? pendMake.get(u.id)) ? { make: u.make ?? pendMake.get(u.id) } : {}), status: 'done', timestamp: Date.now() })
           // 任务清单跟着当前段走:跑着转圈、停在这段报「已停止」;旧段不留快照(上面已拿走)
-          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
+          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(operation && { operation }), ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
           // 回放(重开 / pollSession 接上在跑的 run)时新段已经在历史里了:引擎边跑边落库,那一行带着做到一半的正文 / 占位结果,
           // 接下来回放的 token 会再拼一遍 —— 清成空的在跑气泡,由回放重建。只清从历史来的(不是 streaming):在线时新段 id 不会事先存在,
           // 团队成员那种事先摆好的在跑占位不动
           // 新段已在历史里(重连回放):清单同样挪过去;它自己落库时写过清单(历史重建出来的)就用它自己的
           const replayed = newId && have.has(newId) ? next.map((m) => (m.id === newId && m.role === 'assistant' ? {
-            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
+            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(operation && { operation }), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
           } : m)) : next
           return { messagesBySession: { ...s.messagesBySession, [sessionId]: [...replayed, ...additions] } }
         })
@@ -2217,6 +2421,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'done':
+        if (assistantRef.liveCards && !pl.refused) publishUIArrivals(assistantRef.liveCards)
         clearEngineNotices(set, sessionId)
         set((s) => ({ messagesBySession: { ...s.messagesBySession, [sessionId]: (s.messagesBySession[sessionId] || []).map((m) =>
           m.compaction?.runId === runId && m.compaction.status === 'running'
@@ -2227,6 +2432,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const content = capContent(settled ? pl.content : (pl.content || m.content))
           return {
             ...m, content, status: 'done' as const, live: undefined, ...endThink(m),
+            ...(pl.delivery?.v === 1 && pl.delivery.finalMessageId === assistantId && { delivery: pl.delivery }),
             ...(settled ? { segments: settleSegments(content, m.segments, m.toolEvents, pl.toolOffsets) ?? m.segments } : {}),
             // 写到输出上限:引擎自动接过一次 / 接过还停在半句(只在这次 done 上,重载即无,同「已停止」)
             truncated: pl.truncated === true ? true : undefined,
@@ -2271,7 +2477,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           noteRunEnd(get(), sessionId, runId, 'done')
           endRun(set, get, sessionId, runId)
         }
-        checkQuotaExhausted(get().toast, get().tr)
+        refreshRunQuota()
         setTimeout(() => { void get().refreshSessions(get().cfg).catch(() => {}) }, 6000)
         // 输入建议(默认关):不看是不是眼前这个会话 —— 这一轮跑着的时候切走了,回来也该有那一句。
         // 后面还排着要接着跑的,只作废旧的那句。
@@ -2301,8 +2507,25 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }))
         expireRunPrompts(set, sessionId, runId)
         noteRunEnd(get(), sessionId, runId, pl.aborted ? 'aborted' : 'error', pl.aborted ? undefined : String(pl.error || ''))
+        const session = get().sessions.find(x => x.id === sessionId)
+        const cfg = get().configBySession[sessionId] ?? session?.agent_config
+        const failedTask = !aborted && !cfg?.soloAgentSlug && !cfg?.soloEngineId && !(session && isDmTaskRow(session))
         endRun(set, get, sessionId, runId) // planAutoStart 的作废清理在 endRun 里统一做(含 stop/看门狗路径)
+        if (!aborted) {
+          // 引擎先发这条事件、后写失败状态,稍后再取原因;头一次没赶上(库忙、请求失败)还有一次
+          for (const ms of [1500, 6000]) setTimeout(() => { void get().refreshSessions(get().cfg).catch(() => {}) }, ms)
+          // endRun 按 activeId(最后打开的会话)判要不要记未读,切去别的 Space 或离开窗口它都不变:人不在眼前时补记
+          const watched = typeof document !== 'undefined' && !document.hidden && document.hasFocus() && sessionOnScreen(sessionId)
+          if (failedTask && !watched && !get().unread.has(sessionId)) {
+            const unread = new Set(get().unread).add(sessionId)
+            saveUnread(unread)
+            set({ unread })
+          }
+        }
         clearSuggestion(sessionId)
+        if (!aborted && typeof pl.error === 'string' && /\btoken_quota_exceeded\b/i.test(pl.error)) {
+          refreshRunQuota(true)
+        }
         // 外部引擎的当前模型缺 API key:提示叫用户去模型菜单里换一个(或先去引擎那边登录)。菜单里那份清单启动后只取一次,
         // 记下它可能过时了:用户登录之后再打开模型菜单,就让引擎重新探测(这时当场取没用:多半还没登录)。
         if (!aborted && isEngineModelNoApiKey(pl.error)) {
@@ -2361,6 +2584,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'status':
+        if (pl.state === 'queued' || pl.state === 'running') {
+          patchMessage(sessionId, assistantId, m => {
+            if (pl.state === 'running') return m.live?.phase === 'queued' ? { ...m, live: undefined } : m
+            return m.live?.phase === 'queued' ? m : { ...m, live: { phase: 'queued', since: Date.now() } }
+          })
+        }
         // 外部引擎的提示(融合插件:DSH 的审批在工作台里等着):进审批托盘;clear 撤掉。事件会回放,入口再洗一遍
         if (pl.phase === 'engine_notice') {
           const notice = pl.notice && typeof pl.notice.id === 'string' ? pl.notice : null
@@ -2476,7 +2705,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             ...m,
             live: {
               phase: pl.stage === 'accepted' ? ('accepted' as const) : ('sending' as const),
-              since: m.live?.since ?? Date.now(),
+              since: m.live?.phase === 'queued' ? Date.now() : m.live?.since ?? Date.now(),
               ...(Number(pl.bytes) > 0 ? { bytes: Number(pl.bytes) } : {}),
               ...(pl.uploadMs != null && Number(pl.uploadMs) >= 0 ? { uploadMs: Number(pl.uploadMs) } : {}),
             },
@@ -2537,14 +2766,18 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  subscribeRun: (sessionId, runId, assistantId) => {
+  subscribeRun: (sessionId, runId, assistantId, fresh = false) => {
     if (subscribedRuns.has(runId)) return
     subscribedRuns.add(runId)
     clearSuggestion(sessionId) // 输入建议只活到下一轮起跑;在这里作废,不看这个会话的输入框此刻挂没挂着
     cancelQuotaReminder(sessionId) // 这个会话又跑了一轮(重试 / 接着聊 / 别的窗口发的):「到时提醒我」挂的那一轮已不是最后失败的那轮
     const ac = new AbortController()
     runAborts.set(runId, ac)
-    const assistantRef = { current: assistantId }
+    // Reattaching to an existing run starts at seq 0. A resumed stream has no
+    // reliable live boundary either, even when transport deduplication hides the rewind.
+    const assistantRef = { current: assistantId, liveCards: fresh ? new Set<string>() : undefined }
+    const replay = () => { assistantRef.liveCards = undefined }
+    let lastSeq = 0
     const events = createRunEventBatch((ev) => get().reduceEvent(sessionId, runId, assistantRef, ev))
     const closeEvents = () => events.close()
     ac.signal.addEventListener('abort', closeEvents, { once: true })
@@ -2568,13 +2801,19 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // P1-K6 S2:run 的目标在订阅时定一次(S2 = 焦点);unit 目标不健康(离线 / 引擎没起)时看门狗不收尾 ——
     // 查不到活跃集是因为连不上,不是 run 没了(SSE 那边正暂停等恢复)。
     const runKey = targetForSession(sessionId).key
-    runWatchdogs.set(runId, setInterval(() => { void (async () => {
+    // A live history row has no seq watermark. Only a terminal snapshot can replace the stream;
+    // while active, the SSE reader must recover from the last contiguous seq instead.
+    const watchdogMs = 30000
+    let sawGap = false, replayUntil = 0
+    const recoverSnapshot = async (gap = false): Promise<void> => {
+      if (gap) { sawGap = true; replayUntil = 0 }
+      if (Date.now() < replayUntil) return
       if (get().runningBySession[sessionId] !== runId) return
       if (stoppedRuns.has(runId)) return // 停止请求的退出确认归 stop() 管,DB 终态不等于清理完毕。
       if (runKey !== 'home' && healthOf(runKey).state !== 'ready') return
       const cur = (get().messagesBySession[sessionId] || []).find((m) => m.id === assistantRef.current)
       if (!cur || cur.status !== 'streaming') return
-      let active: Array<{ id: string; status?: string }> = []
+      let active: Awaited<ReturnType<typeof listActiveRuns>>
       try { active = await listActiveRuns(targetForSession(sessionId), sessionId) } catch { return }
       if (active.some((r) => r.id === runId && (r.status === 'running' || r.status === 'queued' || !r.status))) return
       // 后端已不跑此 run,但 UI 还卡 streaming → 重载消息收尾。
@@ -2582,39 +2821,85 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 别处按停的(aborted)= 停止。列表只给最近五条、在跑的排前,这个 run 被挤出去就查不到 —— 查不到时从历史里找线索
       // (失败记录 / 紧跟的带原因中断说明),都没有就画「事件流中断」,不因为有半截正文就说做完了。
       const recorded = active.find((r) => r.id === runId)?.status
-      let rec: any
+      if (gap && recorded !== 'done' && recorded !== 'aborted' && recorded !== 'failed' && recorded !== 'interrupted') return
+      let records: HistoryReply['messages']
       let failedError: string | undefined
       let noticeReason: InterruptReason | undefined
       try {
         if (recorded === 'done' || recorded === 'aborted') {
-          rec = (await api.listMessages(targetForSession(sessionId), sessionId)).find((r: any) => r.id === assistantRef.current)
+          records = await api.listMessages(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
         } else {
-          const h = await api.listHistory(targetForSession(sessionId), sessionId)
-          rec = h.messages.find((r: any) => r.id === assistantRef.current)
+          const h = await api.listHistory(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
+          records = h.messages
           failedError = h.failedRuns.find((f) => f.assistant_message_id === assistantRef.current)?.error || undefined
           noticeReason = interruptedNoticeAfter(h.messages, assistantRef.current)
         }
+        if (!Array.isArray(records)) return
+        if (sawGap && records.length >= 500 && !records.some(r => r.id === cur.id)) {
+          const history = await api.listAllMessages(targetForSession(sessionId), sessionId, { timeoutMs: 15000 })
+          if (!history.complete && !history.messages.some(r => r.id === cur.id)) return
+          records = history.messages
+        }
       } catch { return }
       if (ac.signal.aborted || stoppedRuns.has(runId) || get().runningBySession[sessionId] !== runId) return
-      // Persisted content is authoritative. Flush BEFORE applying it: aborting after the
-      // snapshot must not append an already-persisted buffered delta a second time.
+      // Check after both reads: the watchdog can race a gap recovery, in either order.
+      if (assistantRef.current !== cur.id || Date.now() < replayUntil) return
+      const rec = records.find(r => r.id === cur.id)
+      const otherRuns = new Set(active.flatMap(r => r.id !== runId && r.assistant_message_id ? [r.assistant_message_id] : []))
+      const snapshot = sawGap ? recoveredTurn(records, cur, get(), sessionId, otherRuns) : undefined
+      if (gap && !snapshot) return
+      // Flush before replacing the text and anchored tools together. No command is replayed.
       events.flush()
       const outcome = recorded === 'done' || recorded === 'aborted' || recorded === 'interrupted' || recorded === 'failed' ? recorded
         : failedError ? 'failed' : noticeReason ? 'interrupted' : 'unknown'
-      get().patchMessage(sessionId, assistantRef.current, (m) => {
-        const content = rec?.content || m.content
-        if (outcome === 'interrupted') return { ...m, content, status: 'stopped' as const, error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
-        if (outcome === 'failed') return { ...m, content, status: 'error' as const, error: failedError || get().tr('app.eventStreamInterrupted') }
-        if (outcome === 'aborted') return { ...m, content, status: 'stopped' as const }
-        if (outcome === 'done' && content) return { ...m, content, status: 'done' as const }
-        return { ...m, content, status: 'error' as const, error: get().tr('app.eventStreamInterrupted') }
+      const settle = (m: UiMessage): UiMessage => {
+        const content = sawGap ? m.content : rec?.content || m.content
+        if (outcome === 'interrupted') return { ...m, content, status: 'stopped', error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
+        if (outcome === 'failed') return { ...m, content, status: 'error', error: failedError || get().tr('app.eventStreamInterrupted') }
+        if (outcome === 'aborted') return { ...m, content, status: 'stopped' }
+        if (outcome === 'done' && (content || snapshot)) return { ...m, content, status: 'done' }
+        return { ...m, content, status: 'error', error: get().tr('app.eventStreamInterrupted') }
+      }
+      if (!snapshot) get().patchMessage(sessionId, cur.id, settle)
+      else set(s => {
+        const list = s.messagesBySession[sessionId] || []
+        const index = list.findIndex(m => m.id === cur.id)
+        if (index < 0) return s
+        const existing = new Map(list.map(m => [m.id, m]))
+        const pending = s.steerPendingBySession[sessionId] || []
+        const injected = new Set<string>()
+        const restored = snapshot.map(m => {
+          const local = existing.get(m.id)
+          if (m.role === 'user') {
+            injected.add(m.id)
+            return { ...local, ...m, make: m.make ?? local?.make ?? pending.find(p => p.id === m.id)?.make, attachments: m.attachments ?? local?.attachments ?? pending.find(p => p.id === m.id)?.attachments }
+          }
+          return restoreReply(m, local)
+        })
+        const last = restored.map(m => m.role).lastIndexOf('assistant')
+        restored[last] = settle(restored[last])
+        const ids = new Set(restored.map(m => m.id))
+        const next = [...list.slice(0, index), ...restored, ...list.slice(index + 1).filter(m => !ids.has(m.id))]
+        return {
+          messagesBySession: { ...s.messagesBySession, [sessionId]: next },
+          steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: pending.filter(p => p.localOnly || !injected.has(p.id)) },
+        }
       })
       stoppedRuns.add(runId)
       ac.abort() // 停掉还在空转的 SSE 重连循环
       expireRunPrompts(set, sessionId, runId) // 引擎查实已不跑:它那边的审批早没了,托盘里别留死卡
       endRun(set, get, sessionId, runId)
-    })() }, 30000))
-    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal)
+    }
+    runWatchdogs.set(runId, setInterval(() => { void recoverSnapshot() }, watchdogMs))
+    void subscribeRunEvents(targetForSession(sessionId), runId, ev => {
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= lastSeq) replay()
+      lastSeq = ev.seq
+      events.push(ev)
+    }, ac.signal, () => recoverSnapshot(true), () => {
+      // Defer even an in-flight watchdog poll for one interval. A stalled transport still has a backstop.
+      sawGap = true
+      replayUntil = Date.now() + watchdogMs
+    }, replay)
       .catch((e) => {
         events.flush() // buffered output precedes transport failure, just as it precedes an SSE error
         if (get().runningBySession[sessionId] !== runId || stoppedRuns.has(runId)) return
@@ -2744,9 +3029,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (generation !== host.catalogToken()) return
       set({ agentDefs: defs })
       host.rememberCatalog(key, { agents: defs })
-      void Promise.all(defs.filter((a) => a.avatar).map(async (a) => [a.slug, await api.fetchAgentAvatar(c, a.slug)] as const))
+      const account = key === 'home' ? displayAccountOf(get().authInfo) : undefined
+      void Promise.all(defs.filter(a => a.avatar || a.legacyMusePortrait).map(async a =>
+        [a.slug, await displayAvatar(a, account, () => api.fetchAgentAvatar(c, a.slug))] as const))
         .then((pairs) => set((s) => {
-          if (generation !== host.catalogToken()) {
+          if (generation !== host.catalogToken() || s.agentDefs !== defs) {
             pairs.forEach(([, url]) => { if (url) URL.revokeObjectURL(url) })
             return {}
           }
@@ -2780,6 +3067,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       let reply = await api.listHistory(target, sid, 200, undefined, legacy ? undefined : {})
       let records = reply.messages
       const failures = [...reply.failedRuns]
+      // Card receipts of every page read (#1097); one page without them (older engine) leaves them all out.
+      let receipts = reply.uiStateSeen ? [...reply.uiStateSeen] : undefined
+      let makes = reply.makes ?? []
       // Include a predecessor as well, so edits at a page boundary fork from
       // the actual preceding message and regenerate can find its question.
       const needsEarlier = () => {
@@ -2792,9 +3082,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (!reply.page || reply.page.missing || !reply.messages.length || reply.messages[0].id === beforeId) return false
         records = [...reply.messages, ...records]
         failures.push(...reply.failedRuns)
+        makes = [...(reply.makes ?? []), ...makes]
+        receipts = receipts && reply.uiStateSeen ? [...reply.uiStateSeen, ...receipts] : undefined
       }
       if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sid)) || (messageId && !records.some(m => m.id === messageId))) return false
-      mergeHistory(sid, { messages: records, failedRuns: failures, page: undefined })
+      mergeHistory(sid, { messages: records, failedRuns: failures, ...(receipts ? { uiStateSeen: receipts } : {}), makes, page: undefined })
       expandedHistory.add(sid)
       return true
     } catch (e: any) {
@@ -2803,27 +3095,36 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  loadSessionHistory: async (sessionId) => {
+  clearUnread: (ids) => {
+    const unread = get().unread
+    if (!ids.some(id => unread.has(id))) return
+    const next = new Set(unread)
+    for (const id of ids) next.delete(id)
+    saveUnread(next)
+    set({ unread: next })
+  },
+
+  loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (get().unread.has(sessionId)) {
-      const next = new Set(get().unread)
-      next.delete(sessionId)
-      saveUnread(next)
-      set({ unread: next })
-    }
+    if (!options?.preserveUnread) get().clearUnread([sessionId])
     if (loadedHistory.has(sessionId)) return historyInflight.get(sessionId)
     loadedHistory.add(sessionId)
     let landed!: () => void
     const inflight = new Promise<void>((r) => { landed = r })
     historyInflight.set(sessionId, inflight)
-    set((s) => ({ historyLoading: { ...s.historyLoading, [sessionId]: true } }))
+    // The same rows can be returned on reconnect. Start the run check independently
+    // of whether mergeHistory replaces any messages. A failed lookup remains pending.
+    set((s) => ({
+      historyLoading: { ...s.historyLoading, [sessionId]: true },
+      uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: 'pending' as const },
+    }))
     try {
       const target = targetForSession(sessionId)
       const scope = historyConnectionKey(target)
       const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
-      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
+      const runsRead = listActiveRuns(target, sessionId).catch(() => undefined)
       const reply = await readTail(sessionId, target)
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       if (!reply || scope !== historyConnectionKey(targetForSession(sessionId))) { loadedHistory.delete(sessionId); return }
@@ -2858,11 +3159,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         })
         .catch(() => {})
       await Promise.all([applyConfig, runsRead.then(active => {
-        if (stillOpen()) recoverActiveRuns(sessionId, active)
+        if (stillOpen() && active) recoverActiveRuns(sessionId, active)
       })])
     } catch (e: any) {
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       loadedHistory.delete(sessionId)
+      if (options?.quiet === 'all' || (options?.quiet === 'missing' && e?.status === 404)) return
       get().toast(t('app.historyLoadFail', { e: e?.message || e }), true)
     } finally {
       landed()
@@ -2882,11 +3184,21 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const agentConfig: AgentConfig = { ...(ref.kind === 'unit' ? stored : withAmadeusWorkspace(stored, activeAmadeusRoot())) }
     delete (agentConfig as Record<string, unknown>).groupMaxRounds
     delete (agentConfig as Record<string, unknown>).groupIntensity
-    if (!agentConfig.agentSlug && get().defaultAgentSlug) agentConfig.agentSlug = get().defaultAgentSlug
+    // 只读不固化:通话的人设和它代跑的 run 要是同一个 Agent。插件任务会话给引擎那边的内置默认(实时通话侧没带 slug 会回落用户缺省)。
+    if (!agentConfig.agentSlug) { const slug = sessionAgentSlug(agentConfig, get().defaultAgentSlug); if (slug) agentConfig.agentSlug = slug }
     const modelId = get().sessions.find((x) => x.id === sessionId)?.model_id || defaultModelOf(get(), ref) || get().modelsResp?.defaultModelId || ''
     return { modelId, agentConfig }
   },
 
+  attachSessionRuns: async (sessionId) => {
+    if (!sessionId || !sessionReachable(get(), sessionId)) return
+    await get().loadSessionHistory(sessionId, { preserveUnread: true })
+    // 历史可能是它开始等批之前加载的:再读一次在跑的 run,没订阅的接上(从头重放事件,审批卡就挂回消息上)。读失败 = 下次再来
+    const target = targetForSession(sessionId)
+    const scope = sessionTargetScope(target)
+    const active = await listActiveRuns(target, sessionId).catch(() => undefined)
+    if (active && scope === sessionTargetScope(targetForSession(sessionId)) && sessionReachable(get(), sessionId)) recoverActiveRuns(sessionId, active)
+  },
   pollSession: async (sessionId) => {
     if (!sessionId || get().activeId !== sessionId || get().runningBySession[sessionId]) return
     const web = currentPlatform() === 'web'
@@ -2908,11 +3220,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const key = JSON.stringify([scope, sessionId])
     const runKey = JSON.stringify([targetScope, sessionId])
     let runs: Promise<void> | undefined
+    let runsChecked = false
     if (!pollingRuns.has(runKey)) {
       pollingRuns.add(runKey)
       runs = listActiveRuns(target, sessionId).then(active => {
         if (get().activeId === sessionId && !get().runningBySession[sessionId]
-          && targetScope === sessionTargetScope(targetForSession(sessionId))) recoverActiveRuns(sessionId, active)
+          && targetScope === sessionTargetScope(targetForSession(sessionId))) {
+          recoverActiveRuns(sessionId, active)
+          runsChecked = true
+        }
       }).catch(() => { /* retry on the next poll */ }).finally(() => { pollingRuns.delete(runKey) })
     }
     if ((web && document.visibilityState === 'hidden') || historyInflight.has(sessionId) || pollingHistory.has(key)) {
@@ -2952,10 +3268,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             if (!part.page.newer || next === afterId || part.page.ids.includes(reply.page.ids[0])) break
             afterId = next
           }
-          for (const part of bridge) mergeHistory(sessionId, part)
+          for (const part of bridge) mergeHistory(sessionId, part, undefined, !runsChecked)
         }
         if (reply.page) tailPages.set(sessionId, reply.page)
-        mergeHistory(sessionId, reply, reply.page ? previous : undefined)
+        mergeHistory(sessionId, reply, reply.page ? previous : undefined, !runsChecked)
         if (conditional) webHistoryValidator = reply.etag ? { key, etag: reply.etag } : undefined
       }
     } catch { /* retry on the next poll */ } finally {
@@ -2994,7 +3310,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const config = get().configBySession[id] || s?.agent_config
       // 独立 Agent / 外部引擎 / TEAM 的 `projectless` 只是运行形态,它们本身就是一级轨道;
       // 不能把焦点副作用映射进 ROOTLESS_WORKSPACE_KEY,否则每次点轨道都会误展开「不在项目中工作」。
-      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config)) {
+      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config) && !dmTaskParents(get().sessions, get().configBySession).has(id)) {
         set(enterWorkspace(get(), sessionWorkspaceKey(s, get().workspaces())))
       }
     }
@@ -3087,7 +3403,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         return
       }
       // 模式先于工作区:chat 会话恒 projectless + sandbox(方案 §2.1 接缝 0,强制只写在客户端建会话处;引擎绝不按 preset 改 execMode)。
-      const preset = newSessionPreset(get().sessionMode, ws, currentPlatform())
+      // 插件模式的会话按任务那一档建(Chat 预设不当模式),只建在本机。
+      const preset = opts?.mode ? undefined : newSessionPreset(get().sessionMode, ws, currentPlatform())
+      if (opts?.mode && loc.kind !== 'home') throw new Error(t('app.cannotCreateSession'))
       const chat = preset === 'chat'
       const dirs = newSessionDirs(get())
       const path = !chat && ws.kind === 'local' ? (ws.path || dirs.defaultWsDir || dirs.homeDir || null) : null
@@ -3113,6 +3431,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // Chat 不提供 Agent 选择器：创建时就把当下默认 Agent 固化为会话事实，避免空会话期间
       // 全局默认异步刷新后首轮“换人”。Work 仍保留空态选择器，按原逻辑到发送时固化。
       if (preset === 'chat' && get().defaultAgentSlug) init.agentSlug = get().defaultAgentSlug
+      // 插件模式只在本机宿主上跑(引擎建会话时拒 sandbox):不带沙箱,也不带云端项目
+      if (opts?.mode) { (init as Record<string, unknown>).mode = opts.mode; init.execMode = 'host'; delete init.workspaceProject; delete init.groupChat; delete init.planMode }
       const created = await api.createSession(targetForRef(loc) ?? focusTarget(), {
         ...(path
           ? { project_path: path, project_name: ws.name }
@@ -3128,7 +3448,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set((st) => ({ sessions: [s, ...st.sessions] }))
       loadedHistory.add(s.id) // 先标记再 setActiveId(其内部 loadSessionHistory 会拉空配置冲掉 init,同 send)
       get().setActiveId(s.id)
-      set((st) => ({ messagesBySession: { ...st.messagesBySession, [s.id]: [] }, configBySession: { ...st.configBySession, [s.id]: init } }))
+      // 插件模式:引擎建会话时记下的声明指纹只在回来的 agent_config 里,并进本地配置(输入框药丸据此判「模式已更新」)
+      const stamped = opts?.mode ? s.agent_config as Record<string, unknown> | null | undefined : undefined
+      const localCfg: AgentConfig = typeof stamped?.modeFingerprint === 'string' ? { ...init, modeFingerprint: stamped.modeFingerprint, modeGrant: stamped.modeGrant } as AgentConfig : init
+      set((st) => ({ messagesBySession: { ...st.messagesBySession, [s.id]: [] }, configBySession: { ...st.configBySession, [s.id]: localCfg } }))
       if (!s.agent_config) void backfillSessionConfig(s.id, init)
     } catch (e: any) {
       // P1-K7a:在那台电脑上建会话被拒(开关关 / 没被允许)→ 记成粘滞拒绝,设备分组与「在哪运行」据此显示那台的状态
@@ -3136,6 +3459,23 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (where.kind === 'unit') noteDeviceRefusal(where.unitId, e)
       get().toast(t('app.createSessionFail', { e: e?.message || e }), true)
     }
+  },
+
+  pluginModes: [],
+  refreshPluginModes: async () => {
+    // 菜单打开时的旧请求可能比启停通知后的重查更晚返回。
+    const seq = ++pluginModeRefreshSequence
+    const generation = host.authGen()
+    const modes = await api.listPluginModes(homeTarget()).catch(() => [])
+    if (seq === pluginModeRefreshSequence && generation === host.authGen()) set({ pluginModes: modes })
+  },
+  newModeSession: (mode) => {
+    const cur = get().sessions.find((x) => x.id === get().activeId)
+    const path = cur?.project_path
+    const ws: WorkspaceDescriptor = path
+      ? { key: path, name: cur?.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path }
+      : resolveNewSessionWorkspace(get(), currentPlatform())
+    return get().createInWorkspace(ws, { here: true, mode })
   },
 
   newSession: () => {
@@ -3191,8 +3531,24 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const target = targetForSession(id)
     const generation = host.authGen()
     const listBeforeWrite = appliedSessionRefresh
+    const write = () => api.updateSession(target, id, { title, title_source: auto ? 'auto' : 'user' })
+    // The automatic title follows a send, not a rename. When the relay is over its per-minute limit it waits and tries again;
+    // null = given up because meanwhile the user renamed the chat, the account changed or the chat moved to another computer. A list refresh may have put the old empty title back.
+    const writeAuto = async (tries = 3): Promise<unknown> => {
+      try { return await write() } catch (e: any) {
+        if (e?.status !== 429 || tries <= 1) throw e
+        await new Promise((done) => setTimeout(done, AUTO_TITLE_RETRY_MS))
+        const now = [...get().sessions, ...get().archivedSessions].find((x) => x.id === id)
+        const untouched = !!now && (!now.title || now.title === 'New Chat' || now.title === title)
+        return untouched && generation === host.authGen() && sameRef(target.ref, refForSession(id)) ? writeAuto(tries - 1) : null
+      }
+    }
     try {
-      await api.updateSession(target, id, { title, title_source: auto ? 'auto' : 'user' })
+      if (await (auto ? writeAuto() : write()) === null) return
+      if (auto) { // same reason: show the saved title again if a refresh dropped it
+        const saved = (x: SessionRecord) => (x.id === id && (!x.title || x.title === 'New Chat') ? { ...x, title } : x)
+        set((s) => ({ sessions: s.sessions.map(saved), archivedSessions: s.archivedSessions.map(saved) }))
+      }
       // A refresh started before the PATCH committed may have read the old title.
       if (target.ref.kind === 'home' && generation === host.authGen() && listBeforeWrite !== sessionRefreshSequence) {
         void get().refreshSessions(get().cfg).catch(() => {})
@@ -3234,6 +3590,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try {
       await api.deleteSession(targetForSession(id), id)
       forgetSession(id)
+      forgetUIStateForSession(id) // 卡片状态跟着会话走;存成小组件的按小组件存,不受影响(#1091)
       set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id), archivedSessions: s.archivedSessions.filter((x) => x.id !== id) }))
       forgetHistory(id)
       if (get().activeId === id) get().setActiveId(null)
@@ -3302,6 +3659,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       await Promise.all(targets.map((s) => api.deleteSession(targetForSession(s.id), s.id)))
       const ids = new Set(targets.map((s) => s.id))
       ids.forEach(forgetSession)
+      ids.forEach((id) => forgetUIStateForSession(id))
       set((s) => ({ sessions: s.sessions.filter((x) => !ids.has(x.id)), archivedSessions: s.archivedSessions.filter((x) => !ids.has(x.id)) }))
       ids.forEach((id) => forgetHistory(id))
       if (get().activeId && ids.has(get().activeId!)) get().setActiveId(null)
@@ -3495,7 +3853,19 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       return { deskBySession: { ...s.deskBySession, [sessionId]: { ...c, ...next, mode: 'open' as const } } }
     })
     persistDeskSoon(sessionId, true)
+    requestChatRight(sessionId, 'desk')
     humanYieldsToAgent(sessionId) // 你点的引用 / 「正在编辑」:右边换成 Agent Desk
+  },
+  deskShowMode: (sessionId, view, opts = {}) => {
+    if (!deskAcceptsFiles(!!get().desktopConfig?.agentDeskEnabled)) return false
+    // key 按会话和视图定死:同一样东西再放一次还是它,不重挂
+    const item: DeskItem = { key: `mode:${view.type}:${sessionId}`, path: '', name: deskViewTitle(view.type), at: Date.now(), view: { ...view, params: { ...view.params, sessionId } } }
+    get().deskAct(sessionId, { type: 'mode', item, place: opts.place, keep: opts.keep, show: opts.show })
+    if (opts.open) {
+      get().patchDesk(sessionId, { mode: 'open' })
+      requestChatRight(sessionId, 'desk')
+    } else humanSeesAgentNews(sessionId)
+    return true
   },
   patchDesk: (sessionId, patch) => {
     set((s) => {
@@ -3548,6 +3918,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
   setDeskSide: (sessionId, side) => {
     const cur = get().deskBySession[sessionId]
+    if (side) requestChatRight(sessionId, 'desk')
     if (side === 'agent') { get().patchDesk(sessionId, { mode: 'open' }); return }
     if (cur?.mode === 'open') get().patchDesk(sessionId, { mode: undefined })
     if (side === 'human' && get().humanDeskBySession[sessionId]?.out) {
@@ -3577,7 +3948,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const t = get().tr
     let sid = targetSessionId === undefined ? get().activeId : targetSessionId
     const stopping = sid && get().stoppingBySession[sid]
-    if (stopping && !(await stopRequests.get(stopping))) return false
+    if (sid && stopping && !(await stopRequests.get(sid))) return false
     const wasNewChat = !sid
     let implicitInit: AgentConfig | null = null
     let implicitModelId: string | undefined // 隐式建会话时定下的模型(含项目默认):首轮 run 必须用同一个,否则「会话记的是项目模型、第一句却跑在全局模型上」
@@ -3656,6 +4027,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 配置还是空的,拉回来会把下面刚写入的 init(含选中的 agentSlug/thinkingLevel)整体
       // 冲掉 → 第二轮就「换人」。先标记使其 no-op。
       loadedHistory.add(s.id)
+      sessionCreatedFor(text, s.id)
       get().setActiveId(s.id)
       sid = s.id
       implicitInit = init
@@ -3664,6 +4036,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (!s.agent_config) void backfillSessionConfig(s.id, init)
     }
     const sessionId = sid
+    const version = get().runControlBySession[sessionId]?.stopVersion
+    const stoppedSinceSend = () => get().runControlBySession[sessionId]?.stopVersion !== version
     // agent 刚改了本会话模型 / 思考档、对账还在飞 → 先等它落地再读 store(下面的配置与 sessionModelId 都在这之后读)
     // 等待期间同会话的第二次 send 不受理(见 sendsAwaitingSync);检查与登记同步完成,中间不许有 await。
     // 没有在途对账就不登记、不 await:与引入等待之前逐字同路,连发的程序化调用照旧各自起跑。
@@ -3674,6 +4048,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         try { await waitAgentConfigSync(sessionId) } finally { sendsAwaitingSync.delete(sessionId) }
       }
     }
+    if (opts?.scope && opts.scope !== sessionTargetScope(targetForSession(sessionId))) return false
     host.act(wasNewChat ? 'chat.new' : 'chat.send', { s: sessionId.slice(0, 6), text })
     // Agent Desk:新一条用户消息解除「用户关过面板」的静音。
     const storedAgentConfig = implicitInit || get().configBySession[sessionId] || {}
@@ -3690,7 +4065,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set((st) => ({ configBySession: { ...st.configBySession, [sessionId]: scopedAgentConfig } }))
       void saveSessionConfig(sessionId, { extraRoots: scopedAgentConfig.extraRoots }).catch(() => {})
     }
-    if (!agentConfig.agentSlug && get().defaultAgentSlug) {
+    if (pinsDefaultAgent(agentConfig) && get().defaultAgentSlug) {
+      // 插件任务会话不钉(见 sessionAgent.ts):插件每轮重定 agentSlug,钉了这一轮就换成缺省 Agent 来答。
       // 会话没有显式选 agent → 用全局默认兜底,并**固化进会话配置**(本地 + 后端)。
       // defaultAgentSlug 是易变全局(启动异步刷新/用户改默认),不固化的话同一会话前后两轮
       // 可能解析出不同 agent(实例:turn1 qinche → turn2 xyra「换人」)。
@@ -3708,51 +4084,71 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // Ultra 的资格按本条 run 的实际配置结算(换过引擎 / 进了团队模式 / 档位不是 max 的会话不带它),与药丸显示同一口径;团队模式下不带计划模式。
     agentConfig = settleModes(agentConfig)
     if (!onUnit && !agentConfig.imageModelId && get().cfg.imageModelId) agentConfig.imageModelId = get().cfg.imageModelId
+    if (!onUnit && !agentConfig.videoModelId && get().desktopConfig?.videoModelId) agentConfig.videoModelId = get().desktopConfig?.videoModelId
     // 辅助视觉模型:本端刚改完就生效(不必等引擎那边 config.json 的 60s 槽缓存过期)。
     if (!onUnit && !agentConfig.visionModelId && get().cfg.visionModelId) agentConfig.visionModelId = get().cfg.visionModelId
     // 同理带上「何时转写」档:云端会话的引擎读不到本机 config.json,不带就永远按 auto 跑。
     if (!onUnit && !agentConfig.visionMode && get().cfg.visionMode) agentConfig.visionMode = get().cfg.visionMode
     try { if (localStorage.getItem(SHOW_SYSTEM_PROMPT_KEY) === '1') agentConfig.debugSystemPrompt = true } catch { /* ignore */ }
-    let wsUnsent: Attachment[] | undefined // 没传上去的工作区文件:这条没发出去时跟着失败气泡留下,重试再传(传上去了的不重传)
     if (workspaceFiles?.length) {
       try {
-        await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
+        const uploaded = await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
+        requireUploaded(uploaded, workspaceFiles.length)
         get().toast(t('app.filesUploaded', { count: workspaceFiles.length }))
-      } catch (e: any) { wsUnsent = workspaceFiles; get().toast(t('app.workspaceUploadFail', { e: e?.message || e }), true) }
+      } catch (e: any) {
+        get().toast(t('app.workspaceUploadFail', { e: e?.message || e }), true)
+        return false // Keep the draft and its files. Never start or steer a run without its input.
+      }
     }
     // 借 Comma:startRun 没成的那条落在会话末尾,带丢弃 / 重试(failedSend.ts);随后 return true = 输入框照常清空,字在那条气泡里。
-    // 只在调用方要(holdFailed,输入框手打的)时这样做;队列取出的(fromQueue)也不走这条 —— 队列自己管重发。
+    // 手打和明确重试走 holdFailed，普通排队消息由队列自己查回执。
     // steer 失败不走这条(照旧提示 + 字留在输入框):插话被引擎收下后要到迭代边界才进历史,重试前查不出它到没到,会插两遍(Codex 评审)。
+    const requestId = opts?.requestId || newRequestId()
+    const scope = opts?.scope || sessionTargetScope(targetForSession(sessionId))
+    if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+    const known = holdFailed ? (get().messagesBySession[sessionId] || []).map(m => m.id) : []
     const recordFailed = (sid: string, e: any): void => {
       const at = Date.now()
-      const known = (get().messagesBySession[sid] || []).map((m) => m.id)
-      const item: FailedSend = { id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, workspaceFiles: wsUnsent, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
+      const uncertain = !e?.status || e.status >= 500 || e.status === 408
+      const review = e?.status === 409
+      const item: FailedSend = { scope, requestId, retryOf: opts?.retryOf, uncertain, review, id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, make: opts?.make, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
       set((st) => ({ failedBySession: { ...st.failedBySession, [sid]: [...(st.failedBySession[sid] || []), item] } }))
     }
+    if (stoppedSinceSend() || (fromQueue && get().runControlBySession[sessionId]?.paused)) return false
     const activeRunId = get().runningBySession[sessionId]
+    if (opts?.pin && (activeRunId || !retryMatches(get().messagesBySession[sessionId] || [], opts.pin))) return false
+    if (opts?.requestId && (activeRunId || (!fromQueue && queueBusy(get(), sessionId)))) return false
+    if (!fromQueue) resumeQueue(get, set, sessionId)
     // 排队(先于 steer 判):队里已有东西 / 压缩或排队消息在途 / 运行中的 /refine(引擎只在 run 开头认它)→ 排到队尾,保住先后。
     // 空闲时队里还有(上一条排队消息没发出去)也走队:入队即试着取,顺带重试卡住的队首。
     // ponytail: 排队消息只带正文 + 附件(同 steer),@ 提及 / 技能钉选不随队。
     // 「另起话题」(opts.newTopic)进了队也不带:队里的只在 run 收尾后才发,那时已没有手头的活可挪(同 409 回退)。
     if (!fromQueue && (queueBusy(get(), sessionId) || (activeRunId && /^\/refine(\s|$)/.test(text)))) {
-      queueAfterRun(set, sessionId, { text, attachments })
+      queueAfterRun(set, sessionId, { text, attachments, make: opts?.make })
       set((s) => ({ steerSentBySession: { ...s.steerSentBySession, [sessionId]: [...(s.steerSentBySession[sessionId] || []), text] } }))
       drainQueued(get, set, sessionId)
       return true
     }
     if (activeRunId) {
       try {
-        const sr = await steerRun(targetForSession(sessionId), activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}) })
+        const target = targetForSession(sessionId)
+        const sr = await steerRun(target, activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}), ...(opts?.make ? { make: opts.make } : {}) })
+        if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+        if (stoppedSinceSend() && (!sr.ok || get().runningBySession[sessionId] !== activeRunId)) {
+          if (sr.ok && sr.userMessageId && get().messagesBySession[sessionId]?.some(m => m.id === sr.userMessageId)) return true
+          restoreStoppedInput(sessionId, [{ text, attachments }], true)
+          return false
+        }
         if (sr.ok) {
           // G2 所有权转移:用户此刻在**这个**窗口/这台设备说话,界面动作就该落在这里。
           // 只在 startRun 处认领的话,「A 设备起 run、用户换到 B 设备追一句」会让 A 替 B 执行并
           // 回报成功,而 B 什么都不动;A 已关闭时 B 则永远超时(Codex 评审 2026-09-04 P1-3)。
           // 转向是显式的用户动作,拿它当归属信号是安全的 —— 不会像「恢复订阅也认领」那样把
           // 扇出放回来。
-          uiActionOwnedRuns.add(activeRunId)
+          uiActionOwnedRuns.set(activeRunId, target.via)
           // 不直接上屏:消息进「steer 等待区」,引擎在迭代边界注入并发 turn_boundary 后才进对话
           // (此前的立即上屏是谎报——引擎此刻还没读到它)。入队即记 ↑ 历史(类 pi):删/撤回后仍可找回。
-          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments }))
+          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments, ...(opts?.make ? { make: opts.make } : {}) }))
           return true
         }
       } catch (e: any) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
@@ -3764,29 +4160,58 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       : (get().sessions.find((s) => s.id === sessionId)?.model_id || useChildChat.getState().sessions[sessionId]?.model_id || defaultModelOf(get(), refForSession(sessionId)) || get().modelsResp?.defaultModelId || undefined)
     const quotaFallback = Date.now() - (quotaFallbackNext.get(sessionId) ?? 0) < 15_000
     quotaFallbackNext.delete(sessionId)
+    // 卡片上用户做过、模型还没看到的(勾选 / 输入 / 按钮改过的值,#1086 03a):随这条消息带给引擎,只进本轮上下文。
+    // 小组件卡的状态归小组件自己(对话 / 卡片区 / 仪表盘共用一份),这里不带。读不了就不带,不挡发送。
+    let cards: ReturnType<typeof pendingUICards> = []
     try {
-      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}) })
+      const desktop = currentPlatform() === 'desktop'
+      cards = pendingUICards(sessionId, get().messagesBySession[sessionId] || [], currentLocale() === 'en' ? 'en' : 'zh', { skip: (ev) => desktop && !!savedWidgetOf(ev.result) })
+    } catch { cards = [] }
+    try {
+      const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
+      const target = targetForSession(sessionId)
+      const receiptRequest = startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}), ...(opts?.make ? { make: opts.make } : {}) })
+      const starting: PendingStart = { receipt: receiptRequest, scope }
+      set(s => controlPatch(s, sessionId, { starting }))
+      let r: Awaited<typeof receiptRequest>
+      try { r = await receiptRequest } finally {
+        if (get().runControlBySession[sessionId]?.starting === starting) set(s => controlPatch(s, sessionId, { starting: undefined }))
+      }
+      if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+      // A status read can identify and stop the run before the POST returns.
+      if (starting.stoppedId === r.runId) return true
+      // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
+      markUICardsSent(seenUICards(cards, r.uiStateSeen))
+      // Under the message (#1097): what reached the model, as sent; what the engine did not confirm, said as such.
+      const receipt = uiStateReceipt(uiState, r.uiStateSeen || [])
+      const unconfirmed = sentCards.filter((c) => !receipt.some((x) => x.callId === c.snapshot.callId && x.documentId === c.snapshot.documentId))
+        .map((c) => ({ callId: c.snapshot.callId, documentId: c.snapshot.documentId, title: c.snapshot.title, lists: c.snapshot.checklists.length }))
+      const uiCarry = receipt.length || unconfirmed.length ? { cards: receipt, ...(unconfirmed.length ? { unconfirmed } : {}) } : undefined
       if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('start', sessionId, r.runId)
-      uiActionOwnedRuns.add(r.runId) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
+      uiActionOwnedRuns.set(r.runId, target.via) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })
       // 助手身份盖章:外部引擎名 / Normal Agent / 群聊由 group_speaker 逐发言人盖(见 agentStamp)。
       const stamp = agentStamp(get(), agentConfig)
+      const source: RetrySource = { failedRunId: r.runId, scope, skillIds, mentions }
       const sentAt = Date.now()
       set((s) => ({
         ...touchSessionActivity(s, sessionId, sentAt),
         messagesBySession: { ...s.messagesBySession, [sessionId]: [
-          ...(s.messagesBySession[sessionId] || []),
-          { id: r.userMessageId, role: 'user', content: text, attachments, status: 'done', timestamp: sentAt },
-          { id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
+          ...(s.messagesBySession[sessionId] || []).filter(m => !opts?.retryOf || (m as UiMessage & RetrySource).failedRunId !== opts.retryOf),
+          ...((s.messagesBySession[sessionId] || []).some(m => m.id === r.userMessageId) ? [] : [
+            { id: r.userMessageId, role: 'user' as const, content: text, attachments, status: 'done' as const, timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}), ...(opts?.make ? { make: opts.make } : {}) },
+          ]),
+          { ...source, id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
         ] },
       }))
-      get().subscribeRun(sessionId, r.runId, r.assistantMessageId)
+      get().subscribeRun(sessionId, r.runId, r.assistantMessageId, true)
       set((s) => ({ usageBySession: { ...s.usageBySession, [sessionId]: { ctx: s.usageBySession[sessionId]?.ctx || 0, base: s.usageBySession[sessionId]?.base || 0, live: 0 } } }))
       const sess = get().sessions.find((s) => s.id === sessionId)
       if (sess && (!sess.title || sess.title === 'New Chat') && !sess.agent_config?.soloAgentSlug) void get().renameSession(sessionId, text.slice(0, 30), true) // 私聊没起过题时显示 Agent 名(soloSessionTitle)
       return true
     } catch (e: any) {
-      if (fromQueue || !holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
+      if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+      if (!holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
     }
@@ -3803,6 +4228,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
     set((s) => ({ steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: (s.steerPendingBySession[sessionId] || []).filter((p) => p.id !== msgId) } }))
     if (item.kind !== 'compact' && item.kind !== 'retry') notifySteerDropped(sessionId, [{ id: item.id, text: item.text }])
+    if (resumeQueue(get, set, sessionId)) drainQueued(get, set, sessionId)
     tanguCount('chatSteerWithdraw')
     return { text: item.text, attachments: item.attachments }
   },
@@ -3812,6 +4238,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (!sid) return
     const runId = get().runningBySession[sid]
     if (!runId || !(get().steerPendingBySession[sid] || []).some((p) => !p.localOnly) || get().stoppingBySession[sid]) return
+    resumeQueue(get, set, sid)
     tanguCount('chatSteer')
     try {
       const result = await expediteSteer(targetForSession(sid), runId)
@@ -3822,31 +4249,66 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  stop: (targetSessionId) => {
+  stop: (targetSessionId, source = 'user') => {
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return Promise.resolve(true)
-    const runId = get().runningBySession[sid]
-    if (!runId) return Promise.resolve(true)
-    const pending = stopRequests.get(runId)
-    if (pending) return pending
-    tanguCount('chatStop')
-    tanguModelCount('stop', effectiveModelOf(get(), sid))
-    stoppedRuns.add(runId)
-    planAutoStart.delete(runId)
-    set((s) => ({ stoppingBySession: { ...s.stoppingBySession, [sid]: runId } }))
+    const control = get().runControlBySession[sid]
+    const pending = get().stoppingBySession[sid] && stopRequests.get(sid)
+    if (pending) {
+      if (source === 'user' && !control?.paused) pauseQueue(set, sid)
+      return pending
+    }
+    const target = targetForSession(sid)
+    const scope = sessionTargetScope(target)
+    const sameTarget = () => scope === sessionTargetScope(targetForSession(sid))
+    let runId = get().runningBySession[sid]
+    if (source === 'user') pauseQueue(set, sid)
+    const markStopping = (id: string) => set(s => ({ stoppingBySession: { ...s.stoppingBySession, [sid]: id } }))
+    markStopping(runId || 'pending')
     get().toast(translate('appstore.stopping'))
-    const request = (async () => {
+    const starting = control?.starting
+    let confirmed = false
+    const request: Promise<boolean> = (async () => {
       try {
-        const status = await abortRunAndWait(targetForSession(sid), runId, sid)
-        if (get().runningBySession[sid] !== runId) return true
-        set((s) => ({ stoppingBySession: { ...s.stoppingBySession, [sid]: undefined } }))
-        const terminal = stopTerminals.get(runId)
-        if (terminal) {
-          get().reduceEvent(sid, runId, { current: terminal.assistantId }, terminal.event)
-        } else {
+        if (!runId) {
+          if (starting) {
+            if (starting.scope !== scope) return false
+            const found = new Promise<string>(resolve => { starting.discovered = resolve })
+            runId = await Promise.race([starting.receipt.then(r => r.runId), found])
+            starting.discovered = undefined
+          } else {
+            const snapshot = await listActiveRuns(target, sid)
+            if (!sameTarget()) return false
+            const runs = runsForSession(get(), sid, snapshot)
+            if (snapshot.length && !runs.length) throw new Error(translate('agentrun.stopUnconfirmed'))
+            const live = runs.find(r => r.status === 'running') ?? runs.find(r => r.status === 'queued')
+            runId = get().runningBySession[sid] || live?.id || ''
+            if (!runId) {
+              if (live || runs.some(r => !['done', 'failed', 'aborted', 'interrupted'].includes(r.status))) throw new Error(translate('agentrun.stopUnconfirmed'))
+              confirmed = true
+              set(s => controlPatch(s, sid, { detached: false, unconfirmed: false }))
+              return true
+            }
+          }
+          if (!sameTarget() || !runId) return false
+          markStopping(runId)
+        }
+        tanguCount('chatStop')
+        tanguModelCount('stop', effectiveModelOf(get(), sid))
+        stoppedRuns.add(runId)
+        planAutoStart.delete(runId)
+        const status = await abortRunAndWait(target, runId, sid)
+        if (!sameTarget()) return false
+        confirmed = true
+        if (starting) starting.stoppedId = runId
+        if (get().runningBySession[sid] !== runId) {
+          set(s => controlPatch(s, sid, { detached: false, unconfirmed: false }))
+          return status !== 'failed'
+        }
+        if (!stopTerminals.has(runId)) {
           set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: (s.messagesBySession[sid] || []).map((m) =>
             m.status === 'streaming' ? { ...m, live: undefined, ...endThink(m),
-              // 用户按了停、引擎恰好把它记成 interrupted(停的同时退出 / 重启了引擎):照用户停下画
+              // An engine exit during cancellation also ends this run.
               status: status === 'aborted' || status === 'interrupted' ? 'stopped' as const : status === 'failed' ? 'error' as const : 'done' as const,
               ...(status === 'failed' ? { error: translate('agentrun.stopUnconfirmed') } : {}),
             } : m) } }))
@@ -3854,20 +4316,29 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }
         return status !== 'failed'
       } catch (e: unknown) {
-        if (get().runningBySession[sid] !== runId) return true
+        if (!sameTarget()) return false
         get().toast(translate('appstore.stopFailed', { e: e instanceof Error ? e.message : String(e) }), true)
         return false
-      } finally {
-        stopRequests.delete(runId)
-        set((s) => s.stoppingBySession[sid] === runId
-          ? { stoppingBySession: { ...s.stoppingBySession, [sid]: undefined } } : {})
       }
-    })()
-    stopRequests.set(runId, request)
+    })().finally(() => {
+      if (starting) starting.discovered = undefined
+      if (runId) stoppedRuns.delete(runId)
+      const terminal = stopTerminals.get(runId)
+      stopTerminals.delete(runId)
+      if (stopRequests.get(sid) !== request) return
+      stopRequests.delete(sid)
+      if (!get().stoppingBySession[sid]) return
+      set(s => ({
+        stoppingBySession: { ...s.stoppingBySession, [sid]: undefined },
+        ...(!confirmed && !terminal && sameTarget() ? controlPatch(s, sid, { unconfirmed: true, detached: !s.runningBySession[sid] }) : {}),
+      }))
+      if (terminal && sameTarget()) get().reduceEvent(sid, runId, { current: terminal.assistantId }, terminal.event)
+    })
+    stopRequests.set(sid, request)
     return request
   },
 
-  truncateAndResend: async (fromIndex, text, attachments, targetSessionId, fromQueue) => {
+  truncateAndResend: async (fromIndex, text, attachments, targetSessionId, fromQueue, pin) => {
     const t = get().tr
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return false
@@ -3886,32 +4357,55 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 编辑重发 / 重新生成 / retry:删之前把整份对话复制成一支「旧版本」分支(方案 docs/ToBeImproved/编辑重发分支与编辑框方案_2026-10-28 ①),
     // 新的这一版就是主线。复制到最后一条落库的,分叉点在被改那条之前落库的那条(改第一句时就是它自己 —— 旧那支在画布上成并排的第二棵)。
     // 哪些落了库以引擎为准(本地有停掉的空占位、失败后还原回来的已删条、失败但落了半截的回答,都猜不准):先读最新一页。
-    // 被删的里面没有一条落了库、有内容的回答就不留:那一版没有可看的。读失败 / 复制失败 = 这次不改,宁可不改也不丢旧内容。
+    // 排队重试在 DELETE 途中可能因目标变化而取消重发。即使只落库了用户原话，也必须先留旧版。
+    // 编辑和重新生成仍只为已有回答留旧版。读失败 / 复制失败时不删。
+    const target = targetForSession(sid)
+    const stillPinned = () => !pin || (sessionTargetScope(targetForSession(sid)) === pin.scope &&
+      !get().runningBySession[sid] && retryMatches(get().messagesBySession[sid] || [], pin))
+    if (!stillPinned()) return false
     const PAGE = 500
     try {
-      const records = await api.listMessages(targetForSession(sid), sid, PAGE)
+      const records = await api.listMessages(target, sid, PAGE)
       const onServer = new Set(records.map((r) => r.id))
       const last = records[records.length - 1]
-      if (last && records.some((r) => removedIds.has(r.id) && r.role !== 'user' && !!(r.content || '').trim())) {
+      if (pin && (!stillPinned() || !last || !removedIds.has(last.id) ||
+          !records.some(r => r.id === pin.userId && r.role === 'user'))) return false
+      // A persisted native card can be the whole reply. A missing result or an older schema must not
+      // make it disposable. Also protect a card whose saved row may be beyond this page.
+      const hasAnswer = records.some(r => removedIds.has(r.id) && r.role !== 'user' && (
+        (r.content || '').trim() || r.tool_calls?.some(c => (c.function?.name || c.name) === 'intelligent_ui')
+      ))
+      const unverifiedCard = records.length >= PAGE && removed.some(m => !onServer.has(m.id) && m.toolEvents?.some(e => e.name === 'intelligent_ui'))
+      if (last && (pin || hasAnswer || unverifiedCard)) {
         const before = list.slice(0, fromIndex).reverse()
         // ponytail: 改的那句比最新一页还早(>500 条之前)时,页外的按「不是占位」猜
         const fork = before.find((m) => onServer.has(m.id))
           || (records.length >= PAGE ? before.find((m) => m.role !== 'system' && !m.work && !!m.content.trim()) : undefined)
           || removed.find((m) => onServer.has(m.id)) || records[0]
         const title = (get().sessions.find((x) => x.id === sid)?.title || '').trim() || 'New Chat'
-        const branched = await api.branchSession(targetForSession(sid), sid, last.id, t('chat.oldVersion', { title }), fork.id)
+        const branched = await api.branchSession(target, sid, last.id, t('chat.oldVersion', { title }), fork.id)
+        if (pin && (sessionTargetScope(targetForSession(sid)) !== pin.scope || !branched?.id || branched.id === sid)) return false
         if (inheritBinding(branched.id, sid) === 'conflict') throw new Error(t('app.cannotCreateSession'))
         const keep = withLocation(branched)
         set((st) => ({ sessions: [keep, ...st.sessions.filter((x) => x.id !== keep.id)] }))
       }
     } catch (e: any) { get().toast(t('app.keepOldFail', { e: e?.message || e }), true); return false }
-    try { await api.deleteMessages(targetForSession(sid), sid, removed.map((m) => m.id)) }
-    catch (e: any) { get().toast(t('app.truncateFail', { e: e?.message || e }), true); return false }
+    if (!stillPinned()) return false
+    try {
+      const result = await api.deleteMessages(target, sid, removed.map((m) => m.id))
+      if (pin && !result.ok) return false
+    } catch (e: any) { get().toast(t('app.truncateFail', { e: e?.message || e }), true); return false }
+    if (!stillPinned()) return false
     set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: (s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)) } }))
+    // 被删的那句带过卡片勾选(#1097):那一轮的上下文跟着没了,这几张卡记回「模型没看过」,重发时照样带上。
+    forgetUICardsSent(removed.flatMap((m) => m.role === 'user' ? m.uiCarry?.cards || [] : []).flatMap((c) => {
+      const owner = list.find((x) => x.role === 'assistant' && x.toolEvents?.some((e) => e.id === c.callId))
+      return owner ? [uiStateKey(`${sid}:${owner.id}`, c.callId, c.documentId)] : []
+    }))
     // 正在朗读的消息被删(重新生成/编辑重发)→ 停播,否则音频没了停止按钮还在响。
     const speaking = ttsState()
     if (speaking && removed.some((m) => m.id === speaking.key)) stopSpeaking()
-    const ok = await get().send(text, attachments, undefined, undefined, undefined, sid, fromQueue)
+    const ok = await get().send(text, attachments, undefined, pin?.skillIds, pin?.mentions, sid, fromQueue, !!pin, pin ? { scope: pin.scope, make: cut.make } : cut.make ? { make: cut.make } : undefined)
     if (!ok) {
       set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: [...(s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)), ...removed].sort((a, b) => a.timestamp - b.timestamp) } }))
       get().toast(t('app.resendFailed'), true)
@@ -3919,25 +4413,54 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     return ok
   },
 
-  retry: async (targetSessionId, fromQueue) => {
+  retry: async (targetSessionId, pin, expectedTail) => {
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return false
-    if (!fromQueue) tanguCount('chatRetry') // 用户那一下;排队轮到时的再次进入不重复计
-    // 一律经队列派发:空闲时当场出队,但带派发闸 —— 删消息与重发之间不许 /compact 或别的发送插进来并发
-    if (!fromQueue || get().runningBySession[sid]) {
-      queueAfterRun(set, sid, { text: '/retry', kind: 'retry' })
+    const scope = sessionTargetScope(targetForSession(sid))
+    const rows = () => get().messagesBySession[sid] || []
+    if (!pin) {
+      if (expectedTail && rows().at(-1)?.id !== expectedTail) return false
+      const resumed = resumeQueue(get, set, sid)
+      if (queueDispatchingRetry.has(sid) || get().steerPendingBySession[sid]?.some(q => q.kind === 'retry')) {
+        if (resumed) drainQueued(get, set, sid)
+        return true
+      }
+      const tail = rows().at(-1)
+      const findUser = () => rows().slice().reverse().find(m => m.role === 'user' && !isContinuationRow(m.content))
+      if (!findUser() && tailPages.get(sid)?.older && !await get().ensureHistoryDepth(sid, undefined, true)) return false
+      if (tail?.id !== rows().at(-1)?.id || scope !== sessionTargetScope(targetForSession(sid))) return false
+      const user = findUser()
+      if (!user || !tail) { get().toast(translate('input.slash.nothingToRetry'), true); return false }
+      const source = tail as UiMessage & RetrySource
+      if (source.scope && source.scope !== scope) return false
+      tanguCount('chatRetry')
+      queueAfterRun(set, sid, { text: '/retry', kind: 'retry', pin: {
+        scope, userId: user.id, tailId: tail.id, text: user.content, attachments: structuredClone(user.attachments || []),
+        failedRunId: source.failedRunId, skillIds: source.skillIds, mentions: source.mentions, make: user.make,
+      } })
       drainQueued(get, set, sid)
       return true
     }
-    if (tailPages.get(sid)?.older && !(get().messagesBySession[sid] || []).some(m => m.role === 'user' && !isContinuationRow(m.content))) {
-      if (!await get().ensureHistoryDepth(sid, undefined, true) || get().runningBySession[sid]) return false
+    if (scope !== pin.scope) { get().toast(translate('chat.retryReview'), true); return true }
+    const review = () => {
+      if (scope !== sessionTargetScope(targetForSession(sid))) return true
+      const item: FailedSend = { ...pin, id: newRequestId(), reason: 'refused', review: true, detail: '', at: Date.now(), known: [] }
+      set(st => ({ failedBySession: { ...st.failedBySession, [sid]: [...(st.failedBySession[sid] || []), item] } }))
+      return true
     }
-    const list = get().messagesBySession[sid] || []
-    let u = list.length - 1
-    // 越过「继续生成」/ 打断标记:它们不是用户的问题,重试要从真正那条用户消息重来(连同续写出来的一起删)
-    while (u >= 0 && (list[u].role !== 'user' || isContinuationRow(list[u].content))) u--
-    if (u < 0) { get().toast(translate('input.slash.nothingToRetry'), true); return true } // 没得重试不算失败,别卡住队列
-    return get().truncateAndResend(u, list[u].content, list[u].attachments || [], sid, true)
+    if (!retryMatches(rows(), pin) || get().runningBySession[sid]) return review()
+    const u = rows().findIndex(m => m.id === pin.userId)
+    const turn = rows().slice(u + 1)
+    if (turn.some(m => m.toolEvents?.length || m.approvals?.length)) return review()
+    if (turn.at(-1)?.status === 'error' && !turn.some(m => m.content.trim())) {
+      if (!pin.failedRunId || turn.length !== 1) return review()
+      const records = await api.listMessages(targetForSession(sid), sid, 2).catch(() => null)
+      if (records?.at(-1)?.id !== pin.userId || !retryMatches(rows(), pin) || get().runningBySession[sid] ||
+          scope !== sessionTargetScope(targetForSession(sid))) return review()
+      const ok = await get().send(pin.text, pin.attachments, undefined, pin.skillIds, pin.mentions, sid, true, true, { retryOf: pin.failedRunId, scope, pin, make: pin.make })
+      return ok || review()
+    }
+    return await get().truncateAndResend(u, pin.text, pin.attachments, sid, true, pin) || review()
   },
 
   continueRun: async (targetSessionId, opts) => {
@@ -3945,8 +4468,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 起 run 往返途中 running 还没置上:失败行、右栏卡、额度按钮各点一下也只发一次(Codex 评审)
     if (!sid || get().runningBySession[sid] || continuing.has(sid)) return false
     continuing.add(sid)
+    // 接着做的还是上一句的活:用上一句发出时的参数行设置
+    const make = (get().messagesBySession[sid] || []).slice().reverse().find((m) => m.role === 'user' && !isContinuationRow(m.content))?.make
     if (opts?.quotaFallback) quotaFallbackNext.set(sid, Date.now())
-    try { return await get().send(turnResumeMarker(opts?.reason ?? 'error'), [], undefined, undefined, undefined, sid) } finally { continuing.delete(sid) }
+    try { return await get().send(turnResumeMarker(opts?.reason ?? 'error'), [], undefined, undefined, undefined, sid, undefined, undefined, make ? { make } : undefined) } finally { continuing.delete(sid) }
   },
 
   editUserMessage: (messageId, newText, targetSessionId) => {
@@ -4060,6 +4585,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return
     if (get().compactingBySession[sid] !== undefined) return // 压缩中,别叠第二次
+    if (!fromQueue) resumeQueue(get, set, sid)
     if (!fromQueue) tanguCount('chatCompact') // 手动压缩那一下;排队轮到时不重复计
     // 运行中 / 队里有东西 / 排队消息在途:排进等待区,轮到再压(引擎不许与在途 run 并发,直发只会 409)
     if (get().runningBySession[sid] || (!fromQueue && queueBusy(get(), sid))) {
@@ -4111,7 +4637,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 那张早就是「已批准」了 —— 无条件覆盖会把已送达的决定改判成「已过期」(评审 09-27)。
     if (r.gone) {
       get().patchMessage(sid, messageId, (m) => ({ ...m, approvals: (m.approvals || []).map((a) => (a.approvalId === approvalId && a.status === 'pending' ? { ...a, status: 'expired' as const } : a)) }))
-      return true
+      return 'gone'
     }
     // P1-K3:受保护路径的审批只能在执行它的电脑上批准(引擎 403 APPROVAL_LOCAL_ONLY)—— 卡保持待批(还能拒绝),不写成「发送失败」
     if (!r.ok && r.code === 'APPROVAL_LOCAL_ONLY') { get().toast(get().tr('approval.localOnlyToast'), true); return false }
@@ -4136,7 +4662,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (r.gone) {
       // 只把仍待答的置过期(理由同 decideApproval:重复提交的第二下 410,回执可能已先到)
       get().patchMessage(sid, messageId, (m) => ({ ...m, inquiries: (m.inquiries || []).map((q) => (q.inquiryId === inquiryId && q.status === 'pending' ? { ...q, status: 'expired' as const } : q)) }))
-      return true
+      return 'gone'
     }
     if (!r.ok) { get().toast(t('inquiry.sendFail', { e: 'HTTP' }), true); return false }
     return true
@@ -4339,6 +4865,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const t = get().tr
     try {
       const loc = focusRef()
+      // 私聊行对应的活动会话已经在本地列表时，直接复用它。
+      // 之前每次点击都先请求 solo/open，即使会话已存在也要等网络返回后才导航，
+      // 私聊切换因此表现成卡住几秒。焦点目标不同的会话不能复用，仍走引擎解析。
+      const key = kind === 'agent' ? 'soloAgentSlug' : 'soloEngineId'
+      const existing = get().sessions.find((candidate) => {
+        if (!sameRef(refForSession(candidate.id), loc)) return false
+        const cfg = get().configBySession[candidate.id] ?? candidate.agent_config
+        return cfg?.[key] === id
+      })
+      if (existing) return existing
       const { session, created } = await api.soloOpen(targetForRef(loc) ?? focusTarget(), kind, id)
       if (!session?.id) throw new Error(t('solo.engineTooOld')) // 老引擎对未知路由回 200 空对象:别把 undefined 并进列表
       if (bindSession(session.id, loc) === 'conflict') throw new Error(t('app.cannotCreateSession')) // S4:私聊会话在焦点那台上
@@ -4391,7 +4927,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     set((st) => {
       // `/open` 返回既有会话时只原位刷新数据。快速查找带回的归档会话仍属于归档列表。
       const upsert = (rows: SessionRecord[]): SessionRecord[] => rows.some((row) => row.id === session.id)
-        ? rows.map((row) => row.id === session.id ? session : row)
+        ? rows.map((row) => row.id === session.id ? (session.last_line || !row.last_line ? session : { ...session, last_line: row.last_line }) : row) // /open 不带 last_line:留着列表里那句
         : [session, ...rows]
       return {
         sessions: session.archived ? st.sessions.filter((s) => s.id !== session.id) : upsert(st.sessions),
@@ -4479,12 +5015,24 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     tanguCount('chatRetryFailed')
     retrying.add(id)
     try {
-      if (item.reason === 'offline') {
-        const records = await api.listMessages(targetForSession(sessionId), sessionId).catch(() => null)
-        if (records && landedAnyway(item, records)) { get().discardFailed(sessionId, id); void get().pollSession(sessionId); return }
+      const target = targetForSession(sessionId)
+      const valid = () => !!item.scope && sessionTargetScope(targetForSession(sessionId)) === item.scope &&
+        get().failedBySession[sessionId]?.includes(item)
+      if (item.review || !valid()) return
+      if (item.uncertain || item.reason === 'offline') {
+        const accepted = item.requestId ? await checkRunReceipt(target, sessionId, item.requestId, item.retryOf) : null
+        if (!valid()) return
+        if (accepted === null) { get().toast(translate('chat.retryUnknown'), true); return }
+        if (accepted) { get().discardFailed(sessionId, id); void get().pollSession(sessionId); return }
       }
-      // 送出去了才摘掉这条;又没成会再落一条新的(sendNow 的 catch)、也摘掉这条;被别的闸拦下(false)就留着,字不丢
-      if (await get().send(item.text, item.attachments, item.workspaceFiles, item.skillIds, item.mentions, sessionId, false, true)) get().discardFailed(sessionId, id)
+      if (get().runningBySession[sessionId] || queueBusy(get(), sessionId) ||
+          (get().messagesBySession[sessionId] || []).some(m => !item.known.includes(m.id))) {
+        set(st => ({ failedBySession: { ...st.failedBySession, [sessionId]: st.failedBySession[sessionId].map(f =>
+          f === item ? { ...f, review: true } : f) } }))
+        return
+      }
+      if (await get().send(item.text, item.attachments, item.workspaceFiles, item.skillIds, item.mentions, sessionId, false, true,
+        { requestId: item.uncertain ? item.requestId : undefined, retryOf: item.retryOf, scope: item.scope, make: item.make })) get().discardFailed(sessionId, id)
     } finally { retrying.delete(id) }
   },
 
@@ -4524,7 +5072,7 @@ export function steerAcceptPatch(
   s: Pick<AppState, 'messagesBySession' | 'runningBySession' | 'steerPendingBySession' | 'steerSentBySession'>,
   sessionId: string,
   runId: string,
-  item: { id: string; text: string; attachments?: Attachment[] },
+  item: { id: string; text: string; attachments?: Attachment[]; make?: ComposerMake },
 ): Partial<AppState> {
   const sent = { steerSentBySession: { ...s.steerSentBySession, [sessionId]: [...(s.steerSentBySession[sessionId] || []), item.text] } }
   const already = (s.messagesBySession[sessionId] || []).some((m) => m.id === item.id)
@@ -4571,11 +5119,13 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
   planAutoStart.delete(runId)
   if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('end', sessionId, runId)
   uiActionOwnedRuns.delete(runId) // G2 归属标记随 run 终结释放(同 planAutoStart,统一在此清理)
+  if (typeof forgetSketchRun === 'function') forgetSketchRun(runId) // 这条 run 的卡不再回报渲染回执(引擎那头也已收尾)
   host.notifyClientSurfaces('runEnd', runId) // 能力面(手机操控)随 run 终结收尾;尽力而为,原生对未知 runId 应无操作
   const wd = runWatchdogs.get(runId)
   if (wd) { clearInterval(wd); runWatchdogs.delete(runId) }
   let ended = false
-  let dropped: Array<{ id: string; text: string }> = []
+  let dropped: QueueItem[] = []
+  let restoreDraft = false
   set((s) => {
     // 迟到的旧 run 终结事件不碰任何状态(尤其不许动等待区——新 run 的插话还排着队)。
     if (s.runningBySession[sessionId] !== runId) return {}
@@ -4587,10 +5137,14 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
     const pending = s.steerPendingBySession[sessionId] || []
     const localDrafts = pending.filter((p) => p.localOnly)
     const leftover = pending.filter((p) => !p.localOnly)
-    dropped = leftover.map((p) => ({ id: p.id, text: p.text }))
+    dropped = leftover
+    const control = s.runControlBySession[sessionId]
+    restoreDraft = !!control?.paused
     const rs = s.runStatsBySession[sessionId]
     return {
       runningBySession: next,
+      ...(control?.unconfirmed || control?.detached ? controlPatch(s, sessionId, { unconfirmed: false, detached: false }) : {}),
+      ...(s.uiRunCheckBySession[sessionId] === 'pending' ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: undefined } } : {}),
       // Poll/confirmed stop can finish without an SSE terminal. Retire the pending action too.
       ...((s.messagesBySession[sessionId] || []).some(m => m.compaction?.runId === runId && m.compaction.status === 'running') ? {
         messagesBySession: { ...s.messagesBySession, [sessionId]: s.messagesBySession[sessionId].map(m =>
@@ -4598,18 +5152,23 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
             ? { ...m, content: s.tr(compactionEnd === 'aborted' ? 'ctx.compaction.aborted' : 'ctx.compaction.failed'),
               compaction: { ...m.compaction, status: compactionEnd, skippable: false } } : m) },
       } : {}),
-      // 列表行带的 busy 是上次刷新时的快照:本端订阅的这一轮收了尾就别再让行尾转圈等下一次刷新
-      ...(s.sessions.some((x) => x.id === sessionId && x.busy) ? { sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, busy: false } : x)) } : {}),
+      // 列表行是上次刷新时的快照:本端订阅的这一轮收了尾就别再让行尾转圈;上一轮留下的失败和问句也作废,不然要亮到下一次刷新
+      ...(s.sessions.some((x) => x.id === sessionId && (x.busy || x.last_failure || x.last_question)) ? { sessions: s.sessions.map((x) => (x.id === sessionId ? {
+        ...x, busy: false,
+        last_failure: x.last_failure?.run_id === runId ? x.last_failure : undefined,
+        ...(x.last_question ? { awaiting_user: false, last_question: undefined } : {}),
+      } : x)) } : {}),
       ...(rs?.runId === runId ? { runStatsBySession: { ...s.runStatsBySession, [sessionId]: finishRunStats(rs, Date.now()) } } : {}),
       stoppingBySession: { ...s.stoppingBySession, [sessionId]: undefined },
       // 靠轮询确认停止、没收到 SSE 终态时:重试 / 等网横幅也一并撤,别挂到下一轮
       ...(s.llmRetryBySession[sessionId] ? { llmRetryBySession: { ...s.llmRetryBySession, [sessionId]: undefined } } : {}),
       ...(leftover?.length ? {
         steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: localDrafts },
-        steerRestoreBySession: { ...s.steerRestoreBySession, [sessionId]: leftover.map((p) => p.text).join('\n\n') },
+        ...(!restoreDraft ? { steerRestoreBySession: { ...s.steerRestoreBySession, [sessionId]: leftover.map((p) => p.text).join('\n\n') } } : {}),
       } : {}),
     }
   })
+  if (dropped.length && restoreDraft) restoreStoppedInput(sessionId, dropped)
   notifySteerDropped(sessionId, dropped) // 退回输入框的插话没进对话(顺便问传话卡据此恢复成可发)
   if (get().activeId !== sessionId) {
     const next = new Set(get().unread)
@@ -4617,18 +5176,16 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
     saveUnread(next)
     set(() => ({ unread: next }))
   }
-  // 排队项不看本轮怎么结束的(完成 / 出错 / 用户停止)都照跑:它们是用户显式排的、在等待区可见可删;
-  // 停下当前 run 往往正是为了让排着的 /compact 早点跑。只在本次真的收了这条 run 时取:重复 / 迟到的终结
-  // 不取,否则上一条排队消息的 startRun 还在途(running 未置),会再弹出一条并发起跑。
   // 引擎说「在别处等你批准」的提示随这一轮收尾撤掉:停止 / 看门狗 / 断流这些路径不经 done / error
   if (ended) clearEngineNotices(set, sessionId)
   if (ended) drainQueued(get, set, sessionId)
 }
 
 type SetFn = (fn: (s: AppState) => Partial<AppState>) => void
-export type QueueItem = { id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
+export type QueueItem = { make?: ComposerMake; requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
 
 /** drainQueued 发出的 send 还在途(startRun 未回,running 还没置上)的会话:这段时间新来的也得排队,不许抢跑。 */
+const queueDispatchingRetry = new Set<string>()
 const queueDispatching = new Map<string, object>()
 const QUEUE_DISPATCH_VALVE_MS = 30_000
 
@@ -4641,6 +5198,16 @@ export function skillPinReaches(st: AppState, sessionId: string | null): boolean
   if (!sessionId) return newSessionPreset(st.sessionMode, resolveNewSessionWorkspace(st, currentPlatform()), currentPlatform()) !== 'chat'
   if (st.configBySession[sessionId]?.preset === 'chat') return false
   return !st.runningBySession[sessionId] && !queueBusy(st, sessionId) && !(st.steerPendingBySession[sessionId] || []).length
+}
+
+function pauseQueue(set: SetFn, sid: string): void {
+  set(s => controlPatch(s, sid, { paused: true, stopVersion: (s.runControlBySession[sid]?.stopVersion ?? 0) + 1 }))
+}
+
+function resumeQueue(get: () => AppState, set: SetFn, sid: string): boolean {
+  if (!get().runControlBySession[sid]?.paused) return false
+  set(s => controlPatch(s, sid, { paused: false }))
+  return true
 }
 
 function queueBusy(st: AppState, sessionId: string): boolean {
@@ -4660,7 +5227,7 @@ function queueAfterRun(set: SetFn, sessionId: string, item: Omit<QueueItem, 'id'
 /** 空闲(无 run、不在压缩、没有在途的排队消息)时取队首一条执行;下一条等这条的 run 收尾(endRun)或压缩完成再取。 */
 function drainQueued(get: () => AppState, set: SetFn, sessionId: string): void {
   const st = get()
-  if (st.runningBySession[sessionId] || st.compactingBySession[sessionId] !== undefined || queueDispatching.has(sessionId)) return
+  if (st.runControlBySession[sessionId]?.paused || st.runningBySession[sessionId] || st.compactingBySession[sessionId] !== undefined || queueDispatching.has(sessionId)) return
   const item = (st.steerPendingBySession[sessionId] || []).find((p) => p.localOnly)
   if (!item) return
   set((s) => ({ steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: (s.steerPendingBySession[sessionId] || []).filter((p) => p.id !== item.id) } }))
@@ -4671,16 +5238,28 @@ function drainQueued(get: () => AppState, set: SetFn, sessionId: string): void {
   // ponytail: startRun 没有超时;挂死的一次请求不许把整条队卡住 —— 30s 未回就放开闸接着取(不中止它,
   // 晚到的成功照常接上;引擎按会话串行 run)。要更紧就给 startRun 加 opt-in timeoutMs。
   const valve = setTimeout(() => { if (release()) drainQueued(get, set, sessionId) }, QUEUE_DISPATCH_VALVE_MS)
-  const dispatch = item.kind === 'retry'
-    ? get().retry(sessionId, true)
-    : get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true)
+  if (item.pin) queueDispatchingRetry.add(sessionId)
+  const requestId = item.requestId || newRequestId()
+  const scope = item.scope || sessionTargetScope(targetForSession(sessionId))
+  const dispatchMessage = async () => {
+    if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+    if (item.requestId) {
+      const accepted = await checkRunReceipt(targetForSession(sessionId), sessionId, requestId)
+      if (scope !== sessionTargetScope(targetForSession(sessionId)) || accepted == null) return false
+      if (accepted) { await get().pollSession(sessionId); return true }
+      if (get().runningBySession[sessionId] || queueDispatching.get(sessionId) !== token) return false
+    }
+    return get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true, false, { requestId, scope, make: item.make })
+  }
+  const dispatch = item.kind === 'retry' ? get().retry(sessionId, item.pin) : dispatchMessage()
   void dispatch
     .catch(() => false)
     .then((ok) => {
+      if (item.pin) queueDispatchingRetry.delete(sessionId)
       clearTimeout(valve)
       release()
       // 没发出去(网络 / 额度;send 已 toast):放回队首,后面的不越过它。下一次发送 / 压缩会连它一起重试,也可 × 掉。
-      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, kind: item.kind }, true)
+      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, make: item.make, kind: item.kind, pin: item.pin, requestId, scope }, true)
       // 发出去了:run 已起,endRun 再取下一条;这里再 drain 一次只为兜住「在途期间 run 已经结束」
       else drainQueued(get, set, sessionId)
     })

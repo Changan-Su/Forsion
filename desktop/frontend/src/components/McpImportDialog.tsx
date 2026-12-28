@@ -1,3 +1,5 @@
+import { isImeKeyEvent } from '@lcl/engine/ime'
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerMessages, useI18n } from '../i18n'
@@ -64,7 +66,7 @@ export function McpImportDialog({ draft, onDraft, pluginNames, onClose, onSaved 
     const previous = document.activeElement as HTMLElement | null
     input.current?.focus()
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); if (!busyRef.current) closeRef.current(); return }
+      if (e.key === 'Escape' && !isImeKeyEvent(e)) { e.preventDefault(); e.stopImmediatePropagation(); if (!busyRef.current) closeRef.current(); return }
       if (e.key !== 'Tab') return
       const nodes = [...(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)') ?? [])]
       const first = nodes[0], last = nodes[nodes.length - 1]
@@ -111,7 +113,7 @@ export function McpImportDialog({ draft, onDraft, pluginNames, onClose, onSaved 
       e => t('mcpImport.testFailed', { error: ipcErrorText(e) }),
     ).then(text => setTests(m => ({ ...m, [name]: text })))
   }
-  return createPortal(<div className="modal-overlay mcp-import-overlay" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+  return createPortal(<ViewportLayer className="modal-overlay mcp-import-overlay" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
     <div className="modal mcp-import-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="mcp-import-title" aria-busy={busy}>
       <div className="mcp-import-heading"><h3 id="mcp-import-title">{t('mcpImport.open')}</h3><span>{preview ? '2 / 2' : '1 / 2'}</span></div>
       {preview ? <>
@@ -132,5 +134,5 @@ export function McpImportDialog({ draft, onDraft, pluginNames, onClose, onSaved 
       {error && <p className="mcp-import-error" role="alert">{error}</p>}
       <div className="mcp-import-actions">{preview && <button className="btn ghost sm" disabled={busy} onClick={() => { setPreview(null); setError(''); setTests({}) }}>{t('mcpImport.back')}</button>}<button className="btn ghost sm" disabled={busy} onClick={onClose}>{t('settings.btn.cancel')}</button><button className="btn primary sm" disabled={busy || (preview ? added + replace.length === 0 : !draft.json.trim())} onClick={() => void (preview ? save() : check())}>{t(preview ? 'mcpImport.save' : 'mcpImport.check')}</button></div>
     </div>
-  </div>, document.body)
+  </ViewportLayer>, document.body)
 }

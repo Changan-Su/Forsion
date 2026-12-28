@@ -3,7 +3,10 @@
 import { z } from 'zod'
 
 // v2 adds record page content. Older clients reject it instead of stripping unknown body fields on save.
-export const DB_VERSION = 2
+// v3 protects combined view definitions. Keep ordinary new databases compatible with v2 clients.
+// v4 protects source-to-column mappings from v3 writers.
+export const DB_VERSION = 4
+export const DEFAULT_DB_VERSION = 2
 
 export type ColumnType = 'text' | 'number' | 'checkbox' | 'date' | 'select' | 'multiselect' | 'url' | 'page'
 
@@ -22,6 +25,12 @@ export interface DbColumn {
   options?: string[]
   /** 可选的显示名映射；基元仍存稳定选项值，插件表格用于本地化与组名。 */
   optionLabels?: Record<string, string>
+  /** 选项自选颜色:选项值 → 颜色名(清单见 blocks/database/optionColors.ts)。没写的选项按排列顺序取色,
+   *  不认识的颜色名也按没写处理。旧版本保存时会丢掉这个字段(颜色退回按顺序取),所以不为它升 DB_VERSION:
+   *  升了旧版本打不开整张表。 */
+  optionColors?: Record<string, string>
+  /** 改过名的选项:旧名 → 现在的名字。问卷里先交的答案可能晚到,带的还是旧名字,并进来时照这个换。旧版本保存会丢掉它。 */
+  optionWas?: Record<string, string>
   /** 列宽 px,拖拽落盘;缺=弹性列。 */
   width?: number
   /** type='formula':表达式源码(语法见 db/formula.ts);单元格值为计算结果,不落盘。 */
@@ -45,7 +54,7 @@ export interface DbColumn {
   lookupBackCol?: string
   /** type='lookup':目标表中要引用的列 id(正向/反向共用)。 */
   lookupCol?: string
-  /** type='lookup':聚合方式(first/count/sum/avg/join);缺 = first。 */
+  /** type='lookup':聚合方式(清单见 db/formula.ts 的 LOOKUP_AGGS);缺 = first,不认识的显示 #错误。 */
   lookupAgg?: string
   /** type='lookup' 反向模式专用:'links' = **可编辑投影列**(真双向关联的反向侧)。
    *  语义分工:投影列 = 关联本身(值 = 目标表里 lookupBackCol 指回本行的**行 id 数组**,照 rowlink cell 的形状消费、可点开 picker 改),
@@ -82,7 +91,24 @@ export interface DbViewFilter {
 }
 
 /** 命名视图(AFFiNE/Notion 式):同一数据的多种呈现,嵌入块顶部 tab 切换。 */
+const combinedLayout = z.enum(['list', 'table', 'week', 'board', 'timeline', 'gallery', 'chart'])
+export const combinedSchema = z.object({
+  mappings: z.array(z.object({
+    source: z.string().min(1),
+    title: z.string().min(1).optional(),
+    date: z.string().min(1).optional(),
+    done: z.string().min(1).optional(),
+  })).optional(),
+  sources: z.array(z.string().min(1)).min(1),
+  left: combinedLayout,
+  right: combinedLayout.optional(),
+  linked: z.boolean(),
+  unfinished: z.boolean().optional(),
+})
+export type CombinedSpec = z.infer<typeof combinedSchema>
+
 export interface DbView {
+  combined?: CombinedSpec
   id: string
   name: string
   previousNames?: string[]
@@ -130,6 +156,8 @@ export interface DbView {
    *  首列(columns[0],标题列)恒在 0 位、不受本字段影响;没提到的列按全局序补在后;已不存在的列 id 忽略。
    *  存在即「拖表头调列序」写这里而不写 columns;与 widths 由同一个开关一起开/关。 */
   order?: string[]
+  /** 横向滚动时留在左边的列:从首列到这一列(含)。缺、或这一列不在了 = 不冻结;手机宽度下不生效。 */
+  freezeCol?: string
   /** 本视图独立列宽(colId → px;缺 = 跟全局 column.width)。**存在即整体替代**全局宽:视图里没条目的列一律弹性,
    *  不回落 column.width(否则独立视图里双击复位又把全局宽请回来)。`{}` 是合法的「开了但没拖过」态,不是空值。 */
   widths?: Record<string, number>
@@ -179,7 +207,24 @@ export interface DbViewForm {
   submitText?: string
   /** 提交后:stay = 留在表单并清空(缺省);table = 跳到本库第一个表格视图。 */
   after?: 'stay' | 'table'
+  /** 题目清单和顺序(列 id)。缺 = 老表单,按 view.hidden 推;规则见 formView.ts。 */
+  fields?: string[]
+  /** 和列名分开的题目文字(colId → 文案);缺 = 跟着列名。 */
+  labels?: Record<string, string>
+  /** 标题下面的说明。 */
+  intro?: string
+  /** 单选 / 多选的选项平铺还是收成下拉;缺 = 按选项个数定。 */
+  layout?: Record<string, 'tiles' | 'menu'>
+  /** 写提交人名字的列(问卷要求登录时)。 */
+  submitterCol?: string
+  /** 选中后要填空的选项:题目的列 → 选项 → 填的字写进哪一列;optional = 可以不填。
+   *  用户清空时写成 {},不要去掉这个键。键不在 = 从没设过,或者被不认识它的客户端丢了;发布过的问卷会用服务端留的那份补上(formView.ts 的 withKeep)。 */
+  fills?: Record<string, Record<string, DbFormFill>>
+  /** 满足条件才出现的题:题目的列 → 看哪道选择题、选了其中哪几项。空的时候同样写成 {}。 */
+  when?: Record<string, DbFormWhen>
 }
+export interface DbFormFill { col: string; optional?: boolean }
+export interface DbFormWhen { col: string; in: string[] }
 
 /** 「笔记视图」数据源(Bases 式):行 = folder 里的笔记(实时)。 */
 export interface DbSource {
@@ -196,6 +241,11 @@ export interface DbFile {
   rows: DbRow[] // 经典表:数组顺序 = 行的规范顺序;笔记视图:恒为 []
   /** 命名视图列表;缺 = 单「表格」默认视图(旧文件零迁移,首次增改视图时才物化)。 */
   views?: DbView[]
+  /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
+   *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
+  tableId?: string
+  /** 问卷:链接 → 已经并进来第几份(formView.ts 的 mergeResponses)。只增不减。 */
+  intake?: Record<string, number>
 }
 
 /** 用户可选的列类型(picker 列表)。'page' 不在内:它是笔记视图自动创建的唯一身份列(Page Name),系统专用。 */
@@ -215,6 +265,9 @@ const dbColumnSchema = z.object({
   type: z.string().min(1),
   options: z.array(z.string()).optional(),
   optionLabels: z.record(z.string(), z.string()).optional(),
+  // 颜色名不在这里校验:认不出的名字只是退回按顺序取色,拒进会让整张表打不开。
+  optionColors: z.record(z.string(), z.string()).optional(),
+  optionWas: z.record(z.string(), z.string()).optional(),
   width: z.number().positive().optional(),
   formula: z.string().optional(),
   refDb: z.string().optional(),
@@ -242,6 +295,7 @@ const dbRowSchema = z.object({
   body: z.string().optional(),
 })
 const dbViewSchema = z.object({
+  combined: combinedSchema.optional(),
   previousNames: z.array(z.string()).optional(),
   id: z.string().min(1),
   name: z.string(),
@@ -272,6 +326,7 @@ const dbViewSchema = z.object({
   hidden: z.array(z.string()).optional(),
   // 每视图列序 / 列宽 / 自适应模式(接口 DbView.order / widths / autoSize;strip 陷阱同上,漏这里 = 开关一开保存即丢)
   order: z.array(z.string()).optional(),
+  freezeCol: z.string().optional(),
   widths: z.record(z.string(), z.number().positive()).optional(),
   autoSize: z.boolean().optional(),
   stats: z.record(z.string(), z.string()).optional(),
@@ -283,6 +338,13 @@ const dbViewSchema = z.object({
     title: z.string().optional(),
     submitText: z.string().optional(),
     after: z.enum(['stay', 'table']).optional(),
+    fields: z.array(z.string()).optional(),
+    labels: z.record(z.string(), z.string()).optional(),
+    intro: z.string().optional(),
+    layout: z.record(z.string(), z.enum(['tiles', 'menu'])).optional(),
+    submitterCol: z.string().optional(),
+    fills: z.record(z.string(), z.record(z.string(), z.object({ col: z.string(), optional: z.boolean().optional() }))).optional(),
+    when: z.record(z.string(), z.object({ col: z.string(), in: z.array(z.string()) })).optional(),
   }).optional(),
   // 甘特视图嵌套配置:接口 DbViewGantt 加字段必须同步到这里(strip 陷阱同上)。
   gantt: z.object({
@@ -298,6 +360,9 @@ export const dbFileSchema = z.object({
   columns: z.array(dbColumnSchema),
   rows: z.array(dbRowSchema),
   views: z.array(dbViewSchema).optional(),
+  // Without this key zod strips it on every read and write, and a renamed table loses its identity.
+  tableId: z.string().min(1).optional(),
+  intake: z.record(z.string(), z.number()).optional(),
 })
 
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */
@@ -343,7 +408,7 @@ export const sortsOf = (v: DbView): Array<{ colId: string; dir: 'asc' | 'desc' }
 /** 新数据库种子:1 个文本列 + 1 个空行(创建即可打字,不是空壳)。 */
 export function emptyDb(name: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     // 默认「标题 + 文本」两列:只给一列身份列的话,新建的表第一件事永远是手动加一列
     // 才能记点东西。首列恒为身份列(columns[0]),第二列给正文。
@@ -359,7 +424,7 @@ export function emptyDb(name: string): DbFile {
  *  列(属性)在指向文件夹后按笔记 frontmatter 键的并集补全。 */
 export function emptyNoteView(name: string, folder: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     source: { folder },
     columns: [{ id: PAGE_NAME_KEY, name: 'Page Name', type: 'page' }],
@@ -385,6 +450,8 @@ export function parseDb(text: string): DbParseResult {
 
 /** Legacy tables remain v1 until they contain page content; promotion is deliberately one-way. */
 export function withDbFormatVersion(db: DbFile): DbFile {
+  if (db.version < 4 && db.views?.some(view => view.combined?.mappings?.length)) return { ...db, version: 4 }
+  if (db.version < 3 && db.views?.some(view => view.combined || view.type === 'combined')) return { ...db, version: 3 }
   return db.version < 2 && db.rows.some((row) => row.body !== undefined) ? { ...db, version: 2 } : db
 }
 
@@ -393,36 +460,5 @@ export function serializeDb(db: DbFile): string {
   return `${JSON.stringify(withDbFormatVersion(db), null, 2)}\n`
 }
 
-/** 列类型切换是非破坏式的(只改 column.type 不动 cells):渲染经此宽容折算,编辑时才写规范值。
- *  切错类型再切回来数据无损(Notion 同款行为)。 */
-export function coerceForDisplay(v: CellValue | undefined, type: ColumnType): CellValue {
-  switch (type) {
-    case 'text':
-    case 'url':
-    case 'page': // page 单元格 = 笔记标题(字符串);文件名/路径由列的 targetFolder 推导
-      if (typeof v === 'string') return v
-      if (typeof v === 'number') return String(v)
-      if (Array.isArray(v)) return v.join(', ')
-      return ''
-    case 'number': {
-      if (typeof v === 'number' && Number.isFinite(v)) return v
-      if (typeof v === 'string') {
-        const n = Number.parseFloat(v)
-        if (Number.isFinite(n)) return n
-      }
-      return null
-    }
-    case 'checkbox':
-      return v === true
-    case 'date':
-      return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ''
-    case 'select':
-      if (typeof v === 'string') return v
-      if (Array.isArray(v)) return v[0] ?? ''
-      return ''
-    case 'multiselect':
-      if (Array.isArray(v)) return v
-      if (typeof v === 'string' && v !== '') return [v]
-      return []
-  }
-}
+// 单元格的宽容折算在 ./coerce(正本在 tangu-agent/src/contracts/db/,引擎的多维表工具用同一份)。
+export { coerceForDisplay } from './coerce'

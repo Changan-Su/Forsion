@@ -1,0 +1,8 @@
+/* Frozen columns paint their own surface, so the row's selection wash has to be repeated on them. */
+.amx-db .amx-db-row.amx-db-row--selected { --fz-row: var(--sel-fill, var(--overlay-light)); }
+/* The left edge fade would wash out the frozen columns; only the right one stays. */
+@media (min-width: 641px) { .amx-db-scroll[data-freeze]:has(> style:not(:empty)) { animation-name: amx-db-scroll-edges-frozen; } }
+@keyframes amx-db-scroll-edges-frozen {
+  0%, 94% { --amx-db-fade-r: 64px; }
+  100% { --amx-db-fade-r: 0px; }
+}

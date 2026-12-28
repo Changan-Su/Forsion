@@ -38,7 +38,7 @@ const executablePath = process.env.CHROMIUM_EXE || fs.readdirSync(caches).filter
     await page.evaluate(async () => {
       const { setLocaleGlobal } = await import('/src/i18n.tsx')
       const { applyTheme } = await import('/src/theme/loader.ts')
-      setLocaleGlobal('en'); applyTheme('lovable', 'cream', 'paper', 'dark')
+      setLocaleGlobal('en'); applyTheme('genesis-2', 'cream', 'paper', 'dark')
     })
     await page.setViewportSize({ width: 560, height: 820 })
     await page.locator('.account-card').click()

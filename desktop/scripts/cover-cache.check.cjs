@@ -96,6 +96,13 @@ async function main() {
     await p.locator('.amx-cover-tools button').filter({ hasText: '更换封面' }).click()
     await p.waitForFunction(() => [...document.querySelectorAll('.amx-coverpick-item img')].length === 12 && [...document.querySelectorAll('.amx-coverpick-item img')].every((i) => i.naturalWidth > 0))
     check('Gallery thumbnails survive reload offline', requests === warm)
+    for (const [id, name] of [['ink', 'ink-tide'], ['paper', 'paper-light']]) {
+      await p.locator('.amx-coverpick-prints [data-builtin-cover="' + id + '"]').click()
+      await p.waitForFunction((id) => document.querySelector('.amx-cover img[data-builtin-cover="' + id + '"]')?.naturalWidth > 0, id)
+      await p.waitForFunction((name) => window.__upage.writes.some(w => w.text.includes('forsion://cover/' + name) &&
+        w.text.includes('Keep this body unchanged.') && w.text.includes('cover_y: 37')), name)
+      check('Built-in ' + name + ' loads offline and saves a portable reference', requests === warm)
+    }
     await p.getByRole('textbox', { name: '搜索精选图片…', exact: true }).fill('森林')
     await p.getByRole('button', { name: '搜索', exact: true }).click()
     check('Chinese search filters the Unsplash collection', await p.locator('.amx-coverpick-item').count() === 1)

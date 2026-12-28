@@ -8,7 +8,7 @@ export type CalMode = 'month' | 'week' | '3day' | 'day'
 const MODE_KEY = 'amadeus.calendar.mode'
 // 默认「周」而非「月」:只有时间视图才有 24h 时间轴 + 当前时间线,首启就落在能看到时间线的视图。
 const loadMode = (): CalMode => {
-  const m = localStorage.getItem(MODE_KEY)
+  const m = typeof localStorage === 'undefined' ? null : localStorage.getItem(MODE_KEY)
   return m === 'week' || m === '3day' || m === 'day' || m === 'month' ? m : 'week'
 }
 
@@ -17,7 +17,7 @@ export const HOUR_PX_DEFAULT = 44
 const HOUR_PX_KEY = 'amadeus.calendar.hourPx'
 export const clampHourPx = (px: number): number => Math.max(28, Math.min(120, Math.round(px)))
 const loadHourPx = (): number => {
-  const v = Number(localStorage.getItem(HOUR_PX_KEY))
+  const v = typeof localStorage === 'undefined' ? 0 : Number(localStorage.getItem(HOUR_PX_KEY))
   return Number.isFinite(v) && v > 0 ? clampHourPx(v) : HOUR_PX_DEFAULT
 }
 
@@ -62,11 +62,11 @@ interface CalNavState {
   setSideEl(el: HTMLElement | null): void
 }
 
-export const useCalendarNav = create<CalNavState>((set) => ({
+export const createCalendarNav = (local = false) => create<CalNavState>((set) => ({
   mode: loadMode(),
   setMode: (mode) => {
     try {
-      localStorage.setItem(MODE_KEY, mode)
+      if (!local) localStorage.setItem(MODE_KEY, mode)
     } catch {
       /* ignore */
     }
@@ -76,7 +76,7 @@ export const useCalendarNav = create<CalNavState>((set) => ({
   setHourPx: (px) => {
     const hourPx = clampHourPx(px)
     try {
-      localStorage.setItem(HOUR_PX_KEY, String(hourPx))
+      if (!local) localStorage.setItem(HOUR_PX_KEY, String(hourPx))
     } catch {
       /* ignore */
     }
@@ -97,3 +97,5 @@ export const useCalendarNav = create<CalNavState>((set) => ({
   sideEl: null,
   setSideEl: (sideEl) => set({ sideEl }),
 }))
+
+export const useCalendarNav = createCalendarNav()

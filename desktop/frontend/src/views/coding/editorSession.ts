@@ -193,6 +193,8 @@ export class StudioEditorSession {
 const sessions = new Map<string, StudioEditorSession>()
 const normalizePath = (path: string): string => path.replace(/\\/g, '/')
 
+export function readStudioSource(path: string) { return browserIO().read(path) }
+
 function browserIO(): StudioEditorIO {
   return {
     read: async (path) => {

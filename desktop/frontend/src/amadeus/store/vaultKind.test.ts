@@ -21,8 +21,12 @@ it('D6 keys delayed callbacks by account for the same online root', () => {
 })
 
 it('D6 filters the left desktop workspace by the mounted library kind', () => {
-  expect(workspaceVaultFilter({ onlineVault: ref, vaultSide: 'local' }, true, true)).toBe('cloud')
+  // 在线打开 = mountVault(info, 'cloud', ref):旧的 side 位是 cloud,但左栏不分侧,本机 Agent / 项目照常显示
+  expect(workspaceVaultFilter({ onlineVault: ref, vaultRoot: 'cloud://notes', vaultSide: 'cloud' }, true, true)).toBeUndefined()
+  expect(workspaceVaultFilter({ onlineVault: ref, vaultSide: 'local' }, true, true)).toBeUndefined()
   expect(workspaceVaultFilter({ vaultRoot: '/Notes' }, true, true)).toBe('local')
+  expect(workspaceVaultFilter({ vaultRoot: '/mirror', vaultSide: 'cloud' }, true, true)).toBe('cloud')
+  expect(workspaceVaultFilter({ vaultSurface: 'shared', vaultRoot: 'share:fixture' }, true, true)).toBeUndefined()
   expect(workspaceVaultFilter({ onlineVault: ref }, false, true)).toBeUndefined()
   expect(workspaceVaultFilter({ onlineVault: ref }, true, false)).toBeUndefined()
 })

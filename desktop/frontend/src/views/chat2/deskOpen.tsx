@@ -3,7 +3,7 @@
  *  这里不 import AgentDesk(它反过来用这里):库内相对路径由调用方算好传进来(rel)。 */
 import React, { useEffect } from 'react'
 import { Columns2, FileText, Loader2, Plus, Puzzle, Rows2, SquareArrowOutUpRight } from 'lucide-react'
-import { copyOfView, endOpenDrag, getDetachApi, getView, hideDropCue, openViewSplit, startOpenDrag, useWorkspace, viewCopyable } from '@lcl/engine'
+import { copyOfView, endOpenDrag, getDetachApi, getView, hideDropCue, openViewSplit, startOpenDrag, useWorkspace, viewCopyable, activeMainPanel } from '@lcl/engine'
 import type { ViewRef } from '@lcl/engine'
 import { useApp, type DeskItem } from '../../stores/appStore'
 import { setChatRefDrag } from '../../components/chatDragRef'
@@ -29,7 +29,7 @@ registerMessages({
 })
 
 /** 视图参数里认作「这是哪份文件」的键(amadeus-* 视图是库内相对路径,wsfile / 媒体是 path)。 */
-const FILE_KEYS = ['notePath', 'drawingPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const
+const FILE_KEYS = ['notePath', 'drawingPath', 'notebookPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const
 const isAbsPath = (p: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(p)
 /** 网页引用把 URL 记在条目路径与视图参数里(ChatWikiLink:deskShowFile(url, browser 视图))—— 那不是文件。 */
 const isUrl = (p: string): boolean => /^[a-z][a-z0-9+.-]+:\/\//i.test(p) && !/^file:/i.test(p)
@@ -88,7 +88,8 @@ export function deskViewRef(it: DeskItem, rel: string | null): ViewRef | null {
  *  它和 Desk 是兄弟,同在 .t2-chat-view 里 —— 所以按共同的 .t2-chat-view 认,不能拿 surface.contains(Desk)。 */
 export function deskHostLeaf(el: Element | null): string | null {
   const view = el?.closest('.t2-chat-view')
-  if (!view) return null
+  // Desk 卡在右栏「概览」里(12-18):概览跟的是主区前台那一格,拆分就按它算
+  if (!view) { const api = el?.closest('.t2-summary-host') ? useWorkspace.getState().api : null; return api ? activeMainPanel(api)?.id ?? null : null }
   for (const [id, surface] of Object.entries(useWorkspace.getState().chatSurfaces ?? {})) {
     if (surface?.isConnected && view.contains(surface)) return id
   }

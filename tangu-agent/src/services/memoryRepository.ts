@@ -3,7 +3,7 @@ import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isMemoryTombstoneActive as tombstoneActive, mergeTombstoneLists, normalizeMemoryFact, parseTombstones, sameTombstones } from '../contracts/agentSyncRules.js';
-import { splitMark, withMark } from '../contracts/entryMark.js';
+import { memoryIdentityKey, pluginSourceOfLine, splitMark, withMark } from '../contracts/entryMark.js';
 
 export interface MemorySource {
   kind: 'explicit' | 'historian' | 'dream' | 'sync' | 'manual' | 'restore' | 'migration' | 'external-edit';
@@ -87,6 +87,10 @@ export const MEMORY_CHAR_BUDGET = 20_000;
 // 事实行身份 / 墓碑生效与云同步宿主共用一份(contracts/agentSyncRules.ts),两边滤出来的才一样
 export { normalizeMemoryFact };
 export function memoryFactFingerprint(fact: string): string {
+  return createHash('sha256').update(memoryIdentityKey(fact)).digest('hex');
+}
+/** 来源并进身份之前写下的插件条目墓碑只按正文算指纹:照样认,不因此拒绝整份墓碑。 */
+function legacyFingerprint(fact: string): string {
   return createHash('sha256').update(normalizeMemoryFact(fact)).digest('hex');
 }
 export function isMemoryTombstoneActive(tombstone: MemoryTombstone): boolean {
@@ -212,7 +216,7 @@ function validEntry(x: any): x is MemoryEntry {
   return x && typeof x.id === 'string' && !!x.id && typeof x.content === 'string' && Number.isFinite(x.createdAt) && Number.isFinite(x.updatedAt) && validSource(x.source) && stringArray(x.evidenceIds);
 }
 export function validateMemoryTombstones(value: unknown): MemoryTombstone[] {
-  if (!Array.isArray(value) || value.some(x => !x || typeof x.id !== 'string' || typeof x.content !== 'string' || typeof x.fingerprint !== 'string' || x.fingerprint !== memoryFactFingerprint(x.content) || !Number.isFinite(x.forgottenAt) || (x.restoredAt !== undefined && !Number.isFinite(x.restoredAt)) || !stringArray(x.evidenceIds))) {
+  if (!Array.isArray(value) || value.some(x => !x || typeof x.id !== 'string' || typeof x.content !== 'string' || typeof x.fingerprint !== 'string' || (x.fingerprint !== memoryFactFingerprint(x.content) && x.fingerprint !== legacyFingerprint(x.content)) || !Number.isFinite(x.forgottenAt) || (x.restoredAt !== undefined && !Number.isFinite(x.restoredAt)) || !stringArray(x.evidenceIds))) {
     fail('Invalid memory tombstones; refusing to reset or import them.');
   }
   return structuredClone(value);
@@ -238,10 +242,10 @@ function reconcileEntries(content: string, previous: MemoryEntry[], source: Memo
   const used = new Set<string>();
   const now = Date.now();
   return content.split('\n').filter(line => line.trim()).map(line => {
-    const normalized = normalizeMemoryFact(line);
-    const old = previous.find(e => !used.has(e.id) && normalizeMemoryFact(e.content) === normalized);
+    const normalized = memoryIdentityKey(line);
+    const old = previous.find(e => !used.has(e.id) && memoryIdentityKey(e.content) === normalized);
     if (old) used.add(old.id);
-    const evidence = provenance.find(p => normalizeMemoryFact(p.fact) === normalized)?.sourceIds ?? [];
+    const evidence = provenance.find(p => memoryIdentityKey(p.fact) === normalized)?.sourceIds ?? [];
     const inheritedEvidence = evidence.flatMap(id => previous.find(e => e.id === id)?.evidenceIds ?? []);
     return {
       id: old?.id ?? randomUUID(), content: line, createdAt: old?.createdAt ?? now,
@@ -260,7 +264,7 @@ export function filterForgottenMemory(content: string, tombstones: MemoryTombsto
   const evidence = new Set(active.flatMap(t => t.evidenceIds).filter(id => !id.startsWith('source:')));
   return content.split('\n').filter(line => {
     if (hashes.has(memoryFactFingerprint(line))) return false;
-    const refs = provenance.find(p => normalizeMemoryFact(p.fact) === normalizeMemoryFact(line))?.sourceIds ?? [];
+    const refs = provenance.find(p => memoryIdentityKey(p.fact) === memoryIdentityKey(line))?.sourceIds ?? [];
     return !refs.some(id => evidence.has(id));
   }).join('\n');
 }
@@ -371,8 +375,10 @@ export function createMemoryRepository(baseDir: string) {
       const entry = input.id ? s.entries.find(e => e.id === input.id) : undefined;
       // 改写只换正文:行尾记号(钉住、谁写的,11-09 分层)留在这一条上
       if (input.action === 'update' && entry && fact && !splitMark(fact).marked) { const meta = splitMark(entry.content).meta; if (meta.pin || meta.by || meta.from) fact = withMark(fact, meta); }
+      // 插件改写自己记的一条:宿主打的记号只换来源,用户钉的图钉留着
+      else if (input.action === 'update' && entry && fact && pluginSourceOfLine(fact)) { const old = splitMark(entry.content).meta; const { body, meta } = splitMark(fact); fact = withMark(body, { ...old, from: meta.from }); }
       if (input.action !== 'add' && !entry) throw new MemoryRepositoryError('MEMORY_NOT_FOUND', 'Memory entry was not found in this agent.');
-      if (input.action === 'add' && input.dedup !== false && s.entries.some(e => normalizeMemoryFact(e.content) === normalizeMemoryFact(fact!))) return view(s);
+      if (input.action === 'add' && input.dedup !== false && s.entries.some(e => memoryIdentityKey(e.content) === memoryIdentityKey(fact!))) return view(s);
       let content = s.content;
       if (input.action === 'forget' || input.action === 'update') {
         const fingerprint = memoryFactFingerprint(entry!.content);
@@ -386,11 +392,11 @@ export function createMemoryRepository(baseDir: string) {
         if (fact!.length > cap || content.length + fact!.length + (content ? 1 : 0) > cap) throw new MemoryRepositoryError('MEMORY_FULL', `Long-term memory exceeds its ${cap} character budget.`);
         // Only an explicit user-facing add/update can deliberately remember the same fact again.
         s.tombstones = s.tombstones.map(t => t.fingerprint === memoryFactFingerprint(fact!) ? { ...t, restoredAt: Math.max(Date.now(), t.forgottenAt + 1, (t.restoredAt ?? 0) + 1) } : t);
-        if (input.dedup === false || !content.split('\n').some(line => normalizeMemoryFact(line) === normalizeMemoryFact(fact!))) content = content ? content.replace(/\n+$/, '') + '\n' + fact : fact!;
+        if (input.dedup === false || !content.split('\n').some(line => memoryIdentityKey(line) === memoryIdentityKey(fact!))) content = content ? content.replace(/\n+$/, '') + '\n' + fact : fact!;
       }
       const next = nextState(s, content, source, fact ? [{ fact, sourceIds: input.evidenceIds ?? [] }] : []);
       if (input.action === 'update' && entry) {
-        const updated = next.entries.find(e => normalizeMemoryFact(e.content) === normalizeMemoryFact(fact!));
+        const updated = next.entries.find(e => memoryIdentityKey(e.content) === memoryIdentityKey(fact!));
         if (updated) Object.assign(updated, { id: entry.id, createdAt: entry.createdAt, updatedAt: Date.now(), source, evidenceIds: [...new Set([...entry.evidenceIds, ...(input.evidenceIds ?? []), ...(source.messageId ? [source.messageId] : [])])] });
       }
       return view(persist(next, s.content));

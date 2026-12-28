@@ -1,0 +1,177 @@
+/* 问卷编辑页(FormEditor.tsx)。中间一栏和填写页同宽;选中的题浮起来,设置就在题里,宽窄一个样。 */
+/* 焦点会落在整页和单道题上(键盘接着用),不画框 */
+.amx-fe, .amx-fe-q { outline: none; }
+.amx-fe { position: relative; container: form-editor / inline-size; padding: 14px 8px 28px; }
+.amx-fe-page { box-sizing: border-box; width: min(100%, 580px); margin: 0 auto; display: flex; flex-direction: column; }
+
+.amx-fe-text {
+  box-sizing: border-box; width: 100%; min-width: 0; display: block; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden;
+  field-sizing: content; background: none; color: var(--text); font: inherit; line-height: 1.5;
+}
+.amx-fe-text::placeholder { color: var(--text-muted); }
+.amx-fe-text:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
+.amx-fe-title { padding: 0 12px; font-size: var(--ui-font-display); font-weight: 650; line-height: 1.35; }
+.amx-fe-title::placeholder { color: var(--text); }
+.amx-fe-intro { padding: 2px 12px 0; color: var(--text-muted); font-size: var(--ui-font-body); }
+
+.amx-fe-bar {
+  display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; padding: 7px 12px; border-radius: var(--radius-md); background: var(--overlay-light);
+  color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5;
+}
+.amx-fe-bar > svg { flex: none; }
+.amx-fe-bar-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; }
+.amx-fe-bar-text b { font-weight: 550; color: var(--text); }
+.amx-fe-bar:is([data-state='expired'], [data-state='full'], [data-state='blocked']) b { color: var(--warning); }
+.amx-fe-bar-text > [data-warn] { flex-basis: 100%; color: var(--warning); }
+.amx-fe-bar-btn { flex: none; border: 0; background: none; padding: 2px 4px; border-radius: var(--radius-sm); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.amx-fe-bar-btn:hover { background: var(--overlay-medium); }
+
+.amx-fe-none { padding: 14px 12px; color: var(--text-muted); font-size: var(--ui-font-body); }
+.amx-fe-q { position: relative; scroll-margin-top: 96px; padding: 9px 12px 11px; border-radius: var(--radius-md); transition: background-color var(--duration-fast) var(--ease-surface), box-shadow var(--duration-fast) var(--ease-surface), opacity var(--duration-fast); }
+.amx-fe:not([data-locked]) .amx-fe-q { cursor: pointer; }
+.amx-fe-q[data-on] { background: var(--bg-card); box-shadow: var(--card-shadow); }
+.amx-fe-q[data-dragging] { opacity: .45; }
+/* 有出现条件的题:往右缩一点,上方一行小字写条件 */
+.amx-fe-q[data-child] { margin-inline-start: 26px; }
+.amx-fe-why { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; }
+.amx-fe-why > svg { flex: none; }
+.amx-fe-why > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-body { position: relative; }
+/* 右边给题型和必填留着地方,没选中也留:选中时长题目才不会重新折行 */
+.amx-fe-head { display: flex; align-items: baseline; gap: 5px; padding-inline-end: 214px; }
+.amx-fe-label { width: auto; max-width: calc(100% - 14px); min-width: 1.5em; font-size: var(--ui-font-body); font-weight: 600; }
+.amx-fe-req { color: var(--danger); font-weight: 600; }
+.amx-fe-desc { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.amx-fe-answer { margin-top: 5px; }
+.amx-fe-preview { pointer-events: none; }
+.amx-fe-preview .fq-input { color: var(--text-muted); }
+.amx-fe-apponly { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.amx-fe-apponly svg { flex: none; }
+
+.amx-fe-grip {
+  position: absolute; left: -20px; top: 9px; display: grid; place-items: center; width: 20px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); cursor: grab; touch-action: none; opacity: 0; transition: opacity var(--duration-fast);
+}
+.amx-fe-grip:active { cursor: grabbing; }
+.amx-fe-q:hover > .amx-fe-grip, .amx-fe-q[data-on] > .amx-fe-grip, .amx-fe-grip:focus-visible { opacity: 1; }
+.amx-fe-line { height: 2px; margin: -1px 12px; border-radius: 1px; background: var(--signal-line); }
+
+.amx-fe-opts { position: relative; }
+/* 这几个选择器要压过 .fq-tiles 自己的高度上限:编辑时列表全摊开,不在里面再滚 */
+.fq-tiles.amx-fe-opts[data-menu] { max-height: none; overflow: visible; }
+.fq-tiles[data-dropdown] { gap: 2px; margin-top: 4px; }
+.amx-fe-opts[data-dropdown] > .amx-fe-opt { padding-block: 4px; }
+.amx-fe-opts[data-dropdown] > .amx-fe-opt:not(:hover, :focus-within) { background: none; }
+.amx-fe-opt { cursor: text; }
+.amx-fe-opt[data-fill] { padding-inline-end: 36px; } /* 右边给「更多」留着地方 */
+.amx-fe-opt[data-fill] > .amx-fe-optname { width: auto; flex: 0 1 auto; min-width: 2em; max-width: 45%; }
+.amx-fe-opt > .amx-fe-optfill { flex: 1; min-width: 0; margin-block: -1px; padding: 0 10px; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-opt > .amx-fe-optreq { flex: none; display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.amx-fe-opt > .amx-fe-optreq > span { flex: none; white-space: nowrap; }
+.amx-fe-opt[data-held] { opacity: .45; }
+.amx-fe-opt > span { flex: 1; }
+.amx-fe-opt:has(> .amx-fe-optname:focus) { box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-opt > .amx-fe-optname:focus-visible { box-shadow: none; } /* 框画在整项上 */
+.amx-fe-optgrip, .amx-fe-optmore { position: absolute; top: 0; bottom: 0; margin: auto; display: grid; place-items: center; height: 20px; padding: 0; border: 0; color: var(--text-muted); opacity: 0; transition: opacity var(--duration-fast); }
+.amx-fe-optgrip { left: -12px; z-index: 1; width: 12px; border-radius: var(--radius-xs); background: none; cursor: grab; touch-action: none; }
+.amx-fe-optgrip:active { cursor: grabbing; }
+.amx-fe-optmore { right: 4px; width: 20px; border-radius: var(--radius-sm); background: var(--bg-card); cursor: pointer; }
+.amx-fe-optmore:hover { color: var(--text); }
+.amx-fe-opt:is(:hover, :focus-within) > :is(.amx-fe-optgrip, .amx-fe-optmore), .amx-fe-opt[data-held] > .amx-fe-optgrip { opacity: 1; }
+/* 落点线画在两项中间的缝里 */
+.amx-fe-opt[data-drop]::after { content: ''; position: absolute; border-radius: 1px; background: var(--signal-line); pointer-events: none; }
+.amx-fe-opts[data-column] > .amx-fe-opt[data-drop]::after { left: 0; right: 0; height: 2px; }
+.amx-fe-opts[data-column] > .amx-fe-opt[data-drop='before']::after { top: -4px; }
+.amx-fe-opts[data-column] > .amx-fe-opt[data-drop='after']::after { bottom: -4px; }
+.amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop]::after { top: 0; bottom: 0; width: 2px; }
+.amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop='before']::after { left: -4px; }
+.amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop='after']::after { right: -4px; }
+.amx-fe-optadds { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 4px; }
+.amx-fe-optadds > .amx-fe-btn { gap: 9px; padding: 5px 8px; font-size: var(--ui-font-body); }
+.amx-fe-optnew { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 5px 12px; color: var(--text-muted); font-size: var(--ui-font-body); line-height: 1.5; cursor: text; }
+.amx-fe-optnew > svg { flex: none; }
+.amx-fe-optnew > input { field-sizing: content; min-width: 5em; max-width: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; }
+.amx-fe-optnew > input:focus-visible { outline: none; box-shadow: none; } /* 光标就够了,不套全局的焦点框 */
+.amx-fe-optnew > input::placeholder { color: var(--text-muted); }
+
+/* 题内设置 */
+.amx-fe-tools { position: absolute; top: -2px; right: 0; display: flex; align-items: center; gap: 8px; height: 24px; }
+.amx-fe-tools > .amx-fe-btn { max-width: 112px; }
+.amx-fe-reqset { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.amx-fe-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 6px -5px -4px; }
+.amx-fe-ends { display: flex; gap: 4px; min-width: 0; margin-inline-start: auto; }
+.amx-fe-btn {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 24px; box-sizing: border-box; padding: 2px 5px; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); line-height: 1.5; white-space: nowrap; cursor: pointer; transition: background-color var(--duration-fast), color var(--duration-fast);
+}
+.amx-fe-btn > svg { flex: none; }
+.amx-fe-btn > span { overflow: hidden; text-overflow: ellipsis; }
+.amx-fe-btn:is(:hover:not(:disabled), [aria-expanded='true']) { background: var(--overlay-light); color: var(--text); }
+.amx-fe-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-btn:disabled { cursor: default; }
+.amx-fe-btn[data-off] { opacity: .5; }
+/* 出现条件那句话 */
+.amx-fe-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; cursor: default; }
+.amx-fe-cond > svg { flex: none; }
+.amx-fe-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 2px 8px; border: 0; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); font: inherit; cursor: pointer; }
+.amx-fe-chip b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-chip svg { flex: none; }
+.amx-fe-chip > button { display: inline-flex; align-items: center; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; cursor: pointer; }
+.amx-fe-chip > button:last-child { flex: none; }
+.amx-fe-chip:is(button):hover, .amx-fe-chip > button:hover, .amx-fe-chip:is(button)[aria-expanded='true'] { color: var(--text); }
+.amx-fe-chip:is(button):focus-visible, .amx-fe-chip > button:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-optmenu { min-width: 200px; }
+.amx-fe-optmenu > .amx-db-opt > svg { flex: none; }
+.amx-fe-default { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; font-size: var(--ui-font-meta); color: var(--text-muted); cursor: default; }
+.amx-fe-default > span:first-child { flex: none; line-height: 28px; }
+.amx-fe-default > .amx-db-pop-input { box-sizing: border-box; flex: 1; min-width: 0; min-height: 28px; margin: 0; padding: 4px 8px; border: 0; border-radius: var(--radius-sm); outline: none; background: var(--overlay-light); color: var(--text); font: inherit; }
+.amx-fe-default > .amx-db-pop-input:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-default > :is(.amx-db-formcfg-chk, .amx-db-formcfg-na) { min-height: 28px; box-sizing: border-box; }
+.amx-fe-note { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 5px; padding: 8px 8px 8px 12px; border-radius: var(--radius-md); background: var(--overlay-light); color: var(--text); font-size: var(--ui-font-meta); line-height: 1.5; cursor: default; }
+.amx-fe-opts > .amx-fe-note { margin-top: 0; }
+.amx-fe-note > svg { flex: none; color: var(--warning); }
+.amx-fe-note > span { flex: 1 1 200px; }
+.amx-fe-note > button { flex: none; min-height: 26px; padding: 3px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.amx-fe-note > button:hover { background: var(--overlay-medium); }
+.amx-fe-note > button[data-go] { background: var(--action-fill); color: var(--on-action); }
+.amx-fe-note > button[data-go]:hover { background: var(--action-fill-hover); }
+.amx-fe-tick { margin-inline-start: auto; }
+.amx-fe-colname { width: calc(100% - 16px); margin: 0 8px 6px; padding: 5px 8px; border-radius: var(--radius-sm); background: var(--overlay-light); font-size: var(--ui-font-body); }
+
+.amx-fe-add {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0 4px; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); font: inherit; font-size: var(--ui-font-body); cursor: pointer; transition: background-color var(--duration-fast), color var(--duration-fast);
+}
+.amx-fe-add:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
+.amx-fe-foot { padding: 14px 12px 0; }
+.amx-fe-submit { width: auto; min-width: 5.5em; max-width: 100%; padding: 6px 18px; border-radius: var(--radius-md); background: var(--action-fill); color: var(--on-action); font-size: var(--ui-font-body); font-weight: 550; text-align: center; cursor: text; }
+.amx-fe-submit::placeholder { color: var(--on-action); }
+
+/* 两边留出拖动柄的地方 */
+@container form-editor (max-width: 640px) { .amx-fe-page { width: min(100% - 36px, 580px); } .amx-fe-q[data-child] { margin-inline-start: 14px; } }
+/* 题目这一行放不下题型和必填:挪到题底,和其他按钮排在一起 */
+@container form-editor (max-width: 520px) {
+  /* 一行放不下:「必须填写」换到第二行,和选项名对齐 */
+  .amx-fe-opt[data-fill] { flex-wrap: wrap; row-gap: 6px; }
+  .amx-fe-opt > .amx-fe-optreq { order: 1; box-sizing: border-box; flex-basis: 100%; padding-inline-start: 25px; }
+  .amx-fe-head { padding-inline-end: 0; }
+  .amx-fe-tools { position: static; justify-content: space-between; height: auto; margin: 8px 0 0 -5px; }
+}
+/* 触屏没有悬停,手柄和「更多」一直显示,点得着 */
+@media (hover: none) {
+  .amx-fe-grip, .amx-fe-optgrip, .amx-fe-optmore { opacity: 1; }
+  .amx-fe-grip { left: -24px; top: 2px; width: 24px; height: 36px; }
+  .fq-tiles.amx-fe-opts { grid-template-columns: 1fr; }
+  .amx-fe-opt { padding-block: 0; padding-inline: 0; gap: 4px; min-height: 40px; }
+  .amx-fe-optgrip, .amx-fe-optmore { position: static; flex: none; width: 36px; height: 40px; margin: 0; background: none; }
+  .amx-fe-opts[data-dropdown] > .amx-fe-opt { padding-block: 0; }
+  .amx-fe-optname { margin-inline-start: 5px; padding-block: 9px; }
+  .amx-fe-optnew { min-height: 40px; box-sizing: border-box; }
+  .amx-fe-btn, .amx-fe-note > button { min-height: 36px; padding-inline: 9px; }
+  .amx-fe-opt[data-fill] { padding-inline-end: 0; }
+  .amx-fe-opt[data-fill] > .amx-fe-optmore { margin-inline-start: auto; }
+  @container form-editor (max-width: 520px) { .amx-fe-opt[data-fill] { row-gap: 0; } .amx-fe-opt > .amx-fe-optreq { min-height: 40px; padding-inline-start: 67px; } }
+  .amx-fe-chip { min-height: 36px; }
+  .amx-fe-chip > button { min-height: 36px; }
+  .amx-fe-chip > button:last-child { min-width: 32px; justify-content: center; margin-inline-end: -8px; }
+}

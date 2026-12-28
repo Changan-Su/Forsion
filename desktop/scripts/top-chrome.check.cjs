@@ -10,7 +10,7 @@
  *  B tab 胶囊完整落在 tab 栏内,上下各留 ≥1px —— 压 tab 栏高度时最先崩的就是它。
  *  C 纸卡顶贴 tab 栏(gutter 0),左右仍留 8px:浮卡观感靠三边 + 圆角,不靠顶边。
  *  D 侧栏(图标 tab)组不吃纸卡 gutter —— 那条规则本就 :not(:has(.wb-tab--icon)),别被误改成全局。
- *  G 右上角浮钮组次序与间距(恢复布局 → 小窗 → 底部面板 → 右栏),并截一张该区域的图自己看。
+ *  G 右上角浮钮组次序与间距(更多 → 右栏),并截一张该区域的图自己看。
  *
  * 改 --dv-tabs-and-actions-container-height / .dv-content-container padding / .rb padding 后必跑。
  * 需要先 npm run build。跑:node scripts/top-chrome.check.cjs
@@ -57,14 +57,14 @@ async function main() {
   await win.waitForTimeout(2000)
 
   const g = await win.evaluate(() => {
-    const groups = [...document.querySelectorAll('.dv-groupview')]
+    const groups = [...document.querySelectorAll('.dv-groupview')].filter((el) => el.getBoundingClientRect().height > 0)
     const main = groups.find((x) => !x.querySelector('.wb-tab--icon'))
     const side = groups.find((x) => x.querySelector('.wb-tab--icon'))
     const box = (el) => (el ? el.getBoundingClientRect() : null)
-    // ⚠️.dv-tab 内部也有一个 .dv-react-part(自定义 tab 渲染器)—— 直接 querySelector 会抓到它
-    //   而不是内容区。必须用 > 直系选择器。踩过。
-    const card = main.querySelector('.dv-content-container > .dv-react-part')
-    const content = main.querySelector('.dv-content-container')
+    // Dockview 的常驻视图渲染在独立 overlay 上。只量可见正文，避免抓到 tab 内的 .dv-react-part。
+    const content = document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]')
+      ?? main.querySelector('.dv-content-container')
+    const card = content.querySelector(':scope > .dv-react-part')
     const tabs = main.querySelector('.dv-tabs-and-actions-container')
     const pill = main.querySelector('.dv-tab')
     const cs = getComputedStyle(content)
@@ -78,7 +78,7 @@ async function main() {
       rbBtnTop: +box(document.querySelector('.rb .rb-btn')).top.toFixed(1),
       sidePadTop: side ? getComputedStyle(side.querySelector('.dv-content-container')).paddingTop : 'n/a',
       // 各列视图容器的上边界(应当同线)+ 左侧栏第一个可见元素(它的内部留白最容易掉队)
-      viewTops: [...document.querySelectorAll('.wb-view')].map((v) => +box(v).top.toFixed(1)),
+      viewTops: [...document.querySelectorAll('.wb-view')].filter((v) => box(v).height > 0).map((v) => +box(v).top.toFixed(1)),
       sideFirstTop: (() => {
         const v = document.querySelector('.wb-view--left')
         if (!v) return null
@@ -104,14 +104,19 @@ async function main() {
   check('F 左侧栏首元素不比主区纸卡低太多(≤6px)', g.sideFirstTop === null || g.sideFirstTop - g.cardTop <= 6,
     `侧栏首元素=${g.sideFirstTop} 纸卡=${g.cardTop} 差=${g.sideFirstTop === null ? 'n/a' : (g.sideFirstTop - g.cardTop).toFixed(1)}`)
 
-  // G 右上角浮钮组(2026-09-14 用户指定次序:小窗在底部面板左边)。桌面必有小窗钮;缝 2px、同一行。
-  const edge = await win.evaluate(() => ['reset', 'mini', 'bottom', 'right'].map((k) => {
+  // G 桌面更多菜单里的三项与右栏开关分开验。
+  const edge = await win.evaluate(() => ['more', 'right'].map((k) => {
     const r = document.querySelector(`.dv-edge-actions > .dv-edge-${k}`)?.getBoundingClientRect()
     return r && { k, left: +r.left.toFixed(1), right: +r.right.toFixed(1), top: +r.top.toFixed(1) }
   }))
-  check('G 右上角浮钮组 = 恢复布局 → 小窗 → 底部面板 → 右栏,缝 2px 同一行',
+  check('G 右上角浮钮组 = 更多 → 右栏,缝 2px 同一行',
     edge.every(Boolean) && edge.every((b, i) => i === 0 || (Math.abs(b.left - edge[i - 1].right - 2) <= 0.5 && b.top === edge[0].top)),
     edge.map((b) => (b ? `${b.k}@${b.left}~${b.right}/${b.top}` : 'missing')).join(' '))
+  await win.locator('.dv-edge-more').click()
+  const actions = await win.locator('.dv-edge-menu:not([inert]) button').evaluateAll(items => items.map(b => b.dataset.act))
+  check('G 更多菜单保留恢复布局、小窗和底部面板', actions.join() === 'edge-reset,edge-mini,edge-bottom', actions.join())
+  await win.keyboard.press('Escape')
+  await win.waitForTimeout(300)
   const shot = path.join(home, 'edge-actions.png') // 观感自查(DESIGN.md §8):几何对 ≠ 看起来对
   const vw = await win.evaluate(() => window.innerWidth)
   await win.screenshot({ path: shot, clip: { x: vw - 240, y: 0, width: 240, height: 44 } })

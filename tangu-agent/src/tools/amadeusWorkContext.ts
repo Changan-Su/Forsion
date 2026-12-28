@@ -35,7 +35,7 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
   const fallback = !cwd || oldVaultCwd;
   const paths = toolPaths(call, args);
   const relative = !paths.length || paths.some(p => !path.isAbsolute(p));
-  if (!copy) return oldVaultCwd && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
+  if (!copy) return (oldVaultCwd || (!cwd && ctx.amadeusVault.kind === 'online')) && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
   const inCopy = paths.some(p => (path.isAbsolute(p) || cwd) && pathWithin(path.resolve(cwd ?? copy.root, p), copy.root));
   const command = typeof args.command === 'string' ? args.command : '';
   const usesCopy = shell ? fallback || !!cwd && pathWithin(cwd, copy.root) || command.includes(copy.root) ||
@@ -56,9 +56,9 @@ export function amadeusCutoverToolError(call: ToolCall, ctx: ToolContext): strin
   const name = canonicalToolName(call.function.name);
   const vault = ctx.amadeusVault;
   const status = vault?.kind === 'online' ? lifecycle.writeStatus(vault.ref, ctx.runId) : undefined;
-  if (status && name === 'amadeus_write_note') {
+  if (status && (name === 'amadeus_write_note' || /^amadeus_(add|edit|delete)_rows$/.test(name))) {
     let name: unknown;
-    try { name = JSON.parse(call.function.arguments || '{}')?.path; } catch { /* Invalid calls have no named file. */ }
+    try { const args = JSON.parse(call.function.arguments || '{}'); name = args?.path ?? args?.table; } catch { /* Invalid calls have no named file. */ }
     return `Error: ${vaultSealMessage(false, typeof name === 'string' ? [name] : [], status === 'committed')}`;
   }
   if (ctx.execMode !== 'host' || !WRITE_TOOLS.has(name)) return;

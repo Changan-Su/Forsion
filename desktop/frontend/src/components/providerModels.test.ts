@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DirectProviderConfig } from '../types'
-import { addModels, bareModelId, canDropLlm, changeModelKind, isCommonModel, listKindOf, mutateProvider, scrubKey, providerModelCount, readProviderStatus, removeModel, setTextOnly, writeProviderStatus } from './providerModels'
+import { parseModelIds, restoreModelLists, addModels, bareModelId, canDropLlm, changeModelKind, isCommonModel, listKindOf, mutateProvider, scrubKey, providerModelCount, readProviderStatus, removeModel, setTextOnly, writeProviderStatus } from './providerModels'
 
 const base: DirectProviderConfig = {
   providerId: 'or', baseUrl: 'https://x/v1', apiKey: 'k',
@@ -140,5 +140,21 @@ describe('mutateProvider', () => {
     await mutateProvider('p', (cur) => addModels(cur, [{ id: 'second' }]))
     expect(f.disk()[0].modelIds).toEqual(['only', 'second'])
     expect(f.saves).toHaveLength(1)
+  })
+})
+
+describe('quick model selection', () => {
+  it('preserves namespaces and case while skipping repeats, registered names and malformed IDs', () => {
+    expect(parseModelIds('a/one, b/two\n b/two，B/two;bad id\r\n', new Set(['a/one'])))
+      .toEqual({ ids: ['b/two', 'B/two'], skipped: 3 })
+  })
+  it('only restores model lists and refuses a stale target', () => {
+    const after = addModels(base, [{ id: 'new' }, { id: 'art', kind: 'image' }])
+    const change = { before: base, after, count: 2 }
+    expect(restoreModelLists({ ...after, noVisionModelIds: [] }, change)).toEqual({ ...base, noVisionModelIds: [] })
+    expect(restoreModelLists({ ...after, ttsModelIds: ['voice'] }, change)).toEqual({ ...base, ttsModelIds: ['voice'] })
+    for (const patch of [{ apiKey: 'changed' }, { baseUrl: 'changed' }, { modelIds: ['other'] }, { imageModelIds: ['other'] }]) {
+      expect(() => restoreModelLists({ ...after, ...patch }, change)).toThrow('stale')
+    }
   })
 })

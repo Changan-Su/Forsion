@@ -44,6 +44,11 @@ const USER = 'u1';
 let home: string;
 let ws: string;
 let script: Array<() => any>;
+let declarations: string[][];
+const loadTool = (name: string) => () => ({
+  content: '', reasoning: '', toolCalls: [call('load_tools', { names: [name] })],
+  usage: { prompt_tokens: 10, completion_tokens: 5 }, finishReason: 'tool_calls',
+});
 /** 非流式补全(= 代批判官这类后台单发调用)的回复内容与调用次数。 */
 let bgContent: string;
 let bgCalls: number;
@@ -63,6 +68,7 @@ beforeEach(async () => {
   ws = join(home, 'ws');
   mkdirSync(ws, { recursive: true });
   script = [];
+  declarations = [];
   bgContent = 'bg';
   bgCalls = 0;
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
@@ -70,9 +76,10 @@ beforeEach(async () => {
   const fakeBrain: any = {
     llm: {
       resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
-      buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })) }),
+      buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
       streamProviderCompletion: async (o: any) => {
         if (!o.onToken) { bgCalls++; return { content: bgContent, reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }; }
+        declarations.push(o.payload.tools.map((t: any) => t.function.name));
         const step = script.shift();
         if (!step) throw new Error('脚本耗尽');
         return step();
@@ -285,6 +292,7 @@ describe('⑥ 真 loop', () => {
     const asked: any[] = [];
     const results: Array<{ name: string; result: string }> = [];
     script = [
+      loadTool('manage_automation'),
       () => ({ content: '', reasoning: '', toolCalls: [{ id: 'ma1', type: 'function', function: { name: 'manage_automation', arguments: JSON.stringify(AUTO_AGENT_RUN) } }], usage: { prompt_tokens: 10, completion_tokens: 10 }, finishReason: 'stop' }),
       () => ({ content: 'ok', reasoning: '', toolCalls: [], usage: { prompt_tokens: 10, completion_tokens: 5 }, finishReason: 'stop' }),
     ];
@@ -308,6 +316,10 @@ describe('⑥ 真 loop', () => {
         await new Promise((res) => setTimeout(res, 25));
       }
     } finally { off(); }
+    expect(declarations[0]).toContain('load_tools');
+    expect(declarations[0]).not.toContain('manage_automation');
+    expect(declarations[1]).toContain('manage_automation');
+    expect(results[0]).toMatchObject({ name: 'load_tools', result: expect.stringContaining('Loaded tool(s): manage_automation') });
     expect(asked.map((x) => [x.name, x.reason])).toEqual([['manage_automation', { kind: 'control', mode: 'readonly' }]]);
     expect(results.find((r) => r.name === 'manage_automation')?.result).toBe(USER_REJECT_REASON);
     expect(await loadTriggers()).toEqual([]);
@@ -363,6 +375,7 @@ describe('⑦ 非 host 会话(本机 sandbox):控制面不论档位都问', () =
     const asked: any[] = [];
     const results: Array<{ name: string; result: string }> = [];
     script = [
+      loadTool('manage_schedule'),
       () => ({ content: '', reasoning: '', toolCalls: [{ id: 'ms1', type: 'function', function: { name: 'manage_schedule', arguments: JSON.stringify(AUTO_SCHEDULE) } }], usage: { prompt_tokens: 10, completion_tokens: 10 }, finishReason: 'stop' }),
       () => ({ content: 'ok', reasoning: '', toolCalls: [], usage: { prompt_tokens: 10, completion_tokens: 5 }, finishReason: 'stop' }),
     ];
@@ -386,6 +399,10 @@ describe('⑦ 非 host 会话(本机 sandbox):控制面不论档位都问', () =
         await new Promise((res) => setTimeout(res, 25));
       }
     } finally { off(); }
+    expect(declarations[0]).toContain('load_tools');
+    expect(declarations[0]).not.toContain('manage_schedule');
+    expect(declarations[1]).toContain('manage_schedule');
+    expect(results[0]).toMatchObject({ name: 'load_tools', result: expect.stringContaining('Loaded tool(s): manage_schedule') });
     expect(asked.map((x) => [x.name, x.reason])).toEqual([['manage_schedule', { kind: 'control', mode: 'full-auto' }]]);
     expect(results.find((r) => r.name === 'manage_schedule')?.result).toBe(USER_REJECT_REASON);
     expect(await loadSchedule('xyra')).toBeFalsy();

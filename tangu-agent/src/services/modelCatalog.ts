@@ -23,6 +23,9 @@ export interface CatalogModel {
   defaultContextWindow?: number;
   supportsVision: boolean;
   thinkingLevels?: ThinkingLevel[];
+  thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>;
+  thinkingMode?: 'native' | 'prefix' | 'none';
+  thinkingControl?: 'toggle' | 'fixed';
   /** Fast 档说明原文(只有 Codex 订阅目录给);缺席 = 没有 Fast 档。 */
   fastTier?: string;
   groupId?: string | null;
@@ -39,6 +42,11 @@ export interface ModelCatalog {
   defaultModelId: string | null;
   backgroundModelId: string | null;
   imageModelId: string | null;
+  /** 视频模型(云端的 + 自带 Key 的;不进 models:它们不能聊天)。没接视频服务 / 没登录 / 老云端 = 空。 */
+  videoModels: Array<{ id: string; name: string; provider: string; own?: boolean }>;
+  videoModelId: string | null;
+  asrModelId: string | null;
+  fileTranscriptionModelId: string | null;
   visionModelId: string | null;
   /** Forsion 云端的实时语音通话模型(不进 models;没有 = 云端没开通话 / 老云端 / 没登录)。 */
   realtimeModel: { id: string; name: string; apiModelId?: string | null; defaultVoice?: string } | null;
@@ -63,8 +71,43 @@ export const visionOverrideOf = (v: unknown): false | undefined => (v === false 
 
 // ⚠️ baseUrl 必须带上:能力表大半规则按 host 键(xai/dashscope/moonshot…),丢了它会退到
 // provider/model 兜底,标灰方向两头都能错(评审实证:grok off 不该亮/qwen off 不该灰)。
-const thinkLv = (provider: string | undefined, modelId: string, baseUrl?: string): ThinkingLevel[] =>
-  supportedThinkingLevels(resolveModelCapability({ provider, modelId, baseUrl }));
+export function thinkingCatalog(cap: ModelCapability): Pick<CatalogModel, 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl'> {
+  const thinkingLevels = supportedThinkingLevels(cap);
+  // A prefix uses different prompts even when the capability table only stores booleans.
+  // Plugins own their semantics. Never infer equivalence from their transport format.
+  if (cap.format === 'prefix' || cap.rule === 'plugin') return { thinkingLevels };
+  if (cap.format === 'none') return { thinkingLevels, thinkingControl: 'fixed' };
+  const aliases: Partial<Record<ThinkingLevel, ThinkingLevel>> = {};
+  const groups = new Map<unknown, ThinkingLevel[]>();
+  for (const level of thinkingLevels) {
+    const key = cap.levels[level];
+    const group = groups.get(key) ?? [];
+    group.push(level);
+    groups.set(key, group);
+  }
+  if (groups.size <= 1) return { thinkingLevels, thinkingControl: 'fixed' };
+  const toggle = groups.size === 2 && groups.has(true) && groups.has(false);
+  for (const [wire, group] of groups) {
+    // Some protocols spell "disabled" as minimal. Keep Off for that group.
+    const canonical = group.includes('off') ? 'off' : toggle ? 'medium' : group.find(l => l === wire) ?? group[0];
+    for (const level of group) if (level !== canonical) aliases[level] = canonical;
+  }
+  return { thinkingLevels, ...(Object.keys(aliases).length ? { thinkingAliases: aliases } : {}),
+    ...(toggle ? { thinkingControl: 'toggle' as const } : {}) };
+}
+
+const thinkingFields = (provider: string | undefined, modelId: string, baseUrl?: string, hosted?: boolean) =>
+  thinkingCatalog(resolveModelCapability({ provider, modelId, baseUrl, hosted }));
+
+/** Transport-neutral options only. Never copy arbitrary remote model keys. */
+export function hostedOptions(m: any) {
+  const o = m.thinkingOptions;
+  if (!Array.isArray(o?.thinkingLevels) || !o.thinkingLevels.length) {
+    return thinkingFields(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url, true);
+  }
+  return { thinkingLevels: o.thinkingLevels, thinkingAliases: o.thinkingAliases,
+    thinkingControl: o.thinkingControl, thinkingMode: o.thinkingMode };
+}
 
 /** 列出 profile 可用的全部模型(字段口径见 routes/models.ts 头注)。云端出错不抛,记进 forsion.status。 */
 export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalog> {
@@ -74,6 +117,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let defaultModelId: string | null = null;
   let backgroundModelId: string | null = null;
   let imageModelId: string | null = null;
+  let asrModelId: string | null = null;
+  let fileTranscriptionModelId: string | null = null;
   let visionModelId: string | null = null;
   let realtimeModel: ModelCatalog['realtimeModel'] = null;
   let translateModels: ModelCatalog['translateModels'] = [];
@@ -81,15 +126,20 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let ttsModelId: string | null = null;
   let ttsVoice: string | null = null;
   let fimModels: ModelCatalog['fimModels'] = [];
+  const videos = deps().brain.videos?.models(AbortSignal.timeout(8_000)).catch(() => null) ?? null; // 和目录并行取,拿不到只是「视频」那一格空着
   try {
     // 优先按应用过滤(admin 的 project_model_configs);brain 未实现该可选方法 → 回退全局列表。
     const listForProject = deps().brain.models.listModelsForProject;
     if (listForProject) {
       const r = await listForProject(profile.appId);
+      // A failed catalog read is not an empty catalog, even if the account probe succeeds.
+      if (r?.reachable === false) forsion = { status: 'error', detail: 'Cloud model catalog unavailable' };
       cloud = r?.models || [];
       defaultModelId = r?.defaultModelId ?? null;
       backgroundModelId = r?.backgroundModelId ?? null;
       imageModelId = r?.imageModelId ?? null;
+      asrModelId = r?.asrModelId ?? null;
+      fileTranscriptionModelId = r?.fileTranscriptionModelId ?? null;
       visionModelId = r?.visionModelId ?? null;
       realtimeModel = r?.realtimeModel ?? null;
       translateModels = r?.translateModels ?? [];
@@ -107,12 +157,12 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   for (const m of cloud) {
     if (!m?.id) continue;
     // 只做补全的模型(modelType 'fim')不能聊天:就算老 / 新云端把它混进了 models,也别让下面的兜底把它当 llm 放进聊天菜单。
-    if (m.modelType === 'fim') continue;
+    if (m.modelType === 'fim' || m.modelType === 'video_gen') continue;
     // 已知类型(生图/语音识别)透传,未知归 llm。旧版只透传 image_gen,把 asr 静默拍成 llm。
     const mType = m.modelType === 'image_gen' || m.modelType === 'asr' ? m.modelType : 'llm';
     const win = effectiveContextWindowInfo(m.id, m);
     // 思考档能力表按上游模型名匹配(目录导入的 id 是 pr-<hash>);与 agentLoop 里 clamp 用的 `apiModelId || modelId` 同口径。
-    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? { thinkingLevels: thinkLv(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url ?? undefined) } : {}) });
+    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? hostedOptions(m) : {}) });
   }
 
   // 直连模型暴露为 `<providerId>/<模型>`:裸模型名与云端托管同名时曾被下方去重吞掉 —— 前缀化后永不相撞;
@@ -123,7 +173,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     for (const mid of p.modelIds ?? []) {
       const id = `${p.providerId}/${mid}`;
       const win = effectiveContextWindowInfo(id);
-      models.push({ id, name: mid, provider: p.providerId, source: 'direct', modelType: 'llm', contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(mid, noVision.has(mid) ? false : undefined), thinkingLevels: thinkLv(p.providerId, mid, p.baseUrl), ...(p.fastTiers?.[mid] ? { fastTier: p.fastTiers[mid] } : {}), ...(p.ultrafastTiers?.[mid] ? { ultrafastTier: p.ultrafastTiers[mid] } : {}) });
+      const cap = resolveModelCapability({ provider: p.providerId, modelId: mid, baseUrl: p.baseUrl, protocol: p.protocol });
+      models.push({ id, name: mid, provider: p.providerId, source: 'direct', modelType: 'llm', contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(mid, noVision.has(mid) ? false : undefined), ...thinkingCatalog(cap), ...(cap.format === 'prefix' ? { thinkingMode: 'prefix' as const } : {}), ...(p.fastTiers?.[mid] ? { fastTier: p.fastTiers[mid] } : {}), ...(p.ultrafastTiers?.[mid] ? { ultrafastTier: p.ultrafastTiers[mid] } : {}) });
     }
     for (const mid of p.imageModelIds ?? []) {
       models.push({ id: `${p.providerId}/${mid}`, name: mid, provider: p.providerId, source: 'direct', modelType: 'image_gen', contextWindow: 0, contextWindowSource: 'default', supportsVision: false });
@@ -135,9 +186,13 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     models.push({ id: m.id, name: m.name, provider: m.provider, source: 'direct', modelType: 'llm',
       contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)),
       supportsVision: m.supportsVision === true,
-      thinkingLevels: m.pluginThinkingLevels ?? thinkLv(m.provider, m.apiModelId || m.id),
+      thinkingLevels: m.pluginThinkingLevels ?? thinkingFields(m.provider, m.apiModelId || m.id).thinkingLevels,
     });
   }
+
+  const video = await videos;
+  // 没定价的拍不了,不列出来让人选
+  const videoModels = (video?.models ?? []).filter((m) => !m.priced || m.priced.length > 0).map((m) => ({ id: m.id, name: m.name, provider: m.provider, ...(m.priced ? {} : { own: true }) }));
 
   // 选择器按 id 选用 → 按 id 去重兜底(direct 已前缀化,正常不会撞)。
   const seen = new Set<string>();
@@ -148,6 +203,10 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     defaultModelId: defaultModelId || profile.defaultModelId || null,
     backgroundModelId,
     imageModelId,
+    videoModels,
+    videoModelId: video?.defaultModelId ?? null,
+    asrModelId,
+    fileTranscriptionModelId,
     visionModelId,
     realtimeModel,
     translateModels,

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { sign } from 'node:crypto'
 import { checkBuiltinUpdates, registryOrder, resolveLatest, tarballUrl, NPM_MIRROR, NPM_OFFICIAL, type RegistryFetch } from './builtinUpdates'
-import { seedBuiltinBundles, pendingDirFor, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
+import { seedBuiltinBundles, pendingDirFor, sourceBundles, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
 import { canonicalFiles } from './bundleSignature'
 import { testKeyPair } from './bundleSignature.testutil'
 
@@ -208,6 +208,158 @@ describe('checkBuiltinUpdates', () => {
     await fs.writeFile(path.join(installed, 'manifest.json'), manifest('forsion-extend', '9.9.9'))
     await fs.writeFile(path.join(installed, 'dist', 'desktop.mjs'), 'evil')
     expect(await checkExt(serveExt(tgz(signed(files('0.2.0')))))).toEqual(['forsion-extend@0.2.0'])
+  })
+})
+
+describe('只验签、不载主进程的包(signingKey):npm 更新整包验签才进暂存区', () => {
+  const key = testKeyPair()
+  const DOC = '@forsion/docx-reader'
+  let doc: string
+  const docSource = (): BuiltinSource => ({ pkg: DOC, id: 'docx-reader', platforms: ['darwin', 'win32', 'linux'], dir: doc, signingKey: key.publicKeyPem })
+  const files = (version: string): Record<string, string> => ({ 'manifest.json': manifest('docx-reader', version), 'main.js': `// reader ${version}`, 'assets/engine.js': 'engine', 'package.json': '{}' })
+  const signed = (f: Record<string, string>, privateKey = key.privateKey): Record<string, string> => {
+    const digests = Object.fromEntries(Object.entries(f).map(([rel, body]) => [rel, createHash('sha256').update(body).digest('hex')]))
+    return { ...f, SIGNATURE: JSON.stringify({ alg: 'ed25519', files: digests, sig: sign(null, Buffer.from(canonicalFiles(digests), 'utf8'), privateKey).toString('base64') }) }
+  }
+  const serveDoc = (version: string, buf: Buffer) => ({
+    [`${R1}/@forsion%2fdocx-reader`]: () => packument(version, sri(buf)),
+    [tarballUrl(R1, DOC, version)]: () => new Response(new Uint8Array(buf)),
+  })
+  const checkDoc = (routes: Record<string, () => Response>) =>
+    checkBuiltinUpdates({ pluginsRoot: root, sources: [docSource()], appVersion: '2.11.5', registries: [R1], fetch: registry(routes).fetch, log: (m) => logs.push(m) })
+  const pend = () => pendingDirFor(root, doc)
+  beforeEach(async () => {
+    doc = path.join(tmp, 'bundled', 'docx-reader')
+    for (const [rel, body] of Object.entries(signed(files('0.1.0')))) {
+      await fs.mkdir(path.dirname(path.join(doc, rel)), { recursive: true })
+      await fs.writeFile(path.join(doc, rel), body)
+    }
+  })
+
+  it('负对照:main.js 被改(registry 的 sha512 对得上)/ 没签 / 别的钥匙 / 多一个没签的文件 → 不进暂存区,已有的暂存区原样留着', async () => {
+    // 已有一份签好的 0.2.0 暂存:坏的 0.3.0 不能把它挤掉
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    const tampered = { ...signed(files('0.3.0')), 'main.js': '// evil' }
+    const cases: Array<[string, Buffer, RegExp]> = [
+      ['main.js 被改', tgz(tampered), /signature: main\.js does not match/],
+      ['没签', tgz(files('0.3.0')), /signature: no readable SIGNATURE/],
+      ['别的钥匙', tgz(signed(files('0.3.0'), testKeyPair().privateKey)), /signature: signature does not match/],
+      ['多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'skills/x.md': 'x' }), /signature: skills is not covered/],
+      ['签过的目录里多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'assets/extra.js': 'x' }), /signature: assets\/extra\.js is not covered/],
+      // 门禁看第一份 manifest、落盘的是最后一份:重复落点整包拒
+      ['重复条目', tgz({ ...signed(files('0.3.0')), 'Main.js': '// evil' }), /duplicate path in package: Main\.js/],
+      ['NTFS 数据流路径', tgz({ ...signed(files('0.3.0')), 'main.js:evil': 'x' }), /unsafe path in package: main\.js:evil/],
+    ]
+    for (const [name, buf, reason] of cases) {
+      logs = []
+      expect(await checkDoc(serveDoc('0.3.0', buf)), name).toEqual([])
+      expect(logs.join('\n'), name).toMatch(reason)
+      expect(JSON.parse(await fs.readFile(path.join(pend(), 'manifest.json'), 'utf8')).version, name).toBe('0.2.0')
+      expect(await fs.readFile(path.join(pend(), 'main.js'), 'utf8'), name).toBe('// reader 0.2.0')
+      expect((await fs.readdir(path.dirname(pend()))).sort(), name).toEqual(['docx-reader'])
+    }
+    // 正对照:签好的 0.3.0 → 换掉暂存,下次播种装上
+    expect(await checkDoc(serveDoc('0.3.0', tgz(signed(files('0.3.0')))))).toEqual(['docx-reader@0.3.0'])
+    const r = await seedBuiltinBundles(root, [docSource()], { appVersion: '2.11.5', log: (m) => logs.push(m) })
+    expect(r.installed).toEqual(['docx-reader'])
+    expect(await fs.readFile(path.join(root, 'docx-reader', 'main.js'), 'utf8')).toBe('// reader 0.3.0')
+  })
+
+  it('暂存区被改过(落盘后 main.js 换了):不算已有版本,重新下载签好的那份', async () => {
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    await fs.writeFile(path.join(pend(), 'main.js'), '// evil')
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    expect(await fs.readFile(path.join(pend(), 'main.js'), 'utf8')).toBe('// reader 0.2.0')
+  })
+
+  it('已装的同 id 副本没签(商店 / 开发者装的):照常当基线,和最新版一样就不下载', async () => {
+    const installed = path.join(root, 'docx-reader')
+    await fs.mkdir(installed, { recursive: true })
+    await fs.writeFile(path.join(installed, 'manifest.json'), manifest('docx-reader', '0.2.0'))
+    await fs.writeFile(path.join(installed, 'main.js'), '// dev build')
+    const reg = registry(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))
+    expect(await checkBuiltinUpdates({ pluginsRoot: root, sources: [docSource()], appVersion: '2.11.5', registries: [R1], fetch: reg.fetch, log: () => {} })).toEqual([])
+    expect(reg.calls.some((u) => u.endsWith('.tgz'))).toBe(false)
+  })
+})
+
+describe('小洛书:源码内置也走 npm 热更新', () => {
+  const desktopDir = path.resolve(__dirname, '..')
+  const [luoshu] = sourceBundles({ isPackaged: false, resourcesPath: '/resources', appPath: desktopDir, agentBackend: true })
+  const ext = path.resolve(desktopDir, '../extensions/forsion-luoshu')
+  const read = (rel: string): string => readFileSync(path.join(ext, rel), 'utf8')
+  /** 用仓里这份小洛书打一个「npm 上的新版」:两份 manifest 改版本号,界面和引擎入口各带一行新版标记。 */
+  const luoshuTgz = (version: string, extra: object = {}, o: { engine?: object; drop?: string } = {}): Buffer => {
+    const files: Record<string, string> = { 'package.json': read('package.json') }
+    for (const rel of ['main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) files[rel] = read(rel)
+    files['main.js'] += `\n// ui ${version}\n`
+    files['tangu-plugins/luoshu/store.mjs'] += `\n// engine ${version}\n`
+    files['tangu-plugins/luoshu/tangu-plugin.json'] = JSON.stringify({ ...JSON.parse(read('tangu-plugins/luoshu/tangu-plugin.json')), version, ...o.engine })
+    files['manifest.json'] = JSON.stringify({ ...JSON.parse(read('manifest.json')), version, ...extra })
+    if (o.drop) delete files[o.drop]
+    return tgz(files)
+  }
+  const serveLuoshu = (version: string, buf: Buffer): Record<string, () => Response> => ({
+    [`${R1}/@forsion%2fluoshu`]: () => packument(version, sri(buf)),
+    [tarballUrl(R1, '@forsion/luoshu', version)]: () => new Response(new Uint8Array(buf)),
+  })
+  const checkLuoshu = (fetch: RegistryFetch, appVersion = '2.15.2') =>
+    checkBuiltinUpdates({ pluginsRoot: root, sources: [luoshu], appVersion, registries: [R1], fetch, log: (m) => logs.push(m) })
+
+  it('包名 @forsion/luoshu,package.json / manifest / tangu-plugin.json 三处版本一致,files 盖住随包要的全部文件', () => {
+    const pkg = JSON.parse(read('package.json'))
+    expect(luoshu.pkg).toBe('@forsion/luoshu')
+    expect(pkg.name).toBe(luoshu.pkg)
+    expect(JSON.parse(read('manifest.json')).version).toBe(pkg.version)
+    expect(JSON.parse(read('tangu-plugins/luoshu/tangu-plugin.json')).version).toBe(pkg.version)
+    expect([...pkg.files].sort()).toEqual(['LICENSE', 'main.js', 'manifest.json', 'spaces', 'tangu-plugins'])
+  })
+
+  it('npm 上更新:暂存后下次播种换上(界面和引擎两半一起),随包那份不被改', async () => {
+    const bundled = JSON.parse(read('manifest.json')).version
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    const installed = path.join(root, 'forsion-luoshu')
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe(bundled)
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0'))).fetch)).toEqual(['forsion-luoshu@99.0.0'])
+    const r = await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(r.updated).toEqual(['forsion-luoshu'])
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe('99.0.0')
+    expect(await fs.readFile(path.join(installed, 'tangu-plugins/luoshu/store.mjs'), 'utf8')).toContain('// engine 99.0.0')
+    expect(await fs.readFile(path.join(installed, 'main.js'), 'utf8')).toContain('// ui 99.0.0')
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'tangu-plugins/luoshu/tangu-plugin.json'), 'utf8')).version).toBe('99.0.0')
+    expect(JSON.parse(read('manifest.json')).version).toBe(bundled)
+    // 同一版本再查:只问 packument,不重下
+    const again = registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0')))
+    expect(await checkLuoshu(again.fetch)).toEqual([])
+    expect(again.calls.filter((u) => u.endsWith('.tgz'))).toHaveLength(0)
+  })
+
+  it('宿主太旧(minAppVersion)的新版不暂存,已装那份不动', async () => {
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.1', luoshuTgz('99.0.1', { minAppVersion: '99.0.0' }))).fetch)).toEqual([])
+    expect(await fs.stat(pendingDirFor(root, luoshu.dir)).then(() => true, () => false)).toBe(false)
+  })
+
+  it('负对照:半截包 / 引擎半身版本或插件 API 对不上 → 不暂存,已装那份不动', async () => {
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    for (const [name, buf] of [
+      ['no engine store', luoshuTgz('99.0.2', {}, { drop: 'tangu-plugins/luoshu/store.mjs' })],
+      ['no ui', luoshuTgz('99.0.2', {}, { drop: 'main.js' })],
+      ['engine version', luoshuTgz('99.0.2', {}, { engine: { version: '0.0.1' } })],
+      ['engine api', luoshuTgz('99.0.2', {}, { engine: { apiVersion: 99 } })],
+      ['engine id', luoshuTgz('99.0.2', {}, { engine: { id: 'other' } })],
+    ] as const) {
+      logs = []
+      expect(await checkLuoshu(registry(serveLuoshu('99.0.2', buf)).fetch), name).toEqual([])
+      expect(await fs.stat(pendingDirFor(root, luoshu.dir)).then(() => true, () => false), name).toBe(false)
+      expect(logs.join('\n'), name).toContain('检查更新失败')
+    }
+  })
+
+  it('npm 上还没有这个包(首发前):小洛书这行报错,别的内置包照常更新', async () => {
+    const reg = registry(serve(R1, '0.5.6', tgz(pkgFiles('0.5.6'))))
+    const staged = await checkBuiltinUpdates({ pluginsRoot: root, sources: [luoshu, cuSource()], appVersion: '2.15.2', registries: [R1], fetch: reg.fetch, log: (m) => logs.push(m) })
+    expect(staged).toEqual(['tangu-computer-use@0.5.6'])
   })
 })
 

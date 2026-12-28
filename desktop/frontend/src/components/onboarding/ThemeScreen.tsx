@@ -1,7 +1,9 @@
 /**
- * ② 外观:风格 / 明暗 / 主题色 / 背景色,右边实时预览(ThemePreview,和设置 › 外观同一个)。即选即生效,后面几屏就是这个样子。
+ * ② 外观:风格 / 明暗 / 毛玻璃 / 主题色 / 背景色,右边实时预览(ThemePreview,和设置 › 外观同一个)。即选即生效,后面几屏就是这个样子。
  * 两根颜色轴独立(主题色只换 accent 家族,背景色只换底 / 文字 / 边线族;别退回 2026-08-29 前的耦合写法)。字体留在设置里。
  * 明暗三选一用 LCL 的看法胶囊(ViewModeSwitch spec,滑块会动、跟动效主题走;11-08 换掉手写的 .ob3-seg)。
+ * 毛玻璃关 / 开和设置 › 外观的开关共用 useTheme.glass:初值按 theme/glassDefault.ts(存过的照用户的;没存过或读不到按平台缺省,
+ * Windows 关、其余开)。只有用户主动选了一档才 setGlass 落盘;不碰它、继续或跳过引导都不写,平台缺省照旧生效。
  * variant 'phone'(手机引导,11-13):没有风格那一栏和右边的预览 —— 窄屏上它们会把明暗 / 颜色挤到下面去;改了马上就能在整个 App 上看到,
  * 不需要另画一个小预览。窄栏一列。设置 › 外观不用这个组件,不受影响。
  */
@@ -14,10 +16,11 @@ import { useTheme } from '../../stores/themeStore'
 import { ThemePreview } from '../ThemePreview'
 
 export interface ThemeProps {
+  homeChoice?: React.ReactNode
   themeLang: string; themeSkin: string; themeMode: 'light' | 'dark'; themeModePref: 'light' | 'dark' | 'system'; themeSeed: string
   onThemeChange: (lang: string, skin: string, pref: 'light' | 'dark' | 'system') => void
   onSeedChange: (hex: string) => void
-  /** 手机引导用的那版:不出风格、不出预览,窄栏。 */
+  /** 手机引导用的那版:不出风格、毛玻璃和预览,窄栏。 */
   variant?: 'phone'
 }
 
@@ -27,6 +30,8 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
   const setBg = useTheme((s) => s.setBg)
   const bgSeed = useTheme((s) => s.bgSeed)
   const setBgSeed = useTheme((s) => s.setBgSeedValue)
+  const glass = useTheme((s) => s.glass)
+  const setGlass = useTheme((s) => s.setGlass)
   const dark = p.themeMode === 'dark'
   const forced = forcedSchemeForLanguage(p.themeLang)
   const mode = forced ?? p.themeModePref
@@ -58,6 +63,15 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
             }} /></div>
             {forced && <small className="ob3-note">{t('settings.theme.modeLockedHint')}</small>}
           </div></div>
+        {!phone && <div className="ob3-field"><span>{t('settings.theme.glassLabel')}</span>
+          <div className="ob3-mode" data-ob-glass="">
+            <ViewModeSwitch spec={{
+              value: glass ? 'on' : 'off', ariaLabel: t('settings.theme.glassLabel'), radio: true,
+              modes: [{ value: 'off', label: t('ob3.theme.glassOff') }, { value: 'on', label: t('ob3.theme.glassOn') }],
+              onChange: (v) => setGlass(v === 'on'),
+            }} />
+            <small className="ob3-note">{t('ob3.theme.glassHint')}</small>
+          </div></div>}
         <div className="ob3-field"><span>{t('settings.theme.accentLabel')}</span>
           <div className="ob3-sw" role="radiogroup" aria-label={t('settings.theme.accentLabel')}>
             {skins.map((sk) => <button key={sk.id} type="button" role="radio" aria-checked={sk.id === p.themeSkin} className={sk.id === p.themeSkin ? 'on' : ''}
@@ -74,5 +88,6 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
       </section>
       {!phone && <section className="ob3-card ob3-preview"><ThemePreview tabLabel={t('ob3.theme.title')} /></section>}
     </div>
+    {p.homeChoice}
   </div>
 }

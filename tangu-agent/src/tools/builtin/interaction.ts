@@ -9,6 +9,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { WORKSPACE_DIR_NAME } from '../../core/tanguHome.js';
 import { deps } from '../../seams/runtime.js';
+import { INQUIRY_SKIPPED_ANSWER } from '../../contracts/approvalQueue.js';
 import { requestInquiry, INQUIRY_CHILD_ANSWER, INQUIRY_UNATTENDED_ANSWER } from '../../services/inquiries.js';
 import { publish } from '../../services/eventBus.js';
 import type { ToolProvider } from '../toolRegistry.js';
@@ -52,8 +53,8 @@ export const INQUIRY_RUN_STOPPED_NOTE =
  */
 export const INQUIRY_CHANNEL_STOPPED_ANSWER =
   '[No answer] The chat channel was stopped or disconnected before the user answered this question. This is a system note, not the user\'s reply: do not assume an answer; continue without it or wait for the user to reach out again.';
-/** 全部系统代答(逐字)。新增一种兜底答复要加进来,否则会被当成用户的答复贴标签。 */
-const SYSTEM_ANSWERS: ReadonlySet<string> = new Set([INQUIRY_RUN_STOPPED_NOTE, INQUIRY_CHANNEL_STOPPED_ANSWER, INQUIRY_UNATTENDED_ANSWER, INQUIRY_CHILD_ANSWER]);
+/** 全部系统代答,加上用户点的「跳过」(逐字):都不算用户的回答。新增一种兜底答复要加进来,否则会被当成用户的答复贴标签。 */
+const SYSTEM_ANSWERS: ReadonlySet<string> = new Set([INQUIRY_RUN_STOPPED_NOTE, INQUIRY_CHANNEL_STOPPED_ANSWER, INQUIRY_UNATTENDED_ANSWER, INQUIRY_CHILD_ANSWER, INQUIRY_SKIPPED_ANSWER]);
 
 /**
  * 把询问的原始答复规整成「给模型的答复」:run 已中止且拿到的是中止字面量 → 英文系统说明;其余原样。
@@ -182,6 +183,7 @@ export const interactionProvider: ToolProvider = {
             kind: 'plan', // 客户端据此渲染专属计划卡(批准 / 编辑后批准 / 打回)
           },
           ctx.signal,
+          { plan },
         );
         // 只换掉「run 中止」那句中文系统字面量;用户的答复逐字交给 parsePlanAnswer(批准判定口径不变)。
         const answer = normalizeInquiryAnswer(rawAnswer, ctx.signal);
@@ -226,7 +228,7 @@ export const interactionProvider: ToolProvider = {
             (verdict.revised
               ? `\n\n⚠️ The user **edited the plan**. Below is the final version; follow it, not your original draft:\n\n${finalPlan}\n\n`
               : '') +
-            'Now use todo_write to break the plan into a task list (to track progress), then briefly wrap up this turn. ' +
+            'Briefly wrap up this turn. Do not start implementation yet. ' +
             'The tool set for this turn is still read-only; ' +
             (autoStart
               ? 'execution will start automatically after you wrap up (no need to wait for the user).'

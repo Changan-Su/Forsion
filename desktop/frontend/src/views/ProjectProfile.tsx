@@ -1,10 +1,11 @@
+import { ProjectReview } from './chat2/PullReview'
 import { HumanCollaborationPanel } from '../components/HumanCollaborationPanel'
 import { humanRewritable, type HumanJump } from '../services/humanCollaboration'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AppWindow, ArrowLeft, Check, ChevronRight, CircleAlert, Copy, Download, ExternalLink, EyeOff, FileText, Folder, FolderGit2, FolderInput, FolderOpen, GitBranch, GitBranchPlus, GitCommitHorizontal, ImageUp, Link2, Loader2, MessageSquarePlus, Pencil, Plus, RefreshCw, Search, Settings2, Smile, Sparkles, Star, TerminalSquare, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { useApp } from '../stores/appStore'
+import { defaultModelOf, useApp } from '../stores/appStore'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { useI18n } from '../i18n'
 import { createProjectSkill, deleteProjectSkill, deleteProjectIcon, editProjectMemory, forgetProjectMemory, generateGitCommitMessage, getGitHosting, getGitRepo, type GitHosting, type GitRef, getGitSettings, getProjectContext, gitCommitProject, gitEmbeddedProject, gitCreateProjectBranch, gitInitProject, gitConnectRemoteProject, gitPendingProject, gitPublishGithubProject, gitPublishProject, gitPullProject, gitPushProject, gitSetPushTargetProject, gitTrustProject, initProjectContext, putProjectDoc, putProjectSettings, setProjectIconEmoji, uploadProjectIcon, resolveProjectCandidate, restoreProjectMemoryFact, organizeProjectMemory, undoProjectMemoryOrganize, pinProjectMemoryEntry } from '../services/backendService'
@@ -12,7 +13,6 @@ import { DetailTopics, OrganizeBar, PinButton, organizeOutcomeText } from '../co
 import { askString } from '../amadeus/components/askString'
 import { normPath } from './coding/studioModel'
 import { addToCreations } from './chat2/CreationCards'
-import { setActiveSpace } from '@lcl/engine'
 import type { AgentConfig, GitIdentity, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectSettings, SessionRecord, TeamDef } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { isTeamImageAvatar, sessionWorkspaceKey, THINKING_LEVELS } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { ProfileModelField, ProfileTextEditor, useSectionNavSlide } from './profileControls'
@@ -34,8 +34,9 @@ import { IconPicker } from '@amadeus/chrome/pageChrome'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { APPROVAL_MODE_ORDER, MODE_KEY } from '../approvalReason'
 import { freshJump, revealRecords, type RecordJump } from '../services/recordJump'
-import { homeTarget } from '../services/engine/targets'
+import { focusRef, homeTarget } from '../services/engine/targets'
 import { agentName, agentNames } from '../agentName'
+import { openCreationsPage } from './tanguPageNav'
 
 type Tab = 'agents' | 'settings' | 'git' | 'human'
 const TABS: Array<{ id: Tab; icon: typeof Users }> = [{ id: 'agents', icon: Users }, { id: 'human', icon: FileText }, { id: 'settings', icon: Settings2 }, { id: 'git', icon: GitBranch }]
@@ -110,6 +111,9 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
     sessions: a.sessions, archived: a.archivedSessions, configBySession: a.configBySession, runningBySession: a.runningBySession,
     defaultSlug: a.defaultAgentSlug, connected: a.connState === 'ok', homeDir: a.homeDir,
   })))
+  // 项目模型留空 = 新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链),写成「跟随默认 · 模型名」。
+  // 项目设置走本机(homeTarget):焦点在别的设备时顶层目录 / 记忆属于那台,说不准就只写「跟随默认设置」
+  const followModel = useApp((a) => focusRef().kind === 'home' ? defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined : undefined)
   // 这个会话实际工作的目录 = 引擎按 sessionId 绑定的那个。默认工作区换过位置时,旧会话的目录(别名)≠ 组的当前路径:
   // 显示、读写、设置缓存一律跟会话走;只有「用它开新会话」落在组的当前目录(startWith 用 workspace)。
   const dir = session.project_path || workspace.path
@@ -802,7 +806,7 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
       </header>
       <p className="team-profile-location project-profile-path"><button type="button" title={dir} onClick={() => reveal(dir)}>{shortenPath(dir, s.homeDir)}</button>
         {inCreations
-          ? <button type="button" className="project-creation-action" data-project-creation="done" onClick={() => setActiveSpace('artificial')}><AppWindow size={12} />{t('creation.card.openCreations')}</button>
+          ? <button type="button" className="project-creation-action" data-project-creation="done" onClick={openCreationsPage}><AppWindow size={12} />{t('creation.card.openCreations')}</button>
           : canAdopt && <button type="button" className="project-creation-action" data-project-creation="add" title={t('projectProfile.creation.addHint')} disabled={!!busy} onClick={() => void joinCreations()}>{busy === 'adopt' ? <Loader2 size={12} className="spin" /> : <FolderInput size={12} />}{t('creation.card.add')}</button>}</p>
       <nav ref={navRef} className="agent-section-nav" aria-label={t('projectProfile.navigation')} role="tablist" onKeyDown={(e) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
@@ -942,7 +946,7 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
               <option value="">{t('projectProfile.inherit')}</option>
               {APPROVAL_MODE_ORDER.map((mode) => <option key={mode} value={mode}>{t(MODE_KEY[mode])}</option>)}
             </select></label>
-            <ProfileModelField models={(s.models || []).filter((m) => (m.modelType || 'llm') === 'llm')} value={settingsDraft.model || ''} label={t('agentProfile.model')} onChange={(model) => patchSettings({ model: model || undefined })} />
+            <ProfileModelField models={(s.models || []).filter((m) => (m.modelType || 'llm') === 'llm')} namingCatalog={s.models} value={settingsDraft.model || ''} label={t('agentProfile.model')} followModelId={followModel} onChange={(model) => patchSettings({ model: model || undefined })} />
             <label className="project-field">{t('agentProfile.thinking')}<select value={settingsDraft.thinkingLevel || ''} onChange={(e) => patchSettings({ thinkingLevel: (e.target.value || undefined) as ProjectSettings['thinkingLevel'] })}>
               <option value="">{t('projectProfile.inherit')}</option>
               {THINKING_LEVELS.map((lv) => <option key={lv} value={lv}>{thinkingLabel(lv, t)}</option>)}
@@ -971,6 +975,7 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
         </div>}
         {tab === 'git' && ctx && !showRepoList && git && <div className="project-section">
           {repoList && <div className="team-member-heading project-git-back"><button type="button" data-git-back onClick={() => pickRepo(null)}><ArrowLeft size={14} />{t('projectProfile.git.allRepos')}</button></div>}
+          <ProjectReview readOnly={current !== session.id} key={session.id + ':' + selRepo?.id} sessionId={session.id} repo={selRepo?.id} sites={[...new Set((git.remoteList ?? []).flatMap(r => r.host !== 'other' && r.web ? [r.web] : []))]} />
           <section className="project-card" data-project-git data-project-git-repo-id={selRepo?.id}>
             {selRepo && !selOwn && <div className="project-card-head project-git-repohead" data-project-git-repohead>
               <div><h3><FolderGit2 size={13} />{selRepo.name}</h3><small title={selRepo.root}>{selRepo.group === 'extra' ? `${selRepo.label} · ${t('projectProfile.git.extra')}` : selRepo.label}</small></div>

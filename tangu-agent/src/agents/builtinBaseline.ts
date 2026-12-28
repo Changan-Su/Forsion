@@ -44,17 +44,41 @@ const same = (a: string, b: string): boolean => norm(a) === norm(b);
 export const textSha256 = (s: string): string => createHash('sha256').update(norm(s)).digest('hex');
 
 /**
- * 历届出厂文本的指纹(冻结的历史表,以后不用维护:这次之后装的都有基线)。只给「没有基线的老用户」认原装用 ——
- * 文本和某一版出厂一字不差 = 没改过,换新不丢任何东西。从 git 历史里逐版求值算出(sha256(trim, CRLF→LF))。
- * 现行预设本身不必进表(当前 == 新默认那条先判)。
+ * 按 Agent 和字段记录出厂文本的 SHA-256，忽略首尾空白和 CRLF。跨版本升级和同步来的文件可能没有本机基线。
+ * 同一预设版本可能发过多份文本。更换预设时保留各版指纹，只把与出厂文本完全匹配的字段当作原装。
  */
 const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly string[]>>> = {
+  xyra: {
+    systemPrompt: [
+      '7e90f926952cc6d9555f5bc99b24b46e19f231457d6d35d4b7d03bab42484926', // v2.11.0
+      '6e32fbed2418e974ef4173666530395564d490b1bffdce3e93cc87dea8360988', // v2.13.8-beta.3
+    ],
+    soul: ['0dd1e8a89655818a6e2d0941efd565a2c159098135219204de0cb209d0ea836d'],
+    description: [textSha256("Quiet warmth and clear judgment, with memory of what matters to you")],
+  },
+  aria: {
+    systemPrompt: [
+      '9ad51379a2f40f24ba91b7cb2916a5d431ab5af383a9c7e9787db27ae4964c99', // v2.11.0
+      '2c2651ee7606464b9c70a88d68f018f24b5a316aae37316bee71496bd2a21c31', // v2.13.8-beta.3
+    ],
+    soul: ['43d43854b319c59e9db6fe6bee8561cff302b364369877dcd855a1ebd33b33f9'],
+    description: [textSha256("Emotional insight, expressive writing, and imaginative collaboration")],
+  },
+  recita: {
+    systemPrompt: [
+      '656163424fd089c9c2940317a420028a030367173fbc2b75750a01168e3f2b3d', // v2.11.0
+      '13d08dfffb2c62863cf60c51639a60854c0e34a5f07b0ec753d63952b4186947', // v2.13.8-beta.3
+    ],
+    soul: ['12d6a726a3a9ebd8e9e6c5fe340a515c2503ab42d67b491b637d45ddd2707c50'],
+    description: [textSha256("Critical thinking, grounded decisions, and practical next steps")],
+  },
   coding: {
     systemPrompt: [
       '567a3b17779e4cc78c55611fd7948a56128ed1c9a4c4106b180cad74ac7df8b8', // 1.1.0(07-05,内联在 agentRegistry)
       '7ee848e3ef38da97d301084db6120d939f1d5a046a76b7c9d98c459c298a1494', // 1.2.0(09-07)
       '1970b029f61613c703ff42b5f497589596ba637754a77858b5a698a9cbda65ad', // 1.3.0(09-21)
-      'e0fcf699bdc15e591e5264573175e57abbf85eb9d6869e261567fd151b4df14f', // 1.4.0(10-30,写这张表时的现行版)
+      'e0fcf699bdc15e591e5264573175e57abbf85eb9d6869e261567fd151b4df14f', // 1.4.0(10-30)
+      '75e570b75e46ab3e2a63626fd63a953528353a2b1a48ab97005f0ed74955c275', // 1.5.0(12-24)
     ],
     soul: [
       '9dca55b33fd131a3bbd93696216816bf2407c9717de777171e395d665c67132c', // 1.1.0
@@ -64,11 +88,12 @@ const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly str
   },
   muse: {
     systemPrompt: [
+      '6ac0c3a51817a0e38aeb9ed7c0d13a036cefa9f1f72378c51b1724e233527936',
       ...LEGACY_MUSE_PROMPTS.map(textSha256), // 06-18 中文 / 英文版、07-05 版
       'cdcc66f7375a722c8cbb3fa9f65a20ff9b45491a5bd5d49ea5ce6329fcad9915', // 09-11 版(写这张表时的现行版)
     ],
-    soul: ['f38142421a3b53470236c7e863d8ff1454d2cd147583b9e1b318bde0f944521f'], // 07-05 起唯一一版
-    description: [textSha256(LEGACY_MUSE_DESCRIPTION)],
+    soul: ['da0f745ccb994a2ad7a1317b1bca7ccd95d1ddd5b6df9cd9acdd4179ef2f8957', 'f38142421a3b53470236c7e863d8ff1454d2cd147583b9e1b318bde0f944521f'], // 07-05 起唯一一版
+    description: [textSha256(LEGACY_MUSE_DESCRIPTION), textSha256('A quiet background observer that finds worthwhile next steps')],
   },
 };
 

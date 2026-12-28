@@ -10,7 +10,7 @@ import { MessageCircle, Send, MessagesSquare, Bot, Loader2, RefreshCw } from 'lu
 import { useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { useChannels, type ChannelStatus } from '../stores/channelsStore'
-import { startWechatLogin, pollWechatLogin, type ChannelConfigPatch } from '../services/backendService'
+import { request, newChannelPairing, startWechatLogin, pollWechatLogin, type ChannelPairing, type ChannelConfigPatch } from '../services/backendService'
 import { QrImage } from './QrImage'
 import type { ChannelKind, TanguDesktopConfig } from '../types'
 import { SettingsState } from './SettingsPrimitives'
@@ -25,6 +25,182 @@ const ICONS: Partial<Record<ChannelKind, React.ReactNode>> = {
 
 const KINDS: ChannelKind[] = ['wechat', 'telegram', 'qq']
 
+interface OwnerNotice {
+  enabled: boolean
+  channel: string
+  available: boolean
+  reason: 'unbound' | 'expired' | 'selected' | 'busy' | 'locked' | null
+}
+interface AgentMessages {
+  enabled: boolean
+  channels: Array<{ kind: string; name: { zh: string; en: string }; hours?: number; selected: boolean }>
+}
+
+/** One settings document of the engine, read again whenever the channel list refreshes. An older engine needs only one probe. */
+function useEngineSetting<T extends { enabled: boolean }>(path: string, channels: ChannelStatus[]) {
+  const [value, setValue] = useState<T | null>(null)
+  const [saving, setSaving] = useState(false)
+  const writing = React.useRef(false)
+  const [failed, setFailed] = useState(false)
+  const unsupported = React.useRef(false)
+  const revision = React.useRef(0)
+  const accept = (v: T) => setValue(typeof v?.enabled === 'boolean' ? v : null)
+
+  useEffect(() => {
+    if (unsupported.current || writing.current) return
+    const id = ++revision.current
+    void request<T>(homeTarget(), path, undefined, { timeoutMs: 5000 }).then(v => {
+      if (revision.current === id) accept(v)
+    }, error => {
+      if (revision.current !== id) return
+      if (error?.status === 404) unsupported.current = true
+      setValue(null)
+    })
+    return () => { revision.current++ }
+  }, [path, channels])
+
+  async function save(patch: object): Promise<T | null> {
+    revision.current++
+    writing.current = true
+    setSaving(true)
+    setFailed(false)
+    try {
+      const v = await request<T>(homeTarget(), path, { method: 'PUT', body: JSON.stringify(patch) }, { timeoutMs: 5000 })
+      accept(v)
+      return v
+    } catch (error: any) {
+      if (error?.status === 404) { unsupported.current = true; setValue(null) }
+      else setFailed(true)
+      return null
+    } finally { writing.current = false; setSaving(false) }
+  }
+
+  return { value, saving, failed, save }
+}
+
+function OwnerNoticeSettings({ channels }: { channels: ChannelStatus[] }) {
+  const { t, locale } = useI18n()
+  const { value: notice, saving, failed, save } = useEngineSetting<OwnerNotice>('/agent/channels/owner-notice', channels)
+
+  async function change(patch: Partial<Pick<OwnerNotice, 'enabled' | 'channel'>>) {
+    const value = await save(patch)
+    if (value) useChannels.setState({ ownerNoticeEnabled: value.enabled })
+  }
+
+  if (!notice) return null
+  const options = channels.filter(c => c.enabled && !c.plugin?.multiPeer)
+  const missing = notice.channel !== 'auto' && !options.some(c => c.kind === notice.channel)
+  return (
+    <div className="field chan-notice">
+      <div className="settings-sec" data-setting-anchor="owner-notice">{t('channels.notice.title')}</div>
+      <label className="check-row">
+        <input type="checkbox" aria-label={t('channels.notice.enable')} checked={notice.enabled} disabled={saving}
+          onChange={e => void change({ enabled: e.target.checked })} />
+        <span>
+          <span className="check-name">{t('channels.notice.enable')}</span><br />
+          <span className="check-desc">{t('channels.notice.description')}</span>
+        </span>
+      </label>
+      {notice.enabled && <>
+        <div className="chan-row" data-setting-anchor="owner-notice-channel">
+          <label htmlFor="owner-notice-target">{t('channels.notice.sendTo')}</label>
+          <select id="owner-notice-target" value={notice.channel} disabled={saving}
+            onChange={e => void change({ channel: e.target.value })}>
+            <option value="auto">{t('channels.notice.auto')}</option>
+            {missing && <option hidden disabled value={notice.channel}>{notice.channel}</option>}
+            {options.map(c => <option key={c.kind} value={c.kind}>
+              {c.plugin ? c.plugin.name[locale] : t(`channel.name.${c.kind}`)}
+            </option>)}
+          </select>
+        </div>
+        {!notice.available && notice.reason && <div className="hint">{t(`channels.notice.${notice.reason}`)}</div>}
+      </>}
+      {failed && <div className="hint" role="alert">{t('channels.notice.failed')}</div>}
+      <AgentMessageSettings channels={channels} />
+    </div>
+  )
+}
+
+function AgentMessageSettings({ channels }: { channels: ChannelStatus[] }) {
+  const { t, locale } = useI18n()
+  const { value, saving, failed, save } = useEngineSetting<AgentMessages>('/agent/channels/agent-messages', channels)
+  if (!Array.isArray(value?.channels)) return null
+
+  const windows = new Map<number, string[]>()
+  for (const c of value.channels) if (c.hours) windows.set(c.hours, [...(windows.get(c.hours) ?? []), c.name[locale]])
+  const hints = [...windows].map(([hours, names]) => t('channels.agentMessages.window', { names: new Intl.ListFormat(locale).format(names), hours: String(hours) }))
+  if (value.channels.some(c => c.kind === 'qq')) hints.push(t('channels.agentMessages.qq'))
+  return (
+    <>
+      <label className="check-row" data-setting-anchor="agent-messages">
+        <input type="checkbox" aria-label={t('channels.agentMessages.enable')} checked={value.enabled} disabled={saving}
+          onChange={e => void save({ enabled: e.target.checked })} />
+        <span>
+          <span className="check-name">{t('channels.agentMessages.enable')}</span><br />
+          <span className="check-desc">{t('channels.agentMessages.description')}</span>
+        </span>
+      </label>
+      {value.enabled && value.channels.length > 0 && <>
+        <div className="chan-row">
+          <label>{t('channels.agentMessages.canUse')}</label>
+          <div className="chan-chips">
+            {value.channels.map(c => (
+              <button type="button" key={c.kind} className={`chan-chip${c.selected ? ' on' : ''}`} aria-pressed={c.selected} disabled={saving}
+                onClick={() => void save({ channels: { [c.kind]: !c.selected } })}>{c.name[locale]}</button>
+            ))}
+          </div>
+        </div>
+        {hints.length > 0 && <div className="hint">{hints.join(locale === 'zh' ? '' : ' ')}</div>}
+      </>}
+      {failed && <div className="hint" role="alert">{t('channels.agentMessages.failed')}</div>}
+    </>
+  )
+}
+
+function PairingHint({ peerBound, pairing, liveUntil, busy, renew }: {
+  peerBound: boolean
+  pairing?: ChannelPairing
+  liveUntil?: number | null
+  busy: boolean
+  renew: () => void
+}) {
+  const { t } = useI18n()
+  const requested = React.useRef(false)
+  const [, tick] = React.useReducer(n => n + 1, 0)
+  const timedOut = !!pairing && pairing.expiresAt <= Date.now()
+  // Another window may have replaced the code, or wrong guesses may have used it up.
+  const expired = timedOut || (!!pairing && liveUntil !== undefined && liveUntil !== pairing.expiresAt)
+  useEffect(() => {
+    // On reopening the page, the status response has no code. Never rotate a legacy owner's code without a click.
+    if (peerBound || pairing || busy || requested.current) return
+    requested.current = true
+    renew()
+  }, [peerBound, pairing, busy, renew])
+  useEffect(() => {
+    if (!pairing || timedOut) return
+    const end = window.setTimeout(tick, Math.max(0, pairing.expiresAt - Date.now()))
+    const timer = window.setInterval(() => void useChannels.getState().refresh(), 3000)
+    return () => { window.clearTimeout(end); window.clearInterval(timer) }
+  }, [pairing, timedOut])
+
+  const [before, after] = t('channels.waitingPeer').split('{code}')
+  const legacy = peerBound && !pairing
+  return (
+    <div className="chan-row">
+      <span className="hint" style={{ margin: 0 }}>
+        {legacy ? t('channels.pairingLegacy') : expired ? t('channels.pairingExpired') : pairing && <>
+          {before}<span style={{ fontFamily: 'var(--font-mono)', userSelect: 'all', whiteSpace: 'nowrap' }}>
+            {pairing.code.slice(0, 3)} {pairing.code.slice(3)}
+          </span>{after}
+        </>}
+      </span>
+      <button type="button" className="btn ghost sm" disabled={busy} onClick={renew}>
+        {t(legacy ? 'channels.pair' : 'channels.newCode')}
+      </button>
+    </div>
+  )
+}
+
 export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   const { t, locale } = useI18n()
   const channels = useChannels((s) => s.channels)
@@ -33,6 +209,14 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   const agentDefs = useApp((s) => s.agentDefs)
   const modelsResp = useApp((s) => s.modelsResp)
   const [expanded, setExpanded] = useState<ChannelKind | null>(null)
+  const [codes, setCodes] = useState<Record<string, ChannelPairing & { sessionId: string }>>({})
+  useEffect(() => {
+    setCodes(prev => {
+      const keep = Object.entries(prev).filter(([kind, code]) => channels.some(c =>
+        c.kind === kind && c.enabled && c.paired === false && c.pairingSupported && c.connectedSessionId === code.sessionId))
+      return keep.length === Object.keys(prev).length ? prev : Object.fromEntries(keep)
+    })
+  }, [channels])
   const [busy, setBusy] = useState<Partial<Record<ChannelKind, boolean>>>({})
   const [msg, setMsg] = useState<Partial<Record<ChannelKind, string>>>({})
   // 凭据输入暂存(已保存的 secret 不回显,placeholder 提示已保存;输入后 onBlur 提交)。
@@ -95,9 +279,16 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
       setQr({ loginId: r.loginId, img: r.qrcodeImg, status: 'pending' })
     } else {
       const r = await useChannels.getState().connect(ch.kind)
+      if (r.pairing) showCode(ch.kind, r.sessionId, r.pairing)
       setMsg((m) => ({ ...m, [ch.kind]: t('channels.connectedAs', { label: r.label || '' }) }))
     }
   })
+
+  const showCode = (kind: ChannelKind, sessionId: string, pairing: ChannelPairing) => {
+    // The last status still describes the previous code. Without this the new one would read as expired until the next poll.
+    useChannels.setState(s => ({ channels: s.channels.map(c => c.kind === kind && c.pairingExpiresAt !== undefined ? { ...c, pairingExpiresAt: pairing.expiresAt } : c) }))
+    setCodes(prev => ({ ...prev, [kind]: { ...pairing, sessionId } }))
+  }
 
   const doDisconnect = (ch: ChannelStatus) => void withBusy(ch.kind, async () => {
     // 微信按「活跃绑定的账号」断开(iLink 可存多账号,runtime[0] 未必是活跃那个)。
@@ -146,14 +337,16 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="hint">{t('channels.intro')}</div>
+      <OwnerNoticeSettings channels={channels} />
       {[...KINDS, ...channels.filter((c) => c.plugin).map((c) => c.kind)].map((kind) => {
         const ch = channels.find((c) => c.kind === kind)
         if (!ch) return null
         const st = statusOf(ch)
         const open = expanded === kind
         const isBusy = !!busy[kind]
-        // 已绑定 = 有活跃绑定(connectedSessionId);peerBound=false 只表示还没等到第一条消息,不该再显示「连接」。
+        // 已有会话、还没认主时只需配对，不重新连接。
         const bound = ch.enabled && !!ch.connectedSessionId
+        const showPairing = bound && ch.paired === false && ch.pairingSupported === true
         return (
           <div key={kind} className="field chan-card">
             <button type="button" className="chan-head" onClick={() => setExpanded(open ? null : kind)}>
@@ -266,9 +459,21 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
                       {t('channels.disconnect')}
                     </button>
                   )}
-                  {bound && !ch.peerBound && <span className="hint" style={{ margin: 0 }}>{t('channels.waitingPeer')}</span>}
+                  {bound && !ch.peerBound && !showPairing && <span className="hint" style={{ margin: 0 }}>
+                    {kind === 'wechat' || ch.plugin?.multiPeer ? t('channels.waitingContact') : t('channels.waitingPeerLegacy')}
+                  </span>}
                   {msg[kind] && <span className="hint" style={{ margin: 0 }}>{msg[kind]}</span>}
                 </div>
+                {showPairing && ch.connectedSessionId && <PairingHint key={ch.connectedSessionId}
+                  peerBound={ch.peerBound} busy={isBusy} liveUntil={ch.pairingExpiresAt}
+                  pairing={codes[kind]?.sessionId === ch.connectedSessionId ? codes[kind] : undefined}
+                  renew={() => void withBusy(kind, async () => {
+                    const pairing = await newChannelPairing(homeTarget(), kind)
+                    if (ch.connectedSessionId) showCode(kind, ch.connectedSessionId, pairing)
+                  })} />}
+                {!bound && ch.groupReleased && <div className="hint">
+                  {t(ch.paired === undefined ? 'channels.groupReleasedLegacy' : 'channels.groupReleased')}
+                </div>}
                 {kind === 'wechat' && qr && (
                   <div className="wechat-login-box">
                     <QrImage value={qr.img} size={132} className="wechat-qr" />

@@ -27,6 +27,15 @@ export async function disabledSkillNames(target: DisableTarget, agentSlug?: stri
   return new Set(Array.isArray(skills) ? skills.filter((s): s is string => typeof s === 'string' && SAFE_SLUG.test(s)) : []);
 }
 
+/** 同 disabledSkillNames,但分得清「没有停用文件」(空集)和「读不出 / 解析不了」(null)。拓展技能用:读失败 ≠ 一个都没停用。 */
+export async function disabledSkillNamesKnown(target: DisableTarget, agentSlug?: string): Promise<Set<string> | null> {
+  let parsed: unknown;
+  try { parsed = JSON.parse(await fs.readFile(stateFile(target, agentSlug), 'utf8')); }
+  catch (e: any) { return e?.code === 'ENOENT' ? new Set() : null; }
+  const skills = typeof parsed === 'object' && parsed !== null && 'skills' in parsed ? (parsed as { skills?: unknown }).skills : null;
+  return Array.isArray(skills) ? new Set(skills.filter((s): s is string => typeof s === 'string' && SAFE_SLUG.test(s))) : null;
+}
+
 /** 同进程串行更新 + 原子替换，避免两个窗口连续切换时丢掉另一项状态。 */
 export async function setSkillDisabled(target: DisableTarget, slug: string, disabled: boolean, agentSlug?: string): Promise<void> {
   if (!SAFE_SLUG.test(slug)) throw new Error('Invalid skill slug');

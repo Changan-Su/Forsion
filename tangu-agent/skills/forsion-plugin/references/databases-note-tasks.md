@@ -83,3 +83,7 @@ ctx.databases?.mutate?.(db.path, (d) => {
 - 两个 `subscribe` 都**立刻回调一次**,插件停用时宿主统一退订(返回的退订函数照样可以自己调)。`ready` 两边同一个意思:库已恢复、**当前这个库**拉过了;换库那一刻翻回 `false`。(2026-10-16 早些的 seams 分支上 noteTasks 在库恢复前会先给 `ready:true` + 空列表,已修。)
 - **声明的能力会写给用户看**:插件详情页在描述下面列一行「这个插件可以：读写你的多维表、读写笔记里的 @ 任务、读取前台窗口」(只列声明了的那几项,`activeWindow` / `calendar` 同理)。只声明真要用的 —— 多写一项,用户在详情页就多看到一项授权。
 - 端到端台架:Genesis `desktop` 的 `npm run check:plugindata`(真 Electron × 外置探针插件 × 预置库,核对注入闸、ready 先假后真、写口落盘、详情页那一行;10-17 起含 `"calendar"` 档的闸、成员快照与 `setColor`)。
+
+### Publish a read-only source for combined views
+
+Use `ctx.registerDatabaseSource?.({ id, title, subscribe(publish) { publish(rows); return unsubscribe } })` in setup. Use a stable plugin-local ID matching `^[a-z0-9-]+$`. Emit full snapshots of workspace-visible records with unique stable string IDs, string titles and optional local date (YYYY-MM-DD or YYYY-MM-DDTHH:mm) and boolean done. Support concurrent subscriptions. Emit [] for empty and null for unavailable. Dispose listeners on unsubscribe. This API grants no read or write access to other sources.

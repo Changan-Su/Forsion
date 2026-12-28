@@ -188,7 +188,10 @@ describe('validateTriggerInput', () => {
   });
 
   it('at/every/daily_at:定时类 cooldown 强制 0;every 下限 15m;agent 动作 every 下限 1h', () => {
-    const at = validateTriggerInput({ desc: 'a', cond_type: 'at', datetime: new Date(Date.now() + 3600_000).toISOString().slice(0, 16) });
+    const inAnHour = new Date(Date.now() + 3600_000);
+    // datetime 按本地时间解析:先减掉时区偏移再取 ISO 串,否则在 UTC 以东的时区这一刻已经过去
+    const localIso = new Date(inAnHour.getTime() - inAnHour.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    const at = validateTriggerInput({ desc: 'a', cond_type: 'at', datetime: localIso });
     expect(at.ok && at.value.cooldownHours).toBe(0);
     const daily = validateTriggerInput({ desc: 'a', cond_type: 'daily_at', time: '08:00', cooldown_hours: 24 });
     expect(daily.ok && daily.value.cooldownHours).toBe(0); // daily_at 每日钉锚,cooldown 会把"每天"吞成隔天
@@ -447,4 +450,17 @@ describe('F1 多列监听:游标 key 拼装与形状判定', () => {
     expect(condSummary(cond({ columnId: 'st', equals: '已确认' }))).toBe('column st changed to "已确认" in t.db');
     expect(condSummary(cond({ columnId: 'cust', columnIds: ['cust', 'st'] }))).toBe('any of columns cust, st changed in t.db');
   });
+});
+
+it('previews and fires the same zoned instant, including the first repeated minute', async () => {
+  for (const cond of [
+    { type: 'daily_at' as const, time: '01:30', timeZone: 'Europe/London' },
+    { type: 'at' as const, datetime: '2026-10-25T09:30', timeZone: 'Asia/Tokyo' },
+  ]) {
+    const t = rule({ cond });
+    const before = new Date('2026-10-25T00:29Z');
+    expect(nextRunAt(t, before)).toBe('2026-10-25T00:30:00.000Z');
+    expect(await evaluateTriggers([t], { now: before })).toHaveLength(0);
+    expect(await evaluateTriggers([t], { now: new Date('2026-10-25T00:30Z') })).toHaveLength(1);
+  }
 });

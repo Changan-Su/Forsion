@@ -86,6 +86,21 @@ describe.skipIf(!POSIX)('读:打开前一刻换链', () => {
   });
 });
 
+it('retains the original upload after a partial write fails', async () => {
+  const victim = join(root, 'document.txt');
+  writeFileSync(victim, 'original');
+  const fs: ConfinedFsOps = { ...NODE_CONFINED_FS, async open(...args) {
+    const fh = await NODE_CONFINED_FS.open(...args);
+    fh.writeFile = async () => { await fh.write('partial'); throw Error('disk full'); };
+    return fh;
+  } };
+  await expect(writeConfined(root, 'document.txt', 'new', { atomic: true, fs })).rejects.toThrow('disk full');
+  expect(readFileSync(victim, 'utf8')).toBe('original');
+  expect((await listConfined(root)).some(f => f.rel.startsWith('.upload-'))).toBe(false);
+  await writeConfined(root, 'document.txt', 'replacement', { atomic: true });
+  expect(readFileSync(victim, 'utf8')).toBe('replacement');
+});
+
 describe.skipIf(!POSIX)('写:打开前一刻换链', () => {
   it('覆盖已有文件时父目录被换出去再换回 → 拒写,根外同名文件一字不改(没被截断)', async () => {
     writeFileSync(join(root, 'sub', 'victim.txt'), 'old');

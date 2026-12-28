@@ -10,6 +10,8 @@ export interface MiniPanelDefinition {
   mainView: MiniViewTarget
   /** Optional compact surface name (e.g. Calendar exposes ToDo List). */
   name?: string | (() => string)
+  /** Window height the first time this Space opens as a Mini; after that the size the user left it at. */
+  height?: number
 }
 export interface MainPanelTarget extends MiniViewTarget { spaceId?: string }
 

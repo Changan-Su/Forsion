@@ -52,6 +52,16 @@ describe('websiteReleases', () => {
     expect(entries[2].lines).toEqual(['old'])
   })
 
+  it('keeps the site title but fills an empty body from the bundle or pending release', () => {
+    const entries = buildWhatsNewEntries({
+      website: ['2.14.6', '2.14.5'].map(version => ({ version, date: '', scope: {}, markdown: { zh: '# Forsion ' + version } })),
+      changelog: [{ version: '2.14.5', date: '', lines: ['Bundled'] }],
+      installed: '2.14.4', locale: 'zh', update: { version: '2.14.6', notes: '- Pending' },
+    })
+    expect(entries[0]).toMatchObject({ markdown: '# Forsion 2.14.6', notes: '- Pending' })
+    expect(entries[1].lines).toEqual(['Bundled'])
+  })
+
   it('links to the website anchor', () => {
     expect(websiteReleaseUrl('2.13.4')).toBe('https://forsion.net/releases/#release-2-13-4')
   })
@@ -88,7 +98,7 @@ describe('websiteReleases', () => {
   it.each(['zh', 'en'] as const)('combines the 2.14 stable editions in the %s list without changing installer identity', locale => {
     for (const installed of ['2.13.7', '2.14.0', '2.14.1', '2.14.2']) {
       const entries = buildWhatsNewEntries({ locale, installed, website: [
-        { version: '2.14.1', date: '2026-11-10', scope: {}, markdown: { zh: '# 合并更新', en: '# Combined release' } },
+        { version: '2.14.1', date: '2026-11-10', scope: {}, markdown: { zh: '# 合并更新\n\n正文', en: '# Combined release\n\nBody' } },
         { version: '2.14.0', date: '2026-11-09', scope: {}, markdown: { zh: '# 原文章', en: '# Previous article' } },
       ], changelog: [
         { version: '2.14.1', date: '', lines: ['Window fixes'] },
@@ -98,7 +108,7 @@ describe('websiteReleases', () => {
       expect(entries.map(e => e.version)).toEqual(['2.14.1', '2.13.7'])
       expect(entries[0]).toMatchObject({
         version: '2.14.1', displayVersion: '2.14.0–2.14.1',
-        markdown: locale === 'zh' ? '# 合并更新' : '# Combined release',
+        markdown: locale === 'zh' ? '# 合并更新\n\n正文' : '# Combined release\n\nBody',
         isNew: installed === '2.13.7' || installed === '2.14.0',
         installed: installed === '2.14.0' || installed === '2.14.1',
       })

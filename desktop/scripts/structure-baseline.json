@@ -1,0 +1,335 @@
+{
+  "startup": {
+    "renderer": {
+      "files": 1681,
+      "code": 266756
+    },
+    "main": {
+      "files": 430,
+      "code": 70560
+    },
+    "engine": {
+      "files": 696,
+      "code": 123376
+    },
+    "capsule": {
+      "files": 12,
+      "code": 12223
+    },
+    "mobile": {
+      "files": 2071,
+      "code": 330853
+    }
+  },
+  "cycles": {
+    "renderer": 89,
+    "engine": 17
+  },
+  "largeFiles": {
+    "desktop/electron/main.ts": 8236,
+    "desktop/frontend/src/amadeus/blocks/database/DatabaseEmbed.tsx": 4351,
+    "desktop/frontend/src/amadeus/blocks/markdown/MarkdownBlock.tsx": 3381,
+    "desktop/frontend/src/amadeus/plugins/pluginStore.ts": 5062,
+    "desktop/frontend/src/amadeus/plugins/types.ts": 4693,
+    "desktop/frontend/src/amadeus/styles.css": 5197,
+    "desktop/frontend/src/amadeus/unified/UnifiedPage.tsx": 4737,
+    "desktop/frontend/src/amadeus/unified/blockLayer.ts": 3363,
+    "desktop/frontend/src/amadeus/unified/canvasStage.tsx": 4500,
+    "desktop/frontend/src/amadeusViews.tsx": 3518,
+    "desktop/frontend/src/components/SettingsModal.tsx": 3719,
+    "desktop/frontend/src/harness.tsx": 3074,
+    "desktop/frontend/src/i18n.tsx": 4107,
+    "desktop/frontend/src/styles/base.css": 6147,
+    "desktop/frontend/src/tangu/store/tanguSlice.ts": 5082,
+    "extensions/forsion-luoshu/main.js": 4149,
+    "tangu-agent/src/services/agentLoop.ts": 6553
+  },
+  "amadeus": {
+    "runtime": 413,
+    "typeOnly": 37
+  },
+  "kernel": {
+    "parts": {
+      "engine": {
+        "label": "引擎 / Engine",
+        "files": 346,
+        "code": 57746
+      },
+      "main-process": {
+        "label": "主进程 / Main process",
+        "files": 104,
+        "code": 27198
+      },
+      "lcl-workbench": {
+        "label": "LCL 工作台 / LCL workbench",
+        "files": 137,
+        "code": 20825
+      },
+      "renderer-state-services": {
+        "label": "渲染层公共状态和服务 / Renderer state and services",
+        "files": 44,
+        "code": 7485
+      },
+      "plugin-host": {
+        "label": "插件宿主（不含拓展层） / Plugin host (without extensions)",
+        "files": 95,
+        "code": 15810
+      },
+      "desktop-shared": {
+        "label": "desktop/shared / Desktop shared",
+        "files": 174,
+        "code": 14308
+      },
+      "unit": {
+        "label": "unit / Unit",
+        "files": 51,
+        "code": 6066
+      }
+    },
+    "moduleLabels": {
+      "notes-editor": "笔记和编辑器 / Notes and editor",
+      "tangu-ui": "Tangu 界面 / Tangu interface",
+      "homepage": "主页 / Homepage",
+      "market": "市场 / Market",
+      "automation": "自动化 / Automation",
+      "muse": "Muse / Muse",
+      "studios": "Studio / Studios",
+      "activity": "活动 / Activity",
+      "release": "发布 / Publishing",
+      "dashboard": "仪表盘 / Dashboard",
+      "computer-history": "电脑历史 / Computer history",
+      "dictation": "听写 / Dictation",
+      "remote-sync": "远端同步 / Remote sync",
+      "plugin-sandbox": "插件沙箱 / Plugin sandbox",
+      "extension": "拓展层 / Extension layer",
+      "message-channels": "消息渠道 / Message channels",
+      "external-engines": "外部引擎 / External engines",
+      "image-video-tools": "图像和视频工具 / Image and video tools"
+    },
+    "references": {
+      "engine\u0000message-channels": {
+        "kernel": "engine",
+        "module": "message-channels",
+        "runtime": 10,
+        "typeOnly": 6
+      },
+      "engine\u0000muse": {
+        "kernel": "engine",
+        "module": "muse",
+        "runtime": 26,
+        "typeOnly": 0
+      },
+      "engine\u0000image-video-tools": {
+        "kernel": "engine",
+        "module": "image-video-tools",
+        "runtime": 7,
+        "typeOnly": 0
+      },
+      "engine\u0000release": {
+        "kernel": "engine",
+        "module": "release",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "engine\u0000automation": {
+        "kernel": "engine",
+        "module": "automation",
+        "runtime": 4,
+        "typeOnly": 0
+      },
+      "engine\u0000external-engines": {
+        "kernel": "engine",
+        "module": "external-engines",
+        "runtime": 6,
+        "typeOnly": 3
+      },
+      "main-process\u0000dictation": {
+        "kernel": "main-process",
+        "module": "dictation",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "main-process\u0000plugin-sandbox": {
+        "kernel": "main-process",
+        "module": "plugin-sandbox",
+        "runtime": 3,
+        "typeOnly": 0
+      },
+      "main-process\u0000market": {
+        "kernel": "main-process",
+        "module": "market",
+        "runtime": 9,
+        "typeOnly": 1
+      },
+      "main-process\u0000studios": {
+        "kernel": "main-process",
+        "module": "studios",
+        "runtime": 1,
+        "typeOnly": 0
+      },
+      "main-process\u0000computer-history": {
+        "kernel": "main-process",
+        "module": "computer-history",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "main-process\u0000remote-sync": {
+        "kernel": "main-process",
+        "module": "remote-sync",
+        "runtime": 8,
+        "typeOnly": 3
+      },
+      "main-process\u0000activity": {
+        "kernel": "main-process",
+        "module": "activity",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000activity": {
+        "kernel": "renderer-state-services",
+        "module": "activity",
+        "runtime": 7,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000homepage": {
+        "kernel": "renderer-state-services",
+        "module": "homepage",
+        "runtime": 3,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000image-video-tools": {
+        "kernel": "renderer-state-services",
+        "module": "image-video-tools",
+        "runtime": 3,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000studios": {
+        "kernel": "renderer-state-services",
+        "module": "studios",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000dashboard": {
+        "kernel": "renderer-state-services",
+        "module": "dashboard",
+        "runtime": 1,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000notes-editor": {
+        "kernel": "renderer-state-services",
+        "module": "notes-editor",
+        "runtime": 5,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000plugin-sandbox": {
+        "kernel": "renderer-state-services",
+        "module": "plugin-sandbox",
+        "runtime": 4,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000tangu-ui": {
+        "kernel": "renderer-state-services",
+        "module": "tangu-ui",
+        "runtime": 1,
+        "typeOnly": 1
+      },
+      "renderer-state-services\u0000remote-sync": {
+        "kernel": "renderer-state-services",
+        "module": "remote-sync",
+        "runtime": 10,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000market": {
+        "kernel": "renderer-state-services",
+        "module": "market",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000automation": {
+        "kernel": "renderer-state-services",
+        "module": "automation",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000message-channels": {
+        "kernel": "renderer-state-services",
+        "module": "message-channels",
+        "runtime": 1,
+        "typeOnly": 0
+      },
+      "renderer-state-services\u0000muse": {
+        "kernel": "renderer-state-services",
+        "module": "muse",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000notes-editor": {
+        "kernel": "plugin-host",
+        "module": "notes-editor",
+        "runtime": 34,
+        "typeOnly": 1
+      },
+      "plugin-host\u0000tangu-ui": {
+        "kernel": "plugin-host",
+        "module": "tangu-ui",
+        "runtime": 2,
+        "typeOnly": 9
+      },
+      "plugin-host\u0000remote-sync": {
+        "kernel": "plugin-host",
+        "module": "remote-sync",
+        "runtime": 2,
+        "typeOnly": 1
+      },
+      "plugin-host\u0000activity": {
+        "kernel": "plugin-host",
+        "module": "activity",
+        "runtime": 3,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000plugin-sandbox": {
+        "kernel": "plugin-host",
+        "module": "plugin-sandbox",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000homepage": {
+        "kernel": "plugin-host",
+        "module": "homepage",
+        "runtime": 5,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000automation": {
+        "kernel": "plugin-host",
+        "module": "automation",
+        "runtime": 2,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000extension": {
+        "kernel": "plugin-host",
+        "module": "extension",
+        "runtime": 11,
+        "typeOnly": 2
+      },
+      "plugin-host\u0000dashboard": {
+        "kernel": "plugin-host",
+        "module": "dashboard",
+        "runtime": 1,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000dictation": {
+        "kernel": "plugin-host",
+        "module": "dictation",
+        "runtime": 1,
+        "typeOnly": 0
+      },
+      "plugin-host\u0000market": {
+        "kernel": "plugin-host",
+        "module": "market",
+        "runtime": 1,
+        "typeOnly": 0
+      }
+    },
+    "unclassified": 1793
+  }
+}

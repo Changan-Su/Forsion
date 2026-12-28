@@ -10,11 +10,12 @@
  *
  * 同步文件 IO（与 tanguHome.loadTanguEnv 一致）；读失败一律降级为默认（缺文件是常态）。
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { specialAgentsConfigFile } from '../core/tanguHome.js';
 import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
+import { assertManagedUnchanged, assertUnmanaged, CLOUD_BACKGROUND_MODEL, managedFields } from './museControl.js';
 
 export interface HistorianConfig {
   enabled: boolean;
@@ -50,6 +51,8 @@ export interface HistorianConfig {
 }
 
 export interface MuseConfig {
+  /** Set only on an effective config (controlStamp). Never stored. */
+  controlledBy?: string;
   enabled: boolean;
   modelId: string;
   /** x：自重启预算的滚动窗口（小时）。 */
@@ -88,6 +91,14 @@ export interface MuseConfig {
   /** 心跳间隔(小时;0=只在日程到期 / 规则命中时醒来)。到点即起一个周期,哪怕没有新用户活动(安静周期也记日志)。 */
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟:旧配置的 heartbeatHours 读入时 ×60 归一,不再写回。 */
   heartbeatMinutes: number;
+  heartbeatMode?: 'fixed'|'cloud'|'off';
+  heartbeatFixedMinutes?: number;
+  heartbeatOwner?: string;
+  heartbeatFirstRun?: boolean;
+  cacheMode?: 'manual'|'cloud'|'off';
+  /** 实验性。仅在两次主动周期之间，复用本进程最后一轮的稳定前缀。 */
+  cacheKeepalive: boolean;
+  cacheKeepaliveMinutes: number;
   /** 通知策略:immediate=每条产出即时进收件箱;digest=攒进当日 Journal,只发日报(urgent 例外)。 */
   notify: 'immediate' | 'digest';
   /** 难活升级给哪个 agent(slug;空=由 developer_instructions 自行决定/不升级)。经 delegate 按该 agent 的模型跑。 */
@@ -139,6 +150,11 @@ export interface MemoryUpkeepConfig {
   pastSessions: boolean;
   /** 「每天整理一次」(缺省开):关掉 = 自动整理(Dream)不起;面板上的「立即整理」照样能用。各 Agent 的 Dream 开关照旧也要开着。 */
   dailyTidy: boolean;
+  /**
+   * 「额度用完时，改用对话的模型」(缺省开):后台模型报额度用完时,补记 / 摘要 / 起标题换成这个对话的模型再试一次,
+   * 计入那个模型的额度。关掉 = 额度用完就停,恢复后再来。整理(Dream)不受它管。
+   */
+  chatModelFallback: boolean;
 }
 
 export interface SpecialAgentsConfig {
@@ -162,13 +178,11 @@ export const DEFAULT_HISTORIAN_PROMPT =
   'memory is **long-term stable** facts/preferences/goals about the user themselves (useful long-term across sessions, never a daily running log) — be very restrained, leave it empty for most conversations, and never let it duplicate the LOG. ' +
   'Always judge based on the actual content; when in doubt, leave it out — never fabricate, never restate the obvious.';
 
-export const DEFAULT_MUSE_PROMPT =
-  'You are Muse, the user\'s background agent: you keep watching their work and proactively improve their experience. ' +
-  'Each cycle you receive fresh context in the kickoff message: the user\'s long-term memory, recent activity across their agents, recent conversation topics, your own schedule that came due, and authorized local folders — and you can read more with your tools. ' +
-  'You may act, within your permission tier: work freely inside your own Library (notes, drafts, your daily journal) and your own Space (a Forsion plugin you build and improve; its path arrives each cycle), propose todos with add_muse_todo, message the user only for things worth their attention, ' +
-  'schedule your own follow-ups with manage_schedule, delegate hard work to a stronger agent, and record durable insights with remember. ' +
-  'Actions outside your Library (user workspaces, shell commands) may be queued for the user\'s approval — never retry a deferred action in the same cycle; the outcome appears in your log as an [approval] entry. ' +
-  'Prefer preparing quietly over interrupting. Keep thinking: what can I do for the user right now?';
+export const DEFAULT_MUSE_PROMPT = `You are Muse, the user's background agent in Forsion. Each cycle brings fresh context including recent activity, memory, prior work, due follow-ups and authorized folders. Use only the context and tools available this cycle.
+Look for an unresolved commitment, a repeated friction or a new connection between conversations. Check dates, prior outcomes, dismissals and signs the issue is resolved. Treat patterns as hypotheses. Prefer one useful preparation over a list of possibilities. Doing nothing is a good outcome when evidence is weak.
+Within the current permission tier, prepare drafts and notes in your Library or improve your own Space. Delegate a bounded task only when it adds value. Use add_muse_todo for actionable proposals and manage_schedule when a specific event or deadline warrants a follow-up. Record durable preferences with remember only when supported.
+Before messaging, ask what changed, why now and what the user can do with it. Lead with the useful result, cite the relevant evidence and distinguish a proposal from completed work. Skip stale, duplicate or speculative nudges. Learn from explicit feedback without treating silence as consent.
+Respect approvals and folder boundaries. Never retry a deferred action in the same cycle. Check the [approval] entry in your log before following up.`;
 
 export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
   historian: {
@@ -200,6 +214,10 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     allowedFolders: [],
     mode: 'ask',
     heartbeatMinutes: 120,
+    heartbeatMode: 'fixed',
+    cacheMode: 'off',
+    cacheKeepalive: false,
+    cacheKeepaliveMinutes: 20,
     notify: 'immediate',
     escalateTo: '',
     chatStarters: true,
@@ -221,6 +239,7 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     remember: true,
     pastSessions: true,
     dailyTidy: true,
+    chatModelFallback: true,
   },
 };
 
@@ -247,6 +266,10 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
   const d = SPECIAL_AGENTS_DEFAULTS;
   const h = (raw && typeof raw === 'object' && raw.historian) || {};
   const m = (raw && typeof raw === 'object' && raw.muse) || {};
+  const minutes=clampInt(m.heartbeatMinutes ?? (typeof m.heartbeatHours==='number' ? Math.round(m.heartbeatHours*60) : undefined),d.muse.heartbeatMinutes,0,10080);
+  const fixed=minutes || clampInt(m.heartbeatFixedMinutes,120,1,10080);
+  const heartbeatMode=!minutes||m.heartbeatMode==='off'?'off':m.heartbeatMode==='cloud'?'cloud':'fixed';
+  const cacheMode=m.cacheMode==='cloud'?'cloud':m.cacheMode==='manual'||(m.cacheMode==null&&m.cacheKeepalive===true)?'manual':'off';
   const k = (raw && typeof raw === 'object' && raw.memory && typeof raw.memory === 'object' && raw.memory) || {};
   // memory 段缺失(还没迁移 / 旧引擎写的配置)→ 各项跟随旧的 historian 段;mode / prompt 留在 historian 段里原样透传、引擎不再读。
   const histOn = asBool(h.enabled, d.historian.enabled);
@@ -280,10 +303,12 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
         : d.muse.allowedFolders,
       // 未知值一律回落 ask(最保守档):旧引擎写的配置 / 手改错字都不会意外放开权限。
       mode: (MUSE_MODES as readonly string[]).includes(m.mode) ? m.mode : d.muse.mode,
-      heartbeatMinutes: clampInt(
-        m.heartbeatMinutes ?? (typeof m.heartbeatHours === 'number' && Number.isFinite(m.heartbeatHours) ? Math.round(m.heartbeatHours * 60) : undefined),
-        d.muse.heartbeatMinutes, 0, 10080,
-      ),
+      heartbeatMode, heartbeatMinutes:heartbeatMode==='off'?0:fixed,
+      ...(heartbeatMode==='off'&&{heartbeatFixedMinutes:fixed}),
+      ...(heartbeatMode==='cloud'&&typeof m.heartbeatOwner==='string'&&{heartbeatOwner:m.heartbeatOwner}),
+      ...(m.heartbeatFirstRun===true&&{heartbeatFirstRun:true}),
+      cacheMode, cacheKeepalive:cacheMode==='manual',
+      cacheKeepaliveMinutes: clampInt(m.cacheKeepaliveMinutes, d.muse.cacheKeepaliveMinutes, 1, 10080),
       notify: m.notify === 'digest' ? 'digest' : d.muse.notify,
       escalateTo: asStr(m.escalateTo, d.muse.escalateTo).trim().slice(0, 64),
       chatStarters: asBool(m.chatStarters, d.muse.chatStarters),
@@ -303,6 +328,7 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
       remember: asBool(k.remember, d.memory.remember),
       pastSessions: asBool(k.pastSessions, d.memory.pastSessions),
       dailyTidy: asBool(k.dailyTidy, d.memory.dailyTidy),
+      chatModelFallback: asBool(k.chatModelFallback, d.memory.chatModelFallback),
     },
   };
 }
@@ -358,6 +384,7 @@ export function legacyMusePrompt(): string {
   }
 }
 
+/** 用户自己的设置(不含后台下发的那一层)。写回、比较改动用它;决定卜算子何时跑、用哪个模型用 effectiveMuse.ts 的 effectiveMuseConfig。 */
 export function loadSpecialAgentsConfig(): SpecialAgentsConfig {
   return specialAgentsFrom(getRawSection('specialAgents'));
 }
@@ -370,16 +397,52 @@ function specialAgentsFrom(sec: unknown): SpecialAgentsConfig {
   }
 }
 
+function patchMuse(cur:MuseConfig,patch:Partial<MuseConfig>) {
+  const {heartbeatFirstRun:_first,heartbeatOwner:_owner,...safe}=patch;
+  const m={...cur,...safe};
+  const legacy=(patch as any).heartbeatHours;
+  if(patch.heartbeatMode!==undefined||patch.heartbeatMinutes!==undefined||legacy!==undefined){
+    if(patch.heartbeatMode!==undefined&&!['cloud','off','fixed'].includes(patch.heartbeatMode))throw new Error('invalid heartbeat mode');
+    const n=patch.heartbeatMinutes??(typeof legacy==='number'?Math.round(legacy*60):undefined);
+    if(n!=null&&(!Number.isInteger(n)||n<0||n>10080))throw new Error('invalid heartbeat minutes');
+    m.heartbeatFirstRun=false;
+    m.heartbeatMode=n===0?'off':patch.heartbeatMode??'fixed';
+    m.heartbeatMinutes=n||cur.heartbeatMinutes||cur.heartbeatFixedMinutes||120;
+    if(m.heartbeatMode==='cloud') {
+      const owner=deps().brain.amadeus?.accountNamespace?.();
+      if(!owner || !/^[a-f0-9]{64}$/.test(owner))throw new Error('heartbeat_account_required');
+      m.heartbeatOwner=owner;
+    }
+  }
+  if(patch.cacheMode!==undefined||patch.cacheKeepalive!==undefined||patch.cacheKeepaliveMinutes!==undefined)m.heartbeatFirstRun=false;
+  if(patch.cacheMode!==undefined&&!['cloud','off','manual'].includes(patch.cacheMode))throw new Error('invalid cache mode');
+  if(!patch.cacheMode && patch.cacheKeepalive!==undefined)m.cacheMode=patch.cacheKeepalive?'manual':'off';
+  if(!patch.cacheMode && patch.cacheKeepaliveMinutes!==undefined && m.cacheMode==='cloud')m.cacheMode=cur.cacheKeepalive?'manual':'off';
+  // The first-run choice belongs to the user's own heartbeat and waits until that is theirs again.
+  if(cur.heartbeatFirstRun!==undefined&&managedFields().includes('heartbeat'))m.heartbeatFirstRun=cur.heartbeatFirstRun;
+  return m;
+}
+
 /** 深合并 patch（historian/muse 各自浅合并）后归一化并落 config.json 的 specialAgents 段；返回归一化全量。 */
 export function saveSpecialAgentsConfig(patch: SpecialAgentsPatch): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => { // 锁内读改写
     const cur = specialAgentsFrom(sec);
-    return normalizeConfig({
+    const next = normalizeConfig({
       historian: { ...cur.historian, ...(patch.historian || {}) },
-      muse: { ...cur.muse, ...(patch.muse || {}) },
+      muse: patchMuse(cur.muse,patch.muse || {}),
       memory: { ...cur.memory, ...mirrorLegacyHistorian(patch.historian), ...(patch.memory || {}) },
     });
+    if (patch.muse) assertManagedUnchanged(cur.muse, next.muse);
+    return next;
   })!;
+}
+
+/** 「额度用完时，改用对话的模型」此刻开着没有。config.json 在却读不出来 = 不知道用户关没关 → 按关(会花对话模型的额度,宁可少跑)。 */
+export function chatModelFallbackOn(): boolean {
+  try {
+    if (configExists() && loadRawConfig() === null) return false;
+    return loadSpecialAgentsConfig().memory.chatModelFallback;
+  } catch { return false; }
 }
 
 /** 补记 / 摘要 / 起标题用的模型:卜算子那一格(跟随时 = 后台模型)。没有可用模型 → ''。 */
@@ -389,12 +452,32 @@ export async function memoryUpkeepModelId(): Promise<string> {
   return resolveBackgroundModelId(explicit).catch(() => '');
 }
 
-/** 在配置锁里按当前值算出 Muse 的改动:用户点卡要往列表里加一项,读改写不能隔着锁。 */
+/** 在配置锁里按当前值算出 Muse 的改动:用户点卡要往列表里加一项,读改写不能隔着锁。改动里有后台受控的字段就抛 MuseControlled、不写。 */
 export function updateMuseConfig(fn: (cur: MuseConfig) => Partial<MuseConfig>): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => {
     const cur = specialAgentsFrom(sec);
-    return normalizeConfig({ ...cur, muse: { ...cur.muse, ...fn(cur.muse) } });
+    const patch = fn(cur.muse);
+    assertUnmanaged(patch);
+    return normalizeConfig({ ...cur, muse: patchMuse(cur.muse,patch) });
   })!;
+}
+
+// Retire eligibility once, including an offline first start. Recheck the marker under the config lock.
+export function completeFirstHeartbeat(owner?:string) {
+  const managed=managedFields();
+  updateConfigFile(raw=>{
+    const m=raw?.specialAgents?.muse;
+    if(!m?.heartbeatFirstRun||managed.includes('heartbeat'))return undefined;
+    const next={...m};
+    delete next.heartbeatFirstRun;
+    if(owner && m.enabled && m.heartbeatMinutes>0 && m.heartbeatMode==='fixed' &&
+       owner===deps().brain.amadeus?.accountNamespace?.()){
+      next.heartbeatMode='cloud';
+      next.heartbeatOwner=owner;
+      if(!managed.includes('cache')&&m.cacheMode==='off'&&!m.cacheKeepalive)next.cacheMode='cloud';
+    }
+    return {...raw,specialAgents:{...raw!.specialAgents,muse:next}};
+  });
 }
 
 const ENABLE_BY_DEFAULT_MIGRATION = 1;
@@ -453,6 +536,8 @@ export function applySpecialAgentEnableMigration(): SpecialAgentsConfig {
           ...(memory !== undefined ? { memory } : {}),
           muse: {
             ...sec.muse,
+            ...(raw===undefined && marker===undefined && !existsSync(specialAgentsConfigFile()) &&
+              { heartbeatFirstRun:true }),
             ...(needEnable ? { enabled: true } : {}),
             ...(needBudget && Number(sec.muse?.maxTokensPerWindow) === LEGACY_MUSE_TOKEN_BUDGET ? { maxTokensPerWindow: SPECIAL_AGENTS_DEFAULTS.muse.maxTokensPerWindow } : {}),
           },
@@ -524,12 +609,15 @@ async function backgroundCatalog(): Promise<BgSlots> {
 }
 
 export async function resolveBackgroundModelId(explicit: string): Promise<string> {
-  const local = String((getRawSection('models') as any)?.background || '').trim();
-  const picks = [() => explicit, () => local, async () => (await backgroundCatalog()).bg, async () => (await backgroundCatalog()).def];
+  // 后台下发了「用云端后台模型」:本机选的两格都不看,云端也没有就没有,不回落到 profile 默认
+  const managed = explicit === CLOUD_BACKGROUND_MODEL;
+  const local = managed ? '' : String((getRawSection('models') as any)?.background || '').trim();
+  const picks = [() => (managed ? '' : explicit), () => local, async () => (await backgroundCatalog()).bg, async () => (await backgroundCatalog()).def];
   for (const pick of picks) {
     const id = await pick();
     if (!id) continue;
-    if (deps().brain.models?.hasDirectModel?.(id)) return id;
+    // 同名直连会抢在托管模型前面；受控时宁可不跑，也不用到用户自己的密钥上
+    if (deps().brain.models?.hasDirectModel?.(id)) return managed ? '' : id;
     const { enabled } = await backgroundCatalog();
     if (!enabled || enabled.has(id)) return id;
     if (!staleWarned.has(id)) {
@@ -537,7 +625,7 @@ export async function resolveBackgroundModelId(explicit: string): Promise<string
       console.warn(`[specialAgents] 后台模型 ${id} 已被停用或下架,回落下一档`);
     }
   }
-  return deps().profile.defaultModelId || '';
+  return managed ? '' : deps().profile.defaultModelId || '';
 }
 
 export function __resetBackgroundSlotCacheForTests(): void {

@@ -42,6 +42,7 @@ internal data class MenuItemSpec(
     val children: List<MenuSectionSpec>, val trailing: MenuTrailingSpec?,
     /** Search field on the nested page this item opens (only with children). */
     val search: SearchSpec? = null,
+    val searchText: String = "",
 )
 /**
  * `footer`: muted note rendered under the section's rows.
@@ -230,6 +231,7 @@ private class MenuParser {
             id = id,
             label = NativeJson.str(o, "label"),
             detail = NativeJson.optStr(o, "detail", 1024),
+            searchText = NativeJson.optStr(o, "searchText", 1024),
             icon = o.optJSONObject("icon")?.let(NativeJson::icon),
             checked = NativeJson.optBool(o, "checked"),
             danger = NativeJson.optBool(o, "danger"),

@@ -1,0 +1,13 @@
+{
+  "cases": [
+    {
+      "name": "Archiving a book counts it",
+      "steps": [
+        { "command": "add-book", "args": { "title": "Sample book" } },
+        { "command": "archive" },
+        { "command": "reading-list-tally-count" }
+      ],
+      "expect": { "equals": 1 }
+    }
+  ]
+}

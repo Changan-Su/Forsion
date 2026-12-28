@@ -138,7 +138,8 @@ async function run() {
     console.log('PASS portrait / memory tabs, dark screenshot')
 
     // ── 对话里共识那份的更新卡:「查看说明」跳到「我」并高亮那条;「修改」打开编辑框;「撤销」打真引擎 ──
-    const chat = async () => { await win.locator('[data-ribbon-id="space:tangu"], [data-id="space:tangu"]').first().click(); await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Human profile chat' }).first().click() }
+    const { openAgents, openTanguChats } = require('./lib/uiux-electron.cjs')
+    const chat = async () => { await openTanguChats(win); await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Human profile chat' }).first().click() }
     await chat()
     const card = win.locator(`[data-human-update="${receipt.id}"]`)
     await card.waitFor()
@@ -184,14 +185,14 @@ async function run() {
     console.log('PASS request card sits in the deck; card-level undo hits the real engine, leaves the deck, stream says undone')
 
     // ── 跳转令牌是一次性的:重载后还在「我」,但不再自动展开修改记录 ──
-    await win.locator('[data-ribbon-id="space:agents"], [data-id="space:agents"]').first().click()
+    await openAgents(win)
     await page.waitFor()
     await win.reload()
     await page.waitFor(); await shared.locator('h3').waitFor()
     assert.equal(await shared.locator('.human-history').count(), 0, 'The jump does not replay after reload')
     // ── Agent 那边:点 Agent 行回到 TA 的详情、「我」不再选中;「协作」标签底下指路回「我」 ──
     await win.locator('.agents-roster-item').filter({ hasText: 'Xyra' }).click()
-    const profile = win.locator('[data-agent-profile="xyra"]')
+    const profile = win.locator('[data-agents-space] [data-agent-profile="xyra"]')
     await profile.waitFor()
     assert.equal(await meRow.getAttribute('aria-pressed'), 'false')
     await profile.getByRole('tab', { name: '协作', exact: true }).click()

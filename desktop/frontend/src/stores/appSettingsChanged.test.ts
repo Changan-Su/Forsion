@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRunEvent } from '../types'
-import { useApp } from './appStore'
+import { reloadDesktopConfig, useApp } from './appStore'
 import '../tangu/store/standalone' // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
 
 const g = globalThis as any
@@ -43,6 +43,30 @@ describe('app_settings_changed', () => {
     expect(s.defaultWsDir).toBe('/new/ws')
     expect(s.homeDir).toBe('/home/u')
     expect(s.cfg).toEqual({ ...LOCAL_CFG, modelId: 'new-default', visionModelId: 'new-vision', visionMode: 'always' })
+  })
+
+  it('桌面设置可固定生图模型，也可清空以恢复云端默认', async () => {
+    for (const imageModelId of ['new-image', '']) {
+      g.window = { tangu: { getConfig: async () => ({ ...LOCAL_CFG, imageModelId }) } }
+      reloadDesktopConfig('desktop')
+      await flush()
+      expect(useApp.getState().cfg).toEqual({ ...LOCAL_CFG, imageModelId })
+    }
+  })
+
+  it('Agent 重读先完成时仍应用桌面刚清空的生图选择', async () => {
+    let release!: () => void
+    const getConfig = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(LOCAL_CFG) }))
+      .mockResolvedValueOnce({ ...LOCAL_CFG, imageModelId: '' })
+    g.window = { tangu: { getConfig } }
+    reloadDesktopConfig('desktop')
+    emit({ section: 'tts', fields: ['voice'] })
+    await flush()
+    expect(useApp.getState().cfg.imageModelId).toBe('')
+    release()
+    await flush()
+    expect(useApp.getState().cfg.imageModelId).toBe('')
   })
 
   it('连改两次、先发的读取后到:以最后发起的那次为准(旧值不许盖回新值)', async () => {

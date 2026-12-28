@@ -1,9 +1,9 @@
 /** 任务卡(```forsion-task)的渲染 + 落点按钮 —— 聊天(EditorialMessage)与收件箱(InboxBody)共用这一份。
  *  卡片本身什么也不做,点了才经 onTask 发消息 / 建 Muse 日程;做成了定格成「已…」(失败保留按钮)。
  *  任务书默认折叠但**必须可展开**:点下去发出的是任务书而不是标题,不能让用户看不见自己在同意什么。 */
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { create } from 'zustand'
-import { Activity, ArrowDown, Calendar, Check, ClipboardList, ChevronDown, ChevronRight, Clock, FileText, Globe, MessageCircle, MessageSquarePlus, Play, Quote, Sparkles, X, Zap } from 'lucide-react'
+import { Activity, ArrowDown, Calendar, Check, ClipboardList, ChevronDown, ChevronRight, Clock, FileText, Globe, MessageCircle, Quote, X, Zap } from 'lucide-react'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { getMuseTodo } from '../../services/backendService'
@@ -11,6 +11,7 @@ import { homeTarget } from '../../services/engine/targets'
 import type { MuseTodoEvidence, MuseTodoEvidenceKind, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { splitSuggestions, type TaskCard } from './suggest'
 import { ChildSessionsBlock, ModelChip } from './ChildSessions'
+import { CardTop, ChoiceDeck, ChoiceRows, type Choice } from '../../components/ChoiceRows'
 import { markTaskHandled, refreshCardMarks, taskDoneKey, taskHandled, useTaskHandledVersion, TASK_CARD_TTL_MS, type TaskLanding } from './pendingTasks'
 import './chat2.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -130,7 +131,7 @@ function EvidenceList({ items }: { items: MuseTodoEvidence[] }) {
   )
 }
 
-function doneTextOf(done: TaskLanding | undefined, c: TaskCard): string {
+export function doneTextOf(done: TaskLanding | undefined, c: TaskCard): string {
   return done === 'here' ? 'chat.task.doneHere' : done === 'new' || done === 'child' ? 'chat.task.doneNew' : done === 'muse' ? (c.todo ? 'chat.task.doneMuseDo' : 'chat.task.doneMuse') : 'chat.task.doneIgnore'
 }
 
@@ -191,6 +192,11 @@ export function TaskTraces({ tasks, ownerId, sessionId, createdAt, onJump, todoS
   return rows.length ? <div className="t2-tasks t2-tasks--trace">{rows}</div> : null
 }
 
+/** 任务卡顶行「为什么问你」那半句:先问卡 = 等你选;有写卡时间 = 7 天内有效。 */
+export function taskCardWhy(c: TaskCard, createdAt: number | undefined, t: (k: string) => string): string {
+  return c.ask ? t('chat.task.askTag') : createdAt ? t('chat.task.valid') : ''
+}
+
 export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, onTodoRetry, sessionId, createdAt }: {
   tasks: TaskCard[]
   /** 卡片归属(消息 id):定格记录按它 + 卡序 + 内容哈希索引。 */
@@ -209,6 +215,7 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
   onTodoRetry?: () => void
 }) {
   const { t } = useI18n()
+  const deck = useContext(ChoiceDeck)
   // 任务卡各自一次性:做成了才定格成「已…」(失败保留按钮),busy 期间按钮禁用 —— 防双击把同一任务书发两遍 / 建两条日程。
   const [taskDone, setTaskDone] = useState<Record<string, TaskLanding>>({})
   const [taskBusy, setTaskBusy] = useState<string | null>(null)
@@ -266,27 +273,27 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
           setTaskBusy((b) => (b === key ? null : b))
           if (ok) { markTaskHandled(doneKey, landing, child, sessionId); setTaskDone((p) => ({ ...p, [key]: landing })) }
         }
-        const btn = (landing: TaskLanding, icon: React.ReactNode, label: string, primary = false): React.ReactNode => (
-          <button key={landing} className={primary ? 'primary' : ''} disabled={busy} onClick={() => void pick(landing)}>{icon} {label}</button>
-        )
+        // 审批与选择卡观感 A(12-19):落点是编号行(点一行就生效,数字键直达),主次靠排在第一行,不再有实心键
+        const btn = (landing: TaskLanding, label: string): Choice => ({ id: landing, label, onPick: () => void pick(landing), attrs: { 'data-task-landing': landing } })
         // Muse 当主按钮:追踪卡(track),以及 Muse 自己提的 TODO 卡(todo:「交给 Muse 执行」= 批准它去做,见 taskLanding)。
         const musePrimary = !!(c.track || c.todo) && museOk
         // 聊天里能开子会话:主按钮「开个子会话」(做完送回这里),其次「在这里做」;开不了(收件箱 / 子会话里 / 没有本机引擎):
         // 照旧「在这里做」+「新会话执行」(收件箱主按钮顺延给后者)。先问卡(ask)只有「新会话 / 在这里做」。
         // Muse 私聊里它提的待办(todo 卡,10-18 方案 B)按收件箱那张的落点:交给 Muse 执行 / 在此执行 / 新会话执行 / 忽略,不开子会话。
         const canChild = !noHere && !!sessionId && museOk && !isChild && !c.todo
-        const child = canChild ? btn('child', <MessageSquarePlus size={12} />, t(c.ask ? 'chat.task.askNew' : 'chat.task.child'), c.ask || !musePrimary) : null
-        const here = noHere ? null : btn('here', <Play size={12} />, t('chat.task.here'), !c.ask && !canChild && !musePrimary)
-        const fresh = canChild ? null : btn('new', <MessageSquarePlus size={12} />, t(c.ask ? 'chat.task.askNew' : 'chat.task.new'), c.ask || (noHere && !musePrimary))
-        const muse = museOk && !c.ask ? btn('muse', <Sparkles size={12} />, t(c.todo ? 'chat.task.museDo' : 'chat.task.muse'), musePrimary) : null
+        const child = canChild ? btn('child', t(c.ask ? 'chat.task.askNew' : 'chat.task.child')) : null
+        const here = noHere ? null : btn('here', t('chat.task.here'))
+        const fresh = canChild ? null : btn('new', t(c.ask ? 'chat.task.askNew' : 'chat.task.new'))
+        const muse = museOk && !c.ask ? btn('muse', t(c.todo ? 'chat.task.museDo' : 'chat.task.muse')) : null
         const doneText = doneTextOf(done, c)
         return (
           <div key={key} className={`t2-taskcard${done || locked || gone ? ' done' : ''}${busy ? ' busy' : ''}`} data-task-state={gone || done || (c.ask ? 'ask' : 'open')}>
-            <div className="t2-taskcard-head">
-              <ClipboardList size={13} /> <b>{c.title}</b>
+            {/* 卡顶「任务卡 · 等你选 / 7 天内有效」:卡片堆里由托盘画(taskCardWhy),卡片堆外卡自己画 */}
+            {!deck.inDeck && <CardTop kind={t('deck.kind.task')} why={!done && !gone && !locked ? taskCardWhy(c, createdAt, t) : ''} />}
+            <div className="t2-taskcard-head cr-q">
+              <b>{c.title}</b>
               {c.model && <ModelChip model={c.model} />}
               {c.track && <span className="t2-taskcard-tag">{t('chat.task.trackTag')}</span>}
-              {!done && !gone && !locked && (c.ask || createdAt) ? <span className="t2-taskcard-expire">{t(c.ask ? 'chat.task.askTag' : 'chat.task.valid')}</span> : null}
             </div>
             {c.tldr && <div className="t2-taskcard-tldr">{c.tldr}</div>}
             {evidence?.length ? (
@@ -315,10 +322,14 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
                 // 没有执行入口(画布视图)就不摆按钮:摆了点下去什么也不做(只读的卡,要处理回对话里)
                 : !onTask ? null : (
                 <>
-                <div className="t2-taskcard-actions">
-                  {c.ask ? [child ?? fresh, here] : musePrimary ? [muse, child, here, fresh] : [child, here, fresh, muse]}
-                  {!c.ask && btn('ignore', <X size={12} />, t('chat.task.ignore'))}
-                </div>
+                <ChoiceRows
+                  className="t2-taskcard-choices"
+                  busy={busy}
+                  choices={[
+                    ...(c.ask ? [child ?? fresh, here] : musePrimary ? [muse, child, here, fresh] : [child, here, fresh, muse]),
+                    ...(c.ask ? [] : [btn('ignore', t('chat.task.ignore'))]),
+                  ].filter((x): x is Choice => !!x)}
+                />
                 {c.ask && <div className="t2-taskcard-note">{t('chat.task.askNote')}</div>}
                 </>
               )}

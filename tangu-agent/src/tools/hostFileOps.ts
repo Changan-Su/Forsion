@@ -103,6 +103,115 @@ async function destinationFor(from: string, to: string): Promise<string> {
   return to;
 }
 
+export const copyStrings = {
+  'copy.identityDetached': {
+    zh: '已复制文件，未沿用原目录的同步标识。',
+    en: 'Files copied without the original folder’s sync ID.',
+  },
+} as const;
+
+const identityName = '.forsion-sync-id.json';
+// Match ensureContentId's exact bytes, including key order and trailing newline.
+const identitySize = Buffer.byteLength(JSON.stringify({ version: 1, id: '0'.repeat(36) }) + '\n');
+const identityBytes = /^\{"version":1,"id":"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"\}\n$/;
+const reserved = (p: string) => path.basename(p).replace(/[. ]+$/, '').toLowerCase() === identityName;
+
+async function copyTarget(p: string): Promise<string> {
+  try { await fs.lstat(p); }
+  catch (e: any) {
+    if (e.code !== 'ENOENT' || path.dirname(p) === p) throw e;
+    return path.join(await copyTarget(path.dirname(p)), path.basename(p));
+  }
+  return fs.realpath(p); // A dangling link or unreadable parent is not a missing path.
+}
+
+function underVault(p: string, root: string): boolean {
+  const rel = path.relative(root, p);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+async function verifyIdentity(ctx: ToolContext, src: string, root?: string) {
+  const fail = () => new Error('Cannot confirm folder identity. Keep the original and review the reserved file before copying.');
+  if (!root || path.basename(src) !== identityName || !checkReadPath(src, ctx).ok ||
+      !underVault(await fs.realpath(src), root)) throw fail();
+  const st = await fs.lstat(src);
+  if (!st.isFile() || st.nlink !== 1 || st.size !== identitySize) throw fail();
+  const handle = await fs.open(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const current = await handle.stat();
+    if (!current.isFile() || current.size !== identitySize || current.dev !== st.dev || current.ino !== st.ino || current.nlink !== 1 ||
+        !identityBytes.test(await handle.readFile('utf8'))) throw fail();
+  } finally { await handle.close(); }
+}
+
+async function rejectExistingIdentity(dst: string) {
+  try { await fs.lstat(path.join(dst, identityName)); }
+  catch (e: any) {
+    if (e.code === 'ENOENT') return;
+    throw e;
+  }
+  throw new Error('Destination already has a folder identity. Pick a new destination.');
+}
+
+// Walk only readable entries. Check once before writing, then again at the actual copy.
+// Reserve each directory and file exclusively: fs.cp can merge a concurrently created tree.
+async function copyVaultTree(ctx: ToolContext, from: string, to: string, target: string, root: string | undefined, existing: boolean) {
+  const source = await fs.realpath(from);
+  const localSource = root && underVault(source, root) ? root : undefined;
+  let identities = 0, protectedFiles = 0;
+  async function walk(src: string, dst: string, writing: boolean): Promise<void> {
+    ctx.signal?.throwIfAborted();
+    if (src !== from && reserved(src)) {
+      if (existing) throw new Error('Cannot merge a folder with identity markers. Pick a new destination.');
+      await verifyIdentity(ctx, src, localSource);
+      if (writing) identities++;
+      return;
+    }
+    if (!checkReadPath(src, ctx).ok) {
+      if (src === from) throw new Error('Source access changed.');
+      if (writing) protectedFiles++;
+      return;
+    }
+    const denied = guardWrite(ctx, dst);
+    if (denied) throw new Error(denied);
+    if (existing && (reserved(dst) || await copyTarget(dst) !== path.join(target, path.relative(to, dst))))
+      throw new Error('Cannot merge across a link or identity marker.');
+    const st = await fs.lstat(src);
+    if (existing && st.isDirectory()) await rejectExistingIdentity(dst);
+    if (writing) {
+      const expected = path.join(target, path.relative(to, dst));
+      if (await copyTarget(dst) !== expected || await fs.realpath(path.dirname(dst)) !== path.dirname(expected))
+        throw new Error('Copy destination changed.');
+      if (st.isSymbolicLink()) {
+        if (src === from) throw new Error('Copy source changed.');
+        await fs.symlink(await fs.readlink(src), dst);
+        return;
+      }
+      if (await fs.realpath(src) !== path.join(source, path.relative(from, src))) throw new Error('Copy source changed.');
+      if (st.isDirectory()) await fs.mkdir(dst);
+      else {
+        if (!st.isFile()) throw new Error('Unsupported source file.');
+        await fs.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
+        await fs.utimes(dst, st.atime, st.mtime);
+      }
+    }
+    if (st.isDirectory()) {
+      if (writing) await rejectExistingIdentity(dst);
+      for (const name of await fs.readdir(src)) await walk(path.join(src, name), path.join(dst, name), writing);
+      if (writing) {
+        // A concurrent sync or copy can populate a newly reserved folder while we walk it.
+        await rejectExistingIdentity(dst);
+        await fs.chmod(dst, st.mode & 0o777);
+      }
+    }
+  }
+  await walk(from, to, false);
+  if (!root || existing) return null;
+  await fs.mkdir(path.dirname(to), { recursive: true });
+  await walk(from, to, true);
+  return { identities, protectedFiles };
+}
+
 const pathParam = (what: string) => ({ type: 'string', description: `${what} (relative to the current working directory, or absolute)` });
 
 function refusedUnderSandbox(ctx: ToolContext): string | null {
@@ -208,23 +317,55 @@ export const HOST_FILE_OP_TOOLS: Record<string, FileOpTool> = {
       const why = guardWrite(ctx, to); if (why) return `Error: ${why}`;
       const existing = await statOrNull(to);
       if (existing && args.overwrite !== true) return `Error: ${shown(ctx, to)} already exists. Pass overwrite: true to replace it, or pick another name.`;
-      let skipped = 0;
+      let skipped = 0, identities = 0;
+      let guarded = false;
       try {
-        await fs.mkdir(path.dirname(to), { recursive: true });
-        await fs.cp(from, to, {
-          recursive: true,
-          force: args.overwrite === true,
-          errorOnExist: args.overwrite !== true,
-          preserveTimestamps: true,
-          verbatimSymlinks: true,
-          // A symlink inside the folder can point at a credential file; never copy one, whatever its name here.
-          filter: (src) => { const hit = !!credentialReadTarget(src) || !!standInReadDenied(dom, src); if (hit) skipped++; return !hit; },
-        });
+        const vault = ctx.amadeusVault;
+        const root = vault?.kind === 'local' && path.isAbsolute(vault.root)
+          ? await fs.realpath(vault.root).catch(() => undefined) : undefined;
+        const target = await copyTarget(to);
+        if (st.isDirectory() && underVault(target, await fs.realpath(from))) return 'Error: cannot copy a folder into itself';
+        if (!root || underVault(target, root)) {
+          if (reserved(to) || reserved(target)) return 'Error: reserved folder identity destination. Pick another name.';
+          if (st.isDirectory()) {
+            guarded = true;
+            const result = await copyVaultTree(ctx, from, to, target, root, !!existing);
+            guarded = !!result;
+            identities = result?.identities ?? 0;
+            skipped = result?.protectedFiles ?? 0;
+          }
+        }
+        if (!guarded) {
+          await fs.mkdir(path.dirname(to), { recursive: true });
+          await fs.cp(from, to, {
+            recursive: true,
+            force: args.overwrite === true,
+            errorOnExist: args.overwrite !== true,
+            preserveTimestamps: true,
+            verbatimSymlinks: true,
+            // A symlink inside the folder can point at a credential file; never copy one, whatever its name here.
+            filter: async (src, dst) => {
+              if (st.isDirectory()) {
+                const expected = path.join(target, path.relative(to, dst));
+                if (await copyTarget(dst) !== expected) throw new Error('Destination changed. Copy may be incomplete.');
+                if (!root || underVault(expected, root)) {
+                  if (reserved(src)) throw new Error('Unknown folder identity. Copy may be incomplete.');
+                  if (existing && (await fs.lstat(src)).isDirectory()) await rejectExistingIdentity(dst);
+                }
+              }
+              const hit = !!credentialReadTarget(src) || !!standInReadDenied(dom, src);
+              if (hit) skipped++;
+              return !hit;
+            },
+          });
+        }
       } catch (e: any) {
-        return `Error: ${e?.message || e}`;
+        return `Error: ${e?.message || e}${guarded ? ' Copy stopped. Check for partial files before retrying.' : ''}`;
       }
       forgetRead(ctx, to);
-      return `Copied ${shown(ctx, from)} → ${shown(ctx, to)}${st.isDirectory() ? ' (folder)' : ''}${skipped ? `; skipped ${skipped} protected credential file(s)` : ''}.`;
+      const protectedNote = skipped ? `; skipped ${skipped} protected credential file(s)` : '';
+      const identityNote = identities ? `; skipped ${identities} folder identity marker(s). ${copyStrings['copy.identityDetached'].en}` : '.';
+      return `Copied ${shown(ctx, from)} → ${shown(ctx, to)}${st.isDirectory() ? ' (folder)' : ''}${protectedNote}${identityNote}`;
     }),
   },
 

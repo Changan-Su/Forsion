@@ -1,0 +1,110 @@
+/* 聊天里的多维表卡(DbCard / DbCompact)。卡身固定高:切视图、读出来之前之后,下面的文字都不动。尺寸走 --ui-* 字号,颜色只走 token。 */
+.dbc { --dbc-face: 174px; position: relative; min-width: 0; color: var(--text); font-size: var(--ui-font-body, 13px); overflow-wrap: normal; }
+.dbc[data-narrow] { --dbc-face: 220px; }
+.dbc button { font: inherit; }
+.plugin-tool-card-body.inline:has(> [data-host-mount] > .dbc) { padding-top: 7px; }
+
+.dbc-head { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; }
+.dbc-head > svg { flex: none; color: var(--text-muted); }
+.dbc-head > b { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbc-cond { flex: 0 1 auto; min-width: 0; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbc-live { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-caption, 11px); }
+.dbc-live > i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+/* 页签 + 三个去处:永远一行,放不下由 planTabs 收进「⋯」 */
+.dbc-bar { position: relative; box-sizing: border-box; min-height: 26px; display: flex; align-items: center; gap: 2px; margin: 2px -8px 4px; min-width: 0; }
+.dbc-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.dbc .dbc-tab { position: relative; flex: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 180px; padding: 0 8px; border: 0; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast, .15s) var(--ease-calm, ease), color var(--duration-fast, .15s) var(--ease-calm, ease); }
+.dbc-tab > svg { flex: none; }
+.dbc-tab > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dbc .dbc-tab:hover, .dbc .dbc-tab[data-open] { background: var(--overlay-light, rgba(127, 127, 127, .08)); color: var(--text); }
+.dbc .dbc-tab[aria-selected='true'] { background: var(--overlay-medium, rgba(127, 127, 127, .14)); color: var(--text); }
+.dbc-bar.plugin-tool-card .wgt-meta { flex: none; flex-wrap: nowrap; margin: 0 0 0 auto; padding: 0; }
+.dbc-bar.plugin-tool-card .wgt-meta .wgt-acts { flex-wrap: nowrap; gap: 2px; }
+.dbc-probe { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; display: flex; gap: 2px; width: max-content; pointer-events: none; }
+/* 手机:看上去 32,触摸范围上下补到 48 */
+.dbc[data-phone] .dbc-tab { height: 32px; }
+.dbc[data-phone] .dbc-tab::after { content: ''; position: absolute; inset: -8px 0; min-width: 48px; }
+.dbc[data-phone] .dbc-bar { min-height: 32px; margin-top: 6px; margin-bottom: 8px; }
+
+.dbc-face { height: var(--dbc-face); overflow: hidden; }
+.dbc-swap { height: 100%; animation: dbc-in var(--duration-fast, .15s) var(--ease-calm, ease); }
+@keyframes dbc-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dbc-swap { animation: none; } }
+.dbc-mid { height: 100%; display: grid; place-items: center; text-align: center; color: var(--text-muted); line-height: 1.8; }
+.dbc-mid small { display: block; font-size: var(--ui-font-meta, 12px); opacity: .85; }
+.dbc-mid .dbc-link { display: inline-block; margin: 2px auto 0; }
+.dbc-skel { display: flex; flex-direction: column; gap: 19px; padding-top: 34px; }
+.dbc-skel > i { height: 10px; border-radius: var(--radius-xs, 4px); background: var(--overlay-medium, rgba(127, 127, 127, .14)); }
+
+.dbc-foot { display: flex; align-items: center; gap: 12px; min-height: 26px; margin-top: 8px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); white-space: nowrap; }
+.dbc-foot > .dbc-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dbc-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
+.dbc .dbc-link { position: relative; flex: none; height: 24px; margin: 0 -6px; padding: 0 6px; border: 0; border-radius: var(--radius-xs, 4px); background: transparent; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); cursor: pointer; }
+.dbc .dbc-link:hover, .dbc .dbc-step:hover { background: var(--overlay-light, rgba(127, 127, 127, .08)); color: var(--text); }
+.dbc-range { display: inline-flex; align-items: center; gap: 4px; margin-left: -6px; }
+.dbc .dbc-step { position: relative; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-xs, 4px); background: transparent; color: var(--text-muted); cursor: pointer; }
+.dbc[data-phone] :is(.dbc-link, .dbc-step)::after { content: ''; position: absolute; inset: -12px -6px; }
+.dbc :is(.dbc-tab, .dbc-link, .dbc-step, .dbc-tr, .dbc-line, .dbc-tile):focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+/* 表格:表头 24 + 五行,每行 30 */
+.dbc-table { display: grid; }
+.dbc-tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 14px; align-items: center; height: 30px; margin: 0 -8px; padding: 0 8px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); cursor: pointer; }
+.dbc-tr > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbc-tr.dbc-th { height: 24px; border-top: 0; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); cursor: default; }
+.dbc-tr > [data-kind='number'] { text-align: right; font-variant-numeric: tabular-nums; }
+.dbc-tr:not(.dbc-th) > [data-kind='date'] { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.dbc :is(.dbc-tr:not(.dbc-th), .dbc-line, .dbc-tile):hover { background: var(--overlay-light, rgba(127, 127, 127, .06)); }
+.dbc .amx-db-chip { margin-right: 4px; }
+
+/* 窄:每行两层字,五行 44 */
+.dbc-line { display: flex; align-items: center; gap: 12px; height: 44px; margin: 0 -8px; padding: 0 8px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); cursor: pointer; }
+.dbc-line:first-child { border-top: 0; }
+.dbc-line-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.dbc-line-main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbc-line-main small { color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.dbc-num { flex: none; font-variant-numeric: tabular-nums; }
+
+/* 画廊:露一排 */
+.dbc-gallery { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; height: 100%; padding-top: 4px; }
+.dbc-tile { display: flex; flex-direction: column; min-width: 0; max-width: 220px; border-radius: var(--radius-sm, 8px); background: var(--overlay-light, rgba(127, 127, 127, .06)); overflow: hidden; cursor: pointer; }
+.dbc-cover { flex: 1; min-height: 0; display: block; }
+.dbc-cover > img { width: 100%; height: 100%; margin: 0; object-fit: cover; border-radius: 0; }
+.dbc-tile-title { padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-meta, 12px); }
+
+/* 图表 */
+.dbc-face .amx-db-chartbody[data-compact] { box-sizing: border-box; height: 100%; min-height: 0; padding: 6px 0 0; }
+.dbc-face .dash-bars { overflow: hidden; gap: 11px; }
+.dbc[data-narrow] .dbc-face .dash-bars { gap: 18px; }
+
+/* 看板:每列三张,每张一行标题 + 一格 */
+.dbc-face .amx-db-kanban[data-compact] { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; height: 100%; padding: 0; overflow: hidden; align-items: stretch; }
+.dbc-face [data-compact] .amx-db-lane { box-sizing: border-box; min-width: 0; min-height: 0; padding: 6px; gap: 4px; overflow: hidden; }
+.dbc-face [data-compact] .amx-db-lane-head { min-width: 0; min-height: 22px; }
+.dbc-face [data-compact] .amx-db-lane-cards { gap: 4px; }
+.dbc-face [data-compact] .amx-db-card { box-sizing: border-box; flex: none; flex-direction: row; align-items: center; gap: 6px; height: 32px; padding: 0 8px; }
+.dbc-face [data-compact] .amx-db-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-size: var(--ui-font-meta, 12px); }
+.dbc-face [data-compact] .amx-db-card-prop { flex: none; max-width: 50%; }
+.dbc-face [data-compact] .amx-db-card-key { display: none; }
+.dbc-lane-more { padding: 2px 8px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.dbc[data-narrow] .amx-db-kanban[data-compact] { grid-auto-columns: calc(50% - 4px); overflow-x: auto; scroll-snap-type: x proximity; }
+.dbc[data-narrow] [data-compact] .amx-db-lane { scroll-snap-align: start; }
+.dbc[data-narrow] [data-compact] .amx-db-card { height: 44px; }
+
+/* 日历:两周 */
+.dbc-face .amx-db-cal[data-compact] { height: 100%; padding: 0; }
+.dbc-face [data-compact] .amx-db-cal-grid { box-sizing: border-box; height: 100%; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: 23px repeat(2, minmax(0, 1fr)); border-radius: var(--radius-sm, 8px); overflow: hidden; }
+.dbc-face [data-compact] .amx-db-cal-day { min-height: 0; overflow: hidden; }
+.dbc-day-more { color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-caption, 11px); }
+.dbc-face [data-compact] .amx-db-cal-dayhead { flex: none; height: 19px; }
+.dbc-face [data-compact] .amx-db-ev { flex: none; height: 19px; padding: 0 6px; line-height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 起名 */
+.dbc-name { width: 300px; max-width: calc(100vw - 16px); padding: 14px; z-index: var(--z-menu); font-size: var(--ui-font-body, 13px); }
+.dbc-name > b { font-weight: 600; }
+.dbc-name > input { box-sizing: border-box; width: 100%; height: 30px; margin: 8px 0; padding: 0 10px; border: 0; border-radius: var(--radius-sm, 8px); background: var(--overlay-light, rgba(127, 127, 127, .08)); color: var(--text); font: inherit; }
+.dbc-name > input:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -1px; }
+.dbc-name > p { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); line-height: 1.6; }
+.dbc-name-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+.amx-db-draftnote { flex: none; align-self: center; padding: 1px 8px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light, rgba(127, 127, 127, .08)); color: var(--text-muted); font-size: var(--ui-font-meta, 12px); white-space: nowrap; }

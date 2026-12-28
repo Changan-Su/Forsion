@@ -7,8 +7,10 @@
  * run 接口与 microserver 同契约:POST /agent/runs、SSE GET /agent/runs/:id/events。
  * 终端交互前端见 tui/main.tsx(`tangu`);二者共用 standalone/assemble.ts 的装配。
  */
+import '../core/socketTos.js'; // 排在最前,见该文件
 import express from 'express';
 import { readFileSync, writeSync } from 'node:fs';
+import * as nodeModule from 'node:module';
 import { createTanguModule } from '../index.js';
 import { createNoopBilling } from '../adapters/standalone/noopBilling.js';
 import { createTanguProfile } from '../profiles/index.js';
@@ -19,6 +21,7 @@ import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, 
 import { startMultiAccountServer } from './multiAccount.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { phoneMode } from '../core/phoneMode.js';
+import { createPhoneHumanSync } from './phoneHumanSync.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -27,6 +30,7 @@ import { loadEngines, loadEnginePrefs } from '../engines/config.js';
 import { applySpecialAgentEnableMigration, loadSpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadTanguEnv, configFile } from '../core/tanguHome.js';
 import { startHostChannel } from '../core/hostChannel.js';
+import { bindProviderReload, withProviderSnapshot } from '../seams/runtime.js';
 import { migrateLegacyConfig } from '../core/config.js';
 import { activateAllPlugins } from '../plugins/bootstrap.js';
 import { seedExampleCommand } from '../services/customCommands.js';
@@ -39,6 +43,7 @@ import { amadeusSealRoute } from './amadeusSealRoute.js';
 import { attachRealtimeVoice } from '../services/realtimeVoice.js';
 
 import { printEffectiveConfig } from './diagnostics.js';
+import { createBootTimer } from './bootTimer.js';
 import { announceReady } from './readyLine.js';
 
 /** 引擎版本标识:优先构建注入的 TANGU_WORKER_VERSION(git sha / build id,见 Dockerfile.standalone),
@@ -53,6 +58,11 @@ function engineVersion(): string {
 
 /** 启动走到哪一步了(见 main 里的 exit 监听);listen 回调里置 'ready'。 */
 let bootPhase = 'config';
+const bootTimer = createBootTimer();
+function enterPhase(phase: string): void {
+  bootPhase = phase;
+  bootTimer.enter(phase);
+}
 
 /**
  * 多账号模式(TANGU_MULTI_ACCOUNT=1,真实环境变量):一个进程服务多个账号(standalone/multiAccount.ts)。
@@ -76,8 +86,11 @@ async function mainMultiAccount(): Promise<void> {
 async function main(): Promise<void> {
   if (isMultiAccount()) return mainMultiAccount();
   let shutdownFromHost: (() => void) | undefined;
+  let reloadProviders: (() => boolean) | undefined;
   // 桌面私有 stdin 通道:先消费 env 开关,再加载配置和插件。
-  const hostShutdown = startHostChannel(undefined, undefined, () => shutdownFromHost?.());
+  const hostShutdown = startHostChannel(undefined, undefined, () => shutdownFromHost?.(), () => reloadProviders?.() ?? false);
+  const requireSavedProviders = hostShutdown && process.env.FORSION_REQUIRE_SAVED_PROVIDERS === '1';
+  delete process.env.FORSION_REQUIRE_SAVED_PROVIDERS;
   loadTanguEnv(); // ~/.tangu/.env → process.env(不覆盖真实环境);须先于 parseConfig
   migrateLegacyConfig(); // 首启把散落 legacy 配置收进 ~/.tangu/config.json(旧文件→.bak);幂等,须先于 parseConfig
   const cfg = parseConfig(process.argv.slice(2));
@@ -105,7 +118,7 @@ async function main(): Promise<void> {
   // `tangu login <provider>`(xAI 等 OAuth 直连)的凭证同样接进 registry——与 TUI 对齐,
   // 桌面端 managed 后端登录 provider 后即可用 <providerId>/<model>。
   // 走 oauthProviders 字段(loadProviders 合并时优先级最低,显式配置覆盖订阅登录)。
-  bootPhase = 'oauth-providers';
+  enterPhase('oauth-providers');
   try {
     cfg.oauthProviders = await loadOAuthDirectProviders();
   } catch {
@@ -117,24 +130,29 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  bootPhase = 'sandbox-probe';
+  enterPhase('sandbox-probe');
   const sandboxMode = await resolveSandboxMode(cfg);
-  bootPhase = 'sqlite';
+  enterPhase('sqlite');
   const { host, runBaseSchema, storage } = await setupHost(cfg);
   await runBaseSchema(); // base schema 先于 runMigration(后者对 chat_sessions 做 ALTER)
-  const { brain, providers } = buildBrain(cfg, { managedByDesktop: hostShutdown });
+  const { brain, providers, readProviderBrain } = buildBrain(cfg, { managedByDesktop: hostShutdown, requireSavedProviders });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
-  const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });
-  bootPhase = `mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`; // 唯一全由用户配置决定的启动步骤,点名是哪几个
-  await mcp.start();
+  // 缺省不等连接建好就往下走,第一轮对话取工具表时最多等一秒。TANGU_LISTEN_FIRST=0 则等首批连接都有结果再继续启动。
+  const listenFirst = process.env.TANGU_LISTEN_FIRST !== '0';
+  const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0, firstRunWaitMs: listenFirst ? 1_000 : 0 });
+  enterPhase(`mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`); // 唯一全由用户配置决定的启动步骤,点名是哪几个
+  // start 同步登记用户配置里的名字,之后激活的插件抢不走
+  const mcpStarting = mcp.start();
+  if (listenFirst) mcpStarting.catch((e) => console.warn('[tangu] MCP 启动失败:', e?.message ?? e));
+  else await mcpStarting;
   bindPluginMcp(mcp); // 插件自带的 MCP server(manifest mcpServers)随插件启停加进 / 移出这个 manager
 
   // 外部 agent 引擎(~/.tangu/engines.json + 内置 claude-code):host-only,云端 microserver 不装配。
   const engines = createEngineManager();
 
   // 内置技能首启播种进 ~/.tangu/skills(像 Claude/Codex 落用户家目录,可见可改;已存在跳过,best-effort)。
-  bootPhase = 'seed-skills';
+  enterPhase('seed-skills');
   await seedBuiltinSkills().catch(() => {});
   // 同理播种一条示例自定义命令进 ~/.tangu/commands/(目录已存在就跳过,不覆盖用户的)。
   seedExampleCommand();
@@ -148,14 +166,20 @@ async function main(): Promise<void> {
     mcp,
     engines,
   });
-  bootPhase = 'plugins';
-  const mountPluginRoutes = await activateAllPlugins((id) => { bootPhase = `plugin:${id}`; });
+  if (readProviderBrain) reloadProviders = bindProviderReload(readProviderBrain);
+  enterPhase('plugins');
+  const mountPluginRoutes = await activateAllPlugins((id) => enterPhase(`plugin:${id}`));
   mountPluginRoutes({ userRouter: mod.userRouter, dataRouter: mod.dataRouter, adminRouter: mod.adminRouter });
 
-  bootPhase = 'migration';
+  enterPhase('migration');
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
   mod.startBackgroundTasks();
+  // 插件随包自动化模板:插件都加载完了,把模板升了版的实例跟上一次(用户改过的、参数对不上的不动;规则文件读不出来就不写)。
+  // 手机自带引擎(TANGU_PHONE)不跑:模板只归这台电脑上的桌面引擎管。
+  if (!phoneMode()) void import('../plugins/automationTemplates.js')
+    .then(async (m) => m.syncAllPluginTemplates(await m.defaultTemplateEnv()))
+    .catch((e) => console.warn('[tangu] plugin automation template sync skipped:', e?.message ?? e));
 
   let stopping = false;
   const app = express();
@@ -172,7 +196,7 @@ async function main(): Promise<void> {
   });
   app.use((_req, res, next) => {
     if (stopping) { res.status(503).json({ detail: 'The engine is shutting down' }); return; }
-    next();
+    withProviderSnapshot(next);
   });
   // P1-K2:远程锁定的纵深防御 —— 锁定时远程来源的非只读请求(中止除外)一律 423,与 unitWeb 顶层闸同口径。
   app.use((req, res, next) => remoteLockGuard(req, res, next));
@@ -181,30 +205,40 @@ async function main(): Promise<void> {
   // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
   // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
   const phone = phoneMode();
+  const phoneHuman = phone ? createPhoneHumanSync(cfg) : null;
+  if (phoneHuman) app.put('/agent/phone/human-sync', phoneHuman.setPreference);
   app.get('/health', (_req, res) =>
-    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
+    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown,
+      ...(reloadProviders ? { hostProviderReload: true } : {}), ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
 
-  bootPhase = 'listen';
+  enterPhase('listen');
   const server = app.listen(cfg.port, cfg.host, () => {
-    bootPhase = 'ready';
+    enterPhase('ready');
     const address = server.address();
     const port = address && typeof address === 'object' ? address.port : cfg.port;
     // Embedded hosts use port 0 and IPC readiness, avoiding a probe/listen race.
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version });
     // Hosts without IPC (the Android app under PRoot) take the port from this line, never from the wording below.
     announceReady({ host: cfg.host, port, version });
+    phoneHuman?.ready();
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
+    console.log(`[tangu] 启动耗时 ${bootTimer.summary()}`);
+    // Node writes the compile cache (boot/launch.ts) on a normal exit only, and the desktop may kill the engine instead.
+    // Writing it once the first requests are answered also covers the functions they compiled. No-op without a cache.
+    setTimeout(() => { try { nodeModule.flushCompileCache?.(); } catch { /* costs speed only */ } }, 5_000).unref();
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
       console.log(`[tangu] 直连 provider: ${providers.map((p) => p.providerId).join(', ')}(其余 LLM 走 Forsion 托管面)`);
     }
-    const mcpStatus = mcp.listStatus();
-    if (mcpStatus.length) {
-      console.log(`[tangu] MCP: ${mcpStatus.map((s) => `${s.name}(${s.status},${s.toolCount}工具)`).join(', ')}`);
-    }
+    void mcpStarting.then(() => {
+      const mcpStatus = mcp.listStatus();
+      if (mcpStatus.length) {
+        console.log(`[tangu] MCP: ${mcpStatus.map((s) => `${s.name}(${s.status},${s.toolCount}工具)`).join(', ')}`);
+      }
+    }, () => {});
     const engineList = engines.list();
     if (engineList.length) {
       console.log(`[tangu] 外部引擎: ${engineList.map((e) => `${e.name}(${e.id})`).join(', ')}`);
@@ -226,8 +260,9 @@ async function main(): Promise<void> {
     const drained = drainRunsForExit(3000, intent?.reason ?? 'engine_stop');
     const flush = (explicit || !!intent) && intent?.reason !== 'account_change';
     const work = amadeusWorkLifecycle()?.shutdown(drained, flush);
+    const phoneSync = phoneHuman?.shutdown(intent?.reason !== 'account_change' && process.env.TANGU_PHONE_SYNC_SAFE_SHUTDOWN === '1');
     try { mod.dispose(); } catch { /* ignore */ }
-    void Promise.allSettled([drained, mcp.dispose(), work]).then(() => process.exit(0));
+    void Promise.allSettled([drained, mcp.dispose(), work, phoneSync]).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref?.();
   };
   shutdownFromHost = () => shutdown(true);

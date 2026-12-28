@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 let home: string;
+let dshStatus: 'not-installed' | 'needs-signin' | 'available';
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'tangu-agent-engine-'));
   process.env.TANGU_HOME = home;
+  dshStatus = 'available';
   vi.resetModules();
 });
 afterEach(() => {
@@ -21,9 +23,12 @@ async function configure(hostExec: boolean) {
   const { configureTangu } = await import('../seams/runtime.js');
   const { createTanguProfile } = await import('../profiles/index.js');
   const { createSqliteHost } = await import('../adapters/standalone/sqliteHost.js');
-  const { host } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
+  const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
+  db.exec('CREATE TABLE chat_sessions (id TEXT, agent_config TEXT); CREATE TABLE chat_messages (session_id TEXT, agent_slug TEXT)');
   const profile = createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['read_file'] });
-  configureTangu({ host, profile: hostExec ? profile : { ...profile, capabilities: { ...profile.capabilities, hostExec: false } } } as any);
+  const engines = { list: () => [{ id: 'dsh', status: dshStatus }] };
+  configureTangu({ host, engines, profile: hostExec ? profile : { ...profile, capabilities: { ...profile.capabilities, hostExec: false } } } as any);
+  return db;
 }
 
 describe('engine 字段的读写', { timeout: 60_000 }, () => {
@@ -70,6 +75,19 @@ describe('engine 字段的读写', { timeout: 60_000 }, () => {
 });
 
 describe('自带的 DSH', { timeout: 60_000 }, () => {
+  it('creates the preset only after detecting an installation, even without sign-in', async () => {
+    dshStatus = 'not-installed';
+    await configure(true);
+    const { listAgents } = await import('./agentRegistry.js');
+    expect((await listAgents()).some((a) => a.slug === 'dsh')).toBe(false);
+    expect(existsSync(join(home, 'agents', 'dsh'))).toBe(false);
+    expect(existsSync(join(home, 'agents', '.seeded-dsh-v1'))).toBe(false);
+
+    dshStatus = 'needs-signin';
+    const rosters = await Promise.all([listAgents(), listAgents()]);
+    for (const roster of rosters) expect(roster.filter((a) => a.slug === 'dsh')).toHaveLength(1);
+  });
+
   it('本机播种一次:跑在 DSH 上、名字叫 DSH;排在内置几位之后、Muse 之前', async () => {
     await configure(true);
     const { listAgents, DSH_AGENT_SLUG } = await import('./agentRegistry.js');
@@ -93,6 +111,43 @@ describe('自带的 DSH', { timeout: 60_000 }, () => {
     await configure(true);
     reg = await import('./agentRegistry.js');
     expect((await reg.listAgents()).some((a) => a.slug === 'dsh')).toBe(false);
+  });
+
+  it('respects deletion of a manually created DSH before installation', async () => {
+    dshStatus = 'not-installed';
+    await configure(true);
+    const { saveAgent, trashAgent, listAgents } = await import('./agentRegistry.js');
+    await saveAgent({ slug: 'dsh', name: 'Imported DSH', systemPrompt: 'A custom agent' });
+    expect((await trashAgent('dsh')).ok).toBe(true);
+    dshStatus = 'available';
+    expect((await listAgents()).some((a) => a.slug === 'dsh')).toBe(false);
+  });
+
+  it('hides an unused legacy preset without touching its files or a customized agent', async () => {
+    await configure(true);
+    const { listAgents, getAgent, patchAgent } = await import('./agentRegistry.js');
+    await listAgents();
+    const file = join(home, 'agents', 'dsh', 'config.toml');
+    const shadow = join(home, 'agents', 'dsh', `.cloudsync-${'a'.repeat(64)}.json`);
+    writeFileSync(shadow, '{}');
+    const original = readFileSync(file, 'utf-8');
+    dshStatus = 'not-installed';
+    expect((await listAgents()).some((a) => a.slug === 'dsh')).toBe(false);
+    expect((await getAgent('dsh'))?.engine).toBe('dsh');
+    expect(readFileSync(file, 'utf-8')).toBe(original);
+    expect(readFileSync(shadow, 'utf-8')).toBe('{}');
+
+    await patchAgent('dsh', { description: 'My own setup' });
+    expect((await listAgents()).find((a) => a.slug === 'dsh')?.description).toBe('My own setup');
+  });
+
+  it('keeps a stock DSH entry visible when it has conversation history', async () => {
+    const db = await configure(true);
+    const { listAgents } = await import('./agentRegistry.js');
+    await listAgents();
+    db.exec(`INSERT INTO chat_sessions VALUES ('one', '{"soloAgentSlug":"dsh"}')`);
+    dshStatus = 'not-installed';
+    expect((await listAgents()).find((a) => a.slug === 'dsh')?.engine).toBe('dsh');
   });
 
   it('已有同名文件夹(用户自己建的 dsh)不覆盖', async () => {

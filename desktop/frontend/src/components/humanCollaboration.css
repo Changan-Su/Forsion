@@ -64,3 +64,6 @@
 .human-overflow p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0; }
 .human-overflow ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-muted); }
 .human-overflow li + li { margin-top: 2px; }
+/* 「我」更新卡就地展开的说明(只读):限高,自己滚 */
+.human-update-card .human-peek { margin-top: 8px; padding: 8px 10px; max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.human-update-card .human-peek > small { display: block; margin-bottom: 4px; font-size: var(--ui-font-meta); color: var(--text-muted); }

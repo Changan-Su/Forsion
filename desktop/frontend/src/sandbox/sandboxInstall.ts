@@ -4,6 +4,8 @@
  *
  * 12-06 起也管被测的是插件拓展(状态 addon 不为空)时怎么说:拓展不给「安装」(装进 plugins/ 的不算本机做的,读原插件的数据会被拒),
  * 被测文件夹是造物项目就给「在 Forsion 中加载」—— 和造物 Sandbox 面板「我的 Forsion」那一档同一条路(setDevLoad)。
+ * 12-18 起(插件拓展第 5 期第 5 步):拓展带工具或技能、用户那份开着「拓展的工具和技能」(状态 addonInstall)时,安装按钮对它放开 ——
+ * 工具和技能只认装进插件文件夹的那份;「加载」照旧只管界面那一半。装好后主进程撤下它的开发副本。
  */
 import { useEffect, useRef, useState } from 'react'
 import type { SandboxAddon, SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
@@ -55,10 +57,10 @@ registerMessages({
     en: 'Base plugin {base} not found: it is not installed in your Forsion, so the add-on has nothing to sit on and does not start',
   },
   'sandbox.addon.switchOff': {
-    zh: '你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion',
-    en: 'Plugin add-ons is off in your Forsion, so the add-on will not run even after loading. Turn it on in Settings › Advanced › Experimental features, then restart Forsion',
+    zh: '你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 插件 › 已安装插件」里打开，再重启 Forsion',
+    en: 'Plugin add-ons is off in your Forsion, so the add-on will not run even after loading. Turn it on in Settings › Plugins › Installed plugins, then restart Forsion',
   },
-  'sandbox.addon.railSwitchOff': { zh: '没开「插件拓展」：设置 › 高级 › 测试性功能，打开后重启', en: 'Plugin add-ons is off: turn it on in Settings › Advanced › Experimental features, then restart' },
+  'sandbox.addon.railSwitchOff': { zh: '没开「插件拓展」：设置 › 插件 › 已安装插件，打开后重启', en: 'Plugin add-ons is off: turn it on in Settings › Plugins › Installed plugins, then restart' },
   'sandbox.addon.notCreation': {
     zh: '拓展不用安装，要从造物项目里加载：在造物里打开它的项目，点「{load}」',
     en: 'Add-ons are not installed; load them from a Creations project: open its project in Creations and choose {load}',
@@ -69,6 +71,17 @@ registerMessages({
   },
   'sandbox.addon.loaded': { zh: '已在你的 Forsion 中加载这份开发副本', en: 'This development copy is loaded in your Forsion' },
   'sandbox.addon.loadErr': { zh: '没加载上：{error}', en: 'Not loaded: {error}' },
+  'sandbox.addon.engineHint': {
+    zh: '这个拓展带着给 Tangu 的工具或技能。「在 Forsion 中加载」只加载界面；要让 Tangu 用上，点「安装到我的 Forsion」，装好后开发副本会撤下。装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。',
+    en: 'This add-on brings tools or skills for Tangu. Load into Forsion only loads its UI; to let Tangu use them, choose Install in my Forsion, which takes down the development copy. An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.',
+  },
+  // 沙箱窗口的安装回执卡:装的是带工具 / 技能的拓展时多这一行。装上的代价这句的正本在 tangu-agent/src/contracts/addonInstallCopy.ts
+  // (字典要能静态取值,这里只能照抄;sandboxAddonUi.test.ts 核对逐字一致)
+  'sandbox.rcpt.addonCost': { zh: '装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。', en: 'An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.' },
+  'sandbox.inst.devCopyKept': {
+    zh: '装好了，但这个拓展的开发副本没能撤下（加载名单没写成），它会继续遮住装好的这份，工具和技能还用不上。',
+    en: 'Installed, but the development copy of this add-on could not be taken down (the list of loaded copies was not updated). It keeps covering the installed copy, so its tools and skills are not available yet.',
+  },
   'sandbox.addon.halfDone': { zh: '已标记加载，但这次重载没成功：{error}。再点一次加载重试。', en: 'Marked as loaded, but the reload did not finish: {error}. Choose Load again to retry.' },
 })
 
@@ -95,8 +108,14 @@ export function installButton(inst: SandboxInstalled | null | undefined): Instal
   return 'install'
 }
 
-/** 安装失败给人看的话(主进程的英文原文只在 code = error 时带上)。取消 / 成功 = ''。 */
-export function installErrorText(r: { ok: boolean; code?: string; error?: string; cancelled?: boolean }, t: T): string {
+/** 被测拓展带工具 / 技能、用户那份开着「拓展的工具和技能」:安装按钮对它放开(状态 addonInstall,12-18 起;老桌面没有 = 不放开)。 */
+export function addonInstallable(st: { addon?: SandboxAddon | null; addons?: SandboxAddon[] | null; addonInstall?: boolean } | null | undefined): boolean {
+  return statusAddons(st).length > 0 && st?.addonInstall === true
+}
+
+/** 安装之后给人看的话(主进程的英文原文只在 code = error / addon 时带上)。取消 / 成功 = '';拓展装上了但开发副本没撤下 = 那句提醒。 */
+export function installErrorText(r: { ok: boolean; code?: string; error?: string; cancelled?: boolean; devCopyKept?: boolean }, t: T): string {
+  if (r.ok && r.devCopyKept) return t('sandbox.inst.devCopyKept')
   if (r.ok || r.cancelled) return ''
   if (r.code === 'store') return t('sandbox.inst.err.store')
   if (r.code === 'same') return t('sandbox.inst.err.same')

@@ -1,0 +1,32 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "requiresPlugins": [
+    {
+      "id": "web-clipper",
+      "name": {
+        "zh": "网页剪藏",
+        "en": "Web clipper"
+      }
+    }
+  ],
+  "rule": {
+    "cond_type": "manual",
+    "actions": [
+      {
+        "type": "tool_call",
+        "tool": "clip_page",
+        "args": {
+          "mode": "article"
+        }
+      }
+    ]
+  }
+}

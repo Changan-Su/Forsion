@@ -367,7 +367,7 @@ async function checkDesktop() {
     } catch {}
   });
   const input = chat.locator('.t2c-ta').last();
-  const primary = win.locator('.approval-card:not(.resolved) .approval-actions .btn.primary').first();
+  const primary = win.locator('.approval-card:not(.resolved) .approval-choices [data-choice="approve"]').first();
   const chatMini = () => app.windows().find((page) => !page.isClosed() && page.url().includes('window=mini'));
   const autoMiniSeen = [];
   app.on('window', (page) => {
@@ -511,7 +511,7 @@ async function checkDesktop() {
       (e) => e.type === 'tool_result' && e.payload.id === newApproval.payload.toolCallId && !e.payload.parked
     )
   );
-  await win.locator('.approval-card:not(.resolved) .approval-actions .btn.danger').first().click();
+  await win.locator('.approval-card:not(.resolved) .approval-choices [data-choice="reject"]').first().click();
   await decision(stale, 'reject', newApproval);
   await stale.stream;
   log('desktop-results.jsonl', {

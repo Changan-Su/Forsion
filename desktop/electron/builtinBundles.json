@@ -53,5 +53,35 @@
       "linux"
     ],
     "minVersion": "0.1.0"
+  },
+  {
+    "pkg": "@forsion/docx-reader",
+    "id": "docx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
+  },
+  {
+    "pkg": "@forsion/xlsx-reader",
+    "id": "xlsx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
+  },
+  {
+    "pkg": "@forsion/pptx-reader",
+    "id": "pptx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
   }
 ]

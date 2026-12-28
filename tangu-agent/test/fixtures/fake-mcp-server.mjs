@@ -17,6 +17,9 @@
  *                  没有图像输入的模型不该拿文字描述猜坐标来调它)
  *   env {text}   → 本进程环境变量 text 的值(未设 → `(unset)`)。不在缺省工具表里,只在 FAKE_MCP_TOOLS 点名时出现
  *                  (C2:stdio 子进程拿不到引擎凭据,即使清单 env 想加回来)
+ *   slow {ms, every} → ms 毫秒后回 `done`;every > 0 且客户端给了 progressToken 时每隔 every 毫秒报一次进度。只在 FAKE_MCP_TOOLS 点名时出现
+ *   dollar {$vectorSearch, nested} → 原样回显收到的参数(JSON)。参数名不合 Anthropic 的规则;只在 FAKE_MCP_TOOLS 点名时出现
+ * FAKE_MCP_CRASH=文件 → stdio 启动时把文件内容写到 stderr 后立即退出(FAKE_MCP_CRASH_HOLD=1:先派生一个只占着 stderr 的后台进程)
  */
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -38,6 +41,8 @@ export function buildServer({ tag = 'fake', toolNames = ['echo', 'pid', 'image',
     echo: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     env: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     click: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'] },
+    slow: { type: 'object', properties: { ms: { type: 'number' }, every: { type: 'number' } }, required: ['ms'] },
+    dollar: { type: 'object', properties: { $vectorSearch: { type: 'string' }, nested: { type: 'object', properties: { 'StartTime<': { type: 'string' } } } }, required: ['$vectorSearch'] },
   };
   const descriptions = { click: 'Click at pixel coordinates (x, y) of the latest screenshot.' };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -49,8 +54,19 @@ export function buildServer({ tag = 'fake', toolNames = ['echo', 'pid', 'image',
       annotations: { readOnlyHint: true, destructiveHint: false },
     })),
   }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const { name, arguments: args = {} } = req.params;
+    if (name === 'slow') {
+      const progressToken = req.params._meta?.progressToken;
+      let n = 0;
+      const tick = args.every > 0 && progressToken !== undefined
+        ? setInterval(() => void extra.sendNotification({ method: 'notifications/progress', params: { progressToken, progress: ++n } }).catch(() => {}), args.every) : null;
+      await new Promise((r) => { const t = setTimeout(r, args.ms); extra.signal.addEventListener('abort', () => { clearTimeout(t); r(); }); });
+      if (tick) clearInterval(tick);
+      if (extra.signal.aborted && process.env.FAKE_MCP_CANCEL_FILE) (await import('node:fs')).writeFileSync(process.env.FAKE_MCP_CANCEL_FILE, 'cancelled');
+      return { content: [{ type: 'text', text: 'done' }] };
+    }
+    if (name === 'dollar') return { content: [{ type: 'text', text: JSON.stringify(args) }] };
     if (name === 'pid') return { content: [{ type: 'text', text: String(process.pid) }] };
     if (name === 'image') {
       const data = imageSeq.length ? imageSeq[Math.min(shot++, imageSeq.length - 1)] : imageB64;
@@ -142,6 +158,11 @@ export async function startHttpServer({ port = 0, stateful = true, tag = 'http',
 
 // 直接执行 → stdio server
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  if (process.env.FAKE_MCP_CRASH) {
+    if (process.env.FAKE_MCP_CRASH_HOLD) (await import('node:child_process')).spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref();
+    process.stderr.write((await import('node:fs')).readFileSync(process.env.FAKE_MCP_CRASH), () => process.exit(1));
+    await new Promise(() => {});
+  }
   const tag = process.env.FAKE_MCP_TAG || 'stdio';
   const toolNames = process.env.FAKE_MCP_TOOLS ? process.env.FAKE_MCP_TOOLS.split(',') : undefined;
   const server = buildServer({

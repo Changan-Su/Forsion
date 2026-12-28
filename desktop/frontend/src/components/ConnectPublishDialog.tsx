@@ -1,6 +1,7 @@
 /** Forsion Connect 发布对话框 —— 把 Coding Space 项目发布成 {cloud}/apps/<slug>/ 公开链接。
  *  真源在服务端(connect:list);项目根 .forsion-connect.json 记住 slug 供 republish 预填。
  *  登录态走桌面全局 Forsion 账号(auth.json),未登录时引导 device flow。 */
+import { ModalLayer } from '../amadeus/components/Dialogs'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, ExternalLink, Globe, Loader2, Store, X } from 'lucide-react'
 import { useI18n } from '../i18n'
@@ -194,8 +195,8 @@ export function ConnectPublishDialog(props: {
   }
 
   return (
-    <div className="csx-pub-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="csx-pub-card" role="dialog" aria-modal="true">
+    <ModalLayer onEscape={onClose} className="csx-pub-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="csx-pub-card" aria-label={showTerms ? t('coding.termsTitle') : t('coding.publishTitle')} role="dialog" aria-modal="true">
         <div className="csx-pub-head">
           <Globe size={15} />
           <span className="csx-pub-title">{showTerms ? t('coding.termsTitle') : t('coding.publishTitle')}</span>
@@ -359,6 +360,6 @@ export function ConnectPublishDialog(props: {
         </>
         )}
       </div>
-    </div>
+    </ModalLayer>
   )
 }

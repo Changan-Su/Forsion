@@ -3,7 +3,9 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import type { ChatFileSource } from './chatFileRefs'
 import { Markdown } from './Markdown'
+import { WikiText } from './ChatWikiLink'
 
 const render = (content: string, cwd?: string): string => renderToStaticMarkup(createElement(Markdown, { content, run: cwd ? { cwd } : undefined }))
 
@@ -26,5 +28,41 @@ describe('chat Markdown file links', () => {
     const html = render('[a](https://example.org/a.ts) [b](javascript:alert(1))', '/repo')
     expect(html).toContain('href="https://example.org/a.ts"')
     expect(html).not.toContain('javascript:')
+  })
+})
+
+const local: ChatFileSource = { local: true, execMode: 'host', sessionId: 'test', cfg: {} as ChatFileSource['cfg'] }
+function targets(content: string, fileRefs?: ChatFileSource) {
+  const box = document.createElement('div')
+  box.innerHTML = renderToStaticMarkup(createElement(Markdown, { content, fileRefs }))
+  return [...box.querySelectorAll('[data-chat-file]')].map(a => [a.getAttribute('data-chat-file'), a.textContent])
+}
+
+describe('local chat paths', () => {
+  it('keeps drive roots, POSIX file URLs and pasted labels intact in user messages', () => {
+    const text = 'Open C:\\ 或 file:///tmp/资料/ [项目](/tmp/Docs/)'
+    const box = document.createElement('div')
+    box.innerHTML = renderToStaticMarkup(createElement(WikiText, { text, fileRefs: local }))
+    expect([...box.querySelectorAll('[data-wiki]')].map(a => a.getAttribute('data-wiki'))).toEqual(['C:/', '/tmp/资料/', '/tmp/Docs/'])
+    expect(box.textContent).toBe(text)
+    expect(targets('file:///tmp/资料/', local)).toEqual([['/tmp/资料/', '资料']])
+    expect(targets('[项目](file:///C:/a%23b.txt)', local)).toEqual([['file:///C:/a%23b.txt', '项目']])
+    expect(renderToStaticMarkup(createElement(Markdown, { content: '[项目](file:///C:/a%23b.txt)', fileRefs: local }))).toContain('data-wiki="C:/a#b.txt"')
+  })
+  it('keeps drive letters, labels, spaces, line numbers and file URL escapes through Markdown', () => {
+    expect(targets('[A](C:\\Work\\报告.txt) [B](<D:\\项目 A\\main.ts:7>) [C](file:///C:/Work/%E6%8A%A5%E5%91%8A%20A.txt) [D](C:/Work/)', local))
+      .toEqual([['C:\\Work\\报告.txt', 'A'], ['D:\\项目 A\\main.ts#L7', 'B'], ['C:/Work/报告 A.txt', 'C'], ['C:/Work/', 'D']])
+  })
+  it('allows explicit absolute folders only in local chats', () => {
+    expect(targets('[项目](C:\\My Docs\\项目\\) [目录](D:\\Work\\)', local))
+      .toEqual([['C:\\My Docs\\项目', '项目'], ['D:\\Work', '目录']])
+    const msg = '[A](C:\\Work) [B](/tmp/项目/) [C](file:///D:/资料/) [D](docs/README)'
+    expect(targets(msg, local)).toEqual([['C:\\Work', 'A'], ['/tmp/项目/', 'B'], ['D:/资料/', 'C']])
+    expect(targets(msg, { ...local, local: false })).toEqual([])
+    expect(targets(msg, { ...local, execMode: 'sandbox' })).toEqual([])
+    expect(render(msg)).not.toContain('data-wiki')
+  })
+  it('does not promote remote shares, invalid protocols or ambiguous destinations', () => {
+    expect(targets('[a](file://server/a.ts) [b](//server/share/a.ts) [c](file:////host/a.ts) [d](javascript:bad.txt) [e](C:/a%00.txt) [f](C:/a%7Cb.txt)', local)).toEqual([])
   })
 })

@@ -1,3 +1,4 @@
+import { windowSpaceTarget } from './windowSpace'
 /**
  * UI 模式:桌面 Dockview 壳(desktop)vs 单列移动壳(mobile)。
  * 模块加载时从 localStorage 读一次并**定格**——同一次页面生命周期内 UI_MODE 恒定;
@@ -12,11 +13,7 @@ export const IS_TRANSIENT_MINI_PANEL = IS_MINI_PANEL && new URLSearchParams(loca
 export type UiMode = 'desktop' | 'mobile'
 /** Space 窗口:整个 Space 开在自己的 OS 窗口里(主进程经 `?window=detached&space=<id>` 注入)。这扇窗从头到尾只属于
  *  这一个 Space —— 不切 Space,也从不写主窗那几把共用键(活动 Space / 命名布局槽),见 spaceRegistry。其余窗口 = null。 */
-export const WINDOW_SPACE_ID: string | null = (() => {
-  if (typeof location === 'undefined') return null
-  const p = new URLSearchParams(location.search)
-  return (p.get('window') === 'detached' && p.get('space')) || null
-})()
+export const WINDOW_SPACE_ID = windowSpaceTarget()
 /** 主窗(以及没有多窗口的 web / 移动端)= URL 上没有 `?window=`。只有它记「最近使用的 Space」。 */
 export const IS_MAIN_WINDOW = typeof location === 'undefined' || !new URLSearchParams(location.search).get('window')
 /** 独立视图窗:把一个 View 拖出 / 移到新窗口开出来的那种(`?window=detached`,不带 `space=`)。它只装主区 ——

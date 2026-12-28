@@ -1,3 +1,8 @@
+---
+title: 依赖、发行与性能验证
+description: 说明哪些依赖、发行与性能检查已自动执行，哪些仍需用实际发行包或设备验证。
+---
+
 # 依赖、发行与性能验证契约
 
 关联 #271–#279。以下区分已接入的自动门禁与仍须真实发行/设备验收的部分；源码测试通过不等于历史安装包已更新。
@@ -51,7 +56,9 @@ afterPack 检查 Node 可执行文件及 npx 本体，运行 Python 原有库导
 
 新工作流 `.github/workflows/critical-contracts.yml` 的稳定 job 名是 **`critical-contracts`**。PR 无 paths 过滤，文档 PR 也会产生结论。`desktop/scripts/critical-contracts.cjs` 显式列举数据身份、CAS、watcher、切库 flush、HTTP、MCP、诊断、取消及依赖/发行回归；缺少任何文件即失败，避免拼错路径被 vitest 忽略。
 
-管理员须在 main 分支 ruleset / branch protection 中：要求 PR、将 `critical-contracts` 设为 required status check（按实际首次运行的 app/context 选择）、要求检查基于最新 main，按团队政策配置审查数与管理员绕过；紧急绕过保留审计原因。先在候选 PR 故意破坏缓存身份/HTTP redirect 断言，确认 job 失败且 GitHub 禁止合并，再恢复。
+管理员须在 main 分支的 ruleset 或 branch protection 中要求通过 PR 合并，并将 `critical-contracts` 和 `unit-tests` 的 `engine`、`desktop` 作业都设为必需检查（按实际运行的 app/context 选择）。合并前核对同一提交的三项结果，检查须基于最新 main。按团队政策配置所需批准数和管理员绕过权限，紧急绕过时记录原因。
+
+在候选 PR 中分别让桌面缓存身份断言和引擎 HTTP 重定向断言失败，确认前者使 `desktop` 失败，后者使 `engine` 失败。保留清单条目并移走对应文件，确认 `critical-contracts` 报出缺失路径。每次都要确认 GitHub 阻止合并，再恢复改动。
 
 2026-10-28 connector 读到 rulesets `[]`，经典 protection 查询 403。当前连接不能验证/修改该后台设置，未通过其他路径绕过权限；YAML 本身不会启用分支保护。上述后台步骤与真实 PR 负对照仍需管理员权限，不能标成已完成。
 
@@ -67,7 +74,14 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 
 搜索单独运行 `node tangu-agent/scripts/session-search-bench.mjs --synthetic 10000 10 --json <报告路径>`（cwd 为 tangu-agent 时省掉目录前缀），记录 3 次热身、15 次样本、LIKE/FTS 分开分布、固定 seed/hash 和源码身份；不用真实用户库。真实模型延迟与完整 Electron 启动/RSS 另建基线，不能混入以上局部结果。
 
-自动验证命令：`cd desktop && npm run test:security-deps`；工作簿 vitest 为 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`；关键契约总入口为 `npm run check:critical`。全量测试只在合并/发布门禁执行。
+从仓根分别运行以下命令。
+
+- `cd desktop && npm run test:security-deps` 验证依赖和发布规则。
+- `cd desktop && npm run check:critical` 只检查登记文件是否存在并运行两批 Node 测试。Vitest 用例须另行运行。
+- `cd tangu-agent && npm run build && npm test` 运行引擎全量单测。先构建才能执行 dist 测试。
+- `cd desktop && npm test` 运行桌面全量单测，包含工作簿测试 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`。
+
+`.github/workflows/unit-tests.yml` 在每个 PR（含文档 PR）、相关改动合入 main 时及发布门禁中运行全量单测，逐项核对引擎和桌面报告中的登记路径。引擎作业另核对 dist 测试和 Linux 沙箱中的 `gitCopy` 测试确实执行。`macos` 作业补跑只在 macOS 上执行的用例。
 
 ## 本轮验收状态（2026-10-28）
 
@@ -108,3 +122,40 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 - 新的 `desktop` 手动构建选项跳过 Android 签名；现有清洁探针改为准确 run/commit/distribution 绑定。默认要求成功构建；只有显式 `candidate_only` 且非发布 workflow_dispatch 才允许整体验收失败但目标打包 job 成功的产物，仍严格核对 SHA、job、唯一未过期 artifact，结果明确 `releaseEligible=false`。
 - #277 仍需管理员设置后台必需检查：准确 context 为 `critical-contracts`、GitHub Actions app 15368；目前 main 未保护、rulesets 空、连接器保护 API 为 403。没有绕过权限。
 - #278 仍保留真实候选 tag 的签名前失败注入验收：本地同步契约正负对照及三平台 packaged overlay E2E 只是部分证据。当前源码的依赖/桌面发行线不构成合法热更新候选；manual workflow 仍会读取生产签名 secret，不能为补验收而随意触发。桌面候选还被 2.13.11 低于已发布 2.13.13 的发行身份门禁拒绝；门禁保留。
+
+## 随包插件签名（2026-12-19）
+
+随包插件（`desktop/electron/builtinBundles.json`）在首启播种和 npm 更新时换上新字节。registry 的 sha512 只能证明「下的就是 registry 上那份」，证不了是官方发的，所以入口会被执行的包要在清单里钉一把 ed25519 公钥，进场前用包根 `SIGNATURE` 验过（格式见 `desktop/electron/bundleSignature.ts`）。
+
+| 声明 | 用于 | 验什么 | 验不过 |
+| --- | --- | --- | --- |
+| `desktop: { entry, signingKey }` | 有主进程半身的包（cloudHost 会 import 入口） | 主进程入口 + `manifest.json` 必须签到，签过的文件哈希一致 | 不装、不换；已装副本验不过也换成可信那份 |
+| `signingKey` | 只验签、不载主进程：没有主进程半身，`main.js` 交给渲染层执行 | `manifest.json` + 它点名的渲染入口必须签到，入口和 id 取自摘要对得上的那份 manifest，id 必须等于清单项；随包来源、暂存区和换位前的拷贝都要整包验，多一个未签的文件也不行 | 不装、不换，保留已装旧版，日志写明哪份、为什么；已装的同 id 副本（商店 / 开发者装的）不因验签被驱逐 |
+| 都不写 | 还没签名的包 | 不验（只靠 registry sha512） | — |
+
+**入口加载时验签**（2026-12-19）：播种和更新只管进场字节，已装副本在运行期被改由列插件那一轮拦（`desktop/electron/amadeus/ipc.ts` 的 `readExternalPlugins` → `pluginAssetProtocol.ts` 的 `verifyDeclaredEntry`）。运行 id、manifest 自称的包 id、物理目录名（及它们的小写形式）任一是上表两种声明之一的包，用这一轮实际读到、要交给渲染层的 `manifest.json` 与入口字节对 `SIGNATURE` 摘要（验签结果按 SIGNATURE 字节缓存）；对不上就不交代码，列成 `blocked: 'signature'`（「加载失败：官方签名核对不过」），资产根、小组件、`ctx.net` 白名单随之不给，日志一行写明哪个目录、为什么。商店 `market-<UUID>` 那份按 manifest 里的包 id 绑钥匙；它的 manifest id 被整个改成别的包时由下面的安装记录拦。**没签名的同 id 副本（开发者 install.sh、商店未签包）也拒载**：能改 `main.js` 的人也能删 `SIGNATURE`，放行未签副本这道闸就没用；开发者改这几个包走开发态来源（先扫、遮蔽安装版，不经这道闸）。恢复：普通目录删掉后重启，随包那份会种回来；商店那份卸载即可。只核 manifest 与入口，`assets/` 下的分块仍由资产协议送出时核。钉公钥表不参与（它只管资产协议）。不带 assets 的调用方（inspect、Unit 自服面）同一条路径，也不交出代码。
+
+**安装记录**（2026-12-19，`desktop/electron/pluginInstallRecord.ts`）：宿主按安装目录在 `<forsionHome>/.plugin-installs/<目录名>.json` 记下「装的是哪个包 id、来源（随包 / 商店 / 手动）」——不放插件目录里，一个目录一个小文件。商店首装 / 重装（`market:install`，id 取**下载包**里的 manifest）、随包播种与 npm 更新、本地 zip 手动安装写记录；商店卸载（`market:uninstall`）清掉；设置页卸载进回收站、可还原，不清。列插件时（入口验签之后）核：**商店目录**的 manifest id 必须等于记录（包里没写 id 记成 null，照样要一致），没有记录 / 记录读不出 / 对不上 = 不知道，列成 `blocked: 'identity'`、不交代码不给资产根，设置页提示「卸载后从商店重新安装」；**随包目录**有记录就核，没记录照旧（已按物理目录名绑签名）；**手动目录**不核（改它的 id 等同放一个新插件，运行 id 跟着换）。旧安装第一次列插件时补记一次：按目录里的 manifest 推断，`.plugin-versions` 留底的旧版写着别的 id 就不补（之后拒载，重装恢复），补完写 `.backfill-done` 标记，之后再冒出来的没记录商店目录一律不补。商店重装时目录还在、记录是别的包 → `install: plugin identity changed`（先卸再装）；更新器换版 / 回退比的是记录里的 id（被改过 id 的副本能被正常更新换回）。不防：能改整个 `<forsionHome>` 的本机写入者（记录同在一个 home）；安卓宿主没有这份记录；被拒的商店副本仍按 supersede 规则遮住同包的普通目录（同 #1508）。
+
+两种声明不并存。两种声明的包换位前都会对 staging 拷贝再验一次。npm 更新器对全部随包包（声明与否）在写盘前拒绝重复落点（含只差大小写）和带 `:` 的路径段。钉公钥表 `pinnedPluginKeys.json` 里的 id 一旦进了随包清单，必须声明同一把公钥（`builtinBundles.test.ts` 核）；打包产物由 `release-content.check.cjs` 用同一口径验。
+
+### 现状盘点
+
+| 包 | 主进程半身 | 发布包带 SIGNATURE | 声明 |
+| --- | --- | --- | --- |
+| `@forsion/extend` | 有 | 有（官方钥匙） | `desktop` |
+| `@forsion/docx-reader` / `xlsx-reader` / `pptx-reader` | 无 | 有（同一把官方钥匙） | `signingKey` |
+| `@forsion/calendar` / `translation` / `xuan` | 无 | 无 | 暂不声明，行为不变 |
+| `@forsion/tangu-computer-use` | 无（引擎插件 + 原生 helper） | 无 | 暂不声明；它的风险在引擎半身和 helper，另议 |
+| `@forsion/luoshu`（从本仓 `extensions/` 构建、npm 热更新） | 无（界面 + 引擎两半） | 无 | 不在清单 JSON 里（`sourceBundles()`），签名要在 `publish-luoshu.yml` 里做，单独迁移 |
+
+### 迁移一个未签名的包
+
+顺序不能反，否则播种会拒掉随包那份、插件在新安装里静默缺失：
+
+1. 插件仓的发布流程加签名步骤，口径与 Forsion-Extend 仓 `scripts/sign.mjs` 相同（对包内除 `SIGNATURE` 外的每个文件签名，含 `package.json`；npm 包里不要带签名清单之外的文件）。私钥只放在发布 CI 的密钥里。
+2. 发一个签好的版本。用 `verifyBundleSignature(<解包目录>, <公钥>, ['manifest.json', 'main.js'], undefined, { exact: true })` 核一次。
+3. Genesis 里把 `desktop/package.json` 钉到这个版本（不低于 npm 上当时的 latest），并在同一个 PR 给清单项加 `signingKey`。`builtinBundles.test.ts` 会验 `node_modules` 里那份。
+4. 之后每次发版都要签：没签的新版会被更新器拒在暂存区之外（日志 `signature: …`），用户停在上一版。
+
+已经装在用户机器上的旧版（未签）不受影响：随包新版或签好的 npm 新版版本更高，照常换上。

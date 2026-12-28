@@ -35,6 +35,22 @@ describe('providerQuota', () => {
 
   afterEach(() => { vi.unstubAllGlobals(); clearProviderQuotaCache(); });
 
+  it('keeps late balances separate when a saved provider changes its quota source', async () => {
+    let finish!: (r: Response) => void;
+    const call = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ data: { limit_remaining: 4 } }));
+    vi.stubGlobal('fetch', call);
+    const first = { providerId: 'local', baseUrl: 'https://api.deepseek.com', apiKey: 'fixture' };
+    const next = { ...first, baseUrl: 'https://openrouter.ai/api/v1' };
+    const old = fetchProviderQuota(first);
+    expect((await fetchProviderQuota(next))?.balance?.currency).toBe('USD');
+    finish(Response.json({ balance_infos: [{ currency: 'CNY', total_balance: 7 }] }));
+    expect((await old)?.balance?.currency).toBe('CNY');
+    expect((await fetchProviderQuota(next))?.balance?.currency).toBe('USD');
+    expect(await fetchProviderQuota({ ...next, baseUrl: 'https://local.invalid' })).toBeNull();
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it('缓存按凭证分桶:同账号 5 分钟内复用,换订阅账号立刻重查(评审 P2)', async () => {
     const used: Record<string, number> = { A: 10, B: 80 };
     const fetchMock = vi.fn(async (_url: string, init: any) => new Response(JSON.stringify({

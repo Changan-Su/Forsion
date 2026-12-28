@@ -60,14 +60,23 @@ class DockDropletTest {
         assertEquals(100f, tail, 0.01f)
     }
 
+    @Test fun fingerTrackingHasAShortFrameRateIndependentTail() {
+        assertEquals(280f, DockMotion.POUR.flowMs(), 0f)
+        assertEquals(280f, DROP_SETTLE_MS, 0f)
+        val one = tailAfter(0f, 100f, 52f)
+        assertEquals(63.21f, one, 0.01f)
+        assertEquals(one, tailAfter(tailAfter(0f, 100f, 26f), 100f, 26f), 0.01f)
+        assertTrue(settleAt(100f) > 0.94f)
+    }
+
     @Test fun aReleaseSettlesWithoutBounce() {
         var last = 0f
-        for (ms in 0..420 step 4) {
+        for (ms in 0..DROP_SETTLE_MS.toInt() step 4) {
             val v = settleAt(ms.toFloat())
             assertTrue(v >= last && v <= 1f)
             last = v
         }
-        assertEquals(1f, settleAt(420f), 0.001f)
+        assertEquals(1f, settleAt(DROP_SETTLE_MS), 0.001f)
     }
 
     @Test fun positionsMapToCells() {

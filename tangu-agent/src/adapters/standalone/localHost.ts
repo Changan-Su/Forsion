@@ -48,6 +48,7 @@ export function createLocalHost(cfg: LocalHostConfig): { host: HostServices; poo
     getDateSubSql: (days: number) => `CURRENT_DATE - INTERVAL '${days} days'`,
     authMiddleware,
     adminMiddleware: (req, res, next) => next(), // 单用户即 admin
+    localSendTiming: true,
     log: (msg, ...a) => console.log('[tangu]', msg, ...a),
     warn: (msg, ...a) => console.warn('[tangu]', msg, ...a),
     error: (msg, ...a) => console.error('[tangu]', msg, ...a),

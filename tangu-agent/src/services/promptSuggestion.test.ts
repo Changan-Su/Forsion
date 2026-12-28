@@ -12,6 +12,7 @@ import {
 } from './promptSuggestion.js';
 
 const TOOLS = [{ type: 'function', function: { name: 'read_file' } }];
+const getAgentConfig = vi.fn<(sessionId: string) => Promise<string | null>>();
 let payloads: any[];
 let reply: any;
 
@@ -25,7 +26,7 @@ function configure(hostExec = true, canConsume = true): void {
     users: { getUserById: async () => ({ id: 'u1', username: 'u' }) },
   };
   const billing: any = { canConsumeTokenPoints: async () => ({ ok: canConsume }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
-  configureTangu({ host: {}, brain, billing, profile: hostExec ? createTanguProfile({ sandboxMode: 'none' }) : createAiStudioProfile() } as any);
+  configureTangu({ host: {}, brain, billing, state: { getAgentConfig }, profile: hostExec ? createTanguProfile({ sandboxMode: 'none' }) : createAiStudioProfile() } as any);
 }
 
 const seedOf = (messages: any[], over: Record<string, unknown> = {}): any => ({
@@ -39,16 +40,30 @@ const CHAT = [
 const ask = (over: Record<string, unknown> = {}) => suggestNextPrompt({ sessionId: 'S', userId: 'u1', appId: 'tangu', runId: 'R1', ...over });
 
 beforeEach(() => {
+  vi.stubEnv('TANGU_PLUGIN_MODES', undefined);
+  getAgentConfig.mockReset().mockResolvedValue('{}');
   payloads = [];
   reply = { content: '跑吧', usage: { prompt_tokens: 900, cached_tokens: 850, completion_tokens: 4 }, finishReason: 'stop' };
   __resetSuggestionSeedsForTests();
   configure();
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe('suggestNextPrompt', () => {
   it('没有快照 → 空,一次模型都不调', async () => {
     expect(await ask()).toEqual({ suggestion: '' });
+    expect(payloads).toHaveLength(0);
+  });
+
+  it('插件会话或配置读取失败时不读历史、不发起建议请求', async () => {
+    const getMessages = vi.fn(() => CHAT);
+    getAgentConfig.mockResolvedValueOnce('{"mode":"plugin:study/study"}').mockRejectedValueOnce(new Error('unreadable'));
+    for (const sid of ['plugin', 'unreadable']) {
+      stashSuggestionSeed(sid, 'R1', seedOf(CHAT, { getMessages }));
+      expect(await ask({ sessionId: sid })).toEqual({ suggestion: '' });
+      expect(getAgentConfig).toHaveBeenLastCalledWith(sid);
+    }
+    expect(getMessages).not.toHaveBeenCalled();
     expect(payloads).toHaveLength(0);
   });
 

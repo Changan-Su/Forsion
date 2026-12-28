@@ -5,7 +5,7 @@
  *  证据(setup 抛错 / 视图 mount 抛错 / 这个插件自己的 console)收在这里,一键带回对话。 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, AppWindow, Download, FlaskConical, Loader2, Play, RefreshCw, RotateCcw, RotateCw, Settings, ShieldAlert, Square, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
-import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, setDevLoad, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonFacts, addonInstallable, addonNotCreationText, installButton, installErrorText, installedFact, setDevLoad, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { sandboxUiStorage } from '../../services/pluginSandboxSurface'
 import { clearDevPluginLogs, reloadDevPlugin, useDevPluginState } from '@amadeus/plugins/devSandbox'
 import { useI18n } from '../../i18n'
@@ -99,13 +99,19 @@ function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: S
         : what === 'reset' ? await api.reset()
           : what === 'install' ? await api.install()
             : (await api.stop(), { ok: true })
-      if (what === 'install') setError(installErrorText(r, t))
+      if (what === 'install') {
+        setError(installErrorText(r, t))
+        // 装的是拓展:主进程撤下了它的开发副本(加载授权变了),让上层重读产物
+        if ('addon' in r && r.addon && normPath(useCodeStudio.getState().activeProject || '') === normPath(root)) onProductChanged()
+      }
       else if (!r.ok && !('cancelled' in r && r.cancelled) && r.error) setError(r.error)
     } finally { setBusy(null) }
   }
   const spin = (k: typeof busy, icon: ReactNode) => (busy === k ? <Loader2 size={13} className="csx-spin" /> : icon)
   // 用户那份 Forsion 里装没装这一份(11-28):已安装就不给再装,改过了叫「更新」,另装着一份就指到插件设置
-  const inst = mine && !addon ? (live?.installed ?? st?.installed ?? null) : null
+  // 拓展带工具 / 技能、用户那份开着「拓展的工具和技能」(12-18 起):也给安装 / 更新(工具和技能装进去才进 Tangu)
+  const addonInst = !!addon && addonInstallable(st)
+  const inst = mine && (!addon || addonInst) ? (live?.installed ?? st?.installed ?? null) : null
   const ib = installButton(inst)
   const instFact = installedFact(inst, live?.name || pluginId, t)
   return <div className="csu-panel-body csu-sandbox" data-sandbox-tier="isolated" data-sandbox-state={state} data-plugin-id={pluginId}>
@@ -124,6 +130,7 @@ function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: S
       {load.creation && load.loaded && !load.error && <p className="csu-hint" role="status" data-sandbox-addon="loaded">{t('sandbox.addon.loaded')}</p>}
       {/* 按下「在 Forsion 中加载」之前必须读到(「我的 Forsion」那一档长段的短版;长段开头是「这不是隔离沙箱」,放在这一档里自相矛盾) */}
       {load.creation && (!load.loaded || !!load.error) && <p className="csu-sandbox-trust" data-sandbox-trust><ShieldAlert size={14} aria-hidden="true" /><span>{t('sandbox.addon.trust')}</span></p>}
+      {addonInst && ib !== 'done' && <p className="csu-hint" role="status" data-sandbox-addon="engine">{t('sandbox.addon.engineHint')}</p>}
       <div className="csu-sandbox-actions">
         {!mine
           ? <button type="button" className="csu-primary" data-action="sandbox-iso-start" disabled={busy !== null} onClick={() => void act('start')}>
@@ -133,9 +140,10 @@ function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: S
             <button type="button" className="csu-primary" data-action="sandbox-iso-open" onClick={() => void api.show()}><AppWindow size={13} />{t('sandbox.card.open')}</button>
             <button type="button" data-action="sandbox-iso-reset" disabled={busy !== null} onClick={() => void act('reset')}>{spin('reset', <RotateCcw size={13} />)}{t('sandbox.card.reset')}</button>
             <button type="button" data-action="sandbox-iso-stop" disabled={busy !== null} onClick={() => void act('stop')}>{spin('stop', <Square size={13} />)}{t('studio.sandbox.isoStop')}</button>
-            {addon ? (load.creation && (!load.loaded || !!load.error)
+            {addon && (load.creation && (!load.loaded || !!load.error) && !(addonInst && ib === 'done')
               ? <button type="button" data-action="sandbox-iso-addon-load" disabled={load.busy} onClick={() => void loadAddon()}>{load.busy ? <Loader2 size={13} className="csx-spin" /> : <Play size={13} />}{t(load.busy ? 'studio.sandbox.loading' : 'studio.sandbox.load')}</button>
-              : null)
+              : null)}
+            {addon && !addonInst ? null
               : ib === 'done' ? <button type="button" data-action="sandbox-iso-open-mine" onClick={() => void api.openInstalled(pluginId)}><SquareArrowOutUpRight size={13} />{t('sandbox.inst.open')}</button>
               : ib === 'blocked' ? <button type="button" data-action="sandbox-iso-plugin-settings" onClick={() => void api.openInstalled(pluginId, true)}><Settings size={13} />{t('sandbox.inst.openSettings')}</button>
                 : <button type="button" data-action="sandbox-iso-install" disabled={busy !== null} onClick={() => void act('install')}>{spin('install', ib === 'update' ? <RefreshCw size={13} /> : <Download size={13} />)}{t(ib === 'update' ? 'sandbox.inst.update' : 'sandbox.card.install')}</button>}

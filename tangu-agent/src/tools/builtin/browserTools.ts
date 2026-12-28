@@ -6,6 +6,7 @@
  * browser_* 全族改为驱动**用户正在用的那个 Chrome**(看得见已开的标签、带着登录态),
  * 否则仍是 Tangu 自己的后台浏览器。见 userBrowserEndpoint。
  */
+import { deliveryHook, digest, localDigest } from '../../services/deliveryArtifacts.js';
 import { assertHostSpawnAllowed, hostSpawnDenied } from '../../core/hostSpawn.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -854,6 +855,14 @@ export const browserToolsProvider: ToolProvider = {
         if (args.full_page !== false) cmdArgs.push('--full');
         cmdArgs.push(file);
         const r = await runBrowserCommand(ctx, 'screenshot', cmdArgs, commandTimeout());
+        const capture = deliveryHook(ctx)?.capture;
+        if (capture && r.success && (!r.data?.path || r.data.path === file)) {
+          const sha = await localDigest(file);
+          const endpoint = pinnedEndpoint.get(ctx);
+          const bound = endpoint && boundTabs.get(`${endpoint}|${ctx.sessionId}`);
+          if (sha && (!endpoint || bound)) capture({ source: 'browser_capture', path: file, digest: sha,
+            target: bound ? JSON.stringify([bound.endpoint, bound.daemon, bound.tab]) : sessionName(ctx) });
+        }
         return pageResult(r.success ? { success: true, screenshot_path: r.data?.path || file } : r);
       },
     },
@@ -1112,7 +1121,9 @@ async function extensionExecute(name: string, args: Record<string, any>, ctx: To
         if (r?.ok === false) return pageResult({ success: false, error: r.error });
         await fs.mkdir(screenshotDir(), { recursive: true });
         const file = path.join(screenshotDir(), `browser_screenshot_${randomUUID()}.png`);
-        await fs.writeFile(file, Buffer.from(String(r.data || ''), 'base64'));
+        const bytes = Buffer.from(String(r.data || ''), 'base64');
+        await fs.writeFile(file, bytes, { flag: 'wx' });
+        if (bytes.length) deliveryHook(ctx)?.capture?.({ source: 'browser_capture', path: file, digest: digest(bytes), target: JSON.stringify([clientId, tabId]) });
         return pageResult({ success: true, screenshot_path: file });
       }
       default:

@@ -1,26 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { createTanguProfile } from '../../profiles/index.js';
-import { listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
+import { getToolDefinitions, listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
 import type { ClientActionRequest, ClientActionResult } from '../toolTypes.js';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { builtinSkillsDir } from '../../skills/localSkills.js';
 import { describeAction, describeReturn, describeSamples, describeStatus, formatFailure, resolvePluginDir, uiNotes } from './pluginSandbox.js';
+import { ADDON_INSTALL_DATA_COST_MODEL } from '../../contracts/addonInstallCopy.js';
 import { SANDBOX_STATUS_BUDGET, embedSandboxStatus, extractSandboxStatus, parseSandboxAction, parseSandboxStatus, type SandboxStatus } from '../../contracts/pluginSandbox.js';
 
 const tangu = createTanguProfile({ sandboxMode: 'none' });
+const workDir = path.resolve(tmpdir(), 'work');
+const projectDir = path.join(workDir, 'proj');
+const readingLogDir = path.join(projectDir, 'reading-log');
 const host: ToolContext = {
-  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: '/work/proj',
+  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: projectDir,
   client: 'desktop/2.14.0', clientCapabilities: ['plugin.sandbox'], unlockTools: () => {},
 };
 const deferred = (ctx: ToolContext): string[] => listDeferredTools(ctx).map((d) => d.name);
 
 const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
-  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: '/work/proj/reading-log',
+  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: readingLogDir,
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
-  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], ...over,
+  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], addonInstall: false, ...over,
 });
 
 const call = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
@@ -55,11 +59,53 @@ describe('执行', () => {
     return { ctx, seen, images };
   };
 
+  const zipCaps = ['plugin.sandbox', 'plugin.install-zip'];
+  const install = { action: 'install_zip', path: 'reading-log.zip' };
+  it('offers ZIP only on supporting desktops, in the existing deferred command', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true, text: JSON.stringify({ id: 'reading-log', desktop: 'running', engine: [{ id: 'sync', state: 'active' }] }) }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    expect(getToolDefinitions(local)).toEqual(getToolDefinitions(ctx));
+    expect(deferred(local)).toEqual(deferred(ctx));
+    const hint = (c: ToolContext) => listDeferredTools(c).find(t => t.name === 'plugin_sandbox')?.hint;
+    expect(hint(local)).toContain('install_zip');
+    expect(hint(ctx)).not.toContain('install_zip');
+    expect(hint(local)!.length).toBeLessThanOrEqual(hint(ctx)!.length);
+    const loaded = (c: ToolContext) => JSON.stringify(getToolDefinitions({ ...c, unlockedTools: new Set(['plugin_sandbox']) }));
+    expect(loaded(ctx)).not.toContain('install_zip');
+    expect(loaded(local)).toContain('install_zip');
+    expect(loaded(local).length).toBeLessThanOrEqual(loaded(ctx).length);
+    const r = await call('plugin_sandbox', install, local);
+    expect(r.result).toMatch(/running.*active/);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'install_zip', args: { path: path.join(projectDir, install.path) } }]);
+  });
+
+  it('never forwards installation to unsupported, remote or unattended contexts or the inspect tool', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    for (const c of [ctx, { ...local, subAgentDepth: 1 }, { ...local, remote: {} as ToolContext['remote'] },
+      { ...local, automationOrigin: 'timer' }, { ...local, runOrigin: 'unattended' as const }]) {
+      expect((await call('plugin_sandbox', install, c)).isError).toBe(true);
+    }
+    await call('plugin_sandbox_inspect', install, local);
+    for (const file of ['x.json', 'a'.repeat(1100) + '.zip', '//server/share/x.zip']) await call('plugin_sandbox', { ...install, path: file }, local);
+    expect(seen).toEqual([]);
+  });
+
+  it('distinguishes a cancelled install from an unconfirmed result and stops', async () => {
+    for (const code of ['declined', 'no_report']) {
+      const { ctx, seen } = fake(() => ({ ok: false, code }));
+      const r = await call('plugin_sandbox', install, { ...ctx, clientCapabilities: zipCaps });
+      expect(r.result).toMatch(code === 'declined' ? /declined/ : /unknown/);
+      expect(r.result).toMatch(/Do not retry/);
+      expect(seen).toHaveLength(1);
+    }
+  });
+
   it('start:相对路径按工作目录解析;回状态 + 截图,结果末尾挂卡片用的状态', async () => {
     const { ctx, seen, images } = fake(() => ({ ok: true, text: JSON.stringify(status()), image: 'data:image/png;base64,AAAA' }));
     const r = await call('plugin_sandbox', { action: 'start', path: 'reading-log' }, ctx);
     expect(r.isError).toBe(false);
-    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: '/work/proj/reading-log' } }]);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: readingLogDir } }]);
     expect(images).toHaveLength(1);
     expect(r.result).toMatch(/Running: plugin "Reading log" 0\.1\.0/);
     expect(r.result).toMatch(/screenshot of the sandbox window is attached/i);
@@ -84,6 +130,16 @@ describe('执行', () => {
     }
     expect(await uiNotes(path.join(builtinSkillsDir(), 'forsion-plugin', 'samples', 'forsion-sample-bundle'))).toBe('');
     expect(await uiNotes(path.join(dir, 'missing'))).toBe('');
+  });
+
+  it('自己画的视图一处动画都没有 → 状态后多一行 Motion check,指到 references/motion.md;有一处动画就不说', async () => {
+    const dir = uiPlugin();
+    const view = (body: string) => writeFileSync(path.join(dir, 'main.js'), `ctx.registerView({ id: 'a', title: 'A', mount(el) { const b = document.createElement('div'); b.onclick = () => { ${body} } } })`);
+    view("el.innerHTML = 'next'");
+    const notes = await uiNotes(dir);
+    expect(notes).toMatch(/^\n\nMotion check \(report only\): no motion anywhere .*references\/motion\.md\.$/);
+    view("el.innerHTML = 'next'; el.firstChild.dataset.motion = 'enter'");
+    expect(await uiNotes(dir)).toBe('');
   });
 
   it('Codex 评审:插件起的文件名只进数据区;链回根目录的符号链接不跟;路径再长整条也留在结果帽里,末尾状态完好', async () => {
@@ -111,6 +167,19 @@ describe('执行', () => {
     const { ctx } = fake(() => ({ ok: true, text: 'hello' }));
     const r = await call('plugin_sandbox', { action: 'start', path: '/abs/p' }, ctx);
     expect(r.result).toMatch(/not a sandbox status/);
+  });
+
+  it('inspect addon_engine:只看桌面声明的能力、引擎本地答,不发给桌面;关着说别写 tangu-plugins/ / skills/,开着带出 minAppVersion 和安装', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true, text: JSON.stringify(status()) }));
+    const off = await call('plugin_sandbox_inspect', { action: 'addon_engine' }, ctx);
+    expect(off.result).toMatch(/^No: /);
+    expect(off.result).toMatch(/Do not write tangu-plugins\/ or skills\//);
+    const on = await call('plugin_sandbox_inspect', { action: 'addon_engine' }, { ...ctx, clientCapabilities: [...(ctx.clientCapabilities ?? []), 'plugin.addon-engine'] });
+    expect(on.result).toMatch(/^Yes: /);
+    expect(on.result).toContain('"minAppVersion": "2.15.3"');
+    expect(on.result).toMatch(/Install in my Forsion/);
+    expect(on.result).toContain(ADDON_INSTALL_DATA_COST_MODEL);
+    expect(seen).toHaveLength(0);
   });
 
   it('inspect command:把命令 id 和参数原样带过去;参数不是对象 → 不发', async () => {
@@ -158,7 +227,7 @@ describe('插件说的话圈成数据区', () => {
     expect(on).toMatch(/Plugin add-ons is on in the user's own Forsion/);
     expect(on).toMatch(/Load into Forsion in Coding Studio's Sandbox panel.*not count as made on this device/);
     expect(on).not.toMatch(/installs it with Install/);
-    expect(describeStatus(status({ addon: { ...addon, hostSwitch: false } }))).toMatch(/Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features/);
+    expect(describeStatus(status({ addon: { ...addon, hostSwitch: false } }))).toMatch(/Plugin add-ons is OFF: tell them to turn it on in Settings > Plugins > Installed plugins/);
     const missing = describeStatus(status({ addon: { base: 'flashcards', found: false, folder: '', version: '', hostSwitch: null } }));
     expect(missing).toMatch(/no installed plugin with that id.*does not start/);
     expect(missing).not.toMatch(/Plugin add-ons is (on|OFF)/);
@@ -166,6 +235,19 @@ describe('插件说的话圈成数据区', () => {
     const plain = describeStatus(status({ installed: { state: 'none', version: '', changed: 0, folder: '' } }));
     expect(plain).not.toMatch(/add-on|Plugin add-ons|Load into Forsion/);
     expect(plain).toMatch(/installs it with Install/);
+  });
+
+  it('an add-on that brings tools / skills, with the user\'s switch on (12-18): Install puts them into Tangu, Load only the UI half; off = exactly as before', () => {
+    const addon = { base: 'flashcards', found: true, folder: 'market-7c1f', version: '1.3.0', hostSwitch: true };
+    const none = { state: 'none' as const, version: '', changed: 0, folder: '' };
+    const on = describeStatus(status({ addon, addonInstall: true, installed: none }));
+    expect(on).toMatch(/Not in the user's own Forsion yet\. This add-on brings tools or skills.*Install in my Forsion.*Load into Forsion only loads its UI half/);
+    expect(on).toMatch(/takes down its development copy.*can no longer read the base plugin's saved data; reading that data is left to its tool: tell the user that before pointing them to Install.*check in a new chat.*skills-only add-on ask for its skill.*Settings > Plugins says why/);
+    expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'same', version: '0.1.0', changed: 0, folder: '' } }))).toMatch(/Already installed .*Do not ask them to install it again/);
+    expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'older', version: '0.1.0', changed: 2, folder: '' } }))).toMatch(/older install 0\.1\.0; 2 file\(s\) differ/);
+    // 不变量:开关关着(addonInstall false / 老桌面不报)和今天逐字相同
+    expect(describeStatus(status({ addon, addonInstall: false, installed: none }))).toBe(describeStatus(status({ addon, installed: none })));
+    expect(describeStatus(status({ addon, installed: none }))).toMatch(/Load into Forsion in Coding Studio's Sandbox panel.*not count as made on this device/);
   });
 
   it('adapter add-ons (12-09): one sentence per base from addons; the switch once; a single base reads exactly as before, with or without addons', () => {
@@ -436,9 +518,10 @@ describe('契约', () => {
     expect(extractSandboxStatus(text)?.setupError).toBe(st.setupError);
   });
   it('路径:绝对路径原样(规整),相对路径按工作目录,没有工作目录就要绝对路径', () => {
-    expect(resolvePluginDir('/a/b/../c', undefined)).toBe('/a/c');
-    expect(resolvePluginDir('p', '/w')).toBe('/w/p');
+    const unnormalized = `${workDir}${path.sep}subdir${path.sep}..${path.sep}c`;
+    expect(resolvePluginDir(unnormalized, undefined)).toBe(path.join(workDir, 'c'));
+    expect(resolvePluginDir('p', workDir)).toBe(path.join(workDir, 'p'));
     expect(resolvePluginDir('p', undefined)).toEqual({ reject: expect.stringMatching(/absolute/) });
-    expect(resolvePluginDir('', '/w')).toEqual({ reject: expect.stringMatching(/required/) });
+    expect(resolvePluginDir('', workDir)).toEqual({ reject: expect.stringMatching(/required/) });
   });
 });

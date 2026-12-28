@@ -6,6 +6,7 @@
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
+import { MuseRuntimeLog } from '../components/MuseRuntimeLog'
 import { useI18n } from '../i18n'
 
 const LINE_RE = /^(\d{12}) (\S+)(.*)$/
@@ -14,6 +15,19 @@ const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 export const ActivityLogView: React.FC = () => {
   const { t } = useI18n()
+  const [muse, setMuse] = useState(false)
+  return <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <div style={{ display: 'flex', gap: 6, padding: '8px 12px 0' }}>
+      <button className={muse ? 'btn ghost sm' : 'btn sm'} aria-pressed={!muse} onClick={() => setMuse(false)}>{t('museLog.activity')}</button>
+      <button className={muse ? 'btn sm' : 'btn ghost sm'} aria-pressed={muse} onClick={() => setMuse(true)}>{t('museLog.title')}</button>
+    </div>
+    <div style={{ flex: 1, minHeight: 0 }} hidden={muse}><ActivityTail active={!muse} /></div>
+    {muse && <div style={{ overflowY: 'auto', padding: '12px' }}><MuseRuntimeLog /></div>}
+  </div>
+}
+
+function ActivityTail({ active }: { active: boolean }) {
+  const { t } = useI18n()
   const [lines, setLines] = useState<string[]>([])
   const [filter, setFilter] = useState('')
   const [paused, setPaused] = useState(false)
@@ -21,7 +35,7 @@ export const ActivityLogView: React.FC = () => {
   const stickRef = useRef(true) // 吸底跟随;用户上滚即松开,回到底部恢复
 
   useEffect(() => {
-    if (paused) return
+    if (paused || !active) return
     let alive = true
     const pull = async (): Promise<void> => {
       const text = (await window.tangu?.exportActivity?.(2).catch(() => '')) || ''
@@ -31,7 +45,7 @@ export const ActivityLogView: React.FC = () => {
     void pull()
     const id = setInterval(() => void pull(), 2000)
     return () => { alive = false; clearInterval(id) }
-  }, [paused])
+  }, [paused, active])
 
   useLayoutEffect(() => {
     if (stickRef.current && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight

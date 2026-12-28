@@ -13,7 +13,7 @@ vi.mock('../amadeus/blocks/markdown/MarkdownBlock', () => ({ PlainMarkdownEditor
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ toast: () => {}, tr: (k: string) => k }) } }))
 vi.mock('./chat2/FilesPanel', () => ({ bumpDir: () => {} }))
 vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: (sel: (s: { vaultRoot: null }) => unknown) => sel({ vaultRoot: null }) }))
-vi.mock('@amadeus/plugins/pluginStore', () => ({ usePluginStore: (sel: (s: { fileTypes: [] }) => unknown) => sel({ fileTypes: [] }), findFileType: () => null }))
+vi.mock('@amadeus/plugins/pluginStore', () => ({ usePluginStore: (sel: (s: { fileTypes: [] }) => unknown) => sel({ fileTypes: [] }), findFileType: () => null, claimsFileType: () => false }))
 vi.mock('../amadeusNav', () => ({ openNote: () => {} }))
 vi.mock('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
 

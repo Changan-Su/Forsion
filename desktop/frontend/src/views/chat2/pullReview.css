@@ -1,0 +1,118 @@
+.pr-review {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--ui-font-body);
+  color: var(--text);
+  line-height: 1.55;
+}
+.pr-side {
+  flex: 0 0 clamp(320px, 32%, 480px);
+  background: var(--bg-card);
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+@container (max-width: 800px) {
+  .t2-chat-view > .pr-side {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-view-float);
+    border-radius: 0;
+  }
+}
+.pr-review h3 {
+  font-size: var(--ui-font-title);
+  margin: 12px 0 4px;
+}
+.pr-review small,
+.pr-review label {
+  font-size: var(--ui-font-meta);
+  color: var(--text-muted);
+}
+.pr-row,
+.pr-link,
+.pr-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.pr-row strong {
+  flex: 1;
+  min-width: 0;
+}
+.pr-review .btn {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+}
+.pr-tabs {
+  border-bottom: 1px solid var(--border);
+  margin-top: 16px;
+  gap: 14px;
+}
+.pr-tabs button,
+.pr-file {
+  padding: 7px 0;
+  background: none;
+  color: var(--text-muted);
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.pr-tabs button[aria-pressed='true'] {
+  color: var(--text);
+  border-bottom: 2px solid currentColor;
+  font-weight: 600;
+}
+.pr-check {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+.pr-check summary {
+  cursor: pointer;
+}
+.pr-review pre {
+  padding: 10px;
+  background: var(--overlay-light);
+  border-radius: var(--radius-sm);
+  font: var(--ui-font-meta)/1.7 var(--font-mono);
+  white-space: pre-wrap;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.pr-review [data-state='failed'],
+.pr-review [data-op='-'],
+.pr-review [role='alert'] {
+  color: var(--danger);
+}
+.pr-review [data-state='passed'],
+.pr-review [data-op='+'] {
+  color: var(--green);
+}
+.pr-review mark {
+  color: var(--text);
+  background: var(--warning-light);
+  font-weight: 600;
+}
+.pr-review textarea,
+.pr-link input {
+  padding: 8px;
+  min-width: 0;
+  width: 100%;
+  flex: 1;
+  color: var(--text);
+  font: inherit;
+  border-radius: var(--radius-sm);
+  background: var(--overlay-light);
+  border: 0;
+}
+.pr-review textarea {
+  min-height: 72px;
+  margin: 12px 0;
+  resize: vertical;
+}

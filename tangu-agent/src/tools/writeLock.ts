@@ -16,20 +16,34 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const held = new AsyncLocalStorage<true>();
 
-// 单链串行:并行子代理各自串行执行工具,但两个子代理可同时进写类工具;
-// edit/multi_edit/apply_patch 是「读-改-写」,交叠会静默丢更新。写操作毫秒级,单链无争用痛点。
-// ponytail: 全局一条链,真出现写吞吐瓶颈再按路径分锁。
-let writeChain: Promise<unknown> = Promise.resolve();
+let locked = false;
+const waiters = new Set<() => void>();
 
-/** 在全局写锁里跑 fn。已经在锁里(同一条异步链上层调过)则直接执行,不再排队。 */
-export function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  if (held.getStore()) return fn(); // 重入:已持锁,直接跑
-  const r = writeChain.then(
-    () => held.run(true, fn),
-    () => held.run(true, fn),
-  );
-  writeChain = r.then(() => undefined, () => undefined);
-  return r;
+/** Only queued writers can withdraw. The current owner releases after all its work settles. */
+export async function withWriteLock<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  if (held.getStore()) return fn();
+  await new Promise<void>((resolve, reject) => {
+    if (!locked) { locked = true; resolve(); return; }
+    const cancel = () => {
+      waiters.delete(enter);
+      reject(signal!.reason);
+    };
+    const enter = () => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    };
+    waiters.add(enter);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    signal?.throwIfAborted();
+    return await held.run(true, fn);
+  } finally {
+    const next = waiters.values().next().value;
+    if (next) { waiters.delete(next); next(); }
+    else locked = false;
+  }
 }
 
 /** 当前异步上下文是否已持有写锁(只为断言/单测;业务代码别拿它做分支)。 */

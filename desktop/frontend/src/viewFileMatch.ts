@@ -8,6 +8,7 @@
 export const VIEW_FILE_MATCH: Record<string, { extensions: string[]; priority: number }> = {
   // priority 大者先判:复合后缀(20)> 单后缀(10)> 裸 .md 兜底(0)。
   'amadeus-drawing': { extensions: ['.excalidraw.md'], priority: 20 },
+  'amadeus-notebook': { extensions: ['.notebook.md'], priority: 20 },
   // P3a:.dashboard.md 归新画布版('dashboard');旧 'amadeus-dashboard' 保留注册但不再认领文件
   // (布局恢复不崩;保留一个发布周期后删,见方案 §6.2)。
   dashboard: { extensions: ['.dashboard.md'], priority: 20 },
@@ -22,7 +23,7 @@ export const VIEW_FILE_MATCH: Record<string, { extensions: string[]; priority: n
  *  两份都没跟上(一份只认旧键、一份压根没有):仪表盘标签箭头恒灰、进不了最近使用、树上亮错行(2026-09-16)。
  *  笔记编辑器(notePath)不在此列,它走 pageStore 那条链。与 VIEW_FILE_MATCH 的覆盖由测试锁住。 */
 export const FILE_VIEW_PARAM: Record<string, string> = {
-  'amadeus-db': 'dbPath', 'amadeus-pdf': 'pdfPath', 'amadeus-drawing': 'drawingPath', 'amadeus-image': 'imagePath',
+  'amadeus-db': 'dbPath', 'amadeus-pdf': 'pdfPath', 'amadeus-drawing': 'drawingPath', 'amadeus-notebook': 'notebookPath', 'amadeus-image': 'imagePath',
   dashboard: 'dashPath',
   'amadeus-dashboard': 'dashPath', // legacy:旧网格版已下线,留着认旧布局 / 旧记账
   'amadeus-plugin-file': 'filePath', // 插件文件类型运行期注册,不在 VIEW_FILE_MATCH 里

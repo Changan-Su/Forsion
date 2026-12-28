@@ -533,7 +533,7 @@ if (hidden && !loadError && explain.length) {
 if (argv.includes('--style')) {
   const listAll = argv.includes('--all');
   // The restricted load probe needs no style scanner (and cannot read this sibling module).
-  const { scanUi, formatUiNotes } = await import('./ui-reinvent.mjs');
+  const { scanUi, scanMotion, formatUiNotes } = await import('./ui-reinvent.mjs');
   const contract = JSON.parse(readFileSync(new URL('./plugin-contract.json', import.meta.url), 'utf8'));
   const pub = new Set(Object.values(contract.tokens).flatMap(Object.keys));
   const fallbackOk = new Set(contract.fallbackAllowed || []);
@@ -589,7 +589,7 @@ if (argv.includes('--style')) {
     for (const m of line.matchAll(DECL)) {
       const [, prop, raw] = m;
       const v = stripVars(raw);
-      if (prop === 'box-shadow' && COLOR.test(v)) note(at, `box-shadow with a hard-coded color: use --card-shadow / --shadow-sm / --shadow-panel`);
+      if (prop === 'box-shadow' && COLOR.test(v)) note(at, `box-shadow with a hard-coded color: use ctx.ui.mountSurface or --card-shadow-low / --card-shadow for content, host menus for overlays`);
       else if (COLOR.test(v)) note(at, `${prop}: hard-coded color ${(v.match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\([^)]*\)?/i) || [''])[0]}: use a color token (a wash: color-mix(in srgb, var(--danger) 14%, transparent))`);
       // calc(var(--radius-md) - 4px): an offset paired with a token (inner radius of a framed box) is not a hand-written radius
       else if (prop === 'border-radius' && /(?<![\w.])(?:[4-9]|[1-9]\d+)(?:\.\d+)?px\b/.test(/calc\(/.test(raw) ? v.replace(/[-+*/]\s*\d*\.?\d+px/g, ' ') : v)) note(at, `border-radius written by hand: use --radius-xs … --radius-pill`);
@@ -608,5 +608,10 @@ if (argv.includes('--style')) {
   if (!parts.length) ok('nothing to report');
   for (const n of formatUiNotes(parts, parts.length, listAll ? Infinity : 3)) say(`  ${n}`);
   if (parts.length) say(`  ${parts.length} UI note(s). How to use the parts: references/host-ui-mounts.md, section "Host parts", in the forsion-plugin skill.`);
+  const still = scanMotion(files);
+  say();
+  say('Motion: whether the views this plugin draws show what just changed. Report only: does not change the result.');
+  if (still) say(`  - ${still.what} (${still.at}) → ${still.use}`);
+  else say('  no note. This only looks for any motion at all: whether every change moves is yours to check (references/motion.md, "Before handing over").');
 }
 await finish();

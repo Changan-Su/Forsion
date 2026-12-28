@@ -16,7 +16,7 @@
 import { create } from 'zustand'
 import type { SessionRecord, UnitInfo } from '../types'
 import { useApp } from './appStore'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
 import { bindSession, bindingConflict, engineFetch, isUnitIdShape, locationOf, noteUnitName, sameRef, targetForRef, useRemoteCapability, withLocation } from '../services/engine/targets'
 import { capsSaysReady, describeDevice, statusFromError, type DeviceStatus, type ProbeResult, type RefusalDetail } from '../services/deviceStatus'
@@ -27,6 +27,7 @@ import { getSessionDetail, updateSession } from '../services/backendService'
 import { AGENT_APP_ID } from '../services/agentRunService'
 import { PHONE_ENGINE_ID, PHONE_REF, isPhoneRef, phoneEngineHost, phoneEngineInstalled, phoneEngineName, phoneEngineOffered, usePhoneEngine } from '../services/engine/phoneEngine'
 import { normalizeSessionEmoji } from '../../../../tangu-agent/src/contracts/sessionEmoji'
+import { EXISTING_RELAY_CALLER } from '../../../shared/remoteSessions'
 
 /** 逐台会话列表的新鲜度:比这更新就不重拉(手动刷新 / force 除外)。 */
 export const DEVICE_LIST_FRESH_MS = 10_000
@@ -41,6 +42,8 @@ export interface DeviceEntry {
   /** 这台列出来的会话(撞 id / 已绑到别处的已丢掉),新的在前。离线 / 引擎没起 / 拉失败 = []。 */
   sessions: SessionRecord[]
   fetchedAt: number | null
+  capsAt?: UnitInfo['capsAt']
+  verifiedStartup?: boolean
   loading: boolean
 }
 
@@ -50,7 +53,9 @@ interface DeviceSessionsState {
   /** 名册里的电脑(已去掉手机与本机),名册序。null = 还没拉过 / 这一端没有名册。 */
   units: UnitInfo[] | null
   byUnit: Record<string, DeviceEntry>
-  /** 最近一次整轮刷新完成的时刻(runLocationStore 订阅它做「默认位置」的对账)。 */
+  /** 最近一次整轮刷新完成的时刻(runLocationStore 订阅它做「默认位置」的对账)。每轮都和上一轮不同:同一毫秒里完成的两轮也要各变一次,
+   *  否则订阅方 `refreshedAt !== prev.refreshedAt` 会漏掉后一轮(它可能带着新探针)。撞上时只错开半毫秒,不往前推
+   *  (系统时钟回拨时 `max(now, prev + 1)` 会停在未来,把旧状态当新鲜)。 */
   refreshedAt: number
   /** 这台手机有没有登记成设备(K8 原生身份):false = 还没登记 → 不经中继拉任何一台的会话(那会触发懒登记,而 K8 承诺
    *  「登记只在你第一次选电脑时发生」);null = 这一端没有这个概念(桌面 / 没有原生身份的 web 手机形态)。 */
@@ -95,6 +100,7 @@ function sanitizeRows(raw: unknown): SessionRecord[] {
     if (typeof x.id !== 'string' || !x.id || x.id.length > 200 || x.archived) continue
     const { location: _drop, ...rest } = x
     void _drop
+    if (typeof rest.last_question?.text !== 'string') delete rest.last_question // 要画进界面的字,形状不对当没有
     out.push({ ...rest, title: typeof rest.title === 'string' ? rest.title : '' } as SessionRecord)
   }
   return out
@@ -150,7 +156,8 @@ export const useDeviceSessions = create<DeviceSessionsState>((set, get) => ({
     const keep = new Set(units.map((u) => u.id.toLowerCase()))
     keep.add(PHONE_ENGINE_ID)
     const byUnit = Object.fromEntries(Object.entries(get().byUnit).filter(([k]) => keep.has(k)))
-    set({ byUnit, refreshedAt: Date.now() })
+    const now = Date.now()
+    set({ byUnit, refreshedAt: now === get().refreshedAt ? now + 0.5 : now })
     syncInjected()
   },
 
@@ -169,24 +176,51 @@ function patchEntry(unitId: string, patch: Partial<DeviceEntry>): void {
 async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = false): Promise<void> {
   const id = u.id.toLowerCase()
   const cur = useDeviceSessions.getState().byUnit[id]
-  if (periodic && terminalProbe(useDeviceMarks.getState().probes[id])) return // R-32:终局态不自动重试
-  if (!u.online) { patchEntry(id, { sessions: [], loading: false }); return }
+  const { probes, sticky } = useDeviceMarks.getState()
+  const previousProbe = probes[id]
+  if (periodic && terminalProbe(previousProbe)) return // R-32:终局态不自动重试
+  const unavailable = { ...EMPTY_ENTRY, capsAt: u.capsAt, verifiedStartup: false }
+  if (!u.online) { patchEntry(id, unavailable); return }
   // 手机还没登记:不经中继打任何一台(会触发懒登记);组头只按名册显示,行 = 空(见 statusOfUnit / 分组的提示)
-  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, { sessions: [], loading: false }); return }
-  if (u.capsLive && u.caps?.engine && u.caps.engine !== 'ready') { patchEntry(id, { sessions: [], loading: false }); return }
-  if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
+  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, unavailable); return }
+  const engine = u.capsLive ? u.caps?.engine : null
+  const sameReport = cur?.capsAt === u.capsAt
+  const verifiedStarting = engine === 'starting' && !!u.capsAt && (
+    (sameReport && cur?.verifiedStartup) || (previousProbe?.ok && previousProbe.observedCapsAt === u.capsAt)
+  )
+  if (engine && engine !== 'ready' && !verifiedStarting) { patchEntry(id, unavailable); return }
+  if (sameReport && !force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
   const t = targetForRef(unitRef(id))
   if (!t) return
-  patchEntry(id, { loading: true })
+  patchEntry(id, {
+    ...(sameReport ? {} : { fetchedAt: null }),
+    loading: true,
+    capsAt: u.capsAt,
+    verifiedStartup: Boolean(verifiedStarting),
+  })
+  const pendingEntry = useDeviceSessions.getState().byUnit[id]
+  const stillCurrent = (): boolean => {
+    const latest = useDeviceSessions.getState()
+    if (gen !== latest.gen || latest.byUnit[id] !== pendingEntry) return false
+    const row = unitById(id)
+    if (row?.online && row.capsAt === u.capsAt && row.capsLive === u.capsLive && row.caps?.engine === u.caps?.engine) return true
+    patchEntry(id, { loading: false })
+    return false
+  }
+  const recordProbe = (probe: ProbeResult): void => {
+    const marks = useDeviceMarks.getState()
+    if (marks.probes[id] === previousProbe && marks.sticky[id] === sticky[id]) noteDeviceProbe(id, probe)
+  }
   try {
-    const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, {}, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
+    const init = { method: 'GET', ...(periodic || verifiedStarting ? { [EXISTING_RELAY_CALLER]: true } : {}) }
+    const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, init, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
     let body: unknown = null
     try { body = await r.json() } catch { /* 非 JSON */ }
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (!stillCurrent()) return
     if (!r.ok) {
       const j = (body ?? {}) as { code?: unknown; state?: unknown; reason?: unknown }
       const probe = probeOfError({ status: r.status, code: j.code, state: j.state, reason: j.reason })
-      noteDeviceProbe(id, probe)
+      recordProbe(probe)
       patchEntry(id, { sessions: keepOnTransient(id, probe), fetchedAt: Date.now(), loading: false })
       return
     }
@@ -196,12 +230,12 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
       console.warn(`[device-sessions] dropped session ${row.id} listed by ${id}: that id already belongs to another location`)
       return false
     })
-    noteDeviceProbe(id, { ok: true })
+    recordProbe({ ok: true, observedCapsAt: u.capsAt })
     patchEntry(id, { sessions: rows, fetchedAt: Date.now(), loading: false })
   } catch (e) {
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (!stillCurrent()) return
     const probe = probeOfError(e)
-    noteDeviceProbe(id, probe)
+    recordProbe(probe)
     patchEntry(id, { sessions: keepOnTransient(id, probe), fetchedAt: Date.now(), loading: false })
   }
 }
@@ -223,17 +257,20 @@ async function fetchPhone(gen: number, force: boolean): Promise<void> {
   const t = targetForRef(unitRef(PHONE_ENGINE_ID))
   if (!t) return
   patchEntry(PHONE_ENGINE_ID, { loading: true })
+  const pending = useDeviceSessions.getState().byUnit[PHONE_ENGINE_ID]
+  // 又发了一次(连点刷新):只认最后那次的结果,先发的晚回来不盖新的
+  const stale = (): boolean => gen !== useDeviceSessions.getState().gen || useDeviceSessions.getState().byUnit[PHONE_ENGINE_ID] !== pending
   try {
     const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, {}, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
     const body: unknown = await r.json().catch(() => null)
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (stale()) return
     // 读失败 ≠ 没有会话:留着上一份(CLAUDE.md「读写用户数据」)
     if (!r.ok) { patchEntry(PHONE_ENGINE_ID, { loading: false }); return }
     const loc = unitRef(PHONE_ENGINE_ID)
     const rows = sanitizeRows(body).filter((row) => !bindingConflict(row.id, loc))
     patchEntry(PHONE_ENGINE_ID, { sessions: rows, fetchedAt: Date.now(), loading: false })
   } catch {
-    if (gen === useDeviceSessions.getState().gen) patchEntry(PHONE_ENGINE_ID, { loading: false })
+    if (!stale()) patchEntry(PHONE_ENGINE_ID, { loading: false })
   }
 }
 
@@ -250,7 +287,23 @@ function keepOnTransient(unitId: string, probe: ProbeResult): SessionRecord[] {
   return statusFromError(probe) === 'unreachable' ? (useDeviceSessions.getState().byUnit[unitId]?.sessions ?? []) : []
 }
 
-/** 已注入 appStore 的远端会话:用最新列表回填标题 / 更新时间 / 摘要(那台上改了名、跑了新一轮)。 */
+/** 列表行 → 已注入那条要跟着变的几样:标题 / 更新时间 / 摘要,失败、问句、在跑(那台上改了名、跑了新一轮)。没变就回 null。 */
+function freshFields(x: SessionRecord, f: SessionRecord): Partial<SessionRecord> | null {
+  // 这句问话在这一端已经看过、引擎也确认了:看之前发出的列表请求晚回来,不把它再点亮
+  const seen = !x.awaiting_user && !!x.last_question && x.last_question.id === f.last_question?.id
+  const next = {
+    title: f.title, updated_at: f.updated_at, summary: f.summary,
+    awaiting_user: !!f.awaiting_user && !seen,
+    last_question: f.last_question ?? (seen ? x.last_question : undefined),
+    last_failure: f.last_failure,
+    busy: !!x.busy && !!f.busy, // 只往下落:这份列表不常拉,点亮了没人及时熄
+  }
+  return next.title === x.title && next.updated_at === x.updated_at && next.summary === x.summary
+    && next.awaiting_user === !!x.awaiting_user && next.busy === !!x.busy
+    && next.last_question?.id === x.last_question?.id && next.last_failure?.run_id === x.last_failure?.run_id ? null : next
+}
+
+/** 已注入 appStore 的远端会话:用最新列表回填。 */
 function syncInjected(): void {
   const byUnit = useDeviceSessions.getState().byUnit
   const fresh = new Map<string, SessionRecord>()
@@ -262,9 +315,10 @@ function syncInjected(): void {
   let changed = false
   const sessions = st.sessions.map((x) => {
     const f = x.location?.kind === 'unit' ? fresh.get(x.id) : undefined
-    if (!f || (f.title === x.title && f.updated_at === x.updated_at && f.summary === x.summary)) return x
+    const next = f && freshFields(x, f)
+    if (!next) return x
     changed = true
-    return { ...x, title: f.title, updated_at: f.updated_at, summary: f.summary }
+    return { ...x, ...next }
   })
   if (changed) useApp.setState({ sessions })
 }
@@ -338,7 +392,7 @@ export function adoptRemoteSession(rec: SessionRecord, loc: UnitRef): boolean {
     configBySession: s.configBySession[rec.id] || !rec.agent_config ? s.configBySession : { ...s.configBySession, [rec.id]: rec.agent_config },
   }))
   if (useSpaceStore.getState().activeSpaceId === 'home' || useSpaceStore.getState().activeSpaceId === 'inbox') setActiveSpace('tangu')
-  openSession(rec.id)
+  openSessionHome(rec.id)
   return true
 }
 
@@ -354,7 +408,7 @@ export async function openRemoteSession(unitId: string, sessionId: string): Prom
   const injected = st.sessions.find((x) => x.id === sessionId) ?? st.archivedSessions.find((x) => x.id === sessionId)
   if (injected && sameRef(locationOf(sessionId), ref)) {
     if (useSpaceStore.getState().activeSpaceId === 'home' || useSpaceStore.getState().activeSpaceId === 'inbox') setActiveSpace('tangu')
-    openSession(sessionId)
+    openSessionHome(sessionId)
     return true
   }
   const listed = useDeviceSessions.getState().byUnit[ref.unitId]?.sessions.find((x) => x.id === sessionId)

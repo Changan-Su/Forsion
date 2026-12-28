@@ -11,6 +11,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import http from 'node:http'
 import { createHttpBrain } from './httpBrain.js'
 import { AMADEUS_MAX_FILE_BYTES, AmadeusTooLargeError, HumanCalendarConflictError } from '../../seams/cloudBrain.js'
+import { bindRunCloudAccount, enterRunContext } from '../../seams/runContext.js'
 
 interface Seen { method: string; url: string; auth: string; body: string }
 let srv: http.Server | undefined
@@ -56,18 +57,56 @@ describe('brain.cloud.request', () => {
     expect(JSON.stringify([a, b])).not.toContain('tok-')
   })
 
-  it('健康请求只使用 run 开始时的云账号，切换中丢弃旧响应', async () => {
-    const { enterRunContext, bindRunCloudAccount } = await import('../../seams/runContext.js')
+  it.each([
+    '/api/wellness/agent/summary',
+    '/api/market/submit',
+    '/api/market/submit?dryRun=1',
+    '/api/market/mine/item-1/update',
+    '/api/market/mine/item-1/update?dryRun=1',
+  ])('POST %s 绑定 run 的云账号，切换后拦请求并丢弃在途响应', async (path) => {
     let token = 'account-A'
     const cloud = createHttpBrain({ cloudUrl: await start(), token: () => token }).cloud!
-    enterRunContext('local', 'health-run')
+    enterRunContext('local', 'cloud-account-run')
     bindRunCloudAccount(cloud.accountBinding!())
-    const req = {path:'/api/wellness/agent/summary', method:'POST' as const}
+    const req = { path, method: 'POST' as const }
     expect((await cloud.request(req)).status).toBe(200)
-    respond = (_req,res) => { token = 'account-B'; res.end(JSON.stringify({days:[]})) }
-    expect(await cloud.request(req)).toEqual({status:403,error:'account_changed'})
-    expect(await cloud.request(req)).toEqual({status:403,error:'account_changed'})
+    respond = (_req, res) => { token = 'account-B'; res.end('{"ok":true}') }
+    expect(await cloud.request(req)).toEqual({ status: 403, error: 'account_changed' })
+    expect(await cloud.request(req)).toEqual({ status: 403, error: 'account_changed' })
     expect(seen).toHaveLength(2)
+    expect(seen.map((s) => s.auth)).toEqual(['Bearer account-A', 'Bearer account-A'])
+  })
+
+  it('multipart:只给 POST /api/market/submit,到达服务端是 multipart/form-data 带文件字段', async () => {
+    const base = await start()
+    let ctype = ''
+    respond = (req, res) => { ctype = String(req.headers['content-type'] || ''); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}') }
+    const cloud = createHttpBrain({ cloudUrl: base, token: 't' }).cloud!
+    enterRunContext('local', 'multipart-run')
+    bindRunCloudAccount(cloud.accountBinding!())
+    const data = new TextEncoder().encode('PK-zip-bytes')
+    const r = await cloud.request({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: { fields: { kind: 'plugin', name: 'Demo' }, file: { field: 'file', name: 'demo.zip', data } } })
+    expect(r).toEqual({ status: 200, json: { ok: true } })
+    expect(seen).toHaveLength(1)
+    expect(seen[0].url).toBe('/api/market/submit?dryRun=1')
+    expect(seen[0].auth).toBe('Bearer t')
+    expect(ctype).toMatch(/^multipart\/form-data; boundary=/)
+    expect(seen[0].body).toContain('name="kind"')
+    expect(seen[0].body).toContain('name="file"; filename="demo.zip"')
+    expect(seen[0].body).toContain('Content-Type: application/zip')
+    expect(seen[0].body).toContain('PK-zip-bytes')
+  })
+
+  it('multipart:非 submit 路径 / 非 POST / 与 body 同给 / 超 50MB / 不合法 → 不发请求', async () => {
+    const { CLOUD_MULTIPART_MAX_BYTES } = await import('../../seams/cloudBrain.js')
+    const cloud = createHttpBrain({ cloudUrl: await start(), token: 't' }).cloud!
+    const file = { field: 'file', name: 'x.zip', data: new Uint8Array([1]) }
+    expect(await cloud.request({ path: '/api/market/mine/x/update', method: 'POST', multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'multipart_not_allowed' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'PUT', multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'multipart_not_allowed' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', body: {}, multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'body_and_multipart' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { ...file, data: new Uint8Array(CLOUD_MULTIPART_MAX_BYTES + 1) } } })).toEqual({ status: 0, error: 'file_too_large' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { ...file, data: [1] as any } } })).toEqual({ status: 0, error: 'invalid_multipart' })
+    expect(seen).toEqual([])
   })
 
   it('查询串保留;响应不是 JSON → json 为 null,不抛', async () => {

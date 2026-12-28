@@ -106,7 +106,7 @@
 .ibx-approval-preview {
   padding: 8px 10px;
   border-radius: var(--radius-sm, 8px);
-  background: var(--overlay-light, rgba(127, 127, 127, 0.08));
+  background: var(--overlay-subtle, rgba(127, 127, 127, 0.05));
   font-family: var(--font-mono, monospace);
   font-size: var(--ui-font-meta, 12px);
   overflow-wrap: anywhere;

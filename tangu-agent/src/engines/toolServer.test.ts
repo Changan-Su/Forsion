@@ -11,17 +11,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   gate: vi.fn(),
   exec: vi.fn(),
+  provider: { id: 'test', tools: () => [] },
   seen: [] as Array<{ agent?: string; display?: string; cwd?: string }>,
 }));
 vi.mock('../tools/toolRegistry.js', async (orig) => ({
   ...(await orig<typeof import('../tools/toolRegistry.js')>()),
-  resolveTools: () => new Map([
-    ['remember', { name: 'remember', definition: { function: { name: 'remember', description: 'Remember a fact.', parameters: { type: 'object', properties: { content: { type: 'string' } } } } } }],
-    ['intelligent_ui_html', { name: 'intelligent_ui_html', definition: { function: { name: 'intelligent_ui_html', description: 'Card.', parameters: { type: 'object', properties: {} } } } }],
-    ['not_handed', { name: 'not_handed', definition: { function: { name: 'not_handed', description: 'x', parameters: { type: 'object', properties: {} } } } }],
-    ['cu_click', { name: 'cu_click', definition: { function: { name: 'cu_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
-    ['browser_click', { name: 'browser_click', definition: { function: { name: 'browser_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
-  ]),
+  resolveTools: (_profile: unknown, _ctx: unknown, _origins: unknown, _owners: unknown, sources?: Map<string, typeof h.provider>) => {
+    const tools = new Map([
+      ['remember', { name: 'remember', definition: { function: { name: 'remember', description: 'Remember a fact.', parameters: { type: 'object', properties: { content: { type: 'string' } } } } } }],
+      ['intelligent_ui_html', { name: 'intelligent_ui_html', definition: { function: { name: 'intelligent_ui_html', description: 'Card.', parameters: { type: 'object', properties: {} } } } }],
+      ['not_handed', { name: 'not_handed', definition: { function: { name: 'not_handed', description: 'x', parameters: { type: 'object', properties: {} } } } }],
+      ['cu_click', { name: 'cu_click', definition: { function: { name: 'cu_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
+      ['browser_click', { name: 'browser_click', definition: { function: { name: 'browser_click', description: 'Click.', parameters: { type: 'object', properties: {} } } } }],
+    ]);
+    for (const name of tools.keys()) sources?.set(name, h.provider);
+    return tools;
+  },
 }));
 vi.mock('../tools/registry.js', async (orig) => ({
   ...(await orig<typeof import('../tools/registry.js')>()),
@@ -90,6 +95,26 @@ describe('交接的工具桥', () => {
     expect(b.calls()).toEqual([expect.objectContaining({ id: events[0].payload.id, function: { name: 'remember', arguments: '{"content":"tea"}' }, ui_content_offset: 7 })]);
     expect(b.results()).toEqual([expect.objectContaining({ tool_call_id: events[0].payload.id, name: 'remember', content: 'did {"content":"tea"}', isError: false })]);
     await c.close();
+  });
+
+  it('preserves the Computer Use receipt in both its event and saved bridge result', async () => {
+    const computerUse = { version: 1, outcome: 'confirmed' };
+    h.exec.mockImplementationOnce(async (call: any) => ({
+      toolCallId: call.id, name: call.function.name, result: 'visible text', isError: false,
+      resolvedToolOrigin: { source: 'plugin', pluginId: 'computer-use', pluginOfficial: false },
+      metadata: { computerUse },
+    }));
+    const b = await agentBridge(2_000);
+    const c = await connect(b);
+    try {
+      const reply = await c.callTool({ name: 'cu_click', arguments: {} });
+      expect(textOf(reply)).toBe('visible text');
+      expect(JSON.stringify(reply)).not.toContain('computerUse');
+      expect(events[1].payload).toMatchObject({ source: 'plugin', pluginId: 'computer-use', metadata: { computerUse } });
+      expect(b.results()[0]).toMatchObject({ metadata: { computerUse } });
+    } finally {
+      await c.close();
+    }
   });
 
   it('HTML 卡对外叫 sketch(同 runLoop 的线上名)', async () => {

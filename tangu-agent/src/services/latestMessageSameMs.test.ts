@@ -1,6 +1,7 @@
 /** 「本会话最新的那条」几处查询在同一毫秒并列时要认最后落库的那条(#762 的同类):timestamp 只到毫秒,
  *  只按它排时并列先后没有保证(现在的索引下 SQLite 实测把同毫秒里最早落库的那条排在 DESC 最前面)。真 SQLite(内存库)+ 真压缩,不 mock 查询。
  *  本机文件库实测:中止一轮时半截回答与打断标记 20 次里 11 次同毫秒 —— /usage 那处是真能走到的。 */
+import { summaryReply } from '../../test/summaryReply.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,7 +42,7 @@ beforeEach(async () => {
       llm: {
         resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
         buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
-        streamProviderCompletion: async () => ({ content: '## Goal\nThe user asked a question and stopped the answer halfway.', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }),
+        streamProviderCompletion: async () => ({ content: summaryReply('The user asked a question and stopped the answer halfway.'), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }),
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'u' }) }, memory: { getMemory: async () => ({ content: '' }) }, models: { hasDirectModel: () => false },
     } as any,
@@ -54,7 +55,7 @@ afterEach(() => { delete process.env.TANGU_HOME; rmSync(home, { recursive: true,
 describe('同一毫秒落库的几行:认最后落库的那条', () => {
   it('/usage:中止后手动压缩 → 环按压缩后的数显示(检查点边界与「最后一行」认的是同一条)', async () => {
     await session('S');
-    await msg('u1', 'S', 'user', 'Explain the plan in detail', TS);
+    await msg('u1', 'S', 'user', 'Explain the plan in detail. ' + 'context '.repeat(50), TS);
     // 中止的那一轮:半截回答落库后紧跟一条打断标记,两行同一毫秒
     await msg('a1', 'S', 'model', 'The plan has three parts. First', TS + 50);
     await msg('m1', 'S', 'user', '[The previous turn was interrupted by the user]', TS + 50);

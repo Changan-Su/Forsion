@@ -9,10 +9,11 @@
  *   两样都没有时退到 mb-sheet(singleColumn.css,手机壳里总在)。
  * - 状态归调用方,输入中的值归这里(useDraft):调用方 update 一次 = 以它为准;输入框 / 步进器不给 value 就保留用户输入的。
  */
+import { MobileSheet } from './MobileSheet'
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Copy, Inbox, Loader2, Minus, Plus } from 'lucide-react'
-import { runNativeSheetMenu, presentNativeConfirm, UI_MODE } from '@lcl/engine'
+import { runNativeSheetMenu, presentNativeConfirm, UI_MODE, ViewModeSwitch } from '@lcl/engine'
 import { PLUGIN_ICONS } from '../amadeus/components/icons'
 import { registerMessages, useI18n } from '../i18n'
 import { SettingsPanel, SettingsRow, SettingsState, SettingsSwitch } from './SettingsPrimitives'
@@ -157,15 +158,18 @@ function useChoose(item: { value: string; onChange(v: string): unknown }): [stri
   }]
 }
 
+/** 分段 = 看法胶囊那一颗(LCL ViewModeSwitch:浅底槽 + 凸起滑块、两条边拉伸过去),和侧栏 / 视图头 / 插件工具栏同一种选中态
+ *  (10-25 用户定;12-19 通知三档时把设置页这颗原来带框带竖线的 `.seg` 换掉)。用单选模式(radio):读屏是单选组、一个 Tab 停靠点、
+ *  左右键换格;值对不上任何一格时谁也不选。单格禁用走 option.disabled。 */
 function SegmentedControl({ item }: { item: Extract<PluginSettingsItem, { type: 'segmented' }> }) {
   const [v, choose] = useChoose(item)
-  return (
-    <div className="seg" role="radiogroup" aria-label={item.title}>
-      {arr(item.options).map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={v === o.value} className={v === o.value ? 'active' : undefined} disabled={item.disabled} onClick={() => choose(o.value)}>{o.label}</button>
-      ))}
-    </div>
-  )
+  // 整行禁用:每格都禁用(读屏照样读得到当前值和禁用态,不用 inert 把整组藏掉),外层只管半透明
+  const off = !!item.disabled
+  const spec = {
+    modes: arr(item.options).map((o) => ({ value: o.value, label: o.label, disabled: off || !!o.disabled })),
+    value: v, onChange: choose, ariaLabel: item.title, radio: true,
+  }
+  return <span className={`settings-seg${off ? ' is-off' : ''}`}><ViewModeSwitch spec={spec} /></span>
 }
 
 function SelectControl({ item }: { item: Extract<PluginSettingsItem, { type: 'select' }> }) {
@@ -239,23 +243,14 @@ function CodeControl({ item }: { item: Extract<PluginSettingsItem, { type: 'code
 }
 
 function ChoiceSheet({ title, options, onPick, onClose }: { title: string; options: PluginSettingsOption[]; onPick(v: string): void; onClose(): void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
   return (
-    <div className="mb-sheet-scrim settings-parts-sheet" onClick={onClose}>
-      <div className="mb-sheet" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
-        <div className="mb-sheet-head">{title}</div>
-        {options.map((o) => (
-          <button key={o.value} type="button" className="mb-sheet-row" onClick={() => onPick(o.value)}>
-            <span>{o.label}</span>{o.detail && <small>{o.detail}</small>}
-          </button>
-        ))}
-      </div>
-    </div>
+    <MobileSheet title={title} onClose={onClose} scrimProps={{ className: 'settings-parts-sheet' }}>
+      {options.map((o) => (
+        <button key={o.value} type="button" className="mb-sheet-row" onClick={() => onPick(o.value)}>
+          <span>{o.label}</span>{o.detail && <small>{o.detail}</small>}
+        </button>
+      ))}
+    </MobileSheet>
   )
 }
 

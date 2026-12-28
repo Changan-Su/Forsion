@@ -10,6 +10,25 @@ import type { MarketCard } from '../types'
 /** 会运行代码的类型:插件本身、可带工具 / MCP 命令的 Agent、可捆插件的 Space。每项第一次装前都确认。 */
 export const CODE_TYPES = new Set(['plugin', 'amadeus-plugin', 'agent', 'space'])
 
+/** The plugin types whose package can carry runnable code. */
+const PLUGIN_TYPES = new Set(['plugin', 'amadeus-plugin'])
+
+/**
+ * Whether installing this item puts a plugin's code on the device, so the install card says what that code may do.
+ * Store items: `hasCode: false` = no; `true` or not said = by type (a plugin counts). An add-on that only places files
+ * counts as no unless the Store says it has code. Items from store sources always count when they are plugins.
+ */
+export function pluginRunsCode(c: { id: string; type: string; hasCode?: boolean; addon?: { kind?: unknown } | null }): boolean {
+  if (!PLUGIN_TYPES.has(c.type)) return false
+  if (isSourceCardId(c.id)) return true
+  if (c.hasCode === false) return false
+  if (c.addon?.kind === 'content' && c.hasCode !== true) return false
+  return true
+}
+
+/** Store review mark: only an explicit `reviewed: false` from the Store reads as unreviewed (older servers say nothing). */
+export const storeUnreviewed = (c: { id: string; reviewed?: unknown }): boolean => !isSourceCardId(c.id) && c.reviewed === false
+
 export const isBuiltinCard = (c: Pick<MarketCard, 'id'>): boolean => splitSourceCardId(c.id)?.source === BUILTIN_SKILLS_SH.id
 
 /** The label next to the author: Forsion official / developer, skills.sh, a source that isn't reviewed, or a source that is gone. */
@@ -99,6 +118,9 @@ export interface ChatItemExtras {
   origin?: { kind: 'forsion' | 'collected' | 'source'; sourceId?: string; sourceTitle?: string; publisher?: 'official' | 'developer' }
   downloads?: number
   requirements?: { cli: boolean; apiKeys: string[]; desktopOnly: boolean; scripts: number; auditWarn: boolean }
+  /** Store review mark and whether the package has runnable code, when the Store says. */
+  reviewed?: boolean
+  hasCode?: boolean
 }
 const PUBLISHERS = new Set(['official', 'developer'])
 /**
@@ -118,6 +140,8 @@ export function chatItemExtras(raw: unknown): ChatItemExtras {
       : { kind: o.kind, ...(typeof o.sourceId === 'string' && /^[0-9a-f]{8}$/.test(o.sourceId) ? { sourceId: o.sourceId } : {}), ...(typeof o.sourceTitle === 'string' && o.sourceTitle.trim() ? { sourceTitle: o.sourceTitle.trim().slice(0, 80) } : {}) }
   }
   if (typeof r.downloads === 'number' && Number.isFinite(r.downloads) && r.downloads >= 0) out.downloads = Math.floor(r.downloads)
+  if (typeof r.reviewed === 'boolean') out.reviewed = r.reviewed
+  if (typeof r.hasCode === 'boolean') out.hasCode = r.hasCode
   const q = r.requirements as Record<string, unknown> | null | undefined
   if (q && typeof q === 'object') {
     const n = typeof q.scripts === 'number' && Number.isFinite(q.scripts) && q.scripts >= 0 ? Math.min(Math.floor(q.scripts), 10000) : 0

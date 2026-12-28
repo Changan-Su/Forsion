@@ -265,7 +265,7 @@ router.post('/agent/workspace/upload', authMiddleware, async (req: AuthRequest, 
         try {
           const buf = f.encoding === 'base64' ? Buffer.from(String(f.content || ''), 'base64') : Buffer.from(String(f.content || ''), 'utf-8');
           await assertAccountStorage(me, buf.length); // 每个文件按它的大小再判一次(请求体那道只看总大小)
-          const abs = await writeConfined(dir, f.path, buf);
+          const abs = await writeConfined(dir, f.path, buf, { atomic: true });
           markAccountUsageDirty(me);
           noteWorkspaceUpload(String(sessionId), abs, { remote });
           saved++;

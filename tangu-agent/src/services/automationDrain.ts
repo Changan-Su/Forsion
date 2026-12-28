@@ -47,6 +47,8 @@ export interface DrainDeps {
   disableTriggersWithReasons?: (reasons: Record<string, string>) => Promise<string[]>;
   /** 活动日志行(event_seen 数据源;调用方读一次,只在第 1 轮用)。 */
   activityLines: string[];
+  /** 后台额度用完、Muse 停着:唤醒 Muse 的 db_changed 命中不推进游标,恢复后还看得见这些改动(museQuota.ts)。 */
+  holdMuse?: boolean;
   currentVault?: string | null;
   readDbFile?: (rel: string) => Promise<DbLike | null>;
   log: (msg: string) => void;
@@ -73,7 +75,7 @@ export interface DrainResult {
 }
 
 // 观察中的规则一律走 launch:唤醒 Muse 的旧式规则走另一条路就会真的叫醒 Muse。
-const isAgentRule = (t: MuseTrigger): boolean =>
+export const isAgentRule = (t: MuseTrigger): boolean =>
   !!t.observe || !!(t.actions && t.actions.length) || !!(t.agentSlug && t.agentSlug !== MUSE_AGENT_SLUG);
 
 export async function drainAutomation(deps: DrainDeps, opts: { maxRounds?: number } = {}): Promise<DrainResult> {
@@ -146,7 +148,7 @@ export async function drainAutomation(deps: DrainDeps, opts: { maxRounds?: numbe
 
     // Muse 唤醒类的 pending 游标视同已接受(与从前 tick 末尾无条件 ack 同语义),不然它每轮都会再报一次。
     const ackCursors: Record<string, DbCursor> = {};
-    for (const t of museFiredRound) if (pendingCursors[t.id]) ackCursors[t.id] = pendingCursors[t.id];
+    if (!deps.holdMuse) for (const t of museFiredRound) if (pendingCursors[t.id]) ackCursors[t.id] = pendingCursors[t.id];
     if (!hits.length) {
       if (Object.keys(ackCursors).length) await deps.setCursors(ackCursors);
       break;

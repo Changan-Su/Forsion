@@ -1,0 +1,76 @@
+/* 编号行(ChoiceRows,审批与选择卡观感 A,12-19):32px 行、--radius-sm;悬停 --overlay-light(中性),键盘焦点 --accent-wash 淡底 +
+ * 编号格填 --accent-ink;不加新色、不用强调色、不染红(.claude/rules/genesis-color.md)。手机:44px 行、没有编号格和键位行。 */
+.cr { display: flex; flex-direction: column; outline: none; }
+.cr-rows { position: relative; display: flex; flex-direction: column; gap: 1px; margin: 0 -8px; }
+.cr-row {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 8px; box-sizing: border-box;
+  border: 0; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text);
+  font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: 1.4; text-align: left; cursor: pointer;
+  transition: opacity var(--duration-fast) var(--ease-calm);
+}
+.cr-row:focus-visible { outline: none; }
+.cr-row:hover { background: var(--overlay-light); }
+.cr-row:active { background: var(--overlay-medium); }
+.cr-kbd {
+  flex: none; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; box-sizing: border-box;
+  border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-muted);
+  font: 500 var(--ui-font-caption, 11px)/1 var(--font-ui);
+  transition: background-color var(--duration-fast) var(--ease-surface), color var(--duration-fast) var(--ease-surface);
+}
+.cr-kbd-none { background: transparent; }
+.cr-row:is(.is-focus, .is-chosen) .cr-kbd { background: var(--accent-ink); color: var(--on-accent-ink); }
+.cr-label { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; } /* 窄栏里长答案能折行,不撑出卡外 */
+.cr-hint { flex: 1 1 8em; min-width: 0; color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); overflow-wrap: anywhere; } /* 权限范围的说明不截断:折行(Codex 12-19) */
+/* 输入行:同一行里打字,行尾一个 ↵ 记号(有字才亮),不画发送键 */
+.cr-free { cursor: text; }
+.cr-free input {
+  flex: 1; min-width: 0; height: auto; padding: 0; border: 0; outline: 0; box-shadow: none; background: transparent;
+  font: inherit; color: var(--text);
+}
+.cr-free input::placeholder { color: var(--text-faint, var(--text-muted)); }
+.cr-go { margin-left: auto; display: inline-flex; padding: 0; border: 0; background: none; cursor: pointer; color: var(--text-faint, var(--text-muted)); transition: color var(--duration-fast) var(--ease-calm); }
+.cr-free.has-text .cr-go { color: var(--text-muted); }
+/* 焦点垫板:一块淡底跟着焦点行滑(位置 150ms --ease-surface;12-19 用户选「滑」);高度直接到位(行高基本一样,不补间布局属性);第一次出现原地淡入 */
+.cr-plate {
+  position: absolute; left: 0; right: 0; top: 0; z-index: 0;
+  border-radius: var(--radius-sm, 8px); background: var(--accent-wash); opacity: 0; pointer-events: none;
+  transition: translate var(--duration-fast) var(--ease-surface), opacity var(--duration-instant) linear;
+}
+.cr-plate.no-move { transition: opacity var(--duration-instant) linear; }
+/* 选中一行:这行留下(垫板 + 编号格),其余退到 .4 —— 等回执期间一直看得出选的是哪个 */
+.cr.is-chosen-any .cr-row:not(.is-chosen) { opacity: 0.4; }
+.cr.is-locked .cr-row { cursor: default; }
+.cr.is-locked .cr-row:hover { background: transparent; }
+/* 键位提示行 */
+.cr-keys {
+  display: flex; align-items: center; gap: 12px; margin-top: 8px; min-width: 0; overflow: hidden; white-space: nowrap;
+  font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); color: var(--text-faint, var(--text-muted));
+}
+.cr-keys kbd {
+  display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; margin-right: 3px; box-sizing: border-box;
+  border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-muted); font: 500 var(--ui-font-caption, 11px)/1 var(--font-ui);
+}
+.cr-keys-later { margin-left: auto; }
+/* 卡顶一行:事由 · 为什么问你。为什么那半句放不下就换行,不截断(安全说明不能藏进省略号) */
+.cr-top {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-height: 22px; margin-bottom: 4px; padding-top: 2px;
+  font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-muted);
+}
+.cr-top-kind { flex: none; font-weight: 500; }
+.cr-top-dot, .cr-top-why { color: var(--text-faint, var(--text-muted)); }
+.cr-top-why { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+/* 问话:一句话,半粗 */
+.cr-q { margin: 2px 0 8px; font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); font-weight: 600; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.cr-sub { margin: -4px 0 10px; font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-muted); }
+/* 命令 / 路径:淡底块,不是输入框 */
+.cr-code {
+  position: relative; margin: 0 0 10px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm, 8px);
+  background: var(--overlay-subtle); color: var(--text);
+  font-family: var(--font-mono); font-size: var(--ui-font-meta, 12px); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (hover: none) {
+  .cr-row { min-height: 44px; }
+  .cr-kbd, .cr-keys { display: none; }
+  .cr-row:hover { background: transparent; }
+}

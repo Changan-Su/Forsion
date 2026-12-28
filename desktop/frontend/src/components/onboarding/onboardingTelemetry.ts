@@ -15,7 +15,7 @@ export function onboardingMode(o: { brief: boolean; updateMode: boolean; returni
 }
 
 // where / perms 是手机引导的两屏(手机上现在不发遥测,字段先对上,免得哪天接上了落成 undefined 键)
-const MS_FIELD: Record<Step, string> = { welcome: 'msWelcome', start: 'msStart', theme: 'msTheme', you: 'msYou', team: 'msTeam', where: 'msWhere', perms: 'msPerms' }
+const MS_FIELD: Partial<Record<Step, string>> = { welcome: 'msWelcome', start: 'msStart', theme: 'msTheme', you: 'msYou', team: 'msTeam', where: 'msWhere', perms: 'msPerms' }
 
 /** 屏里那几项选择:团队屏(Muse 开没开、电脑历史开没开)、关于你那屏(写没写)在各自保存时记一笔。 */
 let notes: { museOn?: boolean; computerHistoryOn?: boolean; youWritten?: boolean } = {}
@@ -61,7 +61,10 @@ export function createOnboardingTracker(mode: OnboardingMode, now: () => number 
         screens: seen.size,
         backJumps,
       }
-      for (const [step, v] of Object.entries(ms) as Array<[Step, number]>) props[MS_FIELD[step]] = Math.round(v)
+      for (const [step, v] of Object.entries(ms) as Array<[Step, number]>) {
+        const field = MS_FIELD[step]
+        if (field) props[field] = Math.round(v)
+      }
       if (extra.signedIn !== undefined) props.signedIn = extra.signedIn
       if (extra.sync) { props.syncNotes = extra.sync.notes; props.syncAgents = extra.sync.agents; props.syncPlugins = extra.sync.plugins }
       if (extra.addedAgent !== undefined) props.addedAgent = extra.addedAgent

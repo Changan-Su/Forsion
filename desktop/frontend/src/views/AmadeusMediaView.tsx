@@ -54,6 +54,7 @@ function MediaFile({ leaf, path, at, to, mode, vaultReady, vaultRoot }: { leaf: 
             name={path}
             pagePath=""
             loc={loc}
+            binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }}
             memoryKey={fileViewKey('media', vaultRoot, path)}
             onLocationConsumed={() => { if (at != null) leaf.setParams({ at: undefined, to: undefined }) }}
           />

@@ -73,7 +73,7 @@ const DEV_MANIFEST = { id: 'demo', name: '开发中的插件', version: '0.1.0',
 
 async function boot(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  runtime = registerIpc(() => null) as unknown as typeof runtime
+  runtime = registerIpc(() => true, () => null) as unknown as typeof runtime
   stop = (runtime as unknown as { stopSync: () => Promise<void> }).stopSync
 }
 const list = (): Promise<ExternalPluginSource[]> => invoke('plugins:list') as Promise<ExternalPluginSource[]>
@@ -455,4 +455,13 @@ it('没有插件数据文件夹(或引擎卸载已先挪走)时卸载照常,不�
   await boot()
   await expect(invoke('plugins:uninstall-forsion', 'demo')).resolves.toMatchObject({ dirName: 'demo' })
   await expect(fs.access(pdir)).rejects.toThrow()
+})
+
+it('inspects the current entry code without evaluating it', async () => {
+  const dir = await installed('demo', DEV_MANIFEST, 'throw new Error("never evaluate")')
+  await boot()
+  const inspect = () => invoke('plugins:list', 'inspect') as Promise<ExternalPluginSource[]>
+  expect(await inspect()).toMatchObject([{ id: 'demo', code: 'throw new Error("never evaluate")' }])
+  await fs.writeFile(path.join(dir, 'main.js'), 'changed')
+  expect(await inspect()).toMatchObject([{ id: 'demo', version: DEV_MANIFEST.version, code: 'changed' }])
 })

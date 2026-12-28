@@ -1,5 +1,5 @@
 // 每视图列序(DbView.order)的纯逻辑:把全局 columns 按视图记的 id 序重排。渲染层 DatabaseEmbed 的 visCols
-// 与公开分享页 readonlyView 共用;不在引擎 sync-db-shared 的 FILES 表里(引擎不渲染,views 对它是 unknown[])。
+// 与公开分享页 readonlyView 共用。
 //
 // ⚠️ 首列是**标题列**:dbRowTitle 恒取 columns[0],看板/画廊卡片标题、别的表 rowlink 芯片文案都从它来。
 //    所以视图 order 也不能把它挪走 —— 不管 order 里把首列 id 写在第几位(或根本没写),输出 [0] 恒 = 输入 columns[0]。

@@ -26,13 +26,15 @@ async function applyCombo(win, c) {
     localStorage.setItem('tangu_locale', lang)
     localStorage.setItem('forsion_theme_pref', mode)
     // 命令区种两条命令 + 一个收纳夹(内含一条命令):右键命令 / 收纳夹 / 收纳夹浮层行的菜单也要量到。
-    localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify({
+    localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ seeded: true, pinnedTop: [],
       bottomOrder: [], commandIcons: {}, commandItems: ['quick-find', 'toggle-left'],
       folders: [{ id: 'folder:probe', name: 'Probe', zone: 'bottom', items: ['cmd:toggle-left'] }],
     }))
   }, [c.lang, c.mode])
   await win.reload({ waitUntil: 'domcontentloaded' })
   await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+  // 每次 reload 都有启动画面(#tangu-splash,盖满全窗):机器忙时 2s 后还没淡出,第一个右键会打在它上面、菜单不弹
+  await win.waitForSelector('#tangu-splash', { state: 'detached', timeout: 20_000 }).catch(() => {})
   await sleep(2000)
   return win.evaluate(() => document.documentElement.dataset.mode)
 }

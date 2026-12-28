@@ -2,12 +2,31 @@ const { writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { nsisEscapeString } = require('app-builder-lib/out/targets/nsis/nsisScriptGenerator.js')
 
-function fileAssociationsFor(productId) {
+function sharedAssociationsFor(productId) {
   if (!/^[a-z][a-z0-9-]*$/.test(productId)) throw new Error('Invalid file-association product id')
   return [
     { ext: 'pdf', name: `Forsion.${productId}.pdf`, description: 'PDF document', role: 'Viewer', rank: 'Alternate', mimeType: 'application/pdf' },
     { ext: ['md', 'markdown'], name: `Forsion.${productId}.markdown`, description: 'Markdown document', role: 'Editor', rank: 'Default', mimeType: 'text/markdown' },
   ]
+}
+
+// mac / Windows only: Linux .desktop MimeType has no rank, so listing Office types there could make
+// Forsion the fallback default on desktops without an Office handler.
+function officeAssociationsFor(productId) {
+  if (!/^[a-z][a-z0-9-]*$/.test(productId)) throw new Error('Invalid file-association product id')
+  return [
+    // Office: read-only preview through plugins that claim these extensions. Viewer + Alternate on mac,
+    // OpenWithProgids only on Windows (rank !== 'Default'), so the user's Word / Excel / PowerPoint stay default.
+    // Macro-enabled variants (.docm/.xlsm/.pptm) and .csv are intentionally not registered.
+    { ext: 'docx', name: `Forsion.${productId}.docx`, description: 'Word document', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+    { ext: 'xlsx', name: `Forsion.${productId}.xlsx`, description: 'Excel workbook', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    { ext: 'pptx', name: `Forsion.${productId}.pptx`, description: 'PowerPoint presentation', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+  ]
+}
+
+// Full table (mac + Windows): Windows registry entries and uninstall cleanup are generated from this.
+function fileAssociationsFor(productId) {
+  return [...sharedAssociationsFor(productId), ...officeAssociationsFor(productId)]
 }
 
 // electron-builder's stock Windows macro leaves the executable unquoted and
@@ -47,4 +66,4 @@ function createNsisInclude(productId, outputDirectory = __dirname) {
   ].join('\n'))
   return wrapper
 }
-module.exports = { fileAssociationsFor, createNsisInclude }
+module.exports = { fileAssociationsFor, sharedAssociationsFor, officeAssociationsFor, createNsisInclude }

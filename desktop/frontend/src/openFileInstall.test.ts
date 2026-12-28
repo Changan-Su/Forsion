@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const m = vi.hoisted(() => ({
   page: { vaultSide: 'local', vaultRoot: 'C:\\Vault' } as { vaultSide: string; vaultRoot: string },
   panels: [] as Array<{ id: string; params: Record<string, unknown> }>,
-  activate: vi.fn(), note: vi.fn(), file: vi.fn(), external: vi.fn(),
+  activate: vi.fn(), note: vi.fn(), file: vi.fn(), external: vi.fn(), claimed: false,
 }))
 vi.mock('@lcl/engine', () => ({ useWorkspace: { getState: () => ({ api: { panels: m.panels }, activateLeaf: m.activate }) } }))
 vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: { getState: () => m.page } }))
@@ -12,12 +12,14 @@ vi.mock('./views/wsFileNav', () => ({ openWsFile: m.external, hostTargetFor: (pa
 vi.mock('./deepLinkInstall', () => ({ whenWorkspaceReady: async () => {} }))
 vi.mock('./amadeusPlugins', () => ({ ensureAmadeusReady: () => {}, whenAmadeusPluginsReady: async () => {} }))
 vi.mock('./windowKind', () => ({ windowKind: () => 'main' }))
+vi.mock('@amadeus/plugins/pluginStore', () => ({ matchFileType: () => (m.claimed ? { id: 'office' } : undefined) }))
 import { openExternalFile } from './openFileInstall'
 
 beforeEach(() => {
   vi.clearAllMocks()
   m.page = { vaultSide: 'local', vaultRoot: 'C:\\Vault' }
   m.panels = [{ id: 'existing', params: { notePath: 'Folder/Inside.md' } }]
+  m.claimed = false
 })
 describe('system file open identity', () => {
   it('reuses a Windows note after its absolute path changes case and separators', () => {
@@ -73,4 +75,20 @@ it('reuses an external PDF tab when Open With is repeated', () => {
   openExternalFile('c:\\downloads\\paper.pdf')
   expect(m.activate).toHaveBeenCalledWith('external-pdf')
   expect(m.file).not.toHaveBeenCalled()
+})
+
+it('system Open With sends an external Office file to a claiming plugin, otherwise to the built-in preview', () => {
+  m.page.vaultRoot = ''
+  m.panels = []
+  m.claimed = true
+  openExternalFile('C:\\Downloads\\Report.docx')
+  expect(m.file).toHaveBeenCalledWith('C:/Downloads/Report.docx', { newTab: true })
+  expect(m.external).not.toHaveBeenCalled()
+  m.claimed = false // not claimed, or the default opener is "No plugin"
+  openExternalFile('C:\\Downloads\\Sheet.xlsx')
+  expect(m.external).toHaveBeenCalledTimes(1)
+  expect(m.file).toHaveBeenCalledTimes(1)
+  m.claimed = true // the bridge never serves macro formats
+  openExternalFile('C:\\Downloads\\Macro.xlsm')
+  expect(m.external).toHaveBeenCalledTimes(2)
 })

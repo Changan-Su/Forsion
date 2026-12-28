@@ -7,7 +7,7 @@
 // 块先删、再问文件(不拿弹窗卡住删除)。撤销能把块拿回来,拿不回文件 —— 与删笔记那条流程
 // 同一个可恢复性故事(有回收站就进回收站)。
 import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model'
-import { assetKey, assetRefs, fromDefaultAssetUrl, normPath } from '@amadeus-shared/assets'
+import { assetKey, assetRefs, encodeDest, fromDefaultAssetUrl, normPath } from '@amadeus-shared/assets'
 import { amadeus } from '../api'
 import { askDeleteAssets } from '../components/askDeleteAssets'
 import { trashVaultFiles } from '../store/pageStore'
@@ -54,18 +54,23 @@ function matches(ref: string, rel: string): boolean {
  *  `![[x.pdf]]` 本来就是段落里的字面文本;`[名](x.png)` 的目标在 link mark 上;图片 src 在编辑器里
  *  是显示用的 amadeus-asset:// URL,这里换回 vault 相对路径。 */
 export function refTextOf(content: Fragment): string {
+  // Re-encode the decoded file path exactly as it would appear in Markdown.
+  const target = (url: string) => {
+    const ref = fromDefaultAssetUrl(url)
+    return ref == null ? url : encodeDest(ref)
+  }
   const parts: string[] = []
   const walk = (n: ProseNode): void => {
     if (n.isText) {
       parts.push(n.text ?? '')
       for (const m of n.marks) {
         const href = String(m.attrs?.href ?? '')
-        if (m.type.name === 'link' && href) parts.push(`[](${fromDefaultAssetUrl(href) ?? href})`)
+        if (m.type.name === 'link' && href) parts.push(`[](${target(href)})`)
       }
       return
     }
     const src = String(n.attrs?.src ?? '')
-    if (src) parts.push(`![](${fromDefaultAssetUrl(src) ?? src})`)
+    if (src) parts.push(`![](${target(src)})`)
     n.forEach(walk)
   }
   content.forEach(walk)

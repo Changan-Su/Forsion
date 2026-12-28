@@ -5,6 +5,7 @@
  */
 
 /** 侧栏收起时必须一并持久化的可重建 panel。 */
+import { windowLayoutKey } from './windowSpace'
 import { contentStorageKey } from './contentStorageScope'
 
 export interface PersistedPanel {
@@ -103,7 +104,7 @@ function computeLayoutKey(): string {
   } catch { /* 无 location(node/测试)*/ }
   return 'tangu2_layout_v4'
 }
-export const LAYOUT_KEY = contentStorageKey(computeLayoutKey())
+export const LAYOUT_KEY = contentStorageKey(windowLayoutKey(computeLayoutKey()))
 export const LEGACY_LAYOUT_KEY = contentStorageKey('tangu2_layout_v3')
 export const NAMED_LAYOUTS_KEY = contentStorageKey('tangu2_named_layouts')
 
@@ -187,7 +188,25 @@ export function clearLayout(kv?: KV): void {
   store?.removeItem(LEGACY_LAYOUT_KEY)
 }
 
-/** 命名布局表。 */
+/** 改命名布局表时的底稿 = 盘上那张表的原样,认不出的条目也在里面。键不存在 = 空表。
+ *  null = 表在但读不出来(读取抛错 / 坏 JSON / 不是普通对象):调用方不许写回,否则其他 Space 的布局就没了。
+ *  读到的原文留底到 `lcl_layout_backup:<原键>`,那里已有内容就不动。桌面与单列两张表共用。 */
+export function namedTableForWrite(key: string, kv?: KV): Record<string, unknown> | null {
+  const store = safeKV(kv)
+  if (!store) return null
+  let raw: string | null
+  try { raw = store.getItem(key) } catch { return null }
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+  } catch { /* 坏 JSON,往下留底 */ }
+  const backup = `lcl_layout_backup:${key}`
+  try { if (!store.getItem(backup)) store.setItem(backup, raw) } catch { /* 配额/私密模式:原键仍原样留着 */ }
+  return null
+}
+
+/** 命名布局表里能还原的条目。读不出来时是空的,只供显示与还原;要写回用 namedTableForWrite。 */
 export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
   const store = safeKV(kv)
   if (!store) return {}
@@ -209,7 +228,8 @@ export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
 export function saveNamedLayout(name: string, blob: LayoutBlob, kv?: KV): void {
   const store = safeKV(kv)
   if (!store) return
-  const all = listNamedLayouts(store)
+  const all = namedTableForWrite(NAMED_LAYOUTS_KEY, store)
+  if (!all) return
   all[name] = blob
   try {
     store.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(all))
@@ -226,8 +246,8 @@ export function loadNamedLayout(name: string, kv?: KV): LayoutBlob | null {
 export function deleteNamedLayout(name: string, kv?: KV): void {
   const store = safeKV(kv)
   if (!store) return
-  const all = listNamedLayouts(store)
-  if (name in all) {
+  const all = namedTableForWrite(NAMED_LAYOUTS_KEY, store)
+  if (all && name in all) {
     delete all[name]
     try {
       store.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(all))

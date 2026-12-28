@@ -15,6 +15,7 @@ import { currentLocale } from './i18n'
 import { pluginDefaultHotkey, resolvePluginHotkeys, type PluginHotkeyState } from './shortcutUsage'
 import { usePluginHotkeys } from './pluginHotkeyStore'
 import { pluginSpaceOwner } from './stores/spaceProgress'
+import { pluginSetAside, useBusinessPlace } from './businessPlace'
 import { addonCommandRows, onAddonCommandRowsChanged } from '@amadeus/plugins/addons/host'
 
 const engineId = (pluginId: string, id: string): string => `amadeus:${pluginId}:${id}`
@@ -51,7 +52,7 @@ export function installPluginCommandBridge(): () => void {
     syncing = true
     try {
       const { plugins } = usePluginStore.getState()
-      const commands = addonCommandRows(usePluginStore.getState().commands) // 插件拓展改标题 / 换键 / 隐藏(addons/;关着原样)
+      const commands = addonCommandRows(usePluginStore.getState().commands.filter((o) => !pluginSetAside(o.pluginId))) // 插件拓展改标题 / 换键 / 隐藏(addons/;关着原样)
       const want = new Map(commands.map((o) => [engineId(o.pluginId, o.item.id), o] as const))
       // 刚被插件撤掉、还没从命令表摘下的那几条也是「自己的」:不排除的话,它们(连同用户给它们设的键)会被当成别人占着键
       const mine = new Set([...want.keys(), ...bridged.keys()])
@@ -98,6 +99,7 @@ export function installPluginCommandBridge(): () => void {
 
   sync()
   const offPlugins = usePluginStore.subscribe((s, p) => { if (s.commands !== p.commands || s.plugins !== p.plugins) sync() })
+  const offPlace = useBusinessPlace.subscribe(sync) // 商业版归组织那边了 / 还回来了
   const offAddons = onAddonCommandRowsChanged(sync) // 挂接表里改命令样子的那几条变了 → 重新同步(关着不订阅)
   // 用户改了键(本窗或别的窗经 storage 事件)→ 重判谁的默认键能生效
   const offShortcuts = useShortcuts.subscribe((s, p) => { if (s.overrides !== p.overrides) sync() })
@@ -107,7 +109,7 @@ export function installPluginCommandBridge(): () => void {
     if (sigOf(otherRows(new Set([...pluginIds(), ...bridged.keys()]))) !== othersSig) sync()
   })
   return () => {
-    offPlugins(); offShortcuts(); offCommands(); offAddons()
+    offPlugins(); offPlace(); offShortcuts(); offCommands(); offAddons()
     for (const id of bridged.keys()) removeCommand(id)
     bridged.clear()
     usePluginHotkeys.setState({ states: {} })

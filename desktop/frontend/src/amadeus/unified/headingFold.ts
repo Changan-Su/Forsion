@@ -202,6 +202,8 @@ export const headingFoldPlugins: MilkdownPlugin[] = [
         state: {
           init: () => ({ folded: [], decos: DecorationSet.empty }),
           apply: (tr, prev, oldState) => {
+            const meta = tr.getMeta(headingFoldKey) as { toggle?: number; set?: number[] } | undefined
+            if (!meta && (!tr.docChanged || !prev.folded.length)) return prev
             let folded = prev.folded
             if (tr.docChanged)
               // deleted 不等于真删:setBlockType/setNodeMarkup 整节点替换也报 deleted(Codex P2),
@@ -233,7 +235,6 @@ export const headingFoldPlugins: MilkdownPlugin[] = [
               const head = tr.selection.from
               if (!wasHidden) pulledIn = folded.filter((p) => hiddenRanges(tr.doc, [p]).some((rg) => head > rg.start && head < rg.after))
             }
-            const meta = tr.getMeta(headingFoldKey) as { toggle?: number; set?: number[] } | undefined
             if (meta?.set) folded = meta.set.slice() // 整组定死(全部折叠 / 全部展开 / 本机记忆复原)
             if (meta?.toggle != null) {
               const p = meta.toggle
@@ -247,7 +248,6 @@ export const headingFoldPlugins: MilkdownPlugin[] = [
               const site = headingSiteAt(tr.doc, p)
               return site != null && sectionEndIndex(site.parent, site.index) != null
             })
-            if (!tr.docChanged && !meta && folded === prev.folded) return prev
             return { folded, decos: build(tr.doc, folded) }
           },
         },

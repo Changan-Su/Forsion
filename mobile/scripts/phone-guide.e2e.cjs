@@ -3,12 +3,12 @@
  *
  * 两种载具:
  *   - 整个手机包(index.html)跑在 Chromium 里:window.tangu.mobile 为真、没有原生插件。后端由 phone-stage.cjs 的夹具答,
- *     名册(GET /api/units)由本脚本按场景答(一台在线的电脑 / 空 / 500 / 永远不答)。看「在哪运行」、外观、主页建议、返回键、续做。
+ *     名册(GET /api/units)由本脚本按场景答(一台在线的电脑 / 空 / 500 / 永远不答)。看「在哪运行」、外观、走完落到主页、返回键、续做。
  *   - /settings-harness.html?pg=…:同一批真组件(PermsScreen / PermissionsPanel / SignInWelcome)配假原生能力
  *     (mobile/src/settingsHarness.tsx 的 mountPhoneGuideHarness),看浏览器里出不来的「想让它做哪些事」与登录前那屏。
  *
  *   OUT=<dir>       截图与 results.json 放哪(缺省 outputs/phone-guide)
- *   ONLY=s1,s8      只跑这几段(s1 … s15,见下面 SCEN 的键)
+ *   ONLY=s1,s8      只跑这几段(s1 … s14,见下面 SCEN 的键)
  *   E2E_PORT=<n>    固定 dev 端口(缺省系统分配)
  *
  * ⚠️ 手机包上向导先画 data-step="pending" 的底子(最多 2.5 秒等名册),等真的 data-step 或 [data-ob-primary]。
@@ -34,7 +34,7 @@ const PHONE = { width: 411, height: 914 }
 const STATUS = 51.8, NAV = 24.2
 const KEYS = {
   done: 'forsion_tangu_onboarding_done', version: 'forsion_tangu_onboarding_version', rev: 'forsion_phone_guide_rev',
-  step: 'forsion_phone_guide_step', suggest: 'forsion_phone_guide_suggest',
+  step: 'forsion_phone_guide_step',
 }
 const MAC = { id: "0a1b2c3d-1111-4222-8333-444455556666", name: 'MacBook Pro', kind: 'desktop', platform: 'darwin', online: true, capsLive: true, caps: { engine: 'ready' }, lastSeenAt: new Date().toISOString() }
 
@@ -122,19 +122,6 @@ async function openPage({ path: p = '', seed = {}, units = 'ok', locale = 'zh-CN
     window.__steps = []
     const note = () => { const el = document.querySelector('.ob3'); const st = el ? el.getAttribute('data-step') : null; const last = window.__steps[window.__steps.length - 1]; if (!last || last.step !== st) window.__steps.push({ step: st, t: performance.now() }) }
     new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-step'] })
-    // 主页建议块出现 / 消失的时间线(「放不下就收」是挂上那一刻量一次,收掉后 DOM 里就没有了)
-    window.__suggest = []
-    new MutationObserver((recs) => {
-      for (const r of recs) {
-        for (const n of r.addedNodes) if (n.nodeType === 1 && (n.matches?.('.hp-suggest') || n.querySelector?.('.hp-suggest'))) {
-          const s = document.querySelector('.hp-stack')?.getBoundingClientRect(), p = document.querySelector('.hp-pill')?.getBoundingClientRect()
-          window.__suggest.push({ ev: 'added', t: Math.round(performance.now()), connected: !!document.querySelector('.hp-suggest'), stackBottom: s?.bottom, pillBottom: p?.bottom, vh: innerHeight, chrome: document.querySelector('.mb-shell')?.hasAttribute('data-native-chrome') ?? null })
-        }
-        for (const n of r.removedNodes) if (n.nodeType === 1 && (n.matches?.('.hp-suggest') || n.querySelector?.('.hp-suggest'))) window.__suggest.push({ ev: 'removed', t: Math.round(performance.now()) })
-      }
-    }).observe(document, { subtree: true, childList: true })
-    // 台架专有的前进后退条(.lcl-viewnav-fallback,真机原生外壳里没有;shoot.cjs 拍方案图时也藏它)从一开始就藏掉:
-    // 它占的那 2 dp 会让主页的「放不下就收」在台架上收掉建议块,真机上没有这一条
     if (!location.pathname.includes('settings-harness')) {
       const hide = () => { const st = document.createElement('style'); st.textContent = '.lcl-viewnav-fallback{display:none!important}'; (document.head || document.documentElement).appendChild(st) }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hide); else hide()
@@ -156,7 +143,7 @@ async function openPage({ path: p = '', seed = {}, units = 'ok', locale = 'zh-CN
     if (u.origin === origin && !/^\/(api|auth|account|shared|oauth|shop|pay|legal)(\/|$)/.test(u.pathname)) return route.continue()
     return route.fallback()
   })
-  await page.route('**/api/units', (route) => {
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (route) => {
     if (route.request().method() !== 'GET') return route.fallback()
     net.unitsGets++
     net.unitsAt = [...(net.unitsAt || []), Date.now()]
@@ -224,7 +211,7 @@ const overflow = (page, scope = '.ob3') => page.evaluate((q) => {
   const bad = []
   const root = document.querySelector(q)
   for (const el of root ? root.querySelectorAll('*') : []) {
-    if (el.closest('.ob3-paper, .hp-wallpaper-art, [data-exit-ghost]')) continue
+    if (el.closest('.ob3-paper, [data-exit-ghost]')) continue
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) continue
     const cs = getComputedStyle(el)
@@ -281,107 +268,12 @@ async function rosterDiag(page) {
 }
 
 const wizardGone = (page) => page.evaluate(() => !document.querySelector('.ob3'))
-const FRESH = { [KEYS.done]: null, [KEYS.version]: null, [KEYS.rev]: null, [KEYS.step]: null, [KEYS.suggest]: null }
+const FRESH = { [KEYS.done]: null, [KEYS.version]: null, [KEYS.rev]: null, [KEYS.step]: null }
 const OLD_DONE = { [KEYS.done]: '1', [KEYS.version]: '2.13.8', [KEYS.rev]: '1' }
 
 // ── 场景 ────────────────────────────────────────────────────────────────────────
-/** 主页建议块的几何:块在卡片上面、输入条在最后一张卡下面、在 Dock 上面。 */
-async function homeGeometry(page, dockTop) {
-  // 建议块的几道门(从 app 自己那份模块读),出不来时看是哪一道
-  const gate = await page.evaluate(async ([achUrl, pgUrl, appUrl, k]) => {
-    const out = { key: localStorage.getItem(k) }
-    try { out.chatSend = (await import(/* @vite-ignore */ achUrl)).useAchievements.getState().counters['chat.send'] ?? 0 } catch (e) { out.achErr = String(e).slice(0, 80) }
-    try { out.phoneApp = (await import(/* @vite-ignore */ pgUrl)).phoneGuide() !== null } catch (e) { out.pgErr = String(e).slice(0, 80) }
-    try { out.onboarding = (await import(/* @vite-ignore */ appUrl)).useApp.getState().onboarding } catch (e) { out.appErr = String(e).slice(0, 80) }
-    out.composerFocused = !!document.querySelector('.hp-root.hp-composer-focused')
-    out.hpPhone = !!document.querySelector('.hp-root.hp-phone')
-    const st = document.querySelector('.hp-stack')?.getBoundingClientRect()
-    out.stackBottom = st ? st.bottom : null
-    out.timeline = (window.__suggest || []).slice(0, 6)
-    return out
-  }, [lib.moduleUrl('../desktop/frontend/src/achievements/store.ts'), lib.moduleUrl('../desktop/frontend/src/components/onboarding/phoneGuide.ts'), lib.moduleUrl('../desktop/frontend/src/stores/appStore.ts'), KEYS.suggest])
-  const geo = await page.evaluate((dock) => {
-    const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return r.height ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right, h: r.height } : null }
-    const H = document.querySelector('.mb-view[data-view="homepage"]') || document
-    // 主页的「继续」(最近三项;新用户没有,整张卡不画)。只数画出来的行:放不下时产品把第三行 / 后两条建议 / 整块建议用 CSS 收掉,节点还在
-    const rows = [...H.querySelectorAll('.hp-continue-row')].map(box).filter(Boolean)
-    const cont = box(H.querySelector('.hp-continue'))
-    const sug = box(H.querySelector('.hp-suggest'))
-    const chips = [...H.querySelectorAll('.hp-suggest-chip')].filter((e) => e.getBoundingClientRect().height > 0)
-    return {
-      suggest: sug, chips: chips.length,
-      chipText: chips.map((e) => e.textContent.trim()),
-      fit: (H.querySelector('.hp-root') || document.querySelector('.hp-root'))?.getAttribute('data-suggest-fit') ?? null,
-      rows: rows.length, rowsDom: H.querySelectorAll('.hp-continue-row').length,
-      continueTop: cont ? cont.top : null,
-      // 输入条要在这之下:画出来的最后一块(「继续」的最后一行,没有「继续」就是建议块)
-      lastBottom: Math.max(-Infinity, ...rows.map((c) => c.bottom), ...(cont ? [cont.bottom] : []), ...(sug ? [sug.bottom] : [])),
-      pill: box(H.querySelector('.hp-pill')), dock,
-    }
-  }, dockTop)
-  return { ...geo, gate }
-}
-
-/**
- * 主页「继续」要有东西时:照 phone-stage 的 seedNotes,往库里放三篇笔记、记成最近看过(新用户没有,卡不画)。
- * 主页的「放不下就收」看着整列的子树,「继续」长出来会重判。
- */
-async function seedContinue(page) {
-  await page.evaluate(async ({ storeUrl, recentUrl, now }) => {
-    const { usePageStore } = await import(/* @vite-ignore */ storeUrl)
-    const { useRecentViews } = await import(/* @vite-ignore */ recentUrl)
-    const pages = ['十月计划.md', '项目/发版清单.md', '读书笔记/第三章摘记.md']
-    usePageStore.setState({ vaultRoot: usePageStore.getState().vaultRoot || '/stage/vault', pages, folders: ['项目', '读书笔记'], files: [] })
-    useRecentViews.setState({ items: pages.map((id, i) => ({ key: `note:${id}`, kind: 'note', id, title: id, ts: now - (i + 1) * 3600_000 })) })
-  }, { storeUrl: lib.moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'), recentUrl: lib.moduleUrl('../desktop/frontend/src/recentViews.ts'), now: Date.now() })
-  await page.waitForTimeout(800)
-}
-
-/** 新用户的样子:「继续」一项都没有(台架自带的会话、最近看过的都清掉),整张卡不画。 */
-async function clearContinue(page) {
-  await page.evaluate(async ({ appUrl, recentUrl, prefsUrl }) => {
-    const { useApp } = await import(/* @vite-ignore */ appUrl)
-    const { useRecentViews } = await import(/* @vite-ignore */ recentUrl)
-    const { useAmadeusPrefs } = await import(/* @vite-ignore */ prefsUrl)
-    useApp.setState({ sessions: [] })
-    useRecentViews.setState({ items: [] })
-    useAmadeusPrefs.setState({ recents: [] })
-  }, { appUrl: lib.moduleUrl('../desktop/frontend/src/stores/appStore.ts'), recentUrl: lib.moduleUrl('../desktop/frontend/src/recentViews.ts'), prefsUrl: lib.moduleUrl('../desktop/frontend/src/amadeusPrefs.ts') })
-  await page.waitForTimeout(800)
-}
-
-/**
- * 诊断(不是断言):产品把建议块收掉时,照产品的类名在「继续」(没有就是输入条)前面摆一块同样的,量一下放上去之后输入条超出主页底边多少,拍一张,再拿掉。
- * 只用来说明「放不下」差多少,不代表产品画出来的样子。
- */
-async function suggestReplica(page, name) {
-  const m = await page.evaluate(() => {
-    const H = document.querySelector('.mb-view[data-view="homepage"]') || document
-    const anchor = H.querySelector('.hp-continue') || H.querySelector('.hp-pill')
-    if (!anchor) return null
-    const sec = document.createElement('section'); sec.className = 'hp-suggest'; sec.setAttribute('data-e2e-replica', '')
-    sec.innerHTML = '<div class="hp-suggest-title">试试这些 · 点了只填进输入框，不会直接发</div><div class="hp-suggest-grid">' +
-      ['理一理今天要做的事', '明早 8 点提醒我开会', '总结我粘贴的文章', '你能帮我做什么？'].map((t) => `<button type="button" class="hp-suggest-chip"><span class="hp-suggest-text">${t}</span></button>`).join('') + '</div>'
-    anchor.before(sec)
-    const r = (q) => document.querySelector(q)?.getBoundingClientRect()
-    return { block: r('[data-e2e-replica]')?.height, blockDisplay: getComputedStyle(sec).display, pillBottom: r('.hp-pill')?.bottom, stackBottom: r('.hp-stack')?.bottom, greetBottom: r('.hp-greet')?.bottom, continueTop: r('.hp-continue')?.top ?? null }
-  })
-  if (m) {
-    await shot(page, name)
-    // 台架专有的前进后退条(真机原生外壳里没有)藏掉再量一次:看 2 dp 的差是不是它造成的
-    m.withoutStageNav = await page.evaluate(async () => {
-      const bars = [...document.querySelectorAll('.lcl-viewnav-fallback')]
-      bars.forEach((b) => { b.dataset.e2eHid = b.style.display; b.style.display = 'none' })
-      await new Promise((r) => setTimeout(r, 300))
-      const r = (q) => document.querySelector(q)?.getBoundingClientRect()
-      const out = { bars: bars.length, pillBottom: r('.hp-pill')?.bottom, stackBottom: r('.hp-stack')?.bottom }
-      bars.forEach((b) => { b.style.display = b.dataset.e2eHid || '' })
-      return out
-    })
-    await page.evaluate(() => document.querySelector('[data-e2e-replica]')?.remove())
-  }
-  return m
-}
+/** 走完引导落到的主页:今日安排,有卡片。 */
+const onToday = (page) => page.waitForFunction(() => document.querySelector('.home-portable-picker')?.value === 'today' && !!document.querySelector('.home-portable .hc'), null, { timeout: 10_000 }).then(() => true, () => false)
 
 async function finishToHome(page) {
   // 主按钮一路按到底(外观是最后一屏)
@@ -454,114 +346,19 @@ const SCEN = {
       const mode1 = await page.evaluate(() => document.documentElement.dataset.mode)
       ok('THEME: choosing dark flips html[data-mode] right away', mode0 !== 'dark' && mode1 === 'dark', { mode0, mode1 })
 
-      // Dock 替身先装好再关向导:主页的「放不下就收」只量一次
-      const dockTop = await installChrome(page)
+      await installChrome(page)
       await finishToHome(page)
       ok('finish closes the wizard', await wizardGone(page))
       const k = await keys(page)
-      ok('keys written: done 1, version set, rev 1, suggest 1, step removed', k.done === '1' && !!k.version && k.rev === '1' && k.suggest === '1' && k.step === null, k)
+      ok('keys written: done 1, version set, rev 1, step removed', k.done === '1' && !!k.version && k.rev === '1' && k.step === null, k)
       await lib.stage.space(page, 'home').catch(() => {})
-      await page.waitForSelector('.hp-suggest', { timeout: 8000 }).catch(() => {})
-      const g = await homeGeometry(page, dockTop)
-      ok('HOME: 4 suggestions', g.chips === 4, { chips: g.chipText, gate: g.gate })
-      // 台架自带几条会话,走完引导后「继续」也有行;一行都没有的样子在 s15 的 n = 0 里看
-      ok('HOME: suggestion block above Continue, pill below both and above the dock', (g.continueTop === null || (!!g.suggest && g.suggest.bottom <= g.continueTop + 0.5)) && !!g.suggest && !!g.pill && g.pill.top >= g.lastBottom - 0.5 && g.pill.bottom <= dockTop, { suggest: g.suggest, continueTop: g.continueTop, pill: g.pill, lastBottom: g.lastBottom, dockTop })
-      await shot(page, 'HOME-suggest')
-      if (!g.chips) console.log('  diag replica:', JSON.stringify(await suggestReplica(page, 'DIAG-replica-after-wizard-411x914')))
+      ok('HOME: Daily planner', await onToday(page))
+      await shot(page, 'HOME-today')
       ok('no uncaught page errors', page.__net.errors.length === 0, page.__net.errors.slice(0, 5))
       void fWhere
     } finally { await ctx.close() }
   },
 
-  // 2:点建议 = 只填不发;有自己的字先问;发出第一条后收起。
-  // 种「走完了完整手机引导」的记号进主页。411x914 上产品若把建议块收掉(放不下),换 411x1000 再跑这段,并照实记下。
-  async s2() {
-    let o = null
-    for (const vp of [PHONE, { width: 411, height: 1000 }]) {
-      const t = await openPage({ seed: { ...OLD_DONE, [KEYS.suggest]: '1' }, viewport: vp })
-      await t.page.waitForSelector('.mb-shell', { timeout: 180_000 }); await t.page.waitForTimeout(1200)
-      t.dockTop = await installChrome(t.page)
-      await lib.stage.space(t.page, 'home').catch(() => {})
-      // 替身原生栏是挂上之后才到的:主页的「放不下就收」在那之前量过一次,换个 Space 再回来不一定重量 —— 刷新不行(替身随页面没了),只能等
-      await t.page.waitForTimeout(1200)
-      const g = await homeGeometry(t.page, t.dockTop)
-      if (g.chips === 4) {
-        o = t; o.vp = vp; ok(`all four suggestions visible at ${vp.width}x${vp.height}`, true, { fit: g.fit })
-        ok(`real block at ${vp.width}x${vp.height}: pill below the block and above the dock`, !!g.suggest && !!g.pill && g.pill.top >= g.lastBottom - 0.5 && g.pill.bottom <= t.dockTop, { suggest: g.suggest, lastBottom: g.lastBottom, pill: g.pill, dockTop: t.dockTop })
-        await shot(t.page, `HOME-suggest-real-${vp.width}x${vp.height}`)
-        break
-      }
-      ok(`all four suggestions visible at ${vp.width}x${vp.height}`, false, { fit: g.fit, chips: g.chips, gate: g.gate })
-      await t.ctx.close()
-    }
-    if (!o) { notRun('tap fills / type-over / send clears', 'the product never showed the suggestion block (411x914 and 411x1000)'); return }
-    const { ctx, page } = o
-    try {
-      const writes0 = page.__net.writes.length
-      await tap(page, '.hp-suggest-chip[data-suggest="today"]')
-      await page.waitForTimeout(400)
-      const filled = await page.evaluate(() => { const ta = document.querySelector('.hp-composer .t2c-ta'); return { focused: !!document.querySelector('.hp-root.hp-composer-focused'), value: ta?.value ?? null, active: document.activeElement === ta } })
-      ok('tap a suggestion → composer opens with exactly that text, focused', filled.focused && filled.value === '理一理今天要做的事' && filled.active, filled)
-      ok('tap a suggestion → no write request (nothing sent)', page.__net.writes.length === writes0, page.__net.writes.slice(writes0))
-      await shot(page, 'HOME-suggest-filled')
-
-      // 用户自己的字:清空、打字,然后收起输入区
-      const ta = page.locator('.hp-composer .t2c-ta')
-      await ta.fill('')
-      await ta.type('我自己写的一句话')
-      // 收起输入区 = 在输入区外面按一下(主页根上的 pointerdown,HomepageView)
-      const collapse = async () => {
-        await page.locator('.hp-greet').first().tap()
-        await page.waitForTimeout(400)
-        return page.evaluate(() => !document.querySelector('.hp-root.hp-composer-focused'))
-      }
-      const collapsed = await collapse()
-      ok('composer collapses (tap outside) so the block comes back', collapsed && await page.evaluate(() => !!document.querySelector('.hp-suggest')))
-      if (collapsed) {
-        let dialogs = []
-        const dismissOnce = (d) => { dialogs.push(d.message()); return d.dismiss() }
-        page.once('dialog', dismissOnce)
-        await tap(page, '.hp-suggest-chip[data-suggest="remind"]')
-        await page.waitForTimeout(600)
-        const kept = await page.evaluate(() => document.querySelector('.hp-composer .t2c-ta')?.value ?? null)
-        ok('type-over: a confirm is asked before replacing the user\'s text', dialogs.length === 1, dialogs)
-        ok('type-over: dismiss keeps the user\'s text', kept === '我自己写的一句话', kept)
-        await collapse()
-        page.once('dialog', (d) => { dialogs.push(d.message()); return d.accept() })
-        await tap(page, '.hp-suggest-chip[data-suggest="remind"]')
-        await page.waitForTimeout(600)
-        const replaced = await page.evaluate(() => document.querySelector('.hp-composer .t2c-ta')?.value ?? null)
-        ok('type-over: accept replaces with the suggestion', dialogs.length === 2 && replaced === '明早 8 点提醒我开会', { dialogs, replaced })
-      }
-
-      // 发一条(真的按发送;POST 被台架拒掉,但 sendNow 第一行就记了 chat.send)→ 回主页后建议收起、记号清掉
-      if (!(await page.evaluate(() => !!document.querySelector('.hp-root.hp-composer-focused')))) await tap(page, '.hp-pill')
-      const sendBtn = page.locator('.hp-composer button.t2c-send, .hp-composer [data-act="send"], .hp-composer button[aria-label="发送"]').first()
-      const hasSend = await sendBtn.count()
-      if (hasSend) await sendBtn.tap(); else await page.locator('.hp-composer .t2c-ta').press('Enter')
-      await page.waitForTimeout(1500)
-      if ((await lib.stage.nav(page).catch(() => '')) === 'detail') await lib.stage.action(page, 'left').catch(() => {})
-      await lib.stage.space(page, 'home').catch(() => {})
-      await page.waitForTimeout(800)
-      const after = await page.evaluate((k) => ({ block: !!document.querySelector('.hp-suggest'), key: localStorage.getItem(k) }), KEYS.suggest)
-      ok(`after a real send (${hasSend ? 'send button' : 'Enter'}) the block is gone and the suggest key removed`, !after.block && after.key === null, { ...after, writes: page.__net.writes.slice(writes0) })
-      await shot(page, 'HOME-after-send')
-      ok('no uncaught page errors', page.__net.errors.length === 0, page.__net.errors.slice(0, 5))
-    } finally { await ctx.close() }
-    // 英文的四条(两行的建议)在同一高度上长什么样
-    cur = 's2-en'
-    const vp = o.vp
-    const e = await openPage({ seed: { ...OLD_DONE, [KEYS.suggest]: '1' }, viewport: vp, locale: 'en-US' })
-    try {
-      await e.page.waitForSelector('.mb-shell', { timeout: 180_000 }); await e.page.waitForTimeout(1200)
-      const dockTop = await installChrome(e.page)
-      await lib.stage.space(e.page, 'home').catch(() => {}); await e.page.waitForTimeout(1200)
-      const g = await homeGeometry(e.page, dockTop)
-      ok(`English block at ${vp.width}x${vp.height}: 4 English chips`, g.chips === 4 && g.chipText.every((x) => !/[\u4e00-\u9fff]/.test(x)), { chips: g.chipText, gate: g.gate })
-      ok(`English block at ${vp.width}x${vp.height}: pill above the dock`, !!g.pill && g.pill.bottom <= dockTop, { pill: g.pill, dockTop })
-      await shot(e.page, `HOME-suggest-real-${vp.width}x${vp.height}-en`)
-    } finally { await e.ctx.close() }
-  },
 
   // 3:空名册 → 只有外观一屏,没有进度点、没有跳过
   async s3() {
@@ -696,7 +493,7 @@ const SCEN = {
       ok('asks in order notify, control, voice', JSON.stringify(pg.log) === '["ask:notify","ask:control","ask:voice"]', pg.log)
       ok('all granted → wizard finishes (onFinish called once)', pg.finished === 1 && await page.evaluate(() => !!document.querySelector('[data-harness-finished]')), pg)
       const k = await keys(page)
-      ok('full run finish writes rev 1 + suggest 1, clears step', k.rev === '1' && k.suggest === '1' && k.step === null, k)
+      ok('full run finish writes rev 1, clears step', k.rev === '1' && k.step === null, k)
     } finally { await ctx.close() }
   },
 
@@ -746,7 +543,7 @@ const SCEN = {
       await clickPrimary(page)
       await page.waitForSelector('[data-harness-finished]', { timeout: 6000 }).catch(() => {})
       const k = await keys(page)
-      ok('update finish writes rev 1 and NOT the suggest key', k.rev === '1' && k.suggest === null, k)
+      ok('update finish writes rev 1', k.rev === '1', k)
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.waitForSelector('[data-harness-nowizard], .ob3', { timeout: 30_000, state: 'attached' })
       await page.waitForTimeout(800)
@@ -838,7 +635,7 @@ const SCEN = {
         await shot(page, name)
       } finally { await ctx.close() }
     }
-    // 英文:整个 app 的 WHERE / THEME / HOME-suggest
+    // 英文:整个 app 的 WHERE / THEME / HOME
     {
       cur = 's13-en-app'
       const { ctx, page } = await openPage({ seed: FRESH, locale: 'en-US' })
@@ -853,14 +650,11 @@ const SCEN = {
         ok('THEME en: no Han characters', !/[一-鿿]/.test(await page.evaluate(() => document.querySelector('.ob3')?.innerText || '')), await page.evaluate(() => (document.querySelector('.ob3')?.innerText || '').match(/[一-鿿]+/g)))
         await shot(page, 'THEME-en')
         await checkOverflow(page, 'THEME en')
-        const dockTop = await installChrome(page)
+        await installChrome(page)
         await finishToHome(page)
         await lib.stage.space(page, 'home').catch(() => {})
-        await page.waitForSelector('.hp-suggest', { timeout: 8000 }).catch(() => {})
-        const g = await homeGeometry(page, dockTop)
-        ok('HOME-suggest en: 4 English chips', g.chips === 4 && g.chipText.every((t) => !/[一-鿿]/.test(t)), g.chipText)
-        ok('HOME-suggest en: pill above the dock', !!g.pill && g.pill.bottom <= dockTop, { pill: g.pill, dockTop, suggest: g.suggest })
-        await shot(page, 'HOME-suggest-en')
+        ok('HOME en: Daily planner', await onToday(page))
+        await shot(page, 'HOME-today-en')
       } finally { await ctx.close() }
     }
     for (const [name, p] of [['PERMS-en', 'settings-harness.html?pg=wizard&user=fresh&step=perms'], ['WELCOME-en', 'settings-harness.html?pg=welcome']]) {
@@ -909,82 +703,6 @@ const SCEN = {
     }
   },
 
-  // 15:主页建议在各种屏高上怎么摆 —— 放不下时逐级让(四条 + 「继续」三行 → 四条 + 两行 → 两条 + 两行 → 不出),每次从头判。
-  // 「继续」新用户是空的(整张卡不画):台架自带几条会话,n = 0 的几轮先清空;n = 3 的几轮再往库里放三篇最近看过的笔记,把它撑满。
-  async s15() {
-    const home = async (opts, rows = 0) => {
-      const t = await openPage(opts)
-      await t.page.waitForSelector('.mb-shell', { timeout: 180_000 }); await t.page.waitForTimeout(1200)
-      t.dockTop = await installChrome(t.page)
-      await lib.stage.space(t.page, 'home').catch(() => {}); await t.page.waitForTimeout(1200)
-      await (rows ? seedContinue(t.page) : clearContinue(t.page))
-      return t
-    }
-    const MARK = { ...OLD_DONE, [KEYS.suggest]: '1' }
-    {
-      cur = 's15-baseline'
-      const t = await home({ seed: OLD_DONE, viewport: { width: 360, height: 800 } }, 3)
-      try {
-        const g = await homeGeometry(t.page, t.dockTop)
-        ok('no marker: no fit attribute, all three Continue rows drawn', g.fit === null && g.suggest === null && g.rows === 3 && g.rowsDom === 3, { fit: g.fit, rows: g.rows, rowsDom: g.rowsDom })
-      } finally { await t.ctx.close() }
-    }
-
-    // 常见手机 + 一台横放的平板:建议块必须出现(至少两条),输入条在最后一行「继续」(没有就是建议块)下面、Dock 上面
-    const SIZES = [{ width: 360, height: 780 }, { width: 360, height: 800 }, { width: 393, height: 851 }, { width: 412, height: 915 }, { width: 1280, height: 768 }]
-    for (const vp of SIZES) for (const locale of ['zh-CN', 'en-US']) for (const n of [0, 3]) {
-      cur = `s15-${vp.width}x${vp.height}-${locale.slice(0, 2)}-${n}`
-      const t = await home({ seed: MARK, viewport: vp, locale }, n)
-      try {
-        const g = await homeGeometry(t.page, t.dockTop)
-        ok(`${n} Continue rows in the list`, g.rowsDom === n, { rowsDom: g.rowsDom })
-        ok('suggestion block is shown with at least two suggestions', !!g.suggest && g.chips >= 2 && ['all', 'rows', 'two'].includes(g.fit), { fit: g.fit, chips: g.chips, suggest: g.suggest, gate: g.gate })
-        ok('fit level matches what is drawn', (g.fit === 'all' && g.chips === 4 && g.rows === n) || (g.fit === 'rows' && g.chips === 4 && g.rows === Math.min(n, 2)) || (g.fit === 'two' && g.chips === 2 && g.rows === Math.min(n, 2)), { fit: g.fit, chips: g.chips, rows: g.rows })
-        ok('block above Continue, pill below the last drawn row and above the dock', !!g.suggest && !!g.pill && (g.continueTop === null || g.suggest.bottom <= g.continueTop + 0.5) && g.pill.top >= g.lastBottom - 0.5 && g.pill.bottom <= t.dockTop + 0.5, { suggest: g.suggest, continueTop: g.continueTop, lastBottom: g.lastBottom, pill: g.pill, dockTop: t.dockTop })
-        console.log(`  fit ${vp.width}x${vp.height} ${locale} ${n} rows → ${g.fit}, chips ${g.chips}, rows drawn ${g.rows}`)
-        await shot(t.page, `HOME-fit-${vp.width}x${vp.height}-${locale.slice(0, 2)}-${n}`)
-      } finally { await t.ctx.close() }
-    }
-
-    // 变矮再变回来:档位跟着降、再跟着回(不是只收不放)
-    {
-      cur = 's15-recover'
-      const big = { width: 412, height: 915 }
-      const t = await home({ seed: MARK, viewport: big }, 3)
-      try {
-        const a = await homeGeometry(t.page, t.dockTop)
-        await t.page.setViewportSize({ width: 412, height: 700 }); await t.page.waitForTimeout(500)
-        const b = await homeGeometry(t.page, t.dockTop)
-        await t.page.setViewportSize(big); await t.page.waitForTimeout(500)
-        const c = await homeGeometry(t.page, t.dockTop)
-        const rank = (f) => ['all', 'rows', 'two', 'none'].indexOf(f)
-        ok('shorter window steps the fit down', rank(b.fit) > rank(a.fit), { tall: a.fit, short: b.fit })
-        ok('back to the tall window brings the same fit back', c.fit === a.fit && c.chips === a.chips && c.rows === a.rows, { before: { fit: a.fit, chips: a.chips, rows: a.rows }, after: { fit: c.fit, chips: c.chips, rows: c.rows } })
-      } finally { await t.ctx.close() }
-    }
-
-    // 很矮的屏(「继续」三行自己就快放不下):建议块不出,「继续」一行不少,输入条的位置和没有记号时一样 —— 建议不添乱
-    {
-      const vp = { width: 360, height: 560 }
-      cur = `s15-${vp.width}x${vp.height}`
-      const base = await home({ seed: OLD_DONE, viewport: vp }, 3)
-      let basePill = null
-      try {
-        const g = await homeGeometry(base.page, base.dockTop)
-        basePill = g.pill
-        console.log(`  ${vp.width}x${vp.height} without the marker: pill bottom ${g.pill?.bottom}, dock top ${base.dockTop} (${g.pill && g.pill.bottom <= base.dockTop ? 'above' : 'BELOW'} the dock)`)
-        await shot(base.page, `HOME-${vp.width}x${vp.height}-control-nokey`)
-      } finally { await base.ctx.close() }
-      const t = await home({ seed: MARK, viewport: vp }, 3)
-      try {
-        const g = await homeGeometry(t.page, t.dockTop)
-        ok('too short for any level: block not drawn, fit none', g.suggest === null && g.fit === 'none', { fit: g.fit, suggest: g.suggest })
-        ok('too short: every Continue row still drawn', g.rows === g.rowsDom && g.rows === 3, { rows: g.rows, rowsDom: g.rowsDom })
-        ok('too short: pill exactly where it is without the marker', !!g.pill && !!basePill && Math.abs(g.pill.bottom - basePill.bottom) <= 0.5 && Math.abs(g.pill.top - basePill.top) <= 0.5, { pill: g.pill, basePill })
-        await shot(t.page, `HOME-${vp.width}x${vp.height}`)
-      } finally { await t.ctx.close() }
-    }
-  },
 }
 
 async function main() {

@@ -68,7 +68,7 @@ const HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
   <div class="tool-card-body"><div class="wsfile-diff" id="single">${render(SINGLE)}</div></div>
   <div class="approval-card" id="apv" style="width:560px">
     <div class="approval-diff">${tallDoc('apvdoc')}</div>
-    <div class="approval-actions"><button class="btn primary sm" id="approve">批准</button><button class="btn ghost sm">总允许</button><button class="btn danger sm">拒绝</button></div>
+    <div class="cr approval-choices"><div class="cr-rows"><button class="cr-row" data-choice="approve" id="approve"><kbd class="cr-kbd">1</kbd><span class="cr-label">批准</span></button><button class="cr-row" data-choice="approve_always"><kbd class="cr-kbd">2</kbd><span class="cr-label">本会话总是允许</span></button><button class="cr-row" data-choice="reject"><kbd class="cr-kbd">3</kbd><span class="cr-label">拒绝</span></button></div></div>
   </div>
   <div class="tool-card-body" id="tool" style="width:560px">${tallDoc('tooldoc')}</div>
   <div style="display:flex;flex-direction:column;height:300px;width:560px">${tallDoc('pvdoc')}</div>

@@ -1,7 +1,10 @@
 // 回答插回笔记(评审 G3-08)的聊天侧:从用户消息里认出「问 Tangu」的出处(Composer 把引用拼成 `> ` 行,末行是 `— [[路径#标题]]`)。
 import { describe, it, expect } from 'vitest'
 import type { UiMessage } from '../../types'
-import { askOriginOf, parseAskOrigin, replyMarkdown } from './insertToNote'
+import { useQuickFind } from '../../quickFind'
+import { usePageStore } from '../../amadeus/store/pageStore'
+import { askOriginOf, insertReplyToNote, parseAskOrigin, replyMarkdown } from './insertToNote'
+import { registerUnifiedPipe, unifiedInsertReply } from '../../amadeus/unified/lifecycle'
 import { composeOutgoing } from './Composer2'
 
 /** 与 Composer2 发送时同一条拼法(引用条 → `> ` 行 + 空行 + 正文)。 */
@@ -44,4 +47,44 @@ describe('replyMarkdown', () => {
   it('公式定界符与聊天渲染同口径,代码块原样', () => {
     expect(replyMarkdown('面积 \\(a^2\\)\n\n```ts\nconst x = "\\\\(no\\\\)"\n```\n')).toBe('面积 $a^2$\n\n```ts\nconst x = "\\\\(no\\\\)"\n```')
   })
+})
+
+it('never falls through to a different writable note when the selected target is unavailable', () => {
+  const writes: string[] = []
+  const off = ['elsewhere.md', 'locked.md', 'folder/elsewhere.md'].map(path => registerUnifiedPipe({
+    path, flush: async () => {}, retire: () => {},
+    insertReply: path === 'locked.md' ? undefined : () => { writes.push(path); return { undo: () => true } },
+  }))
+  try {
+    expect(unifiedInsertReply('x', { path: 'locked.md' })).toBeNull()
+    expect(unifiedInsertReply('x', { path: 'closed.md' })).toBeNull()
+    expect(unifiedInsertReply('x', { path: 'folder/elsewhere.md' })?.path).toBe('folder/elsewhere.md')
+    expect(writes).toEqual(['folder/elsewhere.md'])
+  } finally { off.forEach(fn => fn()) }
+})
+
+it('picks a full path once, even if a different note has the same name and owns the quote', async () => {
+  const pages = ['a/plan.md', 'b/plan.md']
+  const before = usePageStore.getState()
+  const writes: unknown[] = []
+  const off = pages.map(path => registerUnifiedPipe({
+    path, flush: async () => {}, retire: () => {},
+    insertReply: (body, anchor) => { writes.push({ path, body, anchor }); return { undo: () => true } },
+  }))
+  try {
+    usePageStore.setState({ vaultRoot: '/notes', pages })
+    await insertReplyToNote('reply', { path: pages[0], anchor: { text: 'quote' } })
+    const pick = useQuickFind.getState().pick!
+    expect(pick.accept('note', pages[1])).toBe(true)
+    expect(pick.accept('session', pages[1])).toBe(false)
+    expect(pick.accept('note', 'plan.dashboard.md')).toBe(false)
+    expect(writes).toEqual([])
+    await pick.onPick(pages[1])
+    await pick.onPick(pages[0])
+    expect(writes).toEqual([{ path: pages[1], body: 'reply', anchor: null }])
+  } finally {
+    useQuickFind.getState().close()
+    off.forEach(fn => fn())
+    usePageStore.setState({ vaultRoot: before.vaultRoot, pages: before.pages })
+  }
 })

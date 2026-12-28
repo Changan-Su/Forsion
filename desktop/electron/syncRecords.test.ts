@@ -37,9 +37,15 @@ describe('sync records store', () => {
   it('flush right after append still writes (quit path: the append may still be reading the file)', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'sync-records-'))
     const store = createSyncRecordStore(dir, { now: () => T0, writeDelayMs: 10_000 })
+    expect(store.flushPending()).toBeNull()
     store.append(rec('q', T0 - 10), 'acct')
-    await store.flush()
+    const saving = store.flushPending()
+    expect(saving).toBeInstanceOf(Promise)
+    await saving
     expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(1)
+    expect(store.flushPending()).toBeNull()
+    const reopened = createSyncRecordStore(dir, { now: () => T0 })
+    expect((await reopened.list('acct')).map((r) => r.id)).toEqual(['q'])
   })
 
   it('filters by feed and vault before the limit', async () => {
@@ -101,5 +107,16 @@ describe('sync records store', () => {
     expect(readdirSync(path.join(dir, file))).toEqual([]) // 没被写成文件
     expect(before.length).toBeGreaterThan(0)
     await expect(other.list('acct')).rejects.toBeTruthy() // 读不了 ≠ 没有记录
+  })
+})
+
+describe('待确认的数量和跟过去的(新 Extend)', () => {
+  const base = { id: 'r', feed: 'vault:b', engine: 'content', vault: '/v', target: 'penzor', startedAt: 1, finishedAt: 2, completed: true }
+  const move = { id: 'm', at: 1, by: 'app', kind: 'page', from: 'A.md', to: 'B.md', files: 3, reuploaded: 1, failed: 0 }
+  it('认得的形状留下,坏的丢掉,缺的不补 0', () => {
+    expect(cleanRecord(base)).not.toHaveProperty('pending')
+    expect(cleanRecord({ ...base, pending: { total: 'x' } })).not.toHaveProperty('pending')
+    expect(cleanRecord({ ...base, pending: { total: 3, aside: 9 } })?.pending).toEqual({ total: 3, aside: 3 })
+    expect(cleanRecord({ ...base, followed: [move, { ...move, by: 'other' }, null], followedTotal: 25 })).toMatchObject({ followed: [move], followedTotal: 25 })
   })
 })

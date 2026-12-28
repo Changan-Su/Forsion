@@ -107,3 +107,58 @@ describe('strict agent tool surface', () => {
     expect([...resolveTools(profile(true), ctx({toolsStrict:true, toolsList:[]})).keys()]).toEqual([]);
   });
 });
+
+it('isolates a throwing plugin but propagates cancellation and required provider failures', () => {
+  const p = profile(true)
+  const broken: ToolProvider = { id: 'broken', origin: 'plugin', tools: () => { throw new Error('failure') } }
+  p.toolLoadout.providers = [broken, appProvider]
+  expect(resolveTools(p, ctx()).get('app_tool')?.name).toBe('app_tool')
+  expect(resolveTools(p, ctx()).get('plain_a')?.name).toBe('plain_a')
+  broken.origin = undefined
+  expect(() => resolveTools(p, ctx())).toThrow('failure')
+  broken.origin = 'plugin'
+  broken.tools = () => { throw new DOMException('cancel', 'AbortError') }
+  expect(() => resolveTools(p, ctx())).toThrow('cancel')
+})
+
+describe('resolved prompt routes', () => {
+  it('withdraws plugin guidance, including on same-name replacement, and preserves the winning source', async () => {
+    const { resolvePromptTools, unregisterToolProvider } = await import('./toolRegistry.js');
+    const sources = new Map<string, ToolProvider>();
+    const plugin: ToolProvider = { id: 'test:browser', ownerPlugin: 'demo', origin: 'plugin',
+      tools: () => [mk('browser_tabs', { capabilities: { concurrencyKey: 'computer-use' } })] };
+    registerToolProvider(plugin);
+    try {
+      const view = resolvePromptTools(profile(), ctx());
+      resolveTools(profile(), ctx(), undefined, undefined, sources);
+      expect(sources.get('browser_tabs')).toBe(plugin);
+      expect(view.computerUse).toBe(true);
+      expect(view.has('browser_tabs')).toBe(false);
+      expect(view.pluginAvailable('demo')).toBe(true);
+      expect(view.forStep(new Map([['browser_tabs', { source: plugin }]])).computerUse).toBe(true);
+      const revoked = view.forStep(new Map([['browser_tabs', { source: { ...plugin } }]]));
+      expect(revoked.pluginAvailable('demo')).toBe(false);
+      expect(revoked.computerUse).toBe(false);
+      expect(resolvePromptTools(profile(), ctx({ remote: true })).pluginAvailable('demo')).toBe(false);
+      expect(resolvePromptTools(profile(), ctx({ computerUseUnavailable: 'always-transcribe' })).computerUse).toBe(false);
+    } finally { unregisterToolProvider(plugin.id); }
+  });
+
+  it('distinguishes direct, deferred and unreachable tools even across unlock and revocation', async () => {
+    const { resolvePromptTools, unregisterToolProvider } = await import('./toolRegistry.js');
+    const provider = { id: 'test:prompt', tools: () => [mk('load_tools'), mk('display_file'), mk('use_skill')] };
+    registerToolProvider(provider);
+    try {
+      const view = resolvePromptTools(profile(), ctx({ preset: 'coding', enabledSkillIds: [] }));
+      expect(view.route('display_file')).toBe('deferred');
+      expect(view.route('use_skill')).toBe('unavailable');
+      expect(resolvePromptTools(profile(), ctx({ preset: 'coding', toolsStrict: true, toolsList: ['display_file'] })).route('display_file')).toBe('unavailable');
+      const bindings = new Map([['load_tools', { source: provider }]]);
+      expect(view.forStep(bindings, new Set(['display_file'])).route('display_file')).toBe('deferred');
+      bindings.set('display_file', { source: provider });
+      expect(view.forStep(bindings).route('display_file')).toBe('direct');
+      expect(view.forStep(new Map(), new Set()).route('display_file')).toBe('unavailable');
+      expect(resolvePromptTools(profile(), ctx({ planMode: true })).has('display_file')).toBe(false);
+    } finally { unregisterToolProvider(provider.id); }
+  });
+});

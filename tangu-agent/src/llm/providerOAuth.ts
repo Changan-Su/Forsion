@@ -9,6 +9,8 @@
  * Codex/OpenAI 订阅在此登录,推理由 openaiResponses.ts 适配原生 Responses API。
  */
 import http from 'node:http';
+import { readFileSync, lstatSync } from 'node:fs';
+import { providerAuthFile } from '../core/tanguHome.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DirectProvider, DirectProviderProtocol } from './providerRegistry.js';
 import { buildGrokBuildHeaders } from './grokBuildCompat.js';
@@ -37,8 +39,9 @@ export interface OAuthProvider {
 // GPT-6.1 Sol:0.155.1 仍隐藏,0.159.2 返回(10-01 同账号实测)。
 // GPT-6.1 Terra:0.158.0 隐藏,0.159.0 起返回,无需升版本(10-27 同账号实测;目录里的 minimal_client_version 写 0.153.0,不是实际门槛)。
 // GPT-6.2 Sol / Astra:0.165.x 隐藏,0.166.0 起返回(11-17 同账号实测,这次目录的 minimal_client_version 写的正是 0.166.0);取当天发布的 CLI 0.169.1。
+// GPT-6.3 Astra:同账号实测 0.177.0 不返回、0.177.1 返回(目录声明的 minimal_client_version 是 0.177.0)。
 // 与缓存版本一起推进,升级后立即重拉,不能复用旧客户端过滤过的 24h 缓存。
-export const CODEX_MODELS_CLIENT_VERSION = '0.169.1';
+export const CODEX_MODELS_CLIENT_VERSION = '0.177.1';
 
 export const OAUTH_PROVIDERS: Record<string, OAuthProvider> = {
   xai: {
@@ -86,8 +89,8 @@ export const OAUTH_PROVIDERS: Record<string, OAuthProvider> = {
     baseUrl: 'https://chatgpt.com/backend-api/codex',
     protocol: 'openai-responses',
     // 仅兜底提示(实拉 /models 失败时才用),快照会过时——真实列表以 fetchProviderModels 实拉为准。
-    // 2026-10-27 实测 list 集;真实目录仍按当前账号返回,不把兜底提示合并进成功的响应。
-    modelIds: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'],
+    // 真实目录按当前账号返回,不把兜底提示合并进成功的响应。
+    modelIds: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'],
     extraAuthParams: { id_token_add_organizations: 'true', codex_cli_simplified_flow: 'true' },
   },
 };
@@ -323,6 +326,37 @@ function normalizeProviderModelIds(providerId: string, modelIds?: string[]): str
   return Array.from(new Set(modelIds.map((id) => id === 'grok-build-0.1' ? 'grok-build' : id)));
 }
 
+function subscriptionProvider(cfg: OAuthProvider, tok: OAuthTokens): DirectProvider {
+  const ids = normalizeProviderModelIds(cfg.id, tok.modelIds);
+  return {
+    providerId: cfg.id, baseUrl: cfg.baseUrl, protocol: cfg.protocol, oauth: true,
+    apiKey: tok.access_token, accountId: tok.account_id,
+    modelIds: ids?.length ? ids : cfg.modelIds,
+    ...(tok.fastTiers ? { fastTiers: tok.fastTiers } : {}),
+  };
+}
+
+/** Reload is read-only. Use the saved catalog and let the usual request path renew tokens. */
+export function readSubscriptionProviders(): DirectProvider[] {
+  const path = providerAuthFile();
+  let store: Record<string, OAuthTokens>;
+  try {
+    store = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return [];
+    throw new Error('Cannot read subscription providers');
+  }
+  if (!store || typeof store !== 'object' || Array.isArray(store)) throw new Error('Invalid subscription providers');
+  const providers: DirectProvider[] = [];
+  for (const [id, tok] of Object.entries(store)) {
+    if (!Object.hasOwn(OAUTH_PROVIDERS, id)) continue;
+    if (typeof tok?.access_token !== 'string' || !tok.access_token.trim() ||
+        (tok.modelIds !== undefined && !Array.isArray(tok.modelIds))) throw new Error('Invalid subscription provider');
+    providers.push(subscriptionProvider(OAUTH_PROVIDERS[id], tok));
+  }
+  return providers;
+}
+
 /** 读出所有已登录的 OAuth provider,过期(120s skew)则刷新并回写,转成 DirectProvider 接进 registry。 */
 export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
   const store = loadProviderCreds();
@@ -332,7 +366,7 @@ export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
     // 认不出的 provider 一律跳过(**不删凭证,只是不装载**)。protocol 只存在于 cfg 里,凭证文件里没有 ——
     // 少了 cfg 就会默默按 'openai' 兼容协议去打人家的原生端点,变成一个「在模型列表里、点了就 404」的
     // 幽灵 provider。删掉的 claude 条目要靠这一步才真正对老装机生效。
-    if (!cfg) continue;
+    if (!Object.hasOwn(OAUTH_PROVIDERS, id)) continue;
     let tok = t;
     if (tok.expires_at && tok.expires_at < Date.now() + 120_000) {
       // 与取用时同一条续期(freshOAuthCred):续完在锁内比对盘上此刻的记录才写。以前这里续完整条写回 —— 续期是一次网络往返,
@@ -384,17 +418,7 @@ export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
       if (!onDisk) continue;
       tok = onDisk;
     }
-    const effectiveModelIds = normalizeProviderModelIds(id, tok.modelIds);
-    out.push({
-      providerId: id,
-      baseUrl: cfg.baseUrl,
-      apiKey: tok.access_token,
-      oauth: true,
-      protocol: cfg.protocol,
-      accountId: tok.account_id,
-      modelIds: effectiveModelIds?.length ? effectiveModelIds : cfg.modelIds, // 实拉优先,回退提示
-      ...(tok.fastTiers ? { fastTiers: tok.fastTiers } : {}),
-    });
+    out.push(subscriptionProvider(cfg, tok));
   }
   return out;
 }

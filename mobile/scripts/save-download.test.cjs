@@ -18,7 +18,7 @@ const load = async (entry) => {
 }
 
 /** 假原生:按 id 攒块;可在第 n 次 append / finish 时失败。 */
-function fakePlugin({ failAppendAt = -1, finishName } = {}) {
+function fakePlugin({ failAppendAt = -1, finishName, finish = {} } = {}) {
   const log = []
   const files = new Map()
   let appends = 0
@@ -32,7 +32,7 @@ function fakePlugin({ failAppendAt = -1, finishName } = {}) {
       files.get(o.id).push(Buffer.from(o.data, 'base64'))
       return { written: Buffer.concat(files.get(o.id)).length }
     },
-    finish: async (o) => { log.push(['finish', o.id]); return { name: finishName === undefined ? 'saved.bin' : finishName } },
+    finish: async (o) => { log.push(['finish', o.id]); return { name: finishName === undefined ? 'saved.bin' : finishName, ...finish } },
     abort: async (o) => { log.push(['abort', o.id]); return { ok: true } },
   }
 }
@@ -44,7 +44,7 @@ const test = async (name, fn) => {
 }
 
 ;(async () => {
-  const { createSaveDownload, bytesToBase64, DL_CHUNK_BYTES } = await load('../src/saveDownload.ts')
+  const { createSaveDownload, bytesToBase64, DL_CHUNK_BYTES, iosFileName, savedToAccount } = await load('../src/saveDownload.ts')
   const bytes = (n, seed = 7) => { const b = new Uint8Array(n); let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) >>> 0; b[i] = x >>> 24 } return b }
 
   await test('bytesToBase64 与 Buffer 逐字一致(含跨 32 KB 小段、空、非 3 倍数长度)', () => {
@@ -94,6 +94,51 @@ const test = async (name, fn) => {
     await assert.rejects(createSaveDownload(p, { maxBytes: 1e6, chunkBytes: 3000 })('x.bin', '', new Blob([bytes(9000)])), (e) => e.code === 'io')
     assert.deepEqual(p.log.map((e) => e[0]), ['begin', 'append', 'append', 'abort'])
     assert.deepEqual(p.log.at(-1), ['abort', 'id1'])
+  })
+
+  await test('iOS 回的「存到哪 / 取消」原样带出;取消不是失败,不 abort', async () => {
+    const saved = fakePlugin({ finish: { to: 'photos', size: 1 } })
+    assert.deepEqual(await createSaveDownload(saved, { maxBytes: 10 })('a.png', '', new Blob(['x'])), { name: 'saved.bin', to: 'photos' })
+    const closed = fakePlugin({ finish: { cancelled: true } })
+    assert.deepEqual(await createSaveDownload(closed, { maxBytes: 10 })('a.pdf', '', new Blob(['x'])), { name: 'saved.bin', cancelled: true })
+    assert.deepEqual(closed.log.map((e) => e[0]), ['begin', 'append', 'finish'])
+  })
+
+  await test('fileName 只在给了的时候改名(安卓不给,原名递给原生)', async () => {
+    const p = fakePlugin()
+    await createSaveDownload(p, { maxBytes: 10, fileName: iosFileName })('a/b:c', 'image/png', new Blob([]))
+    assert.equal(p.log[0][1].name, 'b_c.png')
+  })
+
+  await test('iosFileName:去路径和非法字符,中文和表情保留', () => {
+    for (const [raw, want] of [
+      ['../../etc/passwd', 'passwd'], ['C:\\Users\\x\\报告.docx', '报告.docx'], ['out/目录/', '目录'],
+      ['2026 年度总结 🎉.pdf', '2026 年度总结 🎉.pdf'], ['👨‍👩‍👧 ❤️ 👍🏽.png', '👨‍👩‍👧 ❤️ 👍🏽.png'],
+      ['🏴󠁧󠁢󠁥󠁮󠁧󠁿.txt', '🏴󠁧󠁢󠁥󠁮󠁧󠁿.txt'],
+      ['a"*:<>?|b.txt', 'a_______b.txt'], ['x\u202egnp.exe', 'xgnp.exe'], ['a\u0000\n\u2028\u200bb.txt', 'ab.txt'], ['a\ud800b.txt', 'ab.txt'],
+      ['..hidden. . ', 'hidden'], ['a\u3000b.txt', 'a b.txt'],
+      ['', 'download'], ['.', 'download'], ['..', 'download'], ['///', 'download'], ['\u200d', 'download'],
+    ]) assert.equal(iosFileName(raw), want, JSON.stringify(raw))
+  })
+
+  await test('iosFileName:图片视频没带扩展名按 MIME 补;带了的不动,别的类型不补', () => {
+    assert.equal(iosFileName('图', 'image/jpeg; q=1'), '图.jpg')
+    assert.equal(iosFileName('图.webp', 'image/png'), '图.webp')
+    assert.equal(iosFileName('Makefile', 'text/plain'), 'Makefile')
+  })
+
+  await test('iosFileName:超长按 UTF-8 截到 200 字节,保住扩展名,不劈开字', () => {
+    const got = iosFileName(`${'报'.repeat(100)}.pdf`)
+    assert.equal(got, `${'报'.repeat(65)}.pdf`)
+    assert.ok(Buffer.byteLength(iosFileName(`${'🎉'.repeat(90)}.pdf`)) <= 200)
+    assert.ok(!iosFileName(`${'🎉'.repeat(90)}.pdf`).includes('\ufffd'))
+  })
+
+  await test('account.saveDownload 在 iOS 上的结果:存下 / 取消 / 太大 / 其他失败分得清', async () => {
+    assert.deepEqual(await savedToAccount(Promise.resolve({ name: 'a', to: 'files' })), { ok: true })
+    assert.deepEqual(await savedToAccount(Promise.resolve({ name: 'a', cancelled: true })), { ok: false, cancelled: true, error: 'download_failed' })
+    assert.deepEqual(await savedToAccount(Promise.reject(Object.assign(new Error('x'), { code: 'too_large' }))), { ok: false, error: 'too_large' })
+    assert.deepEqual(await savedToAccount(Promise.reject(new Error('disk'))), { ok: false, error: 'download_failed' })
   })
 
   const failed = results.filter((r) => !r[1]).length

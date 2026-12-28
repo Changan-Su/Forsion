@@ -132,7 +132,7 @@ export function getAggDb(path: string): AggDb | null {
  *  用来区分「还在加载」与「库里真没有表」。
  *  ⚠️加载只在路径集合变化时发(笔记视图文件夹:路径或条目变化时),**不能**跟着每次 store 变化发:
  *  dbStore.load 会重读 missing 的条目、noteViewStore.load 会重刷没 ok 的文件夹,跟着变化发 = 一张坏表引发重读风暴。 */
-export function watchAllDatabases(cb: (dbs: AggDb[], ready: boolean) => void): () => void {
+export function watchAllDatabases(cb: (dbs: AggDb[], ready: boolean) => void, selected?: ReadonlySet<string>): () => void {
   ensureAmadeusReady()
   let files: string[] | null = null
   let entries: DbEntries | null = null
@@ -147,7 +147,7 @@ export function watchAllDatabases(cb: (dbs: AggDb[], ready: boolean) => void): (
     const entriesChanged = en !== entries
     files = pg.files; entries = en; folders = fo
     if (filesChanged) {
-      paths = pg.files.filter((f) => DB_RE.test(f))
+      paths = pg.files.filter((f) => DB_RE.test(f) && (!selected || selected.has(f)))
       for (const p of paths) void useDbStore.getState().load(p, p)
     }
     const noteFolders = paths.map((p) => en[p]?.data?.source?.folder).filter((f): f is string => f !== undefined)
@@ -205,7 +205,8 @@ export function setAggCell(db: AggDb, rowId: string, colId: string, value: CellV
     useNoteViewStore.getState().setProp(db.folder, rowId, colId, value, base)
     return
   }
-  useDbStore.getState().mutate(db.path, (d) => ({
+  const expectedTable = useDbStore.getState().entries[db.path]?.data?.tableId
+  useDbStore.getState().mutate(db.path, (d) => expected && d.tableId !== expectedTable ? d : ({
     ...d,
     rows: d.rows.map((r) => {
       if (r.id !== rowId) return r

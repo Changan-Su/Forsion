@@ -1,9 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { pickRecoveryDestination } from './recoveryDestination'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
+import { withoutAccountSync } from './accountSyncGate'
+import * as diagnostics from './engineDiagnostics'
 import type { BuiltinSource } from './builtinPlugins'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
@@ -53,8 +58,8 @@ const host: CloudHost = {
   addFlushHook: () => () => {},
 }
 const imported: string[] = []
-const load = () => loadBuiltinDesktopEntries({
-  pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m) => logs.push(m), tempRoot: tmp,
+const load = (target = host) => loadBuiltinDesktopEntries({
+  pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host: target, log: (m) => logs.push(m), tempRoot: tmp,
   importer: (file) => { imported.push(file); return import(/* @vite-ignore */ `${pathToFileURL(file).href}?t=${Date.now()}`) },
 })
 
@@ -73,6 +78,66 @@ afterEach(async () => {
 })
 
 describe('loadBuiltinDesktopEntries', () => {
+  it('签名包只在带引擎且允许账号同步的桌面宿主上拿到引擎诊断方法', async () => {
+    // 导入 main.ts 会启动 Electron。只执行诊断成员的初始化和装载时的宿主选择。
+    const main = ts.createSourceFile('main.ts', await fs.readFile(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+    let member = '', selection = ''
+    function visit(node: ts.Node) {
+      if (ts.isPropertyAssignment(node) || ts.isSpreadAssignment(node)) {
+        const owner = node.parent.parent
+        if (ts.isVariableDeclaration(owner) && owner.name.getText() === 'host' && owner.type?.getText() === 'CloudHost'
+          && /\bengineDiagnostics\b/.test(node.getText())) {
+          member = node.getText()
+        }
+        if (ts.isPropertyAssignment(node) && node.name.getText() === 'host' && ts.isCallExpression(owner) && owner.expression.getText() === 'loadBuiltinDesktopEntries') {
+          selection = node.initializer.getText()
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(main)
+    const script = ts.transpile(`(async () => { const host = { ...base, ${member} }; return ${selection} })()`,
+      { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS })
+    const getStatus = vi.fn(() => ({ state: 'starting', url: null }))
+    async function register(allowed: boolean, agentBackend: boolean) {
+      const selected: CloudHost = await runInNewContext(script, {
+        base: host, PRODUCT: { agentBackend }, backend: { getStatus }, accountSyncAllowed: () => allowed, withoutAccountSync,
+        require: (id: string) => id === './engineDiagnostics' ? diagnostics : undefined,
+      })
+      expect(await load(selected)).toEqual(['forsion-extend'])
+      return (globalThis as typeof globalThis & { __extendLoaded: { host: CloudHost } }).__extendLoaded.host
+    }
+    const ordinary = await register(true, true)
+    expect(ordinary.engineDiagnostics).toBeTypeOf('function')
+    expect(getStatus).not.toHaveBeenCalled()
+    expect(await ordinary.engineDiagnostics?.({})).toEqual({ status: 'failed', reason: 'engine-not-ready' })
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(await register(true, false)).not.toHaveProperty('engineDiagnostics')
+    expect(await register(false, true)).not.toHaveProperty('engineDiagnostics')
+    expect(getStatus).toHaveBeenCalledOnce()
+  })
+
+  it('卡三 §7:验签通过、马上要 register 时先报这次装载的版本;验签不过的不报', async () => {
+    const seen: Array<[string, string, number]> = []
+    const opts = { pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m: string) => logs.push(m), tempRoot: tmp,
+      beforeRegister: (id: string, version: string) => { seen.push([id, version, handled.length]) } }
+    expect(await loadBuiltinDesktopEntries(opts)).toEqual(['forsion-extend'])
+    expect(seen).toEqual([['forsion-extend', '0.1.0', 0]]) // before registerCloud added its channel
+    expect(handled).toEqual(['account:quota'])
+    seen.length = 0; handled.length = 0
+    await fs.writeFile(path.join(src, 'dist/desktop.mjs'), entry('tampered'))
+    expect(await loadBuiltinDesktopEntries(opts)).toEqual([])
+    expect(seen).toEqual([])
+  })
+  it('卡三 §7:验签之后 manifest 被换掉(比如换成另一份签过的旧包的):不报版本、不装载(Codex 评审)', async () => {
+    const seen: string[] = []
+    expect(await loadBuiltinDesktopEntries({ pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m: string) => logs.push(m), tempRoot: tmp,
+      beforeRegister: (_id: string, version: string) => { seen.push(version) },
+      importer: async (file) => { await fs.writeFile(path.join(src, 'manifest.json'), manifest('0.0.9')); return import(/* @vite-ignore */ `${pathToFileURL(file).href}?t=${Date.now()}`) },
+    })).toEqual([])
+    expect(seen).toEqual([])
+    expect(handled).toEqual([])
+  })
   it('签过的随包副本:验过的字节写进一次性私有临时文件再 import(不是从可写的插件目录 import),registerCloud 拿到宿主接缝并注册通道', async () => {
     imported.length = 0
     expect(await load()).toEqual(['forsion-extend'])
@@ -131,5 +196,30 @@ describe('loadBuiltinDesktopEntries', () => {
     const { desktop: _d, ...cu } = source()
     expect(await loadBuiltinDesktopEntries({ pluginsRoot: root, sources: [cu], appVersion: '2.11.5', host, tempRoot: tmp, log: (m) => logs.push(m) })).toEqual([])
     expect(logs).toEqual([])
+  })
+})
+
+describe('recovery destination picker', () => {
+  it('returns a new path without creating it and ignores canceled selections', async () => {
+    const file = path.join(tmp, 'notes.db')
+    expect(await pickRecoveryDestination('notes.db', async name => {
+      expect(name).toBe('notes.db')
+      return { canceled: false, filePath: file }
+    })).toBe(file)
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await pickRecoveryDestination('../notes.db', async name => {
+      expect(name).toBe('original')
+      return { canceled: true, filePath: file }
+    })).toBeNull()
+  })
+  it('refuses existing files and dangling links without changing them', async () => {
+    const file = path.join(tmp, 'profile.md')
+    await fs.writeFile(file, 'existing')
+    const choose = () => pickRecoveryDestination('profile.md', async () => ({ canceled: false, filePath: file }))
+    await expect(choose()).rejects.toThrow('destination_exists')
+    expect(await fs.readFile(file, 'utf8')).toBe('existing')
+    await fs.rename(file, file + '.old')
+    await fs.symlink(file + '.missing', file, 'file')
+    await expect(choose()).rejects.toThrow('destination_exists')
   })
 })

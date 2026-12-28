@@ -8,6 +8,8 @@
  * ponytail: 只画引擎在这台电脑上的会话(engineHere);云沙箱 / 别的电脑上的会话照旧是工具行 + 文件小卡。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { creationTools, useCreationEntry } from '../../components/InlineFiles'
+import { normalizeDevUrl } from '../coding/studioModel'
 import { PanelRight } from 'lucide-react'
 import type { ToolEvent } from '../../types'
 import { isInflightTool } from '../../tangu/inflightTool'
@@ -21,6 +23,7 @@ import { useProcessPolling, useSessionProcesses } from './processStore'
 import '../../components/PluginToolCard.css'
 
 registerMessages({
+  'delivery.webPreview': { zh: '网页预览', en: 'HTML preview' },
   'webcard.local.title': { zh: '网页', en: 'Web page' },
   'webcard.service.title': { zh: '本地服务', en: 'Local server' },
   'webcard.local.pill': { zh: '本地', en: 'Local' },
@@ -185,6 +188,8 @@ const copy = (text: string): void => { void navigator.clipboard?.writeText(text)
 export function LocalWebCard({ sessionId, path, onAsk, fallback = null }: { sessionId: string; path: string; onAsk?: (text: string) => void; fallback?: React.ReactNode }) {
   const { t } = useI18n()
   const cwd = useSessionCwd(sessionId)
+  const entry = useCreationEntry(sessionId)
+  const project = useApp(s => s.sessions.find(x => x.id === sessionId)?.project_path || undefined)
   const file = useLocalFile(path, cwd)
   const live = usePublishedUrl(sessionId, path)
   const [url, setUrl] = useState<string | null>(null)
@@ -194,7 +199,11 @@ export function LocalWebCard({ sessionId, path, onAsk, fallback = null }: { sess
   if (file.state === 'project') return <>{fallback}</>
   const gone = file.state === 'gone'
   const fileName = path.split(/[\\/]/).pop() || path
-  const preview = (): void => { if (url) openProcessUrl(sessionId, url) }
+  const preview = (): void => {
+    if (!url) return
+    if (entry && creationTools.codingInTangu()) entry.web({ kind: 'web', name: title || fileName, url, path, project, mtime: file.mtime })
+    else openProcessUrl(sessionId, url)
+  }
   const menu: WebCardMenuEntry[] = [
     ...(window.tangu?.revealHostPath && !gone ? [{ kind: 'item' as const, label: t(IS_MAC ? 'webcard.reveal' : 'webcard.revealWin'), icon: 'folder', run: () => { void window.tangu!.revealHostPath!(path) } }] : []),
     { kind: 'item', label: t('webcard.copyPath'), icon: 'copy', run: () => copy(path) },
@@ -214,13 +223,15 @@ export function LocalWebCard({ sessionId, path, onAsk, fallback = null }: { sess
     thumbnail: !gone && url ? { url, version: String(file.mtime) } : null,
     actions, trailing, menu, onTitle: setTitle,
   }
-  return <CardShell kind="local" title={t('webcard.local.title')} onDesk={gone || !url ? undefined : preview}><WebCard {...props} /></CardShell>
+  return <CardShell kind="local" title={t(props.thumbnail ? 'delivery.webPreview' : 'webcard.local.title')} onDesk={gone || !url ? undefined : preview}><WebCard {...props} /></CardShell>
 }
 
 const knownUrl = new Map<string, string>() // ponytail: 进程结束后引擎不再给 url,记在内存里;重开应用后已结束的服务卡不再出
 
 export function ServiceWebCard({ sessionId, processId, command, onAsk }: { sessionId: string; processId: string; command: string; onAsk?: (text: string) => void }) {
   const { t } = useI18n()
+  const entry = useCreationEntry(sessionId)
+  const project = useApp(s => s.sessions.find(x => x.id === sessionId)?.project_path || undefined)
   useProcessPolling()
   const list = useSessionProcesses(sessionId)
   const p = useMemo(() => list.find((x) => x.id === processId), [list, processId])
@@ -231,6 +242,10 @@ export function ServiceWebCard({ sessionId, processId, command, onAsk }: { sessi
   const here = engineHere(sessionId)
   const st = rowState(p)
   const cmd = p.command || command
+  const localUrl = normalizeDevUrl(url)
+  const preview = () => entry && creationTools.codingInTangu() && localUrl
+    ? entry.web({ kind: 'web', name: title || cmd, url: localUrl, project })
+    : openProcessUrl(sessionId, url)
   const running = st === 'running'
   const menu: WebCardMenuEntry[] = [
     { kind: 'item', label: t('webcard.copyUrl'), icon: 'copy', run: () => copy(url) },
@@ -239,7 +254,7 @@ export function ServiceWebCard({ sessionId, processId, command, onAsk }: { sessi
   const output: WebCardAction = { key: 'output', label: t('webcard.output'), onClick: () => openProcessLog(sessionId, p) }
   const actions: WebCardAction[] = running && here
     ? [
-        { key: 'preview', label: t('webcard.preview'), onClick: () => openProcessUrl(sessionId, url) },
+        { key: 'preview', label: t('webcard.preview'), onClick: preview },
         { key: 'browser', label: t('webcard.openBrowser'), onClick: () => { void window.tangu?.openExternal?.(url) } },
         output,
       ]
@@ -265,7 +280,7 @@ export function ServiceWebCard({ sessionId, processId, command, onAsk }: { sessi
     thumbnail: running && here ? { url, version: String(p.startedAt) } : null,
     actions, trailing, menu, onTitle: setTitle,
   }
-  return <CardShell kind="service" title={t('webcard.service.title')} onDesk={running && here ? () => openProcessUrl(sessionId, url) : undefined}><WebCard {...props} /></CardShell>
+  return <CardShell kind="service" title={t('webcard.service.title')} onDesk={running && here ? preview : undefined}><WebCard {...props} /></CardShell>
 }
 
 /** 这条会话出不出宿主网页卡:引擎在这台电脑上、不是沙箱(沙箱里的路径不是本机路径)。 */

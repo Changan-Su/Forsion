@@ -15,7 +15,13 @@ vi.mock('../src/services/museCards.js', () => ({
 }));
 vi.mock('../src/services/museTriggers.js', async (orig) => ({
   ...(await orig<any>()),
-  upsertTrigger: async (v: any, _id: string, o: any) => { h.upserts.push(v); h.opts.push(o); return { ok: true, created: true, trigger: { id: 'w-1', cond: v.cond, observe: v.observe } }; },
+  upsertTrigger: async (v: any, _id: string, o: any) => {
+    h.upserts.push(v);
+    h.opts.push(o);
+    const trigger = { ...v, id: 'w-1' };
+    h.existing = [trigger];
+    return { ok: true, created: true, trigger };
+  },
   loadTriggers: async () => h.existing,
 }));
 
@@ -113,4 +119,44 @@ describe('auto 档', () => {
     await run({ action: 'set', id: 'w-1', desc: 'd', cond_type: 'daily_at', time: '09:00', actions: agent }, auto);
     expect(h.upserts.map((v) => v.observe)).toEqual([undefined, undefined, undefined]);
   });
+});
+
+it('shows the actual next trigger only for enabled executable rules, with no delivery claim', async () => {
+  const ctx = { ...auto, muse: false, timeZone: 'Asia/Tokyo' };
+  const args = { action: 'set', desc: 'wake up', cond_type: 'daily_at', time: '09:15@Europe/London', actions: [{ type: 'notify', title: 'hello' }] };
+  const answer = await run(args, ctx);
+  expect(answer).toContain('Next due');
+  expect(answer).toContain('09:15 Europe/London');
+  expect(answer).toContain('Execution and delivery are unverified');
+  expect(await run({ ...args, enabled: false }, ctx)).not.toContain('Next due');
+  expect(await run({ ...args, actions: [{ type: 'agent_run', agentSlug: 'default', prompt: 'do it' }] }, auto)).not.toContain('Next due');
+  const current = h.existing[0];
+  await run({ ...args, id: current.id }, ctx);
+  expect(h.opts.at(-1).expectedRev).toMatch(/^[0-9a-f]{16}$/);
+});
+
+it('reports only a slot the real clock evaluator accepts, including weekend and overnight gates', async () => {
+  const { evaluateTriggers } = await import('../src/services/museTriggers.js');
+  vi.useFakeTimers();
+  try {
+    const saturday = new Date(2026, 11, 12, 8);
+    vi.setSystemTime(saturday);
+    const rule = { id: 'w-day', enabled: true, desc: 'weekly', createdAt: new Date(2026, 11, 1).toISOString(),
+      cooldownHours: 0, lastFiredAt: null, cond: { type: 'daily_at', time: '09:00' } };
+    const check = async (only: any, expected: Date, extra = {}) => {
+      h.existing = [{ ...rule, only, ...extra }];
+      const result = await run({ action: 'list' });
+      expect(result).toContain(expected.toISOString());
+      expect(await evaluateTriggers(h.existing, { now: expected })).toHaveLength(1);
+    };
+    await check({ weekdays: [1, 2, 3, 4, 5] }, new Date(2026, 11, 14, 9));
+    await check({ hours: { start: 11, end: 14 } }, new Date(2026, 11, 12, 11));
+    await check({ hours: { start: 22, end: 6 } }, new Date(2026, 11, 12, 22));
+    await check({}, new Date(2026, 11, 13, 9), { maxPerDay: 1, firedDay: { day: '2026-12-12', n: 1 } });
+    await check({ weekdays: [1], hours: { start: 10, end: 11 } }, new Date(2026, 11, 14, 10), {
+      cond: { type: 'at', datetime: '2026-12-12T12:00' },
+    });
+    h.existing = [{ ...rule, only: { hours: { start: 6, end: 8 } } }];
+    expect(await run({ action: 'list' })).not.toContain('Next due');
+  } finally { vi.useRealTimers(); }
 });

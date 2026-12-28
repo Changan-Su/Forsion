@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
+import { saveOpenMdEditors } from '../../views/openMdEditors'
 
 /** 假磁盘:一份 DbFile + 一个随内容变的票据。 */
 let disk: DbFile
@@ -27,19 +28,170 @@ vi.mock('../api', () => ({
     get readDatabase() { return readDatabase },
     get writeDatabase() { return writeDatabase },
     get writeDatabaseCas() { return writeDatabaseCas },
+    findDatabaseByTableId: vi.fn(),
     onDbExternalChange: undefined,
   },
 }))
 vi.mock('./automationKick', () => ({ kickAutomation: () => {}, setAutomationKick: () => {} }))
+const onPathGone = vi.hoisted(() => vi.fn<typeof import('./pageStore').onNotePathGone>())
 vi.mock('./pageStore', async () => {
   const { createStore } = await import('zustand/vanilla')
-  return { onNotePathGone: () => () => {}, usePageStore: createStore(() => ({ vaultRoot: null as string | null, onlineVault: null as OnlineVaultRef | null })) }
+  return { onNotePathGone: onPathGone, usePageStore: createStore(() => ({ vaultRoot: null as string | null, onlineVault: null as OnlineVaultRef | null })) }
 })
 
-const { useDbStore } = await import('./dbStore')
+const { useDbStore, writePinnedDb } = await import('./dbStore')
+const pathGone = onPathGone.mock.calls[0][0]
 
 const row = (id: string, v: string): DbFile['rows'][number] => ({ id, cells: { c1: v } })
 const base = (): DbFile => ({ version: 1, name: 'T', columns: [{ id: 'c1', name: '名称', type: 'text' }], rows: [row('r1', '甲')] })
+
+describe('dbStore 退出保存', () => {
+  const report = vi.fn()
+  const edit = (name: string, path = 'T.db') => useDbStore.getState().mutate(path, d => ({ ...d, name }))
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    disk = base()
+    version = 'v0'
+    useDbStore.setState({ entries: {} })
+    vi.clearAllMocks()
+    vi.stubGlobal('window', { tangu: { reportOpenEditors: report } })
+    await useDbStore.getState().load('T.db', 'T.db')
+    expect(report).not.toHaveBeenCalled()
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+  afterEach(() => {
+    useDbStore.setState({ entries: {} })
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('首改同步登记,写入期间的下一次编辑也落盘才报零', async () => {
+    let finish!: () => void
+    writeDatabaseCas.mockImplementationOnce(async (_path, data) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      disk = data
+      bump()
+      return { ok: true, version }
+    })
+    edit('first')
+    expect(report.mock.calls).toEqual([[1]])
+    const saving = saveOpenMdEditors()
+    expect(writeDatabaseCas).toHaveBeenCalledOnce()
+    edit('last')
+    expect(report.mock.calls).toEqual([[1]])
+    finish()
+    await saving
+    expect(writeDatabaseCas.mock.calls.map(([, d]) => d.name)).toEqual(['first', 'last'])
+    expect(disk.name).toBe('last')
+    expect(report.mock.calls).toEqual([[1], [0]])
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+
+  it('所有 ref 都清掉才报零,挪走跟随新路径,删除撤销待写', async () => {
+    readDatabase.mockResolvedValueOnce({ status: 'ok', path: 'B.db', data: base(), version })
+    await useDbStore.getState().load('B.db', 'B.db')
+    edit('one')
+    edit('two', 'B.db')
+    useDbStore.getState().dropByPath('T.db')
+    pathGone('B.db', 'file', 'C.db')
+    expect(report.mock.calls).toEqual([[1]])
+    pathGone('C.db', 'file', null)
+    expect(report.mock.calls).toEqual([[1], [0]])
+    expect(saveOpenMdEditors()).toBeNull()
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+  })
+
+  it.each(['换库', '清缓存', 'dropByPath'])('%s 后撤销登记', async (how) => {
+    const { usePageStore } = await import('./pageStore')
+    edit('pending')
+    if (how === '换库') usePageStore.setState({ vaultRoot: '/other' })
+    else if (how === '清缓存') useDbStore.setState({ entries: {} })
+    else useDbStore.getState().dropByPath('T.db')
+    expect(report.mock.calls).toEqual([[1], [0]])
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+
+  it('删除时已发出的写等到回包,失败也不重新登记已删除的表', async () => {
+    let fail!: () => void
+    writeDatabaseCas.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('gone')) }))
+    edit('pending')
+    const saving = useDbStore.getState().flushAll()
+    pathGone('T.db', 'file', null)
+    expect(report.mock.calls).toEqual([[1]])
+    fail()
+    await saving
+    expect(report.mock.calls).toEqual([[1], [0]])
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+
+  it('绑定表的写只占用 inFlight,退出也要等它', async () => {
+    let finish!: () => void
+    writeDatabaseCas.mockImplementationOnce(async (_path, data) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      disk = data
+      bump()
+      return { ok: true, version }
+    })
+    const writing = writePinnedDb('T.db', d => ({ table: 'table', claim: true, next: { ...d, name: 'pinned' } }), Date.now() + 5000)
+    expect(report.mock.calls).toEqual([[1]])
+    const saving = saveOpenMdEditors()
+    expect(saving).not.toBeNull()
+    await vi.waitFor(() => expect(writeDatabaseCas).toHaveBeenCalledOnce())
+    expect(report.mock.calls).toEqual([[1]])
+    finish()
+    await Promise.all([writing, saving])
+    expect(disk.name).toBe('pinned')
+    expect(report.mock.calls).toEqual([[1], [0]])
+  })
+
+  it('绑定写入途中才打开表,退出回执仍要等按路径登记的写入', async () => {
+    useDbStore.setState({ entries: {} })
+    const order: string[] = []
+    let finish!: () => void
+    writeDatabaseCas.mockImplementationOnce(async (_path, data) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      disk = data
+      bump()
+      order.push('write')
+      return { ok: true, version }
+    })
+    const writing = writePinnedDb('T.db', d => ({ table: 'table', claim: true, next: { ...d, name: 'pinned' } }), Date.now() + 5000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(writeDatabaseCas).toHaveBeenCalledOnce()
+    await useDbStore.getState().load('T.db', 'T.db')
+    expect(useDbStore.getState().entries['T.db'].identity).toBeTruthy()
+    const saving = saveOpenMdEditors()!.then(() => order.push('ack'))
+    await vi.advanceTimersByTimeAsync(0)
+    finish()
+    await Promise.all([writing, saving])
+    expect(order).toEqual(['write', 'ack'])
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+
+  it('写失败保留改动和登记,能写时再存', async () => {
+    edit('pending')
+    for (let i = 0; i < 3; i++) writeDatabaseCas.mockRejectedValueOnce(new Error('disk full'))
+    await saveOpenMdEditors()
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(3)
+    expect(report.mock.calls).toEqual([[1]])
+    expect(disk.name).toBe('T')
+    await saveOpenMdEditors()
+    expect(disk.name).toBe('pending')
+    expect(report.mock.calls).toEqual([[1], [0]])
+  })
+
+  it('版本冲突耗尽重试后保持登记,自动重排写完才报零', async () => {
+    edit('pending')
+    for (let i = 0; i < 4; i++) writeDatabaseCas.mockResolvedValueOnce({ ok: false, version })
+    await useDbStore.getState().flushAll()
+    expect(report.mock.calls).toEqual([[1]])
+    expect(disk.name).toBe('T')
+    await vi.runAllTimersAsync()
+    expect(disk.name).toBe('pending')
+    expect(report.mock.calls).toEqual([[1], [0]])
+  })
+})
 
 describe('dbStore 写回', () => {
   beforeEach(async () => {
@@ -215,6 +367,151 @@ describe('dbStore account transition barrier', () => {
     useDbStore.getState().mutate('T.db', (d) => ({ ...d, rows: [...d.rows, row('B', 'B edit')] }))
     await useDbStore.getState().flushAll(true)
     expect(disk.name).toBe('B private table')
+  })
+})
+
+describe('保存还没确认时外部重读(追加类改动只能应用一次)', () => {
+  const append = (id: string): void => useDbStore.getState().mutate('T.db', (d) => ({ ...d, rows: [...d.rows, row(id, id)] }))
+  const shown = (): string[] => useDbStore.getState().entries['T.db'].data!.rows.map((r) => r.id)
+  const stored = (): string[] => disk.rows.map((r) => r.id)
+  /** 下一次保存照常落盘,但应答扣住,直到 answer()。 */
+  const holdAck = (): { committed: Promise<void>; answer: () => void } => {
+    let answer!: () => void
+    let landed!: () => void
+    const gate = new Promise<void>((r) => { answer = r })
+    const committed = new Promise<void>((r) => { landed = r })
+    writeDatabaseCas.mockImplementationOnce(async (_p, d, from) => {
+      if (from !== version) { landed(); await gate; return { ok: false, version } }
+      disk = structuredClone(d); bump()
+      const mine = version
+      landed(); await gate
+      return { ok: true, version: mine }
+    })
+    return { committed, answer }
+  }
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5))
+
+  beforeEach(async () => {
+    disk = base(); version = 'v0'
+    useDbStore.setState({ entries: {} })
+    await useDbStore.getState().reload('T.db', 'T.db')
+  })
+  afterEach(async () => { await useDbStore.getState().flushAll() })
+
+  it('已落盘未确认时重读:不重复;等待期间的第二次编辑也在', async () => {
+    const save = holdAck()
+    append('local')
+    const flushing = useDbStore.getState().flushAll()
+    await save.committed
+    const reading = useDbStore.getState().reloadByPath('T.db')
+    await settle()
+    append('second')
+    save.answer()
+    await Promise.all([flushing, reading])
+    expect(shown()).toEqual(['r1', 'local', 'second'])
+    await useDbStore.getState().flushAll(true)
+    expect(stored()).toEqual(['r1', 'local', 'second'])
+  })
+
+  it('重读先发出、保存后开始:读到的已含这批改动,不重复', async () => {
+    let deliver!: () => void
+    readDatabase.mockImplementationOnce(async () => {
+      await new Promise<void>((r) => { deliver = r })
+      return { status: 'ok' as const, path: 'T.db', data: structuredClone(disk), version }
+    })
+    append('local')
+    const reading = useDbStore.getState().reloadByPath('T.db')
+    const save = holdAck()
+    const flushing = useDbStore.getState().flushAll()
+    await save.committed
+    deliver()
+    await settle()
+    save.answer()
+    await Promise.all([flushing, reading])
+    expect(shown()).toEqual(['r1', 'local'])
+    await useDbStore.getState().flushAll(true)
+    expect(stored()).toEqual(['r1', 'local'])
+  })
+
+  it('两次外部重读同时回来:没落盘的改动只重放一次', async () => {
+    append('local')
+    await Promise.all([useDbStore.getState().reloadByPath('T.db'), useDbStore.getState().reloadByPath('T.db')])
+    expect(shown()).toEqual(['r1', 'local'])
+  })
+
+  it('直接重读(「重试」按钮)也留着没落盘的改动,之后照样落盘', async () => {
+    append('local')
+    await useDbStore.getState().reload('T.db', 'T.db')
+    expect(shown()).toEqual(['r1', 'local'])
+    await useDbStore.getState().flushAll(true)
+    expect(stored()).toEqual(['r1', 'local'])
+  })
+
+  it('保存失败:等着的重读能结束,改动留着,重试后落盘一次', async () => {
+    let fail!: () => void
+    writeDatabaseCas.mockImplementationOnce(() => new Promise((_, no) => { fail = () => no(new Error('Disk full')) }))
+    append('local')
+    const flushing = useDbStore.getState().flushAll()
+    const reading = useDbStore.getState().reloadByPath('T.db')
+    await settle()
+    fail()
+    await Promise.all([flushing, reading])
+    expect(shown()).toEqual(['r1', 'local'])
+    await useDbStore.getState().flushAll(true)
+    expect(stored()).toEqual(['r1', 'local'])
+  })
+
+  it('保存撞上别人的写入、同时有外部重读:都能结束,两边的行各一份', async () => {
+    append('local')
+    disk = { ...disk, rows: [...disk.rows, row('remote', 'remote')] }; bump()
+    const save = holdAck()
+    const flushing = useDbStore.getState().flushAll()
+    await save.committed
+    const reading = useDbStore.getState().reloadByPath('T.db')
+    await settle()
+    save.answer()
+    await Promise.all([flushing, reading])
+    expect(shown()).toEqual(['r1', 'remote', 'local'])
+    expect(stored()).toEqual(['r1', 'remote', 'local'])
+  })
+
+  it('等保存期间条目被清场(改名):不再去旧路径读', async () => {
+    const save = holdAck()
+    append('local')
+    const flushing = useDbStore.getState().flushAll()
+    await save.committed
+    const reading = useDbStore.getState().reloadByPath('T.db')
+    await settle()
+    useDbStore.getState().dropByPath('T.db')
+    const reads = readDatabase.mock.calls.length
+    save.answer()
+    await Promise.all([flushing, reading])
+    expect(readDatabase.mock.calls.length).toBe(reads)
+    expect(useDbStore.getState().entries['T.db'].status).toBe('missing')
+  })
+
+  it('切库后:旧库没应答的保存不拖住新库的重读,也不改新库的内容', async () => {
+    const { usePageStore } = await import('./pageStore')
+    usePageStore.setState({ vaultRoot: '/A' })
+    await useDbStore.getState().reload('T.db', 'T.db')
+    const save = holdAck()
+    append('local')
+    const flushing = useDbStore.getState().flushAll()
+    await save.committed
+    const oldReading = useDbStore.getState().reloadByPath('T.db')
+    await settle()
+    usePageStore.setState({ vaultRoot: '/B' })
+    disk = { ...base(), name: 'B' }; bump()
+    await useDbStore.getState().reload('T.db', 'T.db')
+    await useDbStore.getState().reloadByPath('T.db') // 旧保存还挂着,这里不能等它
+    append('B')
+    save.answer()
+    await Promise.all([flushing, oldReading])
+    expect(shown()).toEqual(['r1', 'B'])
+    await useDbStore.getState().flushAll(true)
+    expect(disk.name).toBe('B')
+    expect(stored()).toEqual(['r1', 'B'])
+    usePageStore.setState({ vaultRoot: null })
   })
 })
 

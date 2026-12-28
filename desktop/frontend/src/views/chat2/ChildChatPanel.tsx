@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bot, ChevronRight, Loader2, X } from 'lucide-react'
+import { Bot, ChevronRight, Loader2, Maximize2, MessageSquare, X } from 'lucide-react'
 import type { Leaf } from '@lcl/engine/types'
 import { listActiveRuns } from '../../services/agentRunService'
 import { useApp } from '../../stores/appStore'
@@ -10,10 +10,12 @@ import { getBackgroundSessions, getSessionDetail, listMessages, openTeamMemberSe
 import { inheritBinding, inheritChildRows, refForSession, targetForSession } from '../../services/engine/targets'
 import { registerMessages, useI18n } from '../../i18n'
 import { ChatView } from '../ChatView'
-import { useDeskGrip } from './AgentDesk'
+import { useDeskGrip, useExpandedDeskWidth } from './AgentDesk'
 import { subChatRows, type SubChatRow } from './subChatRows'
 import { BtwPanel } from './BtwPanel'
 import { agentName, agentNames } from '../../agentName'
+import { openSession } from '../../sessionNav'
+import { displaySessionTitle } from '../../sessionTitle'
 import './childChat.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
@@ -25,6 +27,10 @@ registerMessages({
   'childchat.retry': { zh: '重新载入', en: 'Reload' },
   'childchat.doneMore': { zh: '已完成 {n} 个', en: '{n} finished' },
   'childchat.doneLess': { zh: '收起已完成', en: 'Hide finished' },
+  // 12-19「随用随走」:聊天里点到的别的会话(不是子会话)也开在这块小窗里
+  'childchat.peer': { zh: '会话', en: 'Conversation' },
+  'childchat.peerHint': { zh: '在这里回复会发到这个会话，眼前的对话不变。', en: 'Replies here go to this conversation. The one you’re in stays as it is.' },
+  'childchat.openFull': { zh: '进入完整会话', en: 'Open full conversation' },
 })
 
 /** 委派给具名 Agent 的子会话标题就是它的 name(引擎 label = def.name),按名反查头像 —— 同 ChatView 消息头像的口径;
@@ -81,16 +87,21 @@ export function SubChatStatus({ sessionId }: { sessionId: string }) {
 
 export function ChildChatPanel({ parentId }: { parentId: string }) {
   const target = useChildChat((s) => s.selected[parentId])
+  const { t } = useI18n()
+  // peer 小窗的标题用会话自己的名字(链接别名可能只是「这里」;改名、切语言跟着走),没拿到详情前先用打开时给的
+  const peerTitle = useChildChat((s) => (target?.peer && target.sessionId ? s.sessions[target.sessionId]?.title : undefined))
+  const shownTitle = target?.peer && peerTitle !== undefined ? displaySessionTitle(peerTitle, t) : target?.title
   const member = useApp((s) => target?.slug ? s.teamWorkBySession[parentId]?.[target.slug] : undefined)
   const sessionId = member?.sessionId || target?.sessionId
   const runId = member?.runId || target?.runId
   const delegateRunning = useApp((s) => (s.subChatsBySession[parentId] || []).some((c) => c.sessionId === sessionId && c.streaming) && !!s.runningBySession[parentId])
   const cfg = useApp((s) => s.cfg)
   // 顺便问缺省窄一档(11-22 方案 A:37%,主对话的代码块别被截);拖过的宽度照旧记住、和子会话共用
-  const fraction = useApp((s) => s.deskBySession[parentId]?.fraction ?? (target?.aside ? 0.37 : 0.52))
+  const saved = useApp((s) => s.deskBySession[parentId]?.fraction)
+  const fraction = saved ?? (target?.aside ? 0.37 : 0.52)
   const root = useRef<HTMLDivElement>(null)
   const grip = useDeskGrip(parentId, root)
-  const { t } = useI18n()
+  useExpandedDeskWidth(parentId, root, target?.aside ? fraction : undefined, saved !== undefined)
   const [ready, setReady] = useState('')
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -173,11 +184,17 @@ export function ChildChatPanel({ parentId }: { parentId: string }) {
       </div>
     </div>
   }
-  return <div ref={root} className="agent-desk open child-chat-panel" data-team-desk="panel" style={{ '--desk-w': `${fraction * 100}%` } as React.CSSProperties}>
+  return <div ref={root} className="agent-desk open child-chat-panel" data-team-desk="panel" data-peek-session={target.peer ? sessionId : undefined} style={{ '--desk-w': `${fraction * 100}%` } as React.CSSProperties}>
     <div className="agent-desk-grip" onPointerDown={grip} />
     <div className="agent-desk-inner">
-      <div className="agent-desk-head"><SubAgentGlyph title={target.title} slug={target.slug} /><strong className="agent-desk-title">{target.title}</strong><span className="agent-desk-note">{t('childchat.title')}</span><button className="icon-btn" aria-label={t('teamdesk.collapse')} onClick={leaf.close}><X size={16} /></button></div>
-      <div className="child-chat-hint">{t('childchat.hint')}</div>
+      <div className="agent-desk-head">
+        {target.peer ? <MessageSquare size={16} /> : <SubAgentGlyph title={target.title} slug={target.slug} />}
+        <strong className="agent-desk-title" title={shownTitle}>{shownTitle}</strong><span className="agent-desk-note">{t(target.peer ? 'childchat.peer' : 'childchat.title')}</span>
+        {/* 进入完整会话 = 原来点链接的整页打开;先收起小窗,否则回到这段对话时它还开着 */}
+        {target.peer && sessionId && <button className="icon-btn" data-peek-open-full aria-label={t('childchat.openFull')} title={t('childchat.openFull')} onClick={() => { leaf.close(); openSession(sessionId) }}><Maximize2 size={15} /></button>}
+        <button className="icon-btn" aria-label={t('teamdesk.collapse')} onClick={leaf.close}><X size={16} /></button>
+      </div>
+      <div className="child-chat-hint">{t(target.peer ? 'childchat.peerHint' : 'childchat.hint')}</div>
       {error ? <div className="child-chat-placeholder" role="alert">{error}<button onClick={() => setRetry((v) => v + 1)}>{t('childchat.retry')}</button></div>
         : !sessionId ? <div className="child-chat-placeholder">{t(target.slug ? 'childchat.notStarted' : 'childchat.legacy')}</div>
           : ready !== sessionId ? <div className="child-chat-placeholder"><Loader2 className="spin" size={18} /></div>

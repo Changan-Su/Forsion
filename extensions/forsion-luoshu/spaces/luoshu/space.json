@@ -1,0 +1,12 @@
+{
+  "id": "luoshu",
+  "name": { "zh": "小洛书", "en": "Luoshu" },
+  "version": "1.0.0",
+  "icon": "book-open",
+  "layout": {
+    "main": [{ "type": "plugin:forsion-luoshu:feed" }],
+    "left": [{ "type": "plugin:forsion-luoshu:sidebar" }],
+    "right": []
+  },
+  "requires": { "views": ["plugin:forsion-luoshu:feed", "plugin:forsion-luoshu:sidebar"] }
+}

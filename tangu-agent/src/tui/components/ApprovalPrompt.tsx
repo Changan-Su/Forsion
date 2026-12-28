@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactElement } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { theme } from '../theme.js';
 import type { PendingApproval } from '../types.js';
-import type { ApprovalDecision } from '../../services/approvals.js';
+import { deferredPreview, type ApprovalDecision } from '../../services/approvals.js';
 import { L } from '../i18n.js';
 import { siteOf } from '../../services/browserSiteGrants.js';
 
@@ -45,7 +45,10 @@ export function pendingApprovalFromEvent(p: any): PendingApproval {
     approvalId: p?.approvalId,
     name: p?.name,
     args: p?.arguments || '',
-    preview: p?.preview || '',
+    // The terminal only renders preview, so include the prepared diff as in deferred approvals.
+    preview: p?.name === 'multi_edit' && parseArgs(p.arguments)?.note_revision
+      ? deferredPreview({ id: p.approvalId, type: 'function', function: { name: p.name, arguments: p.arguments } }, p.preview || '')
+      : p?.preview || '',
     ...(reasonKind ? { reasonKind } : {}),
     ...(browser ? { browser } : {}),
   };
@@ -80,7 +83,8 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
   useInput((input, key) => {
     if (editing) {
       if (key.return) {
-        onDecision({ action: 'approve', argsOverride: { ...args, command: editValue } });
+        const { user_note: _stale, ...rest } = args; // 命令改过了,模型给原命令写的说明不再成立
+        onDecision({ action: 'approve', argsOverride: { ...rest, command: editValue } });
         return;
       }
       if (key.escape) {

@@ -1,0 +1,31 @@
+.chat-link-card.chat-file-card {
+  width: min(358px, calc(100vw - 28px));
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.chat-file-card > b, .chat-file-card > small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-file-card > small { display: flex; gap: 4px; }
+.chat-file-card bdi { direction: rtl; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.chat-file-excerpt {
+  margin-top: 8px;
+  max-height: min(260px, 40vh);
+  overflow: hidden;
+  font-size: var(--ui-font-meta);
+  color: var(--text-muted);
+}
+.chat-file-excerpt img { display: block; max-width: 100%; max-height: min(260px, 40vh); margin: auto; }
+.chat-file-lines {
+  font: var(--ui-font-meta)/1.8 var(--font-mono);
+  white-space: pre;
+  color: var(--text);
+  tab-size: 2;
+}
+.chat-file-lines div { overflow: hidden; text-overflow: ellipsis; }
+.chat-file-lines span { display: inline-block; color: var(--text-muted); text-align: right; min-width: 3ch; margin-right: 1.5ch; }
+.chat-file-lines [data-hit] { background: var(--accent-wash); border-radius: var(--radius-xs); }
+.chat-file-lines [data-hit] > span { color: var(--text); font-weight: 650; }

@@ -114,9 +114,41 @@ public class LocalEnginePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        pool.execute(() -> {
+        engine.queueSettingOrStop(() -> {
             engine.stopEngine("page");
             call.resolve(toJs(engine.state()));
+        });
+    }
+
+    @PluginMethod
+    public void humanSync(PluginCall call) {
+        engine.queueSettingOrStop(() -> {
+            try {
+                call.resolve(toJs(engine.humanSync()));
+            } catch (IllegalStateException e) {
+                call.reject("signed_out", "signed_out");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setHumanSync(PluginCall call) {
+        Object value = call.getData().opt("on");
+        if (!(value instanceof Boolean)) {
+            call.reject("on must be a boolean", "bad_setting");
+            return;
+        }
+        boolean on = (Boolean) value;
+        String accountSession = call.getString("accountSession");
+        engine.queueSettingOrStop(() -> {
+            try {
+                engine.setHumanSync(on, accountSession);
+                call.resolve(new JSObject().put("on", on));
+            } catch (IllegalStateException e) {
+                call.reject(e.getMessage(), e.getMessage());
+            } catch (java.io.IOException e) {
+                call.reject("Could not save phone settings", "write_failed");
+            }
         });
     }
 

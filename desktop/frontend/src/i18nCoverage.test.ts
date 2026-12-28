@@ -368,8 +368,10 @@ describe('i18n 覆盖', () => {
     ])
     // 逐键登记:不是由术语拼成、但刻意保留拉丁文的值。
     const ALLOW: Record<string, string> = {
+      'orbits.badge.super': 'Super Agent 的工作区短标识，中英文统一显示 Super',
+      'agentProfile.super': 'Agent 资料页的 Super Agent 页签，产品名中英文一致',
       'websearch.name.tavily': '搜索服务品牌名',
-      'about.update.sourceGithub': '下载来源里的 GitHub 是网站名,和「官网」并列',
+      'about.update.sourceGithub': '更新来源里的 GitHub 是网站名,和「官网」并列',
       'market.sources.kind.github': '商店来源的类型:GitHub 是网站名,和「网址」并列',
       'market.sources.kind.npm': '商店来源的类型:npm 是包管理器名,不译',
       'websearch.name.duckduckgo': '搜索服务品牌名',
@@ -377,13 +379,13 @@ describe('i18n 覆盖', () => {
       'websearch.key': 'API Key 是服务商控制台里的原词,用户按它去找',
       'msvc.key': '同 websearch.key:模型与服务页来源浮层里的 API Key 行',
       'settings.theme.visuals': '用户 2026-10-09 指定功能专名 Intelligent UI，中文界面不译',
+      'settings.theme.skin.genesis2': '配色「Genesis 2.0」= 设计语言 Genesis 2.0 自带的配色(2026-12-11 用户定名),产品专名不译',
       'settings.motionTheme.genesis': '动效主题「Genesis」= 桌面产品名 Genesis 的默认那套(方案 A2 2026-11-06),专名不译',
       'achievements.a.first-login.title': '成就标题,化用论文名的英文梗',
       'achievements.a.first-message.title': '成就标题,英文梗',
       'agentProfile.space': 'Space 名「Agents」(与 Spaces 同为专名)',
       'settings.ribbon.title': 'Space 页「Ribbon」块的标题(设置页规范 v1,2026-11-17):Ribbon 是界面区域专名,中文界面一直写 Ribbon(「Ribbon 滚动后自动归位」),不译',
       'agentEngine.harness':'Agent 配置页的卡片名:DSH 融合方案 C2-1 定的「Harness」(由谁来跑这个 Agent,Tangu / DSH 并列),专名不译',
-      'onboarding.guide.moreAgentsPath': '指向 Space 名「Agents」',
       'humanDesk.title': 'Human Desk 是功能专名(Human Task 方案第三轮 2026-11-23 定,与 Agent Desk 对称),中文界面不译',
       'approvalRules.allowPh': '工具名示例(代码),不可译',
       'approvalRules.askPh': '工具名示例(代码),不可译',
@@ -455,7 +457,6 @@ describe('i18n 覆盖', () => {
       'tangu/store/tanguSlice.ts  costLimit': [1, '费用上限(数字)'],
       'components/AccountCard.tsx  n': [1, '积分余额经数值校验，按当前界面语言格式化'],
       'components/AccountCard.tsx  points': [1, '额度详情里的积分余额(pointsOf 经数值校验)，按当前界面语言格式化'],
-      'components/QuotaAdvisoryBanner.tsx  balance': [1, '积分余额经 pointsBalanceOf 校验为有限数，按当前界面语言格式化'],
       'tangu/store/tanguSlice.ts  (Number(pl.savedChars) || 0)': [2, '压缩省下的字数(数字)'],
       'tangu/store/tanguSlice.ts  (Number(pl.budgetTokens) || 0)': [1, '上下文预算 token 数(数字)'],
       'components/FeedbackModal.tsx  text.trim().length': [1, '反馈字数(数字)'],
@@ -531,7 +532,7 @@ describe('i18n 覆盖', () => {
  * 初值 = 基线 297408ab 实测 178 处 / 30 个文件。
  */
 const ELECTRON_HAN_DEBT: Record<string, [count: number, reason: string]> = {
-  'main.ts': [35, 'IPC throw new Error(中文):渲染层原样显示;按 ipcError.ts 原因码约定,各包碰到时改码'],
+  'main.ts': [33, 'IPC throw new Error(中文):渲染层原样显示;按 ipcError.ts 原因码约定,各包碰到时改码'],
   'unitWeb.ts': [23, 'HTTP JSON detail(已带 code,设备页按 code 翻译)+ 未配对页的内联 HTML'],
   'amadeus/fs/vaultHandlers.ts': [14, '笔记 IPC 的校验错误(throw),渲染层原样显示;待改原因码'],
   'unitP2p.ts': [11, 'P2P 代理的 HTTP 错误 detail / 信道断开原因(throw)'],

@@ -56,3 +56,34 @@ describe('display_file × 凭据读闸(host 会话)', () => {
     expect(events).toEqual([{ name: 'report.pdf', mime: undefined, path: join(proj, 'report.pdf') }]);
   });
 });
+
+describe('display_file sandbox readback', () => {
+  it('uses the confined workspace path and rechecks on every call, including a stale card', async () => {
+    const { getSessionDir } = await import('../src/sandbox/sessionSandbox.js');
+    const events: DisplayFileItem[] = [];
+    const ctx: ToolContext = { userId: 'u1', sessionId: crypto.randomUUID(), appId: 'tangu', execMode: 'sandbox',
+      displayFile: item => { events.push(item); } };
+    const dir = await getSessionDir(ctx);
+    const file = join(dir, 'report.png');
+    try {
+      writeFileSync(file, Buffer.from([1, 2, 3]));
+      expect(await tool.execute({ path: '/mnt/data/report.png' }, ctx)).toMatch(/readback: 3 bytes.*unconfirmed/);
+      expect(events).toEqual([{ name: 'report.png', path: 'report.png', mime: 'image/png' }]);
+      rmSync(file);
+      for (const path of ['report.png', '/workspace/report.png', '../report.png', '/workspace/', 'x/../report.png']) {
+        expect(await tool.execute({ path }, ctx)).toMatch(/^Error:/);
+      }
+      if (process.platform !== 'win32') {
+        symlinkSync(join(proj, 'report.pdf'), file);
+        expect(await tool.execute({ path: './report.png' }, ctx)).toMatch(/^Error:/);
+      }
+      expect(events).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('does not publish on cancellation or missing channel', async () => {
+    const ctx: ToolContext = { userId: 'u', sessionId: 's', appId: 'a', execMode: 'sandbox' };
+    expect(await tool.execute({ path: 'x' }, ctx)).toMatch(/^Error:/);
+    await expect(tool.execute({ path: 'x' }, { ...ctx, displayFile: () => { throw Error('unexpected'); },
+      signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

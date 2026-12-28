@@ -11,7 +11,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { reducedMotion } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
-import { viewableProps } from './ImageViewer'
+import { viewableProps, type ViewMeta } from './ImageViewer'
 import type { TileFile } from './AttachmentTile'
 
 registerMessages({
@@ -51,7 +51,7 @@ function slotStyle(k: number): CSSProperties {
   return style
 }
 
-export function ImageStack({ files }: { files: TileFile[] }) {
+export function ImageStack({ files, edit }: { files: TileFile[]; edit?: ViewMeta['edit'] }) {
   const { t } = useI18n()
   const [front, setFront] = useState(0)
   const cards = useRef<(HTMLSpanElement | null)[]>([])
@@ -104,7 +104,7 @@ export function ImageStack({ files }: { files: TileFile[] }) {
         const k = slotOf(i, front)
         return (
           <span key={`${f.name}-${i}`} ref={(el) => { cards.current[i] = el }} className="img-stack-card" style={slotStyle(k)} aria-hidden={k ? true : undefined}>
-            <img src={`data:${f.mimeType};base64,${f.data}`} alt={f.name} draggable={false} {...viewableProps({ name: f.name })} tabIndex={k ? -1 : 0} onFocus={() => setFront(i)} />
+            <img src={`data:${f.mimeType};base64,${f.data}`} alt={f.name} draggable={false} {...viewableProps({ name: f.name, edit })} tabIndex={k ? -1 : 0} onFocus={() => setFront(i)} />
           </span>
         )
       })}

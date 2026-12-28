@@ -40,7 +40,9 @@ import { createHash } from 'node:crypto';
 import type { ChatMessage, ToolCall } from '../core/types.js';
 import { expiredParkedText, inflightResultText, isInflightEntry, isLiveRow } from './runProgress.js';
 import { deps } from '../seams/runtime.js';
-import { capToolResult, capHistoryContent } from './contextBudget.js';
+import { messageEvidence, tagMessageEvidence, type ReplayOutcome } from './compactionSources.js';
+import { harmlessSideEffect } from './runProgress.js';
+import { capToolResult, capHistoryContent, markLossy } from './contextBudget.js';
 
 /** 落库到 agent_steps.llm_response 的 outputItems 字节硬帽。超帽**整组丢弃**并留标记(而不是存半组):
  *  宁可这一轮没有思考延续性,也不让一次异常大的 encrypted_content 把 agent_steps 撑大。
@@ -209,7 +211,8 @@ export async function loadReplaySteps(
 export function replayUserContext(sourceMessageId: string, steps?: ReplayStep[]): ChatMessage[] {
   const saved = steps?.map(s => (s.llm_response ?? s.llmResponse)?.turnContext)
     .find(c => validTurnContext(c) && c.sourceMessageId === sourceMessageId);
-  return saved ? [{ role: 'user', content: saved.text }] : [];
+  return saved ? [tagMessageEvidence<ChatMessage>({ role: 'user', content: saved.text },
+    { producer: 'runtime', sourceMessageId })] : [];
 }
 
 function sanitizeCalls(value: unknown): ToolCall[] {
@@ -305,10 +308,22 @@ export function replayAssistantHistory(
   const wantAccount = protocolKey((replayFor as any)?.account);
   const interleaved = Array.isArray(steps)
     ? interleave(row.content || '', calls, results, steps, wantModel, wantProtocol, wantAccount) : null;
-  return interleaved ?? [
+  const replay: ChatMessage[] = interleaved ?? [
     { role: 'assistant', content, tool_calls: calls },
     ...calls.map((c) => flatToolMessage(c, results)),
   ];
+  for (const m of replay) {
+    if (m.role !== 'tool' || !m.tool_call_id) continue;
+    const r = results.get(m.tool_call_id);
+    const outcome: ReplayOutcome = !r || typeof r.content !== 'string' ? 'unknown'
+      : r.parked ? 'expired' : !isInflightEntry(r) ? 'recorded'
+      : r.inflight.state === 'pending' ? 'pending'
+      : harmlessSideEffect(r.inflight.sideEffect) ? 'interrupted-read' : 'unknown';
+    tagMessageEvidence(m, { producer: 'tool', sourceMessageId: row.id, toolCallId: m.tool_call_id, outcome });
+    // A synthesized status must survive a restart verbatim. The summary cannot stand in for a receipt.
+    if (outcome !== 'recorded' || m.content !== r.content) markLossy(m);
+  }
+  return replay;
 }
 
 /**
@@ -336,7 +351,13 @@ export function dropCoveredCalls(messages: ChatMessage[], toolCallId: string): C
   const calls: ToolCall[] = (messages[ownerIdx] as any).tool_calls;
   const remaining = calls.slice(calls.findIndex((c) => c.id === toolCallId) + 1);
   const out: ChatMessage[] = [];
-  if (remaining.length) out.push({ role: 'assistant', content: messages[ownerIdx].content, tool_calls: remaining } as ChatMessage);
+  // The flat legacy shape has no separate final assistant turn. Even the last
+  // covered call does not prove the row's trailing response was summarized.
+  const owner = messages[ownerIdx];
+  if (remaining.length || (ownerIdx === 0 && resultIdx === messages.length - 1 && owner.content)) {
+    out.push(tagMessageEvidence<ChatMessage>({ role: 'assistant', content: owner.content,
+      ...(remaining.length ? { tool_calls: remaining } : {}) }, messageEvidence(owner)));
+  }
   out.push(...messages.slice(resultIdx + 1));
   return out;
 }

@@ -319,30 +319,30 @@ async function main() {
     await win.waitForSelector('.ibx-approval[data-approval-status="pending"]', { timeout: 10_000 }).catch(() => {})
     const apv = await win.evaluate(() => {
       const c = document.querySelector('.ibx-approval')
-      return { n: document.querySelectorAll('.ibx-approval').length, status: c?.getAttribute('data-approval-status'), preview: c?.querySelector('.ibx-approval-preview')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-actions button') || [])].map((b) => b.textContent.trim()) }
+      return { n: document.querySelectorAll('.ibx-approval').length, status: c?.getAttribute('data-approval-status'), preview: c?.querySelector('.ibx-approval-preview')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()) }
     })
     check('审批卡:预览 = 假引擎行里的文字(正文里没有它),状态 pending,两个按钮', apv.n === 1 && apv.status === 'pending' && apv.preview === PREVIEW && apv.buttons.length === 2 && apv.buttons[0].includes('批准'), JSON.stringify(apv))
 
     // ③ 任务卡:三个落点,没有「在此执行」
     const task = await win.evaluate(() => {
       const c = document.querySelector('.ibx-cards .t2-taskcard:not(.ibx-approval)')
-      return { n: document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)').length, title: c?.querySelector('.t2-taskcard-head b')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-actions button') || [])].map((b) => b.textContent.trim()) }
+      return { n: document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)').length, title: c?.querySelector('.t2-taskcard-head b')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()) }
     })
     check('任务卡:标题对、三个落点(新会话 / Muse / 忽略),没有「在此执行」', task.n === 1 && task.title === '补 README 的 Windows 安装步骤' && task.buttons.length === 3 && !task.buttons.some((b) => b.includes('在此')) && task.buttons.some((b) => b.includes('新会话')) && task.buttons.some((b) => b.includes('Muse')), JSON.stringify(task))
     if (!NEGATIVE_CONTROL) await win.screenshot({ path: SHOT }).catch(() => {})
 
     // 批准 → 引擎收到 POST,卡定格
-    const approveBtn = win.locator('.ibx-approval .t2-taskcard-actions button').first()
+    const approveBtn = win.locator('.ibx-approval .t2-taskcard-choices .cr-row').first()
     if (await approveBtn.count()) await approveBtn.click()
     await win.waitForSelector('.ibx-approval[data-approval-status="approved"]', { timeout: 10_000 }).catch(() => {})
     const after = await win.evaluate(() => {
       const c = document.querySelector('.ibx-approval')
-      return { status: c?.getAttribute('data-approval-status'), done: c?.querySelector('.t2-taskcard-done')?.textContent, result: c?.querySelector('.ibx-approval-result')?.textContent, buttons: c?.querySelectorAll('.t2-taskcard-actions button').length ?? -1 }
+      return { status: c?.getAttribute('data-approval-status'), done: c?.querySelector('.t2-taskcard-done')?.textContent, result: c?.querySelector('.ibx-approval-result')?.textContent, buttons: c?.querySelectorAll('.t2-taskcard-choices .cr-row').length ?? -1 }
     })
     check('「批准并执行」→ POST /agent/special/approvals/apv-1/approve,卡定格「已批准并执行」+ 结果,按钮消失', seen.approve.length === 1 && seen.approve[0].id === 'apv-1' && seen.approve[0].decision === 'approve' && seen.approve[0].method === 'POST' && after.status === 'approved' && after.done === '已批准并执行' && (after.result || '').includes('wrote todo.md') && after.buttons === 0, JSON.stringify({ approve: seen.approve, after }))
 
     // 忽略任务卡 → 反馈行
-    const ignoreBtn = win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-actions button', { hasText: '忽略' }).first()
+    const ignoreBtn = win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '忽略' }).first()
     if (await ignoreBtn.count()) await ignoreBtn.click()
     await win.waitForTimeout(800)
     check('任务卡「忽略」→ Muse LOG 收到 [feedback] 行,卡定格', seen.feedback.some((x) => /ignored/.test(x)) && (await win.locator('.ibx-cards .t2-taskcard.done:not(.ibx-approval)').count()) === 1, JSON.stringify(seen.feedback))
@@ -503,18 +503,18 @@ async function main() {
     await win.waitForSelector('.t2sw-plug-list .t2s-srow:has-text("恢复并验收")', { timeout: 10_000 }).catch(() => {})
     const cardOf = () => win.evaluate(() => {
       const cards = [...document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)')]
-      const btns = [...(cards[0]?.querySelectorAll('.t2-taskcard-actions button') || [])]
-      return { n: cards.length, title: cards[0]?.querySelector('.t2-taskcard-head b')?.textContent || '', buttons: btns.map((b) => b.textContent.trim()), primary: btns.filter((b) => b.classList.contains('primary')).map((b) => b.textContent.trim()), body: document.querySelector('.ibx-reader-body .ibx-amadeus')?.textContent || '' }
+      const btns = [...(cards[0]?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])]
+      return { n: cards.length, title: cards[0]?.querySelector('.t2-taskcard-head b')?.textContent || '', buttons: btns.map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), primary: btns.slice(0, 1).map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), // 12-19 起主次靠排第一 body: document.querySelector('.ibx-reader-body .ibx-amadeus')?.textContent || '' }
     })
     await openMessage(win, '恢复并验收')
-    await win.waitForSelector('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-actions button', { timeout: 10_000 }).catch(() => {}) // 状态确认 pending 后才有按钮
+    await win.waitForSelector('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { timeout: 10_000 }).catch(() => {}) // 状态确认 pending 后才有按钮
     const todoCard = await cardOf()
     check('Muse TODO 信:正文 = detail(围栏原文不露),末尾任务卡的主按钮是排第一的「交给 Muse 执行」,另有新会话 / 忽略',
       todoCard.n === 1 && todoCard.buttons.length === 3 && todoCard.buttons[0] === '交给 Muse 执行' && todoCard.primary.length === 1 && todoCard.primary[0] === '交给 Muse 执行' && todoCard.buttons.some((b) => b.includes('新会话')) && todoCard.body.includes('pelican-cycling.html') && !todoCard.body.includes('forsion-task') && !todoCard.body.includes('todo-fixture-1'),
       JSON.stringify(todoCard))
     if (!NEGATIVE_CONTROL) await win.screenshot({ path: SHOT_TODO }).catch(() => {})
     const nSched = seen.schedule.length
-    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-actions button', { hasText: '交给 Muse 执行' }).first().click({ timeout: 3000 }).catch(() => {})
+    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '交给 Muse 执行' }).first().click({ timeout: 3000 }).catch(() => {})
     await win.waitForTimeout(1000)
     const doneText = await win.locator('.ibx-cards .t2-taskcard.done:not(.ibx-approval) .t2-taskcard-done').first().textContent({ timeout: 2000 }).catch(() => '')
     check('「交给 Muse 执行」= POST /agent/special/muse/todos/todo-fixture-1/approve(引擎按 id 读任务书),前端不自己建日程,卡定格',
@@ -524,7 +524,7 @@ async function main() {
     await win.waitForSelector('.ibx-cards .t2-taskcard:not(.done)', { timeout: 10_000 }).catch(() => {})
     const openFence = await cardOf()
     const nFeedback = seen.feedback.length
-    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-actions button', { hasText: '忽略' }).first().click({ timeout: 3000 }).catch(() => {})
+    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '忽略' }).first().click({ timeout: 3000 }).catch(() => {})
     await win.waitForTimeout(800)
     check('detail 的代码块没收口也照样出卡(引擎补了收口);「忽略」= 回写 dismissed,前端不另记反馈(引擎 PATCH 路由自己写,见引擎 museTodoApprove.test)',
       openFence.n === 1 && openFence.title === '给导出脚本补上错误处理' && openFence.body.includes('exportAll') && !openFence.body.includes('forsion-task') && seen.todo.some((x) => x.id === 'todo-fixture-2' && x.status === 'dismissed' && x.from === 'pending') && seen.feedback.length === nFeedback,
@@ -540,7 +540,7 @@ async function main() {
     await win.waitForTimeout(600) // 待办真状态现拉
     const settled = await win.evaluate(() => {
       const c = document.querySelector('.ibx-cards .t2-taskcard:not(.ibx-approval)')
-      return { done: !!c?.classList.contains('done'), text: c?.querySelector('.t2-taskcard-done')?.textContent || '', buttons: c?.querySelectorAll('.t2-taskcard-actions button').length ?? -1 }
+      return { done: !!c?.classList.contains('done'), text: c?.querySelector('.t2-taskcard-done')?.textContent || '', buttons: c?.querySelectorAll('.t2-taskcard-choices .cr-row').length ?? -1 }
     })
     check('引擎里已不是 pending 的待办:卡按真状态定格「这条待办已经处理过了」,不再给按钮(重启后也不能再点一次)',
       settled.done && settled.text === '这条待办已经处理过了' && settled.buttons === 0, JSON.stringify(settled))
@@ -548,7 +548,7 @@ async function main() {
     await win.waitForTimeout(600)
     const unknown = await win.evaluate(() => {
       const c = document.querySelector('.ibx-cards .t2-taskcard:not(.ibx-approval)')
-      return { text: c?.querySelector('.t2-taskcard-done')?.textContent || '', landing: c?.querySelectorAll('.t2-taskcard-actions button').length ?? -1, retry: [...(c?.querySelectorAll('.t2-taskcard-done button') || [])].map((b) => b.textContent.trim()) }
+      return { text: c?.querySelector('.t2-taskcard-done')?.textContent || '', landing: c?.querySelectorAll('.t2-taskcard-choices .cr-row').length ?? -1, retry: [...(c?.querySelectorAll('.t2-taskcard-done button') || [])].map((b) => b.textContent.trim()) }
     })
     check('待办状态读失败:不当 pending 给落点按钮(零个),只给「重试」', unknown.landing === 0 && unknown.text.includes('待办状态读取失败') && unknown.retry.includes('重试'), JSON.stringify(unknown))
 

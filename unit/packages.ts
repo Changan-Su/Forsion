@@ -44,6 +44,7 @@ export interface InstalledPackage {
   manifest: PluginManifest
   backendEntry?: string
   runtimeEntry?: string
+  entitlement?: string
   ui?: Record<string, unknown>
   spaces: Array<{ slug: string; json: string; plugin: string; iconUrl?: string }>
   spaceIds: Set<string>
@@ -97,6 +98,7 @@ export async function readPackage(dir: string, appVersion?: string): Promise<Ins
     if (createHash('sha256').update(manifestText).digest('hex') !== signed['manifest.json']) throw new Error('Plugin manifest changed during verification')
   }
   const result: InstalledPackage = { root, manifest, spaces: [], spaceIds: new Set() }
+  if (declared.entitlement) result.entitlement = declared.entitlement
   if (manifest.frontend) {
     const { features, services = {} } = manifest.frontend
     if (!Array.isArray(features) || !features.length || !features.every(isNativeFeatureId)

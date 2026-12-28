@@ -1,3 +1,4 @@
+import { isImeKeyEvent } from '@lcl/engine/ime'
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { GitBranch, Loader2, Lock } from 'lucide-react'
@@ -127,7 +128,7 @@ function GitCloneDialog({ onDone }: { onDone: (v: { path: string; name: string }
   const listing = tab === 'url' ? null : lists[tab]
 
   return (
-    <DialogOverlay onMouseDown={close}>
+    <DialogOverlay trapFocus onMouseDown={close}>
       <div className="dialog git-clone-dialog" role="dialog" aria-modal="true" aria-label={t('gitClone.title')} data-git-clone onMouseDown={(e) => e.stopPropagation()}>
         <div>
           <div className="dialog-title">{t('gitClone.title')}</div>
@@ -137,7 +138,7 @@ function GitCloneDialog({ onDone }: { onDone: (v: { path: string; name: string }
           {(['forsion', 'github', 'url'] as const).map((id) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} data-git-clone-tab={id} disabled={busy} onClick={() => setTab(id)}>{id === 'forsion' ? 'Forsion Git' : id === 'github' ? 'GitHub' : t('gitClone.tabUrl')}</button>)}
         </div>
         {tab === 'url'
-          ? <input className="dialog-input" autoFocus spellCheck={false} value={url} disabled={busy} placeholder={t('gitClone.urlPlaceholder')} data-git-clone-url onChange={(e) => pickUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void clone() }} />
+          ? <input className="dialog-input" autoFocus spellCheck={false} value={url} disabled={busy} placeholder={t('gitClone.urlPlaceholder')} data-git-clone-url onChange={(e) => pickUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKeyEvent(e)) void clone() }} />
           : <div className="dialog-list git-clone-list" data-git-clone-list={listing?.state ?? 'loading'}>
             {(!listing || listing.state === 'loading') && <div className="dialog-msg git-clone-note"><Loader2 size={13} className="spin" />{t('gitClone.loading')}</div>}
             {listing?.state === 'none' && <div className="dialog-msg git-clone-note">{t('gitClone.noHost')}</div>}

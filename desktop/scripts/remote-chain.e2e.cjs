@@ -330,8 +330,8 @@ async function main() {
       const c = document.querySelector('.approval-card')
       if (!c) return null
       return {
-        edit: !!c.querySelector('textarea.approval-edit'),
-        buttons: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+        edit: !!c.querySelector('textarea.approval-edit, .approval-cmd-edit') /* 12-19 起命令块上的「改」= 可编辑 */,
+        buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
         readonly: !!c.querySelector('[data-remote-readonly]'),
         source: (c.querySelector('[data-approval-remote]')?.textContent || '').trim(),
         preview: (c.querySelector('.approval-preview')?.textContent || '').trim().slice(0, 120),
@@ -352,7 +352,7 @@ async function main() {
     const att = world.hub.ledger.attention[0]
     check('K3:没人批 → 投收件箱提醒:只带 {sessionId, count, kinds}(无标题 / 工具 / 命令),设备密钥双闸', !!att && JSON.stringify(Object.keys(att.body || {}).sort()) === '["count","kinds","sessionId"]' && att.body.sessionId === sid0 && att.body.count === 1 && JSON.stringify(att.body.kinds) === '["approval"]' && att.unit === world.DESKTOP_UNIT, att?.raw)
     await sleep(600) // 托盘换卡冷却(ARM_MS 350ms)
-    const approveBtn = page.locator('.approval-card .approval-actions .btn.primary').first()
+    const approveBtn = page.locator('.approval-card .approval-choices [data-choice="approve"]').first()
     if (await approveBtn.count()) await tap(approveBtn)
 
     // ── E. run 跑完 ──
@@ -541,7 +541,7 @@ async function main() {
     const card3 = await page.evaluate(() => { const c = document.querySelector('.approval-card'); return c ? { readonly: !!c.querySelector('[data-remote-readonly]'), preview: (c.querySelector('.approval-preview')?.textContent || '').slice(0, 80) } : null })
     check('K7a:重开后发的这句在那台电脑上起 run,审批卡到手机(远端只读)', !!card3 && card3.readonly && card3.preview.includes(MARK3), JSON.stringify(card3))
     await sleep(600)
-    const approve3 = page.locator('.approval-card .approval-actions .btn.primary').first()
+    const approve3 = page.locator('.approval-card .approval-choices [data-choice="approve"]').first()
     if (await approve3.count()) await tap(approve3)
     await page.waitForFunction((m) => { const st = window.__forsionStore.getState(); return (st.messagesBySession[st.activeId] || []).some((x) => x.role === 'assistant' && x.status === 'done' && x.content.includes(m)) }, MARK3, { timeout: 45_000 }).catch(() => {})
     const k7Reqs = world.hub.ledger.proxy.slice(ledgerAtK7)

@@ -5,6 +5,7 @@
  * 谁改了引擎的回退口径,得同时改桌面药丸的显示回退,否则药丸又会谎报。真内存 SQLite + 真 loop + fake llm。
  *   ① 私聊刚建 / 新会话(没存档):按 Agent 的只读问;
  *   ② 用户在药丸上切过档(存值):会话档压过 Agent 缺省;
+ *   私聊主对话派得了后台任务时没有 write_file,①② 用「不开子会话」的私聊测它自己写;④ 测它派出去的任务:档位同样跟 Agent / 会话走。
  *   ③ 团队运行模式(会话没存档):成员跟的是会话钉住的那个 Agent 的缺省(团队 run 激活后下发),不是成员自己的。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -22,6 +23,7 @@ import { createRun, getRun } from '../src/services/runStore.js';
 import { subscribe } from '../src/services/eventBus.js';
 import { resolveApproval } from '../src/services/approvals.js';
 import { enqueueRun } from '../src/services/agentLoop.js';
+import { startChildSession } from '../src/services/childSessions.js';
 
 const USER = 'u1';
 let home: string;
@@ -86,12 +88,16 @@ async function run(sessionId: string): Promise<any[]> {
     id: runId, sessionId, userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `A${seq}`,
     input: { message: 'go', userMessageId: `U${seq}`, attachments: [], agentConfig: await stored(sessionId), client: 'desktop/2.11.3', origin: 'client' },
   });
+  return settle(runId, asked, () => enqueueRun(sessionId, runId));
+}
+
+async function settle(runId: string, asked: any[] = [], start?: () => unknown): Promise<any[]> {
   const off = subscribe(runId, (ev) => {
     if (ev.type !== 'approval_request' || asked.some((x) => x.approvalId === ev.payload.approvalId)) return;
     asked.push(ev.payload);
     resolveApproval(ev.payload.approvalId, { action: 'reject' });
   });
-  enqueueRun(sessionId, runId);
+  start?.();
   const t0 = Date.now();
   try {
     for (;;) {
@@ -109,7 +115,7 @@ async function run(sessionId: string): Promise<any[]> {
 }
 
 // 与 routes/solo.ts resolveSolo 建的会话同形:不带 approvalMode
-const solo = (): Record<string, unknown> => ({ soloAgentSlug: 'rdo', agentSlug: 'rdo', execMode: 'host', cwd: lib, preset: null });
+const solo = (): Record<string, unknown> => ({ soloAgentSlug: 'rdo', agentSlug: 'rdo', execMode: 'host', cwd: lib, preset: null, noChildSessions: true });
 
 describe('会话没存审批档 → 按当前 Agent 定义的档', () => {
   it('① 私聊刚建:Agent 设了只读 → 自己 Library 里写也要批(桌面药丸须显示「询问我批准」)', async () => {
@@ -133,4 +139,17 @@ describe('会话没存审批档 → 按当前 Agent 定义的档', () => {
     expect(asked.length).toBe(2);
     expect(asked.map((x) => x.reason?.mode)).toEqual(['readonly', 'readonly']);
   });
+
+  it('④ 私聊派出的后台任务:没存档 → 按 Agent 的只读问、文件没写出来;会话存过「替我批准」→ 跟会话档', async () => {
+    const task = async (id: string, extra: Record<string, unknown>): Promise<any[]> => {
+      await session(id, { ...solo(), noChildSessions: undefined, ...extra });
+      const { runId } = await startChildSession({ parentId: id, userId: USER, title: 't', message: 'go', fork: false } as Parameters<typeof startChildSession>[0]);
+      return settle(runId);
+    };
+    const txt = (): number => readdirSync(lib).filter((f) => f.endsWith('.txt')).length;
+    expect((await task('P1', {})).map((x) => x.reason)).toEqual([{ kind: 'mode', mode: 'readonly' }]);
+    expect(txt()).toBe(0);
+    expect(await task('P2', { approvalMode: 'auto-edit' })).toEqual([]);
+    expect(txt()).toBe(1);
+  }, 30_000);
 });

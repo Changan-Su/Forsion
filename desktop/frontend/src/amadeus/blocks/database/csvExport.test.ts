@@ -86,6 +86,11 @@ describe('csvCellText 单格展平口径', () => {
   })
 })
 
+it('换过类型、换不过去的格子导出原文', () => {
+  const out = (type: string, v: unknown): string => csvCellText({ id: 'r', cells: { c: v } } as DbRow, { id: 'c', name: 'C', type } as DbColumn, { targetDb: () => null } as never)
+  expect([out('number', '不记得了'), out('checkbox', '也许'), out('calendarDate', '下周三'), out('checkbox', undefined)]).toEqual(['不记得了', '也许', '下周三', 'FALSE'])
+})
+
 describe('csvMatrix / buildDbCsv', () => {
   const cols: DbColumn[] = [
     { id: 'c1', name: '客户', type: 'text' },

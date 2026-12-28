@@ -1,0 +1,13 @@
+.lcl-surface {
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: var(--radius-md, 12px);
+  color: var(--text, inherit);
+  background: var(--bg-card, var(--bg, transparent));
+}
+.lcl-surface[data-surface='list'][data-elevation='flat'] { background: transparent; }
+.lcl-surface[data-surface='card'] { padding: 12px 14px; }
+.lcl-surface[data-elevation='low'] { box-shadow: var(--card-shadow-low, var(--card-shadow, none)); }
+.lcl-surface[data-elevation='raised'] { box-shadow: var(--card-shadow, none); }
+.lcl-surface[data-surface='group'] > :where(*) > :where(*) { padding: 10px 14px; }
+.lcl-surface[data-surface='group'] > :where(*) > :where(* + *) { border-block-start: 1px solid var(--overlay-light, transparent); }

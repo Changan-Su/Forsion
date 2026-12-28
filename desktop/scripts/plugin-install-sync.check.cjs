@@ -28,7 +28,6 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http')
 const JSZip = require('jszip')
 const electron = require('./lib/launch-electron.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
@@ -109,12 +108,36 @@ async function openPanel(app, main, opts) {
 
 async function marketInstall(mk, name) {
   await mk.fill('.mk-search input', name)
-  const btn = mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: name }) }).locator('.mk-card-foot button').first()
-  await btn.waitFor({ timeout: 15000 })
+  const card = mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: name }) })
+  await card.waitFor({ timeout: 15000 })
+  const id = await card.getAttribute('data-list-id')
+  const reinstall = await card.locator('.mk-list-installed').count()
+  if (reinstall) await card.locator('.mk-card-title').click()
+  const btn = reinstall ? mk.locator('.mk-detail-actions [data-market-install]') : card.locator('[data-market-install]')
   await btn.click()
-  await waitFor(async () => (await btn.getAttribute('data-install-state')) === null && !(await btn.isDisabled()), 20000)
+  // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+  const confirm = mk.locator(`[data-market-code-confirm="${id}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+  // either the confirmation opens or the install starts right away (already installed, or a type without code)
+  const confirmed = !reinstall && await mk.waitForFunction((id) => document.querySelector(`[data-market-code-confirm="${id}"]:not([data-store-source-confirm-install]) [data-store-source-install]`) ? 'confirm'
+    : document.querySelector(`[data-market-install="${id}"][data-install-state]`) || document.querySelector(`[data-list-id="${id}"] .mk-list-installed`) ? 'started' : false, id, { timeout: 8000 })
+    .then((h) => h.jsonValue(), () => false) === 'confirm'
+  if (confirmed) await confirm.click()
+  await mk.waitForFunction(id => {
+    const row = document.querySelector(`[data-list-id="${id}"]`)
+    const button = document.querySelector(`[data-market-install="${id}"]`)
+    return !!row?.querySelector('.mk-list-installed') || (button && !button.disabled && !button.hasAttribute('data-install-state'))
+  }, id, { timeout: 20000 })
+  if (reinstall || confirmed) await mk.locator('.mk-detail-back').click()
 }
-const noticeText = (mk) => mk.locator('.mk-notice').innerText().catch(() => '')
+async function marketUninstall(mk, name) {
+  await mk.locator('.mk-card-title', { hasText: name }).click()
+  const uninstall = mk.locator('.mk-detail-actions [data-market-uninstall]')
+  await uninstall.click()
+  if (name === 'Sync Fixture') await mk.locator('[data-uninstall-dialog] [data-danger]').click()
+  await uninstall.waitFor({ state: 'detached', timeout: 20000 })
+  await mk.locator('.mk-detail-back').click()
+}
+const noticeText = (mk) => mk.locator('[data-market-notice]').innerText({ timeout: 5000 })
 
 // 捆绑包:Forsion 插件目录里内嵌 tangu-plugins/<id>/ 引擎插件(宿主靠标志文件认,见 collectBundleInfo)。
 const bundlePlugin = (version, withEngine) => ({
@@ -136,7 +159,8 @@ async function syncRound() {
   })
   const items = [
     card('sync-fixture', 'amadeus-plugin', 'Sync Fixture', '1.1.0'), card('route-fixture', 'plugin', 'Route Fixture', '1.0.0'),
-    card('multi-alpha', 'amadeus-plugin', 'Multi Alpha', '1.0.0'), card('multi-beta', 'amadeus-plugin', 'Multi Beta', '1.0.0'),
+    // the two-at-once round taps both list buttons in a row: plugins without code install straight from the list
+    { ...card('multi-alpha', 'amadeus-plugin', 'Multi Alpha', '1.0.0'), hasCode: false }, { ...card('multi-beta', 'amadeus-plugin', 'Multi Beta', '1.0.0'), hasCode: false },
     card('bundle-fixture', 'amadeus-plugin', 'Bundle Fixture', '1.1.0'), card('rec-engine', 'plugin', 'Rec Engine', '1.0.0'),
     card('sync-space', 'space', 'Sync Space', '1.0.0'),
   ]
@@ -187,7 +211,7 @@ async function syncRound() {
     check('R 同版本重装 → 主窗也换成新代码', await waitFor(async () => (await g('__syncV3Setups')) === 1 && (await g('__syncV2Disposed')) === 1),
       `v2 dispose=${await g('__syncV2Disposed')} v3 setup=${await g('__syncV3Setups')}`)
 
-    await mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: 'Sync Fixture' }) }).locator('button[aria-label="卸载"]').click()
+    await marketUninstall(mk, 'Sync Fixture')
     check('D 市场里卸载 → 主窗那份实例被拆掉', await waitFor(async () => (await g('__syncV3Disposed')) === 1), `v3 dispose=${await g('__syncV3Disposed')}`)
     check('B′ 装 / 更新 / 重装 / 卸一圈后原有插件仍只 setup 过一次', (await g('__keepSetups')) === 1 && (await g('__keepDisposed')) === 0)
 
@@ -243,7 +267,7 @@ async function syncRound() {
       list: await main.evaluate(async () => (await window.tangu.spacesList())?.map((x) => x.slug)),
       titles: await main.evaluate(() => [...document.querySelectorAll('[title]')].map((e) => e.getAttribute('title')).filter(Boolean).slice(0, 40)),
     }))
-    await mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: 'Sync Space' }) }).locator('button[aria-label="卸载"]').click()
+    await marketUninstall(mk, 'Sync Space')
     check('S 市场卸载 Space → 主窗撤掉', await waitFor(async () => !(await hasSpace())))
     await mk.close()
 
@@ -258,7 +282,6 @@ async function syncRound() {
     // P:关掉再打开闸插件 → 检查卡弹出 → 在卡里装配套推荐的引擎插件(假引擎说要重启)
     const hostBox = st.locator('[data-plugin-id="rec-host"] [role="switch"]')
     await hostBox.click()
-    await skipDisableReason(st) // 拨下先问停用理由(遥测 v3):直接停用
     await pause(300)
     await hostBox.click()
     const obCard = st.locator('.plugin-onboarding-card')

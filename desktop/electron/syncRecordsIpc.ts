@@ -29,8 +29,9 @@ export function appendSyncRecord(record: unknown, account?: string | null): void
 /** 给 Forsion Extend 的口子(CloudHost.syncRecords)。 */
 export const syncRecordSink: SyncRecordSink = { append: (record, account) => appendSyncRecord(record, account) }
 
-export function registerSyncRecordsIpc(): void {
+export function registerSyncRecordsIpc(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   ipcMain.handle(SYNC_RECORDS_IPC.list, (_e, raw: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const o = (raw && typeof raw === 'object' ? raw : {}) as { since?: unknown; limit?: unknown; feeds?: unknown; vault?: unknown }
     const feeds = Array.isArray(o.feeds) ? o.feeds.filter((f): f is string => typeof f === 'string' && f.length <= 4096).slice(0, 50) : undefined
     return recordStore().list(currentCloudAccountId(), {
@@ -44,4 +45,9 @@ export function registerSyncRecordsIpc(): void {
 
 export function flushSyncRecords(): Promise<void> {
   return store?.flush() ?? Promise.resolve()
+}
+
+/** Lets the native quit handler wait only when the store has unfinished work. */
+export function flushPendingSyncRecords(): Promise<void> | null {
+  return store?.flushPending() ?? null
 }

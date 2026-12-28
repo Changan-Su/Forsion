@@ -147,10 +147,14 @@ describe('云端 PATCH · 内置预设', () => {
     expect(af.row(U, 'aria', 'config.toml')?.deleted).toBe(true);
   });
 
-  it('从未物化的预设照常可改(编辑即物化)', async () => {
-    const r = await patch('recita', { name: 'My Recita' });
+  it('虚拟预设身份只读，修改模型偏好才物化', async () => {
+    const rejected = await patch('recita', { name: 'My Recita' });
+    expect(rejected.status).toBe(409);
+    expect(af.row(U, 'recita', 'config.toml')).toBeFalsy();
+    const r = await patch('recita', { model: 'm9' });
     expect(r.status).toBe(200);
-    expect(r.body.agent.name).toBe('My Recita');
+    expect(r.body.agent.name).toBe('Recita');
+    expect(r.body.agent.model).toBe('m9');
     expect(af.row(U, 'recita', 'config.toml')?.deleted).toBe(false);
   });
 

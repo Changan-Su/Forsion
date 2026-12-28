@@ -76,6 +76,7 @@ public final class LocalEngine {
     final LocalEnginePaths paths;
     private final boolean debuggable;
     private final ExecutorService work = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "local-engine-install"); t.setDaemon(true); return t; });
+    private final ExecutorService settingsAndStop = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "local-engine-settings"); t.setDaemon(true); return t; });
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "local-engine-idle"); t.setDaemon(true); return t; });
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     /**
@@ -90,6 +91,10 @@ public final class LocalEngine {
     private final Object snapLock = new Object();
     /** Held for a whole start / stop / swap entry. */
     private final Object startLock = new Object();
+    // Guard the page's account identity and the live setting update with startLock.
+    private String humanSyncAccountSession;
+    private String humanSyncAccount;
+    private LocalEngineProcess pendingForcedStop;
     /** Short: guards proc / procAccount together with the in-flight count (acquire registers atomically; idle stop checks atomically). */
     private final Object regLock = new Object();
     private final AtomicInteger inFlight = new AtomicInteger();
@@ -147,10 +152,12 @@ public final class LocalEngine {
      */
     private void onAccountChange() {
         synchronized (startLock) {
+            String current = currentAccount();
+            updateHumanSyncAccount(current);
             String running = procAccount;
             if (proc == null || running == null) return;
-            if (running.equals(currentAccount())) writeCloudToken(running);
-            else stopLocked("account");
+            if (running.equals(current)) writeCloudToken(running);
+            else stopLocked("account", false);
         }
     }
 
@@ -427,7 +434,7 @@ public final class LocalEngine {
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) break;
                 LocalEnginePaths.deleteTree(paths.selftest);
-                LocalEngineProcess np = LocalEngineProcess.spawn(paths, paths.selftestBinds(engineDir), engineEnv());
+                LocalEngineProcess np = LocalEngineProcess.spawn(paths, paths.selftestBinds(engineDir), engineEnv(false));
                 try {
                     why = np.awaitHealthy((int) Math.min(LocalEngineProcess.HEALTH_TIMEOUT_MS, left));
                     if (why == null && !ownsPort(np, remaining(deadline, OWNS_PORT_MS))) why = "auth";
@@ -512,6 +519,10 @@ public final class LocalEngine {
     public LocalEngineProcess ensureRunning() throws Exception {
         synchronized (startLock) {
             String acct = currentAccount();
+            if (pendingForcedStop != null) {
+                if (!pendingForcedStop.hasExited()) throw new IllegalStateException("engine_stopping");
+                pendingForcedStop = null;
+            }
             LocalEngineProcess p = proc;
             if (p != null && p.alive() && "running".equals(engineState) && acct != null && acct.equals(procAccount)) {
                 lastActive = System.currentTimeMillis();
@@ -522,7 +533,10 @@ public final class LocalEngine {
             if (acct == null) throw new IllegalStateException("signed_out");
             LocalEngineInstaller.Installed inst = installerFor().installed();
             if (inst == null) throw new IllegalStateException("not_installed");
-            if (p != null) stopLocked("account"); // the previous account's engine
+            if (p != null) {
+                stopLocked("account", false); // no shutdown push for the previous account
+                if (pendingForcedStop != null) throw new IllegalStateException("engine_stopping");
+            }
             // which engine, and may it touch this account's data: decided here, in the same critical section as the spawn
             String[] pick = pickEngine(inst, acct);
             if (pick[0] == null) {
@@ -543,7 +557,8 @@ public final class LocalEngine {
                 LocalEngineService.start(ctx);
                 String why = "unknown";
                 for (int attempt = 1; attempt <= MAX_START_ATTEMPTS; attempt++) {
-                    LocalEngineProcess np = LocalEngineProcess.spawn(paths, paths.engineBinds(acct, engineDir), engineEnv());
+                    boolean humanSync = PhoneSettings.humanSync(PhoneSettings.file(paths.accounts, acct));
+                    LocalEngineProcess np = LocalEngineProcess.spawn(paths, paths.engineBinds(acct, engineDir), engineEnv(humanSync));
                     why = np.awaitHealthy(LocalEngineProcess.HEALTH_TIMEOUT_MS);
                     if (why == null && !ownsPort(np)) why = "foreign";
                     if (why == null) {
@@ -556,7 +571,7 @@ public final class LocalEngine {
                         watch(np);
                         watchNetwork(true);
                         if (!acct.equals(currentAccount())) { // the account changed while it was starting
-                            stopLocked("account");
+                            stopLocked("account", false);
                             throw new IllegalStateException("account_changed");
                         }
                         emit();
@@ -639,15 +654,68 @@ public final class LocalEngine {
         }
     }
 
+    void queueSettingOrStop(Runnable operation) { settingsAndStop.execute(operation); }
+
+    private void updateHumanSyncAccount(String account) {
+        if (!java.util.Objects.equals(humanSyncAccount, account)) {
+            humanSyncAccount = account;
+            humanSyncAccountSession = java.util.UUID.randomUUID().toString();
+        }
+    }
+
+    JSONObject humanSync() {
+        synchronized (startLock) {
+            String account = currentAccount();
+            if (account == null) throw new IllegalStateException("signed_out");
+            updateHumanSyncAccount(account);
+            com.getcapacitor.JSObject setting = new com.getcapacitor.JSObject();
+            return setting.put("on", PhoneSettings.humanSync(PhoneSettings.file(paths.accounts, account)))
+                    .put("accountSession", humanSyncAccountSession);
+        }
+    }
+
+    /** Completes the write and loopback request natively, even if the WebView goes away. */
+    void setHumanSync(boolean on, String accountSession) throws java.io.IOException {
+        synchronized (startLock) {
+            String account = currentAccount();
+            updateHumanSyncAccount(account);
+            if (account == null || !humanSyncAccountSession.equals(accountSession)) throw new IllegalStateException("account_changed");
+            if (pendingForcedStop != null && !pendingForcedStop.hasExited()) throw new IllegalStateException("engine_stopping");
+            File file = PhoneSettings.file(paths.accounts, account);
+            PhoneSettings.setHumanSync(file, on);
+            try { LocalEnginePaths.syncExisting(file); }
+            finally { applyHumanSyncSetting(account, on); }
+        }
+    }
+
+    private void applyHumanSyncSetting(String account, boolean on) throws java.io.IOException {
+        LocalEngineProcess active = proc;
+        if (active == null || !account.equals(procAccount) || !active.alive()) return;
+        int status = LocalEngineProcess.putHumanSync(active.port, active.token, on, 3000);
+        if (status == 404 || status >= 200 && status < 300) return;
+        // A graceful stop could flush the old On state after a disable timed out.
+        stopLocked("human-sync", false);
+        if (pendingForcedStop != null) throw new java.io.IOException("The phone engine has not stopped yet");
+    }
+
     /** Caller holds startLock. */
     private void stopLocked(String why) {
+        stopLocked(why, true);
+    }
+
+    private void stopLocked(String why, boolean graceful) {
         LocalEngineProcess p;
         synchronized (regLock) {
             p = proc;
             proc = null;
             procAccount = null;
         }
-        finishStop(p, why);
+        if (!graceful && p != null && !p.stopImmediately()) {
+            pendingForcedStop = p;
+            engineState = "failed";
+            engineFail = "engine_stopping";
+        }
+        finishStop(graceful ? p : null, why);
     }
 
     /** Caller holds startLock and has already detached p (proc / procAccount cleared under regLock). */
@@ -662,11 +730,13 @@ public final class LocalEngine {
         emit();
     }
 
-    private Map<String, String> engineEnv() {
+    private Map<String, String> engineEnv(boolean humanSync) {
         Map<String, String> env = new HashMap<>();
         String api = com.forsion.tangu.NativeConfigAccess.apiBase(ctx);
         if (api != null && api.endsWith("/api")) env.put("TANGU_CLOUD_URL", api.substring(0, api.length() - 4));
         env.put("TANGU_TOKEN_FILE", LocalEnginePaths.GUEST_TOKEN_FILE);
+        env.put("TANGU_PHONE_HUMAN_SYNC", humanSync ? "1" : "0");
+        env.put("TANGU_PHONE_SYNC_SAFE_SHUTDOWN", "1");
         String ver = BuildConfig.VERSION_NAME == null ? "" : BuildConfig.VERSION_NAME;
         if (ver.matches("[A-Za-z0-9._-]{1,32}")) env.put("TANGU_HOST_CLIENT", "mobile/" + ver);
         return env;

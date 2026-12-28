@@ -183,6 +183,19 @@ describe('agentStatusOf:会话归属的 Agent', () => {
     expect('agentSlug' in agentStatusOf(withRoster({ newChatCfg: { engineId: 'claude-code' } }), null, NOW)).toBe(false)
   })
 
+  it('插件任务会话没指定 Agent → 报引擎实际用的内置默认(xyra),不报用户改过的缺省 Agent', () => {
+    // 插件任务(Computer Use / Freefall)每轮把 agentSlug 写成 null,引擎按内置默认 xyra 跑、回答也记在 xyra 名下;
+    // 用户缺省 Agent 是别人(人设迁移后常见:xyra-personal)时,按缺省报就会和历史气泡对不上 =「换人」。
+    const s = withRoster({ defaultAgentSlug: 'xyra-personal', agentDefs: [...defs, adef('xyra-personal', 'Xyra (personal)')],
+      configBySession: { s1: { pluginOwner: 'computer-use', agentSlug: null } as never } })
+    expect(agentStatusOf(s, 's1', NOW)).toMatchObject({ agentSlug: 'xyra', agentName: 'Xyra' })
+    // 插件给任务指定了 Agent → 报它
+    const picked = withRoster({ defaultAgentSlug: 'xyra-personal', configBySession: { s1: { pluginOwner: 'computer-use', agentSlug: 'muse' } } })
+    expect(agentStatusOf(picked, 's1', NOW)).toMatchObject({ agentSlug: 'muse' })
+    // 普通会话没选 → 仍回落用户缺省(发送时会钉进会话)
+    expect(agentStatusOf(withRoster({ defaultAgentSlug: 'muse' }), 's1', NOW)).toMatchObject({ agentSlug: 'muse' })
+  })
+
   it('团队会话 → 仍是会话配置的那个 Agent,不跟当前发言的成员', () => {
     const s = withRoster({ configBySession: { s1: { agentSlug: 'xyra', groupChat: true, groupAgents: ['xyra', 'muse'] } } })
     expect(agentStatusOf(s, 's1', NOW)).toMatchObject({ agentSlug: 'xyra' })

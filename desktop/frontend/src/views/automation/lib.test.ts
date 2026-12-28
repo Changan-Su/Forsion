@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AutomationActionCatalogItem, MuseTriggerInfo, TriggerSourceInfo } from '../../types'
 import {
-  actionsText, condText, cooldownPayload, hasUnsupportedParts, initialCooldown, nextHeartbeatAt, noticeText, onlyDraftFrom, onlyDraftValid,
-  onlyText, onlyToUpsert, stepsFrom, toSpec, triggerMenu, triggerToUpsert, WEEKDAYS, watchedColumnIds, whereDraftFrom, whereText, whereToUpsert,
+  actionsText, condText, initialTimerDatetime, cooldownPayload, hasUnsupportedParts, initialCooldown, nextHeartbeatAt, noticeText, onlyDraftFrom, onlyDraftValid,
+  onlyText, onlyToUpsert, stepsFrom, toSpec, triggerMenu, triggerToUpsert, upsertToDraft, WEEKDAYS, watchedColumnIds, whereDraftFrom, whereText, whereToUpsert,
 } from './lib'
 
 const full: MuseTriggerInfo = {
@@ -238,5 +238,44 @@ describe('触发源目录与「只在」', () => {
     expect(noticeText(t, 'trigger:computer_history_off')).toBe('automation.notice.computerOff')
     expect(noticeText(t, 'trigger:source_missing')).toBe('automation.notice.sourceMissing')
     expect(noticeText(t, 'something else')).toBe('something else')
+  })
+})
+
+
+describe('editing a finished one-time rule', () => {
+  it.each([
+    ['Asia/Kathmandu', '2026-12-31T18:10:00Z', '2027-01-01T00:00'],
+    ['America/Los_Angeles', '2026-12-31T01:00:00Z', '2026-12-30T18:00'],
+    ['Europe/London', '2026-03-29T00:30:00Z', '2026-03-29T02:00'],
+    ['Europe/London', '2026-10-24T23:30:00Z', '2026-10-25T02:00'],
+    ['Invalid/Zone', '2026-12-31T01:00:00Z', ''],
+  ])('advances to the next unique full hour in %s at %s', (timeZone, now, expected) => {
+    const cond = { type: 'at' as const, datetime: '2025-01-01 07:15', timeZone }
+    expect(initialTimerDatetime(cond, true, Date.parse(now))).toBe(expected)
+    expect(initialTimerDatetime(cond, false, Date.parse(now))).toBe('2025-01-01T07:15')
+    expect(triggerToUpsert({ ...full, cond })).toMatchObject({ time_zone: timeZone })
+  })
+})
+
+describe('upsertToDraft:插件模板的草稿(upsert 形状)进画布', () => {
+  // 往返:规则 → upsert → 草稿 → upsert 一字不差(要过目的模板草稿存下时内容和模板一样,不被记成「改过」)
+  const cases: MuseTriggerInfo[] = [
+    full,
+    { ...full, id: 'w-1', cond: { type: 'db_changed', path: 'a.db', vault: '/v', event: 'cell_changed', columnId: 'c1', columnIds: ['c1', 'c2'], equals: '已发货' } },
+    { ...full, id: 'w-2', cond: { type: 'daily_at', time: '18:00', timeZone: 'Asia/Shanghai' }, cooldownHours: 24, actions: [{ type: 'agent_run', agentSlug: 'helper', prompt: 'Sum up the orders.' }] },
+    { ...full, id: 'w-3', cond: { type: 'every', interval: '2h' }, only: { hours: { start: 9, end: 18 }, weekdays: [1, 2] }, maxPerDay: 3 },
+    { ...full, id: 'w-4', cond: { type: 'plugin:demo-shop.order', params: { status: 'new' } } as MuseTriggerInfo['cond'] },
+    { ...full, id: 'w-5', cond: { type: 'event_seen', match: 'note.edit' }, actions: undefined, agentSlug: 'researcher', prompt: 'p' },
+  ]
+  for (const c of cases) {
+    it(`${c.id} ${c.cond.type}`, () => {
+      expect(triggerToUpsert(upsertToDraft(triggerToUpsert(c)))).toEqual(triggerToUpsert(c))
+    })
+  }
+  it('模板没写冷却:留空,构建器按触发类型取缺省', () => {
+    const d = upsertToDraft({ desc: 'x', cond_type: 'daily_at', time: '08:00', actions: [{ type: 'notify', title: 't' }] })
+    expect(d.cooldownHours).toBeUndefined()
+    expect(initialCooldown(d, 'timer')).toBe('24')
+    expect(d).toMatchObject({ id: '', enabled: false, cond: { type: 'daily_at', time: '08:00' } })
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clampMenu, edgeNudge, edgeVertical, fitAnchored, keptPlacement, nestedPanelPlacement, nestedPanelTop } from './menuAnchor'
+import { menuViewport, clampMenu, edgeNudge, edgeVertical, fitAnchored, keptPlacement, nestedPanelPlacement, nestedPanelTop } from './menuAnchor'
 
 // 视口 1000x800,菜单 200x300,margin 8
 describe('clampMenu', () => {
@@ -197,4 +197,23 @@ describe('edgeVertical(useEdgeNudge 纵向:用户 11-17「列表会被边界挡�
   it('隐藏中的(高 0)原样返回', () => {
     expect(edgeVertical(0, 0, 0, 800, btn)).toEqual({ dy: 0 })
   })
+})
+
+describe('menuViewport', () => {
+  const bars = { left: 10, right: 20, top: 44, bottom: 48 }
+  it('intersects a panned visual viewport with the remaining safe area only', () => {
+    expect(menuViewport(1120, 800, { offsetLeft: 40, offsetTop: 28, width: 354, height: 196 }, bars))
+      .toEqual({ left: 40, right: 394, top: 44, bottom: 224, width: 354, height: 180 })
+  })
+  it('falls back to layout bounds without a visual viewport', () => {
+    expect(menuViewport(360, 800, null, bars))
+      .toEqual({ left: 10, right: 340, top: 44, bottom: 752, width: 330, height: 708 })
+  })
+})
+
+it('pins to the visible edge when the trigger is above or below the visual viewport', () => {
+  expect(edgeVertical(350, 140, 20, 220, { top: 500, bottom: 530 })).toEqual({ dy: -278 })
+  expect(edgeVertical(540, 400, 20, 220, { top: 500, bottom: 530 }))
+    .toEqual({ dy: -278, gap: 10, side: 'up', maxHeight: 184 })
+  expect(edgeVertical(60, 130, 120, 320, { top: 20, bottom: 50 })).toEqual({ dy: 68 })
 })

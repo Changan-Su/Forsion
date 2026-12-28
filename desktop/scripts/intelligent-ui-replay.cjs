@@ -29,10 +29,14 @@ const only = arg('only')?.split(',')
 const SESSION = { id: 's1', title: 'Intelligent UI replay', summary: '', model_id: 'm1', archived: false, agent_config: null, project_path: '/tmp/intelligent-ui-replay', project_name: 'Replay', created_at: '2026-10-13 09:00:00', updated_at: '2026-10-13 09:00:00' }
 
 async function openSession(win) {
-  await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
   await enterSpace(win, 'tangu')
-  if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
-  await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
+  const row = win.locator('.t2s-srow[data-sel-id="s1"]:visible').first()
+  const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+  await closed.or(row).first().waitFor({ timeout: 15000 })
+  if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.click({ timeout: 15000 })
 }
 
 async function main() {
@@ -48,6 +52,7 @@ async function main() {
   try {
     const win = await app.firstWindow()
     await win.waitForSelector('#root')
+    let cdp = null // opened at the first card shot, after the session is open
     const shots = new Map() // row id -> [{ file, label }]
     for (const mode of modes) {
     await win.evaluate((dark) => { localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_theme_pref', dark ? 'dark' : 'light'); localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('forsion_tangu_onboarding_done', '1') }, mode === 'dark')
@@ -70,6 +75,11 @@ async function main() {
         const cards = answer.locator('.intelligent-ui')
         for (let k = 0; k < await cards.count(); k++) for (const w of widths) {
           const card = cards.nth(k)
+          // Numeric widths get a big viewport, so a tall or wide card (a layers figure at 375 is ~1200px) is not cut off by the
+          // composer or the right panel; `auto` keeps the real window, since it means the chat column as it is.
+          cdp ||= await win.context().newCDPSession(win)
+          if (w === 'auto') await cdp.send('Emulation.clearDeviceMetricsOverride')
+          else await cdp.send('Emulation.setDeviceMetricsOverride', { width: 2000, height: 2800, deviceScaleFactor: 2, mobile: false })
           await card.evaluate((el, px) => { el.style.width = px === 'auto' ? '' : `${px}px`; el.scrollIntoView({ block: 'start', behavior: 'instant' }) }, w)
           await win.waitForTimeout(250)
           const shot = `${name}-${k + 1}-${mode}-${w}.png`

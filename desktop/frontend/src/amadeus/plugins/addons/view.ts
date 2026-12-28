@@ -32,6 +32,7 @@ import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import type { AmadeusPlugin } from '../types'
 import { PLUGIN_VIEW_HOST_ATTR } from '../pluginViewModes'
 import { addonHooks } from './hookTable'
+import { addonPointsEnabled } from './flag'
 import { callAddonStep, recordAddonFault, type AddonStepRef } from './attribution'
 import { ANCHOR_ATTR, createViewAnchors, type AnchorError, type AnchorHistory, type AnchorHistoryRecord, type AnchorHookStatus, type AnchorScope, type AnchorState, type ViewAnchors } from './viewAnchors'
 import type { AddonFacadeEnv, AddonHookKind, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
@@ -162,11 +163,15 @@ interface Mount {
 /** 本窗口所有的锚点登记(按 hookId)。 */
 const regs = new Map<string, AnchorReg>()
 /** 读字那一种:同一(拓展, 视图, 选择器)只记一条。 */
+const textTargets = new WeakMap<AddonHookRecord, WeakRef<Element>>()
 const textRegs = new Map<string, { hookId: string; addonId: string; baseId: string; viewId: string; selector: string; version: string }>()
 /** 样式(按 hookId):撤销时摘掉的那个 <style>。 */
 const styles = new Map<string, HTMLStyleElement>()
 /** 开着的视图,按挂上的先后。 */
 const mounts: Mount[] = []
+
+/** Include surfaces outside the workspace panels, such as a floating plugin view. */
+export const mountedPluginViews = (id: string) => mounts.filter(m => !m.closed && m.pluginId === id).map(({ viewId, seq }) => ({ viewId, seq }))
 /** 同一位置上几个拓展的先后:按挂接表 `byBase` 的先后(第 5 步设了详情页里的用户排序就跟着它),
  *  在视图这一次打开、这个拓展第一次挂上时定下,不随重画变;改了顺序下次打开生效。 */
 const rankOf = (baseId: string, addonId: string): number | undefined => {
@@ -258,13 +263,18 @@ const stepRef = (reg: { addonId: string; hookId: string }): AddonStepRef => ({
   alive: () => addonHooks.get(reg.hookId) !== undefined,
 })
 
+// A redraw can change the actual target without changing the hook's status.
+let afterPass: ((baseId: string) => void) | undefined
+export function setAddonPassListener(fn?: typeof afterPass): void { afterPass = fn }
+export function addonPassFinished(baseId: string): void { afterPass?.(baseId) }
+
 function engineOf(m: Mount): ViewAnchors {
   if (m.va) return m.va
   m.va = createViewAnchors(m.root, {
     history: scopedHistory(m.pluginId, m.viewId),
     missLimit: ANCHOR_MISS_LIMIT,
     onError: (e) => onEngineError(m, e),
-    onPass: () => refreshStatuses(m.pluginId, m.viewId),
+    onPass: () => { refreshStatuses(m.pluginId, m.viewId); addonPassFinished(m.pluginId) },
   })
   return m.va
 }
@@ -284,7 +294,15 @@ const regOfEngineHook = (m: Mount, owner: string, id: string): AnchorReg | undef
   return undefined
 }
 
+export function onPointError(e: AnchorError): void {
+  const hook = addonHooks.get(e.id)
+  if (hook?.kind !== 'point' || hook.addonId !== e.owner) return
+  recordAddonFault({ addonId: e.owner, hookId: e.id }, e.error)
+  addonHooks.setStatus(e.id, 'faulted')
+}
+
 function onEngineError(m: Mount, e: AnchorError): void {
+  if (e.point) return onPointError(e)
   const reg = regOfEngineHook(m, e.owner, e.id)
   if (!reg) return
   if (e.kind === 'blocked') {
@@ -422,6 +440,34 @@ const assertSelector = (selector: unknown): string => {
   return selector
 }
 
+export function checkInsertElement(el: Element, api: string, fresh = false): void {
+  // 只收拓展自己的东西:已经在页面上的元素(原插件的、别的视图的)不许拿来挪,拓展自己挂过的除外
+  const used = fresh ? el.isConnected || !!el.parentNode : el.isConnected && !el.parentElement?.closest(`[${ANCHOR_ATTR}]`)
+  if (used) throw new TypeError(`${api}: el must be a new element (not one already on the page)`)
+  // 样式走 ctx.base.style(圈在原插件视图里);<style> / <link> 塞进界面会作用到整个窗口
+  if (el.matches('style, link, script') || el.querySelector('style, link, script')) throw new TypeError(`${api}: no <style>, <link> or <script> inside el; use ctx.base.style() for CSS`)
+}
+
+/** The registered root establishes ownership even when two copies of the same view are open. */
+export function pointViewOf(baseId: string, element: Element) {
+  const m = mounts.find((v) => !v.closed && v.pluginId === baseId && v.root.contains(element))
+  if (!m || element.closest(`[${ANCHOR_ATTR}]`)) return undefined
+  return { root: m.root, viewId: m.viewId, engine: () => engineOf(m) }
+}
+
+/** Only successful placements and live listeners count. An insert watched in a second view has no node there. */
+export function liveAnchorTargets(hook: AddonHookRecord): Element[] {
+  const reg = regs.get(hook.id)
+  if (reg) return liveMounts(reg.baseId, reg.viewId).flatMap((m) => {
+    if (!m.attached.has(hook.id)) return []
+    const hit = m.va?.hit(reg.addonId, reg.engineId)
+    return hit ? [hit] : []
+  })
+  const target = textTargets.get(hook)?.deref()
+  if (target && liveMounts(hook.baseId, hook.target.name).some(m => m.root.contains(target))) return [target]
+  return []
+}
+
 export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
   const { addonId, base, scope } = env
 
@@ -465,10 +511,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
           const position = opts.position ?? 'end'
           if (!POSITIONS.includes(position)) throw new TypeError(`ctx.base.view().insert(): unknown position "${String(position)}"`)
           if (!el || (el as Node).nodeType !== 1) throw new TypeError('ctx.base.view().insert(): el must be an element')
-          // 只收拓展自己的东西:已经在页面上的元素(原插件的、别的视图的)不许拿来挪,拓展自己挂过的除外
-          if (el.isConnected && !el.parentElement?.closest(`[${ANCHOR_ATTR}]`)) throw new TypeError('ctx.base.view().insert(): el must be a new element (not one already on the page)')
-          // 样式走 ctx.base.style(圈在原插件视图里);<style> / <link> 塞进界面会作用到整个窗口
-          if (el.matches('style, link, script') || el.querySelector('style, link, script')) throw new TypeError('ctx.base.view().insert(): no <style>, <link> or <script> inside el; use ctx.base.style() for CSS')
+          checkInsertElement(el, 'ctx.base.view().insert()')
           replaceOld(viewId, 'insert', id)
           const hook = register('view-insert', viewId, selector, id, opts.optional)
           if (!hook) return NOOP
@@ -501,11 +544,13 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
             textRegs.set(key, t)
           }
           if (isPaused(t.hookId)) return null
+          const textHook = addonPointsEnabled() ? addonHooks.get(t.hookId) : undefined
+          if (textHook) textTargets.delete(textHook)
           const live = liveMounts(base.id, viewId)
           for (const m of live) {
             const s = m.scopes.get(addonId) ?? engineOf(m).scope(addonId, { order: rankOf(base.id, addonId), version: base.version })
             m.scopes.set(addonId, s)
-            const v = s.text(selector)
+            const v = s.text(selector, textHook ? target => textTargets.set(textHook, new WeakRef(target)) : undefined)
             if (v !== null) {
               writeStatus(t.hookId, 'ok')
               return isPaused(t.hookId) ? null : v // 改状态的通知里可能被别处当场停住

@@ -193,6 +193,13 @@ describe('云端成就', () => {
     expect(useAchievements.getState().cloud).toEqual({ signedIn: false, list: [def()] })
   })
 
+  it.each([[{ mobile: true }, 'Android'], [{ mobile: true, mobilePlatform: 'ios' }, 'iOS']])('手机领取时报自己的系统:%o → %s', async (phone, device) => {
+    vi.stubGlobal('window', { tangu: { cloudFetch, ...phone }, addEventListener() {} })
+    replies.push({ status: 200, json: { claimed: true, achievements: [def()] } })
+    await claimCloudAchievement('chat-5')
+    expect(cloudFetch.mock.calls[0][0].body).toEqual({ device })
+  })
+
   it('领取:成功换上服务端的列表;失败回错误类别(不带服务端中文说明)并重拉对齐', async () => {
     useAchievements.setState({ cloud: { signedIn: true, list: [def({ progress: 5 })] } })
     replies.push({ status: 200, json: { claimed: true, alreadyClaimed: false, achievements: [def({ progress: 5, claimed: { device: 'Mac', at: 'now' } })] } })

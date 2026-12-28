@@ -10,10 +10,11 @@
  *
  * core 的 agentLoop 已把 agent 基底系统提示拼进 workingMessages[0],故直连面不会丢系统提示。
  */
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { BuildPayloadOpts, StreamOpts, StreamResult } from '../seams/cloudBrain.js';
-import { learnFromUpstreamError } from '../services/contextWindowStore.js';
+import { isStreamContextOverflow, learnFromUpstreamError } from '../services/contextWindowStore.js';
 import { LlmError, type AgentModel, type ThinkingLevel, type ToolCall } from '../core/types.js';
-import { withRetryAfter } from './retry.js';
+import { providerErrorMessage, withRetryAfter } from './retry.js';
 import { parseTextToolCalls } from './textToolCalls.js';
 import { applyThinking, clampThinkingLevel, isClaudeAdaptiveModel, normalizeThinkingLevel, resolveModelCapability } from './modelCapabilities.js';
 import { buildGrokBuildHeaders } from './grokBuildCompat.js';
@@ -33,6 +34,11 @@ export const RUN_MARK = '__tangu_run';
 /** 会话键(BuildPayloadOpts.cacheKey 原值)透传:opencode.ai 据此发 x-opencode-session(见 opencodeGo.ts)。
  *  与 prompt_cache_key 分开:后者按 agent 取键且只给官方 OpenAI,OpenCode 文档要的是「每段会话」一个。 */
 export const SESSION_MARK = '__tangu_session';
+/** 插件模型登记({ key, generation },见 pluginModels.ts):只在本机分发给插件,不上 wire。 */
+export const PLUGIN_MODEL_MARK = '__tangu_plugin_model';
+/** payload 根上的全部引擎标记。出站脱敏(outboundMask.ts)只豁免这张表里的根键 —— 新加一个 *_MARK 必须登记在这里,
+ *  且先确认它离开 payload 的方式(发出前摘掉 / 变成请求头 / 本机分发),绝不进请求体。仪器:outboundMask.marks.test.ts。 */
+export const ENGINE_PAYLOAD_MARKS: readonly string[] = [DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK, RUN_MARK, SESSION_MARK, PLUGIN_MODEL_MARK];
 
 /**
  * 缓存路由键(prompt_cache_key / Codex 的 session_id 头)的取值域闸门。
@@ -323,12 +329,13 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   // OpenCode Go 没有这个头一律 400(先于鉴权);后台阶段没传会话键时用 run id 兜底。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders(sessionMark || runMark));
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetch(`${baseUrl}/chat/completions`, {
+    ...(opts.rejectRedirects ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers,
-    body: stringifyWellFormed(streamPayload),
+    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  });
+  }));
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {
@@ -349,18 +356,21 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     // 超长被拒时,报错文案里几乎总写明真实上限 —— 学下来,下次按真值算预算(见 contextWindowStore)。
     // 只学不拦:学到与否都照常抛错,失败语义一个字不变。
     learnFromUpstreamError(streamPayload?.model, response.status, detail);
-    const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
+    const status = response.status || 502;
     // Retry-After(429 / 503 常带):挂在 err.retryAfterMs 上,重试链按它等(llm/retry.ts)
-    throw withRetryAfter(Object.assign(new LlmError(status, detail || `Upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
+    throw withRetryAfter(Object.assign(new LlmError(status, providerErrorMessage(code, detail) || `Upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
   }
 
   let content = '';
   let reasoning = '';
   let finishReason: string | undefined;
+  let malformedStop = false;
+  let refused = false;
   let doneFrame = false;
   // 可选字段必须在字面量里预置类型,否则后面按需赋值会 TS2339。
   const usage: {
     prompt_tokens: number;
+    prompt_estimated?: boolean;
     completion_tokens: number;
     cached_tokens?: number;
     cache_write_tokens: number;
@@ -392,7 +402,15 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
         continue;
       }
       const choice = json.choices?.[0];
+      const error = json.error ?? choice?.error;
+      if (error) {
+        const code = error.code ?? error.type;
+        const msg = String(error.message || code || 'Upstream stream error');
+        const status = typeof code === 'number' && code >= 400 && code <= 599 ? code : isStreamContextOverflow(code, msg) ? 400 : 502;
+        throw Object.assign(new LlmError(status, providerErrorMessage(code, msg)), { code, partialUsage: usage });
+      }
       const delta = choice?.delta;
+      if (delta?.refusal || choice?.message?.refusal) refused = true;
       if (delta) {
         if (typeof delta.content === 'string' && delta.content) {
           guard.progress();
@@ -422,7 +440,10 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
           }
         }
       }
-      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+        malformedStop = finishReason === 'stop' && choice.native_finish_reason === 'MALFORMED_RESPONSE';
+      }
       if (json.usage) {
         usage.prompt_tokens = json.usage.prompt_tokens || usage.prompt_tokens;
         usage.completion_tokens = json.usage.completion_tokens || usage.completion_tokens;
@@ -435,7 +456,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
         // 上游**没报**缓存量 → 保持 undefined:报了 0(这次真没命中)与根本没报是两件事,
         // 都归 0 就把「这家网关不转发缓存字段」洗成了「命中率 0%」,命中率报表整片失真。
         if (typeof cached === 'number') usage.cached_tokens = cached;
-        const written = json.usage.cache_creation_input_tokens ?? json.usage.prompt_cache_write_tokens;
+        const written = json.usage.cache_creation_input_tokens ?? json.usage.prompt_cache_write_tokens ?? json.usage.prompt_tokens_details?.cache_write_tokens;
         if (typeof written === 'number' && written > 0) usage.cache_write_tokens = written;
         // chat-completions 的隐藏思考量(DeepSeek/GLM/Qwen 走这条路);此前整条链路不解析 → 计量盲区。
         // 与 cached_tokens 同一条极性:上游报了就赋值(**含 0**),没报保持 undefined。
@@ -450,6 +471,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     usage.completion_tokens = Math.ceil(content.length / 4);
   }
   if (usage.prompt_tokens === 0) {
+    usage.prompt_estimated = true;
     try {
       usage.prompt_tokens = Math.ceil(JSON.stringify((payload as any).messages || []).length / 4);
     } catch {
@@ -477,5 +499,10 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     }
   }
 
+  if (malformedStop && !refused && !outContent.trim() && !toolAcc.size && !toolCalls.length &&
+      (opts.provider?.toLowerCase() === 'openrouter' || /^https:\/\/openrouter\.ai(?:\/|$)/i.test(baseUrl))) {
+    throw Object.assign(new LlmError(502, 'OpenRouter returned MALFORMED_RESPONSE'), { code: 'MALFORMED_RESPONSE', partialUsage: usage });
+  }
+  confirmEffort(response, finishReason, outContent, toolCalls.length);
   return { content: outContent, reasoning, toolCalls, usage, finishReason, ...(!doneFrame && !finishReason ? { streamEndedEarly: true } : {}) };
 }

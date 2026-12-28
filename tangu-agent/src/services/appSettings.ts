@@ -182,7 +182,7 @@ function renderProviders(): string[] {
   for (const p of list) {
     const part = (label: string, ids?: string[]): string =>
       ids?.length ? `${label}: ${ids.slice(0, MAX_MODELS_PER_PROVIDER).join(', ')}${ids.length > MAX_MODELS_PER_PROVIDER ? `, … (${ids.length} in total)` : ''}` : '';
-    const parts = [part('chat', p.modelIds), part('image', p.imageModelIds), part('read-aloud', p.ttsModelIds)].filter(Boolean);
+    const parts = [part('chat', p.modelIds), part('image', p.imageModelIds), part('video', p.videoModelIds), part('read-aloud', p.ttsModelIds)].filter(Boolean);
     out.push(`  ${p.providerId} — ${parts.join('; ') || 'no models listed'}`);
   }
   return out;

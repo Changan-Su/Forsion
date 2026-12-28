@@ -223,7 +223,8 @@ export const chartKindOf = (s: string | undefined): ChartKind =>
  * 同一份数据不能有两个数。分组按值降序;超过 CHART_MAX_GROUPS 的尾巴并成「其他」
  * (不是截断丢掉 —— 悄悄丢数据比难看更糟)。
  */
-export function computeChartSlices(rows: DbRow[], groupColId: string, valueColId: string | null, agg: ChartAgg): Slice[] {
+export function computeChartSlices(rows: DbRow[], groupColId: string, valueColId: string | null, agg: ChartAgg, opts: { max?: number; rest?: (n: number) => string } = {}): Slice[] {
+  const max = opts.max ?? CHART_MAX_GROUPS
   const counting = agg === 'count' || !valueColId
   const buckets = new Map<string, { sum: number; n: number }>()
   for (const r of rows) {
@@ -239,15 +240,16 @@ export function computeChartSlices(rows: DbRow[], groupColId: string, valueColId
     buckets.set(key, b)
   }
 
-  const all: Slice[] = [...buckets].map(([key, b]) => ({
-    key,
+  const all = [...buckets].map(([key, b]) => ({
+    key, b,
     value: counting ? b.n : agg === 'sum' ? b.sum : b.n ? b.sum / b.n : 0,
   }))
   all.sort((a, b) => b.value - a.value || a.key.localeCompare(b.key))
-  if (all.length <= CHART_MAX_GROUPS) return all
-  const head = all.slice(0, CHART_MAX_GROUPS - 1)
-  const tail = all.slice(CHART_MAX_GROUPS - 1)
-  head.push({ key: `其他(${tail.length})`, value: tail.reduce((a, s) => a + s.value, 0) })
+  const plain = (s: Slice[]): Slice[] => s.map(({ key, value }) => ({ key, value }))
+  if (all.length <= max) return plain(all)
+  const head = plain(all.slice(0, max - 1))
+  const tail = all.slice(max - 1)
+  head.push({ key: opts.rest?.(tail.length) ?? `其他(${tail.length})`, value: agg === 'avg' && !counting ? tail.reduce((a, s) => a + s.b.sum, 0) / Math.max(1, tail.reduce((a, s) => a + s.b.n, 0)) : tail.reduce((a, s) => a + s.value, 0) }) // 平均要按每组多少条重算,不能把几个平均加起来
   return head
 }
 
@@ -268,7 +270,7 @@ export function computeChartCard(
   const viewed = scopeByView(rows, views, spec.view, kindOf)
   if (viewed.error) return { slices: [], error: viewed.error }
   const scoped = applyFilters(viewed.rows, resolveDashFilters(dashFilters, columns), kindOf)
-  return { slices: computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, spec.agg) }
+  return { slices: computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, spec.agg, spec.kind === 'line' ? { max: Infinity } : {}) } // 折线按次序连点,「其他」不在这个次序里
 }
 
 // ─────────────────── 页面级筛选的 frontmatter 读写 ───────────────────

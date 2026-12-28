@@ -9,11 +9,13 @@
  *   unknown    还没问过 / 问的时候出错 → 入口按 legacy 走(不会把 v2 管着的根交给旧弹窗:H 的遮罩挡着,而且 unknown 只在启动头几秒)。
  * mode 按账号(content-sync-active 是账号级的),所以换账号、窗口切回前台时重问。
  */
+import { accountSyncDisabled } from '../../services/accountSyncOff'
 import { create } from 'zustand'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from './client'
 import type { VaultSyncCompatReason, VaultSyncGet, VaultSyncStatus } from './types'
 
-export type SyncUiMode = 'unknown' | 'full' | 'legacy' | 'unreadable' | 'off'
+/** disabled = 这份 Forsion 不参加账号同步(accountSyncOff.ts):新旧两套入口都不给。 */
+export type SyncUiMode = 'unknown' | 'full' | 'legacy' | 'unreadable' | 'off' | 'disabled'
 
 interface SyncModeState {
   mode: SyncUiMode
@@ -22,7 +24,7 @@ interface SyncModeState {
   error?: string
 }
 
-export const useSyncMode = create<SyncModeState>(() => ({ mode: 'unknown' }))
+export const useSyncMode = create<SyncModeState>(() => ({ mode: accountSyncDisabled() ? 'disabled' : 'unknown' }))
 
 /** 由 get / status 的回复推出模式(纯函数)。 */
 export function modeFrom(r: { ok: true; value: Pick<VaultSyncGet, 'mode' | 'compatReason'> | Pick<VaultSyncStatus, 'mode'> } | { ok: false; error: string }): SyncModeState {
@@ -39,6 +41,7 @@ export function modeFrom(r: { ok: true; value: Pick<VaultSyncGet, 'mode' | 'comp
 }
 
 export function setSyncMode(next: SyncModeState): void {
+  if (accountSyncDisabled()) return // 通道没注册会被读成「老 Extend」,放出旧写入口
   const cur = useSyncMode.getState()
   // 问出错(unknown + error)不盖掉已经问出来的模式:偶发失败别让入口在 full / legacy 之间来回跳
   if (next.mode === 'unknown' && cur.mode !== 'unknown') { if (cur.error !== next.error) useSyncMode.setState({ error: next.error }); return }

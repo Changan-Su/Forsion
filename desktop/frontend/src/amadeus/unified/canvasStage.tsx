@@ -59,6 +59,7 @@ import { noteMemoryId } from './viewMemory'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { motion } from '../../theme/motionTokens'
 import { reducedMotion } from '@lcl/engine/spring'
+import { createViewportGestureDriver, writeViewportDom, type ViewportGestureDriver } from './canvasViewportGesture'
 
 registerMessages({
   'canvasstage.textTitle.connector': { zh: '连线标签', en: 'Connector label' },
@@ -512,13 +513,52 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   const { t } = useI18n()
   /** 会话级视口记忆的键(V-15):库 + 路径,与文档滚动 / 模式记忆同一个口径(viewMemory 顶注)。 */
   const vpKey = noteMemoryId(vaultRoot, path)
-  const [vp, setVp] = useState<Viewport>(() => recallViewport(vpKey) ?? { x: 0, y: 0, z: 1 })
+  const [vp, setVpState] = useState<Viewport>(() => recallViewport(vpKey) ?? { x: 0, y: 0, z: 1 })
   const vpRef = useRef(vp)
-  vpRef.current = vp
-  /** **DOM 上此刻真画着的**视口(提交后才更新)。镜头动画在 rAF 里先写 vpRef、渲染要等下一个任务 ——
-   *  这中间按 Shift+1 的话,拿 vpRef 去折算 getBoundingClientRect 会差一帧,fit 落到错的地方。 */
+  const viewportKeyRef = useRef(vpKey)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const editingRef = useRef<string | null>(null)
+  /** **DOM 上此刻真画着的**视口。手势期间直接写舞台内层,所以这里和 `vpRef` 都要先于 React 提交更新。 */
   const domVpRef = useRef(vp)
-  useLayoutEffect(() => { domVpRef.current = vp }, [vp])
+  const innerRef = useRef<HTMLDivElement | null>(null)
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  const viewportDriverRef = useRef<ViewportGestureDriver | null>(null)
+  if (!viewportDriverRef.current) {
+    viewportDriverRef.current = createViewportGestureDriver({
+      onVisual: (next) => {
+        vpRef.current = next
+        domVpRef.current = next
+        writeViewportDom(next, innerRef.current, gridRef.current)
+        const host = hostRef.current
+        const focused = document.activeElement
+        // 视口变换绕过 React，直接复用同一同步入口并在下一次绘制前更新自绘光标。
+        if (activeRef.current && editingRef.current && host && focused && host.contains(focused)) syncSmoothCaretToLayout()
+      },
+      onCommit: (next) => {
+        vpRef.current = next
+        domVpRef.current = next
+        setVpState(next)
+      },
+    })
+  }
+  const viewportDriver = viewportDriverRef.current!
+  const shouldFit = useRef(!recallViewport(vpKey))
+  const setGestureViewport = useCallback((next: Viewport, settleAfterIdle = true): void => {
+    viewportDriver.update(next, settleAfterIdle)
+  }, [viewportDriver])
+  const setCommittedViewport = useCallback((next: Viewport): void => {
+    viewportDriver.commit(next)
+  }, [viewportDriver])
+  useLayoutEffect(() => {
+    domVpRef.current = vp
+    writeViewportDom(vp, innerRef.current, gridRef.current)
+  }, [vp])
+  useEffect(() => () => {
+    const pending = viewportDriver.cancel()
+    if (activeRef.current) rememberViewport(viewportKeyRef.current, pending ?? vpRef.current)
+    viewportDriver.dispose()
+  }, [viewportDriver])
   /** 本机画布 chrome 偏好：默认显示，HUD 开关即时生效并跨页面/重启记忆，不写进笔记。 */
   const [miniMapVisible, setMiniMapVisible] = useState<boolean>(canvasMiniMapEnabled)
   /** 低倍率概览同属本机渲染偏好；默认开，关闭时阈值以下仍保留完整正文。 */
@@ -563,7 +603,6 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   // `editing` = 当前允许落光标的卡锚。画布里单击恒为选择/拖动，选中后按空格才进入编辑；
   // 双击专用于居中聚焦。ref+state 同写 —— 手势 effect 只依赖 [active]，不能读陈旧闭包。
   const [editing, setEditingState] = useState<string | null>(null)
-  const editingRef = useRef<string | null>(null)
   const setEditing = useCallback((v: string | null): void => { editingRef.current = v; setEditingState(v) }, [])
   /** 按住空格 = 临时抓手(V-05,Figma/Obsidian 同款)。`held` = 空格正按着;`used` = 按住期间按过指针
    *  (拖了就是平移,松开空格不再进编辑)。ref 给只依赖 [active] 的手势 effect 现读,state 只管光标 class。 */
@@ -606,17 +645,27 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     camTargetRef.current = null
     setFocusMotion(false)
   }, [])
+  useEffect(() => {
+    const previousKey = viewportKeyRef.current
+    if (previousKey === vpKey) return
+    stopFocusMotion()
+    const pending = viewportDriver.cancel()
+    rememberViewport(previousKey, pending ?? vpRef.current)
+    viewportKeyRef.current = vpKey
+    shouldFit.current = !recallViewport(vpKey)
+    setCommittedViewport(recallViewport(vpKey) ?? { x: 0, y: 0, z: 1 })
+  }, [setCommittedViewport, stopFocusMotion, viewportDriver, vpKey])
   useEffect(() => () => cancelAnimationFrame(focusRaf.current), [])
   /** 把视口送到 target。逐帧推进 pan/zoom,点阵、缩略图视口和内容保持同源;二阶欠阻尼阶跃:起止速度都柔和,
    *  约在中后段越过终点 1.5%,随后自然收束。不靠常驻 CSS transition(滚轮、平移和拖卡都会被拖出尾巴)。
    *  系统要求减少动态 = 当场落定。双击聚焦 460–560ms(focusNode 自己算),适应 / 缩放 CAM_MS。
    *  ⚠️ 最后一帧直接落 target(不是 start + Δ×1):浮点会差一个 ulp,「回 100%」就不是 1 了。 */
   const flyTo = useCallback((target: Viewport, duration: number): void => {
+    viewportDriver.flush()
     const start = { ...vpRef.current }
     stopFocusMotion()
     if (reducedMotion()) {
-      vpRef.current = target
-      setVp(target)
+      setCommittedViewport(target)
       return
     }
     camTargetRef.current = target
@@ -628,8 +677,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       const next = t >= 1
         ? target
         : { x: start.x + (target.x - start.x) * k, y: start.y + (target.y - start.y) * k, z: start.z + (target.z - start.z) * k }
-      vpRef.current = next
-      setVp(next)
+      setCommittedViewport(next)
       if (t < 1) focusRaf.current = requestAnimationFrame(tick)
       else {
         focusRaf.current = 0
@@ -638,7 +686,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       }
     }
     focusRaf.current = requestAnimationFrame(tick)
-  }, [stopFocusMotion])
+  }, [setCommittedViewport, stopFocusMotion, viewportDriver])
   /** “一键整理”是批量 FLIP：先落最终几何，再从旧位置反向补 transform。这里单独持有 rAF/动画，
    *  这样再次整理、开始拖拽或卸载舞台时都能立刻交还控制权，不会有旧动画把卡拉回去。 */
   const arrangeMotion = useRef<{ raf: number; animations: Animation[] }>({ raf: 0, animations: [] })
@@ -787,11 +835,10 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   // ⚠️「这次要不要自动 fit」必须在**渲染期**定,不能留到 effect 里查 viewports ——
   //   下面那个存视口的 effect 声明在前、也就先跑,查的时候 viewports 里早就有本页了,
   //   自动 fit 于是永远不触发:实测现象是打开画布只看得见主卡,卡片全在视野外(截图才发现的)。
-  const shouldFit = useRef(!recallViewport(vpKey))
   // ⚠️ 只在**画布态**记(V-15):舞台在文档模式也常驻挂着,不 gate 的话以文档模式打开一篇就先存下
   //    初始的 {0,0,1},下次再挂载时 recall 命中 → shouldFit=false → 进画布停在原点、再也不自动适应。
   useEffect(() => {
-    if (active) rememberViewport(vpKey, vp)
+    if (active && viewportKeyRef.current === vpKey) rememberViewport(vpKey, vp)
   }, [vpKey, vp, active])
   /** Canvas 的 viewport 走 transform，不会触发 selectionchange / scroll。编辑态下必须在 DOM 提交后、
    *  浏览器绘制前把 body 下的丝滑 caret 硬同步到新 Range；否则它只能靠 100ms 轮询追手。 */
@@ -1056,8 +1103,8 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     // 居中与 pad 等价;缩到 MIN_Z 还装不下时居中=看中段,也比看左上角合理。
     const target = { z: nz, x: (hr.width / u - w * nz) / 2 - minX * nz, y: (hr.height / u - h * nz) / 2 - minY * nz }
     if (animate) flyTo(target, CAM_MS)
-    else setVp(target)
-  }, [getView, stopFocusMotion, flyTo])
+    else setCommittedViewport(target)
+  }, [getView, setCommittedViewport, stopFocusMotion, flyTo])
 
   /** 以舞台中心为锚缩放到 nz(HUD 的 −/+/百分比、Cmd+=/-/0),走镜头动画。基准是在途动画的终点(见 camTargetRef)。
    *  线性插值 x 与 z 恰好让中心那个舞台点全程不动((cx-x)/z 是常数),不用另算锚。 */
@@ -1090,8 +1137,8 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     if (!host) return
     const u = zoomOf(host) || 1
     const r = host.getBoundingClientRect()
-    setVp({ z, x: r.width / u / 2 - worldX * z, y: r.height / u / 2 - worldY * z })
-  }, [stopFocusMotion])
+    setCommittedViewport({ z, x: r.width / u / 2 - worldX * z, y: r.height / u / 2 - worldY * z })
+  }, [setCommittedViewport, stopFocusMotion])
 
   /** 只读实例的复制:先把 PM 的选区对齐到原生选区,再让 PM 的 copy 处理器序列化(V-16)。
    *  只读 PM 只在原生选区**两端都在编辑器内**时才同步选区(prosemirror-view hasSelection);三击选段时
@@ -1141,7 +1188,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     return () => host.removeEventListener('amx-reveal', onReveal)
   }, [active, toStage, centerFromMiniMap])
 
-  // ⚠️ 这个 effect **只能依赖 active**。挂 fit 进依赖数组会死:fit 的 useCallback 依赖 getView,
+  // ⚠️ 这个 effect 只依赖 active 与视口键。挂 fit 进依赖数组会死:fit 的 useCallback 依赖 getView,
   //    而宿主传下来的 getView 是行内箭头函数(每次渲染换身份)→ effect 每渲染一次就重建一次 →
   //    cleanup 把刚排的定时器清掉,而重建后的那次因为 shouldFit 已置 false 直接 return。
   //    净效果:自动 fit 永远不触发,打开画布只看得见主卡(第二张截图才发现,几何断言全绿)。
@@ -1153,7 +1200,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     // 等编辑器真正排完版再量:量早了卡片还是 0 宽,fit 出来的缩放是垃圾。
     const t = setTimeout(() => fitRef.current(false), 220)
     return () => clearTimeout(t)
-  }, [active])
+  }, [active, vpKey])
 
   // 退出画布模式 = 清掉一切画布态选中/工具(回来时从干净状态开始;残留的选中框会画在文档模式上)。
   useEffect(() => {
@@ -2503,13 +2550,13 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
         const cx = (e.clientX - r.left) / u
         const cy = (e.clientY - r.top) / u
         // 指针下的舞台点保持不动:x' = cx - (cx - x) * nz/z
-        setVp({ z: nz, x: cx - ((cx - x) * nz) / z, y: cy - ((cy - y) * nz) / z })
+        setGestureViewport({ z: nz, x: cx - ((cx - x) * nz) / z, y: cy - ((cy - y) * nz) / z })
       } else {
         // Shift+滚轮 = 横向平移(用户 2026-08-18 实报缺这条)。mac 上浏览器多半已把轴换好
         // (deltaX 非 0),那就直接用;没换的平台(deltaY 原样)才拿 deltaY 当横向量。
         const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX
         const dy = e.shiftKey ? 0 : e.deltaY
-        setVp({ z, x: x - dx / u, y: y - dy / u })
+        setGestureViewport({ z, x: x - dx / u, y: y - dy / u })
       }
     }
     host.addEventListener('wheel', onWheel, { passive: false })
@@ -2591,6 +2638,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     /** 手势被别的东西接管:只回滚外观,**绝不落笔**(与 pointercancel 同一条,见 onCancel 顶注)。 */
     const abortDrag = (): void => {
       edgeStop()
+      viewportDriver.flush()
       setPanning(false)
       const d = drag
       drag = null
@@ -2628,7 +2676,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
         return
       }
       const z = Math.max(MIN_Z, Math.min(MAX_Z, (pinch.z0 * c.d) / pinch.d0))
-      setVp({ z, x: c.x - pinch.sx * z, y: c.y - pinch.sy * z })
+      setGestureViewport({ z, x: c.x - pinch.sx * z, y: c.y - pinch.sy * z }, false)
     }
     const clearPress = (): void => {
       if (pressTimer) window.clearTimeout(pressTimer)
@@ -3113,7 +3161,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     // 一遍 —— 指针不动而舞台在动,被拖的对象于是钉在指针底下跟着走。松手 / 离开边带 / 手势被接管即停。
     //  ⚠️ 只读舞台不触发:那里一切按下都是平移,本身就在挪视口(unified-readonly 钉着「拖卡 = 平移」)。
     //  ⚠️ 必须 `drag.live`:按在贴边的卡上还没动,不能平地开始漂(过了 slop 才算拖)。
-    //  ⚠️ vpRef 必须**同步**写:setVp 要等下一次渲染才进 vpRef,重跑时 toStage 会拿上一帧的视口 → 对象落后指针。
+    //  ⚠️ vpRef 与舞台内层必须**同步**写:React state 会等停手才提交,重跑时 toStage 仍要拿当前手势视口。
     //  ⚠️ 橡皮筋悬停没有指针捕获:指针离开舞台(pointerleave)即停,压在工具栏 / HUD / 缩略图上不跑
     //     (工具栏就贴在底边的边带里)。
     const edge = { raf: 0, t: 0, x: 0, y: 0, id: -1, type: 'mouse' }
@@ -3133,15 +3181,20 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     const edgeTick = (now: number): void => {
       edge.raf = 0
       const target = document.elementFromPoint(edge.x, edge.y)
-      if (!edgeEligible(target)) return
+      if (!edgeEligible(target)) {
+        if (!drag) viewportDriver.flush()
+        return
+      }
       const { vx, vy } = edgePanVelocity(edgeRect(), edge.x, edge.y)
-      if (!vx && !vy) return
+      if (!vx && !vy) {
+        if (!drag) viewportDriver.flush()
+        return
+      }
       const dt = Math.min(0.05, Math.max(0, (now - edge.t) / 1000)) // 卡顿 / 切后台回来别一帧跳一大截
       edge.t = now
       const u = zoomOf(host) || 1 // 应用级 CSS zoom,与滚轮平移同口径
       const next = { ...vpRef.current, x: vpRef.current.x - (vx * dt) / u, y: vpRef.current.y - (vy * dt) / u }
-      vpRef.current = next
-      setVp(next)
+      setGestureViewport(next, false)
       moveCore({ clientX: edge.x, clientY: edge.y, pointerId: edge.id, pointerType: edge.type, target: target ?? host } as unknown as PointerEvent)
       edge.raf = requestAnimationFrame(edgeTick)
     }
@@ -3154,6 +3207,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       const { vx, vy } = edgeEligible(e.target as Element | null) ? edgePanVelocity(edgeRect(), e.clientX, e.clientY) : { vx: 0, vy: 0 }
       if (!vx && !vy) {
         edgeStop()
+        if (!drag) viewportDriver.flush()
         return
       }
       if (!edge.raf) {
@@ -3162,7 +3216,10 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       }
     }
     const onLeave = (): void => {
-      if (!drag) edgeStop() // 橡皮筋悬停出了舞台;拖拽有捕获,出界照跑
+      if (!drag) {
+        edgeStop()
+        viewportDriver.flush()
+      } // 橡皮筋悬停出了舞台;拖拽有捕获,出界照跑
     }
     const onMove = (e: PointerEvent): void => {
       moveCore(e)
@@ -3205,7 +3262,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
           drag.live = true
           setPanning(true)
         }
-        setVp({ ...vpRef.current, x: drag.vx + (e.clientX - drag.x0) / u, y: drag.vy + (e.clientY - drag.y0) / u })
+        setGestureViewport({ ...vpRef.current, x: drag.vx + (e.clientX - drag.x0) / u, y: drag.vy + (e.clientY - drag.y0) / u }, false)
         return
       }
       const s = toStage(e.clientX, e.clientY)
@@ -3364,7 +3421,10 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
         // 双指手势的抬起既不是点击也不是落笔;**剩下那根手指也一并吞掉**,直到全部抬起为止
         // (否则松开一根手指的瞬间,另一根会当场变成一次拖拽/一次点选)。
         if (pinch) {
-          if (touchPts.size === 0) pinch = null
+          if (touchPts.size === 0) {
+            pinch = null
+            viewportDriver.flush()
+          }
           release(e.pointerId)
           drag = null
           return
@@ -3380,6 +3440,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
       release(e.pointerId)
       if (!d) return
       if (d.kind === 'pan') {
+        viewportDriver.flush()
         if (d.right) {
           setPanning(false)
           if (!d.ctxSeen) trailing = { t: performance.now(), x: e.clientX, y: e.clientY }
@@ -3837,14 +3898,20 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
      *  正常情况下舞台一定收得到 pointerup —— 但隐式捕获会在**捕获目标被移出 DOM** 时释放,而卡内
      *  正文是 PM 的节点、随打字重建是常态;那之后手指抬在舞台外(顶栏/侧栏),touchPts 里就永远
      *  留着一条,下一次单击当场被当成「第二根手指」,pinch 再也等不到 size 归零 = 画布不响应单指。
-     *  代价 12 行、症状是冻死,所以留这道兜底(⚠️ 仪器够不到它:harness 里舞台铺满视口,
-     *  制造不出「抬在舞台外」)。次序无害:捕获期先于舞台的 pointerup,而整场手势里 `drag` 恒为
+     *  症状是冻死,所以留这道兜底(⚠️ 仪器够不到它:harness 里舞台铺满视口,
+     *  制造不出「抬在舞台外」)。非触屏 pointerup 也在这里结算视口,避免捕获丢失时留下未提交值。次序无害:捕获期先于舞台的 pointerup,而整场手势里 `drag` 恒为
      *  null,舞台那支落到 `if (!d) return` 就结束(不会误落笔)。 */
     const onWinUp = (e: PointerEvent): void => {
-      if (e.pointerType !== 'touch') return
+      if (e.pointerType !== 'touch') {
+        if (!drag || dragOwner === e.pointerId) viewportDriver.flush()
+        return
+      }
       touchPts.delete(e.pointerId)
       clearPress()
-      if (pinch && touchPts.size === 0) pinch = null
+      if (touchPts.size === 0) {
+        pinch = null
+        viewportDriver.flush()
+      }
     }
     window.addEventListener('pointerup', onWinUp, true)
     window.addEventListener('pointercancel', onWinUp, true)
@@ -3862,19 +3929,20 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     }
     window.addEventListener('contextmenu', onWinCtx, true)
 
-    /** 右键拖平移丢了指针捕获却没等到 pointerup / pointercancel(窗口失焦、系统把指针收走):按钮早已松开,
-     *  不收尾的话之后空手移动照样在平移、新的按下也被「右键拖着」那道闸挡掉(Codex 评审 10-24)。只管右键拖这一种,
-     *  别的手势照旧(松手时 release 引起的 lostpointercapture 来时 drag 已经清空,不会误伤)。 */
+    /** 窗口失焦时先结算所有未提交的视口变换。右键拖还要额外释放指针并回滚瞬态拖拽状态，
+     *  否则按钮已松开后下一次按下仍会被「右键拖着」那道闸挡住。 */
     const onLostCapture = (e: PointerEvent): void => {
       if (drag?.kind === 'pan' && drag.right && dragOwner === e.pointerId) abortDrag()
     }
-    const onBlurRightPan = (): void => {
+    const onBlurViewport = (): void => {
+      edgeStop()
+      viewportDriver.flush()
       if (drag?.kind !== 'pan' || !drag.right) return
       release(dragOwner)
       abortDrag()
     }
     host.addEventListener('lostpointercapture', onLostCapture)
-    window.addEventListener('blur', onBlurRightPan)
+    window.addEventListener('blur', onBlurViewport)
 
     const onCancel = (e: PointerEvent): void => {
       if (e.pointerType === 'touch') {
@@ -3910,11 +3978,13 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     host.addEventListener('cut', onCopy, true)
     host.addEventListener('paste', onPaste, true)
     return () => {
+      const settled = viewportDriver.flush()
+      if (active) rememberViewport(viewportKeyRef.current, settled ?? vpRef.current)
       window.removeEventListener('pointerup', onWinUp, true)
       window.removeEventListener('pointercancel', onWinUp, true)
       window.removeEventListener('contextmenu', onWinCtx, true)
       host.removeEventListener('lostpointercapture', onLostCapture)
-      window.removeEventListener('blur', onBlurRightPan)
+      window.removeEventListener('blur', onBlurViewport)
       clearPress()
       delete host.dataset.panning
       dragCss.remove()
@@ -4182,11 +4252,13 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
         <div
           className="amx-stage-grid"
           aria-hidden="true"
+          ref={gridRef}
           style={gridStyle}
         />
       ) : null}
       <div
         className="amx-stage-inner"
+        ref={innerRef}
         style={
           active
             ? {

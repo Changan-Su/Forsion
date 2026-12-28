@@ -1,14 +1,17 @@
+import { localSessionActions } from '../views/chat2/localSessionMenu'
+import { sessionActions, sessionSections } from '../views/chat2/sessionMenu'
+import { keepNativeMenu, menuKey, useBusinessMenu } from './CtxMenuButtons'
 /**
  * 工作区详情(主区面板 / dashboard):标题 + 「在此项目中新建对话」+ 活跃会话网格(末格 View More 翻页)
  * + 可折叠「已归档」区。点击卡片进入会话;右键卡片弹出菜单:重命名 / 归档·解除归档 / 删除。
  * 上下文菜单与归档区复刻侧栏(Sidebar.tsx)同款模式,复用 ctx-menu 样式与 sidebar.* 文案。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { Plus, Folder, MessagesSquare, Cloud, Pencil, Archive, ArchiveRestore, Trash2, ChevronRight, ChevronDown, Smile } from 'lucide-react'
+import { Plus, Folder, MessagesSquare, Cloud, Archive, ChevronRight, ChevronDown } from 'lucide-react'
 import { SessionIcon, SessionIconPicker } from './SessionIcon'
 import type { SessionRecord, WorkspaceDescriptor } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { useI18n } from '../i18n'
-import { OverlayAt } from '@lcl/engine'
+import { openSession } from '../sessionNav'
 import { displaySessionTitle, workspaceGroupLabel } from '../sessionTitle'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
@@ -43,19 +46,21 @@ export const WorkspaceDetailView: React.FC<{
     if (renaming) renameRef.current?.select()
   }, [renaming])
 
-  // 打开菜单后,任意点击 / 右键关闭(与侧栏一致)。
-  useEffect(() => {
-    if (!menu) return
-    const close = () => setMenu(null)
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    return () => {
-      window.removeEventListener('click', close)
-      window.removeEventListener('contextmenu', close)
-    }
-  }, [menu])
+  const target = menu && sessions.find(s => s.id === menu.id && !!s.archived === menu.archived)
+  useBusinessMenu(menu, menu && target ? {
+    title: displaySessionTitle(target.title, t),
+    sections: sessionSections([...sessionActions(t, {
+      count: 1, archived: menu.archived,
+      openTab: () => openSession(menu.id, { newTab: true }),
+      icon: () => setIconPicker({ id: menu.id, current: target.emoji ?? null, x: menu.x, y: menu.y }),
+      rename: () => { setDraft(target.title || ''); setRenaming(menu.id) },
+      archive: () => onArchive(menu.id, !menu.archived),
+      remove: () => { if (window.confirm(t('sidebar.deleteConfirm', { name: displaySessionTitle(target.title, t) }))) onDelete(menu.id) },
+    }), ...localSessionActions(t, menu.id)]),
+  } : null, () => setMenu(null))
 
   const openMenu = (e: React.MouseEvent, s: SessionRecord) => {
+    if (keepNativeMenu(e)) return
     e.preventDefault()
     e.stopPropagation()
     setMenu({ id: s.id, x: e.clientX, y: e.clientY, archived: !!s.archived })
@@ -72,7 +77,7 @@ export const WorkspaceDetailView: React.FC<{
       className="wsd-card"
       style={s.archived ? { opacity: 0.6 } : undefined}
       onClick={() => { if (renaming !== s.id) onOpenSession(s.id) }}
-      onContextMenu={(e) => openMenu(e, s)}
+      onKeyDown={menuKey} onContextMenu={(e) => openMenu(e, s)}
     >
       {renaming === s.id ? (
         <input
@@ -148,45 +153,6 @@ export const WorkspaceDetailView: React.FC<{
         )}
       </div>
 
-      {menu && (
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-          <button onClick={() => { const s = sessions.find((x) => x.id === menu.id); setIconPicker({ id: menu.id, current: s?.emoji ?? null, x: menu.x, y: menu.y }); setMenu(null) }}>
-            <Smile size={13} /> {t('session.icon.set')}
-          </button>
-          <button
-            onClick={() => {
-              const s = sessions.find((x) => x.id === menu.id)
-              setDraft(s?.title || '')
-              setRenaming(menu.id)
-              setMenu(null)
-            }}
-          >
-            <Pencil size={13} /> {t('sidebar.rename')}
-          </button>
-          <button
-            onClick={() => {
-              onArchive(menu.id, !menu.archived)
-              setMenu(null)
-            }}
-          >
-            {menu.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-            {menu.archived ? t('sidebar.unarchive') : t('sidebar.archive')}
-          </button>
-          {/* 永久删除仅对已归档会话开放;活跃会话的破坏性操作即「归档」。 */}
-          {menu.archived && (
-            <button
-              className="danger"
-              onClick={() => {
-                const s = sessions.find((x) => x.id === menu.id)
-                setMenu(null)
-                if (window.confirm(t('sidebar.deleteConfirm', { name: displaySessionTitle(s?.title, t) }))) onDelete(menu.id)
-              }}
-            >
-              <Trash2 size={13} /> {t('sidebar.delete')}
-            </button>
-          )}
-        </OverlayAt>
-      )}
       {iconPicker && <SessionIconPicker sessionId={iconPicker.id} current={iconPicker.current} x={iconPicker.x} y={iconPicker.y} onClose={() => setIconPicker(null)} />}
     </div>
   )

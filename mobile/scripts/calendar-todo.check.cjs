@@ -67,8 +67,11 @@ async function main() {
       await usePluginStore.getState().reloadOne('forsion-calendar', { force: true })
       window.__todoPhone = { usePageStore, useDbStore, usePluginStore, useSpaceStore: (await import(spaceUrl)).useSpaceStore }
     }, { chromeUrl: moduleUrl('src/nativeChrome.ts'), storeUrl: moduleUrl('../desktop/frontend/src/amadeus/plugins/pluginStore.ts'), pageUrl: moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'), dbUrl: moduleUrl('../desktop/frontend/src/amadeus/store/dbStore.ts'), configUrl: moduleUrl('../desktop/frontend/src/amadeus/store/calendarConfigStore.ts'), spaceUrl: moduleUrl('../lcl/engine/spaceRegistry.ts'), layout: LAYOUT })
-    await page.waitForFunction(() => window.__todoPhone.useSpaceStore.getState().spaces.some((s) => s.id === 'forsion-todo'))
-    await stage.space(page, 'forsion-todo')
+    await page.waitForFunction(() => window.__todoPhone.useSpaceStore.getState().spaces.some(s => s.id === 'calendar'))
+    await stage.space(page, 'calendar')
+    await page.evaluate(async url => (await import(url)).openSpace('forsion-todo', 'here'), moduleUrl('../desktop/frontend/src/objects/space.tsx'))
+    assert.equal(await page.evaluate(() => window.__todoPhone.useSpaceStore.getState().activeSpaceId), 'calendar')
+    assert.equal(await page.evaluate(() => window.__todoPhone.useSpaceStore.getState().spaces.some(s => s.id === 'forsion-todo')), false)
     const root = page.locator('.fc-view-todo .amx-todo'); await root.locator('[data-task="db:PhoneTasks.db:one"]').waitFor()
     assert.ok(await page.evaluate(() => window.__todoPhone.usePluginStore.getState().plugins.some((p) => p.id === 'forsion-calendar' && p.preinstalled)), 'the bundled mobile renderer is core')
     for (const p of pkgs) {

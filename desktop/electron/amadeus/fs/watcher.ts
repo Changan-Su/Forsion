@@ -5,13 +5,16 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
 import type { SelfWrite, VaultManager } from './vaultManager'
-import { isOverridableBuiltinType } from '@amadeus-shared/builtinTypes'
+import { isOverridableBuiltinType, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { vaultRel } from './vaultRel'
 
 /** `ctx.app.watchFile` 能监听的文件类型白名单:只有文本配置类。见 handle() 里的说明。 */
 const WATCHABLE_TEXT = /\.(js|mjs|cjs|json|jsonc|ya?ml|toml|txt|csv|tsv|css|html?|xml|ini|conf)$/i
 /** 白名单内也设上限:再是文本文件,几十 MB 的 csv/json 也不该每次改动都整份读进主进程。 */
 const WATCHABLE_MAX_BYTES = 2 * 1024 * 1024
+
+/** Folders below the root that are watched; deeper ones are not. */
+const MAX_DEPTH = 12
 
 export class VaultWatcher {
   private watcher: FSWatcher | null = null
@@ -26,14 +29,20 @@ export class VaultWatcher {
      *  ⚠️只发 change,不发 add/unlink —— 那两类照旧由 onStructureChange 覆盖。 */
     private readonly onExternalFileChange?: (filePath: string) => void,
     private readonly onError?: (error: unknown) => void,
+    /** A document a plugin can write back (.docx / .xlsx / .pptx) appeared or disappeared on disk (any writer, including us).
+     *  Feeds document ids (external renames show up as add + unlink, in either order). */
+    private readonly onDocEntry?: (filePath: string, kind: 'add' | 'unlink') => void,
   ) {}
 
   start(root: string): void {
     this.stop()
     this.watcher = chokidar.watch(root, {
       ignoreInitial: true,
-      depth: 12,
+      // On Windows without `depth` chokidar holds one handle, on the root. With `depth` it holds one per folder, and exFAT keeps
+      // a deleted folder around until its handle closes: the folder cannot be read or created again, nor its parent removed.
+      ...(process.platform === 'win32' ? {} : { depth: MAX_DEPTH }),
       ignored: (p: string) => {
+        if (process.platform === 'win32' && path.relative(root, p).split(/[\\/]/).length > MAX_DEPTH + 1) return true
         const base = path.basename(p)
         // `.tmp-<pid>-<ts>-<n>` = vaultManager.atomicWrite 的自写临时文件:add/unlink 对非 .md 也发
         // structureChange 后,不滤掉它会让每次自动保存都触发全库重索引+左栏刷新(Linux/Win 实测)。
@@ -47,7 +56,22 @@ export class VaultWatcher {
     // Files/folders added or removed (pages AND attachments — the vault tree shows all files)
     // → let the app refresh its tree + index. Debounced by the caller.
     for (const ev of ['add', 'unlink', 'addDir', 'unlinkDir'] as const) {
-      this.watcher.on(ev, () => this.onStructureChange())
+      this.watcher.on(ev, () => {
+        this.vault.bareAttachments.invalidate()
+        this.onStructureChange()
+      })
+    }
+    if (this.onDocEntry) {
+      for (const ev of ['add', 'unlink'] as const) {
+        this.watcher.on(ev, (abs: string) => {
+          if (!pluginTakeoverSuffix(abs)) return
+          const rel = vaultRel(path.relative(root, abs))
+          this.onDocEntry?.(rel, ev)
+          // Some platforms report a rename-over save as unlink + add, and a Finder move / delete is an unlink: either way whoever
+          // watches the path re-reads (and finds it missing, or changed).
+          this.onExternalFileChange?.(rel)
+        })
+      }
     }
   }
 
@@ -58,10 +82,11 @@ export class VaultWatcher {
     // 规则表 .json),而库里躺着的是图片/PDF/视频 —— 外部工具改写它们是常事,无条件
     // readFile('utf8') 会把整个文件拽进主进程内存,换一次注定被丢弃的比较(500MB 的视频被剪辑
     // 软件存一次盘 = 主进程读 500MB)。这里也不能靠「有没有人订阅」来省:回调是 ipc 无条件挂上的。
-    // 例外:插件可接管的内置格式(目前只有 PDF)只报「变了」,**不读内容** —— 内置阅读器与接管它的插件
-    // 各自重读。不读就没有上面那笔开销;也就没法按内容滤掉自写的回声,而宿主自己不写这类文件
-    // (saveVaultBytes 本来就不记自写账本),没有要压掉的回声。
-    if (isOverridableBuiltinType(abs)) {
+    // 例外:插件可接管的格式(PDF;Office 三种 .docx / .xlsx / .pptx,2026-12-19)只报「变了」,**不读内容** —— 打开它的
+    // 阅读器 / 插件各自重读。不读就没有上面那笔开销,也就没法按内容滤掉自写的回声:插件经 writeBytes / commitBytes
+    // 自己写的那次也会报一次。插件拿 readVersioned 的 version(sha256)和自己刚写的比,相同就不必重载。
+    // Word / Excel 的「临时文件 + 改名替换」存盘在 chokidar 6 上报的是 change(实测),这里照收。
+    if (isOverridableBuiltinType(abs) || pluginTakeoverSuffix(abs)) {
       this.onExternalFileChange?.(vaultRel(path.relative(root, abs)))
       return
     }

@@ -98,12 +98,12 @@ async function main() {
     await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     const iv = await win.evaluate(() => ({ count: document.querySelector('.iv-title span')?.textContent, acts: [...document.querySelectorAll('.iv-act')].map((b) => b.textContent) }))
-    check('看图器从主图打开:2 / 5,顶栏有「标注修改」「用这张继续」', iv.count === '2 / 5' && iv.acts.join('|') === '标注修改|用这张继续', iv)
+    check('看图器从主图打开:2 / 5,顶栏有「标注修改」「用这张继续」', iv.count === '2 / 5' && iv.acts.join('|') === '标注修改|在画布中编辑|用这张继续', iv)
     await win.keyboard.press('ArrowRight'); await win.waitForTimeout(250)
     const shotIv = await win.evaluate(() => ({ count: document.querySelector('.iv-title span')?.textContent, acts: document.querySelectorAll('.iv-act').length }))
     await win.keyboard.press('ArrowRight'); await win.waitForTimeout(250)
     const shotIv2 = await win.evaluate(() => ({ count: document.querySelector('.iv-title span')?.textContent, acts: document.querySelectorAll('.iv-act').length }))
-    check('截图也能标注修改(edit 跟会话走)', shotIv2.count === '4 / 5' && shotIv2.acts === 2, { shotIv, shotIv2 })
+    check('截图也能标注修改(edit 跟会话走)', shotIv2.count === '4 / 5' && shotIv2.acts === 3, { shotIv, shotIv2 })
     await win.keyboard.press('Escape'); await win.waitForTimeout(600)
 
     // ── 2B:主图悬停「标注修改」直接进标注态
@@ -160,11 +160,18 @@ async function main() {
     check('放大只在图框里:框裁切、右侧清单在框外', clip.overflow === 'hidden' && clip.gap > 0, clip)
     if (shots) { await zoom110(true); await shot('2b-zoomed-light'); await zoom110(false) }
     await win.mouse.wheel(0, 600); await win.waitForTimeout(150)
+    await win.locator('.imk-send').focus()
     // 有标记时 Esc 先问
     await win.keyboard.press('Escape'); await win.waitForTimeout(150)
     check('有标记时 Esc 先问「放弃这些标注？」', (await win.locator('.imk-confirm').count()) === 1)
+    check('放弃确认默认停在继续标注', await win.evaluate(() => document.activeElement?.matches('.imk-confirm .imk-ghost')))
+    await win.keyboard.press('Shift+Tab')
+    check('反向 Tab 只到放弃按钮', await win.evaluate(() => document.activeElement?.matches('.imk-confirm .imk-send')))
+    await win.keyboard.press('Tab')
+    check('正向 Tab 回到继续标注', await win.evaluate(() => document.activeElement?.matches('.imk-confirm .imk-ghost')))
     await win.locator('.imk-confirm .imk-ghost').click(); await win.waitForTimeout(100)
     check('「继续标」回到标注,标记都在', (await win.locator('.imk-confirm').count()) === 0 && (await notes()) === 2)
+    check('继续标注后恢复原按钮焦点', await win.evaluate(() => document.activeElement?.matches('.imk-send')))
     const send = await win.locator('.imk-send').textContent()
     check('发送钮写着 2 处', /2/.test(send) && send.includes('处修改'), send)
     if (shots) { await zoom110(true); await shot('2b-markup-light'); await win.evaluate(() => document.documentElement.classList.add('dark')); await shot('2b-markup-dark'); await win.evaluate(() => document.documentElement.classList.remove('dark')); await zoom110(false) }
@@ -188,8 +195,8 @@ async function main() {
     await win.locator('.forsion-image-viewer').waitFor(); await win.waitForTimeout(400)
     await win.keyboard.press('g'); await win.waitForTimeout(300)
     const g0 = await win.evaluate(() => ({ cells: document.querySelectorAll('.ivg-cell').length, checks: document.querySelectorAll('.ivg-check').length, title: document.querySelector('.ivg-bar .iv-title b')?.textContent, ivHidden: getComputedStyle(document.querySelector('.forsion-image-viewer > .iv-bar')).visibility }))
-    // 7 格 = 3 张生图 + 2 张截图 + 上面 2B 发出去那条用户消息里的两件附件(用户附件不带 edit,不能选)
-    check('1C 按 G 进「全部图片」:对话流里 7 张、能改的 5 张有选择钮,看图器顶栏藏起', g0.cells === 7 && g0.checks === 5 && g0.title === '全部图片' && g0.ivHidden === 'hidden', g0)
+    // 7 格 = 3 张生图 + 2 张截图 + 上面 2B 发出去那条用户消息里的两件附件
+    check('1C 按 G 进「全部图片」:对话流里 7 张、能改的 7 张有选择钮,看图器顶栏藏起', g0.cells === 7 && g0.checks === 7 && g0.title === '全部图片' && g0.ivHidden === 'hidden', g0)
     await win.locator('.ivg-cell').nth(0).hover(); await win.locator('.ivg-cell').nth(0).locator('.ivg-check').click()
     await win.locator('.ivg-cell').nth(2).locator('.ivg-check').click()
     check('1C 选两张:底下一条「已选 2 张」', (await win.locator('.ivg-picked').textContent().catch(() => '')) === '已选 2 张')
@@ -229,7 +236,7 @@ async function main() {
     const tiles = await win.evaluate(() => [...document.querySelectorAll('.att-tile, [class*="att-tile"]')].map((e) => e.getAttribute('title') || e.textContent).filter(Boolean))
     check('「用这张继续」进输入框附件', tiles.some((t) => String(t).includes('image-7a03')), tiles)
     const n1 = stub.seen.runs.length
-    await win.locator('#tocmsg-a1 .inline-set-link').nth(1).click()
+    await win.locator('#tocmsg-a1 .inline-set-link', { hasText: '再来 3 张' }).click()
     await win.waitForTimeout(1200)
     check('「再来 3 张」发出一句', stub.seen.runs.length > n1 && lastRun().message === '照 image-7a03-1.png 这组再来 3 张。', stub.seen.runs.length > n1 ? lastRun().message : null)
 

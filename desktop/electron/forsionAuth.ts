@@ -86,6 +86,13 @@ export function loadTanguCreds(): TanguCreds {
   return { ...readCreds().data }
 }
 
+/** 读一次;读不出来时抛,不给上次读到的内容(「读不出」不能当成还登录着)。 */
+export function readTanguCredsStrict(): TanguCreds {
+  const { data, readable } = readCreds()
+  if (!readable) throw new Error(`${credsFile()} is unreadable`)
+  return { ...data }
+}
+
 export function assertTanguCredsWritable(): void {
   if (!readCreds().readable) throw new Error(`${credsFile()} is unreadable. Sign in again to replace it, or repair or remove the file.`)
 }

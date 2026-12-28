@@ -82,7 +82,7 @@ function agentState(): Record<string, string> {
     for (const name of names) {
       const full = join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else if (name.startsWith('.cloudsync') || name === 'config.toml' || dir.includes('.cloudsync-deleted')) out[relative(agentsDir(), full)] = readFileSync(full, 'utf8');
+      else if (name.startsWith('.cloudsync') || name === 'config.toml' || dir.includes('.cloudsync-deleted')) out[relative(agentsDir(), full).replace(/\\/g, '/')] = readFileSync(full, 'utf8');
     }
   };
   walk(agentsDir());

@@ -177,3 +177,8 @@ describe('Forsion 额度用完(token_quota_exceeded):服务端补的积分提示
     expect(humanizeRunError(`402 ${topup}`, t)).toBe('chat.err.quotaPointsOut(token_quota_exceeded)')
   })
 })
+
+it('explains actionable stream codes after reopening the session', () => {
+  expect(humanizeRunError('[model_not_found] unavailable', t)).toContain('chat.err.retryModel')
+  expect(humanizeRunError('[content_policy_violation] filtered', t)).toContain('chat.err.retryPolicy')
+})

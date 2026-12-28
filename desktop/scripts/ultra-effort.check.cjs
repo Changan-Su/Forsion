@@ -1,7 +1,7 @@
 /**
  * 思考档位 Ultra(对标 Codex Ultra:max + 主动并行派子代理)的真 Electron 台架:真组件 / store × 可编剧假引擎。
  * 钉的是单测够不着的接线与观感:
- *   U1 本机 work 会话:滑杆第 8 格是 Ultra;U2 sandbox 会话:没有这一格(Ultra 入口只给 host 会话,云端 / chat 都是 sandbox)
+ *   U1 本机 work 会话:滑杆最后一格是 Ultra;U2 sandbox 会话:没有这一格(Ultra 入口只给 host 会话,云端 / chat 都是 sandbox)
  *   U3 拖到 Ultra 先弹确认框(09-27 用户要求:说清 token 代价、推荐「完全放行」、「以后不再显示」):
  *      U3e Esc 取消 → 一个 PATCH 都没发、模型菜单还开着;U3f 再拖、勾「同时切到完全放行」确认 → PATCH 审批档 full-auto 与
  *      { thinkingLevel:'max', ultra:true },菜单原地切进 Ultra(皮 + 冲击波放一次)
@@ -103,7 +103,7 @@ async function main() {
     await openSession(win, '沙箱会话')
     await openPill(win)
     const sandboxMax = await win.locator('.cm-effort-input').first().getAttribute('max').catch(() => null)
-    check('U2 sandbox 会话:滑杆只有七档(max=6),没有 Ultra 格', sandboxMax === '6', `max=${sandboxMax}`)
+    check('U2 sandbox 会话:滑杆只有五档(max=4),没有 Ultra 格', sandboxMax === '4', `max=${sandboxMax}`)
     await closePill(win)
 
     // ── U1 / U3:本机会话拖到 Ultra
@@ -111,7 +111,7 @@ async function main() {
     await openPill(win)
     const input = win.locator('.cm-effort-input').first()
     const localMax = await input.getAttribute('max').catch(() => null)
-    check('U1 本机 work 会话:滑杆第 8 格是 Ultra(max=7)', localMax === '7', `max=${localMax}`)
+    check('U1 本机 work 会话:滑杆第 6 格是 Ultra(max=5)', localMax === '5', `max=${localMax}`)
     const dialog = win.locator('[data-ultra-confirm] .dialog')
     const patchesBefore = stub.seen.configs.filter((c) => c.sessionId === 'local').length
     await input.focus()
@@ -131,7 +131,7 @@ async function main() {
       focusBack: await win.evaluate(() => !!document.activeElement?.classList.contains('cm-effort-input')),
     }
     check('U3e 拖到 Ultra 先弹确认框(带「推荐完全放行」勾选项);Esc 取消 → 不发 PATCH、滑杆没动、模型菜单还开着',
-      askShown === 1 && offer === 1 && afterEsc.dialog === 0 && afterEsc.menuOpen === 1 && afterEsc.patches === 0 && afterEsc.value !== '7' && afterEsc.focusBack,
+      askShown === 1 && offer === 1 && afterEsc.dialog === 0 && afterEsc.menuOpen === 1 && afterEsc.patches === 0 && afterEsc.value !== '5' && afterEsc.focusBack,
       JSON.stringify({ askShown, offer, ...afterEsc }))
     await win.locator('.cm-effort-input').first().focus()
     await win.keyboard.press('End')
@@ -148,36 +148,51 @@ async function main() {
       value: document.querySelector('.cm-effort-value')?.textContent || '',
       pill: document.querySelector('.t2c-row .model-pill-btn')?.className || '',
       note: document.querySelector('.cm-effort-note')?.textContent || '',
-      streaks: document.querySelectorAll('.cm-effort-streaks i').length,
+      streaks: document.querySelectorAll('.cm-effort-streaks, .cm-effort-sparkles').length,
+      rangeSheen: getComputedStyle(document.querySelector('.cm-effort-range'), '::after').animationName,
+      valueClip: (() => { const v = getComputedStyle(document.querySelector('.cm-effort-value')); return `${v.backgroundClip || v.webkitBackgroundClip}/${v.color}` })(),
+      valueText: (document.querySelector('.cm-effort-value')?.textContent || '') + (document.querySelector('.t2c-row .model-pill-btn')?.textContent || ''),
       burstLeft: document.querySelectorAll('.cm-effort-burst').length,
       // 胶囊:模型名照常字色,「Ultra」单独成标签(09-27 美化),名字里不再拼「· Ultra」
       pillTag: document.querySelector('.t2c-row .model-pill-btn .pill-ultra-tag')?.textContent || '',
       pillName: document.querySelector('.t2c-row .model-pill-btn .pill-marquee')?.textContent || '',
-      ringAnim: (() => { const b = document.querySelector('.t2c-row .model-pill-btn'); return b ? `${getComputedStyle(b, '::before').animationName} | ${getComputedStyle(b, '::after').animationName}` : '' })(),
-      pillStreaks: document.querySelectorAll('.t2c-row .model-pill-btn .pill-ultra-streaks i').length,
+      ringAnim: (() => { const b = document.querySelector('.t2c-row .model-pill-btn'); const sh = b?.querySelector('.pill-ultra-sheen'); return b ? `${getComputedStyle(b, '::before').animationName} | ${sh ? getComputedStyle(sh).animationName : ''}` : '' })(),
+      pillStreaks: document.querySelectorAll('.t2c-row .model-pill-btn .pill-ultra-streaks').length,
       describedBy: (() => { const el = document.querySelector('.cm-effort-input'); const id = el?.getAttribute('aria-describedby'); return !!id && document.getElementById(id)?.textContent || '' })(),
     }))
     const patch = lastPatch(stub, 'local')
     check('U3a PATCH 带 { thinkingLevel:max, ultra:true }', patch?.thinkingLevel === 'max' && patch?.ultra === true, JSON.stringify(patch))
-    check('U3b 滑杆与药丸换 Ultra 皮(值「Ultra」、四路光流、说明行)',
-      /is-ultra/.test(ui.effort) && ui.value.trim() === 'Ultra' && ui.streaks === 4 && ui.note.length > 0 && /is-ultra/.test(ui.pill), JSON.stringify(ui))
+    check('U3b 滑杆与药丸换 Ultra 皮(值「Ultra」、一道慢光、没有星点 / 流星、不带 ✦、说明行)',
+      /is-ultra/.test(ui.effort) && ui.value.trim() === 'Ultra' && ui.streaks === 0 && /effort-sheen/.test(ui.rangeSheen) && /^text\/rgba\(0, 0, 0, 0\)$/.test(ui.valueClip) && !/✦/.test(ui.valueText) && ui.note.length > 0 && /is-ultra/.test(ui.pill), JSON.stringify(ui))
     check('U3c 切进 Ultra 的那一下放了冲击波,动画完就卸载', burstSeen === 1 && ui.burstLeft === 0, `seen=${burstSeen} left=${ui.burstLeft}`)
-    check('U3g 胶囊:「Ultra」单独成标签、模型名不带「· Ultra」、底色是滑杆那条渐变在淡入、上面同一道光在流、挂着四路流星',
-      ui.pillTag === 'Ultra' && !/Ultra/.test(ui.pillName) && /ultra-pill-glow-in/.test(ui.ringAnim) && /effort-ultra-flow/.test(ui.ringAnim) && ui.pillStreaks === 4,
+    check('U3g 胶囊:「Ultra」单独成标签、模型名不带「· Ultra」、底色是滑杆那条渐变在淡入、上面同一道慢光、没有流星',
+      ui.pillTag === 'Ultra' && !/Ultra/.test(ui.pillName) && /ultra-pill-glow-in/.test(ui.ringAnim) && /effort-sheen/.test(ui.ringAnim) && ui.pillStreaks === 0,
       JSON.stringify({ pillTag: ui.pillTag, pillName: ui.pillName, ringAnim: ui.ringAnim, pillStreaks: ui.pillStreaks }))
     // U3h:名字被挤窄(Ultra 标签占位 / 窄栏)时跑马灯要重新量,位移 = 实际溢出量(原来只在文字变化时量、写死按 160px 框算)
     const marquee = await win.evaluate(async () => {
       const m = document.querySelector('.t2c-row .model-pill-btn .pill-marquee')
       if (!m) return null
       m.style.maxWidth = '24px'
-      await new Promise((r) => setTimeout(r, 250))
-      const out = { over: m.classList.contains('is-over'), shift: m.style.getPropertyValue('--marquee-shift'), overflow: m.scrollWidth - m.clientWidth }
+      // ModelNameLabel measures on pointer entry, then animates the inner text via WAAPI.
+      const trigger = m.closest('button')
+      trigger.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+      await new Promise((r) => setTimeout(r, 550))
+      const measure = () => {
+        const end = m.firstElementChild.getAnimations()[0]?.effect.getKeyframes().at(-1)?.transform
+        return { over: m.classList.contains('is-scrolling'), end, overflow: m.scrollWidth - m.clientWidth }
+      }
+      const before = measure()
+      m.style.maxWidth = '30px'
+      await new Promise((r) => setTimeout(r, 150))
+      const after = measure()
       m.style.maxWidth = ''
       await new Promise((r) => setTimeout(r, 250))
-      return { ...out, overAfter: m.classList.contains('is-over') }
+      trigger.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      return { before, after, overAfter: m.classList.contains('is-scrolling') }
     })
-    check('U3h 名字被挤窄时跑马灯重新量:进溢出态、位移等于实际溢出,放宽后复原', !!marquee && marquee.over && marquee.shift === `${marquee.overflow}px` && marquee.overflow > 0 && !marquee.overAfter,
-      JSON.stringify(marquee))
+    const fits = (m) => m.over && m.end === `translateX(-${m.overflow}px)` && m.overflow > 0
+    check('U3h 名字被挤窄时跑马灯重新量:位移等于实际溢出,放宽后复原', !!marquee && fits(marquee.before) && fits(marquee.after)
+      && marquee.before.overflow > marquee.after.overflow && !marquee.overAfter, JSON.stringify(marquee))
     check('U3d 滑杆经 aria-describedby 关联说明行(读屏念得到 Ultra 的作用)', ui.describedBy.length > 0 && ui.describedBy === ui.note, JSON.stringify(ui.describedBy))
     await win.screenshot({ path: path.join(SHOTS, 'ultra-menu.png') })
 
@@ -219,9 +234,9 @@ async function main() {
       run?.agentConfig?.ultra === true && run?.agentConfig?.thinkingLevel === 'max' && run?.agentConfig?.approvalMode === 'full-auto',
       JSON.stringify({ ultra: run?.agentConfig?.ultra, thinkingLevel: run?.agentConfig?.thinkingLevel, approvalMode: run?.agentConfig?.approvalMode }))
 
-    // ── U6:显式改回「深」(index 4)
+    // ── U6:显式改回「深」(index 2)
     await openPill(win)
-    await win.locator('.cm-effort-input').first().fill('4')
+    await win.locator('.cm-effort-input').first().fill('2')
     await win.waitForTimeout(500)
     const back = lastPatch(stub, 'local')
     const offUi = await win.evaluate(() => ({
@@ -232,6 +247,20 @@ async function main() {
       back?.thinkingLevel === 'high' && Object.prototype.hasOwnProperty.call(back || {}, 'ultra') && back.ultra === null
       && !/is-ultra/.test(offUi.effort) && !/is-ultra/.test(offUi.pill), JSON.stringify({ back, offUi }))
     await closePill(win)
+
+    // ── U6b:低档显示名 Light(12-18):菜单里列的是 /think light;敲 /think light、老写法 /think low 回车都存成 low
+    const typeSlash = async (text) => { await ta.click(); await ta.fill(text); await win.waitForTimeout(300); await win.keyboard.press('Enter'); await win.waitForTimeout(500) }
+    await ta.click(); await ta.fill('/think'); await win.waitForTimeout(400)
+    const menuCmds = await win.locator('.t2c-menu-cmd').allTextContents().catch(() => [])
+    await typeSlash('/think light')
+    const viaLight = lastPatch(stub, 'local')
+    await typeSlash('/think high')
+    await typeSlash('/think low')
+    const viaLow = lastPatch(stub, 'local')
+    check('U6b 斜杠菜单列 /think light 不列 /think low;/think light 与 /think low 回车都存 low(不会存出 light)',
+      menuCmds.includes('/think light') && !menuCmds.includes('/think low') && viaLight?.thinkingLevel === 'low' && viaLow?.thinkingLevel === 'low',
+      JSON.stringify({ menuCmds, viaLight, viaLow }))
+    await typeSlash('/think high')
 
     // ── U7:键盘路径 /think ultra —— 同样先弹确认;这次勾「以后不再显示」
     // 走斜杠**菜单项**(不是「/think ultra」连参数回车的键盘路径):选中项会在下一帧回焦输入框,正是要钉的那条
@@ -265,7 +294,7 @@ async function main() {
 
     // ── U8:勾过「以后不再显示」,再开 Ultra 不弹、直接生效
     await openPill(win)
-    await win.locator('.cm-effort-input').first().fill('4')
+    await win.locator('.cm-effort-input').first().fill('2')
     await win.waitForTimeout(400)
     await win.locator('.cm-effort-input').first().focus()
     await win.keyboard.press('End')
@@ -279,7 +308,7 @@ async function main() {
 
     // ── U11–U13(09-27 Ultra 拉满上下文):上一轮 context_info 是按「不开 Ultra」算的(272k 封顶),切进 Ultra 后
     //    进度环分母与模型菜单「上下文上限」行立刻按拉满后的 1M 显示,不等下一轮;切回 Max 又对得上那份 272k。
-    const setMax = async () => { await openPill(win); await win.locator('.cm-effort-input').first().fill('6'); await win.waitForTimeout(400); await closePill(win) }
+    const setMax = async () => { await openPill(win); await win.locator('.cm-effort-input').first().fill('4'); await win.waitForTimeout(400); await closePill(win) }
     const ringDenominator = async () => {
       const btn = win.locator('.t2c-ctxring-btn').first()
       await btn.click()
@@ -322,37 +351,36 @@ async function main() {
     await setMax()
     const ringBack = await ringDenominator()
     check('U13 切回 Max:上一轮那份 272k 又对得上,环回到 272k', ringBack === '272k', ringBack)
-    // U14 胶囊流星只在 agent 运行时出现(09-27 用户):空闲透明且暂停;开跑速率由慢渐快到 1,run 结束由快渐慢回 0 再暂停、透明
+    // U14 胶囊慢光(12-18 方案 3E-1,替掉四路流星):空闲时常速在扫;开跑由慢渐快到 2.6 倍,run 结束由快渐慢回常速。一直可见、不暂停。
     await openPill(win)
     await win.locator('.cm-effort-input').first().focus()
     await win.keyboard.press('End')
     await win.waitForTimeout(400)
     await closePill(win)
     await win.waitForTimeout(1400)
-    const streakState = () => win.evaluate(() => {
-      const s = document.querySelector('.t2c-row .pill-ultra-streaks')
+    const sheenState = () => win.evaluate(() => {
+      const s = document.querySelector('.t2c-row .pill-ultra-sheen')
       const a = s?.getAnimations({ subtree: true }) || []
-      // 四条必须同速同态:只看第一条的话,另外三条全速乱跑也能过
       const rates = new Set(a.map((x) => x.playbackRate.toFixed(2)))
       const states = new Set(a.map((x) => x.playState))
       return { n: a.length, op: s ? +(+getComputedStyle(s).opacity).toFixed(2) : -1, rate: rates.size === 1 ? +[...rates][0] : -1, state: states.size === 1 ? [...states][0] : 'mixed' }
     })
-    const idle = await streakState()
+    const idle = await sheenState()
     stub.script([{ type: 'done', payload: {}, delay: 3000 }])
     await ta.click()
     await ta.fill('跑一会儿')
     await win.keyboard.press('Enter')
     const series = []
-    for (let i = 0; i < 36; i++) { await win.waitForTimeout(150); series.push(await streakState()) }
-    const peak = series.findIndex((x) => x.rate === 1 && x.op === 1)
-    const rising = series.slice(0, peak).filter((x) => x.rate > 0)
-    const falling = peak < 0 ? [] : series.slice(peak).filter((x) => x.rate > 0 && x.rate < 1)
+    for (let i = 0; i < 36; i++) { await win.waitForTimeout(150); series.push(await sheenState()) }
+    const peak = series.findIndex((x) => x.rate === 2.6)
+    const rising = series.slice(0, peak).filter((x) => x.rate > 1)
+    const falling = peak < 0 ? [] : series.slice(peak).filter((x) => x.rate > 1 && x.rate < 2.6)
     const end = series[series.length - 1]
-    check('U14 流星:空闲时透明暂停;开跑由慢渐快到满速;run 结束由快渐慢、最后暂停透明',
-      idle.n === 4 && idle.op === 0 && idle.state === 'paused' &&
-      peak > 0 && rising.length >= 2 && rising.every((x, i) => i === 0 || x.rate >= rising[i - 1].rate) && rising[0].rate < 0.6 &&
+    check('U14 慢光:空闲常速在跑;开跑由慢渐快到 2.6 倍;run 结束由快渐慢回常速,全程可见',
+      idle.n === 1 && idle.op === 1 && idle.rate === 1 && idle.state === 'running' &&
+      peak > 0 && rising.length >= 2 && rising.every((x, i) => i === 0 || x.rate >= rising[i - 1].rate) &&
       falling.length >= 2 && falling.every((x, i) => i === 0 || x.rate <= falling[i - 1].rate) &&
-      end.rate === 0 && end.op === 0 && end.state === 'paused',
+      end.rate === 1 && end.op === 1 && end.state === 'running',
       JSON.stringify({ idle, series: series.map((x) => `${x.rate}/${x.op}/${x.state[0]}`).join(' ') }))
   } finally {
     await app.close().catch(() => {})

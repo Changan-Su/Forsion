@@ -14,6 +14,13 @@ export const PLUGIN_SANDBOX_CAPABILITY = 'plugin.sandbox'
 export const PLUGIN_SANDBOX_V2_CAPABILITY = 'plugin.sandbox-v2'
 /** 12-09 起的桌面多声明这一个:认得 samples 动作(跑被测拓展自带的样例)。command 带回返回值不需要它(老桌面不带就不报)。 */
 export const PLUGIN_SANDBOX_SAMPLES_CAPABILITY = 'plugin.sandbox-samples'
+/** Real installation is a separate host action. Never dispatch it as a SandboxOp. */
+export const PLUGIN_INSTALL_ZIP_CAPABILITY = 'plugin.install-zip'
+/** 12-19 起的桌面在「拓展的工具和技能」(pluginAddonEngineEnabled,启动快照)开着时多声明这一个:这台收拓展带的工具和技能。
+ *  plugin_sandbox_inspect 的 addon_engine 动作只看它(引擎本地答,不发给桌面),模型不用先写一份包进沙箱去撞状态。 */
+export const PLUGIN_ADDON_ENGINE_CAPABILITY = 'plugin.addon-engine'
+/** 带工具 / 技能的拓展要写的最低 minAppVersion;和桌面 shared/amadeus/ipc.ts 的 ADDON_ENGINE_MIN_APP_VERSION 一致(桌面测试核)。 */
+export const ADDON_ENGINE_MIN_APP = '2.15.3'
 export const PLUGIN_SANDBOX_NS = 'plugin'
 
 /** plugin_sandbox(起停,要审批)的动作。 */
@@ -78,6 +85,10 @@ export interface SandboxStatus {
   /** 被测拓展的全部原插件,按 extends 的顺序一项一个(没装的那项 found = false):单原插件的拓展 = [addon],适配拓展 = 两项;
    *  普通插件 = []。没有这一项的老桌面看 addon。 */
   addons: SandboxAddon[]
+  // ── 12-18 起(插件拓展第 5 期第 5 步):父进程填,子进程不报;老桌面不报 = false ──
+  /** 被测拓展带工具或技能(tangu-plugins/、skills/),而且用户那份 Forsion 开着「拓展的工具和技能」:
+   *  这时「安装到我的 Forsion」对它放开,工具和技能只有装进去之后才进引擎(「在 Forsion 中加载」只管界面那一半)。普通插件 = false。 */
+  addonInstall: boolean
 }
 /** 状态里 addons 最多几项(manifest extends 最多两项:ipc.ts ADDON_MAX_BASES)。 */
 export const SANDBOX_ADDON_BASES_MAX = 2
@@ -85,7 +96,7 @@ export const SANDBOX_ADDON_BASES_MAX = 2
 /**
  * 被测插件是拓展时:沙箱同时装上原插件(从用户那份 Forsion 的 plugins/ 里按包名找、只拷包),沙箱自己的「插件拓展」开关打开。
  * found = 用户那份装着原插件(folder = 它在 plugins/ 下的目录名,商店装的是 market-…;version = 装着的版本);没装 = false,拓展在沙箱里没有原插件可叠。
- * hostSwitch = 用户那份 Forsion 的「插件拓展」开关(设置 › 高级 › 测试性功能,改了要重启):关着时拓展在用户那份里不会跑;null = 不知道。
+ * hostSwitch = 用户那份 Forsion 的「插件拓展」开关(设置 › 插件 › 已安装插件，改了要重启):关着时拓展在用户那份里不会跑;null = 不知道。
  */
 export interface SandboxAddon {
   base: string
@@ -217,6 +228,7 @@ export function parseSandboxStatus(raw: unknown): SandboxStatus | null {
     addons: Array.isArray(o.addons)
       ? o.addons.slice(0, SANDBOX_ADDON_BASES_MAX).flatMap((x) => { const a = parseSandboxAddon(x); return a ? [a] : [] })
       : [],
+    addonInstall: o.addonInstall === true,
   })
 }
 

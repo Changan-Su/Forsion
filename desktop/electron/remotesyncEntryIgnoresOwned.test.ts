@@ -68,7 +68,7 @@ describe('entry ignores after A took the root over', () => {
     expect(host.maskAmadeusConfig(cfg, { kind: 'v2', value: owned }, false).entrySync).toEqual([])
 
     const ipc = await import('./remotesyncIpc')
-    ipc.registerRemoteSync()
+    ipc.registerRemoteSync(() => true)
     ipc.legacyRemoteSync.extendLoaded(false)
     expect((await ipc.legacyRemoteSync.view())?.entryIgnores).toEqual(['a.md', 'a.fd/', 'Shared/'])
 

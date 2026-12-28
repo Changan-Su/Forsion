@@ -3,6 +3,7 @@
  *
  * 由来:桌面工作区侧栏可以把一条会话拖进聊天,落成 `[[session:<id>|标题]]` 引用。
  * 没有这个工具时那只是给人看的书签,agent 读不到内容;有了它,引用才真的是引用。
+ * 当前会话只读得到被压缩检查点覆盖的部分(services/sessionLookback.ts),其余仍拒绝。
  *
  * 运行时边界是 user + app + Agent。管理界面的会话浏览由 routes 独立提供。
  * 数据经 deps().state.readSessionTranscript(SQL 在 services/sessionSearchSql.ts;thin worker 经网关代查)——
@@ -13,6 +14,10 @@ import { deps } from '../../seams/runtime.js';
 import { sessionToolScope } from '../../services/sessionSearch.js';
 import { computerHistoryRecallHide } from '../../services/computerHistory.js';
 import { remoteRecallHide } from '../../services/remoteTaint.js';
+import { CURRENT_SESSION_ALIAS, fenceEarlierMessages, readCompactedMessages, unsavedCompactionNote, type LookbackQuery } from '../../services/sessionLookback.js';
+import type { ToolContext } from '../toolTypes.js';
+
+const OUTPUT_BUDGET_CHARS = 24_000;
 
 /** 一条消息压成一行(工具调用只留名字;正文按 perMsg 截断)。
  *  ⚠️助手消息在库里 role='model'(不是 'assistant'),这里归一化,免得模型把它当成用户发言。 */
@@ -31,6 +36,27 @@ export function formatSessionRow(
   const tail = calls.length ? ` [tools: ${calls.join(', ')}]` : '';
   // 正文与工具调用都空的行(纯 tool 结果占位)照样输出角色,免得轮次对不上。
   return `${role}: ${text}${tail}`;
+}
+
+/** 当前会话:只给已压缩的部分。预算不够时留最新的几条,往前翻用 before_message_id。 */
+async function readCurrentSession(ctx: ToolContext, q: LookbackQuery): Promise<string> {
+  const r = await readCompactedMessages(ctx, q);
+  if (r.status === 'blocked') return 'read_session: that is the current session, and its earlier messages cannot be looked up from this run. Work from what is in your context.';
+  const unsaved = unsavedCompactionNote(ctx);
+  if (unsaved && r.status !== 'ok') return `read_session: that cannot be read back yet. ${unsaved}`;
+  if (r.status === 'none') return 'read_session: that is the current session. No compacted part that can be read back was found; its recent messages are in your context.';
+  if (r.status === 'not_covered') return 'read_session: that message is not in the compacted part of the current session: it is still in your context, or it no longer exists.';
+  const lines: string[] = [];
+  let chars = 0;
+  for (const row of r.rows) {
+    const line = `[message_id=${row.id}; timestamp=${row.timestamp}; char_offset=${q.charOffset ?? 0}] ${formatSessionRow(row, q.perMessageChars)}`;
+    if (lines.length && chars + line.length > OUTPUT_BUDGET_CHARS) break;
+    lines.push(line); chars += line.length + 1;
+  }
+  if (!lines.length) return 'read_session: no earlier compacted messages before that point.';
+  const older = !q.messageId && (r.more || lines.length < r.rows.length)
+    ? ` Older ones exist: pass before_message_id "${r.rows[lines.length - 1].id}".` : '';
+  return `Current session, part already compacted out of your context: ${lines.length} message(s), oldest first.${older}${unsaved && !q.messageId ? ` ${unsaved}` : ''}\n${fenceEarlierMessages(lines.reverse().join('\n'))}`;
 }
 
 export const readSessionProvider: ToolProvider = {
@@ -78,7 +104,9 @@ export const readSessionProvider: ToolProvider = {
         const toolScope = sessionToolScope(ctx.agentSlug);
         ctx.signal?.throwIfAborted();
 
-        if (sid === ctx.sessionId) return 'read_session: that is the current session — its history is already in context.';
+        if (sid === ctx.sessionId || sid === CURRENT_SESSION_ALIAS) {
+          return readCurrentSession(ctx, { limit, perMessageChars: perMsg, charOffset, messageId: messageId || undefined, beforeMessageId: beforeId || undefined });
+        }
         const transcript = await deps().state.readSessionTranscript({
           sessionId: sid, userId: ctx.userId, appId: ctx.appId, toolScope,
           limit, perMessageChars: perMsg, charOffset,
@@ -105,7 +133,7 @@ export const readSessionProvider: ToolProvider = {
         let chars = head.length + summaryLine.length;
         for (const row of rows) {
           const line = `[message_id=${row.id}; timestamp=${row.timestamp}; char_offset=${charOffset}] ${formatSessionRow(row, perMsg)}`;
-          if (chars + line.length > 24_000) { lines.push('[Output budget reached; use message_id or before_message_id to continue.]'); break; }
+          if (chars + line.length > OUTPUT_BUDGET_CHARS) { lines.push('[Output budget reached; use message_id or before_message_id to continue.]'); break; }
           lines.push(line); chars += line.length + 1;
         }
         return `${head}${summaryLine}\n${lines.join('\n')}`;

@@ -94,3 +94,26 @@ export function composePastes(text: string, pastes: string[]): string {
   })
   return [text, ...blocks].filter(Boolean).join('\n\n')
 }
+
+/** 白板右键「发给 Tangu」挂上的引用(形状见 amadeus/blocks/excalidraw/boardSendToTangu.ts 的 boardSelectionQuote):
+ *  首行 `[[<白板路径>]]`、第二行 `region {…}`,之后每个元素一行 `- type id…`,其余 id 收在 `ids [...]`。
+ *  引用卡标题据此显示「白板名 · N 个元素」,原文(模型读的那份)不动。认不出 → null。 */
+export function boardQuoteSummary(text: string): { path: string; name: string; count: number } | null {
+  const lines = text.split('\n')
+  const path = /^\[\[([^\]\n]+\.excalidraw(?:\.md)?)\]\]$/i.exec(lines[0]?.trim() ?? '')?.[1]
+  if (!path || !/^region \{/.test(lines[1] ?? '')) return null
+  let count = 0
+  for (const line of lines.slice(2)) {
+    if (line.startsWith('- ')) count++
+    else if (line.startsWith('ids [')) {
+      try {
+        const ids = JSON.parse(line.slice(4)) as unknown
+        if (Array.isArray(ids)) count += ids.length
+      } catch {
+        /* a cut-off list: count what the lines say */
+      }
+    }
+  }
+  const name = (path.split('/').pop() || path).replace(/\.excalidraw(\.md)?$/i, '')
+  return { path, name, count }
+}

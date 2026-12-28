@@ -1,3 +1,5 @@
+import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { assertAccountWrite } from './accountStorage.js';
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -34,7 +36,7 @@ export async function findDelegate(handle: string, parent: Pick<ToolContext, 'se
   const cfg = typeof row.agent_config === 'string' ? JSON.parse(row.agent_config) : row.agent_config;
   return {
     id: String(row.id), title: String(row.title || ''), agentSlug: cfg?.delegateAgentSlug, instructions: cfg?.delegateInstructions,
-    grants: Array.isArray(cfg?.subAgentGrants) ? cfg.subAgentGrants : [], engineId: cfg?.engineId,
+    grants: !isMultiAccount() && Array.isArray(cfg?.subAgentGrants) ? cfg.subAgentGrants : [], engineId: cfg?.engineId,
   };
 }
 
@@ -48,20 +50,35 @@ export async function createDelegateTranscript(id: string, parent: ToolContext, 
     delegatedFrom: parent.sessionId,
     delegatedBy: parent.agentSlug,
   };
+  if (isMultiAccount()) {
+    // The fully assembled task includes caller context and any forked parent history.
+    await assertAccountWrite(requireAccountId('delegate'), Buffer.byteLength(JSON.stringify([id, title, modelId, agentConfig, task])));
+  }
   await query('INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, agent_config) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [id, parent.userId, parent.appId, title, modelId, 'delegate', parent.sessionId, JSON.stringify(agentConfig)]);
-  return openDelegateTurn(id, messageId, modelId, task, typeof config.agentSlug === 'string' ? config.agentSlug : undefined);
+  return appendTurn(id, messageId, modelId, task, typeof config.agentSlug === 'string' ? config.agentSlug : undefined);
 }
 
 /** 在子会话里记一轮(用户行 + assistant 行)。续用时子会话已在,只走这里;messageId 每轮一枚。 */
 export async function openDelegateTurn(id: string, messageId: string, modelId: string, task: string, agentSlug?: string) {
+  if (isMultiAccount()) await assertAccountWrite(requireAccountId('resume delegate'), Buffer.byteLength(JSON.stringify([id, messageId, modelId, task, agentSlug])));
+  return appendTurn(id, messageId, modelId, task, agentSlug);
+}
+
+async function appendTurn(id: string, messageId: string, modelId: string, task: string, agentSlug?: string) {
   const userMessageId = uuidv4();
   await deps().state.insertUserMessage({ id: userMessageId, sessionId: id, modelId, content: task, attachments: null });
   const message = { messageId, sessionId: id, modelId, content: '', reasoning: '', toolCalls: [] as any[], toolResults: [] as any[], agentSlug, origin: undefined as string | undefined };
   let chain = Promise.resolve();
+  let savedBytes = 0;
   const save = () => {
     const snapshot = { ...message, toolCalls: [...message.toolCalls], toolResults: [...message.toolResults] };
-    chain = chain.then(() => deps().state.finalizeAssistantMessage(snapshot));
+    chain = chain.then(async () => {
+      const size = isMultiAccount() ? Buffer.byteLength(JSON.stringify(snapshot)) : 0;
+      if (size > savedBytes) await assertAccountWrite(requireAccountId('delegate output'), size - savedBytes);
+      await deps().state.finalizeAssistantMessage(snapshot);
+      savedBytes = size;
+    });
     return chain;
   };
   await save();

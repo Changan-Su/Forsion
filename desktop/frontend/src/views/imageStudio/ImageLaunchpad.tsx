@@ -3,7 +3,7 @@ import { FolderOpen, Image as ImageIcon, Images, Plus, Search, SearchX } from 'l
 import { useI18n } from '../../i18n'
 import { EmptyState } from '../../components/EmptyState'
 import { formatListTime } from '../../format/time'
-import { useImageStudio } from '../../stores/imageStudioStore'
+import { restoreStudioProject, useImageStudio } from '../../stores/imageStudioStore'
 import { ImageThumbnail } from './LayerPreview'
 import { importProject } from './files'
 import { boardItems, coverImages, imageSize, type ImageBoard } from './model'
@@ -16,7 +16,7 @@ const COVER_GAP = 0.05 // 两张图之间留框宽的 5%(与 .ims-cover-in 的 g
 
 /** 封面:画布上最靠左的两张可见图,等高并排,整体等比缩进 4:3 的框(百分比宽 + aspect-ratio,不量 DOM)。
  *  ponytail: 直接画原图;项目多、图又大时首屏解码会慢 —— 到那时在保存时另存一张缩略图。 */
-function BoardCover({ board }: { board: ImageBoard }) {
+export function BoardCover({ board }: { board: ImageBoard }) {
   const images = coverImages(board, 2)
   if (!images.length) return <span className="ims-cover is-empty"><span className="ims-cover-in"><Images size={22} strokeWidth={1.4} /></span></span>
   const ratios = images.map(image => { const size = imageSize(image); return size.w / size.h })
@@ -37,9 +37,7 @@ export function ImageLaunchpad() {
   const restore = async (file: File) => {
     setBusy(true); setError('')
     try {
-      const imported = await importProject(file)
-      const id = useImageStudio.getState().create(imported.name)
-      useImageStudio.getState().update(id, board => ({ ...imported, id: board.id }))
+      await restoreStudioProject(() => importProject(file))
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
   return <div className="csl-launchpad ims-launch"><div className="csl-inner"><main className="csl-catalog">

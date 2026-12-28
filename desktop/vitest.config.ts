@@ -16,7 +16,11 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // 缺省的 5 秒 / 10 秒在 CI 上不够:不少用例要真写盘几十次,每次都 fsync,共用机器的磁盘一卡就超时。
+    // 真卡死的用例照样会红,只是晚一点;要验快慢的用例自己写断言。
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     setupFiles: ['frontend/src/testSetup.ts'], // 语言钉成 zh,见文件内注释
-    include: ['frontend/src/**/*.test.ts', 'electron/**/*.test.ts', 'shared/**/*.test.ts', 'products/**/*.test.ts', '../lcl/engine/**/*.test.ts', '../lcl/spaces/**/*.test.ts'],
+    include: ['frontend/src/**/*.test.{ts,tsx}', 'electron/**/*.test.ts', 'shared/**/*.test.ts', 'products/**/*.test.ts', '../lcl/engine/**/*.test.ts', '../lcl/spaces/**/*.test.ts'],
   },
 })

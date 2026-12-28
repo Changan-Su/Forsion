@@ -1,3 +1,4 @@
+import { subscribePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { useChildChat } from './childChatStore'
 import { PRODUCT } from '../product'
 /**
@@ -18,17 +19,17 @@ import { isHomeSession } from '../types'
 import * as api from '../services/backendService'
 import { accountStorageId, clearSessionBindings, connectionKey, focusName, focusRef, focusTarget, homeTarget, installEngineHost, knownTargets, nameOfRef, notifyAccountStorageChanged, refForSession, refreshDesktopRelay, restoreFocus, restoreSessionBindings, sameRef, setFocusTarget, targetForSession, targetKeyOf, HOME_REF, type TargetKey, type TargetRef } from '../services/engine/targets'
 import { healthOf, isRecoverable, isTerminal, noteHealth, probeTarget, resetHealth, useTargetHealth, waitReady } from '../services/engine/health'
-import { catalogFor, ensureCatalog, forgetCatalog, rememberCatalog } from '../services/engine/catalog'
+import { catalogFor, ensureCatalog, forgetCatalog, homeModelsRevision, invalidateHomeModels, rememberCatalog } from '../services/engine/catalog'
 import { unitHostProfile } from '../services/engine/hostFs'
 import '../services/engine/messages'
 import { testConnection } from '../services/agentRunService'
+import { probeTodoAdd } from '../services/todoAdd'
 import { currentPlatform } from '../services/platform'
 import { recordUiAction } from '../diag'
 import { getClientSurface, notifyClientSurfaces } from '../services/clientSurfaces'
 import { windowKind } from '../windowKind'
 import type { SettingsTarget as SettingsTab } from '../components/SettingsModal'
 import { ONBOARDING_DISMISS_KEY, ONBOARDING_VERSION_KEY } from '../components/OnboardingWizard'
-import { needsFullGuide } from '../components/onboardingFlow'
 import { phoneGuide, phoneGuidePlan, readPhoneGuideKeys } from '../components/onboarding/phoneGuide'
 import { act } from '../activity/log'
 import { notifyApp } from './notificationStore'
@@ -38,6 +39,7 @@ import { agentWriteKnown, noteAgentWriteEnd, noteAgentWriteLive, noteAgentWriteS
 import { registerMessages, translate } from '../i18n'
 import type { TanguSliceDeps, TanguState, createTanguSlice } from '@tangu/ui/tangu/store/tanguSlice'
 import { resetAccountQuotaScope } from '../services/accountQuota'
+import { onAccountWillChange } from '../services/accountTransition'
 import { provideInternalStore } from '../amadeus/plugins/internalsStores'
 
 registerMessages({
@@ -148,6 +150,9 @@ const connectKey = (c: { backendUrl: string; token: string }): string =>
 let lastEngineResyncAt = 0 // 凭据不同步时的引擎重启节流:401 持续不断也不许变成重启风暴
 // 本窗口是否已经连上过一次:connect 的「没选会话就兜底选第一条」只在冷启动那一次做。
 let connectedOnce = false
+// 首次连上之前,用户已经在空白新对话里打过字:那一次兜底不选会话,免得输入框在打字途中换成别的会话。只看有没有打字,不看草稿里有没有旧内容。
+let typedWhileStarting = false
+export function noteTypedWhileStarting(): void { typedWhileStarting = true }
 
 type ConnState = 'idle' | 'ok' | 'err'
 
@@ -174,11 +179,15 @@ export interface HostState {
   homeDir: string | undefined
   defaultWsDir: string
   modelsResp: ModelsResponse | null
+  /** 焦点目录这次请求失败了(modelsResp 为 null 时区分「还没到」和「没读到」;读失败 ≠ 空)。 */
+  modelsFailed: boolean
   /** 委托管理员:那台设备给远端定的审批档上限(引擎在 Agent 名册回包里带;镜像自 services/delegatedAdmin 的记录)。
    *  放进 app store 是给 Tangu 界面读的(它不直接引宿主模块);别的来路恒为 undefined。 */
   delegatedApprovalCap?: 'readonly' | 'auto-edit' | 'full-auto' | null
   skillsList: SkillInfo[] | null
   authInfo: AuthStatusInfo | null
+  /** 这一轮连接已经问过身份(问到、被拒、没有账号桥、委托管理员不问都算)。authInfo 为 null 且它为 true = 问不到,按未登录处理。 */
+  authAsked: boolean
   engines: Array<{ id: string; name: string; available?: boolean; status?: 'available' | 'needs-signin' | 'not-installed'; defaultModel?: string }>
   engineCaps: Record<string, { models: Array<{ id: string; name: string; description?: string }>; commands: Array<{ name: string; description: string; hint?: string }> }>
   specialEnabled: { historian: boolean; muse: boolean }
@@ -195,7 +204,7 @@ export interface HostState {
   achievementsOpen: boolean
   onboarding: boolean
   /** 这次引导是版本更新后弹的短引导(只在开机的版本检查里置上;手动重开、首启都是完整引导)。 */
-  onboardingUpdate: boolean
+  onboardingUpdate: boolean | 'replay'
   updateAvailable: { version?: string } | null
   updateDismissed: boolean
 
@@ -305,18 +314,27 @@ export function activeChatModelId(
   return s.activeSession?.model_id || defaultModelOf(s) || s.modelsResp?.defaultModelId || ''
 }
 
-/** 重读主进程折算好的配置,刷新本地缓存(agent 改了 config.json 之后)。cfg 只动「设置里的值」那三项,连接信息不碰。
+/** 重读主进程折算好的配置,刷新本地缓存(agent 改了 config.json 之后)。只有桌面设置入口能修改生图模型。连接信息不碰。
  *  只认最后发起的那次读取:连改两次时两次读取的先后回来的顺序不保证,先发的那份(旧值)晚到就会把新值盖回去。 */
 let desktopConfigReloadSeq = 0
-export function reloadDesktopConfig(): void {
+// Agent 事件可能抢在桌面重读返回前发起下一次读取。由同账号最后一次成功的读取完成生图同步。
+let pendingImageReload: number | undefined
+export function reloadDesktopConfig(source: 'agent' | 'desktop' = 'agent'): void {
   const generation = authGeneration
+  if (source === 'desktop') pendingImageReload = generation
   const seq = ++desktopConfigReloadSeq
   void window.tangu?.getConfig?.().then((c) => {
     if (generation !== authGeneration) return // 期间换了号:那份配置是上个账号的
     if (seq !== desktopConfigReloadSeq) return // 后面又发起了一次读取:以那次为准
+    const restoringModels = source === 'desktop' && window.tangu?.modelConfigOnly
+    if (restoringModels && c.token !== useApp.getState().cfg.token) return
+    const syncImage = pendingImageReload === generation && typeof c.imageModelId === 'string'
+    if (syncImage) pendingImageReload = undefined
     useApp.setState((s) => ({
-      desktopConfig: c, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
-      cfg: { ...s.cfg, modelId: c.modelId, visionModelId: c.visionModelId, visionMode: c.visionMode },
+      // 网页补读的配置没有本页记住的思考档等选项。
+      desktopConfig: restoringModels ? { ...s.desktopConfig, ...c } : c,
+      homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
+      cfg: { ...s.cfg, modelId: c.modelId, ...(syncImage ? { imageModelId: c.imageModelId } : {}), visionModelId: c.visionModelId, visionMode: c.visionMode },
     }))
   }).catch(() => { /* 读不到就保留本地:关设置 / 下次启动都会再读 */ })
 }
@@ -363,6 +381,10 @@ export function installTanguSlice(mod: TanguSliceModule): void {
     agentWriteKnown,
   }
   useApp.setState(mod.create(useApp.setState, useApp.getState, deps))
+  // 与本窗的 Tangu store 同寿命。插件启停后,已打开的会话也要更新模式名称和可用性。
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.tangu?.mobile && !window.tangu?.unitPage) {
+    subscribePluginRuntimeChanged(() => { void useApp.getState().refreshPluginModes?.() })
+  }
 }
 
 /** openFeedback 等账号查询时的请求号:新的一次打开 / 关闭都会让在途的那次作废。 */
@@ -388,8 +410,10 @@ export const useApp = create<AppState>((set, get) => ({
   homeDir: undefined,
   defaultWsDir: '',
   modelsResp: null,
+  modelsFailed: false,
   skillsList: null,
   authInfo: null,
+  authAsked: false,
   engines: [],
   engineCaps: {},
   specialEnabled: { historian: false, muse: false },
@@ -463,13 +487,18 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     lastOkConnectKey = connectKey(c)
+    const modelsRevision = homeModelsRevision
+    const latestModels = () => latest() && (target.key !== 'home' || modelsRevision === homeModelsRevision)
+    if (target.via === 'cloud' && !isDelegatedAdmin()) void probeTodoAdd()
     // 委托管理员只管 Agent:会话 / 项目 / 外部引擎 / 后台 Agent 配置 / 团队都在那台设备的白名单外 —— 不发,只拉 Agent 管理要的三份目录。
     if (isDelegatedAdmin()) {
       connectedOnce = true
       const key = focusKey()
-      void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null }) })
+      void api.listModels(target).then((m) => { if (latestModels()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latestModels()) set({ modelsResp: null, modelsFailed: true }) })
       void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
       get().refreshAgents()
+      // 委托管理员不取 authStatus:身份就此问完,主页按未登录照常读
+      set({ authAsked: true })
       return
     }
     try {
@@ -479,8 +508,9 @@ export const useApp = create<AppState>((set, get) => ({
       // ⚠️ activeId 为 null 往往是**故意**的空白新对话(用户点了「新对话」/ 按 Space 分账给这个 Space 的
       //    起手,见 bootstrapEngine 的 planSpaceSwitch 订阅)。兜底选第一条只在本窗口首次连上时做 ——
       //    否则后端重启 / 登录变化 / 手动重连触发的 connect 会把这份空白顶成别的会话。
-      if (cur || !connectedOnce) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
+      if (cur || (!connectedOnce && !typedWhileStarting)) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
       connectedOnce = true
+      typedWhileStarting = false
     } catch (e: any) {
       get().toast(t('app.sessionListLoadFail', { e: e?.message || e }), true)
     }
@@ -488,7 +518,7 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshCloudProjects(c)
     // 后续三条列表也只认最新代:老 token 的 401 会把 modelsResp/skillsList 置空,盖掉新 token 刚拉到的
     const key = focusKey()
-    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null }) })
+    void api.listModels(target).then((m) => { if (latestModels()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latestModels()) set({ modelsResp: null, modelsFailed: true }) })
     void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
     // 外部引擎(ACP)远端 deny-remote:unit 焦点不问(targetCaps.externalEngines = false)
     if (onUnit) set({ engines: [] })
@@ -496,7 +526,17 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshSpecialEnabled(c)
     get().refreshAgents()
     void get().refreshTeams()
-    void window.tangu?.authStatus?.().then((a) => { if (latest()) set({ authInfo: a }) }).catch(() => { if (latest()) set({ authInfo: null }) })
+    // 没装 Extend 就没有账号桥:身份问不到,当作问完了
+    if (!window.tangu?.authStatus) set({ authAsked: true })
+    void window.tangu?.authStatus?.().then((a) => {
+      if (!latest()) return
+      const before = get().authInfo
+      set({ authInfo: a, authAsked: true })
+      // A fast roster may have arrived before the identity needed to load
+      // the optional Muse portrait. Re-evaluate only that legacy case.
+      if ((!before || before.accountId !== a.accountId || before.loggedIn !== a.loggedIn) &&
+        get().agentDefs.some(agent => agent.legacyMusePortrait)) get().refreshAgents()
+    }).catch(() => { if (latest()) set({ authInfo: null, authAsked: true }) })
   },
 
   refreshSpecialEnabled: async (c) => {
@@ -550,7 +590,22 @@ export const useApp = create<AppState>((set, get) => ({
         })()
       }, BOOT_RETRY_MS)
     }
-    window.tangu?.onConfigChanged?.(() => reloadDesktopConfig())
+    window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
+    window.tangu?.onProvidersReloaded?.(() => {
+      if (!get().cfg.token) return
+      const revision = invalidateHomeModels()
+      const account = authGeneration
+      const connection = connectionKey(get().cfg)
+      const current = () => revision === homeModelsRevision && account === authGeneration &&
+        connection === connectionKey(get().cfg)
+      void api.listModels(homeTarget()).then(models => {
+        if (!current()) return
+        rememberCatalog('home', { models })
+        if (focusKey() === 'home') set({ modelsResp: models, modelsFailed: false })
+      }).catch(() => {
+        if (current() && focusKey() === 'home') set({ modelsFailed: true })
+      })
+    })
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
     window.tangu?.onBackendStatus?.((st) => {
@@ -580,6 +635,7 @@ export const useApp = create<AppState>((set, get) => ({
       // 生图模型也得回灌:run 透传的是 cfg.imageModelId,不回灌就是「设置里选了、重启后设置页空着、
       // 发出去还是 ''」—— 设置页那一行看着存上了其实没有(移动端尤其:云端没有本机 config.json 兜底)。
       imageModelId: stored?.imageModelId ?? prev.imageModelId,
+      ...(window.tangu?.modelConfigOnly ? { visionModelId: stored?.visionModelId } : {}),
     }
     set({ cfg: merged, cfgLoaded: true })
     // P1-K6 S2:恢复上次的焦点(只有手机 / 网页版可能是「我的电脑」;桌面 / 设备页恒 home)。首次 connect 本来就按焦点连。
@@ -591,6 +647,8 @@ export const useApp = create<AppState>((set, get) => ({
     void refreshDesktopRelay().then((changed) => { if (changed) restoreSessionBindings() })
     if (stored?.mode === 'managed') {
       if (stored.backendState?.state === 'ready') void get().connect(merged)
+      // 已经判了起不来(重载窗口 / 之后新开的窗口):不会再有广播来纠正,写成「启动中」就永远停在那里
+      else if (stored.backendState?.state === 'crashed') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited') })
       else if (get().connState !== 'ok') set({ connState: 'idle', connMessage: t('app.managedBackendStarting') })
       armRetry(0)
     } else if (merged.token) {
@@ -601,7 +659,8 @@ export const useApp = create<AppState>((set, get) => ({
     // 见 backendManager.getToken),会把新用户误判为已配置。真实凭证只看 authStatus.loggedIn(读 auth.json,
     // 不含本地回退)+ 直连 provider。
     // 带文件地址进来的人是来看那一页的(邀请链接同意后也走这里):这次不盖住它,下次正常打开再引导。
-    const guideAllowed = PRODUCT.onboarding !== false && !(window as { __FORSION_OPEN_TARGET__?: boolean }).__FORSION_OPEN_TARGET__
+    // 组织的 Unit 是自动建好的,登录和引擎都配好了:不引导,升级后的「更新了什么」也只在个人那边看。
+    const guideAllowed = PRODUCT.onboarding !== false && window.tangu?.orgUnit !== true && !(window as { __FORSION_OPEN_TARGET__?: boolean }).__FORSION_OPEN_TARGET__
     if (guideAllowed && stored && window.tangu?.envCheck) {
       try {
         if (!localStorage.getItem(ONBOARDING_DISMISS_KEY)) {
@@ -635,18 +694,22 @@ export const useApp = create<AppState>((set, get) => ({
     if (guideAllowed) void window.tangu?.appVersion?.().then((ver) => {
       if (!ver) return
       let seen: string | null = null
-      try { seen = localStorage.getItem(ONBOARDING_VERSION_KEY) } catch { seen = null }
+      try { seen = localStorage.getItem(ONBOARDING_VERSION_KEY) } catch { return }
       if (seen === ver) return
       // 走完 / 跳过过引导的人只看「更新了什么」+ 这一版新增的步骤(OnboardingWizard 的 updateMode);没走过的照常走完整引导。
       let dismissed = false
-      try { dismissed = !!localStorage.getItem(ONBOARDING_DISMISS_KEY) } catch { dismissed = false }
-      // 11-05 用户定:上次看引导早于 2.13.8(或没记录)的老用户,新引导完整走一遍(第一屏写「欢迎回来」);之后才按更新内容。
-      set({ onboarding: true, onboardingUpdate: dismissed && !needsFullGuide(seen) })
+      try { dismissed = !!localStorage.getItem(ONBOARDING_DISMISS_KEY) } catch { return }
+      // 已走过的桌面用户只看升级内容，即使旧版本没有记录版本号。
+      set({ onboarding: true, onboardingUpdate: dismissed })
     }).catch(() => {})
     // 登录态变化(含 CLI tangu login 等外部来源,主进程 auth.json watcher 广播)→ 刷新 authInfo。
     // managed 后端的重连由上面 onBackendStatus 的 ready 分支承接(登录变化会触发后端带新 token 重启)。
-    window.tangu?.onAuthChanged?.(() => {
+    onAccountWillChange(() => resetAccountQuotaScope(true))
+    window.tangu?.onAuthChanged?.((event) => {
+      const resetFeedback = event?.committed !== false
+      if (resetFeedback) feedbackAsk++
       const generation = ++authGeneration
+      if (get().desktopMode === 'managed') invalidateHomeModels()
       ++connectGen
       connectionGenerations.clear()
       connectInflight = null
@@ -657,13 +720,13 @@ export const useApp = create<AppState>((set, get) => ({
       const managed = get().desktopMode === 'managed'
       if (!managed) useChildChat.setState({ selected: {}, sessions: {} })
       set((s) => ({
-        authInfo: null, modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
+        authInfo: null, authAsked: !window.tangu?.authStatus, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, modelsFailed: false, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
         connState: 'idle', connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
         ...(!managed ? {
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
           historyLoading: {}, deskBySession: {}, unread: new Set<string>(),
           // 下面 abort 的订阅静默退出、不走 endRun:不清就永远「运行中」(防休眠跟着卡住不放)
-          runningBySession: {},
+          runningBySession: {}, runControlBySession: {}, stoppingBySession: {}, uiRunCheckBySession: {},
         } : {}),
       }))
       if (!managed) {
@@ -671,7 +734,7 @@ export const useApp = create<AppState>((set, get) => ({
         // 上面 abort 的 run 都不走 endRun → 能力面收不到 onRunEnd,由这里统一通知重置(移动端登出即走此路)。
         notifyClientSurfaces('reset')
       }
-      void window.tangu?.authStatus?.().then((a) => { if (generation === authGeneration) set({ authInfo: a }) }).catch(() => {})
+      void window.tangu?.authStatus?.().then((a) => { if (generation === authGeneration) set({ authInfo: a, authAsked: true }) }).catch(() => { if (generation === authGeneration) set({ authAsked: true }) })
       // P1-K6 S2:焦点按账号落盘 —— 换了号就读新账号的那份(没有 = home);绑定表 / 健康 / 目录缓存都是上个账号的
       const resetEngineScope = (): void => {
         clearSessionBindings()
@@ -706,6 +769,7 @@ export const useApp = create<AppState>((set, get) => ({
             archivedSessions: s.archivedSessions.filter((x) => !remote.has(x.id)),
             activeId: s.activeId && remote.has(s.activeId) ? null : s.activeId,
             messagesBySession: keep(s.messagesBySession), configBySession: keep(s.configBySession), runningBySession: keep(s.runningBySession),
+            uiRunCheckBySession: keep(s.uiRunCheckBySession),
           }))
           // 焦点原来停在别的电脑上:目录是那台的,回到这台电脑重连一次(引擎若正在带新令牌重启,下面的 ready 广播会再连)。
           if (wasRemote) void window.tangu?.backendStatus?.().then((status) => {
@@ -717,7 +781,10 @@ export const useApp = create<AppState>((set, get) => ({
         }).catch(() => {})
       } else void relay.then(() => window.tangu?.getConfig?.()).then((c) => {
         if (!c || generation !== authGeneration) return
-        const effective = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId }
+        const effective = {
+          backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId,
+          ...(window.tangu?.modelConfigOnly ? { visionModelId: c.visionModelId } : {}),
+        }
         set({ desktopConfig: c, cfg: effective })
         resetEngineScope()
         if (effective.token) void get().connect(effective)
@@ -869,9 +936,9 @@ export const useApp = create<AppState>((set, get) => ({
     if (description) set({ feedbackDraft: description })
     // 会话在调用这一刻就记下:下面可能要等一次账号查询,等完再读就可能是用户切过去的另一条(诊断附件会挂错会话)
     const opener = openerSession(get())
-    const show = (): void => {
+    const show = (accountId?: string | null): void => {
       if (window.tangu?.openFloatingPanel) {
-        void window.tangu.openFloatingPanel({ id: 'feedback', title: get().tr('feedback.title'), builtin: 'feedback', params: { description: description ?? get().feedbackDraft, ...opener } })
+        void window.tangu.openFloatingPanel({ id: 'feedback', title: get().tr('feedback.title'), builtin: 'feedback', params: { description: description ?? get().feedbackDraft, ...opener, ...(accountId ? { accountId } : {}) } })
       } else set({ feedbackOpen: true })
     }
     const refuse = (): void => {
@@ -880,7 +947,7 @@ export const useApp = create<AppState>((set, get) => ({
     }
     const info = get().authInfo
     const ticket = ++feedbackAsk
-    if (info?.loggedIn) { show(); return true }
+    if (info?.loggedIn) { show(info.accountId); return true }
     // authInfo 是连上引擎之后才读进来的。引擎没连上时它是 null(= 不知道,不是没登录):网页 / 手机的引擎在远端,
     // 连不上恰恰是最需要反馈的时候 → 现问一次账号再定。描述已经存进 feedbackDraft,没登录也不丢。
     const ask = info === null ? window.tangu?.authStatus : undefined
@@ -888,7 +955,7 @@ export const useApp = create<AppState>((set, get) => ({
       // 等的这段里作废的请求不再动界面:又点了一次、反馈被关掉(含通道被撤)、或切了会话(内嵌表单挂的是打开那一刻的当前会话)
       const at = get().activeId
       const live = (): boolean => ticket === feedbackAsk && get().activeId === at
-      void ask().then((a) => { if (!live()) return; if (a?.loggedIn) show(); else refuse() }).catch(() => { if (live()) refuse() })
+      void ask().then((a) => { if (!live()) return; if (a?.loggedIn) show(a.accountId); else refuse() }).catch(() => { if (live()) refuse() })
       return true
     }
     refuse()
@@ -1005,7 +1072,7 @@ async function refocusEngine(next: TargetRef, prev: TargetRef): Promise<void> {
   Object.values(st.teamAvatars).forEach(revoke)
   useApp.setState({
     activeId: null,
-    modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, defaultAgentSlug: 'xyra', engines: [], engineCaps: {},
+    modelsResp: null, modelsFailed: false, skillsList: null, agentDefs: [], agentAvatars: {}, defaultAgentSlug: 'xyra', engines: [], engineCaps: {},
     teams: [], teamAvatars: {}, cloudProjects: [],
     specialEnabled: { historian: false, muse: false },
     newChatModel: null, newChatWs: null,

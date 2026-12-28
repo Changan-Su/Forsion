@@ -69,6 +69,19 @@ export function useProcessPolling(): void {
   }, [])
 }
 
+/** Agent 起 / 停后台进程的工具。 */
+const PROC_TOOLS = new Set(['run_background', 'kill_process'])
+type FeedMessage = { toolEvents?: ReadonlyArray<{ name: string; done?: boolean }> }
+
+/** 后台进程的数据源:登记轮询(全局一份、按挂载计数,多处挂不会多发请求),Agent 起 / 停后台进程(工具结果回来)
+ *  就立刻刷一次、不等下一轮。卡片栈(TaskSummary)和输入卡上方的后台胶囊(BgStrip)都挂它:概览不在场
+ *  (非主人那格、mini、分离窗、概览标签被关)时胶囊照样有新数据。并发的刷新由 refreshProcesses 合成一次。 */
+export function useProcessFeed(messages: readonly FeedMessage[]): void {
+  useProcessPolling()
+  const done = useMemo(() => messages.reduce((n, m) => n + (m.toolEvents || []).filter((e) => e.done && PROC_TOOLS.has(e.name)).length, 0), [messages])
+  useEffect(() => { if (done) void refreshProcesses() }, [done])
+}
+
 const NONE: EngineProcess[] = []
 /** 一条会话的进程:在跑的在前(服务排最前),结束的按结束时间新的在前。 */
 export function useSessionProcesses(sessionId: string | null | undefined): EngineProcess[] {

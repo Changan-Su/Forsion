@@ -1,0 +1,117 @@
+name: publish-luoshu
+
+# 小洛书的 npm 热更新包(@forsion/luoshu)。安装包里那份从本仓 extensions/forsion-luoshu 拷进去;
+# 已装的桌面由内置插件更新器(desktop/electron/builtinUpdates.ts)后台查 npm,新版暂存、下次启动换上。
+#
+# 触发:推送 luoshu-v<版本> tag。门禁(机器判定,不满足就不发 —— npm 版本号用掉就收不回来):
+#   - tag 版本 = package.json = manifest.json = tangu-plugins/luoshu/tangu-plugin.json;
+#   - tag 指的提交已在 main 上(已经过 PR 检查);
+#   - 打出来的包只含 package.json files 白名单里的文件。
+# 用到新宿主接口的版本要抬 manifest 的 minAppVersion:更新器对宿主太旧的新版不暂存,等桌面升级。
+#
+# 首发:npm 规定包先存在才能登记自动发布。包还不存在时本 workflow 只打包、核对、上传 Artifact(luoshu-npm)并报 warning:
+#   1. 下载这次 CI 打好的 tgz,手动 `npm publish forsion-luoshu-<版本>.tgz --access public`(别在本地重新打包);
+#      在对应 tag 的仓库根目录执行 cd extensions/forsion-luoshu && node ../../.release/sync-mirror.mjs;
+#   2. npmjs.com → @forsion/luoshu → Trusted Publisher:仓库 Changan-Su/Forsion、workflow publish-luoshu.yml,
+#      权限勾上直接发布(npm publish,不只是 stage),登记后两天内要有一次成功发布,否则要重登;
+#   3. 下一个版本推 tag 时由这里发出,那次就验证了 OIDC。
+# 发布权限 = 能推 luoshu-v* tag 的人(同 publish-engine.yml);要收紧就在仓库设置里保护 luoshu-v* tag。
+
+on:
+  push:
+    tags:
+      - 'luoshu-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    outputs:
+      available: ${{ steps.publish.outputs.available }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing(OIDC)
+    defaults:
+      run:
+        working-directory: extensions/forsion-luoshu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # 门禁要核 tag 提交在 main 上
+      # ⚠️ 这里刻意不设 registry-url:setup-node 会往 .npmrc 写占位令牌,npm 见到「已配令牌」就不走 OIDC(同 check-unit.yml)。
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.1 # trusted publishing 要 npm ≥ 11.5.1 + Node ≥ 22.14
+
+      - name: Release gate
+        run: |
+          version="${GITHUB_REF_NAME#luoshu-v}"
+          node -e '
+            const fs = require("fs"); const want = process.argv[1]
+            const read = (f) => JSON.parse(fs.readFileSync(f, "utf8")).version
+            const got = { "package.json": read("package.json"), "manifest.json": read("manifest.json"), "tangu-plugin.json": read("tangu-plugins/luoshu/tangu-plugin.json") }
+            if (!/^\d+\.\d+\.\d+$/.test(want)) { console.error(`::error::${want} is not a release version`); process.exit(1) }
+            for (const [f, v] of Object.entries(got)) if (v !== want) { console.error(`::error::${f} is ${v}, tag is ${want}`); process.exit(1) }
+          ' -- "$version"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main. Merge the change first, then tag the merged commit."
+            exit 1
+          fi
+          for f in tangu-plugins/luoshu/index.mjs tangu-plugins/luoshu/store.mjs main.js; do node --check "$f"; done
+
+      - name: Test registry verification
+        run: node --test ../../.release/sync-mirror.test.mjs
+
+      - name: Pack
+        run: |
+          set -euo pipefail
+          npm pack
+          tar -tzf forsion-luoshu-*.tgz > files.txt
+          unexpected=$(grep -v -E '^package/(package\.json|LICENSE|manifest\.json|main\.js|spaces/.+|tangu-plugins/.+)$' files.txt || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected files in the package: $unexpected"
+            exit 1
+          fi
+          # 界面和引擎两半都要在(桌面更新器也核,这里先拦住半截包)
+          for f in package.json LICENSE manifest.json main.js spaces/luoshu/space.json tangu-plugins/luoshu/tangu-plugin.json tangu-plugins/luoshu/index.mjs tangu-plugins/luoshu/store.mjs; do
+            grep -qx "package/$f" files.txt || { echo "::error::Missing $f in the package"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: luoshu-npm
+          path: extensions/forsion-luoshu/forsion-luoshu-*.tgz
+          if-no-files-found: error
+
+      - name: Publish to npm
+        id: publish
+        run: |
+          version="${GITHUB_REF_NAME#luoshu-v}"
+          if npm view @forsion/luoshu name 2>&1 | grep -q E404; then
+            echo "::warning::@forsion/luoshu is not on npm yet. Publish the luoshu-npm artifact once by hand, then register publish-luoshu.yml as its trusted publisher (see the header of this workflow)."
+            exit 0
+          elif [ -n "$(npm view "@forsion/luoshu@$version" version 2>/dev/null)" ]; then
+            echo "::notice::@forsion/luoshu@$version is already on npm; nothing to publish."
+          else
+            npm publish ./forsion-luoshu-*.tgz --access public
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+  verify-mirror:
+    needs: publish
+    if: needs.publish.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+      - name: Sync and verify npmmirror
+        working-directory: extensions/forsion-luoshu
+        run: node ../../.release/sync-mirror.mjs

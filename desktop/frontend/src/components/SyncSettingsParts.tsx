@@ -5,16 +5,15 @@
 import { useEffect, useState } from 'react'
 import { AlertCircle, Cloud, FileText, History, Info, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useI18n } from '../i18n'
-import { ipcErrorText } from '../ipcError'
 import { formatDateTime, formatTime } from '../format/time'
 import { useSyncRecords } from '../sync/useSyncRecords'
 import { recordSummary, failureText } from '../sync/vaultSyncText'
 import { openSyncRecords } from '../sync/SyncRecordList'
 import { bytesText } from '../sync/VaultSyncPanel'
 import { vaultSync } from '../sync/v2/client'
-import { syncErrorText } from '../sync/v2/errors'
+import { humanSyncError, syncErrorText } from '../sync/v2/errors'
 import { durationText } from '../sync/v2/cadence'
-import type { CadenceSetting, HeldRef, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
+import type { CadenceSetting, HeldRef, HumanOriginal, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import './syncSettingsMessages'
 
@@ -226,49 +225,164 @@ export function HeldReview({ bindingId, count, items, token, direction, onDone }
   )
 }
 
-/** 被换掉的那份(30 天找回):读独立的找回账;界面写明「存在这台电脑上」。 */
-export function RecoveryList({ refreshKey }: { refreshKey: number }) {
-  const { t, locale } = useI18n()
-  const [rows, setRows] = useState<RecoveryEventView[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [all, setAll] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [done, setDone] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    void vaultSync.recoveryList().then((r) => {
-      if (!alive) return
-      if (r.ok) { setRows(r.value ?? []); setError(null) } else { setRows(null); setError(r.error) }
-    })
-    return () => { alive = false }
-  }, [refreshKey])
-  const restore = async (ev: RecoveryEventView): Promise<void> => {
-    setBusy(ev.eventId)
-    const r = await vaultSync.recoveryRestore(ev.eventId)
-    setBusy(null)
-    if (r.ok) setDone(t('ssync.recoveryRestored', { path: r.value?.path ?? ev.path }))
-    else setError(r.error)
-  }
-  const shown = rows ? (all ? rows : rows.slice(0, 5)) : []
+type Message = (key: string, vars?: Record<string, unknown>) => string
+// The picker does not create the destination. Extend performs the exclusive
+// write after validating the original, the account and both root snapshots.
+export async function saveHumanOriginal(source: HumanOriginal, path: string, current: () => boolean, t: Message): Promise<string | null> {
+  if (!window.tangu?.pickNewFile) return t('vsync.code.rootsUnsupported')
+  let destination
+  try { destination = await window.tangu.pickNewFile(path.split('/').pop() ?? '') }
+  catch (e) { return t(String(e).includes('destination_exists') ? 'vsync.code.destinationExists' : 'vsync.code.invalidDestination') }
+  if (!destination || !current()) return null
+  const r = await vaultSync.humanRecovery({ ...source, action: 'saveOriginal', destination })
+  if (!r.ok) return humanSyncError(r.error, t)
+  return r.value && 'saved' in r.value && r.value.saved ? t('ssync.recovery.saved', { path: r.value.path }) : t('vsync.code.invalidDestination')
+}
+
+/** The same review list for vaults and profile files. Never authorize a
+ * batch without showing its paths, sides and any truncated count. */
+export function DeleteReview({ count, deletes, human = false, busy, onChoose }: {
+  count: number
+  deletes: { token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> } | null
+  human?: boolean
+  busy: boolean
+  onChoose: (remove: boolean, token: string) => void
+}) {
+  const { t } = useI18n()
+  const items = deletes?.items?.slice(0, 20) ?? []
   return (
-    <div className="ssync-block" data-ssync-recovery="">
-      <p className="ssync-faint ssync-block-lead">{t('ssync.recoveryDesc')}</p>
-      {error && <div className="ssync-error" role="alert">{ipcErrorText(error)}</div>}
-      {rows && !rows.length && <div className="ssync-faint ssync-empty">{t('ssync.recoveryNone')}</div>}
-      {shown.map((ev) => (
-        <div key={ev.eventId} className="ssync-rec-row" title={ev.path}>
-          <History size={13} aria-hidden="true" />
-          <span className="ssync-rec-name">{baseName(ev.path)}</span>
-          <span className="ssync-faint">{t(ev.side === 'cloud' ? 'ssync.recoverySide.cloud' : 'ssync.recoverySide.local')} · {formatDateTime(ev.at, { locale: locale === 'zh' ? 'zh' : 'en' })}</span>
-          <span className="ssync-grow" />
-          <button type="button" className="btn ghost sm" disabled={busy !== null} onClick={() => void restore(ev)}>{t('ssync.recoveryRestore')}</button>
-        </div>
-      ))}
-      {rows && rows.length > 5 && <button type="button" className="ssync-link" onClick={() => setAll((v) => !v)}>{all ? t('ssync.sum.collapse') : t('ssync.recoveryMore', { n: rows.length - 5 })}</button>}
-      {done && <div className="ssync-faint" role="status">{done}</div>}
+    <div className="ssync-note ssync-ask" data-ssync-human-deletes={human || undefined}>
+      <span>{t('ssync.review.deletes', { n: count })}</span>
+      {!!items.length && <div className="ssync-del-list" aria-label={t('ssync.review.deletesList')}>
+        {items.map(d => (
+          <div key={`${d.side}:${d.path}`} className="ssync-del-row" title={d.path}>
+            {/* side is the copy still present, which confirmation would delete. */}
+            {human
+              ? <div className="ssync-sum-dest">{t(d.side === 'cloud' ? 'ssync.human.deleteCloudCopy' : 'ssync.human.deleteLocalCopy', { path: d.path })}</div>
+              : <><span className="ssync-del-side">{t(d.side === 'cloud' ? 'ssync.review.deletesCloud' : 'ssync.review.deletesLocal')}</span><span>{d.path}</span></>}
+          </div>
+        ))}
+        {count > items.length && <div className="ssync-faint">{t('ssync.sum.more', { n: count - items.length })}</div>}
+      </div>}
+      {human && deletes?.token && !!items.length && <span>{t('ssync.human.keepExplanation')}</span>}
+      {deletes?.token && !!items.length && <div className="ssync-ask-acts">
+        <button type="button" className="btn sm" disabled={busy} onClick={() => onChoose(false, deletes.token)}>{t(human ? 'ssync.human.keep' : 'ssync.review.deletesAbandon')}</button>
+        <button type="button" className="btn danger sm" disabled={busy} onClick={() => {
+          if (!human || window.confirm(t('ssync.human.confirmDelete', { n: count }))) onChoose(true, deletes.token)
+        }}>{t(human ? 'ssync.human.delete' : 'ssync.review.deletesConfirm')}</button>
+      </div>}
     </div>
   )
 }
+
+const humanOrigins = new Set(['first-contact', 'conflict', 'use-cloud', 'merge-both', 'legacy-held'])
+type RecoveryAction = 'restore' | 'copy' | 'view' | 'saveOriginal' | 'recoverRows'
+export function RecoveryList({ refreshKey, countError, reload, isCurrentAccount }: {
+  refreshKey: string; countError?: string; reload: () => Promise<void>; isCurrentAccount: () => boolean
+}) {
+  const { t, locale } = useI18n()
+  const [rows, setRows] = useState<RecoveryEventView[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
+  const [all, setAll] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<{ id: string; path: string; text: string } | null>(null)
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null)
+  useEffect(() => {
+    if (countError) { setRows(null); setPreview(null); return }
+    let alive = true
+    void vaultSync.recoveryList().then((r) => {
+      if (!alive || !isCurrentAccount()) return
+      if (r.ok && Array.isArray(r.value)) {
+        setRows(r.value)
+        setError(null)
+        setPreview(prev => prev && r.value.some(e => e.eventId === prev.id && e.actions?.includes('view')) ? prev : null)
+      }
+      else { setRows(null); setError(r.ok ? 'recover_unreadable' : r.error) }
+    })
+    return () => { alive = false }
+  }, [refreshKey, countError, retry, isCurrentAccount])
+  const act = async (ev: RecoveryEventView, action: RecoveryAction): Promise<void> => {
+    if (busy || !isCurrentAccount()) return
+    const { eventId, path } = ev
+    if (action === 'view' && preview?.id === eventId) { setPreview(null); return }
+    if (action === 'recoverRows' && !window.confirm(t('ssync.recovery.confirmRows', { path }))) return
+    if (!isCurrentAccount()) return
+    setBusy(true)
+    setNotice(null)
+    const say = (text: string) => setNotice({ id: eventId, text })
+    try {
+      if (action === 'restore') {
+        const r = await vaultSync.recoveryRestore(eventId)
+        say(r.ok ? t('ssync.recoveryRestored', { path: r.value?.path ?? path }) : syncErrorText(r.error, t))
+      } else if (action === 'saveOriginal') {
+        const text = await saveHumanOriginal({ eventId }, path, isCurrentAccount, t)
+        if (text) say(text)
+      } else {
+        const r = await vaultSync.humanRecovery({ eventId, action: action === 'copy' ? 'view' : action })
+        if (!isCurrentAccount()) return
+        if (!r.ok) { say(humanSyncError(r.error, t)); return }
+        const v = r.value
+        if (action === 'recoverRows' && v && 'restored' in v) {
+          say(t('ssync.recovery.result', { restored: v.restored, skipped: v.skipped }))
+        } else if (v && 'text' in v && typeof v.text === 'string') {
+          if (action === 'copy') {
+            try { await navigator.clipboard.writeText(v.text); say(t('ssync.recovery.copied')) }
+            catch { say(t('ssync.recovery.copyFailed')) }
+          } else setPreview({ id: eventId, path: v.path, text: v.text })
+        } else say(t('vsync.code.recoveryUnreadable'))
+      }
+    } finally { setBusy(false) }
+  }
+  const problem = countError || error
+  const shown = !problem && rows ? (all ? rows : rows.slice(0, 5)) : []
+  return (
+    <div data-ssync-recovery="">
+      <div className="ssync-block">
+        <p className="ssync-faint ssync-block-lead">{t(!rows || rows.some(ev => ev.reason === 'legacy-held') ? 'ssync.recovery.local' : 'ssync.recoveryDesc')}</p>
+        {problem && <div className="ssync-note" role="alert">
+          <span className="ssync-error">{humanSyncError(problem, t)}</span>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => {
+            if (countError) void reload()
+            else setRetry(n => n + 1)
+          }}>{t('ssync.retry')}</button>
+        </div>}
+        {!problem && rows && !rows.length && <div className="ssync-faint ssync-empty">{t('ssync.recoveryNone')}</div>}
+      </div>
+      {shown.map(ev => {
+        const human = ev.bindingId === 'kind-human'
+        const view = preview?.id === ev.eventId ? preview : null
+        const button = (action: RecoveryAction, label: string) => (
+          <button type="button" className="btn ghost sm" disabled={busy} data-ssync-recovery-action={action} onClick={() => void act(ev, action)}>{t(label)}</button>
+        )
+        return <div key={ev.eventId} className="ssync-vault ssync-block" data-ssync-event={ev.eventId}>
+          <div className="ssync-rec-row" title={ev.path}>
+            <History size={13} aria-hidden="true" />
+            <span className="ssync-rec-name">{human ? ev.path : baseName(ev.path)}</span>
+            <span className="ssync-faint">{t(ev.side === 'cloud' ? 'ssync.recoverySide.cloud' : 'ssync.recoverySide.local')} · {formatDateTime(ev.at, { locale: locale === 'zh' ? 'zh' : 'en' })}</span>
+            <span className="ssync-grow" />
+            {!human && button('restore', 'ssync.recoveryRestore')}
+          </div>
+          {human && <div className="ssync-note">
+            {humanOrigins.has(ev.reason) && <span>{t(`ssync.recovery.${ev.reason}`)}</span>}
+            <div className="ssync-ask-acts">
+              {ev.actions?.includes('view') && <>{button('view', view ? 'ssync.recovery.close' : 'ssync.recovery.view')}{button('copy', 'ssync.recovery.copy')}</>}
+              {ev.actions?.includes('saveOriginal') && button('saveOriginal', 'ssync.recovery.save')}
+              {ev.actions?.includes('recoverRows') && button('recoverRows', 'ssync.recovery.rows')}
+            </div>
+          </div>}
+          {notice?.id === ev.eventId && <div className="ssync-note ssync-sum-dest" role="status">{notice.text}</div>}
+          {human && view && ev.actions?.includes('view') && <div className="ssync-ignore">
+            <span className="ssync-sum-dest">{view.path}</span>
+            <textarea aria-label={view.path} readOnly rows={6} value={view.text} />
+          </div>}
+        </div>
+      })}
+      {!problem && rows && rows.length > 5 && <div className="ssync-block"><button type="button" className="ssync-link" onClick={() => setAll((v) => !v)}>{all ? t('ssync.sum.collapse') : t('ssync.recoveryMore', { n: rows.length - 5 })}</button></div>}
+    </div>
+  )
+}
+
 
 /** 同步记录:最近 4 轮(所有库,带库名)+「全部记录（30 天）」。 */
 export function RecordsBlock() {

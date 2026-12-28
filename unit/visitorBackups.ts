@@ -60,6 +60,8 @@ export interface VisitorBackupsOptions {
 export interface VisitorBackups {
   /** Before a visitor's request goes to the engine: null = go on; otherwise the reply to send instead. Never throws. */
   prepare(account: string, bearer: string, signal?: AbortSignal): Promise<PrepareError | null>
+  /** Background writes must be included in the next snapshot even without an open page. */
+  changed(account: string): void
   /** Runs due backups and cold-account removals now (the timer calls it too). */
   tick(): Promise<void>
   close(): Promise<void>
@@ -421,6 +423,11 @@ export async function createVisitorBackups(options: VisitorBackupsOptions): Prom
 
   return {
     prepare,
+    changed(id) {
+      if (!ACCOUNT_ID.test(id) || acct(id).cold) return
+      acct(id).lastSeen = now()
+      onSchedule(id)
+    },
     tick,
     close: async () => {
       clearInterval(timer)

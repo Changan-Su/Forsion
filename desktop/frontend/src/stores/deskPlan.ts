@@ -18,6 +18,9 @@ export interface DeskItem {
   /** 这一格被用户钉住(11-23 方案 A):用户动过手的格子,Agent 的新东西不再进它。只写 true、不写 false;
    *  字段跟着条目走(换位时随条目一起挪)。以后格子有了归属(你的 / Agent 的)就从这里长出来,别改成全局开关。 */
   pin?: true
+  /** 这一格是会话模式的声明(surround.desk)放上来的,用户还没动过它:模式只在带这个记号的格子里换东西。
+   *  用户换内容、挪位置、取消钉住都会去掉它,之后宿主不再替他换。 */
+  by?: 'mode'
 }
 
 /** 编辑类工具:自动上台(tool_result)与流式直播(tool_stream)共用一份名单。 */
@@ -220,6 +223,7 @@ export const DESK_PERSIST_KEY = contentStorageKey('forsion.deskBySession')
 /** Human Desk 的快照(humanDeskPlan.ts 用;放这里是为了 Tangu 那侧不再多一条对 LCL 存储作用域的依赖,check:tanguboundary)。 */
 export const HUMAN_DESK_PERSIST_KEY = contentStorageKey('forsion.humanDeskBySession')
 export const DESK_PERSIST_CAP = 40
+export const LIVE_VIEW = 'plugin:tangu-computer-use:live'
 
 /** 旧版新会话草稿 Desk 的保留键;ChatView 现在只在会话开始后挂载 Desk。
  *  保留落盘过滤与组件兼容,避免旧草稿状态进入会话快照。 */
@@ -252,6 +256,8 @@ export function packDeskMap(map: Record<string, DeskSnapshot>, cap = DESK_PERSIS
       // 钉住格里的直播(两格都钉时点「正在编辑」请进来的):落盘它顶掉的那样(带钉住),别把钉住的格从快照里丢了
       const items = (s.items || []).map((it) => (it.live && it.pin && it.live.bumped ? { ...unpinned(it.live.bumped), pin: true as const } : it))
       const out: DeskSnapshot = { ...s, items: items.filter(persistable) }
+      // Since inline previews, any saved live view was explicitly requested.
+      if (out.items.some(it => it.view?.type === LIVE_VIEW)) Object.assign(out, { explicitLive: true })
       if (recent.length) out.recent = recent; else delete out.recent
       if (out.fresh?.startsWith('live:')) delete out.fresh // 直播的那颗点是瞬态,同直播格一样不落盘
       return [sid, out] as const
@@ -277,6 +283,7 @@ function unpackItem(it: any): DeskItem | null {
     ...(callId ? { tool: { callId } } : {}),
     ...(view ? { view: { type: view.type, ...(view.params && typeof view.params === 'object' && !Array.isArray(view.params) ? { params: view.params } : {}) } } : {}),
     ...(it.pin === true ? { pin: true as const } : {}),
+    ...(it.by === 'mode' ? { by: 'mode' as const } : {}),
   }
 }
 
@@ -291,12 +298,19 @@ export function unpackDeskMap(raw: string | null | undefined): Record<string, De
     const parse = (xs: unknown, cap: number): DeskItem[] =>
       (Array.isArray(xs) ? xs : []).map(unpackItem).filter((x): x is DeskItem => !!x).slice(0, cap)
     const items = parse(v.items, 2)
+    // Old automatic half-width live panes used the plugin's default title.
+    // Restore neither an obsolete stream nor its open flag. Keep named,
+    // pinned, resized and mixed presentations, as well as the recent list.
+    const [first] = items
+    const obsolete = !v.explicitLive && v.size === 'half' && !v.note && !v.userResized &&
+      items.length === 1 && !first.pin && first.view?.type === LIVE_VIEW && !first.view.params &&
+      first.key === `view:${LIVE_VIEW}@${first.at}:0` && [LIVE_VIEW, 'Controlled window', '被操控的窗口'].includes(first.name)
     const recent = parse(v.recent, DESK_RECENT_CAP).map(unpinned)
     const noteFor = Array.isArray(v.noteFor) ? v.noteFor.filter((x: unknown): x is string => typeof x === 'string') : null
     out[sid] = {
-      items,
+      items: obsolete ? [] : items,
       size: v.size === 'wide' ? 'wide' : 'half',
-      ...(v.mode === 'open' ? { mode: 'open' as const } : {}),
+      ...(!obsolete && v.mode === 'open' ? { mode: 'open' as const } : {}),
       ...(typeof v.fraction === 'number' && v.fraction > 0 && v.fraction < 1 ? { fraction: v.fraction } : {}),
       ...(v.userResized ? { userResized: true } : {}),
       ...(typeof v.note === 'string' && v.note ? { note: v.note } : {}),
@@ -346,8 +360,8 @@ export function deskIdentity(it: DeskItem): string {
 }
 const sameThing = (a: DeskItem | undefined, b: DeskItem | undefined): boolean => !!a && !!b && deskIdentity(a) === deskIdentity(b)
 function unpinned(it: DeskItem): DeskItem {
-  if (!it.pin) return it
-  const { pin: _pin, ...rest } = it
+  if (!it.pin && !it.by) return it
+  const { pin: _pin, by: _by, ...rest } = it
   return rest
 }
 const pinnedAs = (it: DeskItem, pin: boolean | undefined): DeskItem => (pin ? { ...it, pin: true } : unpinned(it))
@@ -493,6 +507,9 @@ export type DeskAction =
   | { type: 'remove'; slot: number }
   | { type: 'unpin'; slot: number }
   | { type: 'solo'; slot?: number }
+  /** 会话模式要放的东西(作品 / 分镜)。缺省只换自己那一格(带 by 的),那格没了就只进「最近放过的」。
+   *  place = 还没有自己的格子时占一格;keep = 自己那格已经在演别的就不换;show = 用户点的,一定要看得见。 */
+  | { type: 'mode'; item: DeskItem; place?: boolean; keep?: boolean; show?: boolean }
   /** 打开了 ▾:那颗点算看过了。 */
   | { type: 'seen' }
   | { type: 'clear' }
@@ -575,12 +592,12 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const cur = items[a.slot]
       if (cur?.live) return core // 直播那格写完前不换内容
       const o = items[1 - a.slot]
-      if (cur && sameThing(cur, a.item)) return cur.pin ? core : settle(core, { ...core, items: setAt(items, a.slot, { ...cur, pin: true }) })
+      if (cur && sameThing(cur, a.item)) return cur.pin && !cur.by ? core : settle(core, { ...core, items: setAt(items, a.slot, { ...unpinned(cur), pin: true }) })
       if (cur && o && !o.live && (o.key === a.item.key || sameThing(o, a.item))) {
         // 选的正在另一格 → 对调:这一格钉住,换下去的那样带着它自己的钉住状态
         const next = [...items]
-        next[a.slot] = { ...o, pin: true }
-        next[1 - a.slot] = cur
+        next[a.slot] = { ...unpinned(o), pin: true }
+        next[1 - a.slot] = cur.by ? { ...unpinned(cur), pin: true } : cur
         return settle(core, { ...core, items: next })
       }
       return settle(core, { ...core, items: setAt(items, Math.min(a.slot, items.length), { ...unpinned(a.item), pin: true }) })
@@ -590,8 +607,8 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const o = items[1 - a.slot]
       if (!cur || !o) return core
       const next = [...items]
-      next[1 - a.slot] = cur.live ? cur : { ...cur, pin: true }
-      next[a.slot] = o
+      next[1 - a.slot] = cur.live ? cur : { ...unpinned(cur), pin: true }
+      next[a.slot] = o.by ? { ...unpinned(o), pin: true } : o
       const solo = core.solo === a.slot ? 1 - a.slot : core.solo === 1 - a.slot ? a.slot : core.solo
       return settle(core, { ...core, items: next, solo })
     }
@@ -603,6 +620,22 @@ export function deskReduce(core: DeskCore, a: DeskAction): DeskCore {
       const cur = items[a.slot]
       if (!cur?.pin) return core
       return settle(core, { ...core, items: setAt(items, a.slot, unpinned(cur)) })
+    }
+    case 'mode': {
+      const item: DeskItem = { ...unpinned(a.item), pin: true, by: 'mode' }
+      const here = items.findIndex((x) => sameThing(x, item)), mine = items.findIndex((x) => x.by === 'mode' && !x.live)
+      const seen = (next: DeskItem[], at: number): DeskCore =>
+        settle(core, { ...core, items: next, solo: a.show && core.solo !== undefined && core.solo !== at ? undefined : core.solo, fresh: a.show ? core.fresh : noteFresh(core, deskIdentity(item), next) })
+      if (here >= 0) return a.show ? seen(items, here) : core // 已经在演它:名字和记号都不动
+      if (mine >= 0 && !(a.keep && !a.show)) return seen(setAt(items, mine, item), mine)
+      if (mine >= 0 || (!a.place && !a.show)) return settle(core, { ...core, recent: rememberRecent(core.recent, [item]) })
+      // 自己占一格:上格没钉就进上格,原来那样挪到下格(Agent 的下一样也进下格)
+      const [first, second] = items
+      if (!first?.pin && !(first?.live && second?.pin)) return seen(first ? [item, second && (second.pin || second.live) ? second : first] : [item], 0)
+      if (first && !second?.pin && !second?.live) return seen([first, item], 1)
+      if (!a.show) return settle(core, { ...core, recent: rememberRecent(core.recent, [item]), fresh: deskIdentity(item) })
+      const at = first?.live ? 1 : 0
+      return items[at].live ? core : seen(setAt(items, at, item), at)
     }
     case 'solo':
       return settle(core, { ...core, solo: a.slot })

@@ -26,6 +26,7 @@ export interface SidebarRowProps {
   trailing?: ReactNode
   onClick?(e: MouseEvent<HTMLDivElement>): void
   onDoubleClick?(e: MouseEvent<HTMLDivElement>): void
+  onKeyDown?(e: React.KeyboardEvent<HTMLDivElement>): void
   onContextMenu?(e: MouseEvent<HTMLDivElement>): void
   onPointerDown?(e: PointerEvent<HTMLDivElement>): void
   draggable?: boolean

@@ -41,12 +41,28 @@ export function sourcesFromMetadata(toolName: string | undefined, metadata: unkn
     let site: string
     try { site = new URL(url).hostname.replace(/^www\./i, '').toLowerCase() } catch { continue }
     const s: WebSource = { url, site }
+    if (Number.isSafeInteger(r.retrievedAt) && r.retrievedAt > 0 && r.retrievedAt <= 8.64e15) s.retrievedAt = r.retrievedAt
     const title = clip(r.title, 300); if (title) s.title = title
     const date = typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : undefined; if (date) s.date = date
     const snippet = clip(r.snippet, 600); if (snippet) s.snippet = snippet
     out.push(s)
   }
   return out.length ? out : undefined
+}
+
+/** Native cards only cite structured results in their own answer. A call id pins a result set,
+ * never a substitute for matching the page. Unlike prose numbering, do not infer from tool text,
+ * redirect arguments or a similar URL. Call ids can repeat in another message. */
+export function uiWebSource(resource: { url: string; sourceRef?: string }, events: readonly ToolEvent[]): WebSource | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]
+    if (!ev.done || ev.isError || !CITE_TOOLS.has(ev.name) || (resource.sourceRef !== undefined && ev.id !== resource.sourceRef)) continue
+    const hit = ev.sources?.find(s => s.url === resource.url)
+    // The engine can timestamp a bare URL. Neither that timestamp nor the URL-derived host
+    // supplies evidence about the page.
+    if (hit && (hit.title || hit.snippet || hit.date)) return hit
+  }
+  return undefined
 }
 
 // ── 正文里链接出现的顺序 ─────────────────────────────────────────────────────

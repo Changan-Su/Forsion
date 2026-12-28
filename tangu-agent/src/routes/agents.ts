@@ -1,3 +1,13 @@
+import { protectedPersona } from '../contracts/personaMigration.js';
+import { pluginSourceTag } from '../services/pluginSourceTag.js';
+import { query } from '../core/db.js';
+import { PLUGIN_SOURCE } from '../contracts/entryMark.js';
+import { parsePluginMode } from '../core/modeTable.js';
+import { consumeCandidates, readCandidates } from '../services/memoryCandidates.js';
+import { forgetPluginSourceEntries, pluginSourceCounts } from '../services/agentMemoryLayers.js';
+import { personaPlan, confirmPersonas } from '../agents/personaMigration.js';
+import { collectAgentHealth } from '../agents/agentHealth.js';
+import { suggestAgentName } from '../contracts/agentNames.js';
 /**
  * Normal Agent CRUD。handler 自带 authMiddleware。
  *   GET    /agent/agents                列出全部 agent 定义
@@ -13,7 +23,7 @@
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
-import { listAgents, getAgent, saveAgent, patchAgent, AgentNotFoundError, AgentExistsError, type AgentPatch, saveAgentAvatar, readAgentAvatar, deleteAgentAvatar, readAgentsMeta, writeAgentsMeta, resolveMemorySlug, listLibraryFiles, readLibraryFile, writeLibraryFile, deleteLibraryFile, MUSE_AGENT_SLUG, slugFromNames, isValidSlug, AGENT_MAX_ITERATIONS_MIN, agentUndeletableReason, listStandIns, getBuiltinUpdate, resolveBuiltinUpdate, BuiltinUpdateStaleError } from '../agents/agentRegistry.js';
+import { listAgents, getAgent, saveAgent, patchAgent, AgentNotFoundError, AgentExistsError, type AgentPatch, saveAgentAvatar, readAgentAvatar, deleteAgentAvatar, readAgentsMeta, writeAgentsMeta, restoreBuiltinDefaultOnce, resolveMemorySlug, listLibraryFiles, readLibraryFile, writeLibraryFile, deleteLibraryFile, MUSE_AGENT_SLUG, slugFromNames, isValidSlug, AGENT_MAX_ITERATIONS_MIN, agentUndeletableReason, listStandIns, getBuiltinUpdate, resolveBuiltinUpdate, BuiltinUpdateStaleError } from '../agents/agentRegistry.js';
 import {
   cloudAgentsEnabled, cloudListAgents, cloudGetAgent, cloudSaveAgent, cloudPatchAgent, cloudDeleteAgent,
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar, cloudReadAgentsMeta, cloudWriteAgentsMeta,
@@ -115,6 +125,30 @@ function sealedLocalBody(b: Record<string, any>, cloud: boolean): Record<string,
   return rest;
 }
 
+router.get('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.json({ plan: null });
+  if (!ensureLocal(res)) return;
+  try { return res.set('Cache-Control', 'no-store').json({ plan: await personaPlan({ preview: true }) }); }
+  catch { return res.status(409).json({ detail: 'Could not read local agents' }); }
+});
+
+// 本机 Agent 健康检测(只读,形状见 contracts/agentHealth.ts):桌面宿主转给 Forsion Extend 上报。云端 / 远程调用没有本机目录。
+router.get('/agent/agent-health', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.json({ report: null });
+  if (!ensureLocal(res)) return;
+  try { return res.set('Cache-Control', 'no-store').json({ report: await collectAgentHealth() }); }
+  catch { return res.status(500).json({ detail: 'Could not check local agents' }); }
+});
+
+router.post('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.sendStatus(403);
+  if (!ensureLocal(res)) return;
+  try {
+    const moved = await confirmPersonas(req.body?.token, req.body?.choices);
+    return res.json({ ok: true, moved });
+  } catch { return res.status(409).json({ detail: 'Migration pending. Check the agents and retry.' }); }
+});
+
 router.get('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
   try {
     if (cloudAgentsEnabled()) return void res.json({ agents: await cloudListAgents(req.user!.userId) });
@@ -166,9 +200,15 @@ router.post('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
   if (!cloud && !ensureLocal(res)) return;
   try {
     const b = sealedLocalBody(parseRemoteOrigin(req.headers) ? remoteAgentBody(req.body || {}, true) : (req.body || {}), cloud);
-    const name = String(b.name || b.nameZh || b.nameEn || '');
-    if (!name || !b.systemPrompt) return res.status(400).json({ detail: 'name 与 systemPrompt 必填' });
     const uid = req.user!.userId;
+    if (!b.systemPrompt) return res.status(400).json({ detail: 'systemPrompt required' });
+    let name = [b.name, b.nameZh, b.nameEn].map(n => String(n ?? '').trim()).find(Boolean);
+    if (!name) {
+      const picked = suggestAgentName(cloud ? await cloudListAgents(uid) : await listAgents());
+      b.nameZh = picked.nameZh;
+      b.nameEn = picked.nameEn;
+      name = picked.nameZh;
+    }
     const scope = cloud ? null : agentSyncScope(deps().brain.agentFiles, uid);
     if (!cloud && b.cloudSync && !scope) return res.status(400).json({ detail: 'Sign in to a Forsion account before enabling cloud sync' });
     const getDef = (s: string): Promise<unknown> => (cloud ? cloudGetAgent(uid, s) : getAgent(s));
@@ -176,10 +216,10 @@ router.post('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
     // 不唯一化会**静默覆盖**既有 agent)。全中文推不出来:让用户填,不转拼音。想更新请走 PATCH /agent/agents/:slug。
     const explicit = b.slug != null && b.slug !== '';
     if (explicit && (typeof b.slug !== 'string' || !isValidSlug(b.slug))) return res.status(400).json({ detail: 'Invalid agent id', error: 'invalid_slug' });
-    if (explicit && (await getDef(b.slug))) return res.status(409).json({ detail: 'An agent with this id already exists', error: 'exists' });
+    if (explicit && (protectedPersona(b.slug) || await getDef(b.slug))) return res.status(409).json({ detail: 'An agent with this id already exists', error: 'exists' });
     let slug: string = explicit ? b.slug : slugFromNames(b.nameEn, name);
     if (!slug) return res.status(400).json({ detail: 'A Chinese-only name needs an explicit agent id', error: 'slug_required' });
-    if (!explicit && (await getDef(slug))) {
+    if (!explicit && (protectedPersona(slug) || await getDef(slug))) {
       const base = slug.slice(0, 60);
       let n = 2;
       while (await getDef(`${base}-${n}`)) n++;
@@ -239,13 +279,19 @@ router.patch('/agent/agents/:slug', authMiddleware, async (req: AuthRequest, res
     if (!cur) return res.status(404).json({ detail: 'Agent not found' });
     const remote = !!parseRemoteOrigin(req.headers);
     const b = sealedLocalBody(remote ? remoteAgentBody(req.body || {}, false) : (req.body || {}), cloud);
+    if (protectedPersona(slug)) {
+      for (const key of ['name','nameZh','nameEn','description','systemPrompt','soul'] as const) {
+        if (b[key] != null && b[key] !== (cur[key] ?? '')) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
+        delete b[key]; // a stale editor must never restore an older version
+      }
+    }
     const scope = cloud ? null : agentSyncScope(deps().brain.agentFiles, req.user!.userId);
     if (!cloud && b.cloudSync && !scope) return res.status(400).json({ detail: 'Sign in to a Forsion account before enabling cloud sync' });
     if (Number(b.maxIterations) > 0 && Number(b.maxIterations) < AGENT_MAX_ITERATIONS_MIN) return res.status(400).json({ detail: `max_iterations must be at least ${AGENT_MAX_ITERATIONS_MIN}` });
     // 停用:默认 Agent 不许(同「删不掉」那条规则);Muse 由后台 Agent 开关管,不在这里停
     if (b.disabled === true) {
       if (slug === MUSE_AGENT_SLUG) return res.status(400).json({ detail: 'Turn Muse off in the background agent settings instead' });
-      if (!cloud && agentUndeletableReason(slug) === 'default') return res.status(400).json({ detail: 'The default agent cannot be disabled' });
+      if (!cloud && readAgentsMeta().defaultSlug === slug) return res.status(400).json({ detail: 'The default agent cannot be disabled' });
     }
     // 只放**提交了的**字段(undefined = 未提交 → 保留现值)。「算不算提交」逐字段沿用旧口径:
     // name / nameZh / nameEn / namePref / description / model / thinkingLevel / approvalMode / systemPrompt / soul 与三个开关按 != null(传 null = 没提交);
@@ -316,6 +362,7 @@ router.get('/agent/agents/:slug/builtin-update', authMiddleware, async (req: Aut
 /** 用户拍板:{ action: 'keep' | 'adopt', token }(token = GET 回的那份,核对用户看到的就是现在的样子)。
  *  200 { agent } / 409 { detail, update }(现状变了,带上现在的提示)/ 404 / 403 远端 / 400 云端或参数不对。 */
 router.post('/agent/agents/:slug/builtin-update', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   if (cloudAgentsEnabled()) return void res.status(400).json({ detail: 'Cloud agents have no built-in updates' });
   if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Built-in instructions can only be changed on this computer' });
   if (!ensureLocal(res)) return;
@@ -387,6 +434,7 @@ router.post('/agent/agents/:slug/rename', authMiddleware, async (req: AuthReques
 
 // 头像:base64 上传(≤1MB,写进该 agent 的 Library/ 并由 config.avatar 引用)/ 二进制读取。
 router.post('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {
@@ -416,6 +464,7 @@ router.get('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest
 });
 
 router.delete('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {
@@ -432,6 +481,8 @@ router.get('/agent/agents-meta', authMiddleware, async (req: AuthRequest, res) =
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {
+    // Settle the one-time default repair before answering: desktop caches this response.
+    if (!cloud) await restoreBuiltinDefaultOnce().catch(() => {});
     res.json(cloud ? await cloudReadAgentsMeta(req.user!.userId) : readAgentsMeta());
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'read meta failed' });
@@ -481,6 +532,13 @@ async function cloudRead(res: any, read: () => Promise<unknown | null>): Promise
 
 /** 记忆快照都带上本机的设备上下文:读和写回的那份一样,界面换了快照标签不会掉回只认系统名(11-06 截图发现写完后 [设备名] 变回原文)。 */
 const withDeviceTags = <T extends object>(snapshot: T): T & { deviceTags: DeviceTagContext } => ({ ...snapshot, deviceTags: deviceTagContext() });
+/** 本机记忆的回包:快照 + 设备标签 + pluginSources(插件模式记下的条目按来源在常驻、详情、归档里各几条,面板据此给「按插件清」)。
+ *  读、写、恢复、按插件清都回这一份,面板拿回包整体替换快照时计数不丢;数不出来就不带。 */
+function localMemoryReply<T extends object>(baseDir: string, snapshot: T): T & { deviceTags: DeviceTagContext; pluginSources?: Record<string, number> } {
+  let pluginSources: Record<string, number> | undefined;
+  try { pluginSources = pluginSourceCounts(baseDir); } catch { pluginSources = undefined; }
+  return { ...withDeviceTags(snapshot), ...(pluginSources ? { pluginSources } : {}) };
+}
 router.get('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest, res) => {
   if (cloudAgentsEnabled()) return cloudRead(res, () => cloudReadMemory(req.user!.userId, req.params.slug));
   if (!ensureLocal(res)) return;
@@ -488,7 +546,7 @@ router.get('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest
     const store = await storeForAgent(req.params.slug);
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
     // deviceTags:界面给每条记一个适用范围的小标签、给「记一条」的菜单写本机名(contracts/deviceTags.ts,11-06)
-    res.json(withDeviceTags(createMemoryRepository(store.baseDir).snapshot()));
+    res.json(localMemoryReply(store.baseDir, createMemoryRepository(store.baseDir).snapshot()));
     // 后台同步一次(不阻塞响应):云端 worker 侧写的新记忆 / 日志迟一拍到位,重开视图即最新。
     // 带的是归属(显示)agent 的 slug,不是上面解析出的记忆桶;不带 slug 是空操作。没开云同步的 agent 不发任何请求,
     // 开了的在什么都没变时是 2 个请求(清单 + 墓碑;没变的日志按清单哈希跳过)。
@@ -514,7 +572,7 @@ router.put('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest
     const before = repo.snapshot();
     const after = repo.commit({ expectedVersion: req.body.expectedVersion, content: req.body.content, source: { kind: 'manual' } });
     noteUserDocumentEdit(req.params.slug, before, after);
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) {
     res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message || 'write memory failed', code: e?.code });
   }
@@ -540,7 +598,7 @@ router.post('/agent/agents/:slug/memory/restore', authMiddleware, async (req: Au
     const before = repo.snapshot(), revisions = repo.revisions();
     const after = repo.restore(version, req.body.expectedVersion);
     noteUserRestore(req.params.slug, revisions, version, before, after);
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 
@@ -565,9 +623,47 @@ router.post('/agent/agents/:slug/memory/entries', authMiddleware, async (req: Au
     const prior = action === 'add' ? undefined : repo.snapshot().entries.find((e) => e.id === id);
     const after = repo.mutate({ action, id, fact, expectedVersion, source: { kind: 'manual' } });
     noteUserEntryEdit(req.params.slug, action, prior, action === 'forget' ? req.body?.reason : undefined); // 遗忘理由只是枚举,过表才计数
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
+
+// 按插件清:删掉某个插件在这个 Agent 本机记忆里记下的条目。source = 行尾记号里的来源值 p.<插件 id 哈希>(contracts/modeProvenance.ts)。
+// 扫常驻(走 forget,进本机墓碑)、详情和归档;待整理候选里来自这个插件的模式会话的一并丢掉。只清本机这份:Agent 同步封着时
+// 别的设备上的副本不受影响。共用默认 Agent 记忆的 Agent 不清(那份目录是默认 Agent 的,别的共用 Agent 写的也在里面),回 409。
+// 每条单独落盘,可能部分成功:回包带 removed / failed。插件模式只在本机,云端 Agent 不收。
+router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (req: AuthRequest, res) => {
+  // error 和 code 同值:桌面请求层按 error 取错误码,面板据此给共用记忆 / 只在本机各自的文案
+  if (cloudAgentsEnabled()) return res.status(409).json({ detail: 'Not available for cloud agents', code: 'LOCAL_ONLY', error: 'LOCAL_ONLY' });
+  if (!ensureLocal(res)) return;
+  const source = typeof req.body?.source === 'string' ? req.body.source : '';
+  if (!PLUGIN_SOURCE.test(source)) return res.status(400).json({ detail: 'Invalid source' });
+  try {
+    if (!isValidSlug(req.params.slug)) return res.status(400).json({ detail: 'Invalid agent slug.' });
+    const def = await getAgent(req.params.slug);
+    if (!def) return res.status(404).json({ detail: 'Agent not found' });
+    if (resolveMemorySlug(def) !== def.slug) return res.status(409).json({ detail: "This agent shares the default agent's memory; nothing was cleared.", code: 'SHARED_MEMORY', error: 'SHARED_MEMORY' });
+    const store = await storeForAgent(req.params.slug);
+    if (!store) return res.status(404).json({ detail: 'Agent not found' });
+    const { removed, failed } = forgetPluginSourceEntries(store.baseDir, source);
+    const candidates = await dropPluginCandidates(req.user!.userId, def.slug, source).catch(() => 0);
+    res.json({ removed, failed, candidates, ...localMemoryReply(store.baseDir, createMemoryRepository(store.baseDir).snapshot()) });
+  } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
+});
+/** 待整理候选里来自这个插件的模式会话的那几条丢掉(按会话 agent_config.mode 判;会话找不到 / 读不懂的不动)。 */
+async function dropPluginCandidates(userId: string, slug: string, source: string): Promise<number> {
+  const drop = new Set<string>();
+  for (const c of readCandidates(slug)) {
+    if (!c.sessionId) continue;
+    const rows = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE user_id = ? AND (id = ? OR id LIKE ?) LIMIT 2`, [userId, c.sessionId, `${c.sessionId}%`]).catch(() => []);
+    if (rows.length !== 1) continue;
+    let cfg: unknown;
+    try { cfg = typeof rows[0].agent_config === 'string' ? JSON.parse(rows[0].agent_config || '{}') : rows[0].agent_config; } catch { continue; }
+    const mode = cfg && typeof cfg === 'object' ? parsePluginMode((cfg as Record<string, unknown>).mode) : null;
+    if (mode && pluginSourceTag(mode.plugin) === source) drop.add(c.id);
+  }
+  if (drop.size) consumeCandidates(slug, drop);
+  return drop.size;
+}
 
 router.get('/agent/agents/:slug/logs', authMiddleware, async (req: AuthRequest, res) => {
   if (cloudAgentsEnabled()) return cloudRead(res, () => cloudLogDates(req.user!.userId, req.params.slug).then((dates) => dates && { dates }));

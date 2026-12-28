@@ -26,3 +26,16 @@ describe('run_bash hang guard', () => {
     expect(out).toContain('exit_code: 0');
   }, 6000);
 });
+
+it('distinguishes a real timeout from a nonmatch and honors explicit timeout overrides', async () => {
+  const { executeTool } = await import('../src/tools/registry.js');
+  const { createTanguProfile } = await import('../src/profiles/tangu.js');
+  const ctx = { cwd: os.tmpdir(), profile: createTanguProfile({ sandboxMode: 'none' }), execMode: 'host' as const,
+    userId: 'u', sessionId: 's', appId: 'tangu', shellProbeTimeoutMs: 100 };
+  const run = (command: string, timeout_ms?: number) => executeTool({
+    id: 'id', type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ command, timeout_ms }) },
+  }, ctx);
+  expect(await run('sleep 3')).toMatchObject({ isError: true, metadata: { shellTimedOut: true } });
+  expect(await run('sleep 0.2; echo ok', 3000)).toMatchObject({ isError: false });
+  expect(await run('echo "timed out"; exit 1', 3000)).toMatchObject({ isError: false });
+}, 10000);

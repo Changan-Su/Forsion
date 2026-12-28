@@ -15,7 +15,7 @@ createPage / listPages / listFiles / searchVault / reveal / trash / createFolder
 | `readFile(p)` | **静默返回 `null`**(与「文件不存在」同形,try/catch 照不到) |
 | `writeFile(p, t)` | **reject** —— 主进程抛 `Error('No vault is open')` |
 | `readBytes(p)` / `writeBytes(p, bytes)`(2026-09-19+) | 同上两行:`readBytes` 给 `null` 不抛,`writeBytes` **reject** `'No vault is open'`。旧宿主 / 桥缺席时方法整个不存在 → `ctx.app.writeBytes?.(…)` |
-| `mutateDb(p, fn)`(2026-09-02+) | `{ ok:false, error }`,**不抛**;云端/移动端桥没有 CAS 写口时同样 `{ ok:false }`。⚠️**改活表(补列属性、加视图)一律走它**:比对交换 + 冲突重读重放,`fn` 返 `null` 不写;`readFile`+`writeFile` 整文件覆盖会盖掉读写之间自动化/用户刚写的行且零报错。旧宿主没有 → `ctx.app.mutateDb?.(…)` 再走自己的回落路 |
+| `mutateDb(p, fn)`(2026-09-02+) | 桌面、手机本机库和云端库都支持按版本修改单张表。冲突后重读并重放纯函数 `fn`，最多重试三次，连首次最多调用四次。返回 `null` 则不写。缺少 CAS 写口或版本票据、切库或切换在线账号、重读时原有的 `tableId` 改变或消失、写入抛错时返回 `{ ok:false, error }`。写入抛错后先重读核对，避免重复追加。不要用 `writeFile` 覆盖并发新增的行。兼容旧宿主时用 `ctx.app.mutateDb?.(…)`。要包含界面尚未保存的编辑，须声明 `databases` 并对已载入且可写的经典表调用 `ctx.databases.mutate`。返回 `true` 只表示修改已进入保存队列。 |
 | `listPages()` / `listFiles()` / `searchVault(q)` | 一律**给空数组、不 reject** |
 | `trash(p)`(2026-10-05+) | **reject**(宿主的清单里找不到这个路径)。没有回收站的端 / 旧宿主**方法整个不存在** |
 | `createFolder(p)` / `renamePath(p, name)` / `movePath(p, dest)`(2026-11-16+) | **reject**(`createFolder` 是 `'No vault is open'`)。旧宿主方法整个不存在 → `?.` |
@@ -51,10 +51,10 @@ createPage / listPages / listFiles / searchVault / reveal / trash / createFolder
 - **整段阅读的正文读两个公开 token**:`line-height: var(--reading-line-height, 1.6)`,段间距 `var(--reading-paragraph-gap, 0.3em)`
   (兜底值就是开关关着时的数)。只用于文章、说明、预览这类长文;列表、表单、卡片、表格是界面文字,不用这两个 token,也不跟这个开关。
   `ctx.ui.mountMarkdownEditor` / `ctx.app.mountBlocks` / `ctx.tangu.mountChat` 挂出来的正文是宿主画的,自动跟随。
-- **视图根上不加自己的入场动画**:切主视图时宿主已经做了一次淡入,再加一层会叠成两段。视图里的悬停、展开过渡用宿主的
-  `--duration-fast` / `--duration-base` / `--duration-slow` / `--ease-surface`,不写死毫秒、不写 `transition: all`;`prefers-reduced-motion` 下关掉。
+- **视图根上不加自己的入场动画**:切主视图时宿主已经做了一次淡入,再加一层会叠成两段。视图里面刚发生的变化(换页、出结果、进度)要动,见 references/motion.md。悬停、展开过渡用宿主的
+  `--duration-fast` / `--duration-base` / `--duration-slow` / `--ease-surface`,不写死毫秒、不写 `transition: all`;减少动态效果时留颜色和透明度,去掉位移、缩放和带延迟的动画。
 - **展开 / 弹出先用标准写法,宿主自动给动效**(2026-10-25 起):原生 `<details>`、`<dialog>` / `popover` 自带 Forsion 的进出场;
-  「用户点了才出现」的那块写 `data-motion="enter"` 就淡入上来;能开合的一块写 `data-motion="collapse"` + `data-open`
+  「用户点了才出现」的那块写 `data-motion="enter"` 就淡入上来;整批换了新行的容器写 `"list"`、答错的那行写 `"shake"`、换了位置用 `ctx.ui?.slideFrom?.(el, 重画前的 rect)`(2026-12-26 起);能开合的一块写 `data-motion="collapse"` + `data-open`
   (里面只套一层,箭头 `data-motion="chevron"`,React 用 `@lcl/components` 的 `AnimatedCollapse`),别自己量高度补间。细则见 references/host-ui-mounts.md「Motion the host applies for you」。
 - **这三个开关是用户的**:不读、不写 `forsion_calm_*` 与 `<html data-calm-*>`,不提供同类的私有开关,也不在自己的视图里用 `:hover`
   去点亮或压暗宿主的外围。iframe / webview 里的页面拿不到宿主变量、不会跟着淡,导航类内容别装进 iframe 再放到左栏。

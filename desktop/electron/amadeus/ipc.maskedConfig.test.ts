@@ -12,6 +12,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({
   root: '', creds: {} as { cloudUrl?: string; token?: string },
@@ -73,7 +74,7 @@ const corruptCopies = async () => (await fs.readdir(env.root)).filter((f) => f.s
 async function hostDeps() {
   const { registerIpc } = await import('./ipc')
   let deps: import('./cloudSeam').AmadeusSyncHostDeps | null = null
-  registerIpc(() => null, (d) => { deps = d; return { start() {}, stopAllSync: async () => {}, restartAllSync: async () => {} } })
+  registerIpc(() => true, () => null, (d) => { deps = d; return { start() {}, stopAllSync: async () => {}, restartAllSync: async () => {} } })
   return deps!
 }
 
@@ -449,13 +450,13 @@ describe('mirrorRetired: only the mirror stops (H3 final interface §1)', () => 
     await fs.writeFile(cfgFile(), JSON.stringify(claim({ mirrorRetired: true })))
     const deps = await hostDeps()
     const { contentSyncOwnershipV2 } = await import('../contentSyncHost')
-    const { readSyncOwnershipV2, writeSyncOwnershipV2, readConfig } = await import('./settings')
+    const { readSyncOwnershipV2, writeSyncOwnershipV2, foldLegacySyncOwnership } = await import('./settings')
     const restartSync = vi.fn(async () => {})
     const seam = contentSyncOwnershipV2({
       accountId: () => ACCOUNT, ensureBackend: async () => {}, backendStatus: () => ({ state: 'stopped', url: null }), engineToken: () => 't',
       loadConfig: async () => ({ mode: 'managed' }), dataDir: () => env.root, stopSync: async () => {}, restartSync,
-      readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2,
-      entryRoots: async (a) => (await readConfig(a)).entrySync?.map((v) => v.vaultRoot) ?? [], legacyOwned: () => false,
+      readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2, foldLegacyOwnership: foldLegacySyncOwnership,
+      legacyOwned: () => false,
     })
     await seam.set({ entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: false }, ACCOUNT)
     expect(restartSync).toHaveBeenCalledOnce()
@@ -481,7 +482,7 @@ describe('ownership.patchMirrorRetired', () => {
       accountId: settings.currentCloudAccountId, ensureBackend: async () => {}, backendStatus: () => ({ state: 'stopped', url: null }),
       engineToken: () => '', loadConfig: async () => ({ mode: 'managed' }), dataDir: () => env.root, stopSync: async () => {},
       restartSync, readV2: settings.readSyncOwnershipV2, writeV2: vi.fn(settings.writeSyncOwnershipV2),
-      entryRoots: async (account: string) => (await settings.readConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
+      foldLegacyOwnership: settings.foldLegacySyncOwnership,
       legacyOwned: contentSyncOwnedStrict,
     }
     const seam = contentSyncOwnershipV2({
@@ -530,7 +531,7 @@ describe('ownership.patchMirrorRetired', () => {
       await settings.updateConfig(() => false, ACCOUNT)
       expect((await settings.readSyncOwnershipV2(ACCOUNT))?.entryRoots).toEqual([await fs.realpath(vaultA)])
     })
-    const runtime = registerIpc(() => null, () => ({ start() {}, stopAllSync, restartAllSync }))
+    const runtime = registerIpc(() => true, () => null, () => ({ start() {}, stopAllSync, restartAllSync }))
     restartSync.mockImplementation(() => {
       const restart = runtime.restartSync()
       if (restartSync.mock.calls.length === 2) secondRestart()
@@ -553,7 +554,7 @@ describe('ownership.patchMirrorRetired', () => {
     const pending = new Promise<void>((resolve) => { release = resolve })
     const stopAllSync = vi.fn(() => pending)
     const restartAllSync = vi.fn(async () => {})
-    const runtime = registerIpc(() => null, () => ({ start() {}, stopAllSync, restartAllSync }))
+    const runtime = registerIpc(() => true, () => null, () => ({ start() {}, stopAllSync, restartAllSync }))
     const cancelled = runtime.restartSync()
     const stop = runtime.stopSync()
     release()
@@ -670,17 +671,14 @@ describe('ownership.patchMirrorRetired', () => {
     const { seam, restartSync } = await fixture()
     const before = JSON.stringify(accountConfig({ syncOwnershipV2: claim() }))
     await fs.writeFile(cfgFile(), before)
-    const write = fs.writeFile.bind(fs)
     let allowed = true
     const canCommit = vi.fn(() => allowed)
-    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
-      await write(...args)
-      allowed = false
-    })
+    const staged = watchTempSync().mockImplementationOnce(() => { allowed = false })
     await expect(seam.patchMirrorRetired!(ACCOUNT, seal, canCommit)).resolves.toBe(false)
+    expect(staged).toHaveBeenCalledOnce()
     expect(canCommit).toHaveBeenCalledOnce()
     expect(await readDisk()).toBe(before)
-    expect(await fs.readdir(env.root)).not.toContain(`amadeus-config.json.tmp-${process.pid}`)
+    expect((await fs.readdir(env.root)).filter(n => n.startsWith(`${path.basename(cfgFile())}.tmp-`))).toEqual([])
     expect(restartSync).not.toHaveBeenCalled()
   })
 
@@ -787,12 +785,11 @@ describe('ownership.patchMirrorRetired', () => {
     expect(contentSyncOwnershipV2(host)).not.toHaveProperty('patchMirrorRetired')
     const before = JSON.stringify(accountConfig({ syncOwnershipV2: claim() }))
     await fs.writeFile(cfgFile(), before)
-    const write = fs.writeFile.bind(fs)
-    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
-      await write(...args)
+    const staged = watchTempSync().mockImplementationOnce(() => {
       env.creds = { cloudUrl: CLOUD, token: token('B') }
     })
     await expect(seam.patchMirrorRetired!(ACCOUNT, seal, () => true)).resolves.toBe(false)
+    expect(staged).toHaveBeenCalledOnce()
     expect(await readDisk()).toBe(before)
     expect(restartSync).not.toHaveBeenCalled()
   })

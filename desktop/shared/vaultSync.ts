@@ -64,7 +64,8 @@ export interface SyncActionRef {
   [key: string]: unknown
 }
 
-/** 等用户定的事。differs = 两边不一样、又没有同步记录,先放着;deletes = 删除保护拦下的一批删除。 */
+/** 等用户定的事。differs = 两边不一样、又没有同步记录,先放着;deletes = 删除保护拦下的一批删除;
+ *  decide = 移走了 / 本机找不到了 / 云端没有了的文件(新 Extend 用它代替 deletes)。 */
 export type SyncReviewItem =
   | {
       kind: 'differs'
@@ -85,6 +86,18 @@ export type SyncReviewItem =
       accountWide: boolean
       ref: SyncActionRef
     }
+  | {
+      kind: 'decide'
+      /** 等用户定的个数。有文件没定 = 全部文件数(含放着的,和设置、同步记录同一个数);只剩旧名字被占的那几问 = 问题数 */
+      count: number
+      /** count 数的是不是文件 */
+      files: boolean
+      moved: number
+      missing: number
+      cloudGone: number
+      newcomers: number
+      ref: SyncActionRef
+    }
 
 export type SyncFailureReason = 'too-large' | 'invalid-name' | 'unreadable' | 'rejected' | 'failed'
 
@@ -93,6 +106,8 @@ export interface SyncFailure {
   path: string
   reason: SyncFailureReason
   code?: string
+  /** Extend is waiting to retry this file. Defer only its notification. */
+  quiet?: boolean
   /** 下次自动再试的时刻(ms);null = 不会自己再试 */
   retryAt?: number | null
   size?: number
@@ -116,13 +131,38 @@ export interface SyncFeedReport {
   /** 服务器限速,等到这个时刻(ms);null = 没在等 */
   rateLimitedUntil: number | null
   review: SyncReviewItem[]
+  /** 用户点过「先放着」、又没有新的要定时:放着几个。blocksDeletes = 其中有删除,以后在这台删的也会先来问 */
+  setAside?: { count: number; blocksDeletes: boolean }
   failures: SyncFailure[]
+  /** A binding may report a count without listing every failed path. */
+  failuresTotal?: number
   /** 整轮的原因码(phase 为 error / signed-out 时);语言中立,渲染层套文案 */
   error: string | null
+  /** Stable code or transient class, independent of the displayed error detail. */
+  errorCode?: string
+  /** Extend marked the first temporary round failure. Keep showing the error in the vault. */
+  errorQuiet?: boolean
   /** 点「立即同步」对它有没有用 */
   canSyncNow: boolean
   /** 第 2 步留的位置(接手 / 要用户选 / 要汇总卡 / 拒绝,见 step2-contract §3.11);第 1 步没有哪一路会给 */
   notice?: 'takeover' | 'needs-choice' | 'needs-card' | 'refused'
+}
+
+/** 云端跟着本机改名 / 移动的一处。 */
+export interface FollowedMove {
+  id: string
+  at: number
+  /** app = 应用内改名自动跟过去;user = 用户点了「跟过去」 */
+  by: 'app' | 'user'
+  kind: 'file' | 'page' | 'folder'
+  /** 相对库根;页面给 .md 的路径 */
+  from: string
+  to: string
+  files: number
+  /** files 里重新传了正文的 */
+  reuploaded: number
+  /** 没成、又回到「移走了」里的 */
+  failed: number
 }
 
 /** 一轮做了什么(同步记录,一轮一行)。引擎侧合并碎轮:同一 id 再交一次 = 覆盖那一行。 */
@@ -158,6 +198,11 @@ export interface SyncRoundRecord {
   recoveryEvents?: string[]
   /** 没动、也不算失败的(例:other-backing) */
   skipped?: Array<{ path: string; reason: string }>
+  /** 这一轮结束时还等着用户的文件数,aside = 其中放着的。缺 = 旧 Extend,不等于 0 */
+  pending?: { total: number; aside: number }
+  /** 这一轮跟过去的(最多 SYNC_RECORD_MAX_FAILED 处),followedTotal 是总数 */
+  followed?: FollowedMove[]
+  followedTotal?: number
 }
 
 export const SYNC_RECORD_MAX_FAILED = 20
@@ -187,6 +232,8 @@ export interface VaultSyncView {
   scope: SyncScope | null
   progress: SyncProgress | null
   review: SyncReviewItem[]
+  /** 放着几个;缺 = 没有 */
+  setAside?: { count: number; blocksDeletes: boolean }
   failures: SyncFailure[]
   error: string | null
   lastSyncAt: number | null
@@ -277,6 +324,7 @@ export function composeVaultSync(feeds: SyncFeedReport[], vault: { root: string 
   }
   const review = mine.flatMap((f) => f.review)
   const failures = mine.flatMap((f) => f.failures)
+  const aside = mine.reduce((n, f) => n + (f.setAside?.count ?? 0), 0)
   const active = mine.filter((f) => ACTIVE.has(f.phase))
   const progress = mergeProgress(active.map((f) => f.progress).filter((p): p is SyncProgress => !!p))
   const lastSyncAt = mine.reduce<number | null>((a, f) => (f.lastSyncAt !== null && (a === null || f.lastSyncAt > a) ? f.lastSyncAt : a), null)
@@ -301,6 +349,7 @@ export function composeVaultSync(feeds: SyncFeedReport[], vault: { root: string 
     scope: mine.length === 1 ? first.scope : mine.length ? mergeScope(mine.map((f) => f.scope)) : null,
     progress: state === 'syncing' || state === 'checking' ? progress : null,
     review,
+    ...(aside ? { setAside: { count: aside, blocksDeletes: mine.some((f) => !!f.setAside?.blocksDeletes) } } : {}),
     failures,
     error: engineError?.error ?? mine.find((f) => f.phase === 'signed-out')?.error ?? null,
     lastSyncAt,
@@ -315,7 +364,7 @@ function mergeScope(list: SyncScope[]): SyncScope {
   return { kind: 'items', count: list.reduce((a, s) => a + (s.kind === 'items' ? s.count : 0), 0) }
 }
 
-/** 等你定的总条数(differs 一篇算一条,deletes 按拦下的删除数)。 */
+/** 等你定的总条数(differs 一篇算一条,其余按各自的个数)。 */
 export function vaultReviewCount(view: Pick<VaultSyncView, 'review'>): number {
   return reviewCount(view.review)
 }

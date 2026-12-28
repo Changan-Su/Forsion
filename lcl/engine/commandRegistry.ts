@@ -2,6 +2,7 @@
  * 命令注册表(≈ Obsidian addCommand)+ 命令面板可见性 + 全局热键分发。zustand store,
  * 命令面板订阅 commands;hotkey 形如 'mod+k'(mod = mac⌘ / 其它 Ctrl)。
  */
+import { isImeKeyEvent } from './ime'
 import { create } from 'zustand'
 import type { Command } from './types'
 import { useShortcuts, effectiveHotkey, formatHotkey, hotkeyKeyOf, isMacPlatform, isPairHotkey, pairHotkeyOf } from './shortcutStore'
@@ -105,6 +106,7 @@ export function installHotkeys(): () => void {
       const hk = effectiveHotkey(cmd) // 用户覆盖优先;'' = 已解绑
       if (hk && hotkeyMatches(hk, e)) {
         e.preventDefault()
+        if (cmd.shortcutOnly && (e.repeat || isImeKeyEvent(e))) return
         noteCommandUse(cmd.id, 'hotkey')
         cmd.run()
         return

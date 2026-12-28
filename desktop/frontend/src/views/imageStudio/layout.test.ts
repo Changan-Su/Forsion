@@ -143,3 +143,15 @@ describe('Image Studio panel placement', () => {
     expect(ws.openView).toHaveBeenLastCalledWith(INSPECTOR, {}, 'right')
   })
 })
+
+it('brings the Tangu workspace tab forward when another left tab is shown', () => {
+  space.activeSpaceId = 'tangu'
+  const activateLeaf = vi.fn()
+  Object.assign(ws, { api: { panels: [{ id: 'source', params: { __loc: 'left', __type: 'workspace' } }] }, activateLeaf })
+  try {
+    revealStudioPanel(LAYERS)
+    expect(activateLeaf).toHaveBeenCalledWith('source')
+  } finally {
+    Object.assign(ws, { api: null })
+  }
+})

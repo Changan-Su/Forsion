@@ -5,6 +5,7 @@
  * 接缝本身的单测在 shared/amadeus/assets.test.ts;真编辑器、真存盘在 mobile 的 `npm run e2e:localasset` 场景 C。
  * 负对照(实跑过):installCloudAssetUrls 里不传 parseAssetUrl → 第 1 / 2 / 5 格红。
  */
+import fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resetAssetUrlBuilder, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { installCloudAssetUrls, parseAssetUrl } from '../../../../web/src/amadeus/cloudAssets'
@@ -213,4 +214,23 @@ it.each([true, false])('preserves ![](./x.png) through desktop Markdown display 
   const displayed = toDisplayMarkdown(original, '')
   expect(displayed).toContain(authorized ? '/asset?' : 'amadeus-asset://online/')
   expect(toStoredMarkdown(displayed, '')).toBe(original)
+})
+
+it('b0631c2d5 / d51ac2798 • refresh only current-vault image URLs and store the original relative path', () => {
+  fc.assert(fc.property(fc.nat(), fc.constantFrom('a b', '图', 'a+b', 'x(1)', 'a%20b', 'a.png#b', 'a.png|b'), fc.boolean(), (n, stem, escaped) => {
+    const name = stem + n + '.png'
+    const path = 'dir/' + name
+    const old = 'https://old.example/api/amadeus/vaults/' + VID + '/asset?ref=' + encodeURIComponent(path)
+      .replaceAll('(', '%28').replaceAll(')', '%29') + (escaped ? '\\&' : '&') + 'at=OLD'
+    const keep = '![](' + old.replace(VID, 'different') + ')\n![](' + old + '#section-' + n + ')'
+    const shown = toDisplayMarkdown('![](' + old + ')\n' + keep, 'dir')
+    const fresh = toAssetUrl(path, true)
+    expect(shown).toBe('![](' + fresh + ')\n' + keep)
+    expect(parseAssetUrl(fresh)).toBe(path)
+    expect(parseAssetUrl(fresh + '#section')).toBeNull()
+    const stored = toStoredMarkdown(shown, 'dir')
+    expect(stored.endsWith('\n' + keep)).toBe(true)
+    expect(decodeURIComponent(stored.split('\n')[0])).toBe('![](' + name + ')')
+    expect(toDisplayMarkdown(stored, 'dir')).toBe(shown)
+  }), { seed: 9102026, numRuns: 100 })
 })

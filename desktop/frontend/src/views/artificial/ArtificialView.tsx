@@ -10,11 +10,13 @@
  */
 import { useEffect, useState } from 'react'
 import { AppWindow, ArrowUpRight, Blocks, Code2, FolderOpen, MonitorDown, MoreHorizontal, Pencil, RotateCw, Trash2 } from 'lucide-react'
-import { getView, setActiveSpace, Skeleton, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { lazy, Suspense } from 'react'
+import { openLandingPage } from '../tanguPageNav'
+import { WINDOW_SPACE_ID, getView, setActiveSpace, Skeleton, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { askString } from '@amadeus/components/askString'
 import type { ProductSummary } from '../../../../shared/products'
 import { useApp } from '../../stores/appStore'
-import { useCodeStudio } from '../../stores/codeStudioStore'
+const StudioLibrary = lazy(() => import('./StudioLibrary').then(m=>({default:m.StudioLibrary})))
 import { useI18n } from '../../i18n'
 import { EmptyState } from '../../components/EmptyState'
 import { CapabilityMenu, type CapabilityMenuItem } from '../../components/CapabilityMenu'
@@ -36,7 +38,9 @@ export function ArtificialView() {
   const [fadeIn] = useState(() => useProducts.getState().status !== 'ready')
   const [busy, setBusy] = useState<string | null>(null)
   // 「继续编辑」与空态按钮的去处:Coding Space 没注册(产品档案不点名 / 无本地预览服务器)就不露入口。
-  const canEdit = useSpaceStore((s) => s.spaces.some((sp) => sp.id === 'coding')) && !!getView('code-studio')
+  const sites = useSpaceStore(s => s.spaces.some(sp => sp.id === 'amadeus')) && getView('public-view')
+  const unified = useSpaceStore(s=>s.activeSpaceId === 'tangu')
+  const canEdit = useSpaceStore((s) => s.spaces.some((sp) => (sp.id === 'coding' || (sp.id === 'tangu' && !!window.tangu?.codePreviewServe)))) && !!getView('code-studio')
   // 「5 分钟前」的**基准时刻**得自己走:取自渲染期的 Date.now() 只在重渲染时更新,
   // 而这块栅格常被丢在副屏上开一整天 —— 一小时后它还写着「5 分钟前」。
   const [now, setNow] = useState(() => Date.now())
@@ -65,8 +69,7 @@ export function ArtificialView() {
 
   /** 切到 Coding Space 再开项目:setActiveSpace 同步换整份布局,同 tick 开项目会与布局应用赛跑(同 deepLinkInstall)。 */
   const continueEditing = (p: ProductSummary): void => {
-    setActiveSpace('coding')
-    requestAnimationFrame(() => { useCodeStudio.getState().openProject(p.root, p.name) })
+    void import('../tanguPageNav').then(m=>m.openCodeProject(p.root,p.name))
   }
 
   const addShortcut = async (p: ProductSummary): Promise<void> => {
@@ -135,15 +138,17 @@ export function ArtificialView() {
           onClick={() => (row.canLaunch ? openProduct(p) : continueEditing(p))}
         >
           <span className="newtab-card-ic"><Icon size={18} /></span>
-          <span className="art-card-name" title={p.name}>{p.name}</span>
+          {!unified && <span className="art-card-name" title={p.name}>{p.name}</span>}
           {!mainDisabled && <ArrowUpRight size={14} className="art-card-go" aria-hidden />}
         </button>
+        {unified && <button className="art-card-name" disabled={mainDisabled} onClick={()=>row.canLaunch?openProduct(p):continueEditing(p)}>{p.name}</button>}
         <div className="art-card-foot">
           <div className="art-card-meta">
-            <span>{formatListTime(p.updatedAt, { now, locale })}</span>
+            {unified && <span>{t(row.labelKey)} · </span>}<span>{formatListTime(p.updatedAt, { now, locale })}</span>
             {p.published && <span className="art-badge" data-badge="published">{t('artificial.badge.published')}</span>}
             {p.kind === 'plugin' && p.devLoad && <span className="art-badge" data-badge="devload">{t('artificial.badge.devLoad')}</span>}
           </div>
+          {unified && canEdit && row.canLaunch && <button className="art-quick" onClick={()=>continueEditing(p)}>{t('artificial.edit')}</button>}
           {menu.length > 0 && (
             <CapabilityMenu label={t('artificial.action.more', { name: p.name })} className="icon-btn art-card-more" disabled={disabled} items={menu}>
               <MoreHorizontal size={14} />
@@ -162,8 +167,9 @@ export function ArtificialView() {
           <Blocks size={18} />
           <div className="art-titles">
             <div className="art-title">{t('view.artificial')}</div>
-            <div className="art-sub">{t('artificial.subtitle')}</div>
+            <div className="art-sub">{t(unified?'artificial.recent':'artificial.subtitle')}</div>
           </div>
+          {sites && !WINDOW_SPACE_ID && !!window.tangu?.connectList && <button className="btn ghost sm" onClick={() => openLandingPage('public')}>{t('public.sites')}</button>}
           <button className="icon-btn" data-action="refresh" title={t('artificial.refresh')} aria-label={t('artificial.refresh')} onClick={() => { void load() }}>
             <RotateCw size={14} />
           </button>
@@ -182,11 +188,12 @@ export function ArtificialView() {
             <button className="btn sm" data-action="retry" onClick={() => { void load() }}>{t('common.retry')}</button>
           </div>
         )}
-        {status === 'ready' && !groups.length && (
+        {unified && <Suspense fallback={<Skeleton variant="list"/>}><StudioLibrary canEdit={canEdit} now={now} card={card}/></Suspense>}
+        {!unified && status === 'ready' && !groups.length && (
           <EmptyState icon={Blocks} title={t('artificial.empty.title')} line={t('artificial.empty.body')} data-state="empty"
             action={canEdit ? { label: t('artificial.empty.cta'), icon: Code2, action: 'go-coding', onClick: () => setActiveSpace('coding') } : null} />
         )}
-        {status === 'ready' && groups.length > 0 && (
+        {!unified && status === 'ready' && groups.length > 0 && (
           <div className={fadeIn ? 'sk-fade-in' : undefined}>
             {groups.map((g) => (
               <div className="newtab-sec" key={g.kind} data-kind-group={g.kind}>

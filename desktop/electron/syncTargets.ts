@@ -12,10 +12,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs, realpath as realpathCb } from 'node:fs'
 import path from 'node:path'
 import { ipcMain } from 'electron'
+import { strictSyncRoots } from './strictSyncRoots'
 import { readConfig as readAmadeusConfig } from './amadeus/settings'
 import { normalizeLocal, vaultList } from './amadeus/vaultList'
 import { cloudVaultDir, isManagedCloudVault } from './amadeus/cloudPaths'
-import { cancelTargetAuth, finishTargetAuth, legacyRemoteSync, remoteSyncNet, startTargetAuth, syncTargetsStore, takeTargetAuthTicket, type LegacyRemoteSyncView, type TargetAuthOutcome } from './remotesyncIpc'
+import { cancelTargetAuth, finishTargetAuth, legacyRemoteSync, remoteSyncNet, startTargetAuth, syncConfigPaths, syncTargetsStore, takeTargetAuthTicket, type LegacyRemoteSyncView, type TargetAuthOutcome } from './remotesyncIpc'
 import { openTargetFs, type TargetFs, type TargetSpec } from './remotesync/targetFs'
 import { normPrefix } from './remotesync/fsS3'
 import { dropboxAccountId, normBaseDir } from './remotesync/fsDropbox'
@@ -26,6 +27,7 @@ import { SYNC_TARGET_KINDS, UNSUPPORTED_SYNC_TARGET_KINDS, isSupportedSyncTarget
 export interface SyncTargetSummary { id: string; kind: StoredSyncTargetKind; label: string; dirDefault: string; source: 'remotesync' | 'user' }
 
 export interface SyncTargetsSeam {
+  strictSyncRoots?(): Promise<{ version: string; roots: string[] }>
   list(): Promise<SyncTargetSummary[]>
   open(id: string, dir?: string): Promise<TargetFs>
   /** targetId = 上一次导入的那条(store 里记的);currentTargetId = 和旧同步**当前**配置同一位置、现在导入会复用的那条
@@ -432,6 +434,10 @@ async function targetIdentity(id: string, dir: string, touch: () => Promise<void
 export function createSyncTargets(): SyncTargetsSeam {
   const touch = (): Promise<void> => legacyRemoteSync.touch()
   return {
+    async strictSyncRoots() {
+      await touch()
+      return strictSyncRoots(syncConfigPaths)
+    },
     async list() {
       await touch()
       const f = await syncTargetsStore.read()
@@ -551,9 +557,10 @@ export async function saveAuthorizedTarget(kind: 'dropbox', opts: TargetAuthStar
   }
 }
 
-export function registerSyncTargetsIpc(): void {
+export function registerSyncTargetsIpc(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   // 新建 / 重新授权网盘去处(契约 H-9):开系统浏览器,结果经 remotesync:targets:auth 发回发起的那个窗口
   ipcMain.handle('remotesync:targets:authStart', async (e, kind: unknown, rawOpts: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     if (kind !== 'dropbox') return { ok: false, error: 'bad-target-kind' } // 先判种类再领票:被拒的这次不顶掉别人
     const ticket = takeTargetAuthTicket() // 进门就领票:下面查 sync-targets 慢了,也不会去顶掉比它晚开始的那一次
     const o = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {}) as Record<string, unknown>
@@ -577,20 +584,28 @@ export function registerSyncTargetsIpc(): void {
       void saveAuthorizedTarget(kind, opts, r).then((out) => send({ attempt, ...out } as TargetAuthEvent))
     }, ticket)
   })
-  ipcMain.handle('remotesync:targets:authFinish', async (_e, attempt: unknown, code: unknown) =>
-    finishTargetAuth(typeof attempt === 'string' ? attempt : '', typeof code === 'string' ? code : ''))
+  ipcMain.handle('remotesync:targets:authFinish', async (_e, attempt: unknown, code: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return finishTargetAuth(typeof attempt === 'string' ? attempt : '', typeof code === 'string' ? code : '')
+  })
   ipcMain.handle('remotesync:targets:authCancel', async (_e, attempt: unknown) => { cancelTargetAuth(typeof attempt === 'string' ? attempt : ''); return { ok: true } })
 
-  ipcMain.handle('remotesync:targets:list', async () => {
+  ipcMain.handle('remotesync:targets:list', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const f = await syncTargetsStore.read()
     return Object.entries(f.targets).map(([id, t]) => ({ id, kind: t.kind, label: t.label, dirDefault: dirDefaultOf(t.kind, t.section), source: t.source.startsWith('remotesync:') ? 'remotesync' : 'user' }))
   })
-  ipcMain.handle('remotesync:targets:save', async (_e, input: SaveTargetInput) => saveSyncTarget(input))
+  ipcMain.handle('remotesync:targets:save', async (_e, input: SaveTargetInput) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return saveSyncTarget(input)
+  })
   ipcMain.handle('remotesync:targets:remove', async (_e, id: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     await syncTargetsStore.update((cur) => { if (typeof id !== 'string' || !cur.targets[id]) return false; delete cur.targets[id]; return true })
     return { ok: true }
   })
   ipcMain.handle('remotesync:targets:check', async (_e, id: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     try {
       const fsT = await openTarget(typeof id === 'string' ? id : '', '')
       return await fsT.check()

@@ -1,11 +1,11 @@
 import { create } from 'zustand'
-import { APPEARANCE_KEY, DEFAULT_APPEARANCE, patchAppearance, readAppearance, validAppearanceImage, type AppearancePatch, type AppearancePreset, type StartupAppearance } from '../../../shared/startupAppearance'
+import { APPEARANCE_KEY, LEGACY_APPEARANCE_KEY, DEFAULT_APPEARANCE, patchAppearance, readAppearance, validAppearanceImage, type AppearancePatch, type AppearancePreset, type StartupAppearance } from '../../../shared/startupAppearance'
 import { ICON_CORNER_RATIO } from '../../../shared/iconShape'
 
 const host = () => typeof window === 'undefined' ? undefined : window.tangu?.startupAppearance
 function initial(): StartupAppearance {
   if (host()) return readAppearance(host()!.initial)
-  try { return readAppearance(JSON.parse(localStorage.getItem(APPEARANCE_KEY) || 'null')) } catch { return { ...DEFAULT_APPEARANCE } }
+  try { return readAppearance(JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? localStorage.getItem(LEGACY_APPEARANCE_KEY) ?? 'null')) } catch { return { ...DEFAULT_APPEARANCE } }
 }
 export interface RegisteredAppearance extends AppearancePreset { pluginId: string; key: string; token: object }
 export const useAppearance = create<{ value: StartupAppearance; presets: RegisteredAppearance[] }>(() => ({ value: initial(), presets: [] }))

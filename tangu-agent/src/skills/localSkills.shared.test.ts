@@ -20,6 +20,8 @@ describe('listSharedAgentSkills / 共享 id 解析', () => {
     skill(path.join(home, 'agents', 'alpha', 'skills'), 'pub', 'Alpha Public', 'shared: true\n');
     skill(path.join(home, 'agents', 'alpha', 'skills'), 'priv', 'Alpha Private');
     skill(path.join(home, 'agents', 'muse', 'skills'), 'muse-pub', 'Muse Public', 'shared: true\n'); // 系统 agent:不借出
+    mkdirSync(path.join(home, 'agents', 'coding'));
+    writeFileSync(path.join(home, 'agents', 'coding', 'config.toml'), 'name = "Coding"\n');
     skill(path.join(home, 'agents', 'coding', 'skills'), 'web-debugging', 'My Web Debugging', 'shared: true\n'); // 用户覆盖包内置同 id
     skill(path.join(home, 'skills'), 'user-level', 'User Level', 'shared: true\n'); // 用户级写 shared 无意义
   });
@@ -34,8 +36,9 @@ describe('listSharedAgentSkills / 共享 id 解析', () => {
     const ids = forXyra.map((s) => s.id);
     expect(ids).toContain('local:@alpha/pub');
     expect(ids).not.toContain('local:@alpha/priv');
-    expect(ids).toContain('local:@coding/forsion-webapp'); // 随包出厂就开共享
-    expect(ids.filter((id) => id.startsWith('local:@coding/'))).toHaveLength(5);
+    expect(ids).not.toContain('local:@coding/forsion-webapp');
+    expect(await getLocalSkill('local:@coding/forsion-webapp')).toBeTruthy();
+    expect(ids.filter((id) => id.startsWith('local:@coding/'))).toHaveLength(1);
     expect(ids.some((id) => id.startsWith('local:@muse/'))).toBe(false);
     expect(ids.some((id) => id.includes('user-level'))).toBe(false);
     const wd = forXyra.find((s) => s.id === 'local:@coding/web-debugging');

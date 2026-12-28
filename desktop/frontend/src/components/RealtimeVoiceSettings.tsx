@@ -39,12 +39,14 @@ export function realtimeCandidates(stored: Pick<StoredDesktopConfig, 'realtimeMo
  * (复刻的音色没丢:还在账号里,切回原模型时列在音色下拉的「我的音色」里)。音色总是一并写:上一次改音色的保存可能还没落地。
  */
 const LAST_MODEL_KEY = 'forsion.realtime.lastModel' // 关掉通话前用的模型:选回同一个时音色(可能是复刻的)照留
-export function saveRealtimeModel(next: string, stored: StoredDesktopConfig, cloudModel: CloudCallModel | null | undefined): Promise<StoredDesktopConfig> {
+export function saveRealtimeModel(next: string | undefined, stored: StoredDesktopConfig, cloudModel: CloudCallModel | null | undefined): Promise<StoredDesktopConfig> {
+  // An explicit undefined is preserved by Electron IPC and omitted from config.json.
+  const target = next === undefined ? cloudModel?.id : next
   const voice = stored.realtimeVoice || ''
-  let prev = stored.realtimeModelId || ''
-  if (!next && prev) try { localStorage.setItem(LAST_MODEL_KEY, prev) } catch { /* ignore */ }
+  let prev = stored.realtimeModelId || (stored.realtimeModelUnset ? cloudModel?.id : '') || ''
+  if (next === '' && prev) try { localStorage.setItem(LAST_MODEL_KEY, prev) } catch { /* ignore */ }
   if (!prev) try { prev = localStorage.getItem(LAST_MODEL_KEY) || '' } catch { /* ignore */ }
-  const patch: Partial<StoredDesktopConfig> = next ? { realtimeModelId: next, realtimeVoice: next === prev || presetsFor(next, cloudModel).includes(voice) ? voice : '' } : { realtimeModelId: '' }
+  const patch: Partial<StoredDesktopConfig> = target ? { realtimeModelId: next, realtimeVoice: target === prev || presetsFor(target, cloudModel).includes(voice) ? voice : '' } : { realtimeModelId: next }
   return window.tangu!.setConfig(patch).then((c) => {
     try { localStorage.setItem(REALTIME_CFG_BUMP_KEY, String(Date.now())) } catch { /* ignore */ } // 叫主窗重读(见 useRealtimeConfig)
     return c

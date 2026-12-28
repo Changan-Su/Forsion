@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { markUserGesture } from '@lcl/engine/userGesture'
 import { holdNativeSheetUp } from '@lcl/engine/nativeSheet'
-import { PHONE, notifyApp, resetNotificationThrottle, useNotifications } from './notificationStore'
+import { PHONE, eventLevel, notifyApp, openOsNotice, resetNotificationThrottle, useNotifications, withdrawOsNotice } from './notificationStore'
 
 const reset = (): void => {
   useNotifications.getState().setBanner(false)
@@ -43,6 +43,14 @@ describe('notificationStore', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('iOS 的断网原话同样换掉;Download failed 这类自己的话不动', () => {
+    vi.stubGlobal('window', { tangu: { mobile: true } })
+    try {
+      for (const text of ['TypeError: Load failed', 'The network connection was lost.', 'Download failed', 'image load failed']) notifyApp({ text, level: 'error' })
+      expect(useNotifications.getState().items.map((n) => n.text)).toEqual(['网络不可用，请稍后再试', '网络不可用，请稍后再试', 'Download failed', 'image load failed'])
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('info 自动消失,error 常驻', () => {
     notifyApp({ text: 'hi', level: 'info' })
     notifyApp({ text: 'boom', level: 'error' })
@@ -68,6 +76,41 @@ describe('notificationStore', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('Windows 上窗口没抢到前台时页面仍说有焦点:外壳说不在前台,就照后台发系统通知', () => {
+    const notify = vi.fn(), inForeground = vi.fn(() => false)
+    vi.stubGlobal('window', { tangu: { notify, inForeground } })
+    vi.stubGlobal('document', { hasFocus: () => true, visibilityState: 'visible' })
+    try {
+      notifyApp({ text: '在等你批准', event: 'agent.waiting' })
+      expect(notify).toHaveBeenCalledTimes(1)
+      inForeground.mockReturnValue(true)
+      notifyApp({ text: '又一条', event: 'agent.waiting' })
+      expect(notify).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('系统通知点了去哪(os):卡收了照样能点,只跑一次;settle 换字不重发、不出 ×N;收走后点了没反应', () => {
+    const notify = vi.fn(), closeNotice = vi.fn(), open = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify, closeNotice } })
+    vi.stubGlobal('document', { hasFocus: () => false })
+    try {
+      const card = { event: 'agent.waiting', title: '整理访谈录音', dedupeKey: 'wait:s1', durationMs: 8000 }
+      const id = notifyApp({ ...card, text: '在等你批准', os: { id: 'wait:s1', open } })!
+      expect(notify).toHaveBeenCalledWith('整理访谈录音', '在等你批准', { event: 'agent.waiting', id: 'wait:s1' })
+      notifyApp({ ...card, text: '有 2 项在等你', settle: true })
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(useNotifications.getState().items).toMatchObject([{ id, count: 1, text: '有 2 项在等你' }])
+      vi.advanceTimersByTime(8000)
+      expect(useNotifications.getState().items).toEqual([])
+      openOsNotice('wait:s1'); openOsNotice('wait:s1')
+      expect(open).toHaveBeenCalledTimes(1)
+      notifyApp({ ...card, text: '在等你批准', os: { id: 'wait:s1', open } })
+      withdrawOsNotice('wait:s1'); openOsNotice('wait:s1')
+      expect(closeNotice).toHaveBeenCalledWith('wait:s1')
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('总开关关闭 → 静默;force 穿透(测试通知)', () => {
     useNotifications.getState().setEnabled(false)
     expect(notifyApp({ text: 'a' })).toBeNull()
@@ -80,6 +123,76 @@ describe('notificationStore', () => {
     expect(notifyApp({ text: 'done', event: 'sync.done' })).toBeNull()
     useNotifications.getState().setEventOn('sync.done', true)
     expect(notifyApp({ text: 'done', event: 'sync.done' })).not.toBeNull()
+  })
+
+  it('三档:关 = 不弹;应用内 = 只弹卡片不跟发系统通知;系统通知 = 窗口在后台时跟发', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    vi.stubGlobal('document', { hasFocus: () => false, visibilityState: 'visible' })
+    try {
+      const { setEventLevel } = useNotifications.getState()
+      setEventLevel('sync.done', 'off')
+      expect(notifyApp({ text: 'a', event: 'sync.done' })).toBeNull()
+      setEventLevel('sync.done', 'app')
+      expect(notifyApp({ text: 'b', event: 'sync.done' })).not.toBeNull()
+      expect(os).not.toHaveBeenCalled()
+      setEventLevel('sync.done', 'os')
+      notifyApp({ text: 'c', event: 'sync.done' })
+      expect(os).toHaveBeenCalledTimes(1)
+      // 旧开关同步写:老版本读回来 off = false、其余 true
+      expect(useNotifications.getState().prefs.events['sync.done']).toBe(true)
+      setEventLevel('sync.done', 'off')
+      expect(useNotifications.getState().prefs.events['sync.done']).toBe(false)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('改档对排着的卡也立刻生效:系统档排队的卡改成应用内后,退到后台不再补发系统通知', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    const doc = { focus: true }
+    vi.stubGlobal('document', { hasFocus: () => doc.focus, visibilityState: 'visible' })
+    try {
+      useNotifications.getState().setBanner(true)
+      notifyApp({ text: 'first', event: 'sync.done' })
+      notifyApp({ text: 'queued', event: 'sync.done' }) // 手机横幅一次一条,这张排着、欠着系统通知
+      useNotifications.getState().setEventLevel('sync.done', 'app')
+      doc.focus = false
+      useNotifications.getState().visibilityChanged()
+      vi.advanceTimersByTime(20_000)
+      expect(os).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('同 key 的回执换上去时,旧卡欠的系统通知作废(不会把回执内容补发出去)', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    const doc = { focus: true }
+    vi.stubGlobal('document', { hasFocus: () => doc.focus, visibilityState: 'visible' })
+    try {
+      useNotifications.getState().setBanner(true)
+      notifyApp({ text: 'first', event: 'sync.done' })
+      notifyApp({ text: 'queued', event: 'sync.done', dedupeKey: 'k' })
+      notifyApp({ text: 'receipt', event: 'sync.done', dedupeKey: 'k', receipt: true })
+      doc.focus = false
+      useNotifications.getState().visibilityChanged()
+      vi.advanceTimersByTime(20_000)
+      expect(os.mock.calls.map((c) => c[1])).not.toContain('receipt')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('退回老版本后在老版本里拨过开关:两份对不上时照老开关读', () => {
+    expect(eventLevel({ events: { x: false }, levels: { x: 'app' } }, 'x')).toBe('off')
+    expect(eventLevel({ events: { x: true }, levels: { x: 'off' } }, 'x')).toBe('os')
+    expect(eventLevel({ events: { x: true }, levels: { x: 'app' } }, 'x')).toBe('app')
+  })
+
+  it('读档位:选过的优先;只拨过旧开关的按 true → 系统通知、false → 关;都没设回落缺省(其他来信缺省关)', () => {
+    expect(eventLevel({ events: { x: true }, levels: { x: 'app' } }, 'x')).toBe('app')
+    expect(eventLevel({ events: { 'sync.done': true } }, 'sync.done')).toBe('os')
+    expect(eventLevel({ events: { 'agent.done': false } }, 'agent.done')).toBe('off')
+    expect(eventLevel({ events: {} }, 'agent.done')).toBe('os')
+    expect(eventLevel({ events: {} }, 'inbox.letter')).toBe('off')
+    expect(eventLevel({ events: {} }, 'plugin:any')).toBe('os')
   })
 
   it('插件事件默认开,可按插件关闭', () => {

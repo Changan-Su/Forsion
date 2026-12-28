@@ -51,8 +51,7 @@ html:not([data-calm-motion='off']) {
 @property --calm-ink { syntax: '<percentage>'; inherits: false; initial-value: 100%; }
 @media (hover: hover) and (prefers-contrast: no-preference) {
   html:not([data-calm-dim='off']) .rb .rb-btn > *,
-  html:not([data-calm-dim='off']) .dockview-theme-lcl .dv-tab .wb-tab,
-  html:not([data-calm-dim='off']) .t2-rail {
+  html:not([data-calm-dim='off']) .dockview-theme-lcl .dv-tab .wb-tab {
     transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
   }
   /* 淡的是按钮里的图标与名字,不是按钮本身:.rb-plus 自己还有一层 0 / 0.4,按钮的悬停底色也不该被压淡。
@@ -69,9 +68,7 @@ html:not([data-calm-motion='off']) {
   html:not([data-calm-dim='off']) .dockview-theme-lcl .dv-tabs-and-actions-container:not(:hover, :has(:focus-visible)) .dv-tab:not(.dv-active-tab) .wb-tab {
     opacity: 0.45;
   }
-  html:not([data-calm-dim='off']) .t2-rail:not(:hover, :has(:focus-visible), :has([aria-busy='true'], .t2-tsum-attn, .t2-tsum-state.error)) {
-    opacity: 0.55;
-  }
+  /* 卡片栈(.t2-rail)搬进原生右栏「概览」后不再静止淡化(12-18):右栏内容不是导航,不透明度恒 1 */
   /* 左栏:调淡这一区里的文字变量,而不是整块降透明度 —— 选中的行(当前项 .active、多选 .sel、aria-selected / aria-current,
      以及开着的 .on / .is-on:与上面 Ribbon 那条认的是同一个词,自家插件的选中项多数标 .on)
      要保持原样,子元素的不透明度高不过父元素。

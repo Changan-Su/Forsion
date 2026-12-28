@@ -1,0 +1,38 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "params": [
+    {
+      "key": "orders",
+      "type": "db",
+      "name": {
+        "zh": "订单表",
+        "en": "Orders table"
+      },
+      "default": "Orders.db"
+    }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.orders}}",
+    "event": "row_added",
+    "actions": [
+      {
+        "type": "db_row_add",
+        "path": "Shipping.db",
+        "cells": {
+          "Order": "{{row.Title}}",
+          "Note": ""
+        },
+        "skipIfEmpty": "Order"
+      }
+    ]
+  }
+}

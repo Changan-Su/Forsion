@@ -9,7 +9,7 @@
  *   → 抽屉拿不到 `.open`,边缘横滑也被 hasLeft 挡掉
  *   → 唯一的切 Space / 账号 / 设置入口一起消失,saveCurrent 又把空布局存回去 = **重启也出不来**。
  *
- * 所以这台仪器钉的是「退路恒在」,不是「面板长什么样」:冷启动直接落在发布 Space,断言按钮看得见、
+ * 所以这台仪器钉的是「退路恒在」,不是「面板长什么样」:冷启动落在移动端无侧栏配方的主页,断言按钮看得见、
  * 点得开、开出来能切回别的 Space。第 5 条是负对照 —— 手动把幽灵类打回去,确认胶囊真会消失
  * (否则第 1 条断言测的是个恒真命题,属于假绿)。
  *
@@ -64,31 +64,33 @@ async function main() {
     await preview.ready()
 
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
-    // 冷启动直接落在「发布」Space —— 这台仪器测的就是「左右栏配方皆空时退路还在不在」,
-    // 得先真的进到那个最坏场景里。
-    // ⚠️ 2026-08-28 起启动缺省从「上次的 Space」改成了**ribbon 主位槽**(homeSlot.tsx),
-    // 所以只设 active_space 已经压不住落点(会被主位槽顶回 home)——主位槽也要一起指过去。
-    // ⚠️ 首启引导是 inset:0 / zIndex 60 的全屏覆盖层,没跳过就把后面所有点击全接走了
-    // (2.9.4 起 web/移动端也有)。台架一律当「老用户」跑,首启那条自有 e2e:boot 覆盖。
-    await ctx.addInitScript(() => { try { localStorage.setItem('forsion_tangu_onboarding_done', '1') } catch { /* ignore */ } })
-    await ctx.addInitScript(() => {
-      try {
+    // 分开验证旧主位迁移和空侧栏。笔记有左栏，不能用它测空配方。
+    const bootSpace = async (space) => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+      await ctx.addInitScript((id) => {
+        localStorage.setItem('forsion_tangu_onboarding_done', '1')
         localStorage.setItem('forsion_token', 'e2e-spacetrap')
-        localStorage.setItem('forsion_tangu_active_space', 'public')
-        localStorage.setItem('forsion_home_slot_space', 'public') // HOME_SLOT_KEY,缺省 'home'
+        localStorage.setItem('forsion_tangu_active_space', 'tangu')
+        localStorage.setItem('forsion_home_slot_space', id)
         // 「外壳随内容取色」2026-10-05 起缺省关;开着时 spaceAmbient.css 给胶囊上染色磨砂,那条规则与
         // 幽灵胶囊的 `background: none` 同权重、靠源码顺序压过它(10-04 第 5 条因此红过)。
         // 所以整台仪器跑在取色开着的路径上 —— 关着时只剩 singleColumn.css 一条规则,是它的子集。
         localStorage.setItem('forsion_theme_ambient', 'on')
-      } catch { /* ignore */ }
-    })
-    const page = await ctx.newPage()
-    await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"username":"e2e"}' }))
-    await page.route('**/api/**', (r) => r.abort())
-    page.on('pageerror', (e) => fails.push(`未捕获异常: ${e.message}`))
-    await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-    await page.waitForTimeout(4000)
+      }, space)
+      const page = await ctx.newPage()
+      await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"username":"e2e"}' }))
+      await page.route('**/api/**', (r) => r.abort())
+      page.on('pageerror', (e) => fails.push(`未捕获异常: ${e.message}`))
+      await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      await page.waitForTimeout(4000)
+      return page
+    }
+    const legacy = await bootSpace('public')
+    const migrated = await legacy.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
+    const publishing = await legacy.locator('.pv .pv-head').isVisible()
+    ok('旧发布主位迁移到笔记的发布页', migrated === 'amadeus' && publishing, JSON.stringify({ migrated, publishing }))
+    await legacy.context().close()
+    const page = await bootSpace('home')
 
     const shell = () => page.evaluate(() => {
       const cap = document.querySelector('.mb-topbar .mb-cap')
@@ -115,8 +117,8 @@ async function main() {
 
     const boot = await shell()
     const shotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-spacetrap-'))
-    await page.screenshot({ path: path.join(shotDir, 'public-space-topbar.png') })
-    ok('1 冷启动落在「发布」Space(左右侧栏配方皆空)', boot.space === 'public', JSON.stringify({ space: boot.space }))
+    await page.screenshot({ path: path.join(shotDir, 'home-space-topbar.png') })
+    ok('1 冷启动落在移动端主页(左右侧栏配方皆空)', boot.space === 'home', JSON.stringify({ space: boot.space }))
     ok('2 ⚠️ 左抽屉钮仍是真按钮、胶囊看得见(退路的入口不许塌成幽灵)',
       !boot.ghost && boot.aria === 'left panel' && !boot.capInvisible,
       JSON.stringify({ ghost: boot.ghost, aria: boot.aria, capInvisible: boot.capInvisible }))
@@ -128,7 +130,7 @@ async function main() {
       open.drawerOpen && open.drawerX === 0 && open.drawerW > 200,
       JSON.stringify({ open: open.drawerOpen, x: open.drawerX, w: open.drawerW }))
     ok('4 ⚠️ 开出来有退路:Space 切换条 + 账号/设置底栏都在(移动端唯一入口)',
-      open.foot && open.spaceTabs.length > 1 && open.spaceTabs.some((t) => !/发布|Publish/i.test(t)),
+      open.foot && open.spaceTabs.length > 1 && !open.spaceTabs.some((t) => /发布|Publish/i.test(t)),
       JSON.stringify({ foot: open.foot, tabs: open.spaceTabs }))
 
     // 负对照:把旧行为(幽灵占位)手动打回去,确认第 2 条的判据真的会红 —— 否则它测的是恒真命题。
@@ -155,8 +157,11 @@ async function main() {
     await page.waitForTimeout(4000)
     await page.locator('.mb-topbar .mb-icon-btn').first().click({ force: true })
     await page.waitForTimeout(900)
-    await page.screenshot({ path: path.join(shotDir, 'public-space-drawer.png') })
-    console.log('screenshot →', shotDir, '(public-space-topbar.png / public-space-drawer.png)')
+    await page.screenshot({ path: path.join(shotDir, 'home-space-drawer.png') })
+    await page.locator('.mb-spacebar .mb-tab[data-space="tangu"]').tap()
+    await page.waitForFunction(() => localStorage.getItem('forsion_tangu_active_space') === 'tangu', null, { timeout: 5000 })
+    ok('7 从空侧栏主页切到 Tangu', (await shell()).space === 'tangu')
+    console.log('screenshot →', shotDir, '(home-space-topbar.png / home-space-drawer.png)')
   } catch (e) {
     fails.push(String((e && e.message) || e))
   } finally {

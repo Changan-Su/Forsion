@@ -339,6 +339,13 @@ export function createOnlineLandingHost(deps: {
       changingBindings++
       try { return await run(e, ...args) } finally { changingBindings-- }
     }
+    // 建链接前的查询会先跑一轮同步,和 vaultsync:run 一样算改动;只看状态的不算
+    if (channel === 'vaultsync:shareTarget') return async (e, ...args) => {
+      if (!deps.trusted(e) || (args[0] as { sync?: unknown } | undefined)?.sync !== true) return run(e, ...args)
+      bindingRevision++
+      changingBindings++
+      try { return await run(e, ...args) } finally { changingBindings-- }
+    }
     const accountFetch = channel === 'cloud:fetch'
     const upload = channel === 'cloudvault:upload'
     if (!accountFetch && !upload && channel !== 'cloudvault:fetch') return run

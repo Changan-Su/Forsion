@@ -197,6 +197,7 @@ export function RunLocationPicker(): React.ReactElement | null {
           ? await engineFetch(target, path.slice('/engine'.length), signal ? { signal } : {}, { timeoutMs: 15_000 })
           : await remoteAccessFetch(target, path.endsWith('/request'), { ...(signal ? { signal } : {}), timeoutMs: 15_000 }))
       },
+      observedCapsAt: () => unitById(id)?.capsAt,
       select: (loc) => {
         flight.current = null
         setOpen(false); setBusy(null); setAttempted(null)
@@ -207,9 +208,8 @@ export function RunLocationPicker(): React.ReactElement | null {
       progress: (p) => { if (!ac.signal.aborted) noteDeviceAttempt(id, p) },
     }, ac.signal).then((out) => {
       if (ac.signal.aborted || out.kind === 'cancelled') return
-      if (out.kind === 'selected') noteDeviceAttempt(id, { probe: { ok: true } })
-      else if (out.kind === 'device') noteDeviceAttempt(id, out)
-      else setIssue(out.issue)
+      if (out.kind === 'device') noteDeviceAttempt(id, out)
+      else if (out.kind === 'phone') setIssue(out.issue)
     }).catch((e: unknown) => {
       if (ac.signal.aborted) return
       noteDeviceAttempt(id, { probe: { ok: false, status: 0 } })

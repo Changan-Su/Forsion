@@ -55,6 +55,74 @@ beforeEach(() => {
 afterEach(async () => { abortAllTanguRuns(); await Promise.resolve(); useApp.setState(initial, true); vi.useRealTimers(); vi.unstubAllGlobals() })
 const msg = (id = 'a1'): UiMessage => useApp.getState().messagesBySession[SID].find((m) => m.id === id)!
 
+describe('失败时最后打开的会话', () => {
+  it.each([
+    ['没有画出来', { shown: false }, true],
+    ['窗口藏着', { hidden: true }, true],
+    ['窗口没有焦点', { focused: false }, true],
+    ['压在预览卡底下', { inert: true }, true],
+    ['被别的页盖住', { visibility: 'hidden' }, true],
+    ['就在眼前', {}, false],
+  ] as const)('%s', async (_name, on, unread) => {
+    const { shown = true, hidden = false, focused = true, inert = false, visibility = 'visible' } = on as
+      { shown?: boolean; hidden?: boolean; focused?: boolean; inert?: boolean; visibility?: string }
+    const chat = { closest: () => (inert ? {} : null), getClientRects: () => [{}] }
+    vi.stubGlobal('CSS', { escape: (x: string) => x })
+    vi.stubGlobal('getComputedStyle', () => ({ visibility }))
+    vi.stubGlobal('document', { hidden, hasFocus: () => focused, querySelectorAll: () => (shown ? [chat] : []) })
+    const refreshSessions = vi.fn(async () => [])
+    useApp.setState({ refreshSessions })
+    emit('error', { error: 'network error' })
+    expect(useApp.getState().unread.has(SID)).toBe(unread)
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(refreshSessions).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(refreshSessions).toHaveBeenCalledOnce()
+  })
+
+  it.each([['done', {}], ['error', { error: 'aborted', aborted: true }]])('这一轮 %s 收尾后，上一轮的失败和问句不再亮回来', (type, payload) => {
+    useApp.setState({ activeId: 'elsewhere', sessions: [
+      { id: SID, awaiting_user: true, last_question: { id: 'old', text: 'Continue?', at: 90 }, last_failure: { run_id: 'previous', at: 100, kind: 'network', error: 'offline' } },
+      { id: 'other', last_failure: { run_id: 'kept', at: 100, kind: 'network', error: 'offline' } },
+    ] } as any)
+    emit(type, payload)
+    const [mine, other] = useApp.getState().sessions
+    expect(mine).toMatchObject({ awaiting_user: false })
+    expect(mine.last_failure ?? mine.last_question).toBeUndefined()
+    expect(other.last_failure?.run_id).toBe('kept')
+    expect(useApp.getState().unread.has(SID)).toBe(true)
+  })
+
+  it('刷新前不再用旧轮的失败键，旧的全部已读计划不能清掉新失败', async () => {
+    const { readAll, UNDO_MS } = await import('../views/activity/readAll')
+    const { taskNote } = await import('../views/activity/taskNotes')
+    const session = { id: SID, last_failure: { run_id: 'previous', at: 100, kind: 'network', error: 'offline' } } as const
+    useApp.setState({ sessions: [session], unread: new Set([SID]) } as any)
+    const key = taskNote(useApp.getState().sessions[0], { ...useApp.getState(), runningBySession: {} }, new Map())!.key
+    readAll({ tasks: [{ id: SID, key }], letters: [], chats: [], discussions: [], more: false, feedUid: null, feedSource: null })
+    await vi.advanceTimersByTimeAsync(UNDO_MS - 1000)
+    emit('error', { error: 'failed again' })
+    expect(useApp.getState().sessions[0].last_failure).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(useApp.getState().unread.has(SID)).toBe(true)
+  })
+
+  it.each([{ soloAgentSlug: 'agent' }, { soloEngineId: 'engine' }])('不为失焦的当前私聊补未读 %o', agent_config => {
+    useApp.setState({ sessions: [{ id: SID, agent_config }] } as any)
+    emit('error', { error: 'offline' })
+    expect(useApp.getState().unread.has(SID)).toBe(false)
+  })
+
+  it.each(['aborted', 'interrupted'])('%s 不补未读或刷新', async error => {
+    const refreshSessions = vi.fn(async () => [])
+    useApp.setState({ refreshSessions })
+    emit('error', { error, aborted: true })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(useApp.getState().unread.has(SID)).toBe(false)
+  })
+})
+
 describe('live interrupted error', () => {
   it('ends the bubble quietly: not a user stop, not a failure; unfinished tool calls become outcome-unknown', async () => {
     emit('token', { delta: 'half of ' })
@@ -177,6 +245,16 @@ describe('history restore: the answer right before a reasoned interrupted notice
   const facts = (sid: string) => summarizeTask(useApp.getState().messagesBySession[sid], false, '/tmp')
   beforeEach(() => { abortAllTanguRuns(); useApp.setState({ connState: 'ok', messagesBySession: { [SID]: [] }, runningBySession: {} }) })
 
+  it('preparing a reply preserves unread until opening the original session', async () => {
+    const id = 'history-preview'
+    service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
+    useApp.setState({ unread: new Set([id]) })
+    await useApp.getState().loadSessionHistory(id, { preserveUnread: true })
+    expect(useApp.getState().unread.has(id)).toBe(true)
+    await useApp.getState().loadSessionHistory(id)
+    expect(useApp.getState().unread.has(id)).toBe(false)
+  })
+
   it('loadSessionHistory: stopped with the reason, and the task summary does not say done', async () => {
     service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
     await useApp.getState().loadSessionHistory(LOAD)
@@ -214,6 +292,45 @@ describe('history restore: the answer right before a reasoned interrupted notice
 })
 
 describe('after the engine restarts', () => {
+  it('keeps queued replies distinct from model work until the run starts', () => {
+    emit('status', { state: 'queued' })
+    const since = Date.now()
+    expect(msg().live).toEqual({ phase: 'queued', since })
+    vi.advanceTimersByTime(2000)
+    emit('status', { state: 'queued' })
+    expect(msg().live?.since).toBe(since)
+    emit('status', { state: 'running' })
+    expect(msg().live).toBeUndefined()
+    emit('status', { phase: 'llm_call', stage: 'sending' })
+    expect(msg().live).toMatchObject({ phase: 'sending', since: since + 2000 })
+  })
+
+  it.each([true, false])('a queued run cannot displace the active stream (queue first: %s)', async queueFirst => {
+    emit('error', { aborted: true, error: 'aborted' })
+    const runs = [
+      { id: 'waiting', status: 'queued', assistant_message_id: 'next' },
+      { id: 'active', status: 'running', assistant_message_id: 'current' },
+    ]
+    service.active.mockResolvedValue(queueFirst ? runs : runs.reverse())
+    await useApp.getState().pollSession(SID)
+    expect(useApp.getState().runningBySession[SID]).toBe('active')
+    expect(receivers.has('waiting')).toBe(false)
+    emit('tool_call', { id: 'c', name: 'run_bash', arguments: '{}' }, 'active')
+    expect(msg('current').toolEvents?.[0].name).toBe('run_bash')
+  })
+
+  it('keeps polling after a queue-only snapshot and subscribes when execution starts', async () => {
+    emit('error', { aborted: true, error: 'aborted' })
+    const run = { id: 'waiting', assistant_message_id: 'next' }
+    service.active.mockResolvedValueOnce([{ ...run, status: 'queued' }])
+      .mockResolvedValueOnce([{ ...run, status: 'running' }])
+    await useApp.getState().pollSession(SID)
+    expect(receivers.has('waiting')).toBe(false)
+    await useApp.getState().pollSession(SID)
+    expect(useApp.getState().runningBySession[SID]).toBe('waiting')
+    expect(receivers.has('waiting')).toBe(true)
+  })
+
   it('pollSession picks up the interrupted-notice row and attaches to the recovery run', async () => {
     emit('error', { error: 'interrupted', aborted: true, interrupted: 'engine_restart', content: 'half of the answer' })
     const notice = '<turn_resume>\n[auto-resume: engine_restart]\nThe agent engine was restarted… </turn_resume>'

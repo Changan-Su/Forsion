@@ -14,6 +14,9 @@ import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS } from '../deskt
 import { fetchLinkMeta, searchImages } from '../desktop/electron/amadeus/linkMeta'
 import type { RuntimeVault } from './runtimeTypes'
 
+const REBUILD_DELAY_MS = 300
+const REBUILD_MAX_REST_MS = 15_000
+
 export interface LocalVaultOptions {
   root: string
   /** Private plugin state, outside the files exposed through the vault API. */
@@ -23,6 +26,7 @@ export interface LocalVaultOptions {
 }
 
 export interface LocalVault extends RuntimeVault {
+  guardedTextWrite(args: unknown[], check: () => Promise<void>): Promise<unknown>
   setPluginFileExtensions(extensions: string[]): Promise<void>
   close(): Promise<void>
 }
@@ -44,6 +48,9 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   let queue: Promise<unknown> = Promise.resolve()
   let lastPage: string | undefined
   let structureTimer: ReturnType<typeof setTimeout> | null = null
+  let rebuildQueued = false
+  let changedWhileQueued = false
+  let lastRebuild = { endedAt: 0, ms: 0 }
   let extensions: string[] = []
 
   const emit = (channel: string, payload?: unknown, origin: string | null = null): void => {
@@ -93,7 +100,10 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   await trashSeedCalendar(vault).catch(report)
   await index.build()
   const handle = (channel: string, handler: (event: unknown, ...args: any[]) => unknown): void => { handlers.set(channel, handler) }
+  // The queue scopes this callback to a single invocation. Never take it from RPC arguments.
+  let commitCheck: (() => Promise<void>) | undefined
   registerVaultHandlers({
+    get beforeTextCommit() { return commitCheck },
     vault, index, handle,
     rememberPage: async (page) => { await writeState('last-page.json', JSON.stringify(page)); lastPage = page },
     notifyAll: emit,
@@ -113,15 +123,30 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   handle(IPC.fetchLinkMeta, (_event, url: string) => fetchLinkMeta(url))
   handle(IPC.searchImages, (_event, query: string) => searchImages(query))
 
+  // Vault calls share the queue with rebuilds, and a download adds files for minutes: one rebuild per burst would line up
+  // faster than they finish. So at most one is scheduled, and a rest three times the last rebuild separates two of them.
+  // The rest is capped at 15 s and counts from the end of that rebuild. A change reported once a rebuild has started schedules the next one.
+  const scheduleRebuild = (): void => {
+    if (closed || structureTimer) return
+    if (rebuildQueued) { changedWhileQueued = true; return }
+    const rest = Math.min(REBUILD_MAX_REST_MS, lastRebuild.ms * 3) - (Date.now() - lastRebuild.endedAt)
+    structureTimer = setTimeout(() => {
+      structureTimer = null
+      rebuildQueued = true
+      void run(async () => {
+        changedWhileQueued = false // the rebuild below reads the disk from here on
+        const from = Date.now()
+        try { await index.build() } finally { lastRebuild = { endedAt: Date.now(), ms: Date.now() - from } }
+        emit(IPC.structureChange)
+      }).catch(report).finally(() => {
+        rebuildQueued = false
+        if (changedWhileQueued) scheduleRebuild()
+      })
+    }, Math.max(REBUILD_DELAY_MS, rest))
+  }
   const watcher = new VaultWatcher(vault,
     (page) => { void run(async () => { if (vault.isPagePath(page)) await index.update(page); emit(IPC.externalChange, page) }).catch(report) },
-    () => {
-      if (closed || structureTimer) return
-      structureTimer = setTimeout(() => {
-        structureTimer = null
-        void run(async () => { await index.build(); emit(IPC.structureChange) }).catch(report)
-      }, 80)
-    },
+    scheduleRebuild,
     (db) => emit(IPC.dbChange, db),
     (file) => emit(IPC.fileChange, file),
     report,
@@ -129,17 +154,22 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   watcher.start(root)
   try { await watcher.ready() } catch (error) { await watcher.close(); throw error }
 
-  return {
-    call: (channel, args, origin) => run(async () => {
+  const invoke = (channel: string, args: unknown[], origin?: string | null, check?: () => Promise<void>) =>
+    run(async () => {
       const handler = handlers.get(channel)
       if (!handler) throw new Error(`Unknown local vault channel: ${channel}`)
-      const result = await handler(null, ...args)
+      commitCheck = check
+      let result: unknown
+      try { result = await handler(null, ...args) } finally { commitCheck = undefined }
       const event = VAULT_WRITE_EVENTS[channel]?.(args, (rel) => vault.isPagePath(rel))
       // A failed CAS did not write; it must not prompt another editor to reload.
       // writeTextFile with a base is a CAS too, and page writes now map to externalChange (editors reload on it).
       if (event && !casRejected(channel, result)) emit(event[0], event[1], origin ?? null)
       return result
-    }),
+    })
+  return {
+    call: (channel, args, origin) => invoke(channel, args, origin),
+    guardedTextWrite: (args, check) => invoke(IPC.writeTextFile, args, null, check),
     root: () => closed ? null : root,
     absPath: (rel) => { if (closed) throw new Error('Local vault is closed'); return vault.absPath(rel) },
     assetAbs: async (page, ref) => closed ? null : vault.resolveAttachment(page ?? '', ref),

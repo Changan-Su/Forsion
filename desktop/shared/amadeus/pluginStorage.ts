@@ -96,7 +96,8 @@ export interface PluginStorageImportResult {
  * 渲染层 → 宿主桥的一次请求(桌面走一条 IPC,手机走 pluginHost)。`vault` 有值 = 库那一层,宿主核对它仍是当前库。
  * 写类的 data:字符串按 UTF-8 存。路径都是**相对这一层**、未加前缀的;宿主自己规整、加前缀、钳在文件夹里。
  */
-export type PluginStorageRequest = { id: string; vault?: string } & (
+/** addon:代哪个拓展读这个插件的数据文件夹(插件拓展 C3;只配 readText / list,主进程按用户选择再判一次)。插件读自己那份不带。 */
+export type PluginStorageRequest = { id: string; vault?: string; addon?: string } & (
   | { op: 'readText' | 'readBytes' | 'stat' | 'remove'; path: string }
   | { op: 'list'; path?: string }
   | { op: 'write' | 'append'; path: string; data: string | Uint8Array }

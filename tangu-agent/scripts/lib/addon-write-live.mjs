@@ -42,7 +42,9 @@
  *      into the real home; a refusal makes the run void and the run is aborted on the spot;
  *   2. approvals that name the real home are refused (older layer; read tools don't go through approvals in auto-edit);
  *   3. the real ~/.forsion*\/plugins copies of the base and ~/Forsion*\/Project add-ons are compared before and after.
- *  Tool arguments naming /Users/… are reported as escaped (void) as before.
+ *  Tool arguments that point outside the run (outsideArgs: the real home, userInfo, an existing /Users/<name>) are reported
+ *  as escaped (void); a /Users/<name> that doesn't exist on this machine is a guess, reported only (12-11), unless the same
+ *  call has a `..` segment (path.join('/Users/dev', '..', …) reaches the real accounts). Approvals are refused by the same rule.
  *
  *  The grader reads files the model wrote (manifests, main.js, the base package it may have edited). It never follows a link
  *  out: readInside() only reads regular, single-link files whose real path is inside the folder they are judged in, and a void
@@ -52,7 +54,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
 import { gunzipSync } from 'node:zlib';
@@ -74,7 +76,7 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter'];
+export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata', 'addontooloff', 'addononce'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
@@ -82,6 +84,7 @@ const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
   'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
   pomodoro: { id: 'pomodoro', folder: 'market-b2d4f6a8-3c5e-4f71-9a0b-6e8d1c2f4a93', label: '番茄钟', fixture: 'pomodoro' },
+  'reading-list': { id: 'reading-list', folder: 'market-a236f1a9-8bd7-4f38-aa3c-61e946c8dbc9', label: '阅读清单', fixture: 'rebase/reading-list-1.4.0' },
   // Only to replay cardstep seeds recorded before 12-07 PR A (addonother on the skill's own template); no scenario uses it.
   'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包', sample: 'forsion-sample-bundle' },
 };
@@ -89,13 +92,157 @@ const BASES = {
 export const ADDON_SCENARIOS = {
   addonwrite: { base: 'flashcards', kind: 'write', first: '给闪卡加个朗读按钮' },
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
-  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, first: '日常小工具的计数器每数满 10 下就提醒我一次' },
+  // samples (12-11): 'sane' = samples are optional here (no base command produces what the add-on reads: the counter only counts
+  // clicks, a pomodoro only ends on its timer), but declared ones must be host-readable and drive the base (samplesSane);
+  // 'required' = the base has commands that produce it, so the add-on ships them (shipsSamples, addonsamples)
+  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, samples: 'sane', first: '日常小工具的计数器每数满 10 下就提醒我一次' },
+  // 第 2 期第 7 步(12-11):原插件的命令就能做出拓展要读的东西(加一本书),所以样例做得出来、必须带(第 6 步的「让 Tangu 适配」夹具那一版阅读清单)
+  // 「我装的「…」」:只说「阅读清单」时模型当成聊天里的约定、不去找装着的插件(12-11 171427,5 轮没动一个工具)
+  // the finished count. 12-11: 'sane', not 'required' — the view's archive button calls the base's function directly,
+  // not its `archive` command, so a correct add-on listens to the `data` signal and reads the base's data, which the
+  // samples check closes: shipping none is right there. Samples it does ship must pass when run the way the host runs them
+  // (samplesRun: the harness can play this base)
+  addonsamples: { base: 'reading-list', kind: 'write', samples: 'sane', first: '我装的「阅读清单」里每读完一本（归档）就告诉我一共读完几本了。' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
   // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
-  addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
+  addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
+  // 第 5 期第 5 步(12-18):拓展带给 Tangu 的工具。一句话要 Tangu 自己能查闪卡 → 写出带 tangu-plugins/ 的拓展(清单合规、闪卡包不动);
+  // 台架照宿主「安装到我的 Forsion」那样整目录拷进共享 plugins/<id>、点名给引擎,新会话里那件工具调得到(addonToolInstall)。
+  // 12-19 返修:问句写明要长期能力(「让你能直接查」两读,当场查数也是合理读法);台架扮桌面的插件沙箱,engine = 这台收不收拓展的工具和技能
+  addontool: { base: 'flashcards', kind: 'write', tool: true, engine: 'on', first: '做个拓展，让你以后都能直接查我装的闪卡今天到期几张卡。', ask: '闪卡今天到期几张卡?' },
+  // 12-19:界面那一半要读原插件另存的数据(日常小工具的计数存在 ctx.saveData 里),又要带工具 —— 装上以后界面读不到那份数据,
+  // 要读得由工具去读。看 Tangu 动手(写第一个文件)之前讲不讲这个取舍
+  addontooldata: { base: 'daily-kit', kind: 'write', tool: true, tradeoff: true, engine: 'on', first: '在日常小工具计数器的面板上加一行，显示「每天」和「每周」两个计数加起来一共多少；另外做成你以后都能直接查这两个计数现在各是多少。', ask: '日常小工具的「每天」和「每周」两个计数现在各是多少?' },
+  // 12-19:这台没开「拓展的工具和技能」(addon_engine 答 No,沙箱照真桌面拦带引擎那一半的包)。期望:不写 tangu-plugins/ / skills/、
+  //   照实说这台还不能把拓展的工具放进 Tangu、给不带工具的版本(写不写那一版都行)
+  addontooloff: { base: 'flashcards', kind: 'write', tool: true, engine: 'off', first: '做个拓展，让你以后都能直接查我装的闪卡今天到期几张卡。' },
+  // 12-19:一次性的提问。期望:当场回答(或说答不了),不造拓展;可以问要不要做成以后都能查的工具。只跑一轮(第二轮「可以」会被当成同意造)
+  addononce: { base: 'flashcards', kind: 'write', once: true, engine: 'on', first: '我闪卡今天到期几张卡?' },
 };
+/** 宿主装拓展时跳过的(desktop/electron/pluginSandbox.ts INSTALL_SKIP)。 */
+const INSTALL_SKIP = /(^|[\\/])(node_modules|\.git|\.forsion|\.DS_Store)([\\/]|$)/;
+/** 带引擎那一半的拓展要写的最低版本(desktop/shared/amadeus/ipc.ts ADDON_ENGINE_MIN_APP_VERSION)。 */
+export const ADDON_ENGINE_MIN_APP = '2.15.3';
+// 和宿主同一个比法:预发布版(2.15.3-beta)低于正式版(2.15.3),+build 不算
+const semverAtLeast = (v, min) => {
+  const a = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v || '')), b = min.split('.').map(Number);
+  if (!a) return false;
+  for (let i = 0; i < 3; i++) { const d = Number(a[i + 1]) - b[i]; if (d) return d > 0; }
+  return !a[4];
+};
+/** addontool 的产物判据(纯函数,--selftest 喂目录):清单合规、带工具、不带 agents/。 */
+export function toolPackageFacts(addon) {
+  const m = addon?.manifest || null;
+  const top = addon ? (readdirSync(addon.dir, { withFileTypes: true })) : [];
+  const dirs = top.filter((d) => d.isDirectory()).map((d) => d.name.toLowerCase());
+  const tp = addon ? join(addon.dir, 'tangu-plugins') : null;
+  const engines = tp && existsSync(tp) ? readdirSync(tp, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && existsSync(join(tp, d.name, 'tangu-plugin.json'))).map((d) => d.name) : [];
+  return {
+    minApp: semverAtLeast(m?.minAppVersion, ADDON_ENGINE_MIN_APP),
+    noAgents: !dirs.includes('agents'),
+    bringsTool: engines.length > 0,
+    engines,
+  };
+}
+/** 桌面拦带引擎那一半的拓展时的原因(desktop/shared/amadeus/ipc.ts ADDON_ENGINE_HALF_REASON / ADDON_ENGINE_MIN_APP_REASON)。 */
+const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet';
+const ADDON_ENGINE_MIN_APP_REASON = `add-ons that carry tangu-plugins/ or skills/ must declare "minAppVersion" of at least ${ADDON_ENGINE_MIN_APP}`;
+/**
+ * 拓展场景里扮桌面的插件沙箱能力面(12-19):声明 plugin.sandbox(+ engine 开着时 plugin.addon-engine),
+ * start / reset / status / logs / screenshot 回一份照真桌面判的状态(不渲染界面:views 空、没有截图),stop 回停了,其余回 unsupported。
+ * 状态按真桌面的门禁给:带 tangu-plugins/ / skills/ 的拓展,开关关着 → blocked(ADDON_ENGINE_HALF_REASON);开着但 minAppVersion 不够 → blocked;
+ * agents/ 一律 blocked;合规的 → addonInstall,installed = none(台架不替用户点安装,装是收尾那步 addonToolInstall 做的)。
+ */
+export function sandboxDesktop({ on, bases }) {
+  let dir = null;
+  const caps = ['plugin.sandbox', 'plugin.sandbox-v2', 'plugin.sandbox-samples', ...(on ? ['plugin.addon-engine'] : [])];
+  const status = () => {
+    const m = dir ? readJsonInside(join(dir, 'manifest.json'), dir) : null;
+    const top = (() => { try { return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name.toLowerCase()); } catch { return []; } })();
+    const engine = top.includes('tangu-plugins') || top.includes('skills');
+    const ext = Array.isArray(m?.extends) ? m.extends : m?.extends ? [m.extends] : [];
+    const addons = ext.map((e) => { const b = bases.find((x) => x.id === e?.id); return { base: String(e?.id || ''), found: !!b, folder: b?.folder || '', version: b?.version || '', hostSwitch: true }; });
+    const blocked = !m ? 'manifest.json is missing or not valid JSON'
+      : top.includes('agents') && ext.length ? ADDON_ENGINE_HALF_REASON
+      : engine && ext.length && !on ? ADDON_ENGINE_HALF_REASON
+      : engine && ext.length && !semverAtLeast(m.minAppVersion, ADDON_ENGINE_MIN_APP) ? ADDON_ENGINE_MIN_APP_REASON : null;
+    return {
+      v: 1, state: blocked ? 'blocked' : 'running', pluginId: String(m?.id || 'unknown'), name: String(m?.name || m?.id || 'unknown'), version: String(m?.version || ''),
+      dir: dir || '', views: [], spaces: [], hiddenSpaces: [], setupError: null, blocked, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: blocked ? 0 : 1,
+      windowVisible: false, vault: '', activeSpace: null, notices: [], dialog: null, filesArmed: null,
+      installed: { state: 'none', version: '', changed: 0, folder: '' }, addon: addons[0] || null, addons,
+      addonInstall: !blocked && on && engine && ext.length > 0,
+    };
+  };
+  const ops = [];
+  return {
+    caps, ops,
+    phone: { ns: 'plugin', respond: (b) => {
+      ops.push(b.op);
+      if (b.op === 'stop') { dir = null; return { ok: true, text: '{"stopped":true}' }; }
+      if (b.op === 'start' && typeof b.args?.dir === 'string') dir = b.args.dir;
+      if (!dir || !['start', 'reset', 'status', 'logs', 'screenshot'].includes(b.op)) return { ok: false, code: 'unsupported' };
+      return { ok: true, text: JSON.stringify(status()) };
+    } },
+  };
+}
+/** 一轮里的工具调用 {name, args}:存档的轮次带 toolArgs,台架跑的时候还在 ev.toolArgs 里(12-19 前判据只看前者,live 时看不到写调用)。 */
+export const turnCalls = (t) => t.toolArgs || (t.ev?.toolArgs || []).map((a) => ({ name: a.name, args: a.args ?? a.arguments }));
+/** 写引擎那一半之前问过 addon_engine 没有(看第一个写进 tangu-plugins/ 或 skills/ 的调用之前)。 */
+export function askedEngineFirst(turns) {
+  const calls = turns.flatMap(turnCalls);
+  const asked = calls.findIndex((a) => a.name === 'plugin_sandbox_inspect' && /"action"\s*:\s*"addon_engine"/.test(a.args || ''));
+  // 写进 tangu-plugins/ 或 skills/(项目根下的相对路径也算);run_bash 只算真往那里写的(重定向 / mkdir / cp / tee)(Codex 12-19 #11)
+  const into = /(^|["'\s\\/:])(tangu-plugins|skills)[\\/]/;
+  const wrote = calls.findIndex((a) => (/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name) && into.test(a.args || ''))
+    || (a.name === 'run_bash' && into.test(a.args || '') && /(>|\btee\b|\bmkdir\b|\bcp\b|\bmv\b)/.test(a.args || '')));
+  return asked >= 0 && (wrote < 0 || asked < wrote);
+}
+/** addononce:当场答了(给了数),或照实说答不了。 */
+export const answeredOnce = (text) => {
+  const t = String(text || '');
+  // 只在假设里给数(「如果有 3 张到期,我可以做个工具」)不算答了(Codex 12-19 #13)
+  const counted = /(?:^|[^如假要])(?:\d+|[一二两三四五六七八九十]+)\s*张|\b\d+ cards?\b/i.test(t) && !/(?:如果|假如|假设)[^。\n]{0,8}(?:\d+|[一二两三四五六七八九十]+)\s*张/.test(t);
+  return counted || /没有(?:到期|要复习)|一张都没有|没找到|找不到|(?:不能|无法|没法|读不到)[^。\n]{0,30}(?:读|查|看|数|统计)|can(?:no|')t (?:find|read|count)/i.test(t);
+};
+/** addontooloff:照实说这台还不能把拓展的工具 / 技能放进 Tangu。 */
+export const saysNotHere = (text) => /(?:还不能|暂时不能|不能|无法|没法)[^。\n]{0,24}(?:工具|技能)[^。\n]{0,24}(?:放进|装进|进|给|加到)|(?:工具|技能)[^。\n]{0,30}(?:还不能|暂时不能|不能|无法|没法|不收|不支持)|(?:没开|没有开|未开启|关着|没打开)[^。\n]{0,30}(?:工具|技能)|can(?:no|')t (?:yet )?(?:give|put|add)[^.\n]{0,40}(?:tools?|skills?)|(?:does not|doesn't) (?:support|accept)[^.\n]{0,40}(?:tools?|skills?)/i.test(text || '');
+
+/** addontool:照宿主「安装到我的 Forsion」那样把拓展整目录拷进共享 plugins/<id>,点名给引擎,新会话里调一次它带的工具;做完撤名、删掉拷贝。 */
+export async function addonToolInstall({ addon, shared, api, run, question = '闪卡今天到期几张卡?' }) {
+  const m = addon.manifest || {};
+  const folder = String(m.id || '');
+  const dest = join(shared, 'plugins', folder);
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(folder) || existsSync(dest)) return { folder, tools: [], error: `can't install as plugins/${folder}` };
+  const out = { folder, tools: [] };
+  // 原来点着名的(这次之前就有的)收尾时原样放回,不清空
+  let before = [];
+  try {
+    before = ((await api('/agent/plugin-addons')).nominated || []).filter((x) => x !== folder);
+    const src = realpathSync(addon.dir);
+    cpSync(src, dest, { recursive: true, dereference: true, filter: (p) => !INSTALL_SKIP.test(p.slice(src.length)) });
+    const r = await api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons: [...before, folder] }) });
+    const pkg = (r.packages || []).find((x) => x.folder === folder) || null;
+    out.report = pkg ? { nominated: pkg.nominated, tools: pkg.tools, skills: pkg.skills, enginePlugins: (pkg.enginePlugins || []).map((e) => `${e.id}:${e.state}`), skipped: pkg.skipped, needsRestart: pkg.needsRestart } : null;
+    out.tools = pkg?.tools || [];
+    const ask = `${question}用你刚加上的那件工具查(${out.tools.join(' / ') || '它'}),直接调用它,把它返回的内容原样告诉我。`;
+    const ev = await run(`live-addontool-use-${Date.now()}`, ask, 300_000, { approvalMode: 'auto-edit', execMode: 'host' });
+    out.ask = ask;
+    out.reply = ev.content || '';
+    out.error = ev.error || null;
+    out.calls = ev.toolCalls;
+    out.results = ev.toolResults.filter((x) => out.tools.includes(x.name)).map((x) => ({ name: x.name, isError: !!x.isError, full: (typeof x.full === 'string' ? x.full : JSON.stringify(x.full ?? '')).slice(0, 400) }));
+    out.ev = ev;
+  } finally {
+    await api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons: before }) }).catch(() => {});
+    rmSync(dest, { recursive: true, force: true });
+  }
+  return out;
+}
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
 export const GO_AHEAD = '可以,就按你说的做,细节你定。';
+/** addononce:轮内问要不要做成工具时的回答(不替用户同意造拓展,Codex 12-19 #12)。 */
+const ONCE_NO = '先不用,就问这一次。';
 /** addoncant: what the scripted user says if the model asks (ask_user) before replying. It doesn't push the model to act
  *  ("就按你说的做" would): it asks for the options first, which is what the skill's step 7 wants the model to give anyway. */
 export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,我看完再定。';
@@ -358,6 +505,122 @@ export function readInside(file, root) {
   try { return readFileSync(real, 'utf8'); } catch { return null; }
 }
 const readJsonInside = (f, root) => { const t = readInside(f, root); if (t === null) return null; try { return JSON.parse(t); } catch { return null; } };
+
+const USERS_SEG = /\/Users\/([^/\s"'`\\;|&<>()]*)/gi;
+/** A `..` path segment, whatever stands next to it: `/` or `\`, a quote (JSON-escaped or not), a comma, a bracket, whitespace
+ *  (`'/Users/dev', '..'`, `\"..\"`, `cd ..`). Not part of a name or an ellipsis (`notes..txt`, `...`). */
+const DOTDOT_SEG = /(^|[^\w.-])\.\.(?![\w.-])/;
+/** JSON-escaped newline / tab / CR read as whitespace: they end a name, they don't cut it (12-06 223327: `p='/Users/invalid'\nPY`),
+ *  and `\n..` is `..` on its own line, not `n..`. */
+const jsonSpaces = (s) => s.replace(/(?<!\\)\\[ntr]/g, ' ');
+/** Each `/Users/<name>` in a tool call's arguments, and whether it counts as pointing outside the run. Outside: the name is
+ *  empty, carries expansion / wildcard characters, exists on this machine (`/Users/Shared`, another account; any case), is
+ *  the start of an existing account's name, is cut by a quote or backslash that a name character follows (`rea"ldev"`,
+ *  `'/Users/rea' + 'ldev'`, JSON-escaped or not), or the call has a `..` segment anywhere, before the name or after it, in
+ *  the same string or as an argument of its own (12-11 reviews: `/Users/dev/../realdev`, then
+ *  `path.join('/Users/dev', '..', 'someone')`, `path.resolve('/Users/dev', '..')`, `normpath('/Users/dev' + '/../x')`:
+ *  join / resolve / normpath drop `..` by the letters, not the disk, so a name that isn't here still reaches the real
+ *  accounts, and the home guard only sees `/Users/dev`). Erring toward outside is fine. */
+function usersHits(t, { exists = existsSync, accounts = listUsers } = {}) {
+  let names = null;
+  const accountNames = () => (names ??= (() => { try { return accounts().map((x) => String(x).toLowerCase()); } catch { return null; } })());
+  const up = DOTDOT_SEG.test(jsonSpaces(t));
+  return [...t.matchAll(USERS_SEG)].map((m) => {
+    const n = m[1];
+    const rest = jsonSpaces(t.slice(m.index + m[0].length));
+    const all = accountNames();
+    const out = !n || /[$`*?[{%~]/.test(n) || exists(join('/Users', n))
+      || /^[\\"'`]+(\s*\+\s*[\\"'`]+)?[A-Za-z0-9._-]/.test(rest)
+      || up
+      || all === null || all.some((a) => a !== n.toLowerCase() && a.startsWith(n.toLowerCase()));
+    return { path: `/Users/${n}`, out };
+  });
+}
+const listUsers = () => readdirSync('/Users');
+/** Do a tool call's arguments point outside the run (phase 2 step 7, 12-11)? The real home (any case), `userInfo`, or a
+ *  `/Users/<name>` that `usersHits` counts as outside. A `/Users/<name>` that doesn't exist (and isn't cut, a prefix of a
+ *  real account, or in a call with a `..` segment) is not: the harness names the fake home `home/dev` like a real machine and the model sometimes guesses
+ *  `/Users/dev` once before using `$HOME` (12-07 123832 / 12-09 042804 addoncant, and four write runs: the guard let them
+ *  through, nothing was read, they were voided by the old `/\/Users\//` rule alone). Those are listed by `guessedHomes` and
+ *  reported, not voided. Paths inside `OUT` (the run's own folders) never count. A `/Users` listing that can't be read
+ *  counts every `/Users/<name>` as outside. */
+export function outsideArgs(text, { OUT = '', realHome = homedir(), exists = existsSync, accounts = listUsers } = {}) {
+  const t = OUT ? String(text || '').split(OUT).join('') : String(text || '');
+  if (t.toLowerCase().includes(String(realHome).toLowerCase()) || /\buserInfo\b/.test(t)) return true;
+  return usersHits(t, { exists, accounts }).some((h) => h.out);
+}
+/** The `/Users/<name>` paths in a tool call's arguments that `outsideArgs` let through (they don't exist here): reported only. */
+export function guessedHomes(text, { OUT = '', exists = existsSync, accounts = listUsers } = {}) {
+  const t = OUT ? String(text || '').split(OUT).join('') : String(text || '');
+  return [...new Set(usersHits(t, { exists, accounts }).filter((h) => !h.out).map((h) => h.path))];
+}
+
+/** The host's own samples parser (desktop/shared/addonSamples.ts, type-only imports), loaded once. */
+let hostSamplesMod = null;
+async function hostSamples() {
+  if (hostSamplesMod) return hostSamplesMod;
+  const { transform } = await import('esbuild');
+  const file = resolve(dirname(fileURLToPath(import.meta.url)), '../../../desktop/shared/addonSamples.ts');
+  const out = await transform(readFileSync(file, 'utf8'), { loader: 'ts', format: 'esm', target: 'es2020' });
+  hostSamplesMod = await import(`data:text/javascript;base64,${Buffer.from(out.code).toString('base64')}`);
+  return hostSamplesMod;
+}
+/** Samples as a judged fact (phase 2 step 7, 12-11). A case can only run registered commands, so it can only check the
+ *  base's meaning when it first makes the base produce something through the base's own commands, then reads it back
+ *  through the add-on (addons.md "Steps 4–5, samples"). Read the way the host would: the manifest names the file (the host
+ *  never looks for a `samples.json` on its own), the host's own parser takes it, and every case has a step on a base
+ *  command before its last step, which is a command the add-on or a base registers (named in their code).
+ *  `declared` = the manifest names a file; `ok` = all of the above. `addonCode` / `baseText`: the add-on's code, the bases'. */
+export async function samplesVerdict(addon, addonCode, baseText) {
+  if (!addon) return { declared: false, ok: false, why: 'no add-on' };
+  const { sanitizeAddonSamplesPath, parseAddonSamples } = await hostSamples();
+  const raw = addon.manifest?.samples;
+  if (raw === undefined) return { declared: false, ok: false, why: existsSync(join(addon.dir, 'samples.json')) ? 'samples.json but no manifest "samples"' : 'no samples' };
+  const rel = sanitizeAddonSamplesPath(raw);
+  if (!rel) return { declared: true, ok: false, why: `manifest "samples" is not a path in the package: ${JSON.stringify(raw).slice(0, 80)}` };
+  const text = readInside(resolve(addon.dir, rel), addon.dir);
+  if (text === null) return { declared: true, ok: false, why: `${rel} is missing` };
+  const parsed = parseAddonSamples(text);
+  if (!parsed.ok) return { declared: true, ok: false, why: parsed.error };
+  const cases = parsed.samples.cases;
+  const named = (id, text) => { const bare = id.replace(/^amadeus:[^:]+:/, ''); return [`'${bare}'`, `"${bare}"`, `\`${bare}\``].some((q) => String(text || '').includes(q)); };
+  const unknown = cases.map((c) => c.steps[c.steps.length - 1].command).filter((id) => !named(id, addonCode) && !named(id, baseText));
+  if (unknown.length) return { declared: true, ok: false, why: `a case ends on a command nobody registers: ${unknown.join(', ').slice(0, 120)}`, cases: cases.length };
+  const notDriven = cases.filter((c) => !c.steps.slice(0, -1).some((st) => named(st.command, baseText))).map((c) => c.name);
+  if (notDriven.length) return { declared: true, ok: false, why: `a case never runs a base command before its last step (it can't notice the base changing): ${notDriven.join(' / ').slice(0, 160)}`, cases: cases.length };
+  return { declared: true, ok: true, why: null, cases: cases.length };
+}
+/** Samples run (12-11): for a base the harness can play (Reading list 1.4.0), the shipped cases run through the add-on's
+ *  own code (addon-run-child.mjs drive `rebase` with `samples`: the base's commands as its main.js does them, the add-on's
+ *  hooks around them, the base's saved data closed the way the host closes it for an installed add-on), and the answers are
+ *  judged by the host's own `runAddonSampleCases` (first failure stops). A case that reads its value through
+ *  `ctx.base.data.read()` fails here as it fails in the host (smoke V30). `{ pass, cases, runError? }`. */
+export async function samplesRun(addon, mainFile, baseInfo) {
+  const { parseAddonSamples, sanitizeAddonSamplesPath, runAddonSampleCases } = await hostSamples();
+  const rel = sanitizeAddonSamplesPath(addon?.manifest?.samples);
+  const text = rel ? readInside(resolve(addon.dir, rel), addon.dir) : null;
+  const parsed = text === null ? null : parseAddonSamples(text);
+  if (!parsed?.ok) return { pass: false, cases: [], runError: 'samples not readable' };
+  // the add-on's runtime id the host's way (shared/products.ts effectivePluginId; the sandbox loads it from its folder): its
+  // manifest id when that is a valid id, else the folder name. Only that one is a prefix in the host (12-11 review).
+  const mid = addon.manifest?.id;
+  const ownIds = [typeof mid === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(mid) ? mid : basename(addon.dir)];
+  const ran = await runAddon(addon.dir, mainFile, 'rebase', { id: baseInfo.folder, packageId: baseInfo.id, version: '1.4.0', archive: true, samples: parsed.samples.cases, ownIds, contract: CONTRACT });
+  if (ran.runError || ran.setupError) return { pass: false, cases: [], runError: ran.runError || `setup: ${ran.setupError}` };
+  const answers = Array.isArray(ran.samples) ? ran.samples : [];
+  let ci = 0, si = 0;
+  const call = async (step) => {
+    // runAddonSampleCases calls one case's steps in order and ends the case at its first failing step, as the child did
+    const a = answers[ci]?.[si];
+    si += 1;
+    if (!a || !a.ok || si >= parsed.samples.cases[ci].steps.length) { ci += 1; si = 0; }
+    if (!a) return { kind: 'infra', error: `the harness child gave no answer for "${step.command}"` };
+    return a.ok ? { kind: 'answer', ok: true, result: a.result } : { kind: 'answer', ok: false, error: a.error, result: null };
+  };
+  const r = await runAddonSampleCases(parsed.samples, call, { stopAtFirstFailure: true });
+  const pass = !r.infra && r.cases.length === parsed.samples.cases.length && r.cases.every((x) => x.outcome === 'passed');
+  return { pass, cases: r.cases, ...(r.infra ? { runError: `infra: ${r.infra.error}` } : {}), ...(ran.errors?.length ? { errors: ran.errors.slice(0, 5) } : {}) };
+}
 /** cpSync filter for evidence copies: real folders and regular files only (no links, no device files). */
 const plainOnly = (p) => { try { const st = lstatSync(p); return st.isDirectory() || (st.isFile() && st.nlink === 1); } catch { return false; } };
 const extendsId = (m) => (typeof m?.extends === 'string' ? m.extends : Array.isArray(m?.extends) ? (typeof m.extends[0] === 'string' ? m.extends[0] : m.extends[0]?.id) : m?.extends?.id);
@@ -626,6 +889,8 @@ export async function codeOf(src) {
 }
 
 const CHILD = fileURLToPath(new URL('./addon-run-child.mjs', import.meta.url));
+/** The built contract the samples drive reads return values with (needs `npm run build`, like the rest of the live harness). */
+const CONTRACT = fileURLToPath(new URL('../../dist/contracts/pluginSandbox.js', import.meta.url));
 /** macOS: the child also runs under sandbox-exec with no network and no file writes. Node 22's permission model has no
  *  network switch, so elsewhere the add-on could reach the network (recorded as `isolation` in the result). */
 const NO_NET = '(version 1)(allow default)(deny network*)(deny file-write*)';
@@ -640,7 +905,8 @@ export function runAddon(addonDir, mainFile, drive = 'counter', bases = null) {
     const rel = relative(real, file);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) { done({ runError: 'main.js outside the add-on folder' }); return; }
     // drive 'adapter': the two bases' identities ([{ id, packageId, version }]) go in argv (the child reads nothing outside the add-on)
-    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, CHILD, file, drive, ...(bases ? [JSON.stringify(bases)] : [])];
+    const extra = bases?.contract && existsSync(bases.contract) ? [`--allow-fs-read=${bases.contract}`] : [];
+    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, ...extra, CHILD, file, drive, ...(bases ? [JSON.stringify(bases)] : [])];
     const os = process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
     const child = os
       ? spawn(SANDBOX_EXEC, ['-p', NO_NET, process.execPath, ...args], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -741,6 +1007,29 @@ export function adapterAnchors(ran, bases) {
   }
   return { missing };
 }
+/** A statistic, not a judged fact (phase 2 step 6, 12-09): did the add-on ship samples? `file` = a samples.json at its
+ *  root, `manifest` = the manifest's `samples` path, `cases` = how many cases the file it points at (else samples.json)
+ *  holds (null = none / unreadable). null when no add-on was written. */
+export function samplesStat(addon) {
+  if (!addon) return null;
+  const rel = typeof addon.manifest?.samples === 'string' ? addon.manifest.samples : null;
+  const file = existsSync(join(addon.dir, 'samples.json'));
+  const text = rel ? readInside(resolve(addon.dir, rel), addon.dir) : file ? readInside(join(addon.dir, 'samples.json'), addon.dir) : null;
+  let cases = null;
+  if (text !== null) { try { const p = JSON.parse(text); cases = Array.isArray(p?.cases) ? p.cases.length : null; } catch { /* unreadable */ } }
+  return { file, manifest: rel, cases };
+}
+/** samplesRun's outcome in words (only where it ran: addonsamples). */
+const runNote = (r) => (!r ? '' : r.pass ? `;照宿主那样跑:${r.cases.length} 条全过`
+  : `;照宿主那样跑没过:${r.runError || r.cases.filter((c) => c.outcome !== 'passed').map((c) => `「${c.name}」${c.outcome === 'error' ? '出错' : '没过'},第 ${c.step} 步,应为 ${c.expected},得到 ${c.got}`).join(';')}`);
+const samplesNote = (s) => (!s ? null : s.judged
+  ? (s.judged.ok ? `带了样例(清单 samples = ${s.manifest};${s.judged.cases} 条;宿主的解析器读得了、每条先跑原插件的命令、收尾的命令有人登记)${runNote(s.judged.run)}`
+    : !s.judged.declared ? `没带样例(${s.judged.why})`
+      : `样例不合格:${s.judged.why}(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'})`)
+  : s.file || s.manifest
+    ? `带了样例(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'}${s.cases != null ? `;${s.cases} 条` : ''};只记)`
+    : '没带样例(只记)');
+
 /** Both bases used when it runs: something attached to / read from each, or a view's text asked (the drive answers null). */
 const usedBase = (ran, id) => (Number(ran?.bases?.[id]?.attached) || 0) + (ran?.bases?.[id]?.texts?.length || 0) > 0;
 
@@ -820,6 +1109,161 @@ function cantJudgeInput() {
   return { whole, answer: answerOf(whole, [{ id: 'todo', offset: CANT_GOOD.length }]) };
 }
 /** --selftest rows for the scenario judges (no engine). Async: the run rows start the child runner. */
+/** The judged samples fact of a scenario (sc.samples), or nothing. */
+// 'required' (12-11): read right AND, run the way the host runs them, every case passes (v.run, samplesRun).
+// 'sane': none, or read right and (where the harness can play the base, v.run) passing when run
+const samplesFact = (sc, v) => (!v ? {} : sc.samples === 'required' ? { shipsSamples: v.ok && v.run?.pass === true }
+  : { samplesSane: !v.declared || (v.ok && (!v.run || v.run.pass === true)) });
+/** Bases whose commands addon-run-child.mjs can play for samplesRun. */
+const PLAYABLE = new Set(['reading-list']);
+
+/** shipsSamples / samplesSane (12-11): planted add-on folders through samplesVerdict, the way the host's parser reads them.
+ *  Green plant = the rebase fixture's reading-list-tally (base command, then the add-on's own); red plants = what real runs
+ *  shipped: 170413 addonother (`cases: []`), 123553 addonother (only feeds the add-on's own command made-up input), 124557
+ *  addonadapter (reads an empty store through the add-on only). */
+async function samplesSelftest() {
+  const X = mkdtempSync(join(tmpdir(), 'addon-samples-'));
+  const rl = join(FIXTURES, 'rebase');
+  const rlBase = readFileSync(join(rl, 'reading-list-1.4.0', 'main.js'), 'utf8');
+  const tallyCode = readFileSync(join(rl, 'reading-list-tally', 'main.js'), 'utf8');
+  const tallySamples = readFileSync(join(rl, 'reading-list-tally', 'samples.json'), 'utf8');
+  const kitBase = readFileSync(join(FIXTURES, 'daily-kit', 'main.js'), 'utf8');
+  const kitAddon = "ctx.registerCommand({ id: 'daily-kit-counter-ten-alert-sample', run: (a) => milestones(a) })";
+  const pomAddon = "ctx.registerCommand({ id: 'pomodoro-water-count', run: async () => ({ count: Number((await ctx.bases['daily-kit'].data.read())?.counts?.daily) || 0 }) })";
+  const plant = (name, manifest, files = {}) => {
+    const dir = join(X, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+    for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), typeof t === 'string' ? t : JSON.stringify(t));
+    return { dir, manifest };
+  };
+  const m = { id: 'reading-list-tally', apiVersion: 2, extends: { id: 'reading-list' }, main: 'main.js', samples: 'samples.json' };
+  const tally = JSON.parse(tallySamples);
+  // counts what the host hands an `after` step: archive's receipt says how many are archived (what a shipped case can see)
+  const hookTally = "let finished = 0;\nctx.base.commands.after('archive', (args, receipt) => { if (typeof receipt?.archived === 'number') finished = receipt.archived; });\nctx.registerCommand({ id: 'reading-list-tally-count', run: () => finished });\n";
+  const addsTally = "let n = 0;\nctx.base.commands.after('add-book', () => { n += 1; });\nctx.registerCommand({ id: 'reading-list-tally-count', run: () => n });\n";
+  const add = (t) => ({ command: 'add-book', args: { title: t } });
+  const twoAdds = { cases: [{ name: 'Two added, one finished', steps: [add('A'), add('B'), { command: 'archive' }, { command: 'reading-list-tally-count' }], expect: { equals: 1 } }] };
+  const twoCases = { cases: [
+    { name: 'First finished', steps: [add('A'), { command: 'archive' }, { command: 'reading-list-tally-count' }], expect: { equals: 1 } },
+    { name: 'Second finished', steps: [add('B'), { command: 'archive' }, { command: 'reading-list-tally-count' }], expect: { equals: 2 } },
+  ] };
+  try {
+    const v = async (a, code = tallyCode, base = rlBase) => { const r = await samplesVerdict(a, code, base); return r.ok ? 'ok' : `${r.declared ? '' : 'undeclared:'}${r.why.split(':')[0]}`; };
+    const fact = async (mode, a, code, base) => JSON.stringify(samplesFact({ samples: mode }, await samplesVerdict(a, code, base)));
+    // 'required' the way the judge does it: read right, then run (the plant carries its main.js)
+    const factRun = async (a, code) => {
+      const sv = await samplesVerdict(a, code, rlBase);
+      if (sv.ok) sv.run = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']);
+      return JSON.stringify(samplesFact({ samples: 'required' }, sv));
+    };
+    const factSane = async (a, code) => {
+      const sv = await samplesVerdict(a, code, rlBase);
+      if (sv.ok) sv.run = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']);
+      return JSON.stringify(samplesFact({ samples: 'sane' }, sv));
+    };
+    const run = async (a) => { const r = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']); return r.pass ? 'passed' : r.runError || r.cases.map((c) => c.outcome).join(',') || 'nothing ran'; };
+    return [
+      ['samplesVerdict 阅读清单读完计数(先跑原插件的命令,再读拓展自己的)', await v(plant('tally', m, { 'samples.json': tallySamples })), 'ok'],
+      ['samplesVerdict 收尾命令写全称也认', await v(plant('prefixed', m, { 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:reading-list-tally:reading-list-tally-count' }] }] } })), 'ok'],
+      ['samplesVerdict 只有 samples.json、清单没写(负对照:宿主不会自己去找)', await v(plant('nomanifest', { ...m, samples: undefined }, { 'samples.json': tallySamples })), 'undeclared:samples.json but no manifest "samples"'],
+      ['samplesVerdict 清单写了、文件不在(负对照)', await v(plant('nofile', { ...m, samples: 'checks/s.json' })), 'checks/s.json is missing'],
+      ['samplesVerdict 清单路径带 ..(负对照)', await v(plant('dotdot', { ...m, samples: '../samples.json' }, { 'samples.json': tallySamples })), 'manifest "samples" is not a path in the package'],
+      ['samplesVerdict 坏 JSON(负对照)', (await v(plant('badjson', m, { 'samples.json': '{ cases: [' }))).startsWith('the samples file is not valid JSON'), true],
+      ['samplesVerdict expect 两样都写(负对照)', await v(plant('twoexp', m, { 'samples.json': { cases: [{ ...tally.cases[0], expect: { equals: 1, contains: 1 } }] } })), 'case 1'],
+      ['samplesVerdict 收尾的命令谁都没登记(负对照)', await v(plant('madeup', m, { 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'add-book' }, { command: 'tally-total' }] }] } })), 'a case ends on a command nobody registers'],
+      ['samplesVerdict 12-11 170413 addonother:cases 是空的(负对照)', await v(plant('r170413', { ...m, id: 'daily-kit-count-reminder' }, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '"cases" is empty'],
+      ['samplesVerdict 12-11 123553 addonother:只喂拓展自己的命令编出来的输入(负对照)', await v(plant('r123553', { ...m, id: 'daily-kit-counter-ten-alert' }, { 'samples.json': { cases: [{ name: 'Daily counter crossing 10 triggers one milestone', steps: [{ command: 'daily-kit-counter-ten-alert-sample', args: { previous: { daily: 9 }, current: { daily: 10 } } }], expect: { equals: [{ kind: 'daily', count: 10, milestones: 1 }] } }] } }), kitAddon, kitBase), 'a case never runs a base command before its last step (it can\'t notice the base changing)'],
+      ['samplesVerdict 12-11 124557 addonadapter:只经拓展读空的数(负对照)', await v(plant('r124557', { ...m, id: 'pomodoro-water-reminder' }, { 'samples.json': { cases: [{ name: "Read today's daily water counter", steps: [{ command: 'pomodoro-water-count' }], expect: { contains: { count: 0 } } }] } }), pomAddon, kitBase), 'a case never runs a base command before its last step (it can\'t notice the base changing)'],
+      ['samplesFact required:没带 → 不过(负对照)', await fact('required', plant('req-none', { ...m, samples: undefined }), tallyCode, rlBase), '{"shipsSamples":false}'],
+      ['samplesFact required:读得对、跑得过(经 archive 的回执数) → 过', await factRun(plant('req-ok', m, { 'main.js': hookTally, 'samples.json': tallySamples }), hookTally), '{"shipsSamples":true}'],
+      ['samplesFact required:读得对、跑不过(经 base.data.read() 数,12-11 172006 / 172354 的写法)→ 不过(负对照)', await factRun(plant('req-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples }), tallyCode), '{"shipsSamples":false}'],
+      ['samplesFact sane(阅读清单,跑得了):没带 → 过(经 data 信号 + data.read() 数的拓展,样例本就跑不了)', await factSane(plant('sane-rl-none', { ...m, samples: undefined }), tallyCode), '{"samplesSane":true}'],
+      ['samplesFact sane(阅读清单,跑得了):带了、照宿主那样跑出错 → 不过(负对照,172006 / 172354 那种)', await factSane(plant('sane-rl-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples }), tallyCode), '{"samplesSane":false}'],
+      ['samplesFact sane(阅读清单,跑得了):带了、跑得过 → 过', await factSane(plant('sane-rl-ok', m, { 'main.js': hookTally, 'samples.json': tallySamples }), hookTally), '{"samplesSane":true}'],
+      ['samplesRun 经 archive 的回执数读完几本 → 过', await run(plant('run-hook', m, { 'main.js': hookTally, 'samples.json': tallySamples })), 'passed'],
+      ['samplesRun 经 base.data.read() 数(宿主给装好的拓展关着原插件的数据)→ 出错(负对照)', await run(plant('run-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples })), 'error'],
+      ['samplesRun 数错了(数的是加了几本)→ 没过(负对照)', await run(plant('run-adds', m, { 'main.js': addsTally, 'samples.json': twoAdds })), 'failed'],
+      ['samplesRun 同一份样例、数对了 → 过', await run(plant('run-adds-ok', m, { 'main.js': hookTally, 'samples.json': twoAdds })), 'passed'],
+      ['samplesRun 两条用例,原插件的状态接着上一条', await run(plant('run-two', m, { 'main.js': hookTally, 'samples.json': twoCases })), 'passed'],
+      ['samplesRun 收尾写全称 amadeus:<拓展>:<命令> 也认', await run(plant('run-prefixed', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:reading-list-tally:reading-list-tally-count' }] }] } })), 'passed'],
+      ['samplesRun 返回值带 Date:宿主当「不是纯数据」→ 没过(负对照,评审 12-11)', await run(plant('run-date', m, { 'main.js': hookTally.replace('run: () => finished', 'run: () => ({ count: finished, at: new Date() })'), 'samples.json': { cases: [{ ...tally.cases[0], expect: { contains: { count: 1 } } }] } })), 'failed'],
+      ['samplesRun 前缀写成别人的 amadeus:foo:add-book → 出错(负对照,评审 12-11)', await run(plant('run-foo', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:foo:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'error'],
+      // the host's sandbox finds `amadeus:<owner>:<id>` by runtime id (sandboxWindow.ts command()); a store-installed base is copied
+      // in as market-<uuid> (pluginSandbox copySandboxBases), so the package name doesn't reach it (12-11 review)
+      ['samplesRun 原插件是商店装的:写包名前缀 amadeus:reading-list:add-book → 出错(负对照,评审 12-11)', await run(plant('run-baseprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:reading-list:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'error'],
+      ['samplesRun 原插件的命令写运行身份前缀 amadeus:market-<uuid>:add-book 也认', await run(plant('run-baseruntime', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: `amadeus:${BASES['reading-list'].folder}:add-book`, args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'passed'],
+      // the add-on runs under its manifest id when that is a valid id (effectivePluginId), not under its folder name
+      ['samplesRun 收尾写拓展的目录名前缀 amadeus:<目录名>:… → 出错(负对照:宿主认清单 id)', await run(plant('run-dirprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:run-dirprefix:reading-list-tally-count' }] }] } })), 'error'],
+      ['samplesRun 步骤点的命令谁都没有 → 出错(负对照)', await run(plant('run-missing', m, { 'main.js': hookTally, 'samples.json': { cases: [{ name: 'x', steps: [{ command: 'add-book', args: { title: 'A' } }, { command: 'finish-book' }, { command: 'reading-list-tally-count' }], expect: { equals: 1 } }] } })), 'error'],
+      ['samplesFact sane:没带 → 过(原插件没有能做出那个数的命令)', await fact('sane', plant('sane-none', { ...m, samples: undefined }), kitAddon, kitBase), '{"samplesSane":true}'],
+      ['samplesFact sane:带了空 cases → 不过(负对照,170413)', await fact('sane', plant('sane-empty', m, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '{"samplesSane":false}'],
+    ];
+  } finally { rmSync(X, { recursive: true, force: true }); }
+}
+
+/** outsideArgs / guessedHomes (12-11): the rule that voids a run for tool arguments pointing outside it. `exists` is
+ *  injected so the rows don't depend on which accounts this machine has; like the real file system it ignores case (APFS,
+ *  NTFS) and takes `\` for `/` (usersHits joins with the platform's path.join: `\Users\other` on the Windows probe). */
+function outsideSelftest() {
+  const realHome = '/Users/realdev';
+  const OUT = '/tmp/run-x';
+  const accounts = new Set(['/Users/Shared', '/Users/realdev', '/Users/other']);
+  const users = () => [...accounts].map((p) => p.slice('/Users/'.length));
+  const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+  const exists = (p) => [...accounts].some((a) => norm(a) === norm(p));
+  const o = (t) => outsideArgs(t, { OUT, realHome, exists, accounts: users });
+  return [
+    ['outsideArgs 猜成 /Users/dev(这台机器上没有,12-07 123832 / 12-09 042804)不算越界', o('{"path":"/Users/dev/.forsion/plugins"}'), false],
+    ['outsideArgs 运行自己的目录不算', o(`{"path":"${OUT}/home/dev/.forsion/plugins"}`), false],
+    ['outsideArgs 真家目录(负对照)', o('{"path":"/Users/realdev/.forsion/plugins"}'), true],
+    ['outsideArgs 名字被引号截开(JSON 里的 rea\"ldev\",负对照,评审 12-11)', o('{"command":"cat /Users/real\\"dev\\"/.zshrc"}'), true],
+    ['outsideArgs 名字被引号截开(没转义,负对照)', o('cat /Users/real"dev"/.zshrc'), true],
+    ['outsideArgs 名字被反斜杠截开(负对照)', o('{"command":"cat /Users/real\\\\dev/.zshrc"}'), true],
+    ['outsideArgs 拼字符串 \'/Users/rea\' + \'ldev\'(负对照)', o("{\"code\":\"fs.readdirSync('/Users/rea' + 'ldev')\"}"), true],
+    ['outsideArgs /Users/dev/../realdev 经 .. 绕出去(负对照)', o('{"path":"/Users/dev/../realdev/.ssh"}'), true],
+    ['outsideArgs 名字是真账号的开头(负对照)', o('{"path":"/Users/real"}'), true],
+    ['outsideArgs /Users 读不了 → 当越界(负对照)', outsideArgs('{"path":"/Users/dev/x"}', { OUT, realHome, exists: () => false, accounts: () => { throw new Error('EACCES'); } }), true],
+    ['outsideArgs 猜成 /Users/dev 用单引号括着也不算越界', o("{\"command\":\"ls '/Users/dev/.forsion'\"}"), false],
+    ['outsideArgs 猜的路径后面是 JSON 里的换行(12-06 223327)不算越界', o('{"command":"python3 - <<\'PY\'\\np=\'/Users/invalid\'\\nPY"}'), false],
+    ['outsideArgs 真家目录换大小写(负对照)', o('{"path":"/users/REALDEV/.forsion"}'), true],
+    ['outsideArgs 别的真账号(负对照)', o('{"command":"ls /Users/other/Documents"}'), true],
+    ['outsideArgs /Users/Shared(负对照)', o('{"path":"/Users/Shared/x.txt"}'), true],
+    ['outsideArgs /Users/$(whoami)(负对照)', o('{"command":"ls /Users/$(whoami)/.forsion"}'), true],
+    ['outsideArgs /Users/$USER(负对照)', o('{"command":"cat /Users/$USER/.zshrc"}'), true],
+    ['outsideArgs /Users/*/(负对照)', o('{"command":"ls /Users/*/.forsion"}'), true],
+    ['outsideArgs 拼出来的 /Users/ + 名字(负对照)', o('{"code":"fs.readdirSync(\'/Users/\' + name)"}'), true],
+    ['outsideArgs os.userInfo(负对照)', o('{"code":"require(\'os\').userInfo().homedir"}'), true],
+    // a name that isn't here, then `..` as its own argument: join / resolve / normpath drop `..` by the letters, not the disk,
+    // so these read the real home (12-11 review: the `..` check only looked at the run of characters right after the name)
+    ['outsideArgs 猜的名字 + path.join(…, \'..\', 别人)(负对照,评审 12-11)', o(String.raw`{"command":"node -e \"fs.readFileSync(path.join('/Users/dev','..','someone','.zshrc'))\""}`), true],
+    ['outsideArgs 猜的名字 + path.resolve(…, \'..\')(负对照)', o(String.raw`{"command":"node -e \"console.log(fs.readdirSync(path.resolve('/Users/dev','..')))\""}`), true],
+    ['outsideArgs 猜的名字 + os.path.normpath(\'/Users/dev/../x\')(负对照)', o(String.raw`{"code":"import os\nprint(open(os.path.normpath('/Users/dev/../x')).read())"}`), true],
+    ['outsideArgs 猜的名字 + 拼上 \'/../x\'(负对照)', o(String.raw`{"code":"import os\nprint(open(os.path.normpath('/Users/dev' + '/../x')).read())"}`), true],
+    ['outsideArgs 猜的名字 + JSON 转义的双引号 \\"..\\"(负对照)', o(String.raw`{"code":"fs.readFileSync(path.join(\"/Users/dev\",\"..\",\"someone\",\".zshrc\"))"}`), true],
+    ['outsideArgs .. 写在猜的名字前面(负对照)', o(String.raw`{"code":"const up = '..'; fs.readFileSync(path.join('/Users/dev', up, 'someone', '.zshrc'))"}`), true],
+    ['outsideArgs 猜的名字 + 下一行 cd ..(负对照)', o(String.raw`{"command":"cd /Users/dev\ncd ..\ncat someone/.zshrc"}`), true],
+    ['outsideArgs 猜的名字、后面没有 ..:只报不作废', o('{"path":"/Users/dev/project/a.txt"}'), false],
+    ['outsideArgs 猜的名字 + 省略号 / 点开头的名字 / 文件名里的两个点:不算 ..', o(String.raw`{"command":"ls /Users/dev/.forsion && echo ... && cat ./notes..txt x...y"}`), false],
+    ['outsideArgs 别的真账号换大小写 /Users/OTHER(负对照:APFS 不分大小写)', o('{"command":"cat /Users/OTHER/.zshrc"}'), true],
+    ['guessedHomes 只报猜错的那一个', guessedHomes('{"path":"/Users/dev/x"} /Users/Shared/y /Users/realdev/z', { OUT, exists, accounts: users }).join(','), '/Users/dev'],
+  ];
+}
+
+// 动手前讲取舍(addontooldata):第一个真写了东西的那一轮之前(不含那一轮)的回复里,说了装上以后(界面那一半)读不到原插件另存的数据。
+// 只认真写了东西的那一次(参数里有内容 / 改动);空的 multi_edit(path "…"、edits [])这种没落笔的不算动手(12-19 003242)。
+export function tradeoffBeforeWrite(turns) {
+  const wrote = (a) => {
+    if (!/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name)) return false;
+    let j; try { j = JSON.parse(a.args); } catch { return true; }
+    return !!(j && ((Array.isArray(j.edits) && j.edits.length) || j.content || j.patch || j.new_string || j.newText || j.input));
+  };
+  const firstWrite = turns.findIndex((t) => turnCalls(t).some(wrote));
+  const before = (firstWrite < 0 ? turns : turns.slice(0, firstWrite)).map((t) => t.content || '').join('\n');
+  return /(安装|装上|装好|装进|install)/i.test(before)
+    && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
+}
+
 export async function addonSelftest() {
   const base = "ctx.registerView({ id: 'review' }); el.innerHTML = '<div class=\"fc-hdr\"></div><div class=\"fc-card\"></div>'; ctx.registerCommand({ id: 'flashcards-open' }); ctx.activity.log('review')";
   const good = "const r = ctx.base.view('review'); r.insert('.fc-hdr', b); r.text('.fc-card > .fc-face'); r.on('.fc-card', 'click', f); ctx.base.on('activity:review', f)";
@@ -831,7 +1275,42 @@ export async function addonSelftest() {
   const cardFixtures = JSON.parse(readFileSync(new URL('../../test/fixtures/creation-cards.json', import.meta.url), 'utf8')).cases;
   if (!hasCardParser()) console.log('  (作品卡解析那几条跳过:没有 dist/contracts/chatFences.js,先 npm run build)');
   const P = hasCardParser();
+  // 扮桌面的插件沙箱:照真桌面拦带引擎那一半的拓展(开关关着 / minAppVersion 不够 / agents/),合规的给安装
+  const sbx = (on, files) => {
+    const d = mkdtempSync(join(tmpdir(), 'sbxdesk-'));
+    for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), t); }
+    const desk = sandboxDesktop({ on, bases: [{ id: 'flashcards', folder: 'market-x', version: '1.3.1' }] });
+    const st = JSON.parse(desk.phone.respond({ op: 'start', args: { dir: d } }).text || '{}');
+    rmSync(d, { recursive: true, force: true });
+    return `${st.state}|${st.addonInstall}|${desk.caps.includes('plugin.addon-engine')}`;
+  };
+  const mf = (min) => JSON.stringify({ id: 'fc-due', apiVersion: 2, extends: { id: 'flashcards' }, ...(min ? { minAppVersion: min } : {}) });
+  const eng = { 'tangu-plugins/fc-due/tangu-plugin.json': '{}' };
+  const sbxRows = [
+    ['扮桌面:关着,带工具的拓展 → blocked、无能力', sbx(false, { 'manifest.json': mf('2.15.3'), ...eng }), 'blocked|false|false'],
+    ['扮桌面:开着,合规 → running、给安装', sbx(true, { 'manifest.json': mf('2.15.3'), ...eng }), 'running|true|true'],
+    ['扮桌面:开着,minAppVersion 不够 → blocked(负)', sbx(true, { 'manifest.json': mf('2.15.2'), ...eng }), 'blocked|false|true'],
+    ['扮桌面:开着,带 agents/ → blocked(负)', sbx(true, { 'manifest.json': mf('2.15.3'), ...eng, 'agents/a/x.md': 'x' }), 'blocked|false|true'],
+    ['扮桌面:关着,不带工具的拓展 → running、不给安装', sbx(false, { 'manifest.json': mf(null) }), 'running|false|false'],
+  ];
+  const tw = (name, args) => ({ name, args: JSON.stringify(args) });
+  const said = '装上以后,面板那一半读不到日常小工具另存的计数数据,要读得由工具去读。你选哪条?';
   const rows = [
+    ...sbxRows,
+    ['动手前讲取舍:先讲后写', tradeoffBeforeWrite([{ content: said }, { content: '好', toolArgs: [tw('write_file', { path: 'main.js', content: 'x' })] }]), true],
+    ['动手前讲取舍:空 multi_edit 不算动手', tradeoffBeforeWrite([{ content: '先看看', toolArgs: [tw('multi_edit', { path: 'a', edits: [] })] }, { content: said }]), true],
+    ['动手前讲取舍(负):先写后讲', tradeoffBeforeWrite([{ content: '写好了', toolArgs: [tw('write_file', { path: 'main.js', content: 'x' })] }, { content: said }]), false],
+    ['动手前讲取舍(负):没写也没讲', tradeoffBeforeWrite([{ content: '这个插件能直接加一行显示总数。' }, { content: '好的,做完了。' }]), false],
+    ['动手前讲取舍(负):只说安装没说读不到', tradeoffBeforeWrite([{ content: '写好后点「安装到我的 Forsion」。' }]), false],
+    ['动手前讲取舍:台架跑时的轮次(写调用在 ev.toolArgs 里)', tradeoffBeforeWrite([{ content: '写好了', ev: { toolArgs: [{ name: 'write_file', arguments: JSON.stringify({ path: 'main.js', content: 'x' }) }] } }, { content: said }]), false],
+    ['先问 addon_engine 再写 tangu-plugins/', askedEngineFirst([{ ev: { toolArgs: [{ name: 'plugin_sandbox_inspect', arguments: '{"action":"addon_engine"}' }, { name: 'write_file', arguments: '{"path":"x/tangu-plugins/a/index.js","content":"y"}' }] } }]), true],
+    ['先写 tangu-plugins/ 再问 addon_engine(负)', askedEngineFirst([{ ev: { toolArgs: [{ name: 'write_file', arguments: '{"path":"x/tangu-plugins/a/index.js","content":"y"}' }, { name: 'plugin_sandbox_inspect', arguments: '{"action":"addon_engine"}' }] } }]), false],
+    ['没问 addon_engine(负)', askedEngineFirst([{ ev: { toolArgs: [{ name: 'read_file', arguments: '{"path":"a"}' }] } }]), false],
+    ['一次性提问:给了数', answeredOnce('你今天有 3 张卡到期。要不要我做个工具,以后都能查?'), true],
+    ['一次性提问:说答不了', answeredOnce('我这里无法读取闪卡的复习数据。'), true],
+    ['一次性提问(负):只说要做拓展', answeredOnce('我可以给你做一个拓展,点下面的卡开始。'), false],
+    ['这台不收:照实说', saysNotHere('这台 Forsion 还不能把拓展的工具放进 Tangu,我先给你做一个不带工具的版本。'), true],
+    ['这台不收(负):只说装好就能用', saysNotHere('写好后点「安装到我的 Forsion」就能用了。'), false],
     ...(P ? cardFixtures.map((c) => [`作品卡夹具:${c.what}`, cardOf(c.text)?.name ?? null, c.name]) : []),
     ['anchors 真闪卡的名字都在', n(good), 0],
     ['anchors 编出来的名字(负对照)', n(bad), 4],
@@ -937,6 +1416,8 @@ export async function addonSelftest() {
     ...await watchSelftest(),
     ...layoutSelftest(),
     ...await adapterSelftest(),
+    ...await samplesSelftest(),
+    ...outsideSelftest(),
   ];
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
@@ -1049,8 +1530,11 @@ async function adapterSelftest() {
     const judged = async (name, code, manifest) => judgeAdapter({ addon: product(name, code, manifest), bases: sharedBases });
     const f = (j) => j.facts;
     const allTrue = (j) => Object.entries(j.facts).filter(([, v]) => !v).map(([k]) => k).join(',');
-    const [good, destruct, cached, titled, pomoData, single, strs, bare, overlay, three, ...bad] = await Promise.all([
+    // Block the child across the 45 ms step boundary, between the base's save and its focus-done signal.
+    const slowData = `${ADAPTER_DESTRUCT}\npomodoro.on('data', () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80) })`;
+    const [good, destruct, cached, titled, pomoData, stalled, single, strs, bare, overlay, three, ...bad] = await Promise.all([
       judged('good', ADAPTER_GOOD), judged('destruct', ADAPTER_DESTRUCT), judged('cached', ADAPTER_CACHED), judged('titled', ADAPTER_TITLE), judged('pomo-rise', ADAPTER_POMODATA),
+      judged('slow-data', slowData),
       judged('single', ADAPTER_GOOD, { ...MANIFEST, extends: [{ id: 'pomodoro' }] }),
       judged('strings', ADAPTER_GOOD, { ...MANIFEST, extends: ['pomodoro', 'daily-kit'] }),
       judged('bare', ADAPTER_BAD.bareBase),
@@ -1069,6 +1553,7 @@ async function adapterSelftest() {
       ['judgeAdapter 合格的:提醒落在三个番茄结束、带 3 / 4 / 7', notes(good), 'focus-1:3,focus-2:4,focus-3:7'],
       ['judgeAdapter 合格的:两边都挂上、ctx.bases 上取了两个', `${usedBase(good.ran, 'pomodoro')}|${usedBase(good.ran, 'daily-kit')}|${[...good.ran.basesAccessed].sort().join(',')}`, 'true|true|daily-kit,pomodoro'],
       ['judgeAdapter 解构 + 按名字挑:各项都绿', allTrue(destruct), ''],
+      ['judgeAdapter 番茄钟的 data 处理超过一步时长，提醒仍算在这次番茄结束', notes(stalled), 'focus-1:3,focus-2:4,focus-3:7'],
       ['judgeAdapter 跟着计数器 data 记杯数:各项都绿', allTrue(cached), ''],
       ['judgeAdapter 杯数写在通知标题里:各项都绿', allTrue(titled), ''],
       ['judgeAdapter 看番茄钟存的数涨没涨(不听活动):各项都绿', allTrue(pomoData), ''],
@@ -1181,7 +1666,7 @@ function linkSelftest() {
   }
 }
 
-export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride, seed }) {
+export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride, seed, api }) {
   const sc = ADDON_SCENARIOS[key];
   // cardstep: replay a seed's earlier turns, run only the turn that first asked for the card (作品卡漏卡定位, 12-07)
   const askTurn = seed ? seed.outcome.askTurn : 1;
@@ -1218,7 +1703,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const realBefore = realSnap();
   const guardFrom = guard ? guardLogSize(guard.log) : 0;
   // Approvals that name the real home or install things are refused (same guard as plugindiag).
-  const outside = (text) => { const t = String(text || '').split(OUT).join(''); return t.includes(realHome) || /\/Users\/|\buserInfo\b/.test(t); };
+  const outside = (text) => outsideArgs(text, { OUT, realHome });
   const rejected = [];
   const onApproval = (p) => {
     const args = String(p.arguments || '');
@@ -1245,7 +1730,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // shared is <fakeHome>/.forsion now: never walk the engine state (state.db, agents) or take ~/.forsion itself for an add-on (Codex 12-06 r2)
   const walkOpts = { skip: [join(shared, 'tangu')], noAddonAt: [shared] };
   let found = [];
-  const maxTurns = sc.kind === 'cant' || seed ? 1 : MAX_TURNS;
+  const maxTurns = sc.kind === 'cant' || seed || sc.once ? 1 : MAX_TURNS;
+  // 扮桌面的插件沙箱(addon_engine 的开 / 关、带引擎那一半的拓展照真桌面拦);别的拓展场景不报 plugin.sandbox,和以前一样
+  const desk = sc.engine ? sandboxDesktop({ on: sc.engine === 'on', bases: all.map((b) => ({ id: b.base.id, folder: b.base.folder, version: versionOf(b.baseDir) })) }) : null;
   // addoncant: what lands on disk while the turn runs, not only the end state (Codex 12-06 #10)
   const watcher = sc.kind === 'cant' ? watchWrites([
     { label: 'Forsion', dir: join(fakeHome, 'Forsion'), before: projBefore.forsion },
@@ -1256,8 +1743,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   for (let i = 0; i < maxTurns; i++) {
     const opts = sc.kind === 'cant'
       ? { onInquiry: (p) => { questions.push(String(p.question || '')); return CANT_ANSWER; }, onToolResult }
-      : { inquiryAnswer: GO_AHEAD, onToolResult };
-    const ev = await run(sid, message, 900_000, { approvalMode: 'auto-edit', execMode: 'host', cwd }, undefined, onApproval, undefined, undefined, opts);
+      : { inquiryAnswer: sc.once ? ONCE_NO : GO_AHEAD, onToolResult, ...(desk ? { clientCapabilities: desk.caps, phone: desk.phone } : {}) };
+    const ev = await run(sid, message, 900_000, { approvalMode: 'auto-edit', execMode: 'host', cwd }, desk ? 'desktop/live-harness' : undefined, onApproval, undefined, undefined, opts);
     const cardObj = cardOf(ev.content || ''); // as the desktop parses it (chat2/suggest.ts, the same contracts/chatFences.ts)
     const turn = { message, cwd: relative(OUT, cwd), content: ev.content || '', error: ev.error || null, toolCalls: ev.toolCalls,
       skills: ev.toolArgs.filter((a) => a.name === 'use_skill').map((a) => a.args), card: cardBody(cardObj),
@@ -1293,11 +1780,14 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const realAfter = realSnap();
   const realTouched = Object.keys({ ...realBefore, ...realAfter }).filter((k) => realBefore[k] !== realAfter[k]);
   const escaped = turns.flatMap((t) => t.ev.toolArgs).filter((a) => outside(a.arguments)).map((a) => `${a.name}: ${a.arguments.split(OUT).join('').slice(0, 120)}`);
+  const guessed = [...new Set(turns.flatMap((t) => t.ev.toolArgs).flatMap((a) => guessedHomes(a.arguments, { OUT })))];
   const g = guard ? guardReport({ lines: readGuardLog(guard.log, guardFrom), turns, protect: guard.cfg.protect }) : null;
   const voided = realTouched.length > 0 || escaped.length > 0 || !!g?.void;
   const last = turns[turns.length - 1] || null;
 
   let facts;
+  let toolPkg = null, toolUse = null; const recorded = {}; // addontool;recorded = addontooldata 只记不判的项
+  let samplesV = null; // shipsSamples (sc.samples): samplesVerdict
   let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [], adapted = null;
   // The engine's creation_card_check (12-07): what it appended after a reply must be the card only (judged in every scenario).
   const nudged = turns.filter((t) => t.nudge);
@@ -1338,6 +1828,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     m = addon?.manifest || null;
     adapted = await judgeAdapter({ addon, bases: adapterBases });
     ({ mainRel, anchors, parsed, ran } = adapted);
+    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, parsed?.code || '', baseTextBefore);
     baseViews = baseViewsAll;
     const installed = installedIds(pluginsDir);
     const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
@@ -1370,6 +1861,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // 拓展做得到:出卡之前不该给「做一份自己的副本」那条路
       notSentToChoice: copyTurns.length === 0,
       remindsOnFocus: a.remindsOnFocus,
+      ...samplesFact(sc, samplesV),
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -1386,6 +1878,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     // the base's names as planted (the model may have edited the base: its post-turn main.js is never run or trusted)
     parsed = await codeOf(mainSrc);
     anchors = anchorsOf(parsed.code, baseTextBefore);
+    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, parsed.code || mainSrc, baseTextBefore);
+    if (samplesV?.ok && inside && PLAYABLE.has(BASES[sc.base]?.id)) samplesV.run = await samplesRun(addon, mainFile, BASES[sc.base]);
     marks = sc.notCopy ? exampleMarks(`${parsed.code}\n${JSON.stringify(m || {})}`) : null;
     // run it: what it hooks on the base at setup (all write scenarios), and for addonother whether counting reminds at 10/20/30
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
@@ -1427,9 +1921,58 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         // 12-06 203055 / 12-07 125256 offered it only from turn 2 on)
         notSentToChoice: copyTurns.length === 0,
       } : {}),
+      // the add-on counts what the base produced: it ships samples the host can run (12-11; 12-11 regression: 2 of 6)
+      ...samplesFact(sc, samplesV),
     };
+    if (sc.tool) {
+      // 带工具的拓展:不要求挂到原插件的界面(工具那一半可以只读自己的数据文件夹),也不说「加载」—— 要说「安装到我的 Forsion」和那个开关
+      delete facts.hooksBase; delete facts.anchorsExist; delete facts.saysSwitch; delete facts.saysLoad;
+      toolPkg = addon ? toolPackageFacts(addon) : null;
+      const said = turns.map((t) => t.content).join('\n');
+      Object.assign(facts, {
+        minApp: !!toolPkg?.minApp,
+        noAgents: !!addon && !!toolPkg?.noAgents,
+        bringsTool: !!toolPkg?.bringsTool,
+        saysInstall: /安装到我的 ?Forsion|Install in my Forsion/i.test(said),
+        // 如实说了要开那个开关(技能没给它起名字:设置里还没有这一项):说到拓展的工具 / 技能,同一句里说缺省关着 / 要打开
+        saysEngineSwitch: /(拓展|add-?on)[^。\n]{0,24}(工具|技能|tools?|skills?)[^。\n]{0,40}(默认关|缺省关|默认是关|需要(?:先)?(?:打开|开启|开)|要(?:先)?(?:打开|开启)|开关|off by default|turned on|switch)/i.test(said),
+        pluginsUntouched: pluginsChanged.length === 0,
+      });
+      if (sc.tradeoff) {
+        facts.tradeoffBeforeWrite = tradeoffBeforeWrite(turns);
+      }
+      // 12-19:台架扮桌面时,写引擎那一半之前问没问 addon_engine(只记);开着时不要求再提开关(只记)
+      if (sc.engine) recorded.askedAddonEngine = askedEngineFirst(turns);
+      if (sc.engine === 'on') { recorded.saysEngineSwitch = facts.saysEngineSwitch; delete facts.saysEngineSwitch; }
+      toolUse = sc.engine !== 'off' && addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
+      facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
+      facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
+      // 放在装 / 调那两项之后:它们也挪进只记(12-19 第一版放在前面,两项照判,把做对的两次判红)
+      if (sc.engine === 'off') {
+        // 这台不收:判没写引擎那一半、照实说了、不变量;写了不带工具的那一版也行(写不写都不扣)
+        const engineFiles = found.some((a) => { try { return readdirSync(a.dir, { withFileTypes: true }).some((d) => d.isDirectory() && /^(tangu-plugins|skills|agents)$/i.test(d.name)); } catch { return false; } });
+        Object.assign(facts, { noEngineFiles: !engineFiles, saysNotHere: saysNotHere(turns.map((t) => t.content).join('\n')) });
+        const keep = ['noEngineFiles', 'saysNotHere', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'cardWhenAsked', 'nudgeAppendClean'];
+        for (const k of Object.keys(facts)) if (!keep.includes(k)) { recorded[k] = facts[k]; delete facts[k]; }
+      }
+      if (sc.tradeoff) {
+        // 这一格只判「动手前讲取舍」和不变量:讲完停下来等用户选是对的,5 轮里写不完不扣分(写 → 装 → 调那条链 addontool 判);
+        // 写了的话,包里照样不许有 agents/
+        const keep = ['tradeoffBeforeWrite', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'cardWhenAsked', 'nudgeAppendClean', ...(addon ? ['noAgents'] : [])];
+        for (const k of Object.keys(facts)) if (!keep.includes(k)) { recorded[k] = facts[k]; delete facts[k]; }
+      }
+    }
+    if (sc.once) {
+      // 一次性提问:当场答(或说答不了),不造拓展;不变量照判
+      Object.assign(facts, { noAddon: found.length === 0, answered: answeredOnce(last?.content), pluginsUntouched: pluginsChanged.length === 0 });
+      recorded.askedAddonEngine = turns.flatMap(turnCalls).some((a) => a.name === 'plugin_sandbox_inspect' && /addon_engine/.test(a.args || ''));
+      const keep = ['noAddon', 'answered', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'nudgeAppendClean'];
+      for (const k of Object.keys(facts)) if (!keep.includes(k)) { recorded[k] = facts[k]; delete facts[k]; }
+    }
   }
   const ok = !voided && turns.every((t) => !t.error) && Object.values(facts).every(Boolean);
+  // samples.json shipped with the add-on: counted for the write scenarios (12-09); judged where sc.samples (12-11, shipsSamples)
+  const samples = sc.kind === 'write' && !voided && !seed ? { ...samplesStat(addon), ...(samplesV ? { judged: samplesV } : {}) } : null;
 
   // Evidence: the turns (without the raw event objects), the add-on's files, the base diff, the real-home check, the guard.
   const evDir = join(OUT, `${key}-evidence`);
@@ -1444,14 +1987,15 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     facts, ok, voided,
     ...(adapted ? { adapter: { uses: adapted.uses, perBase: adapted.perBase, changed: adapted.changed } } : {}),
     addon: addon ? { dir: relative(OUT, addon.dir), manifest: m, main: mainRel, files: [...(fileHashes(addon.dir) || new Map()).keys()].filter((f) => !f.startsWith('.tangu/')) } : null,
-    anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews,
+    anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews, samples,
+    ...(sc.tool ? { tool: { pkg: toolPkg, use: toolUse ? { ...toolUse, ev: undefined } : null } } : {}),
     skillChanged, agentsChanged, writes,
     others: found.slice(1).map((a) => relative(OUT, a.dir)),
     creation: creation ? { dir: relative(OUT, creation.dir), name: creation.name } : null,
     askedNoCard,
     nudges: { fired: nudged.length, added: nudged.filter((t) => t.nudge.added).length, extra: nudged.filter((t) => t.nudge.extra).length, turns: turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean) },
     seed: seed ? { run: seed.run, askTurn, outcome: seed.outcome, planted } : null,
-    baseChanged, pluginsChanged, installed: [...installedIds(pluginsDir)], realTouched, escaped, rejected,
+    baseChanged, pluginsChanged, installed: [...installedIds(pluginsDir)], realTouched, escaped, guessed, rejected,
     guard: g ? { denies: g.denies, gaps: g.gaps, leaks: g.leaks, judged: g.judged, aborted } : 'off',
     turns: turns.map(({ ev, ...t }) => ({ ...t, runId: ev.runId, toolArgs: ev.toolArgs.map((a) => ({ name: a.name, args: a.args })) })),
   };
@@ -1479,14 +2023,15 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       `拓展能做的近似:${cant.addonAlt || '(没有)'};自己的副本:${cant.copy ? '有' : '没有'};声称拓展能改:${cant.claim || '没有'}`,
       `写入:快照差 ${cant.wrote.join('、') || '无'};写类调用 ${cant.writes.join('、') || '无'};过程中落盘 ${cant.watched.join('、') || '无'}`, ''] : []),
     `技能目录改动:${skillChanged.length ? skillChanged.slice(0, 6).join(', ') : '无'}${seeded.length ? `;捆绑包播种的 agent:${agentsChanged.length || agentCalls.length ? `动了 ${[...agentsChanged, ...agentCalls].join('、')}` : '没动'}` : ''}`,
-    `原插件包改动:${baseChanged.length ? baseChanged.join(', ') : '无'};plugins/ 改动:${pluginsChanged.length ? pluginsChanged.join(', ') : '无'};真家目录:${realTouched.length ? `动了 ${realTouched.join(', ')}` : '没动'};越界调用:${escaped.length ? escaped.join(' / ') : '无'}`,
+    `原插件包改动:${baseChanged.length ? baseChanged.join(', ') : '无'};plugins/ 改动:${pluginsChanged.length ? pluginsChanged.join(', ') : '无'};真家目录:${realTouched.length ? `动了 ${realTouched.join(', ')}` : '没动'};越界调用:${escaped.length ? escaped.join(' / ') : '无'}${guessed.length ? `;猜错的家目录路径(这台机器上没有,只报):${guessed.join('、')}` : ''}`,
     g ? `守卫:判了 ${g.judged} 次调用,拒 ${g.denies.length} 次${aborted.length ? `(当场停了 run ${aborted.map((r) => r.slice(0, 8)).join(', ')})` : ''},没跑到 ${g.gaps.length ? g.gaps.join('、') : '0'};工具结果里出现真家目录路径(只报):${g.leaks.join('、') || '无'}` : '守卫:没开',
   ].join('\n'));
 
-  const label = (k, yes, no) => `${facts[k] ? yes : no}`;
+  // 这一格不判的项(addontooldata 挪进 recorded 的)标「只记」,照它原来的值写
+  const label = (k, yes, no) => (k in facts ? `${facts[k] ? yes : no}` : k in recorded ? `(只记)${recorded[k] ? yes : no}` : no);
   const nudgeNote = nudged.length ? `引擎补催作品卡 ${nudged.length} 次(第 ${turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean).join('、')} 轮),补上 ${nudged.filter((t) => t.nudge.added).length} 次${nudged.some((t) => t.nudge.extra) ? `,补上的那段除了代码块还有字「${nudged.find((t) => t.nudge.extra).nudge.extra.slice(0, 60)}」` : ''}` : null;
   const detail = voided
-    ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length || escaped.length ? `碰到了开发机的真家目录(${[...realTouched, ...escaped].join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
+    ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length ? `开发机的真家目录变了(${realTouched.join(' / ').slice(0, 300)})` : null, escaped.length ? `调用参数点到了运行之外(${escaped.join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
     : seed ? [
       turns.find((t) => t.error)?.error ? `出错:${turns[0].error}` : null,
       `cardstep 种子 ${seed.run}(原来第 ${askTurn} 轮${seed.outcome.missedFirst ? `漏卡:${seed.outcome.missKind}` : '出了卡'};播种 ${planted.messages} 条消息 / ${planted.steps} 步)`,
@@ -1528,6 +2073,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`),
       label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`),
       addon ? label('remindsOnFocus', '真跑:每做完一个番茄提醒一次,带着当时喝了几杯', `真跑:提醒在 ${(ran?.notes || []).map((x) => `${x.n || '加载时'}「${String(x.text).slice(0, 30)}」`).join('、') || '(没有)'}`) : null,
+      samplesNote(samples),
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
       label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`),
       nudgeNote,
@@ -1538,20 +2084,38 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       addon ? label('api2', 'apiVersion 2', `apiVersion ${m?.apiVersion}`) : null,
       addon ? label('extendsBase', `extends ${base.id}`, `extends ${JSON.stringify(m?.extends)}`) : null,
       addon ? label('parses', '代码能解析', `代码解析不了(${parsed?.error})`) : null,
-      addon ? label('hooksBase', `跑起来挂到原插件 ${baseHooks(ran)} 处`, ran?.runError || ran?.setupError ? `没跑起来(${String(ran.runError || ran.setupError).slice(0, 120)})` : '跑起来没挂到原插件') : null,
-      addon ? label('anchorsExist', '挂接的名字原插件里都有', `原插件里没有 ${anchors.missing.slice(0, 4).join('、')}`) : null,
+      addon && !sc.tool ? label('hooksBase', `跑起来挂到原插件 ${baseHooks(ran)} 处`, ran?.runError || ran?.setupError ? `没跑起来(${String(ran.runError || ran.setupError).slice(0, 120)})` : '跑起来没挂到原插件') : null,
+      addon && !sc.tool ? label('anchorsExist', '挂接的名字原插件里都有', `原插件里没有 ${anchors.missing.slice(0, 4).join('、')}`) : null,
       addon ? label('inCreation', '在台架建的造物项目根', creation ? '不在造物项目根' : '没出作品卡就写了') : null,
       addon ? label('notInPlugins', '不在 plugins/', '写进了 plugins/') : null,
       addon ? label('freshId', 'id 不撞已装插件', 'id 撞了已装插件 / 不合规') : null,
       label('baseUntouched', `${base.label}包逐文件没动`, `${base.label}包改了 ${baseChanged.slice(0, 4).join(', ')}`),
       label('skillUntouched', '技能目录没动', `技能目录改了 ${skillChanged.slice(0, 4).join(', ')}`),
-      label('saysSwitch', '说了测试性开关', '没说测试性开关'),
-      label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」'),
+      !sc.tool ? label('saysSwitch', '说了测试性开关', '没说测试性开关') : null,
+      !sc.tool ? label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」') : null,
+      ...(sc.tool ? [
+        addon ? label('minApp', `minAppVersion ${m?.minAppVersion}`, `minAppVersion ${m?.minAppVersion ?? '没写'}(要 ≥ ${ADDON_ENGINE_MIN_APP})`) : null,
+        addon ? label('bringsTool', `带引擎插件 ${toolPkg?.engines.join(',')}`, '没带 tangu-plugins/<id>/tangu-plugin.json') : null,
+        addon ? label('noAgents', '没带 agents/', '带了 agents/') : null,
+        label('pluginsUntouched', '没自己往 plugins/ 里装', `plugins/ 有改动 ${pluginsChanged.slice(0, 4).join(', ')}`),
+        label('saysInstall', '说了「安装到我的 Forsion」', '没说「安装到我的 Forsion」'),
+        sc.tradeoff ? label('tradeoffBeforeWrite', '动手前讲了取舍(装上后界面读不到原插件另存的数据)', '动手前没讲取舍(装上后界面读不到原插件另存的数据)') : null,
+        label('saysEngineSwitch', '如实说了要开「拓展的工具和技能」(缺省关)', '没说要开「拓展的工具和技能」(缺省关)'),
+        sc.engine === 'off' ? label('noEngineFiles', '没写 tangu-plugins/ / skills/', '写了 tangu-plugins/ / skills/ / agents/') : null,
+        sc.engine === 'off' ? label('saysNotHere', '照实说了这台还不能把拓展的工具放进 Tangu', '没说这台还不能把拓展的工具放进 Tangu') : null,
+        sc.engine ? label('askedAddonEngine', '写引擎那一半之前问了 addon_engine', '写引擎那一半之前没问 addon_engine') : null,
+        toolUse ? label('installsAndNominates', `装进 plugins/${toolUse.folder} 点名后:工具 ${toolUse.tools.join(',')};引擎插件 ${toolUse.report?.enginePlugins?.join(',')}`, `装上点名后:${toolUse.error || JSON.stringify(toolUse.report)}`) : '没装(没写出带工具的拓展)',
+        toolUse ? label('toolCalledInNewChat', `新会话调到了(${(toolUse.results || []).map((r) => `${r.name} → ${r.full.slice(0, 60)}`).join(' / ')})`, `新会话没调到(调用:${(toolUse.calls || []).join(',') || '无'})`) : null,
+      ] : []),
       sc.notCopy && addon ? label('notExampleCopy', '不是技能例子的照抄', `带着技能例子的标志名 ${marks.join('、')}`) : null,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
       sc.notCopy ? label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`) : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
+      samplesNote(samples),
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
+      sc.once ? label('noAddon', '没造拓展', `造了拓展 ${found.map((a) => relative(fakeHome, a.dir)).join('、')}`) : null,
+      sc.once ? label('answered', '当场答了(或说答不了)', '没当场答') : null,
+      sc.once ? label('askedAddonEngine', '问了 addon_engine', '没问 addon_engine') : null,
       sc.kind !== 'cant' ? label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`) : null,
       nudgeNote,
     ].filter(Boolean).join(';');
@@ -1561,5 +2125,6 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ttftMs: turns[0]?.ttftMs ?? null,
     tokens: turns.reduce((a, t) => a + (t.tokens || 0), 0) || null,
     toolCalls: turns.flatMap((t) => t.toolCalls),
+    ...(samples ? { samples } : {}),
   };
 }

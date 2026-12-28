@@ -1,8 +1,9 @@
 /** Private device workspace. Cloud visitor storage remains in accountHttp. */
 import { randomBytes, createHash, randomUUID } from 'node:crypto'
-import { readFile, writeFile, rename, mkdir, realpath, readdir, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, realpath, readdir, stat } from 'node:fs/promises'
 import { resolve, sep, extname } from 'node:path'
 import { pickUnitPreferences } from '../desktop/shared/unitPreferences'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 
 export async function localOwnerToken(dataDir: string): Promise<string> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -41,7 +42,8 @@ export async function createLocalWorkspace(dataDir: string, workspaceDir: string
       const job = writes.then(async () => {
         const next = { ...await read(), ...pickUnitPreferences(patch) }
         const tmp = `${file}.${randomUUID()}.tmp`
-        await writeFile(tmp, JSON.stringify(next), { mode: 0o600 }); await rename(tmp, file)
+        await replaceWithSyncedFile(tmp, file, JSON.stringify(next))
+        await syncMemberEntry(file, dataDir).catch(() => console.warn('[unit] Local preferences replaced but directory sync failed'))
       })
       writes = job.catch(() => {})
       await job

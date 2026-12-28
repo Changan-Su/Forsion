@@ -1094,6 +1094,42 @@ if (new URLSearchParams(location.search).has('dock')) {
           { id: 'bad', name: 'broken row', shared: { enter: 'frame' } }, // 坏行:丢
         ]
       }
+      // &directory[=stale|404|gone]:账号的 Unit 目录桥(window.tangu.unitsDirectory,v1 回包;桩只在台架里)。
+      // 一行组织 Unit(成员网页)、一行冻结的组织 Unit(只能开本机插件,插件没装)、一行公共 Unit(入口)、一行自己开的公共 Unit(设备通路 + 入口)。
+      // stale = 第一次之后公共来源报 unavailable(留上次的行、组标题旁「可能不是最新」);404 = 老服务端;gone = 老 Extend 没有这个桥。
+      // 两种退回都走 unitsList(没有公共组)。调用次数记在 window.__dirCalls。
+      const dirQ = panelQ.get('directory')
+      if (dirQ !== null) {
+        const dw = window as unknown as { __dirCalls: number }
+        dw.__dirCalls = 0
+        const g = { id: 'org-h1', title: { zh: '示例组织', en: 'Example org' } }
+        const role = { zh: '成员', en: 'Member' }
+        const pubRows = [
+          { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'asleep',
+            enter: [{ via: 'entry', url: 'https://pub.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+          { id: 'd-own-00004', kind: 'public-island', name: { zh: '我开的公共 Unit', en: 'My public Unit' }, icon: null, platform: null, group: null, role: 'owner', roleLabel: null, access: 'write', status: 'online',
+            enter: [{ via: 'device' }, { via: 'entry', url: 'https://own.example.com/web/' }], device: { kind: 'server', lanUrl: null }, place: { zh: '北京', en: 'Beijing' } },
+          { id: 'entry:site', kind: 'public-island', name: { zh: '名册入口', en: 'Listed entry' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'unknown',
+            enter: [{ via: 'entry', url: 'https://site.example.com/web/' }], place: null },
+        ]
+        if (dirQ !== 'gone') w.tangu!.unitsDirectory = async () => {
+          dw.__dirCalls++
+          if (dirQ === '404') return { status: 404, json: { error: 'not found' } }
+          const stale = dirQ === 'stale' && dw.__dirCalls > 1
+          return { status: 200, json: { v: 1, home: { url: null },
+            sources: { devices: 'ok', orgs: 'ok', public: stale ? 'unavailable' : 'ok', personal: 'absent' },
+            rows: [
+              // 名册桩的 id 太短,过不了目录的 id 规则:补成合格的(只这条路径用)
+              ...units.map((u) => ({ id: u.id.length >= 8 ? u.id : u.id + '-0000', kind: 'device', name: u.name, icon: u.icon, platform: u.platform, group: null, role: 'owner', roleLabel: null,
+                access: 'write', status: u.online ? 'online' : 'offline', enter: [{ via: 'device' }], device: { lanUrl: u.lanUrl, ...((u as { kind?: string }).kind ? { kind: (u as { kind?: string }).kind } : {}) } })),
+              { id: 'd-org-00001', kind: 'org-island', name: '团队 Unit', icon: null, platform: 'linux', group: g, role: 'member', roleLabel: role, access: 'write', status: 'online',
+                enter: [{ via: 'workspace', path: '/units/d-org-00001/open?member=1' }] },
+              { id: 'd-frz-00002', kind: 'org-island', name: '冻结那台', icon: null, platform: 'linux', group: g, role: 'member', roleLabel: role, access: null, status: 'unknown',
+                enter: [{ via: 'space', plugin: 'not-installed' }], blocked: 'frozen' },
+              ...(stale ? [] : pubRows),
+            ] } }
+        }
+      }
       // &self:名册里有本机自己(互联关着,unitId 为 null、selfUnitId 认得出)→ 面板和设置页都不许列它
       if (panelQ.has('self')) {
         units.push({ id: 'u-self', name: '本机自己', platform: 'darwin', icon: null, online: true, lanUrl: null })
@@ -1122,6 +1158,35 @@ if (new URLSearchParams(location.search).has('dock')) {
             ew.__entryCalls++
             if (entriesQ === 'fail') return { status: 500, json: null }
             return { status: 200, json: { entries: entriesQ === 'one' ? rows.slice(0, 1) : rows } }
+          }
+        }
+        // &webdir[=member|stale]:网页上账号的 Unit 目录(unitsDirectory + unitDirectoryInfo 桩)。本页假装在 app.example.com/web/ 这个公共入口里;
+        // member = 假装是组织成员页(当前 = 路径里的那台);stale = 第一次之后公共来源报 unavailable。
+        const webDirQ = panelQ.get('webdir')
+        if (webDirQ !== null) {
+          const ew = window as unknown as { __unitEntryHere?: string; __dirCalls: number }
+          const member = webDirQ === 'member'
+          ew.__unitEntryHere = member ? 'https://team.example.com/api/units/d-org-00001/workspace/' : 'https://app.example.com/web/deep/link'
+          ew.__dirCalls = 0
+          const g = { id: 'org-h1', title: { zh: '示例组织', en: 'Example org' } }
+          const role = { zh: '成员', en: 'Member' }
+          w.tangu!.unitDirectoryInfo = () => ({ apiBase: member ? 'https://site.example.com/api' : 'https://api.example.com/api', accountId: 'acct-harness', member })
+          w.tangu!.unitsDirectory = async () => {
+            ew.__dirCalls++
+            const stale = webDirQ === 'stale' && ew.__dirCalls > 1
+            return { status: 200, json: { v: 1, home: { url: 'https://home.example.com/app/' },
+              sources: { devices: 'ok', orgs: 'ok', public: stale ? 'unavailable' : 'ok', personal: 'absent' },
+              rows: [
+                { id: 'd-dev-00009', kind: 'device', name: '我的电脑', role: 'owner', status: 'online', enter: [{ via: 'device' }] },
+                { id: 'd-org-00001', kind: 'org-island', name: '团队 Unit', group: g, role: 'member', roleLabel: role, access: 'write', status: 'online',
+                  enter: [{ via: 'workspace', path: '/units/d-org-00001/open?member=1' }] },
+                { id: 'd-frz-00002', kind: 'org-island', name: '冻结那台', group: g, role: 'member', roleLabel: role, access: null, status: 'unknown',
+                  enter: [{ via: 'space', plugin: 'forsion-business' }], blocked: 'frozen' },
+                ...(stale ? [] : [
+                  { id: 'd-app-00005', kind: 'public-island', name: { zh: '本站', en: 'This site' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://app.example.com/web/' }], place: { zh: '主站', en: 'Main' } },
+                  { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, role: 'visitor', status: 'asleep', enter: [{ via: 'entry', url: 'https://other.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+                ]),
+              ] } }
           }
         }
       }
@@ -1262,7 +1327,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   // 模型 / Effort 菜单:真组件裸挂,肉眼/截图核对三行结构与 Max 特效(几何契约由 scripts/model-menu.check.cjs 钉)。
   const modelPillParams = new URLSearchParams(location.search)
   const modelPillMode = modelPillParams.has('dark') ? 'dark' : 'light'
-  if (modelPillParams.has('glass')) applyRealTheme('genesis-glass', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
+  if (modelPillParams.has('glass')) applyRealTheme('genesis-2', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
   else if (modelPillMode === 'dark') {
     document.documentElement.dataset.mode = 'dark'
     document.documentElement.classList.add('dark')
@@ -1786,7 +1851,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   const foldMode = new URLSearchParams(location.search).has('tablefold')
   // ?tablemount&tablewidth:自适应列宽对着真字体复核 —— 主内容就是 autoColumnWidth.test.ts 里那份实测样本
   // (数字多 / 全大写 / 全角标点 / m、w 多),第一格带头像。加 &sysfont 把界面字体换成系统字体
-  // (genesis-glass 主题的那一套)。两套字体下都不许有主内容被截。
+  // (-apple-system / system-ui,macOS 上是 SF)。两套字体下都不许有主内容被截。
   // ⚠️ 一个样本一列:列宽取同列各行的最大值,样本竖着排在一列里,最长的那条会把别的全盖住 ——
   //    负对照实跑过,估算退回旧版照样全绿。
   const widthMode = new URLSearchParams(location.search).has('tablewidth')
@@ -1964,6 +2029,18 @@ if (new URLSearchParams(location.search).has('dock')) {
   </div></LocaleProvider>)
   Object.assign(window, { closeBoard: () => root.render(null) })
   mount()
+} else if (new URLSearchParams(location.search).has('notebook')) {
+  // 笔记本(.notebook.md):真 AmadeusNotebookView + 内存里的库。见 harness/notebook.tsx。
+  void import('./harness/notebook').then(({ installNotebookHarness, NotebookHarness }) => {
+    installNotebookHarness()
+    createRoot(document.getElementById('root')!).render(<LocaleProvider><NotebookHarness /></LocaleProvider>)
+  })
+} else if (new URLSearchParams(location.search).has('board-shell')) {
+  // 白板文件视图那条路(外壳 B + D 的宿主那半);?board 走的是不传 registerShell 的无外壳路径。见 harness/boardShell.tsx。
+  void import('./harness/boardShell').then(({ installBoardShellHarness, BoardShellHarness }) => {
+    installBoardShellHarness()
+    createRoot(document.getElementById('root')!).render(<LocaleProvider><BoardShellHarness /></LocaleProvider>)
+  })
 } else if (new URLSearchParams(location.search).has('board')) {
   // 真 LocaleProvider:没有它 useI18n 恒回中文,英文界面的排版量不到(check:boardlive L31)
   createRoot(document.getElementById('root')!).render(<LocaleProvider><BoardHarness /></LocaleProvider>)
@@ -2437,6 +2514,39 @@ if (new URLSearchParams(location.search).has('dock')) {
     })
     void usePageStore.getState().refreshStructure()
   }
+  // `&udraw[=<JSON>]`:笔记里的白板卡片要的画板面(scripts/board-embed-card.check.cjs)。内存里的 `.excalidraw.md`:
+  // 不带值 = 一块 `Board.excalidraw.md`(两个框 + 一个椭圆);带值 = `{ "<路径>": <场景对象> }`。`![[x.excalidraw]]` 照 Obsidian
+  // 惯例补 `.md` 解析。写回进 `__upage.drawWrites`({path, source, at})并更新内存文件。
+  // ⚠️ 只在这个开关下设 vaultRoot:别的 ?upage 仪器依赖它为空(双链一律未解析是它们的基线)。
+  const drawings = new Map<string, string>()
+  const drawWrites: Array<{ path: string; source: string; at: number }> = []
+  const udraw = new URLSearchParams(location.search).get('udraw')
+  if (udraw != null) {
+    const el = (id: string, o: Record<string, unknown>): Record<string, unknown> => ({
+      id, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 1,
+      opacity: 100, groupIds: [], frameId: null, seed: id.length * 97, version: 1, versionNonce: 1, isDeleted: false, boundElements: null,
+      updated: 1, link: null, locked: false, roundness: null, ...o,
+    })
+    const sample = { type: 'excalidraw', version: 2, source: 'harness', appState: { viewBackgroundColor: '#ffffff' }, elements: [
+      el('box-a', { type: 'rectangle', x: 0, y: 0, width: 260, height: 140, backgroundColor: '#a5d8ff' }),
+      el('box-b', { type: 'rectangle', x: 380, y: 40, width: 220, height: 120, backgroundColor: '#b2f2bb' }),
+      el('oval-c', { type: 'ellipse', x: 160, y: 220, width: 300, height: 120, backgroundColor: '#ffec99' }),
+    ] }
+    const seeded = udraw ? (JSON.parse(udraw) as Record<string, unknown>) : { 'Board.excalidraw.md': sample }
+    for (const [p, sc] of Object.entries(seeded)) drawings.set(p, blankDrawing(JSON.stringify(sc)))
+    const resolve = (ref: string): string | null => (drawings.has(ref) ? ref : drawings.has(`${ref}.md`) ? `${ref}.md` : null)
+    Object.assign(window.amadeus!, {
+      readDrawing: async (_page: string, ref: string) => {
+        const p = resolve(ref)
+        return p ? { status: 'ok', path: p, source: drawings.get(p)! } : { status: 'missing' }
+      },
+      writeDrawing: async (p: string, source: string) => {
+        drawings.set(p, source)
+        drawWrites.push({ path: p, source, at: Date.now() })
+      },
+    })
+    usePageStore.setState({ vaultRoot: '/harness', status: 'ready' })
+  }
   // 生产里 activeNotePath 由编辑器 leaf 写(v4 不设 activePage,只读面板与插件块表面全靠它取路径)。
   // 台架站它的位 —— 不写的话块表面在 ?upage 下恒报「没打开笔记」,仪器验的就成了另一回事。
   usePageStore.getState().setActiveNotePath('Unified.md')
@@ -2448,6 +2558,9 @@ if (new URLSearchParams(location.search).has('dock')) {
   ;(window as unknown as { __upage: unknown }).__upage = {
     vault,
     writes,
+    /** `&udraw`:内存画板文件与写回记录。 */
+    drawings,
+    drawWrites,
     casRejects,
     history,
     /** `&utp`:进了回收站的路径(按顺序)。 */

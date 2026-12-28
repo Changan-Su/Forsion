@@ -35,7 +35,7 @@ async function main() {
   let app, mini
   try {
     app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT,
-      env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
+      env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock'), PI_COMPUTER_USE_WINDOWS_HELPER_PATH: path.join(temp, 'windows-bridge.exe') } })
     const actualUserData = await app.evaluate(({ app }) => app.getPath('userData'))
     if (fs.realpathSync(actualUserData) !== fs.realpathSync(userData + '-dev')) throw new Error('Unexpected userData: ' + actualUserData)
     const win = await app.firstWindow(), errors = []
@@ -105,11 +105,11 @@ async function main() {
     const switchTo = async (name) => { await mini.locator('.mini-card-space').click(); await mini.locator('.mini-card-popover').getByRole('button', { name, exact: true }).click() }
     await mini.locator('.mini-card-space').click()
     const labels = await mini.locator('.mini-card-popover .mini-card-row:not(.mini-card-row-duplicate)').allTextContents()
-    check('only adapted native and plugin Spaces', labels.length === 5 && labels.includes('ToDo List') && labels.includes('待办') && labels.includes('Mini 探针'), JSON.stringify(labels))
+    check('only adapted native and plugin Spaces', labels.length === 4 && labels.includes('Tangu') && labels.some(x => /^(Amadeus|笔记)$/.test(x)) && labels.includes('ToDo List') && !labels.includes('待办') && labels.includes('Mini 探针'), JSON.stringify(labels))
     await mini.screenshot({ path: path.join(shots, 'spaces.png') }); await mini.keyboard.press('Escape')
-    await switchTo('待办')
-    await mini.locator('.fc-view-todo-mini .amx-todo').waitFor()
-    check('Tasks Space uses the shared Mini task renderer', true)
+    await switchTo('ToDo List')
+    await mini.locator('.mini-card-shell[data-space="calendar"] .mini-todo .amx-todo').waitFor()
+    check('Calendar owns the single Mini task renderer', true)
     await switchTo(labels.find((x) => /Amadeus|笔记/.test(x)))
     await mini.getByRole('button', { name: '选择笔记', exact: true }).click()
     await mini.locator('.mini-card-popover--picker').getByRole('button', { name: 'Mini note', exact: true }).click()
@@ -170,7 +170,7 @@ async function main() {
     await mini.waitForSelector('.mini-card-shell[data-space="tangu"]')
     await mini.locator('.mini-card-space').click()
     const afterDisable = await mini.locator('.mini-card-popover .mini-card-row:not(.mini-card-row-duplicate)').allTextContents()
-    check('disabling in main removes the active Mini plugin', afterDisable.length === 4 && afterDisable.includes('待办') && !afterDisable.includes('Mini 探针'), JSON.stringify(afterDisable))
+    check('disabling in main removes the active Mini plugin', afterDisable.length === 3 && afterDisable.includes('ToDo List') && !afterDisable.includes('待办') && !afterDisable.includes('Mini 探针'), JSON.stringify(afterDisable))
     check('cross-window sync preserves other disabled IDs', await mini.evaluate(() => JSON.parse(localStorage.getItem('amadeus.plugins.disabled')).includes('uninstalled-plugin')))
     await mini.keyboard.press('Escape')
     await win.evaluate(() => localStorage.setItem('amadeus.plugins.disabled', JSON.stringify(['uninstalled-plugin'])))
@@ -206,26 +206,43 @@ async function main() {
       const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini'))
       const area = screen.getDisplayMatching(w.getBounds()).workArea
       w.setContentBounds({ ...w.getContentBounds(), x: area.x + 40, y: area.y + 40 })
-      globalThis.__miniCursor = { x: area.x + 430, y: area.y + 220 }; screen.getCursorScreenPoint = () => ({ ...globalThis.__miniCursor }) // 同真接口:每次一个新对象
+      globalThis.__miniCursor = { x: w.getBounds().x - 20, y: area.y + 220 }; screen.getCursorScreenPoint = () => ({ ...globalThis.__miniCursor }) // 同真接口:每次一个新对象
       globalThis.__miniIgnore = []; const set = w.setIgnoreMouseEvents.bind(w)
       w.setIgnoreMouseEvents = (v) => { globalThis.__miniIgnore.push(v); set(v) }
     })
-    const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini')).getContentBounds())
+    const bounds = async () => {
+      const rect = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini')).getContentBounds())
+      if (process.platform !== 'win32') return rect
+      const card = await mini.evaluate(() => {
+        const shell = document.querySelector('.mini-card-shell')
+        return shell.style.width ? shell.getBoundingClientRect().toJSON() : null
+      })
+      return card ? { x: rect.x + Math.round(card.x), y: rect.y + Math.round(card.y), width: Math.round(card.width), height: Math.round(card.height) } : rect
+    }
     const lastIgnore = () => app.evaluate(() => globalThis.__miniIgnore.at(-1))
     const parked = await bounds()
+    // Following belongs to a live chat run. A foreground signal alone must not claim the Mini.
+    const runId = 'mini-foreground-probe'
     const signalTime = Date.now()
-    const signal = { v: 1, active: true, updatedAt: signalTime, expiresAt: signalTime + 2500, helperPid: process.pid }
-    fs.writeFileSync(path.join(temp, 'foreground.json'), JSON.stringify(signal)); await pause(600)
-    await app.evaluate(() => { globalThis.__miniCursor.x += 240 }); await pause(250)
+    const signal = { v: 1, runId, active: true, updatedAt: signalTime, expiresAt: signalTime + 2500, helperPid: process.pid }
+    const signalPath = path.join(temp, 'foreground.json')
+    fs.writeFileSync(signalPath, JSON.stringify(signal))
+    await win.evaluate(id => window.tangu.reportComputerUseChat('start', 'mini-latest', id), runId)
+    await pause(500)
     check('foreground Computer Use leaves Mini where the user put it', JSON.stringify(parked) === JSON.stringify(await bounds()))
-    const canFollow = process.platform === 'darwin'
+    const canFollow = process.platform === 'darwin' || process.platform === 'win32'
     check('clicks pass through only on platforms with foreground following', canFollow ? await lastIgnore() === true : await lastIgnore() === undefined)
     await app.evaluate((_, b) => { globalThis.__miniCursor = { x: b.x + 100, y: b.y + 20 } }, parked); await pause(200)
     check('the card is grabbable under the pointer', canFollow ? await lastIgnore() === false : await lastIgnore() === undefined)
-    await app.evaluate(() => { globalThis.__miniCursor.x += 600 }); await pause(200)
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=mini')); globalThis.__miniCursor.x = w.getBounds().x - 20 }); await pause(200)
     check('leaving the card respects platform foreground support', canFollow ? await lastIgnore() === true : await lastIgnore() === undefined)
-    fs.writeFileSync(path.join(temp, 'foreground.json'), JSON.stringify({ ...signal, active: false, updatedAt: Date.now(), expiresAt: Date.now() }))
+    check('moving the pointer out keeps Mini parked during the run', JSON.stringify(parked) === JSON.stringify(await bounds()))
+    // Keep the same observed signal live across the end of the run. Only the chat context changes.
+    await win.evaluate(id => window.tangu.reportComputerUseChat('end', 'mini-latest', id), runId)
     await pause(500)
+    check('the same live signal cannot keep Mini transparent without the run', !canFollow || (Date.now() < signal.expiresAt && await lastIgnore() === false))
+    fs.rmSync(signalPath, { force: true })
+    await pause(150)
     check('hit testing restored after Computer Use, still in place', (canFollow ? await lastIgnore() === false : await lastIgnore() === undefined) && JSON.stringify(parked) === JSON.stringify(await bounds()))
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getFocusedWindow = globalThis.__miniOriginalFocusedWindow })
 
@@ -240,8 +257,16 @@ async function main() {
       await mini.mouse.move(x, y); await mini.mouse.down()
       await mini.mouse.move(x + dx, y + dy); await pause(150) // 已捕获指针:挪出热区也算拖动
     }
+    const releaseEdge = async (waitForCommit) => {
+      await mini.mouse.up()
+      if (waitForCommit) await waitForCommit()
+      await mini.waitForFunction(() => !document.querySelector('.mini-card-shell')?.style.width)
+    }
     const nudge = (dx, dy) => app.evaluate((_, d) => { globalThis.__miniCursor.x += d.dx; globalThis.__miniCursor.y += d.dy }, { dx, dy })
-    const fills = () => mini.evaluate(() => { const r = document.querySelector('.mini-card-shell').getBoundingClientRect(); return Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1 })
+    const fills = (expected) => mini.evaluate(size => {
+      const { width, height } = document.querySelector('.mini-card-shell').getBoundingClientRect()
+      return Math.abs(width - (size?.width ?? innerWidth)) < 1 && Math.abs(height - (size?.height ?? innerHeight)) < 1
+    }, expected)
     const before = await bounds()
     await mini.evaluate(() => {
       window.tangu.miniResize('e', true, { x: 100, y: 100 })
@@ -262,14 +287,14 @@ async function main() {
     await dragEdge('s', 0, -200)
     const shorter = await bounds()
     check('dragging the bottom edge shrinks the card in place', shorter.height === before.height - 200 && shorter.width === before.width && shorter.x === before.x && shorter.y === before.y, JSON.stringify(shorter))
-    check('content follows the new size', await fills())
+    check('content follows the new size', await fills({ width: before.width, height: before.height - 200 }))
     check('content scrollbar stays clear of the right resize grip', await mini.evaluate(() => {
       const content = document.querySelector('.mini-card-main').getBoundingClientRect()
       const grip = document.querySelector('.mini-card-edge[data-edge="e"]').getBoundingClientRect()
       return content.right <= grip.left + 0.1
     }))
     await mini.screenshot({ path: path.join(shots, 'todo-resized.png') })
-    await mini.mouse.up(); await pause(100)
+    await releaseEdge(); await pause(100)
     // 松手后主进程要忘掉起手位置:此时再来一条不带起手的「拖动」,只能从当前光标重新起算(位移为零)
     await nudge(0, -100); await mini.evaluate(() => window.tangu.miniResize('s')); await pause(100)
     check('releasing ends the resize', JSON.stringify(shorter) === JSON.stringify(await bounds()))
@@ -289,15 +314,54 @@ async function main() {
     await setX(left + 40); await pause(900)
     check('pulled back from the edge it is free again', (await bounds()).x === left + 40)
     const beforeMinimum = await bounds()
-    await dragEdge('nw', 9999, 9999); await mini.mouse.up()
+    // Opening a Windows cover is asynchronous. The inline width can still
+    // be empty when mouse-up arrives, even though the resize has not committed.
+    const minimumTrace = process.platform === 'win32' ? await mini.evaluateHandle(() => {
+      const layouts = []
+      let started = false
+      const onDown = event => {
+        if (event.isTrusted && event.target.closest('.mini-card-edge[data-edge="nw"]')) started = true
+      }
+      const off = window.tangu.onMiniFreeResizeLayout(({ id, rect }) => {
+        if (started) layouts.push({ id, rect })
+      })
+      document.addEventListener('pointerdown', onDown, true)
+      return { layouts, dispose: () => {
+        document.removeEventListener('pointerdown', onDown, true)
+        off()
+      } }
+    }) : undefined
+    let atRelease, minimumLayouts
+    try {
+      await dragEdge('nw', 9999, 9999)
+      await releaseEdge(minimumTrace && (async () => {
+        atRelease = await bounds()
+        // A cover that cannot prepare can commit straight to a null layout.
+        // In either path the renderer receives it after native setBounds.
+        await mini.waitForFunction(trace => trace.layouts.some(({ rect }) => rect === null),
+          minimumTrace, { timeout: 5000 })
+        minimumLayouts = await minimumTrace.evaluate(trace => trace.layouts)
+      }))
+    } catch (error) {
+      if (minimumTrace) console.error('Minimum resize did not commit', JSON.stringify({
+        atRelease, layouts: await minimumTrace.evaluate(trace => trace.layouts),
+      }))
+      throw error
+    } finally {
+      if (minimumTrace) {
+        await minimumTrace.evaluate(trace => trace.dispose())
+        await minimumTrace.dispose()
+      }
+    }
     const smallest = await bounds()
-    check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height, JSON.stringify(smallest))
+    check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height,
+      JSON.stringify({ atRelease, smallest, layouts: minimumLayouts }))
     await switchTo('Tangu'); await mini.waitForSelector('.mini-tangu .t2c-ta'); await pause(300)
     check('no overflow at the minimum size', await fills() && await mini.evaluate(() => { const root = document.querySelector('.mini-card-shell'); return root.scrollWidth === root.clientWidth }))
     await mini.screenshot({ path: path.join(shots, 'tangu-min.png') })
     // 拉到头也不出工作区:伸到屏幕外的卡片一挪就会被判成贴边、折成一条
     const area = await app.evaluate(({ screen, BrowserWindow }) => screen.getDisplayMatching(BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=mini')).getBounds()).workArea)
-    await dragEdge('s', 0, 9999); await mini.mouse.up()
+    await dragEdge('s', 0, 9999); await releaseEdge()
     const tallest = await bounds()
     check('the bottom edge cannot be dragged off the screen', tallest.height > 160 && tallest.y + tallest.height <= area.y + area.height, JSON.stringify({ area, tallest }))
     await dragEdge('s', 0, -9999); await mini.mouse.up()

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, ELEMENT_USED_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, selectorTail, tileExcerpt, type ElementPick } from './elementPick'
+import { pickedPage, ELEMENT_EVENT, ELEMENT_TARGET_ATTR, ELEMENT_USED_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, selectorTail, tileExcerpt, type ElementPick } from './elementPick'
 import * as host from '../../builtins/elementPickDelivery'
 const { deliverElementPick, hostOf, pickTargetCard } = host
 import { translate } from '../../i18n'
@@ -106,4 +106,23 @@ describe('element delivery target', () => {
     expect(await p).toBe(false)
     expect(got).toBe(false)
   })
+})
+
+it('keeps note, source revision and marked image numbering after other attachments', () => {
+  const web = pick({ image: null, note: 'Make larger', revision: 1234567 })
+  const original = pick().image!
+  const copy = { ...original, name: 'marked.jpg' }
+  const image = pick({ canvas: { marks: [], w: 100, h: 100, copy, message: n => 'images ' + (n + 1) + ', ' + (n + 2) } })
+  const picks = [pick(), web, image]
+  expect(composeElements('go', picks, 1)).toContain('Make larger\n\nimages 3, 4')
+  expect(formatElementBlock(web)).toContain(new Date(1234567).toISOString())
+  expect(elementImages(picks)).toEqual([original, original, copy])
+})
+
+it('uses the selected route, omits URL parameters and keeps file preview capabilities private', () => {
+  const web = { url: 'http://localhost:5173/' }
+  expect(pickedPage(web, 'http://localhost:5173/work/detail?preview=1#title')).toBe('http://localhost:5173/work/detail')
+  expect(pickedPage(web, 'http://localhost:5174/other')).toBeNull()
+  expect(pickedPage(web, 'invalid')).toBeNull()
+  expect(pickedPage({ ...web, path: '/project/index.html' }, 'http://localhost:5173/temp/index.html')).toBe('/project/index.html')
 })

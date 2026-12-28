@@ -22,6 +22,7 @@ const os = require('os')
 const path = require('path')
 const http = require('http')
 const electron = require('./lib/launch-electron.cjs')
+const { openAutomation } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const PLUGIN_SRC = path.join(ROOT, '..', '..', 'Forsion-Instrumentality-Project', 'pc-erp')
@@ -309,7 +310,8 @@ async function main() {
     check('S10b 插件经 app.mutateDb 把两张表补回(视图 + 列 + titleCol),rows 逐字节不变', !!(upgraded && JSON.stringify(upgraded.o.rows) === rowsBefore && (upgraded.o.columns.find((c) => c.titleCol) || {}).id === titleColBefore), upgraded ? `titleCol=${(upgraded.o.columns.find((c) => c.titleCol) || {}).id}` : `超时:views=${JSON.stringify((readJson(erp('订单总表.db')) || { views: [] }).views.map((v) => v.name))}`)
     const back = await until(async () => (await viewTabs()).includes('下单表单'), 12_000)
     check('S10c 界面「下单表单」视图标签回来(mutateDb 成功后宿主 reloadByPath 热重载)', back, JSON.stringify(await viewTabs()))
-    check('S8b 切进「自动化」Space', await clickSpace(win, ['自动化', 'Automation']))
+    // 12-12 起自动化并进 Tangu:左栏「自动化」行下钻到规则列表,不再是 Space。
+    check('S8b 进入自动化(Tangu 左栏行)', await openAutomation(win).catch(() => false))
     await win.waitForTimeout(2500)
     const autoText = await win.evaluate(() => document.body.innerText || '')
     check('S8c 自动化列表里列出 ERP 规则(描述可见)', /出库|订单|入库|库存/.test(autoText))

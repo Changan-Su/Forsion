@@ -31,12 +31,25 @@ describe('ensureMuseAgent · 原装旧指令升级', () => {
       await ensureMuseAgent();
       const def = await parseAgentFolder('muse', path.join(home, 'agents', 'muse'));
       expect(def.systemPrompt).toBe(DEFAULT_MUSE_PROMPT);
+      expect(def.avatar).toBeUndefined();
       expect(def.description).not.toBe(LEGACY_MUSE_DESCRIPTION);
       expect(def.model).toBe('user-picked-model');
       expect(def.approvalMode).toBe('readonly');
       expect(def.activityAccess).toBe(true);
       expect(def.createdBy).toBe('system');
     }
+  });
+
+  it('leaves the entire profile alone when SOUL.md exists but cannot be read', async () => {
+    const { ensureMuseAgent } = await import('./agentRegistry.js');
+    const cfg = toml(LEGACY_MUSE_PROMPTS[0]);
+    writeFileSync(cfgPath(), cfg);
+    const soul = path.join(home, 'agents', 'muse', 'SOUL.md');
+    mkdirSync(soul);
+    try {
+      await ensureMuseAgent();
+      expect(await fs.readFile(cfgPath(), 'utf8')).toBe(cfg);
+    } finally { await fs.rmdir(soul); }
   });
 
   it('用户改过一个字就不算原装:指令原样保留,文件不重写', async () => {

@@ -1,3 +1,8 @@
+---
+title: 向 Agent 开放插件设置
+description: 界面插件和引擎插件可用 ctx.registerAgentSettings 指定允许 Agent 读取的字段。Agent 无法通过该接口修改设置。
+---
+
 # 向 Agent 开放插件设置
 
 UI 插件和引擎插件共用 `ctx.registerAgentSettings`。这是显式的只读字段契约，不会自动暴露 `registerSetting`、插件 JSON 文件或密钥存储。UI 旧宿主用可选调用探测；引擎插件也可用可选调用兼容旧引擎。

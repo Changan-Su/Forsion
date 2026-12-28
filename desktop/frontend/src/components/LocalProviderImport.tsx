@@ -4,6 +4,7 @@
  * 扫描在主进程(electron/discovery/providers.ts,最多一分钟一次),这里只拿到 key 末 4 位;导入按 id 交回主进程重读。
  * 「忽略」按 来源 + 配置指纹(即 id)记在本机 localStorage:同一条换了 key / 地址会再提示。手机上没有这个 IPC,只剩手动填写。
  */
+import { ModalLayer } from '../amadeus/components/Dialogs'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Download, Plus, X } from 'lucide-react'
@@ -92,9 +93,8 @@ function ImportDialog({ list, onClose, onImported, onStale }: { list: LocalProvi
       })
   }
   return createPortal(
-    <div className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
-      <div className="modal modal-sm provider-import" role="dialog" aria-modal="true" aria-label={t('provimp.title')}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !busy) onClose() }}>
+    <ModalLayer onEscape={() => { if (!busy) onClose() }} className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      <div className="modal modal-sm provider-import" role="dialog" aria-modal="true" aria-label={t('provimp.title')}>
         <div className="modal-head"><span className="grow">{t('provimp.title')}</span>
           <button type="button" className="icon-btn" aria-label={t('provimp.cancel')} onClick={onClose} disabled={busy}><X size={15} /></button></div>
         <div className="provider-import-list">{list.map((c) => (
@@ -112,5 +112,5 @@ function ImportDialog({ list, onClose, onImported, onStale }: { list: LocalProvi
           <button type="button" className="btn primary sm" disabled={!picked.size || busy} onClick={go}>{t('provimp.import', { n: picked.size })}</button>
         </div>
       </div>
-    </div>, document.body)
+    </ModalLayer>, document.body)
 }

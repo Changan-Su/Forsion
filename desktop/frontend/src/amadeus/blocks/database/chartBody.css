@@ -18,8 +18,11 @@
 /* 折线 */
 .dash-line { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .dash-line-svg { flex: 1 1 auto; width: 100%; min-height: 0; }
-.dash-line-axis { flex: 0 0 auto; display: flex; justify-content: space-between; gap: 6px; font-size: var(--ui-font-caption, 11px); color: var(--text-faint, var(--text-muted)); }
-.dash-line-axis span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 5em; }
+/* 标签按点的位置摆,头尾贴边、中间居中;写哪几个见 ChartBody.lineAxis */
+.dash-line-axis { flex: 0 0 auto; position: relative; height: 1.5em; line-height: 1.5; font-size: var(--ui-font-caption, 11px); color: var(--text-faint, var(--text-muted)); }
+.dash-line-axis span { position: absolute; top: 0; transform: translateX(-50%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-line-axis span[data-edge='start'] { transform: none; }
+.dash-line-axis span[data-edge='end'] { transform: translateX(-100%); }
 
 /* 环图 */
 .dash-donut { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; gap: 12px; }

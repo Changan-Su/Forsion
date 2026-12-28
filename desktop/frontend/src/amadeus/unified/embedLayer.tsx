@@ -15,6 +15,7 @@
 import { Suspense, useEffect, useRef, useState, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { $prose } from '@milkdown/kit/utils'
+import { closeHistory } from '@milkdown/kit/prose/history'
 import { NodeSelection, Plugin, TextSelection, type Transaction } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import type { EditorView } from '@milkdown/kit/prose/view'
@@ -30,11 +31,11 @@ import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { isPlainNoteRef } from '@amadeus-shared/builtinTypes'
 import { resolvePageName } from '@amadeus-shared/links'
 import { splitNoteEmbed } from '@amadeus-shared/noteEmbed'
-import { parseMediaLinkInner, VIDEO_EXT_RE, mediaLabel, embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, type MediaLoc } from '@amadeus-shared/pdfLink'
+import { parseMediaLinkInner, VIDEO_EXT_RE, mediaLabel, embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize, type MediaLoc } from '@amadeus-shared/pdfLink'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
-import { ExcalidrawEmbed } from '../blocks/excalidraw/ExcalidrawEmbed'
+import { EmbeddedDatabase } from '../blocks/database/EmbeddedDatabase'
+import { DrawingCard } from '../blocks/excalidraw/DrawingCard'
 import { BookmarkCard } from '../components/BookmarkCard'
 import { MediaPlayer } from '../components/MediaPlayer'
 import { WebEmbed } from '../components/WebEmbed'
@@ -96,6 +97,23 @@ function useT(): (key: string, vars?: Record<string, unknown>) => string {
 const PdfEmbedViewer = lazyRetry(() => import('../pdf/PdfAnnotator').then((m) => ({ default: m.PdfAnnotator })))
 const noop = (): void => {}
 
+export type EmbedDisplayState = EmbedResolved | null | 'loading'
+export type EmbedIdentity = { wire: string; pagePath: string }
+
+export function embedIdentityChanged(previous: EmbedIdentity | null, next: EmbedIdentity): boolean {
+  return previous?.wire !== next.wire || previous?.pagePath !== next.pagePath
+}
+
+/** Keep the displayed embed instance when a background refresh returns the same payload. */
+export function updateEmbedDisplayState(previous: EmbedDisplayState, next: EmbedResolved | null): EmbedDisplayState {
+  if (previous === 'loading') return next
+  if (previous === null && next === null) return previous
+  if (previous && next && previous.owner === next.owner && previous.type === next.type && previous.content === next.content) {
+    return previous
+  }
+  return next
+}
+
 // 判定常量与 BlockHost 同源同序(优先级链:image→db→draw→plugin→file→跨笔记;image 归 wikilink 层)。
 const EMBED_RE = /^!\[\[([^\]\n]+)\]\]$/
 const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i
@@ -108,7 +126,9 @@ const URL_RE = /^https?:\/\/\S+$/i
 
 export type EmbedKind =
   | { k: 'db'; name: string; view: string | null }
-  | { k: 'draw'; target: string }
+  /** h = 末段 `|宽x高` 里的高(px,白板卡片;见 @amadeus-shared/pdfLink embedHeightOf)。宽恒跟栏宽,不读。 */
+  /** fixed:段里除了这条 `![[…]]` 还有别的节点(行内图片)或带格式(marks)—— 改高要整段换文本,这种段不给把手。 */
+  | { k: 'draw'; target: string; h?: number; fixed?: true }
   | { k: 'plugin'; target: string }
   /** loc = `#t=` 媒体时刻;badAnchor = 有 `#` 但解不开(照样渲播放器 + 提示,绝不「嵌入丢失」)。
    *  w = 末段 `|宽度`(px),与图片同款口径。 */
@@ -123,6 +143,14 @@ export type EmbedKind =
   | { k: 'sketch'; src: string }
   /** ```toc 页内目录块(选项见 @amadeus-shared/tocBlock):列本页标题,跟着别处的标题变(订阅文档,不靠本块重渲染)。 */
   | { k: 'toc'; src: string }
+
+/** 段里只有纯文本、没有 marks(没有行内图片等别的节点,别名也没带格式),且整段 trim 后正好是一条 `![[…]]`。
+ *  textContent 看不见行内图片节点、也看不见 marks:按它整段换文本会删掉图片、抹掉格式。 */
+export function isPlainEmbedText(node: ProseNode): boolean {
+  let plain = node.childCount > 0
+  node.forEach((c) => { if (!c.isText || c.marks.length) plain = false })
+  return plain && EMBED_RE.test(node.textContent.trim())
+}
 
 /** 段落/代码块 → 嵌入类别(不是嵌入 → null)。图片形态刻意返回 null(wikilink 行内层负责)。 */
 export function classifyEmbed(node: ProseNode): EmbedKind | null {
@@ -155,7 +183,12 @@ export function classifyEmbed(node: ProseNode): EmbedKind | null {
   const webUrl = embedUrlOf(target)
   if (webUrl) return { k: 'web', url: webUrl, w: embedWidthOf(target) }
   if (!t.includes('#') && DB_EXT_RE.test(t)) return { k: 'db', name: t, view: extra?.trim() || null }
-  if (!t.includes('#') && isDrawingPath(t)) return { k: 'draw', target: t }
+  if (!t.includes('#') && isDrawingPath(t)) {
+    const h = embedHeightOf(target)
+    const draw: Extract<EmbedKind, { k: 'draw' }> = h ? { k: 'draw', target: t, h } : { k: 'draw', target: t }
+    if (!isPlainEmbedText(node)) draw.fixed = true
+    return draw
+  }
   const renderers = usePluginStore.getState().embedRenderers
   if (findEmbedRenderer(renderers, target.trim())) return { k: 'plugin', target: target.trim() }
   // 第二问的 base:无 `#` 时是整条,有 `#` 时**只对媒体锚点**剥出 base —— 否则插件永远认领不了
@@ -302,24 +335,34 @@ function FileEmbed({ name, fileKind, pagePath, loc, badAnchor, insertAfter, onOp
   )
 }
 
-function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
+export function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
   const t = useT()
   const openWikiLink = usePageStore((s) => s.openWikiLink)
   const loadPage = usePageStore((s) => s.loadPage)
   const pages = usePageStore((s) => s.pages)
   const linkVersion = usePageStore((s) => s.linkGraphVersion)
-  const [embed, setEmbed] = useState<EmbedResolved | null | 'loading'>('loading')
+  const [embed, setEmbed] = useState<EmbedDisplayState>('loading')
+  const identityRef = useRef<EmbedIdentity | null>(null)
+  const requestRef = useRef(0)
   // 评审 L-15:`|别名 / |宽度` 在这里就剥掉(不止靠各宿主的解析器 —— 没跟上的后端也不再对 `![[笔记|300]]`
   // 报「嵌入丢失」);sourcePath = 本篇,被嵌笔记按它就近解析、`![[#标题]]` 的空笔记名也指它。
   const { note, subpath } = splitNoteEmbed(target)
   const wire = subpath ? `${note}#${subpath}` : note
   useEffect(() => {
+    const identity = { wire, pagePath }
+    const identityChanged = embedIdentityChanged(identityRef.current, identity)
+    identityRef.current = identity
+    const requestId = ++requestRef.current
     let alive = true
-    setEmbed('loading')
+    if (identityChanged) setEmbed('loading')
     // IPC 面可选调用:web/harness 环境没有 resolveEmbed 时按「未解析」降级,不炸组件。
     Promise.resolve(wire ? amadeus.resolveEmbed?.(wire, pagePath) ?? null : null)
-      .then((r) => { if (alive) setEmbed(r) })
-      .catch(() => { if (alive) setEmbed(null) })
+      .then((r) => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, r))
+      })
+      .catch(() => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, null))
+      })
     return () => { alive = false }
   }, [wire, pagePath, linkVersion])
   // 丢失壳的「创建」(Obsidian 同款):只在**笔记本身不存在**时给 —— 笔记在、只是标题 / 块锚找不到,新建笔记帮不上忙;
@@ -377,9 +420,12 @@ function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePa
   )
 }
 
-function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false }: {
+function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, shareTables, resizeDraw }: {
   kind: EmbedKind
+  placement: string
   pagePath: string
+  /** 白板卡片拖完把手:把 `|宽x高` 写回本块源码(单事务)。 */
+  resizeDraw?: (width: number, height: number) => boolean
   /** 目录块读文档 / 订阅变化 / 跳转那一面(只有 toc 用)。 */
   toc: TocDocSource
   /** 与右上角「打开」键同一个动作(文件卡整张点击用);缺 = 这类嵌入不给打开。 */
@@ -391,6 +437,8 @@ function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen
   insertAfter: (md: string) => void
   /** 只读宿主(公开分享页):嵌入体只展示 —— 多维表/画板进各自的只读态,一切改写源文本的回调都不接。 */
   readOnly?: boolean
+  /** 嵌的多维表给「共享 / 发布」(笔记摆在仪表盘卡片里时不给)。 */
+  shareTables?: boolean
 }): ReactElement {
   // 只读时源文本一律不改:回调本体是 PM 事务,PM 在 editable=false 下照样接受 dispatch,不在这里挡就会改内存 doc。
   const rewrite = readOnly ? () => {} : replaceText
@@ -401,16 +449,19 @@ function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen
         onOpen={(id) => readTangu()?.openDocumentTask?.(id)} />
     case 'db':
       return (
-        <DatabaseEmbed
+        <EmbeddedDatabase
           target={kind.name}
+          placement={placement}
           pagePath={pagePath}
           initialView={kind.view ?? undefined}
           readOnly={readOnly}
+          share={shareTables}
           onViewChange={(v) => rewrite(v ? `![[${kind.name}|${v}]]` : `![[${kind.name}]]`)}
         />
       )
     case 'draw':
-      return <ExcalidrawEmbed target={kind.target} pagePath={pagePath} readOnly={readOnly} />
+      // 预览卡 + 原地编辑(卡片视图方案 A):打开 = 右上「打开」同一个动作;只读页不出「编辑」、也不改尺寸。
+      return <DrawingCard target={kind.target} pagePath={pagePath} readOnly={readOnly} height={kind.h} onOpen={onOpen} onResize={readOnly || kind.fixed ? undefined : resizeDraw} />
     case 'plugin':
       return <PluginEmbed target={kind.target} pagePath={pagePath} />
     case 'file':
@@ -469,8 +520,9 @@ interface WidgetEntry {
 
 // 数据库视图名是配置,不是组件身份。把 |视图名 放进 key 会让每次切视图卸载整张表,
 // 连搜索、焦点、滚动和弹层一起丢掉。同路径的多个嵌入仍用出现序号区分各自的局部状态。
+// 白板卡片同理:`|宽x高` 是尺寸,拖把手改高 = 改这段文本;按全文当身份就是换 key 重挂,编辑态当场被踢掉。
 const widgetIdentity = (kind: EmbedKind, text: string): string =>
-  kind.k === 'db' ? `db:${kind.name}` : kind.k === 'document-agent'
+  kind.k === 'db' ? `db:${kind.name}` : kind.k === 'draw' ? `draw:${kind.target}` : kind.k === 'document-agent'
     ? `document-agent:${kind.type}:${kind.type === 'instructions' ? '' : parseDocAgentSpec(kind.src)?.id}` : `${kind.k}:${text}`
 
 interface EmbedMatch { node: ProseNode; pos: number; inline: boolean }
@@ -549,6 +601,8 @@ function inPlainTextblock(doc: ProseNode, from: number, to: number): boolean {
 export function createEmbedLayer(opts: {
   path: string
   readOnly?: boolean
+  /** 嵌的多维表给不给「共享 / 发布」。由宿主传:嵌入体在独立的 React 根里,读不到仪表盘卡片的 context。 */
+  shareTables?: boolean
   flush?: () => Promise<void>
   alive?: () => boolean
   /** 右上角「打开」键的落点(newTab = ⌘/Ctrl+点击)。宿主传本面板 store 的 openWikiLink,与点双链同一口径;缺省走活动面板。 */
@@ -603,7 +657,9 @@ export function createEmbedLayer(opts: {
         if (pendingPos === pos) return
         const dkey = `${baseKey}#${nth}`
         const entry = roots.get(dkey)
-        const renderedText = kind.k === 'document-agent' ? `${kind.activeInstructions}:${node.textContent}` : node.textContent
+        // 白板段只改了 marks / 行内节点时 textContent 不变:把 fixed 也算进去,把手跟着出现 / 消失。
+        const renderedText = kind.k === 'document-agent' ? `${kind.activeInstructions}:${node.textContent}`
+          : kind.k === 'draw' && kind.fixed ? `fixed:${node.textContent}` : node.textContent
         if (entry && entry.text !== renderedText) {
           entry.text = renderedText
           entry.render(kind) // 包括撤销/外部回灌:更新 initialView,保留 React 组件身份。
@@ -629,7 +685,7 @@ export function createEmbedLayer(opts: {
                 return cached.dom
               }
               const dom = document.createElement('div')
-              dom.className = 'unified-embed'
+              dom.className = kind.k === 'draw' ? 'unified-embed unified-embed--draw' : 'unified-embed'
               dom.contentEditable = 'false'
               // 同文嵌入按出现序号定位(与 dkey 同口径):第二个附件的源码钮不许改到第一个。
               const findNth = (v: EditorView): { at: number; size: number; node: ProseNode; inline: boolean } | null => {
@@ -697,6 +753,20 @@ export function createEmbedLayer(opts: {
                   attachResizeHandle(dom, dom, (width) => replaceText(`![[${withEmbedWidth(inner, width)}]]`))
                 }
               }
+              /** 白板卡片改高:按此刻的源码(闭包里的 node 已过期)换掉末段尺寸,写成 `|宽x高`。没变就不写。
+               *  整段换文本只在纯文本段上做(isPlainEmbedText):段里有行内图片 / 别名带格式时不写,返回 false(卡片弹回原高)。
+               *  每次改高单独一步撤销(closeHistory):两次松手落在 500ms 内也不并成一步。 */
+              const resizeDraw = (width: number, height: number): boolean => {
+                const v = viewRef
+                const hit = v ? findNth(v) : null
+                if (!v || !hit || !isPlainEmbedText(hit.node)) return false
+                const text = hit.node.textContent.trim()
+                const inner = EMBED_RE.exec(text)?.[1]
+                if (inner === undefined) return false
+                const next = `![[${withEmbedSize(inner, width, height)}]]`
+                if (next !== text) v.dispatch(closeHistory(v.state.tr.insertText(next, hit.at + 1, hit.at + hit.size - 1)))
+                return true
+              }
               /** 「打开」:右上角键、文件卡整张、右键菜单共用。目标点击时现算(源码被改过,闭包里的 kind 已过期)。 */
               const openNow = (newTab: boolean): void => {
                 const v = viewRef
@@ -727,9 +797,11 @@ export function createEmbedLayer(opts: {
                 <HostLocaleProvider>
                 <EmbedBody
                   kind={nextKind}
+                  placement={dkey}
                   pagePath={opts.path}
                   onOpen={openTargetOf(nextKind) !== null ? openNow : undefined}
                   readOnly={!!opts.readOnly}
+                  shareTables={opts.shareTables}
                   insertAfter={(md) => {
                     // 本层的语法(`![[x]]` / `[[x#t=95|01:35]]`)都是**段落里的纯文本**,所以插入
                     // 不需要 markdown parser —— 直接建段落节点,序列化回磁盘就是原样那几行。
@@ -795,6 +867,7 @@ export function createEmbedLayer(opts: {
                     } finally { taskSources.delete(source) }
                   }}
                   replaceText={replaceText}
+                  resizeDraw={resizeDraw}
                   toc={tocSource}
                 />
                 </HostLocaleProvider>,
@@ -802,8 +875,8 @@ export function createEmbedLayer(opts: {
               render(kind)
               attachSourceButton(dom, view, revealSrc)
               dom.querySelector('.amx-src-btn')?.classList.add('amx-src-btn--block')
-              // 「打开」键:文件引用(soft 那五类)+ 网页嵌入(系统浏览器)。
-              if (openTargetOf(kind) !== null) {
+              // 「打开」键:文件引用(soft 那五类)+ 网页嵌入(系统浏览器)。白板卡片自己右上有「在白板中打开」,不再挂第二套。
+              if (openTargetOf(kind) !== null && kind.k !== 'draw') {
                 attachOpenButton(dom, view, openNow, true, kind.k === 'web' ? translate('uembed.openBrowser') : undefined)
               }
               // 右键 = 这份文件 / 这个网页的菜单(同右键一条双链,amadeusLinkMenu 接);块菜单仍走 ⠿ 把手。
@@ -816,7 +889,7 @@ export function createEmbedLayer(opts: {
                 const pm = t.closest('.ProseMirror')
                 if (pm && pm !== viewRef?.dom) return
                 const btn = t.closest('.amx-src-btn')
-                const area = t.closest('.embed-file, .embed-media-head, .embed-head, .amx-db-head, .amx-web, .amx-bm-video')
+                const area = t.closest('.embed-file, .embed-media-head, .embed-head, .amx-db-head, .amx-web, .amx-bm-video, .amx-drawcard-shield')
                 const zone = t === dom || t.parentElement === dom || btn?.parentElement === dom || (!!area && area.closest('.unified-embed') === dom)
                 if (!zone) return
                 const v = viewRef
@@ -828,7 +901,10 @@ export function createEmbedLayer(opts: {
                 const edit = v?.editable ? revealSrc : undefined
                 const taken = !dom.dispatchEvent(new CustomEvent('amadeus:wikilink-menu', {
                   // attachment:非笔记嵌入(附件 / 多维表 / 画板 / 插件文件 / 网页)—— 丢了也不给「创建笔记」
-                  bubbles: true, cancelable: true, detail: { inner, x: e.clientX, y: e.clientY, edit, embed: true, attachment: now?.k !== 'note' },
+                  bubbles: true, cancelable: true, detail: {
+                    inner, x: e.clientX, y: e.clientY, edit, embed: true, attachment: now?.k !== 'note',
+                    mediaLocation: now?.k === 'file' ? now.loc : undefined,
+                  },
                 }))
                 if (!taken) return // 没挂菜单宿主:照旧交给块层(块菜单)
                 e.preventDefault()

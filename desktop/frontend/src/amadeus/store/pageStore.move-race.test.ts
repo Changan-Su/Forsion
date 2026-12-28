@@ -10,12 +10,13 @@ async function setup() {
   vi.resetModules()
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   const loadPage = vi.fn(async (_path: string) => page('current'))
+  const readPage = vi.fn(async (_path: string) => { throw Error('Missing') })
   const movePage = vi.fn(async (_path: string, _folder: string) => 'folder/A.md')
   vi.stubGlobal('window', {
-    amadeus: { loadPage, movePage, savePage: vi.fn(async () => {}), listPages: async () => [], listFolders: async () => [], listFiles: async () => [], pageIcons: async () => ({}), backlinks: async () => [] },
+    amadeus: { readPage, loadPage, movePage, savePage: vi.fn(async () => {}), listPages: async () => [], listFolders: async () => [], listFiles: async () => [], pageIcons: async () => ({}), backlinks: async () => [] },
     addEventListener: () => {}, removeEventListener: () => {},
   })
-  return { ...(await import('./pageStore')), ...(await import('../unified/lifecycle')), loadPage, movePage }
+  return { ...(await import('./pageStore')), ...(await import('../unified/lifecycle')), readPage, loadPage, movePage }
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -288,4 +289,14 @@ it('a legacy title rename moves current file bytes after another window replaced
     }
     expect(overwrite).not.toHaveBeenCalled()
   } finally { vi.doUnmock('../plugins/pluginStore'); await rm(dir,{recursive:true,force:true}) }
+})
+
+it('never calls load-or-create for a missing dashboard in a home scope', async () => {
+  const {pageStoreFor,readPage,loadPage}=await setup()
+  const store=pageStoreFor('home-vault-stale')
+  await store.getState().loadPage('Gone.dashboard.md')
+  expect(readPage).toHaveBeenCalledWith('Gone.dashboard.md')
+  expect(loadPage).not.toHaveBeenCalled()
+  expect(store.getState().activePage).toBeFalsy()
+  expect(store.getState().error).toContain('Missing')
 })

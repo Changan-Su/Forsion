@@ -12,7 +12,10 @@ import { deps } from '../seams/runtime.js';
 import { AUTO_RESUMABLE, isInterruptReason, autoResumeMarker, interruptedNoticeMarker, type InterruptReason } from '../contracts/turnResume.js';
 import type { ShutdownIntent } from '../contracts/shutdownIntent.js';
 import { agentEngineOf, getAgent, isValidSlug } from '../agents/agentRegistry.js';
+import { replayAssistantHistory } from './historyReplay.js';
+import { messageEvidence } from './compactionSources.js';
 import { accountChanged } from './cloudAccount.js';
+import { parsePluginMode } from '../core/modeTable.js';
 import { bumpSessionStmt, createRunStmt, insertUserRowStmt, type SqlStmt } from './stateStore/sqlStateStore.js';
 
 /** 同一条任务链最多自动续几次(原 run 的 resumeAttempt 从 0 起,续出来的 +1)。 */
@@ -109,26 +112,51 @@ export async function staticResumeBlocker(run: ResumeRun, reason: InterruptReaso
   const attempt = Number.isFinite(Number(input.resumeAttempt)) ? Number(input.resumeAttempt) : 0;
   if (attempt >= MAX_AUTO_RESUMES) return 'attempts';
   // 6. 面向用户的会话:团队成员 / delegate 子会话不单独续;群聊编排、外部引擎(ACP / 跑在引擎上的 Agent)也不续
+  if (input.childReport || input.fromSession || input.backgroundUpdate) return 'machine_input';
   if (!RESUMABLE_KINDS.has(kind)) return 'session_kind';
   if (ac.groupChat || ac.teamMember || (typeof ac.engineId === 'string' && ac.engineId)) return 'not_tangu_loop';
   try {
     const raw = await deps().state.getAgentConfig(run.session_id);
     const stored = json(raw);
     if (stored.teamSlug || stored.soloEngineId) return 'not_tangu_loop';
+    // 插件模式的会话只收本机输入框的一句,自动续跑不是用户发的,不续
+    if (parsePluginMode(stored.mode) || parsePluginMode(ac.mode)) return 'plugin_mode';
     const slug = typeof stored.soloAgentSlug === 'string' && stored.soloAgentSlug ? stored.soloAgentSlug : ac.agentSlug;
     if (typeof slug === 'string' && isValidSlug(slug) && agentEngineOf(await getAgent(slug).catch(() => null))) return 'not_tangu_loop';
-  } catch { /* 读不到会话配置:照下面的判 */ }
+  } catch { return 'unknown_config'; }
   // 8. 只续会做启动恢复的引擎建的 run(input.hostRecovery,见 runProgress.markRecoveryHost):TUI 与桌面共用 state.db,
   //    TUI 起的 run 不带这个戳,桌面引擎永远不替它自动续
   if (input.hostRecovery !== true) return 'not_recovery_host';
   return null;
 }
 
+// The previous release stored resumeOf and resumeQuery but no source id.
+// Only one prior attempt can be eligible. Follow its reciprocal claim, never
+// search for a user row by text. Keep the legacy input on disk untouched.
+async function withResumeSource(run: ResumeRun): Promise<ResumeRun | null> {
+  const input = runInput(run);
+  if (input.trigger !== 'recovery' || input.resumeSourceId !== undefined) return run;
+  if (input.resumeAttempt !== 1 || typeof input.resumeOf !== 'string' || !input.resumeOf
+    || typeof input.resumeQuery !== 'string' || input.userMessageId !== derivedId('marker', run.id)) return null;
+  const [parent] = await query<any[]>(
+    `SELECT input, error FROM agent_runs WHERE id = ? AND resumed_by = ? AND status = 'interrupted'
+       AND session_id = ? AND user_id = ? AND app_id = ? AND cancel_requested IS NULL`,
+    [input.resumeOf, run.id, run.session_id, run.user_id, run.app_id],
+  ).catch(() => []);
+  const original = runInput(parent);
+  const reason = reasonFromError(parent?.error);
+  if (!reason || !AUTO_RESUMABLE.has(reason) || input.message !== autoResumeMarker(reason)
+    || original.trigger === 'recovery' || original.childReport || original.fromSession || original.backgroundUpdate
+    || typeof original.userMessageId !== 'string' || !original.userMessageId
+    || String(original.message || '') !== input.resumeQuery) return null;
+  return { ...run, input: { ...input, resumeSourceId: original.userMessageId } };
+}
+
 /**
  * 方案 6.5 的门控,全部过才自动续。返回第一道没过的门(给日志 / 测试);全过 = null。
  * age:runAgeFlags(按被停下那一刻算)。kind:chat_sessions.kind。
  */
-export async function resumeBlocker(run: ResumeRun, reason: InterruptReason, age: { over2h: boolean; over24h: boolean }, kind: string): Promise<string | null> {
+export async function resumeBlocker(run: ResumeRun, reason: InterruptReason, age: { over2h: boolean; over24h: boolean }, kind: string, repairMarker?: { id: string; content: string }): Promise<string | null> {
   const fixed = await staticResumeBlocker(run, reason, kind);
   if (fixed) return fixed;
   // 3. 没过期:计划内 24 小时,崩溃 2 小时
@@ -142,7 +170,9 @@ export async function resumeBlocker(run: ResumeRun, reason: InterruptReason, age
     if (Number(n[0]?.n || 0) >= CRASH_LOOP_LIMIT) return 'crash_loop';
   }
   // 7. 会话里有更新的东西:排队中的 / 在它之后建的 run,或它之后用户又说了话 —— 那些先跑,它们看得到中断那条线
-  for (const st of newerStatements(run)) {
+  const sourced = await withResumeSource(run);
+  if (!sourced) return 'newer_message';
+  for (const st of newerStatements(sourced, repairMarker)) {
     const rows = await query<any[]>(st.sql, st.params).catch(() => [{ n: 1 }]);
     if (Number(rows[0]?.n || 0) > 0) return st.kind;
   }
@@ -153,17 +183,25 @@ export async function resumeBlocker(run: ResumeRun, reason: InterruptReason, age
  * 门控 7 的两条查询(评审 #9):用稳定的会话内顺序判先后 —— 本机 SQLite 用插入顺序 rowid(回答行的 upsert 不改它),
  * 不用只到秒的 created_at(同一秒建的更新的 run 会漏过);外部 PG 的 created_at / timestamp 本身够细。
  * 计数 > 0 = 有更新的。提交续跑的事务里会再跑一遍(建 run 前重验,判定之后插进来的也算)。
- * 「之后又说了话」的基准 = 这一轮最后落库的那一行(本轮用户消息、之后的各段回答;插话行夹在两段回答之间,不算「之后」)。
- * 插话之后、下一段回答还没来得及落库就停了 → 那句插话排在最后,按「又说了话」算(宁可不续,给按钮)。机器写的 user 行不算。
+ * Model rows may be late receipts. Neither a later model row nor marker-like
+ * user text proves a change of scope has been handled. Only ignore a repair's
+ * own deterministic marker, with matching contents.
  */
-export function newerStatements(run: ResumeRun): Array<SqlStmt & { kind: 'newer_run' | 'newer_message' }> {
+export function newerStatements(run: ResumeRun, repairMarker?: { id: string; content: string }): Array<SqlStmt & { kind: 'newer_run' | 'newer_message' }> {
   const input = runInput(run);
   const sqlite = getDbType() === 'sqlite';
   const runOrd = sqlite ? 'rowid' : 'created_at';
   const msgOrd = sqlite ? 'rowid' : 'timestamp';
   const userId = typeof input.userMessageId === 'string' ? input.userMessageId : '';
-  const anchorId = userId || run.assistant_message_id || '';
-  const machine = MACHINE_PREFIXES.map(() => `c.content NOT LIKE ?`).join(' AND ');
+  const origin = input.trigger === 'recovery' ? input.resumeSourceId : userId;
+  // A legacy marker may have been inserted after a correction to the original
+  // request. A late assistant receipt must not mask that correction.
+  const uninterrupted = input.trigger === 'recovery' ? `
+                  AND origin.${msgOrd} < a.${msgOrd}
+                  AND NOT EXISTS (SELECT 1 FROM chat_messages b WHERE b.session_id = a.session_id
+                    AND b.role = 'user' AND b.id <> origin.id AND b.id <> a.id
+                    AND (b.${msgOrd} IS NULL OR (b.${msgOrd} >= origin.${msgOrd} AND b.${msgOrd} <= a.${msgOrd})))` : '';
+  const expected = input.trigger === 'recovery' ? input.resumeQuery : input.message;
   return [
     {
       kind: 'newer_run',
@@ -173,24 +211,21 @@ export function newerStatements(run: ResumeRun): Array<SqlStmt & { kind: 'newer_
     },
     {
       kind: 'newer_message',
-      sql: `SELECT COUNT(*) AS n FROM chat_messages c
-             WHERE c.session_id = ? AND c.role = 'user' AND c.id <> ?
-               AND c.${msgOrd} > (
-                 SELECT MAX(o) FROM (
-                   SELECT a.${msgOrd} AS o FROM chat_messages a WHERE a.id = ? AND a.session_id = ?
-                   UNION ALL
-                   SELECT m.${msgOrd} AS o FROM chat_messages m WHERE m.session_id = ? AND m.role = 'model'
-                     AND m.${msgOrd} >= (SELECT b.${msgOrd} FROM chat_messages b WHERE b.id = ? AND b.session_id = ?)
-                 ) w
-               )
-               AND ${machine}`,
-      params: [run.session_id, userId, anchorId, run.session_id, run.session_id, anchorId, run.session_id, ...MACHINE_PREFIXES.map((p) => `${p}%`)],
+      sql: `SELECT CASE WHEN EXISTS (
+              SELECT 1 FROM chat_messages a WHERE a.id = ? AND a.session_id = ? AND a.role = 'user'
+                AND a.content = ? AND a.${msgOrd} IS NOT NULL
+                AND EXISTS (SELECT 1 FROM chat_messages origin WHERE origin.session_id = a.session_id
+                            AND origin.role = 'user' AND origin.id = ? AND origin.content = ?${uninterrupted})
+                AND NOT EXISTS (SELECT 1 FROM chat_messages c WHERE c.session_id = a.session_id
+                  AND c.role = 'user' AND c.id <> a.id
+                  AND (c.${msgOrd} IS NULL OR c.${msgOrd} ${sqlite ? '>' : '>='} a.${msgOrd})
+                  AND NOT (c.id = ? AND c.content = ?))
+            ) THEN 0 ELSE 1 END AS n`,
+      params: [userId, run.session_id, String(input.message || ''), origin || '', String(expected || ''),
+        repairMarker?.id ?? '', repairMarker?.content ?? ''],
     },
   ];
 }
-
-/** 机器写的 user 行的开头(续跑 / 中断说明 / 审批与提问的回灌 / 后台命令结局,同 isContinuationRow 再加三种回灌):不算「用户又说了新话」。 */
-const MACHINE_PREFIXES = ['<turn_resume>', '<turn_interrupted>', '<approval_update>', '<inquiry_update>', '<background_update>'];
 
 /** 续跑沿用旧 run 那一份输入(同一个 Agent / 模型 / 审批档 / 计划模式 / 托盘握手 / cwd / 远程污点…),只换消息与续跑标记;
  *  附件、一次性的语音提示与「这一轮改用后备」不带。审批档只会更窄:没有上限的,按旧 run 启动时的档设上限。 */
@@ -205,7 +240,9 @@ export function buildResumeInput(oldInput: any, oldRunId: string, markerId: stri
   next.resumeOf = oldRunId;
   next.resumeAttempt = (Number.isFinite(Number(oldInput.resumeAttempt)) ? Number(oldInput.resumeAttempt) : 0) + 1;
   // 记忆 / 会话召回用原来的那句(续跑行本身没有话题);续了又续沿用最初那句
-  next.resumeQuery = typeof oldInput.resumeQuery === 'string' ? oldInput.resumeQuery : String(oldInput.message || '');
+  const continuing = oldInput.trigger === 'recovery';
+  next.resumeSourceId = continuing ? oldInput.resumeSourceId : oldInput.userMessageId;
+  next.resumeQuery = continuing ? oldInput.resumeQuery : String(oldInput.message || '');
   const mode = oldInput.agentConfig?.approvalMode;
   if (next.approvalCap == null && (mode === 'readonly' || mode === 'auto-edit' || mode === 'full-auto')) next.approvalCap = mode;
   return next;
@@ -239,6 +276,8 @@ const syncTx = (): (<T>(fn: (run: SyncRun) => T) => T) | null => {
 };
 const CLAIM_SQL = `UPDATE agent_runs SET resumed_by = ? WHERE id = ? AND status = 'interrupted' AND resumed_by IS NULL RETURNING id`;
 
+const RESUME_CLAIM_SQL = CLAIM_SQL.replace(' RETURNING id', ' AND cancel_requested IS NULL RETURNING id');
+
 export interface ResumePlan {
   run: ResumeRun; reason: InterruptReason; modelId: string;
   /** 续跑 run 的 id(也记在旧行的 resumed_by 上);续跑行与回答行的 id 由它派生。 */
@@ -259,6 +298,28 @@ function resumeParts(p: ResumePlan): { row: Parameters<typeof insertUserRowStmt>
   };
 }
 
+// Use the same interpretation of pending, started and parked records as
+// hydration. Persist references only. Unknown effects are for read-only review.
+async function recoveryParts(p: ResumePlan) {
+  const parts = resumeParts(p);
+  const order = getDbType() === 'sqlite' ? 'rowid' : 'timestamp';
+  const rows = await query<any[]>(
+    `SELECT id, tool_calls, tool_results FROM chat_messages
+     WHERE session_id = ? AND role = 'model' AND tool_calls IS NOT NULL
+       AND ${order} >= (SELECT ${order} FROM chat_messages WHERE id = ? AND session_id = ?)`,
+    [p.run.session_id, runInput(p.run).userMessageId, p.run.session_id]);
+  const refs = rows.flatMap(row => replayAssistantHistory(row)
+    .filter(m => m.role === 'tool').map(messageEvidence));
+  const input = parts.create.input;
+  if (refs.length) input.resumeEvidence = refs;
+  if (refs.some(r => r.outcome === 'unknown') || input.resumeReviewRequired) {
+    input.resumeReviewRequired = true;
+    input.approvalCap = 'readonly';
+    input.ephemeralHint = '<recovery_review>Check the external state of operations with unknown outcomes using read-only evidence. Do not repeat them. If the outcome cannot be verified, stop and report it as pending review.</recovery_review>';
+  }
+  return parts;
+}
+
 /**
  * 认领旧行(resumed_by = 续跑 id)+ 写续跑行 + 建续跑 run。本机 SQLite 在一个事务里,并在事务里把门控 7 再验一遍(评审 #9:
  * 判定之后、提交之前插进来的新 run / 新消息也算)。没有事务的库:先认领、再按派生 id 补行建 run —— 中途崩了,
@@ -266,24 +327,27 @@ function resumeParts(p: ResumePlan): { row: Parameters<typeof insertUserRowStmt>
  * newer_run / newer_message = 重验没过(调用方改补说明行)。
  */
 export async function commitResume(p: ResumePlan): Promise<'ok' | 'lost' | 'newer_run' | 'newer_message'> {
-  const { row, create } = resumeParts(p);
+  const sourced = await withResumeSource(p.run);
+  if (!sourced) return 'newer_message';
+  const { row, create } = await recoveryParts({ ...p, run: sourced });
+  if (accountChanged(runInput(p.run))) return 'lost';
   const userRow = insertUserRowStmt(row);
   const bump = bumpSessionStmt(p.run.session_id);
   const runRow = createRunStmt(create);
   const tx = syncTx();
   if (tx) {
     return tx((run) => {
-      for (const st of newerStatements(p.run)) if (Number(run(st.sql, st.params)[0]?.n || 0) > 0) return st.kind;
-      if (!run(CLAIM_SQL, [p.resumeRunId, p.run.id]).length) return 'lost';
+      for (const st of newerStatements(sourced)) if (Number(run(st.sql, st.params)[0]?.n || 0) > 0) return st.kind;
+      if (!run(RESUME_CLAIM_SQL, [p.resumeRunId, p.run.id]).length) return 'lost';
       if (run(userRow.sql, userRow.params).length) run(bump.sql, bump.params);
       run(runRow.sql, runRow.params);
       return 'ok';
     });
   }
-  for (const st of newerStatements(p.run)) {
+  for (const st of newerStatements(sourced)) {
     if (Number((await query<any[]>(st.sql, st.params).catch(() => [{ n: 1 }]))[0]?.n || 0) > 0) return st.kind;
   }
-  if (!(await claimInterruptedRun(p.run.id, p.resumeRunId))) return 'lost';
+  if (!(await query<any[]>(RESUME_CLAIM_SQL, [p.resumeRunId, p.run.id])).length) return 'lost';
   await materialize(row, create);
   return 'ok';
 }
@@ -331,7 +395,15 @@ export async function repairDanglingResumes(pickModel: (oldModel: string, sessio
   for (const r of rows) {
     try {
       const reason = reasonFromError(r.error) ?? 'engine_stop';
-      const { row, create } = resumeParts({ run: r, reason, modelId: await pickModel(r.model_id || '', r.session_id), resumeRunId: String(r.resumed_by) });
+      const modelId = await pickModel(r.model_id || '', r.session_id);
+      const sourced = await withResumeSource(r);
+      if (!sourced) continue;
+      const { row, create } = await recoveryParts({ run: sourced, reason, modelId, resumeRunId: String(r.resumed_by) });
+      const [current] = await query<any[]>(
+        `SELECT r.*, s.kind FROM agent_runs r JOIN chat_sessions s ON s.id = r.session_id
+         WHERE r.id = ? AND r.status = 'interrupted' AND r.resumed_by = ?`, [r.id, create.id]);
+      if (!current || reasonFromError(current.error) !== reason
+        || await resumeBlocker(current, reason, await runAgeFlags(r.id), current.kind, row)) continue;
       await materialize(row, create);
       out.push({ sessionId: r.session_id, runId: create.id });
     } catch (e: any) {

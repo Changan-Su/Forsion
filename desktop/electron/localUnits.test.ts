@@ -3,12 +3,12 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { execFileSync } from 'node:child_process'
 import { tmpdir, userInfo } from 'node:os'
 import { join, sep } from 'node:path'
-import { LOCAL_UNIT_MARKER } from '../shared/localUnits'
+import { LOCAL_UNIT_MARKER, parseLocalUnitMarker } from '../shared/localUnits'
 import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
   localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
   mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit,
-  resolveLocalUnitLaunch, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
+  resolveLocalUnitLaunch, registerLocalUnitRun, reserveLocalUnitInstall, localUnitsRunning, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
   localUnitGuard, localUnitRunState, withRegistryLock, localUnitEnvOutside, localUnitEnvFile, parseTanguEnvText,
   LOCAL_UNIT_SHORTCUT, localUnitAppUserModelId, macAppBundleOf, quitLocalUnitsForInstall,
 } from './localUnits'
@@ -46,16 +46,70 @@ function denyMarkerRead(marker: string): () => void {
   return () => setAcl(['/remove:d', account])
 }
 
+describe('Unit startup and unattended install', () => {
+  async function resolveUnit() {
+    expect((await create()).ok).toBe(true)
+    const options = { registryFile, id: ID(1), channel: ctx.channel }
+    const unit = resolveLocalUnitLaunch(options)
+    if (!unit.ok) throw new Error(unit.reason)
+    return { ...options, paths: unit.paths }
+  }
+
+  it('a failed removal/startup interleaving cannot leave a running Unit missing from the registry', async () => {
+    const startup = await resolveUnit()
+    expect(await removeLocalUnit({ ...ctx, id: startup.id })).toEqual({ ok: true })
+    expect(registerLocalUnitRun(startup)).toBe('not_found')
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+  })
+
+  it('a published Unit blocks both roster removal and the unattended install lease', async () => {
+    const startup = await resolveUnit()
+    expect(registerLocalUnitRun(startup)).toBeNull()
+    expect(await removeLocalUnit({ ...ctx, id: startup.id })).toMatchObject({ ok: false })
+    expect(await reserveLocalUnitInstall(registryFile)).toBeNull()
+  })
+
+  it('excludes a Unit while the installer hand-off owns the roster, then permits it after release', async () => {
+    const startup = await resolveUnit()
+    const lease = await reserveLocalUnitInstall(registryFile)
+    expect(lease).not.toBeNull()
+    try {
+      expect(registerLocalUnitRun(startup)).toBe('registry_busy')
+      expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+    } finally { lease?.release() }
+    expect(registerLocalUnitRun(startup)).toBeNull()
+  })
+
+  it('clears a record if the real process with that PID did not start as a Unit', async () => {
+    const startup = await resolveUnit()
+    writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
+    expect(await localUnitsRunning(registryFile)).toBe(false)
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+  }, 15_000)
+
+  it('preserves a replacement record written during a PID probe and fails closed if probing fails', async () => {
+    const startup = await resolveUnit()
+    writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
+    expect(await localUnitsRunning(registryFile, async () => null)).toBe(true)
+    expect(await localUnitsRunning(registryFile, async () => `Forsion.exe --forsion-unit="${startup.id}"`)).toBe(true)
+    expect(await localUnitsRunning(registryFile, async () => {
+      expect(registerLocalUnitRun(startup)).toBeNull()
+      return 'other-process.exe'
+    })).toBe(true)
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'running', pid: process.pid })
+  })
+})
+
 describe('启动参数', () => {
   it('只认 --forsion-unit=<id>;写法不对 / 两个不同 id = 出现了但 id 为空(拒绝,不回落成默认那台)', () => {
-    expect(parseLocalUnitArgs(['/app', `--forsion-unit=${ID(1)}`])).toEqual({ present: true, id: ID(1), quit: false })
-    expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, '--forsion-unit-quit'])).toEqual({ present: true, id: ID(1), quit: true })
-    expect(parseLocalUnitArgs(['--forsion-unit', ID(1)])).toEqual({ present: true, id: null, quit: false })
-    expect(parseLocalUnitArgs(['--forsion-unit=../../etc'])).toEqual({ present: true, id: null, quit: false })
+    expect(parseLocalUnitArgs(['/app', `--forsion-unit=${ID(1)}`])).toEqual({ present: true, id: ID(1), quit: false, background: false })
+    expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, '--forsion-unit-quit'])).toEqual({ present: true, id: ID(1), quit: true, background: false })
+    expect(parseLocalUnitArgs(['--forsion-unit', ID(1)])).toEqual({ present: true, id: null, quit: false, background: false })
+    expect(parseLocalUnitArgs(['--forsion-unit=../../etc'])).toEqual({ present: true, id: null, quit: false, background: false })
     expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit=${ID(2)}`]).id).toBeNull()
     expect(parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit=${ID(1)}`]).id).toBe(ID(1))
-    expect(parseLocalUnitArgs(['/app', 'forsion://space/x'])).toEqual({ present: false, id: null, quit: false })
-    expect(parseLocalUnitArgs(['--forsion-unit-quit'])).toEqual({ present: false, id: null, quit: true })
+    expect(parseLocalUnitArgs(['/app', 'forsion://space/x'])).toEqual({ present: false, id: null, quit: false, background: false })
+    expect(parseLocalUnitArgs(['--forsion-unit-quit'])).toEqual({ present: false, id: null, quit: true, background: false })
   })
 
   it('默认 userData / 缺省父目录 / 给人看的路径', () => {
@@ -67,6 +121,10 @@ describe('启动参数', () => {
     expect(localUnitsDefaultParent(false, home)).toBe(join(home, '.forsion-dev-units')) // 不在开发版 home(~/.forsion-dev)里面
     expect(localUnitDisplayPath(join(home, 'Forsion Units', 'A'), home)).toBe(join('~', 'Forsion Units', 'A'))
     expect(localUnitDisplayPath(outside, home)).toBe(outside)
+  })
+  it('收着窗口起来:参数往返', () => {
+    const args = localUnitSpawnArgs({ appArgs: [], unitId: ID(1), background: true })
+    expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: ID(1), quit: false, background: true })
   })
 })
 
@@ -298,6 +356,27 @@ describe('改名 / 移除 / 列表', () => {
     expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { icon: 'y' } })).toEqual({ ok: false, code: 'not_a_unit', detail: 'marker id does not match' }) // 内部原因只在 detail
     writeLocalUnitMarker(dir, { ...readLocalUnitMarker(dir)!, id: ID(1) })
     expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { icon: 'folder' } })).toMatchObject({ ok: true, unit: { name: 'New name', icon: 'folder' } })
+  })
+
+  it('组织的 Unit:标记是 schema 2,改名改图标后仍是组织的;旧版本认的 schema 1 读不出它', async () => {
+    const org = { id: 'org-1', accountId: 'https://x::u1' }
+    await create()
+    const dir = join(parent, 'Bench A')
+    writeLocalUnitMarker(dir, { ...readLocalUnitMarker(dir)!, schema: 2, org })
+    expect(listLocalUnits(ctx).units).toMatchObject([{ org }])
+    expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { name: 'New name', icon: '🚀' } })).toMatchObject({ ok: true, unit: { name: 'New name', org } })
+    expect(readLocalUnitMarker(dir)).toMatchObject({ schema: 2, name: 'New name', org })
+    expect(resolveLocalUnitLaunch({ id: ID(1), registryFile: ctx.registryFile, channel: ctx.channel })).toMatchObject({ ok: true, marker: { org } })
+  })
+
+  it('标记里的组织信息缺了、坏了或和 schema 对不上 → 读不出、不打开,绝不当成普通 Unit', () => {
+    const base = { id: ID(1), name: 'A', icon: '', channel: 'dev', createdAt: 1 }
+    const org = { id: 'org-1', accountId: 'a' }
+    expect(parseLocalUnitMarker({ schema: 1, ...base })).not.toBeNull()
+    expect(parseLocalUnitMarker({ schema: 2, ...base, org })).toMatchObject({ org })
+    for (const bad of [{ schema: 1, ...base, org }, { schema: 2, ...base }, { schema: 2, ...base, org: { id: 'org-1' } }, { schema: 2, ...base, org: { id: '', accountId: 'a' } }, { schema: 3, ...base, org }, { schema: 1, ...base, org: null }]) {
+      expect(parseLocalUnitMarker(bad), JSON.stringify(bad)).toBeNull()
+    }
   })
 
   it('移除只删名册条目;对自己 → is_self', async () => {

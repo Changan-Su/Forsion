@@ -9,7 +9,7 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 | API | 契约 |
 | --- | --- |
 | `ctx.tangu.request(engineId,path,options)` | 渲染端通过宿主调用同捆绑包内的引擎插件 JSON 路由。宿主认证、限制路由、停用时取消请求；不返回凭据。路由前缀由宿主按包的安装目录名拼;桌面 2.13.3 及更早按 manifest `id` 拼,安装目录名和 `id` 不一样的包在那些版本上每次调用都是 404。 |
-| `ctx.tangu.openSession(id)` | 加载隐藏任务会话的真实模型/配置，再打开原生聊天；不自动开跑。 |
+| `ctx.tangu.openSession(id)` | 加载隐藏任务会话的真实模型/配置，再打开原生聊天；主区已有标签正显示这段对话时切到那个标签。不自动开跑。 |
 | `ctx.registerScopedRoutes(register)` | 路由挂到 `/extensions/<包的安装目录名>/<engineId>`(目录名以磁盘上的为准,不听包自己声明的 id)，校验本地来源、登录用户，停用时撤销。所有者用 `req.user.userId`，不要信请求体里传来的 owner。 |
 | `ctx.paths.dataDir` | 宿主分配的稳定插件数据目录，与安装的代码分开。 |
 | `sdk.runs.context(sessionId,userId)` | 读取该用户已有会话保存的 `sessionId/cwd/modelId/thinkingLevel/approvalMode`，缺项为 `null`。只读元数据，不读取聊天正文；会话不存在、属于其他用户或参数为空时抛错。停用、非本地引擎和远程发起的运行均拒绝。 |

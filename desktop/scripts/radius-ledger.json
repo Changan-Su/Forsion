@@ -5,6 +5,20 @@
       ".t2-content a.citelink[data-cite-n][href]::after | 写死 0.4em(用 token)"
     ]
   },
+  "desktop/frontend/src/components/IntelligentUi.css": {
+    "why": "原生 layers 块与 HTML 卡 fs-layers 同一套三级同心嵌套(栏 12 > 框 8 > 小条 6);12 / 8 用了 radius-md / radius-sm,6 没有对应 token(radius-xs = 4),照 sketch.css 那条的选定值",
+    "items": [
+      ".iui-ly-item | 写死 6px(用 token)"
+    ]
+  },
+  "desktop/frontend/src/components/sketch.css": {
+    "why": "fs-layers 分层图在沙箱卡内画三级同心嵌套(栏 12 > 框 8 > 小条 6),卡内只桥接了一个 --fs-radius(=radius-sm),表达不了三级;数值来自用户 12-18 选定的方案原型",
+    "items": [
+      ".fs-ly-box | 写死 8px(用 token)",
+      ".fs-ly-col | 写死 12px(用 token)",
+      ".fs-ly-item | 写死 6px(用 token)"
+    ]
+  },
   "desktop/frontend/src/styles/base.css": {
     "why": "外观设置里的主题缩略图(迷你窗口),按缩略比例画的 4px,不是真控件",
     "items": [
@@ -30,6 +44,13 @@
       ".t2c-apv[data-peek=\"2\"]::after | 写死 6px(用 token)",
       ".t2c-apv[data-peek]::before, .t2c-apv[data-peek=\"2\"]::after | 写死 7px(用 token)",
       ".t2c-apv[data-peek]::before, .t2c-apv[data-peek=\"2\"]::after | 写死 7px(用 token)"
+    ]
+  },
+  "lcl/engine/engine.css": {
+    "why": "右栏并进主区的纸(12-19 方案 B):主区纸的右圆角 = radius-lg × (1 − 并纸进度),进度由布局协调器按右栏宽度每帧写,开合时圆角连续收放;仍以 radius-lg 为基数",
+    "items": [
+      "dv-render-overlay[data-lcl-loc='main'][data-lcl-join] > .dv-react-part | 不认识的圆角变量 --lcl-join(用 --radius-xs/sm/md/lg/pill)",
+      "dv-render-overlay[data-lcl-loc='main'][data-lcl-join] > .dv-react-part | 不认识的圆角变量 --lcl-join(用 --radius-xs/sm/md/lg/pill)"
     ]
   },
   "mobile/src/nativePreview.css": {

@@ -98,7 +98,7 @@ describe('新界面配老 Extend(没有 cadenceV2)', () => {
   it('只画原来四档分段、发旧形状;没有自定义,也没有按库的间隔菜单', async () => {
     data = base()
     await render(); await settle()
-    const seg = cadenceRow()?.querySelector('.seg')
+    const seg = cadenceRow()?.querySelector('[role="radiogroup"]')
     expect([...seg!.querySelectorAll('button')].map((b) => b.textContent)).toEqual([translate('ssync.cadence.5'), translate('ssync.cadence.10'), translate('ssync.cadence.30'), translate('ssync.cadence.manual')])
     expect(select()).toBeNull()
     expect(host.textContent).not.toContain(translate('ssync.cadence.custom'))

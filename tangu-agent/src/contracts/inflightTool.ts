@@ -29,3 +29,7 @@ export function inflightOf(ev: ToolEvent): InflightInfo | undefined {
 }
 
 export const isInflightTool = (ev: ToolEvent): boolean => !!inflightOf(ev)
+
+/** A final result replaces the inflight placeholder. Only the dispatcher can assert
+ * that a rejected call never entered the tool body. No inference from tool text. */
+export type NotStartedReason = 'steered' | 'undeclared' | 'changed' | 'progress' | 'command_running'

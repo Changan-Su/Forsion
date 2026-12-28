@@ -11,7 +11,7 @@
  */
 import { registerMessages, translate } from '@/i18n'
 import { APP_VERSION } from '@/changelog'
-import { capacitorPluginFs, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
+import { capacitorPluginFs, hasCoreUpdates, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
 import { createPluginHost, type MobilePluginHost } from './pluginHost'
 import type { PluginFs } from './pluginFs'
 import { createFetchDownload, createMobileMarket, type MobileMarket } from './mobileMarket'
@@ -20,7 +20,7 @@ import { calendarCoreBundle, withBundledCalendar } from './bundledCalendar'
 import { extendCoreBundle, withBundledExtend } from './bundledExtend'
 import { isCorePlugin } from '../../../desktop/shared/corePlugins'
 import { registryOrder } from '../../../desktop/shared/npmRegistry'
-import { rejectCoreRuntime, confirmCoreBoot, createCoreUpdater, prepareCoreUpdates, type CoreBundle, type VerifiedCopy } from './coreUpdates'
+import { rejectCoreRuntime, confirmCoreBoot, createCoreUpdater, readActiveCoreUpdates, prepareCoreUpdates, type CoreBundle, type VerifiedCopy } from './coreUpdates'
 
 registerMessages({
   'mobilemarket.noCloud': { zh: '还没有连接 Forsion 云端，无法使用应用市场', en: 'Not connected to Forsion cloud, so the market is unavailable' },
@@ -39,6 +39,10 @@ registerMessages({
   'mobilemarket.unsupportedPlatform': {
     zh: '这个插件不支持安卓手机，无法安装到手机上',
     en: 'This plugin doesn’t support Android and can’t be installed on a phone',
+  },
+  'mobilemarket.unsupportedIos': {
+    zh: '这个插件不支持 iPhone 和 iPad，无法安装',
+    en: 'This plugin doesn’t support iPhone or iPad and can’t be installed',
   },
   'mobilemarket.incompatibleVersion': {
     zh: '这个插件要求 Forsion 版本 {req}，当前是 {current}，无法安装',
@@ -73,12 +77,14 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const version = () => APP_VERSION || null
   // 核心插件的 npm 更新(coreUpdates.ts):上次下好的新版在插件第一次清点之前换上,所以宿主的每个方法先等这一步。
   const coreBundles: CoreBundle[] = [calendarCoreBundle, extendCoreBundle, xuanCoreBundle]
+  const spaceWindow = new URLSearchParams(location.search).get('window') === 'detached'
   window.addEventListener('forsion:xuan-runtime-failed', event => {
     const version = (event as CustomEvent<unknown>).detail
     if (typeof version === 'string') void rejectCoreRuntime(fs, xuanCoreBundle.manifest.id, version).catch(console.warn)
   })
-  const coreReady = prepareCoreUpdates(fs, coreBundles, version()).catch(() => new Map<string, VerifiedCopy>())
-  void coreReady.then((using) => confirmWhenStarted(fs, using))
+  const loadCore = spaceWindow ? readActiveCoreUpdates : prepareCoreUpdates
+  const coreReady = loadCore(fs, coreBundles, version()).catch(() => new Map<string, VerifiedCopy>())
+  if (!spaceWindow) void coreReady.then((using) => confirmWhenStarted(fs, using))
   const host = afterCoreReady(withBundledXuan(withBundledExtend(withBundledCalendar(createPluginHost(fs, { appVersion: version }), version, coreReady), version, coreReady), version, coreReady), coreReady)
   const mirror = async (): Promise<string> => {
     const cfg = (await window.tangu?.getConfig?.().catch(() => null)) as { mirror?: unknown } | null
@@ -88,6 +94,7 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const market = createMobileMarket({
     fs,
     appVersion: () => APP_VERSION,
+    platform: window.tangu?.mobilePlatform,
     cloudApiBase: opts.cloudApiBase,
     fetch: (input, init) => window.fetch(input, init),
     // 真机:原生下载(不吃 CORS、流式落盘、字节上限在传输中强制);浏览器台架 / dev 预览:fetch(下载主机得给 CORS,同样读到上限即停)。
@@ -105,11 +112,11 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const devRegistry = isDebuggableAndroid() ? loopbackRegistry() : null
   const core = createCoreUpdater({
     fs, bundles: coreBundles, appVersion: version, download,
-    enabled: hasNativeMarketDownload() && (!isDebuggableAndroid() || !!devRegistry),
+    enabled: hasCoreUpdates() && (!isDebuggableAndroid() || !!devRegistry),
     registries: async () => devRegistry ? [devRegistry] : registryOrder(await mirror()),
     fetch: (url, init) => window.fetch(url, init),
   })
-  core.schedule()
+  if (!spaceWindow) core.schedule()
   const t = window.tangu as unknown as Record<string, unknown> | undefined
   if (t) {
     // 设置页「核心插件更新」卡(CorePluginUpdates.tsx)按这两个在不在出现;手机上「重启」= 重新载入 WebView,换版在下次启动做。

@@ -39,6 +39,7 @@
  *  - Windows 没有 O_NOFOLLOW(按 0 处理),只靠第 3、4 步。
  */
 import { promises as fsp, constants as fsc, type BigIntStats, type Dirent } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { pathWithin } from './hostSandboxProtection.js';
@@ -159,7 +160,7 @@ export async function mkdirConfined(root: string, rel: string, o: ConfinedFsOps 
  * 返回写入位置的绝对路径(按根的真实路径拼,即 abs;调用方拿它告诉 host 模式的 run 文件在哪)。
  */
 export async function writeConfined(
-  root: string, rel: string, data: Buffer | string, opts: { fs?: ConfinedFsOps } = {},
+  root: string, rel: string, data: Buffer | string, opts: { fs?: ConfinedFsOps; atomic?: boolean } = {},
 ): Promise<string> {
   const o = opts.fs ?? NODE_CONFINED_FS;
   const realRoot = await anchoredRoot(root, o);
@@ -169,6 +170,34 @@ export async function writeConfined(
   const realParent = await mkdirInside(realRoot, path.dirname(abs), o);
   if (!realParent) throw new ConfinedPathError();
   const lexTarget = path.join(realParent, path.basename(abs));
+  if (opts.atomic) {
+    // Shared account uploads replace a plain file only after the sibling temporary file
+    // is complete. Preserve the prior bytes on ENOSPC, a partial write or a failed sync.
+    const inspect = async () => {
+      try { return await o.lstat(lexTarget); } catch (e) { if (errCode(e) !== 'ENOENT') throw e; return null; }
+    };
+    const before = await inspect();
+    if (before && !before.isFile()) throw new ConfinedPathError();
+    const tmp = path.join(realParent, '.upload-' + randomUUID());
+    const fh = await o.open(tmp, fsc.O_WRONLY | O_NOFOLLOW | fsc.O_CREAT | fsc.O_EXCL, 0o600);
+    let committed = false;
+    try {
+      try {
+        if (!await sameFileInside(fh, tmp, realRoot, o)) throw new ConfinedPathError();
+        await fh.writeFile(data);
+        await fh.sync();
+        if (!await sameFileInside(fh, tmp, realRoot, o)) throw new ConfinedPathError();
+      } finally { await fh.close(); }
+      const current = await inspect();
+      if (current?.dev !== before?.dev || current?.ino !== before?.ino || current?.ctimeNs !== before?.ctimeNs ||
+          await o.realpath(path.dirname(abs)) !== realParent) throw new ConfinedPathError();
+      await fsp.rename(tmp, lexTarget);
+      committed = true;
+      return abs;
+    } finally {
+      if (!committed && await orNull(o.realpath(realParent)) === realParent) await o.unlink(tmp).catch(() => {});
+    }
+  }
 
   for (let attempt = 0; ; attempt++) {
     let existing: BigIntStats | null = null;

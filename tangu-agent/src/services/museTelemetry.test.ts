@@ -229,13 +229,15 @@ describe('每日快照', () => {
   });
 
   it('Muse 设置档位一热编码;没开过的磨合期 = 0', async () => {
-    saveSpecialAgentsConfig({ muse: { enabled: true, mode: 'agent', heartbeatMinutes: 60, notify: 'digest', maxDmPerDay: 2 } } as any);
+    saveSpecialAgentsConfig({ muse: { enabled: true, mode: 'agent', heartbeatMinutes: 60, cacheKeepalive: true, cacheKeepaliveMinutes: 17, notify: 'digest', maxDmPerDay: 2 } } as any);
     await snapshotMuse();
     await settle();
     expect(cell('daily_muse', 'gEnabled')).toBe(1);
     expect(cell('daily_muse', 'gModeAgent')).toBe(1);
     expect(cell('daily_muse', 'gModeAsk')).toBe(0);
     expect(cell('daily_muse', 'gHeartbeatMin')).toBe(60);
+    expect(cell('daily_muse', 'gKeepaliveEnabled')).toBe(1);
+    expect(cell('daily_muse', 'gKeepaliveMin')).toBe(17);
     expect(cell('daily_muse', 'gNotifyDigest')).toBe(1);
     expect(cell('daily_muse', 'gMaxDmPerDay')).toBe(2);
     expect(cell('daily_muse', 'gOnboardingDay')).toBe(0);

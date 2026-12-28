@@ -13,7 +13,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { registerMessages, subscribeLocale, translate } from '@/i18n'
 import {
   isPhoneRef, phoneEngineInstalled, setPhoneEngineState, usePhoneEngine,
-  type PhoneEngineHost, type PhoneEngineState, type PhoneEngineUsage,
+  type PhoneEngineHost, type PhoneEngineState, type PhoneEngineUsage, type PhoneHumanSyncSetting,
 } from '@/services/engine/phoneEngine'
 import { focusRef, refForSession } from '@/services/engine/targets'
 import { HOME_REF } from '@/services/engine/target'
@@ -31,6 +31,8 @@ interface LocalEnginePlugin {
   remove(): Promise<unknown>
   start(): Promise<PhoneEngineState>
   stop(): Promise<PhoneEngineState>
+  humanSync(): Promise<PhoneHumanSyncSetting>
+  setHumanSync(o: PhoneHumanSyncSetting): Promise<{ on: boolean }>
   usage(): Promise<PhoneEngineUsage>
   metered(): Promise<{ metered: boolean }>
   configure(o: { strings: Record<string, string> }): Promise<unknown>
@@ -89,6 +91,8 @@ export function installLocalEngine(): void {
     stop: () => Native.stop().then(apply),
     usage: () => Native.usage(),
     metered: () => Native.metered(),
+    humanSync: () => Native.humanSync(),
+    setHumanSync: (on, accountSession) => Native.setHumanSync({ on, accountSession }),
     configure: (strings) => Native.configure({ strings }),
     onState: (cb) => { listeners.add(cb); return () => { listeners.delete(cb) } },
   }

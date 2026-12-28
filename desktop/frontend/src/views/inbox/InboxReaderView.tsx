@@ -16,10 +16,15 @@ import { APP_VERSION } from '../../changelog'
 import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useInbox, inboxDeleteConfirm, senderOf, parseUtc, type InboxMessage } from '../../stores/inboxStore'
+import { useChannels } from '../../stores/channelsStore'
 import { useWorkspace, setActiveSpace, type Leaf } from '@lcl/engine'
+import { LetterActions } from '../activity/LetterActions'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { InboxBody } from './InboxBody'
 import { SenderGlyph } from './SenderGlyph'
 import { FeedbackThread, feedbackThreadAvailable } from './FeedbackThread'
+import { AddonPointSuggestionCard } from './AddonPointSuggestionCard'
+import { AddonProposalCard } from './AddonProposalCard'
 import { inboxThreadOf } from './feedbackThreadLib'
 import { approvalThreadOf } from './approvalThreadLib'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
@@ -33,6 +38,7 @@ import './inbox.css'
 /** 物品图标:kind 命中给专属,未知类型兜底礼物(服务端新增类型零改动)。线性图标,与界面其余部分一套;从前是 emoji。 */
 const ATTACH_ICONS: Record<string, LucideIcon> = {
   reset_card: Ticket, reset_card_weekly: Ticket, points: Star, membership: Crown,
+  reset_card_plus: Ticket, reset_card_pro: Ticket, reset_card_max: Ticket, reset_card_ultra: Ticket,
 }
 
 registerMessages({
@@ -42,6 +48,8 @@ registerMessages({
   'inbox.reader.unread': { zh: '{n} 封未读', en: '{n} unread' },
   'inbox.reader.readLatest': { zh: '阅读最新一封', en: 'Read latest' },
   'inbox.reader.caughtUp': { zh: '没有未读消息', en: "You're all caught up" },
+  'inbox.delivery.failed': { zh: '没送到{channel}，只留在这里', en: 'Not delivered to {channel}. Saved here only.' },
+  'inbox.delivery.unconfirmed': { zh: '不确定有没有送到{channel}', en: 'May not have reached {channel}.' },
 })
 
 /** 主区未选中时的空态 = 「状态 + 动作」(U-10),三种说法(2026-10-25 第四轮 4.1):
@@ -76,11 +84,26 @@ function InboxReaderEmpty() {
   )
 }
 
-export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
+/** 与发件 agent 开新聊天:切 Tangu Space + blankNewChat 等价序列(不 import bootstrapEngine 防环)+ 选中该 agent。
+ *  动态小窗的速览页没有现成私聊时也走这里。 */
+export function chatWithAgent(slug: string) {
+  const s = useApp.getState()
+  setActiveSpace('tangu')
+  s.setActiveId(null)
+  s.setNewChatWs(null)
+  s.setNewChatCfg(() => ({}))
+  s.setNewChatModel(null)
+  s.selectNewChatAgent(slug)
+  useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+}
+
+export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; letter?: string; /** 打开了别处(审批会话)之后:动态小窗速览用来收起自己 */ onNavigate?: () => void }) {
   const { t, locale } = useI18n()
-  const { messages, archived, selectedId, markRead, markArchived, remove } = useInbox()
+  const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
+  const channelStatuses = useChannels((s) => s.channels)
   const agentDefs = useHomeAgentDefs() // 收件箱是本端的(P1-K6:焦点在我的电脑时也按本端的 Agent)
   // 工作区里点开的可能是「已归档」文件夹里的一封 —— 两份都找。
+  const selectedId = letter ?? selected
   const msg = selectedId ? (messages.find((m) => m.id === selectedId) ?? archived.find((m) => m.id === selectedId)) : null
 
   // 标签页显示信的标题;没选中 / 信被删了退回「消息阅读」。这个视图是单例,标题会随布局存下来 ——
@@ -94,6 +117,9 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
   if (!msg) return <InboxReaderEmpty />
 
   const senderAgent = msg.sender_kind === 'agent' && msg.sender_id ? agentDefs.find((a) => a.slug === msg.sender_id) : null
+  const undelivered = msg.delivery && msg.delivery.status !== 'sent' ? msg.delivery : null
+  const channelKey = `channel.name.${undelivered?.channel}`
+  const channelName = channelStatuses.find((c) => c.kind === undelivered?.channel)?.plugin?.name[locale] ?? (t(channelKey) === channelKey ? undelivered?.channel : t(channelKey))
 
   // 过期态:展示层判断(真正的领取闸在服务端)。
   const expiresAt = parseUtc(msg.expires_at ?? null)
@@ -109,20 +135,10 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
     const opened = (runLocationsAvailable() && await openRemoteSession(approvalThread.unitId, approvalThread.sessionId))
       || await openSessionFromApproval(approvalThread.sessionId)
     if (!opened) useApp.getState().toast(t('inbox.approvalOpenFail'), true)
+    else onNavigate?.()
   }
 
-  /** 与发件 agent 开新聊天:切 Tangu Space + blankNewChat 等价序列(不 import bootstrapEngine 防环)+ 选中该 agent。 */
-  const chatWithSender = () => {
-    if (!senderAgent) return
-    const s = useApp.getState()
-    setActiveSpace('tangu')
-    s.setActiveId(null)
-    s.setNewChatWs(null)
-    s.setNewChatCfg(() => ({}))
-    s.setNewChatModel(null)
-    s.selectNewChatAgent(senderAgent.slug)
-    useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
-  }
+  const chatWithSender = () => { if (senderAgent) chatWithAgent(senderAgent.slug) }
 
   return (
     <div className="ibx-reader">
@@ -139,9 +155,11 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
                     {' · '}{expired ? t('inbox.expired') : t('inbox.expiresAt', { d: formatDate(expiresAt, { locale }) })}
                   </span>
                 )}
+                {undelivered && <span className="ibx-expire">{' · '}{t(`inbox.delivery.${undelivered.status}`, { channel: channelName ?? '' })}</span>}
               </span>
             </span>
             <span className="ibx-reader-actions">
+              {desktopActivityAvailable() && <LetterActions key={msg.id} id={msg.id} title={msg.title} body={msg.body ?? ''}/>}
               {senderAgent && (
                 <button className="ibx-iconbtn" title={t('inbox.action.chat', { name: agentName(senderAgent) })} onClick={chatWithSender}>
                   <MessageCircle size={14} />
@@ -173,7 +191,7 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
           <h1 className="ibx-reader-title">{msg.title}</h1>
         </div>
         <div className="ibx-reader-body">
-          <InboxBody msg={msg} />
+          <InboxBody msg={msg} onNavigate={onNavigate} />
         </div>
         <InboxAttachments msg={msg} expired={expired} />
         {approvalThread && !expired && (
@@ -182,6 +200,8 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
           </div>
         )}
         <MarketCommentNotice message={msg} />
+        <AddonProposalCard msg={msg} />
+        <AddonPointSuggestionCard key={msg.id} msg={msg} onNavigate={onNavigate} />
         {thread && <FeedbackThread key={thread.ticketId} ticketId={thread.ticketId} event={thread.event} />}
       </div>
     </div>

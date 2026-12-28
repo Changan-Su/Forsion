@@ -5,11 +5,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, BellOff, CalendarDays, FileText, Globe, ListTodo, MessagesSquare, Settings, Sparkles, X } from 'lucide-react'
-import { OverlayAt, setActiveSpace, useNativeSheetMenu, type SheetMenuItem } from '@lcl/engine'
+import { OverlayAt, useNativeSheetMenu, type SheetMenuItem } from '@lcl/engine'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { usePageStore } from '../../amadeus/store/pageStore'
-import { openNote } from '../../amadeusNav'
+import { openCalendarSource, openNote } from '../../amadeusNav'
 import { openSession } from '../../sessionNav'
 import { hostTargetFor, openWsFile } from '../wsFileNav'
 import { CtxMenuButtons } from '../../components/CtxMenuButtons'
@@ -35,14 +35,15 @@ const vaultRel = (path: string, root: string | null | undefined): string | null 
   return r && p.startsWith(`${r}/`) ? p.slice(r.length + 1) : null
 }
 
-export function openSource(s: MuseStarter, vaultRoot: string | null | undefined): void {
+/** at:点的那个链接 + 修饰键(日历 / 待办来源先在它旁边弹卡,⌘ 点整页);主页建议卡经接缝调时不给 → 整页定位。 */
+export function openSource(s: MuseStarter, vaultRoot: string | null | undefined, at?: { anchor?: HTMLElement | null; metaKey?: boolean; ctrlKey?: boolean }): void {
   const ref = s.source.ref
   switch (s.source.kind) {
     // 新标签打开:就地换掉的会是眼前这个新对话
     case 'note': if (ref) { const rel = vaultRel(ref, vaultRoot); if (rel) void openNote(rel, { newTab: true }); else openWsFile(hostTargetFor(ref, ref.split(/[/\\]/).pop() || ref), { newTab: true }) } return
     case 'session': if (ref) openSession(ref, { newTab: true }); return
     case 'web': if (ref && /^https?:\/\//i.test(ref)) { if (window.tangu?.openExternal) void window.tangu.openExternal(ref); else window.open(ref, '_blank', 'noopener') } return
-    case 'calendar': case 'todo': setActiveSpace('calendar'); return
+    case 'calendar': case 'todo': void openCalendarSource({ kind: s.source.kind, label: s.source.label, ref }, at); return
     default:
   }
 }
@@ -175,7 +176,7 @@ export function MuseStarters({ draftKey, centered }: { draftKey: string; centere
             <span className="t2-starter-text">
               {pre}
               {link && (canOpen
-                ? <a className="t2-starter-link" role="link" tabIndex={-1} onClick={(e) => { e.stopPropagation(); openSource(s, vaultRoot) }}>{link}<ArrowUpRight size={11} aria-hidden /></a>
+                ? <a className="t2-starter-link" role="link" tabIndex={-1} onClick={(e) => { e.stopPropagation(); openSource(s, vaultRoot, { anchor: e.currentTarget, metaKey: e.metaKey, ctrlKey: e.ctrlKey }) }}>{link}<ArrowUpRight size={11} aria-hidden /></a>
                 : <span className="t2-starter-link" data-static>{link}</span>)}
               {post}
             </span>

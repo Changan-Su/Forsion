@@ -181,12 +181,12 @@ async function main() {
     // 托盘收起着 / 最上面是别的待办(比如上一轮的残留):先展开、按 › 翻一张再量(10-23 起卡片堆不再列队列行),
     // 别把状态残留误诊成「计划卡没出现」。托盘里压根没有这条 → 翻一圈后照常往下走,由 L3 报出来。
     if (!document.querySelector(`.t2c-apv-body[data-tray-msg="${m.id}"]`)) {
-      const head = document.querySelector('.t2c-apv-head[aria-expanded="false"]')
+      // 12-19 起卡片堆没有折叠了,只剩翻页
       const next = document.querySelector(`.t2c-apv[data-tray-msgs~="${m.id}"] .t2c-apv-nav[data-dir="next"]`)
-      if (head || next) { head?.click(); if (!head) next?.click(); return null } // 下一轮轮询再量(换卡有冷却)
+      if (next) { next.click(); return null } // 下一轮轮询再量(换卡有冷却)
     }
     const tray = document.querySelector(`.t2c-apv-body[data-tray-msg="${m.id}"] [data-plan-decision]`)
-    const btns = [...(tray?.querySelectorAll('.approval-actions button') || [])].map((b) => (b.textContent || '').trim())
+    const btns = [...(tray?.querySelectorAll('.cr-row') || [])].map((b) => (b.querySelector('.cr-label')?.textContent || b.querySelector('input')?.placeholder || '').trim()) // 12-19 起是编号行,「打回」是输入行
     return { mid: m.id, inDom: !!root, btns, body: (card?.querySelector('.plan-body')?.textContent || '').slice(0, 120) }
   }, REUSE ? 15_000 : 300_000, 1500, sid) // 被催一次的那轮要跑两遍模型,180s 不够(实测)
   const plan = found && found.btns.length >= 3 ? found : null
@@ -209,7 +209,7 @@ async function main() {
   let edited = false
   if (plan) {
     // 同上:锁定到那条消息里的卡,别用全局选择器(否则可能点到别的会话的卡)
-    const btns = page.locator(`.t2c-apv-body[data-tray-msg="${MSG}"] [data-plan-decision] .approval-actions button`)
+    const btns = page.locator(`.t2c-apv-body[data-tray-msg="${MSG}"] [data-plan-decision] .cr-row`)
     const editBtn = btns.filter({ hasText: /编辑/ }).first()
     await editBtn.waitFor({ state: 'visible', timeout: 15_000 })
     await editBtn.click()

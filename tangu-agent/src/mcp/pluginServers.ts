@@ -58,10 +58,20 @@ export function bindPluginMcp(mgr: McpManager | null): void {
   bound = mgr;
 }
 
-/** 插件激活后调用:有声明就加进 manager,返回撤销函数(进实例台账);没有声明 / 没装配 manager → undefined。 */
-export function attachPluginMcp(pluginId: string, pluginName: string, pluginDir: string, raw: unknown): (() => void) | undefined {
+/** server 名此刻归谁(给拓展的 MCP 判撞名,见 bootstrap):undefined = 没人;'' = 用户 mcp.json;否则插件 id。
+ *  没装配 manager、manager 不会答、还没登记完用户配置 → null(拿不准就不加)。 */
+export function pluginMcpNameHolder(name: string): string | null | undefined {
+  const mgr = bound;
+  if (!mgr || typeof mgr.serverNameHolder !== 'function') return null;
+  return mgr.serverNameHolder(name);
+}
+
+/** 插件激活后调用:有声明就加进 manager,返回撤销函数(进实例台账);没有声明 / 没装配 manager → undefined。
+ *  `only` 给了就只加这几个名字(拓展用:撞名的那几个不加)。 */
+export function attachPluginMcp(pluginId: string, pluginName: string, pluginDir: string, raw: unknown, only?: readonly string[]): (() => void) | undefined {
   if (raw === undefined) return undefined;
   const servers = sanitizePluginMcpServers(raw, pluginId, pluginDir);
+  if (only) for (const name of Object.keys(servers)) if (!only.includes(name)) delete servers[name];
   if (!Object.keys(servers).length) return undefined;
   const mgr = bound;
   if (!mgr) {

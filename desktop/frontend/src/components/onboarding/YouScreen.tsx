@@ -20,7 +20,8 @@ const TARGET = { kind: 'human', file: 'MEMORY.md' } as const
 /** 语言名用它自己的文字写(和语言切换器一样),不进翻译字典。 */
 const LANG_NAMES = { zh: '中文', en: 'English' } as const
 
-export function YouScreen({ resolveTarget, commitRef }: {
+export function YouScreen({ resolveTarget, commitRef, onWorks }: {
+  onWorks?: (works: AboutMe['works']) => void
   resolveTarget: () => Promise<EngineTarget>
   commitRef: React.MutableRefObject<(() => Promise<void>) | null>
 }): React.ReactNode {
@@ -56,6 +57,7 @@ export function YouScreen({ resolveTarget, commitRef }: {
     commitRef.current = async () => {
       const { doc: d, loaded: p, form: f, locale: ui } = state.current
       if (!d || !p) return
+      onWorks?.(f.works)
       const next = serializeAboutMe(f, langFor(f, p, ui))
       // 和读进来时的序列化比,不和原文比:原文的空行 / 换行风格不该让老资料每次进来都被重写一遍
       if (next === serializeAboutMe(p.form, langFor(p.form, p, ui))) { noteOnboarding({ youWritten: false }); return }

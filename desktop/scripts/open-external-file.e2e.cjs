@@ -15,6 +15,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { pathToFileURL } = require('node:url')
 const { spawn } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
@@ -65,6 +66,83 @@ async function waitFor(fn, ms = 15_000, step = 300) {
 
 /** dockview 标签条上的标题(数重复开了几个用)。 */
 const tabTitles = (win) => win.evaluate(() => [...document.querySelectorAll('.dv-tab')].map((t) => (t.textContent || '').trim())).catch(() => [])
+
+// Real message rendering, clicks, IPC, stat and file preview. Exercise the real
+// Explorer handoff on Windows CI without opening a window on a developer's machine.
+async function chatPaths(outside) {
+  const { launch, boot, shotDir } = require('./lib/uiux-electron.cjs')
+  const folder = path.join(outside, '资料 归档.v1')
+  const file = path.join(folder, '行程 计划.txt')
+  fs.mkdirSync(folder, { recursive: true })
+  fs.writeFileSync(file, 'Chat file preview 6371')
+  const plain = process.platform === 'win32' ? file : 'D:\\项目 A\\行程.txt'
+  const content = [
+    '[行程计划](<' + file + '>)',
+    '[文件链接](' + pathToFileURL(file).href + ')',
+    '[打开归档](<' + folder + '>)',
+    '[打开资料](' + pathToFileURL(outside).href + '/)',
+    '文件路径　\x60' + plain + '\x60',
+  ].join('\n\n')
+  const messages = [
+    { id: 'request', role: 'user', timestamp: Date.now() - 1000, content: '请查看 D:\\项目\\文稿.txt' },
+    { id: 'reply', role: 'model', timestamp: Date.now(), content },
+  ]
+  const env = await launch({ tag: 'open-chat', overrideHome: true, messages, windowTimeoutMs: 40000 })
+  const { app, win } = env
+  const realShell = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+  const shot = name => win.screenshot({ path: path.join(shotDir('open-chat'), name + '.png'), timeout: 7000 })
+  try {
+    await boot(app, win, { space: 'tangu', width: 1280, height: 840 })
+    const links = win.locator('.t2-content a[data-chat-file]')
+    if (!await links.count()) await win.getByText('Probe session one', { exact: true }).first().click({ timeout: 8000 })
+    await links.first().waitFor({ timeout: 15000 })
+    const targets = await links.evaluateAll(els => els.map(a => a.getAttribute('data-chat-file')))
+    const same = (a, b) => !!a && path.resolve(a) === path.resolve(b)
+    check('Chat native path and file URL preserve Chinese names and spaces', same(targets[0], file) && same(targets[1], file))
+    check('Chat recognizes Windows paths without tool results in both bubbles', same(targets[4], plain)
+      && await win.locator('.t2-user a[data-chat-file]').first().getAttribute('data-chat-file', { timeout: 5000 }) === 'D:\\项目\\文稿.txt')
+    await shot('chat-paths')
+    await app.evaluate(({ shell }, real) => {
+      const open = shell.openPath.bind(shell)
+      globalThis.chatOpens = []
+      shell.openPath = async p => {
+        const error = real ? await open(p) : ''
+        globalThis.chatOpens.push({ path: p, error })
+        return error
+      }
+    }, realShell)
+    const opened = () => app.evaluate(() => globalThis.chatOpens)
+    for (const [i, target] of [folder, outside].entries()) {
+      const link = links.nth(i + 2)
+      if (i) await link.press('Enter', { timeout: 5000 })
+      else await link.click({ timeout: 5000 })
+      const call = await waitFor(async () => (await opened())[i], 8000)
+      // Windows TEMP can contain an 8.3 alias. Compare the directory on disk,
+      // since the shell can receive the long spelling from fs.promises.realpath.
+      const action = i ? 'Enter' : 'click'
+      const expected = fs.statSync(target, { bigint: true })
+      const actual = call && fs.statSync(call.path, { bigint: true, throwIfNoEntry: false })
+      const match = actual?.isDirectory() && actual.dev === expected.dev && actual.ino === expected.ino
+      check('Chat sends the directory itself via ' + action, !!match, JSON.stringify({
+        sameSpelling: same(call?.path, fs.realpathSync(target)),
+        sameNativePath: same(call?.path, fs.realpathSync.native(target)),
+        sameDirectory: !!match,
+      }))
+      check('Chat opens directory via ' + action + (realShell ? ' (Windows shell)' : ' (shell stub)'),
+        call?.error === '', call ? JSON.stringify({ error: call.error }) : 'no shell call')
+    }
+    await links.first().click({ timeout: 5000 })
+    const body = win.getByText('Chat file preview 6371', { exact: false }).first()
+    await body.waitFor({ timeout: 15000 })
+    check('Chat opens the file in app without launching the default program', (await opened()).length === 2)
+    await shot('chat-preview')
+  } catch (err) {
+    await shot('chat-failed').catch(() => {})
+    throw err
+  } finally {
+    await env.close()
+  }
+}
 
 async function main() {
   if (!fs.existsSync(path.join(ROOT, 'out/main/main.js'))) {
@@ -209,6 +287,47 @@ async function main() {
       check('O8 Windows case-only second-instance path focuses the original native note without a duplicate', first === 0 && firstShown && away === 0 && left && second === 0 && returned && count === 1 && content === 1, `nativeTabs=${count} tabs=${(await tabTitles(win)).join('|')}`)
       if (count !== 1 || !returned) await shot('o8')
     }
+    // The chooser supplies disk-backed File objects. No application path resolver is stubbed.
+    const picked = path.join(outside, '外部文稿.md')
+    const dropped = path.join(outside, '外部手记.md')
+    fs.writeFileSync(picked, '# 海岸步道\n\n从灯塔走到旧码头，沿途记录入口和路标。\n')
+    fs.writeFileSync(dropped, '# 路线手记\n')
+    // After reload the splash may still cover the tab strip while its files are ready.
+    await win.locator('#tangu-splash').first().waitFor({ state: 'hidden', timeout: 12000 })
+    const [chooser] = await Promise.all([
+      win.waitForEvent('filechooser', { timeout: 6000 }),
+      win.waitForTimeout(500).then(() => win.keyboard.press(process.platform === 'darwin' ? 'Meta+o' : 'Control+o')),
+    ])
+    await chooser.setFiles(picked)
+    const showing = file => waitFor(async () => (await activeWsfile(win)) === file, 6000)
+    check('Open shortcut opens the selected original', !!await showing(picked))
+    const client = await win.context().newCDPSession(win)
+    async function dropAt(target, file, blank = false) {
+      await win.waitForTimeout(500)
+      const point = await target.evaluate((el, blank) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.left + (blank ? 14 : r.width / 2), y: r.top + r.height / 2 }
+      }, blank)
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await client.send('Input.dispatchDragEvent', {
+          type, ...point, data: { items: [], files: [file], dragOperationsMask: 1 },
+        })
+      }
+    }
+    const plus = win.locator('.dv-new-tab:visible').first()
+    await dropAt(plus, dropped)
+    check('Main tab strip opens a file drop', !!await showing(dropped))
+    await plus.evaluate(el => el.click())
+    const launcher = win.locator('.newtab:visible').first()
+    await launcher.waitFor({ timeout: 5000 })
+    await dropAt(launcher, picked, true)
+    const back = !!await showing(picked)
+    check('Blank launcher drop reuses the original without importing', back && !copiedIntoVault()
+      && (await tabTitles(win)).filter(t => t.includes('外部文稿')).length === 1)
+    await client.detach()
+    await win.waitForTimeout(500)
+    await shot('local-open')
+
     const openPreview = async (file, selector) => {
       await app.evaluate(({ app: a }, p) => { a.emit('open-file', { preventDefault() {} }, p) }, file)
       const viewport = win.locator(`${selector}:visible`).first()
@@ -256,6 +375,7 @@ async function main() {
     await app.close().catch(() => {})
     try { await stub.close() } catch { /* ignore */ }
   }
+  await chatPaths(outside)
   const failed = results.filter((r) => !r.ok)
   console.log(`\n${results.length - failed.length}/${results.length} 通过`)
   if (failed.length) console.log(`失败截图在 ${os.tmpdir()}/openfile-*.png`)

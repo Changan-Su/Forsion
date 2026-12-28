@@ -1,0 +1,10 @@
+/* 资料页「后台模型」下面那行说明:和字段的文字对齐(行内边距 8 + 图标 15 + 间距 10) */
+.quota-model-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 0 8px 8px 33px; font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.quota-model-note small { font-size: inherit; }
+.quota-tried { flex-basis: 100%; color: var(--text-muted); }
+.quota-try { flex: none; padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-weight: 500; cursor: pointer; }
+.quota-try:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.quota-try:disabled { color: var(--text-muted); cursor: default; }
+.quota-try:focus-visible { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 2px; border-radius: var(--radius-sm); }
+/* 模型菜单行尾的小字,不挤掉模型名 */
+.quota-same-tag { flex: none; font-size: var(--ui-font-caption); }

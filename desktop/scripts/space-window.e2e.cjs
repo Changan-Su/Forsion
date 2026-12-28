@@ -8,6 +8,7 @@
  *  W  开窗三条路(⌘/Ctrl+点击、右键菜单、拖出条外)都开出 `?window=detached&space=<id>` 的窗;一个 Space 一扇(再触发 = 叫到前面);
  *     那扇窗没有 Ribbon、摆的是这个 Space 存着的布局(不是默认布局);主窗的活动 Space 与共用的活动键不被它改掉。
  *     拖动的三种不该开窗的收尾(贴着条边松手 / 条内松手 / Esc)不开窗;拖到窗口外面松手照样开。
+ *  G  旧 Agents 入口打开 Tangu 内的资料页,重复触发时回到原窗口的资料页。
  *  A  异步就位的用户 Space 也开得出来(窗口等它注册上来再挂界面),摆的是它自己的布局。
  *
  * 拖拽用合成的 DragEvent(同 ribbon-dnd.e2e):验的是「事件 → 判定 → IPC → 开窗」的接线。**真实 OS 拖拽下 dragend 坐标是否可信、
@@ -22,6 +23,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { startStubEngine } = require('./lib/stub-engine.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const SHOTS = process.env.SPACEWIN_SHOTS || ''
@@ -39,17 +41,32 @@ async function main() {
     console.error('缺 out/main/main.js —— 先跑 npm run build')
     process.exit(1)
   }
-  // A 的夹具:纯数据的用户 Space,配方走异步 loadUserSpaces —— 开在自己的窗口里时,窗口得等它注册上来。
-  fs.mkdirSync(path.join(home, 'spaces', 'probe'), { recursive: true })
-  fs.writeFileSync(path.join(home, 'spaces', 'probe', 'space.json'), JSON.stringify({
-    id: 'probe-win', name: { zh: '探针空间', en: 'Probe space' }, icon: 'star', version: '1.0.0',
-    layout: { main: [{ type: 'outline', pinned: true }], left: [], right: [] },
-  }), 'utf8')
+  const seedSpace = (folder, id, name) => {
+    const dir = path.join(home, 'spaces', folder)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'space.json'), JSON.stringify({
+      id, name, icon: 'star', version: '1.0.0',
+      layout: { main: [{ type: 'outline', pinned: true }], left: [], right: [] },
+    }), 'utf8')
+  }
+  // A 单独验异步用户 Space 的开窗与布局。
+  const probeId = 'probe-win'
+  seedSpace('probe', probeId, { zh: '探针空间', en: 'Probe space' })
+  // 上区最多直接显示 9 项（RIBBON_TOP_MAX）。即使全是测试项，溢出层也要留出 5 项。
+  const recentFixtureIds = Array.from({ length: 9 + 5 }, (_, i) => `recent-probe-${i + 1}`)
+  for (const [i, id] of recentFixtureIds.entries()) {
+    seedSpace(id, id, { zh: `最近使用探针 ${i + 1}`, en: `Recent space probe ${i + 1}` })
+  }
 
+  const stub = await startStubEngine({ agents: [], sessions: [] }) // 主页是引擎存的仪表盘
+  for (const dir of ['userdata', 'userdata-dev']) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true })
+    fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+  }
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
   })
   try {
     const win = await app.firstWindow()
@@ -71,7 +88,8 @@ async function main() {
     await win.waitForTimeout(500)
 
     // 上区条上露着的 + 「+N」浮层里的(浮层开着时)
-    const topSpaces = () => win.$$eval('.rb-top .rb-slot, .rb-more-fly[data-rb-more-fly="top"] .rb-slot', (els) => els.map((e) => e.dataset.id).filter((id) => id && id.startsWith('space:')))
+    const topSpaceSlots = '.rb-top .rb-slot, .rb-more-fly[data-rb-more-fly="top"] .rb-slot'
+    const topSpaces = () => win.$$eval(topSpaceSlots, (els) => els.map((e) => e.dataset.id).filter((id) => id && id.startsWith('space:')))
     const recents = () => win.$$eval('.rb-recent .rb-recent-slot', (els) => els.map((e) => e.dataset.recentId))
     // 一个按钮此刻画出来的样子(底色 / 字色 / 透明度)。量之前把鼠标挪出图标条并等过渡走完:悬停会让中间那组的按钮回到全亮。
     const look = async (sel) => { await win.mouse.move(640, 420); await win.waitForTimeout(350); return win.$eval(sel, (e) => { const c = getComputedStyle(e); return `${c.backgroundColor}|${c.color}|${c.opacity}` }) }
@@ -137,9 +155,13 @@ async function main() {
     check('R2a 当前 Space 只在条上亮;中间那一处与旁边的最近项画得一样', midCur === midOther && onBar !== midCur && !/rgba\(0, 0, 0, 0\)|transparent/.test(onBar.split('|')[0]), { onBar, midCur, midOther })
     // 排在「+N」里的:从浮层挨个进一遍(clickSpace 每次重开浮层)
     await win.locator('.rb-top .rb-more').click()
-    await win.waitForTimeout(500)
-    const hidden = (await topSpaces()).filter((id) => !ids.includes(id) && id !== 'space:probe-win').slice(0, 5)
-    if (hidden.length < 5) { console.error(`「…」里只有 ${hidden.length} 个 Space,不够验上限 5`); process.exit(1) }
+    await win.waitForFunction(({ selector, expected }) => {
+      const mounted = new Set(Array.from(document.querySelectorAll(selector), (slot) => slot.dataset.id))
+      return expected.every((id) => mounted.has(id))
+    }, { selector: topSpaceSlots, expected: recentFixtureIds.map((id) => `space:${id}`) }, { timeout: 15000 })
+    const allSpaces = await topSpaces()
+    const hidden = allSpaces.filter((id) => !ids.includes(id) && id !== `space:${probeId}`).slice(0, 5)
+    if (hidden.length < 5) throw new Error(`「…」里只有 ${hidden.length} 个 Space,不够验上限 5`)
     for (const h of hidden) await clickSpace(h)
     await win.keyboard.press('Escape')
     await win.waitForTimeout(500)
@@ -292,7 +314,7 @@ async function main() {
     // ───────── A 异步就位的用户 Space(排在「…」里:先把上区展开,再 ⌘ 点它) ─────────
     await win.locator('.rb-top .rb-more').click()
     await win.waitForTimeout(500)
-    const P = 'space:probe-win'
+    const P = `space:${probeId}`
     if ((await topSpaces()).includes(P)) {
       const wP = await expectWindow(() => clickSpace(P, [mod]))
       check('A1 「…」里的用户 Space ⌘ 点击 → 开出它的窗口', !!wP && spaceOf(wP) === sid(P), wP ? spaceOf(wP) : null)
@@ -327,7 +349,7 @@ async function main() {
         await wH.waitForTimeout(1200)
         const open = new Set(spaceWindows().map(spaceOf))
         // 找一块「它的 Space 还没开窗」的磁贴:点它应当开出一扇新窗
-        const tiles = wH.locator('.hp-spaces .hp-tile:not(.hp-pinned-action):not(.hp-folder)')
+        const tiles = wH.locator('.home-spaces-grid .hp-tile:not(.hp-folder)')
         const names = await tiles.locator('.hp-tile-name').allTextContents()
         const before = spaceWindows().length
         let opened = null
@@ -338,9 +360,28 @@ async function main() {
         }
         check('H2 主页窗口里点磁贴 → 那个 Space 开到它自己的窗口', !!opened && spaceWindows().length > before, { tiles: names, opened: opened ? spaceOf(opened) : null })
         await wH.waitForTimeout(600)
-        check('H2b 主页没卡在退场动效里、主窗也没被切走', (await wH.locator('.hp-stack.leaving').count()) === 0 && (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
+        check('H2b 主页还在、主窗也没被切走', (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
       } else check('H1b 主页的窗口开得出来', false)
     } else console.log('SKIP  H 这个产品档案没有主位槽')
+    // 旧桌面快捷方式、独立窗恢复和主位开窗都把原 id 交给这条入口。
+    if (allSpaces.includes('space:tangu')) {
+      const launchAgents = () => win.evaluate(() => window.tangu.openDetached([], undefined, { space: 'agents' }))
+      const agents = await expectWindow(launchAgents)
+      check('G1 旧 Agents 入口能开出独立窗', !!agents && spaceOf(agents) === 'agents')
+      if (agents) {
+        const back = agents.locator('[data-act="agents-back"]')
+        const page = agents.locator('[data-agents-space]')
+        const waitForAgents = () => Promise.all([back.waitFor({ timeout: 20000 }), page.waitFor({ timeout: 20000 })])
+        await waitForAgents()
+        check('G2 名册和资料页一起就位,主窗没切走', await page.isVisible() && await activeKey(win) === activeBefore)
+        await back.click()
+        await agents.locator('.t2o-head [data-act="agents"]').waitFor()
+        await launchAgents()
+        await waitForAgents()
+        check('G3 再点快捷方式回到原窗的资料页', await page.isVisible() && spaceWindows().filter(p => spaceOf(p) === 'agents').length === 1)
+        await agents.close()
+      }
+    }
     // ───────── X 等不到的 Space:一直等、把话说明白,不往布局键里写东西 ─────────
     const wX = await expectWindow(() => win.evaluate(() => { void window.tangu.openDetached([], undefined, { space: 'no-such-space' }) }))
     if (wX) {
@@ -355,6 +396,7 @@ async function main() {
     } else check('X1 等不到的 Space 的窗口开得出来', false)
   } finally {
     await app.close().catch(() => {})
+    await stub.close()
     fs.rmSync(home, { recursive: true, force: true })
   }
 
