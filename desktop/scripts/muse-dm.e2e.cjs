@@ -180,15 +180,14 @@ async function main() {
     await evBtn.waitFor({ timeout: 10_000 }).catch(() => {})
     const ev0 = await win.evaluate((CARD) => {
       const b = document.querySelector(`${CARD} [data-evidence-toggle]`)
-      const toggles = [...document.querySelectorAll(`${CARD} .t2-taskcard-toggle`)]
-      return { text: b?.textContent.trim() || '', expanded: b?.getAttribute('aria-expanded') || '', list: !!document.querySelector(`${CARD} .t2-taskcard-evidence`), beforeBrief: !!b && toggles.indexOf(b) === 0 && toggles.length === 2 }
+      return { text: b?.textContent.trim() || '', expanded: b?.getAttribute('aria-expanded') || '', list: !!document.querySelector(`${CARD} .t2-taskcard-evidence`), brief: document.querySelectorAll(`${CARD} .t2-taskcard-tldr .t2-taskcard-brief`).length }
     }, CARD)
     await evBtn.click().catch(() => {})
     await win.waitForSelector(`${CARD} .t2-taskcard-evidence > li`, { timeout: 5_000 }).catch(() => {})
     await win.waitForTimeout(400)
     const ev1 = await win.evaluate((CARD) => [...document.querySelectorAll(`${CARD} .t2-taskcard-evidence > li`)].map((li) => ({ kind: li.getAttribute('data-evidence-kind'), icon: !!li.querySelector('svg'), src: li.querySelector('.t2-taskcard-evsrc')?.textContent || '' })), CARD)
-    r.check('R7c 待办卡「依据 · 3 条」在「查看任务书」之前、缺省收起;点开三行各带图标与来源',
-      /^(依据 · 3 条|Evidence · 3)$/.test(ev0.text) && ev0.expanded === 'false' && !ev0.list && ev0.beforeBrief
+    r.check('R7c 待办卡「依据 · 3 条」缺省收起、「任务书」在摘要行尾;点开三行各带图标与来源',
+      /^(依据 · 3 条|Evidence · 3)$/.test(ev0.text) && ev0.expanded === 'false' && !ev0.list && ev0.brief === 1
         && ev1.length === 3 && ev1.every((x) => x.icon && x.src) && ev1.map((x) => x.kind).join() === 'chat,file,activity', `${JSON.stringify(ev0)} ${JSON.stringify(ev1)}`)
     await win.screenshot({ path: path.join(dir, 'dm-evidence.png') })
     const box = await win.locator(CARD).boundingBox().catch(() => null)
