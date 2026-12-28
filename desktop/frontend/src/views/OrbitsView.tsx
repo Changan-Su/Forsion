@@ -161,7 +161,7 @@ const useListOnScreen = useShownLeft ?? (() => true)
 // 手机进入对话后列表仍挂着。让消息先显示，返回预览、切回列表或切换账号时立即用最新内容。
 function OrbitProjects({ phone, scope, children }: { phone: boolean; scope: symbol; children: React.ReactNode }) {
   const onScreen = useListOnScreen()
-  const hidden = useWorkspace((s) => phone && !onScreen && !s.leftVisible && !s.leftDocked)
+  const hidden = useWorkspace((s) => phone && !onScreen && !s.leftVisible && !('leftDocked' in s && s.leftDocked))
   const current = useMemo(() => ({ scope, children }), [scope, children])
   const deferred = React.useDeferredValue(hidden ? current : null)
   return <div className="t2o-projects">{hidden && deferred?.scope === scope ? deferred.children : children}</div>

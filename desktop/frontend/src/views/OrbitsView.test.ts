@@ -130,6 +130,18 @@ it('lets a phone send paint before refreshing the hidden list and shows the late
     expect(title()).toContain('Visible update')
   })
   expect(title()).toContain('Visible update')
+  // Only the single-column host adds leftDocked to the workspace.
+  const undocked = useWorkspace.getState()
+  try {
+    const docked = { leftVisible: false, leftDocked: true }
+    await act(async () => useWorkspace.setState(docked))
+    await act(async () => {
+      flushSync(() => useApp.setState({ sessions: sessions('Docked update') }))
+      expect(title()).toContain('Docked update')
+    })
+  } finally {
+    await act(async () => useWorkspace.setState(undocked, true))
+  }
   const cfg = useApp.getState().cfg
   try {
     await act(async () => useWorkspace.setState({ leftVisible: false }))
