@@ -31,11 +31,11 @@ export class SandboxAccess {
     await end?.();
   }
 
-  /** What is wrong with the files right now, in words for the model. Each thing once, unless `all`. */
+  /** What is wrong with the files right now, in words for the model. Each thing once. `all` = everything, for the prompt; tool results still say it once, where it is noticed. */
   news(all = false): string[] {
     const v = this.machine.view(), out: string[] = [];
-    const say = (key: string, text: string): void => { if (all || !this.told.has(key)) out.push(text); this.told.add(key); };
-    if (v.lost) say(`lost ${v.lost.since}`, `The cloud computer ended unexpectedly and was replaced. Changes made to files after ${at(v.lost.since)} were lost; everything saved until ${at(v.lost.savedAt)} is there. Tell the user which work this affects, and check the files before building on them.`);
+    const say = (key: string, text: string): void => { if (all || !this.told.has(key)) out.push(text); if (!all) this.told.add(key); };
+    if (v.lost) say(`lost ${v.lost.since}`, `The cloud computer ended unexpectedly and was replaced. Changes made to files after ${at(v.lost.since)} were lost; everything saved until ${at(v.lost.savedAt)} is there. Tell the user this, with the time, and which work it affects. Check the files before building on them.`);
     if (v.failure) say(`failure ${v.failure.since}`, `Files could not be saved since ${at(v.failure.since)}. They still exist on the running cloud computer, and saving is tried again every minute. Do not tell the user that their files are saved.`);
     if (v.leftOutCount) say(`left ${v.leftOutCount} ${names(v)}`, `These files are NOT saved and will be gone when the cloud computer is switched off: ${names(v)}. Tell the user if any of them matters.`);
     return out;
