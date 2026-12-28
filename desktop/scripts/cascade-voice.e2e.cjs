@@ -8,6 +8,7 @@ const { chromium } = require('playwright-core')
 const { WebSocketServer } = require('ws')
 const { MAC_FLAGS } = require('./lib/launch-electron.cjs')
 const { startStubEngine, HANDLED } = require('./lib/stub-engine.cjs')
+const { openTanguChats } = require('./lib/uiux-electron.cjs')
 const { synthMic, fakeMicSwitches } = require('./lib/voice-fixture.cjs')
 
 const ROOT = path.join(__dirname, '..')
@@ -223,6 +224,7 @@ async function main() {
 
     // Dial from the composer so the main window handles starts and UI commands.
     await win.addStyleTag({ content: '.sync-setup-backdrop { display: none !important; }' })
+    if (!(await openTanguChats(win))) throw new Error('进不了聊天页')
     await win.locator('.t2c-live-control:visible').first().click({ timeout: 10_000 })
     const mini = await until(async () => {
       for (const ctx of browser.contexts()) for (const pg of ctx.pages()) if (pg.url().includes('window=mini')) return pg
@@ -354,6 +356,8 @@ async function main() {
     check('C8 挂断:听写连接关掉、Mini 关窗、中止正在运行的任务', !!asrClosed && mini.isClosed() && !!p5 && log.aborts.includes(p5.id), `asr closed ${asr.closed};p5 ${p5?.id};aborts ${JSON.stringify(log.aborts)}`)
     if (p5) finishRun(p5.id)
   } catch (e) {
+    const main = browser?.contexts().flatMap((c) => c.pages())[0]
+    if (main) await shot(main, 'interrupted')
     console.error('台架中断:', e?.message || e)
     results.push(false)
   } finally {
