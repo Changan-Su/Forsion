@@ -224,12 +224,12 @@ describe('unified editor write safety (review 2026-09-27 D-03 / D-04 / G1-01)', 
 // 真浏览器版:check:unifiedcas F11(改名 IPC 窗口里打字)。
 describe('retired instances never leave drafts behind (N-5)', () => {
   const unmountFlush = source.slice(source.indexOf('    const flush = (): void => {\n      syncFromEditor()'), source.indexOf('    const onUnload ='))
-  const noteFailed = source.slice(source.indexOf('  const noteWriteFailed = '), source.indexOf('  /** 本地与盘上重新一致'))
+  const noteFailed = source.slice(source.indexOf('  const stashBeforeWrite = '), source.indexOf('  /** 本地与盘上重新一致'))
   function load() {
     const pipe = { retired: true, readOnly: false, fm: '', body: 'Typed during the rename IPC window', lastSaved: 'Old note', pending: true, timer: null as unknown, writing: 0, stashed: null as string | null, failed: false, retryTimer: null as unknown, retryN: 0, dead: false, slot: 'leaf-1' as string | null }
     const stubs = {
       stashDraft: vi.fn(), clearDraft: vi.fn(), writeNow: vi.fn(async () => {}), settleUnsaved: vi.fn(), isPristine: vi.fn(() => false),
-      setSaveFailed: vi.fn(), toastSaveFailed: vi.fn(),
+      recoveryOpen: { current: false }, setSaveFailed: vi.fn(), toastSaveFailed: vi.fn(),
     }
     const fns = runInNewContext(transform(`${unmountFlush}\n${noteFailed}\n({ flush, noteWriteFailed })`, { transforms: ['typescript'] }).code, {
       pipe, path: 'Untitled.md', vaultRoot: '/vault', composeFm, syncFromEditor() {}, flushPropDrafts() {}, clearTimeout, setTimeout, SAVE_RETRY_MS: [2000], ...stubs,
@@ -259,7 +259,7 @@ describe('retired instances never leave drafts behind (N-5)', () => {
     h.pipe.retired = false
     h.flush()
     // 草稿存进本实例的槽位(= 所属 leaf,评审 G1-02 返修:同篇多开的两份草稿不互相覆盖)。
-    expect(h.stashDraft).toHaveBeenCalledWith('/vault', 'Untitled.md', composeFm('', 'Typed during the rename IPC window'), 'Old note', 'leaf-1')
+    expect(h.stashDraft).toHaveBeenCalledWith('/vault', 'Untitled.md', composeFm('', 'Typed during the rename IPC window'), 'Old note', 'leaf-1', null, 'keep-both')
     expect(h.writeNow).toHaveBeenCalledTimes(1)
     h.noteWriteFailed(new Error('Offline'))
     expect(h.stashDraft).toHaveBeenCalledTimes(2)

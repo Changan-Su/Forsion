@@ -6,6 +6,8 @@
 import { readdirSync, readFileSync, realpathSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, parse, sep } from 'path'
+import { parseArgs, type ParseArgsConfig } from 'node:util'
+import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultWorkspaceDir, setDevMode } from './forsionHome'
 const { workspaceEnv } = require('../scripts/lib/launch-electron.cjs') as { workspaceEnv: (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | undefined }
@@ -17,6 +19,82 @@ const ALLOWED = new Set([
 ])
 
 describe('Electron 台架启动入口', () => {
+  it('笔记退出只测明确的延时，其他离开方式仍可指定延时', () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    // 只求值参数解析，避免加载脚本入口启动 Electron。
+    const code = source.slice(source.indexOf('const files ='), source.indexOf('function fixture('))
+    const plan = (...args: string[]) => runInNewContext(code + '\nplan()', {
+      parseArgs: (options: ParseArgsConfig) => parseArgs({ ...options, args }),
+    }) as { trials: { mode: string; delay: number; untouched?: boolean; race?: boolean; mini?: boolean }[]; jobs: number }
+    const { trials, jobs } = plan('--kind=note')
+    expect(jobs).toBe(1)
+    expect(trials.map(t => [t.mode, t.mini ? 'mini' : t.race ? 'race' : t.untouched ? 'untouched' : t.delay])).toEqual([
+      ['exit', 0], ['exit', 300], ['exit', 1500], ['quit', 0], ['close', 0], ['reload', 0], ['exit', 'untouched'], ['exit', 'race'],
+      ['exit', 'mini'],
+    ])
+    expect(plan('--kind=note', '--case=race').trials).toHaveLength(1)
+    expect(plan('--kind=note', '--case=edit').trials).toHaveLength(6)
+    expect(plan('--kind=board,db').trials).toHaveLength(10)
+    expect(() => plan('--kind=note', '--mode=exit', '--delay=0,1000')).toThrow(/--delay/)
+    expect(plan('--kind=note', '--mode=reload', '--delay=1000').trials).toHaveLength(1)
+    expect(plan('--kind=board', '--mode=exit', '--case=edit', '--delay=100').trials).toHaveLength(1)
+  })
+
+  it('立即 quit 回执和卸载入口仍为原文件，退出后必须能完整恢复或读到卸载写完的全文', async () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    const start = source.indexOf("    if (kind === 'note') {", source.indexOf('async function trial('))
+    const code = source.slice(start, source.indexOf("\n    if (mode === 'exit' || mode === 'quit')", start))
+    const launch = vi.fn(async () => 'window')
+    const checkReopenedNote = vi.fn()
+    const before = Buffer.from('Draft\n').toString('hex')
+    const after = Buffer.from('Draft LASTEDIT\n').toString('hex')
+    const verify = (mode: string, text: string, delay = 0, reply = before, unload = before, draft = 'Draft LASTEDIT\n') => runInNewContext(`(async () => { ${code} })()`, {
+      kind: 'note', mode, delay, untouched: false, file: 'Work.md', noteText: 'Draft', noteLatest: 'Draft LASTEDIT',
+      nativeNote: mode === 'quit' && delay === 0, log: 'events', target: { sender: 2 },
+      fs: { readFileSync: (file: string) => file === 'events' ? JSON.stringify({ trace: [
+        [2, 'ask'], [2, 'getItem'], [2, 'setItem', 'key', JSON.stringify({ text: draft })], [2, 'reply', reply], [2, 'beforeunload', unload],
+      ] }) : Buffer.from(text + '\n') }, Buffer, assert: require('node:assert/strict'), launch, checkReopenedNote,
+    })
+    await verify('quit', 'Draft')
+    expect(launch).toHaveBeenCalledExactlyOnceWith(true)
+    expect(checkReopenedNote).toHaveBeenCalledExactlyOnceWith('window', 'Draft', true)
+    await expect(verify('quit', 'Draft LASTEDIT', 0, after)).rejects.toThrow(/reply 时文件内容/)
+    await expect(verify('quit', 'Draft LASTEDIT', 0, before, after)).rejects.toThrow(/beforeunload 时文件内容/)
+    await expect(verify('quit', 'Draft LASTEDIT', 0, before, before, 'Draft\n')).rejects.toThrow(/草稿内容/)
+    await expect(verify('quit', 'Draft LAST')).rejects.toThrow(/文件内容/)
+    await verify('quit', 'Draft LASTEDIT')
+    expect(checkReopenedNote).toHaveBeenLastCalledWith('window', 'Draft LASTEDIT', false)
+    for (const mode of ['close', 'reload', 'quit']) {
+      await verify(mode, 'Draft LASTEDIT', mode === 'quit' ? 1500 : 0)
+      await expect(verify(mode, 'Draft', mode === 'quit' ? 1500 : 0)).rejects.toThrow(/文件内容/)
+    }
+    expect(launch).toHaveBeenCalledTimes(2)
+  })
+
+  it('双窗必须同篇同标签号、分窗保留各自正文，拒绝后写覆盖和提前回执', () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    const code = source.slice(source.indexOf('function checkNoteRace('), source.indexOf('async function withTimeout('))
+    const check = runInNewContext(code + '\n(json, editors) => checkNoteRace(JSON.parse(json), editors)', {
+      assert: require('node:assert/strict'), console: { log: vi.fn() },
+    })
+    const editors = [{ id: 1, owner: 'one', kind: 'detached', text: 'First' }, { id: 2, owner: 'two', kind: 'detached', text: 'Second' }]
+    const key = 'Notes\0detached\0one\0leaf'
+    const other = 'Notes\0detached\0two\0leaf'
+    const next = JSON.stringify({ text: 'Second', base: 'base', at: 2 })
+    const raw = JSON.stringify({ text: 'First', base: 'base', at: 1 })
+    const verify = (second: unknown[][]) => check(JSON.stringify({
+      asks: [[1, 'request'], [2, 'request']], replies: [[1, 'request'], [2, 'request']], beforeUnload: [],
+      trace: [[1, 'ask'], [2, 'ask'], [1, 'getItem', key, null], [1, 'setItem', key, raw], [1, 'reply'], ...second],
+    }), editors)
+    const record = (k: string, value = next) => [[2, 'getItem', k, null], [2, 'setItem', k, value], [2, 'reply']]
+    expect(verify(record(other))).toEqual([{ key, raw }, { key: other, raw: next }])
+    expect(() => verify([[2, 'getItem', key, raw], [2, 'reply']])).toThrow(/各自的草稿/)
+    expect(() => verify(record(key))).toThrow()
+    expect(() => verify(record(other + '-different'))).toThrow()
+    expect(() => verify(record(other, raw))).toThrow()
+    expect(() => verify([[2, 'reply'], ...record(other).slice(0, 2)])).toThrow()
+  })
+
   it('scripts/ 里除入口外没有直接用 playwright 的 _electron', () => {
     const files = readdirSync(SCRIPTS, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.cjs')).map((f) => f.split(sep).join('/'))
     expect(files.length).toBeGreaterThan(50)

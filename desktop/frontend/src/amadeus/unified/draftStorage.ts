@@ -1,4 +1,5 @@
 import { textFingerprint } from '@amadeus-shared/writeConflict'
+import { detachedId, windowKind } from '../../windowKind'
 import { legacyWinRel } from '../lib/vaultFiles'
 import { localStorageKeys, rootMigration, type RootMigration } from '../lib/localStorageMigration'
 
@@ -9,6 +10,41 @@ export interface UnsavedDraft {
   at: number
   /** 存在哪个槽位(见 draftKey);null = 不分槽的那一格。读出来时才有,删 / 认领都按它找回原键。 */
   slot?: string | null
+  /** A Windows draft can still live at the old path if migration ran out of space. */
+  legacyPath?: string
+  priorWindow?: boolean
+}
+
+/** Leaf IDs are local to a window. Keep the existing main window keys, including the unscoped one. */
+export function windowDraftSlot(scope: string | null): string | null {
+  const kind = windowKind()
+  if (kind !== 'detached' && kind !== 'mini' && kind !== 'floating') return scope
+  return kind + '\0' + detachedId() + '\0' + (scope ?? '')
+}
+
+export function draftSlotLive(owner: string | null, local: (scope: string | null) => boolean): boolean {
+  const current = windowKind()
+  if (!owner?.includes('\0')) return current !== 'main' || local(owner)
+  const [kind, id, ...parts] = owner.split('\0')
+  if (!id || !parts.length || (kind !== 'detached' && kind !== 'mini' && kind !== 'floating')) return true
+  if (current !== 'main') return current !== kind || id !== detachedId() || local(parts.join('\0') || null)
+  try {
+    return window.tangu?.canClaimDraftWindow?.({ kind, id }) !== true
+  } catch { return true }
+}
+
+/** Before window-scoped keys, the same leaf might have been saved by a different window.
+ * Only offer pre-launch records for that exact leaf. Never silently discard a shared legacy copy. */
+export function priorWindowDraft(vaultRoot: string | null | undefined, path: string, slot: string | null): UnsavedDraft | null {
+  if (!slot?.includes('\0') || windowKind() === 'main') return null
+  const leaf = slot.split('\0').slice(2).join('\0') || null
+  const own = readDraftAt(vaultRoot, path, leaf, () => true)
+  const legacy = !own && legacyWinRel(path, vaultRoot)
+  const draft = own ?? (legacy ? readDraftAt(vaultRoot, legacy, leaf, () => true) : null)
+  try {
+    if (!draft || !window.tangu?.canClaimDraftWindow?.({ kind: 'legacy', at: draft.at })) return null
+    return { ...draft, priorWindow: true, ...(legacy ? { legacyPath: legacy } : {}) }
+  } catch { return null }
 }
 
 // 槽位(评审 G1-02 返修):同一篇开在两个标签里、两边都有没落盘的字时被别处改名,两个实例各自把草稿存到新路径 ——
@@ -18,11 +54,27 @@ const draftBase = (vaultRoot: string | null | undefined, path: string): string =
 const draftKey = (vaultRoot: string | null | undefined, path: string, slot?: string | null): string =>
   draftBase(vaultRoot, path) + (slot ? `\u0000${slot}` : '')
 
-export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null): void {
+/** 只有写入成功才取得这份记录的归属。 */
+export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null,
+  expected?: UnsavedDraft | null, onConflict?: 'keep-both'): UnsavedDraft | null {
   try {
-    const draft: UnsavedDraft = { text, base: textFingerprint(baseText), at: Date.now() }
+    if (expected !== undefined) {
+      const raw = localStorage.getItem(draftKey(vaultRoot, path, slot))
+      if (raw !== null && !(expected && matchesDraft(raw, expected))) {
+        if (!onConflict || windowKind() !== 'main' || slot?.includes('\0')) return null
+        // Browser tabs can share a leaf. On blur the asynchronous file write may never finish.
+        // Keep the other editor's bytes in place and claim a fresh slot only for a known collision.
+        const other = parseDraft(raw, slot ?? null)
+        if (!other || !matchesDraft(raw, other) || other.at <= 0) return null
+        const spare = 'recovery-' + crypto.getRandomValues(new Uint32Array(4)).join('-')
+        const saved = stashDraft(vaultRoot, path, text, baseText, spare, null)
+        return saved ? { ...saved, slot: spare } : null
+      }
+    }
+    const draft = { text, base: textFingerprint(baseText), at: Date.now() }
     localStorage.setItem(draftKey(vaultRoot, path, slot), JSON.stringify(draft))
-  } catch { /* 无痕 / 配额满 / 缩略图宿主:本机草稿只是兜底,拿不到不影响正常保存 */ }
+    return draft
+  } catch { return null }
 }
 
 function parseDraft(raw: string | null, slot: string | null): UnsavedDraft | null {
@@ -31,12 +83,17 @@ function parseDraft(raw: string | null, slot: string | null): UnsavedDraft | nul
   return typeof d.text === 'string' && typeof d.base === 'string' ? { text: d.text, base: d.base, at: Number(d.at) || 0, slot } : null
 }
 
-/** stashDraft 写的那一格此刻存着的正文:空格 = null;读不出 / 解析不了 = undefined(「不知道」,调用方别当空处理)。
+function matchesDraft(raw: string, { text, base, at }: UnsavedDraft): boolean {
+  return raw === JSON.stringify({ text, base, at })
+}
+
+/** stashDraft 写的那一格此刻存着的正文:空格 = null;读不出、解析不了或与指定记录不符 = undefined(调用方别当空处理)。
  *  只看这一格:stashDraft 从不写老版本 Windows 的 legacy 键,会被它盖掉的只有这一个。 */
-export function peekDraftText(vaultRoot: string | null | undefined, path: string, slot?: string | null): string | null | undefined {
+export function peekDraftText(vaultRoot: string | null | undefined, path: string, slot?: string | null, expected?: UnsavedDraft | null): string | null | undefined {
   try {
     const raw = localStorage.getItem(draftKey(vaultRoot, path, slot))
     if (raw == null) return null
+    if (expected !== undefined) return expected && matchesDraft(raw, expected) ? expected.text : undefined
     return parseDraft(raw, slot ?? null)?.text
   } catch {
     return undefined
@@ -58,9 +115,27 @@ export function readDraft(vaultRoot: string | null | undefined, path: string, sl
     const from = draftKey(vaultRoot, legacy, old.slot)
     const to = draftKey(vaultRoot, path, old.slot)
     const raw = localStorage.getItem(from)
-    if (raw != null && localStorage.getItem(to) == null) { localStorage.setItem(to, raw); localStorage.removeItem(from) }
-  } catch { /* 同 stashDraft */ }
-  return old
+    if (raw == null || !matchesDraft(raw, old)) return null
+    if (localStorage.getItem(to) != null) return { ...old, legacyPath: legacy }
+    localStorage.setItem(to, raw)
+    clearDraft(vaultRoot, legacy, old, old.slot)
+    return old
+  } catch { return { ...old, legacyPath: legacy } }
+}
+
+/** Preserve the original conflict base. Never clear a source until its complete replacement can be read back. */
+export function claimDraft(vaultRoot: string | null | undefined, path: string, draft: UnsavedDraft, slot: string | null, from = path): UnsavedDraft | null {
+  const source = draft.legacyPath ?? from
+  if (peekDraftText(vaultRoot, source, draft.slot, draft) !== draft.text) return null
+  if (source === path && (draft.slot ?? null) === slot) return draft
+  if (peekDraftText(vaultRoot, path, slot) !== null) return null
+  const { text, base, at } = draft
+  try {
+    localStorage.setItem(draftKey(vaultRoot, path, slot), JSON.stringify({ text, base, at }))
+    if (peekDraftText(vaultRoot, path, slot, draft) !== text) return null
+    clearDraft(vaultRoot, source, draft, draft.slot)
+    return { text, base, at, slot }
+  } catch { return null }
 }
 
 function readDraftAt(vaultRoot: string | null | undefined, path: string, slot: string | null | undefined, isLive: (slot: string | null) => boolean): UnsavedDraft | null {
@@ -91,9 +166,17 @@ function readDraftAt(vaultRoot: string | null | undefined, path: string, slot: s
   }
 }
 
-/** 删草稿(slot 那一格)。给了 `onlyIfText` 时只在存着的正是这份内容时才删 —— 别把上一次会话留下、用户还没决定的那份顺手删了。 */
-export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string, slot?: string | null): void {
+/** 完整记录只核对本槽。确认已删除或已替换才返回 true，失败时调用方保留原记录供下次核对。 */
+export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string | UnsavedDraft, slot?: string | null): boolean {
   try {
+    if (typeof onlyIfText === 'object') {
+      const key = draftKey(vaultRoot, onlyIfText.legacyPath ?? path, slot)
+      const raw = localStorage.getItem(key)
+      if (raw == null) return true
+      if (!matchesDraft(raw, onlyIfText)) return parseDraft(raw, slot ?? null) != null
+      localStorage.removeItem(key)
+      return true
+    }
     // 老版本 Windows 那种写法的键也删:readDraft 读到时挪不动(配额满)就还在那里。
     for (const p of [path, legacyWinRel(path, vaultRoot)]) {
       if (!p) continue
@@ -104,7 +187,8 @@ export function clearDraft(vaultRoot: string | null | undefined, path: string, o
       }
       localStorage.removeItem(key)
     }
-  } catch { /* 同 stashDraft */ }
+    return true
+  } catch { return false }
 }
 
 /** Copy matching paths and slots, preserving the source as a recovery copy. */
