@@ -502,7 +502,7 @@ describe('控制通道', () => {
     expect(await findSandboxBase(home, 'flashcards')).toMatchObject({ folder: 'Flashcards Local', version: '0.9.0' })
     // 软链进来的目录(比如链到一份本地检出):装载器不认,这里也不认
     const linked = tmp(); installBase(linked, 'reading-log', 'reading-log')
-    symlinkSync(join(linked, 'plugins', 'reading-log'), join(home, 'plugins', 'reading-log'))
+    symlinkSync(join(linked, 'plugins', 'reading-log'), join(home, 'plugins', 'reading-log'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(await findSandboxBase(home, 'reading-log')).toBeNull()
     // 原插件自己又是拓展 → 当没装
     const chain = join(home, 'plugins', 'chain-base'); mkdirSync(chain, { recursive: true })
@@ -1080,12 +1080,12 @@ describe('拓展样例', () => {
     expect(await sbx.wipe('nothing-here')).toBe(true)
     const outside = tmp(); writeFileSync(join(outside, 'keep.txt'), 'user file')
     mkdirSync(join(home, 'samples'), { recursive: true })
-    symlinkSync(outside, join(home, 'samples', 'linked'))
+    symlinkSync(outside, join(home, 'samples', 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(await sbx.wipe('linked')).toBe(false)
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('user file')
     // samples 父目录自己是软链出去的:同样不删;槽位在那头还不存在时也回 false(不然调用方会接着往链出去的那头拷)
     const home2 = tmp(); const out2 = tmp(); mkdirSync(join(out2, 'x'), { recursive: true }); writeFileSync(join(out2, 'x', 'keep.txt'), '1')
-    symlinkSync(out2, join(home2, 'samples'))
+    symlinkSync(out2, join(home2, 'samples'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('x')).toBe(false)
     expect(existsSync(join(out2, 'x', 'keep.txt'))).toBe(true)
     expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('not-there')).toBe(false)

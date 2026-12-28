@@ -130,7 +130,7 @@ describe('样例运行器', () => {
     expect(await r.run({ ...req, version: '0.1.0' })).toMatchObject({ result: 'unrunnable', reason: 'error', detail: expect.stringMatching(/not the version/) })
     expect(await r.run({ ...req, id: 'someone-else' })).toMatchObject({ result: 'unrunnable', reason: 'error' })
     const outside = join(tmp(), 'x'); cpSync(join(home, 'plugins', 'flashcards-next'), outside, { recursive: true })
-    symlinkSync(outside, join(home, 'plugins', 'linked-addon'))
+    symlinkSync(outside, join(home, 'plugins', 'linked-addon'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(await r.run({ ...req, folder: 'linked-addon' })).toMatchObject({ result: 'unrunnable', reason: 'error', detail: expect.stringMatching(/link/) })
     expect(fake.log).toEqual([])
   })
