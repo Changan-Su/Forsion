@@ -103,6 +103,9 @@ export async function startFakeE2b(options = {}) {
       if (options.container) {
         box.container = `tangu-${id}`;
         await run('docker', ['run', '-d', '--rm', '--name', box.container, '--memory', '2g', '--pids-limit', '512', ...(options.containerArgs ?? []), options.container, 'sleep', 'infinity']);
+        // Ports of this machine, at the same address inside: the addresses a sandbox is given name 127.0.0.1.
+        for (const port of options.containerPorts ?? []) await run('docker', ['exec', '-d', '-u', 'root', box.container, 'node', '-e',
+          `require('net').createServer((s) => { const c = require('net').connect(${port}, 'host.docker.internal'); s.on('error', () => c.destroy()); c.on('error', () => s.destroy()); s.pipe(c).pipe(s); }).listen(${port}, '127.0.0.1')`]);
       }
       sandboxes.set(id, box);
       lifetime(box, input.timeout ?? 15);

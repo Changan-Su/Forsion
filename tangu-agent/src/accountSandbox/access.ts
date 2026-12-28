@@ -52,7 +52,7 @@ export class SandboxAccess {
       const b = e.budget;
       const why = b?.reached === 'monthly' ? "this month's time for cloud computers is used up" : b?.reached === 'stopped' ? 'cloud computers are switched off at the moment'
         : `today's time on the cloud computer is used up${b?.dailyMinutes ? ` (${b.dailyMinutes} minutes a day). It is available again after midnight, China time` : ''}`;
-      return `Error: ${why}. ${files} Do not try again: tell the user. You can still talk with them and use memory.`;
+      return `Error: ${why}. ${files} Do not try again. Tell the user this, and also when it is available again if that is known. You can still talk with them and use memory.`;
     }
     if (e.problem === 'busy') return 'Error: all cloud computers are in use right now. Nothing was done. Tell the user to try again in a few minutes; do not keep trying.';
     if (e.problem === 'lost') return 'Error: the cloud computer ended, so it is not known whether this was done. The next command or file operation starts a new one with the saved files. Look at the current state before doing it again.';

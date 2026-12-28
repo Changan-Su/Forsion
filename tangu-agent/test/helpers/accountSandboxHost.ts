@@ -7,7 +7,7 @@ import { contentKey, parseManifest, type Manifest } from '../../src/accountSandb
 
 export async function startObjects() {
   const objects = new Map<string, Buffer>();
-  const state = { failPuts: 0, failGets: 0, corruptGets: false, puts: 0, gets: 0 };
+  const state = { failPuts: 0, failGets: 0, corruptGets: false, puts: 0, gets: 0, /** Nothing of this account can be stored. */ refuse: null as string | null };
   const server = http.createServer(async (req, res) => {
     const parts: Buffer[] = [];
     for await (const p of req) parts.push(p as Buffer);
@@ -16,6 +16,7 @@ export async function startObjects() {
     if (req.method === 'PUT') {
       state.puts++;
       if (state.failPuts > 0) { state.failPuts--; return reply(500); }
+      if (state.refuse && key.startsWith(`${state.refuse}/`)) return reply(500);
       if (createHash('md5').update(body).digest('base64') !== req.headers['content-md5']) return reply(400);
       objects.set(key, body); return reply(200);
     }
