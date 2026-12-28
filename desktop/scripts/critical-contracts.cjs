@@ -192,7 +192,7 @@ const suites = {
     'frontend/src/amadeus/blocks/database/gridClipboard.test.ts',
     'frontend/src/amadeus/blocks/database/dbGridSelection.test.ts',
     'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
-    'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
+    'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/dbStore.online.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
     'frontend/src/amadeus/notebook/stripLayers.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts', 'frontend/src/amadeus/store/pageStore.filestores.test.ts',

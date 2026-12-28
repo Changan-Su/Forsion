@@ -73,7 +73,7 @@ export function SubChatStatus({ sessionId }: { sessionId: string }) {
   const running = rows.filter((r) => r.streaming)
   const done = rows.filter((r) => !r.streaming)
   const row = (r: SubChatRow) => <button key={r.id} type="button" className="t2o-desk-row" onClick={() => useChildChat.getState().open(sessionId, r)}>
-    <SubAgentGlyph title={r.title} working={r.streaming} /><span className="t2o-desk-name">{r.title}</span>
+    <SubAgentGlyph title={r.title} working={r.streaming} /><span className="t2o-desk-name" title={r.title}>{r.title}</span>
     {r.model && <RanOnChip model={r.model} />}
     <span className="t2o-desk-activity">{t(r.streaming ? 'teamdesk.status.working' : 'teamdesk.status.done')}</span>
     <ChevronRight size={12} />

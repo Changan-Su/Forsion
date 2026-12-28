@@ -61,6 +61,19 @@ describe('名册', () => {
     expect(s).not.toContain('luna-6-cloud');
     expect(await pickSubAgentModel({ sessionModel: 'codex/luna-6', want: 'luna-6-cloud' })).toEqual({ modelId: 'luna-6-cloud' });
   });
+  it('同名但两边都有倍率、而且更便宜的照列,写明渠道和完整 id;同价或更贵的不列', async () => {
+    h.models = [M('luna-6', 3, { name: 'Luna 6' }), M('b/luna-6', 0.4, { name: 'luna-6', provider: 'relay-b' }), M('c/luna-6', 3, { name: 'LUNA_6', provider: 'relay-c' })];
+    h.cap = null;
+    const s = await subModelsSection('s7', 'luna-6');
+    expect(s).toContain('- luna-6 (`b/luna-6`), same model as this session through relay-b; pass the full id — 0.40x');
+    expect(s).not.toContain('c/luna-6');
+  });
+  it('+ 和小数点算名字的一部分', async () => {
+    h.models = [M('a', 1, { name: 'Max' }), M('b', 1, { name: 'Max+' })];
+    expect(await subModelsSection('s8', 'a')).toContain('`b`');
+    h.models = [M('c', 1, { name: 'X 2.5' }), M('d', 1, { name: 'X 25' })];
+    expect(await subModelsSection('s9', 'c')).toContain('`d`');
+  });
   it('中文名只差中文部分的不算同名', async () => {
     h.models = [M('a', 1, { name: '通义 Max' }), M('b', 1, { name: '豆包 Max' })];
     expect(await subModelsSection('s6', 'a')).toContain('`b`');
