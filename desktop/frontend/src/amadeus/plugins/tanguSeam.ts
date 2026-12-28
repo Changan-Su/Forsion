@@ -252,6 +252,8 @@ export interface ChatPartsHost {
   guard<T>(fn: () => T): T | undefined
   text(v: unknown): string
   icon(name: unknown): ComponentType<{ size?: string | number; className?: string }> | undefined
+  /** 肯画的头像地址原样返回,别的 = undefined(当没有头像)。 */
+  avatar(url: unknown): string | undefined
   /** 画在 body 上的那张卡记作本插件的表面;返回撤销。 */
   mark(el: HTMLElement): () => void
 }

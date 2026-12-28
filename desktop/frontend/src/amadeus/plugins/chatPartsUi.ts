@@ -5,7 +5,6 @@
 import { claimHostMount } from '@lcl/components'
 import type { ChatPartsHost, TanguChatParts } from './tanguSeam'
 import type { EffectHandle } from './effectScope'
-import { chatAvatar } from './chatAvatar'
 import { checkPluginIcon, vocabIcon } from './pluginIcon'
 import { markPluginSurface, trackPart } from './pluginSurfaces'
 import { isPluginText, pluginText } from './pluginText'
@@ -22,6 +21,10 @@ export interface ChatPartsDeps {
   guard: <T>(fn: () => T) => T | undefined
   own: (dispose: () => void, label: string) => EffectHandle
 }
+
+/** 聊天零件肯画的头像地址:插件自己的 blob、位图 data、https。别的(http、本机路径、SVG data……)当没有头像。 */
+const AVATAR = /^(?:https:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|avif|bmp)[;,])/i
+const chatAvatar = (v: unknown): string | undefined => (typeof v === 'string' && AVATAR.test(v) ? v : undefined)
 
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -109,7 +112,7 @@ export function createChatPartsUi({ pluginId, load, alive, guard, own }: ChatPar
   const failed = (where: string, e: unknown): void => console.error(`[amadeus] plugin "${pluginId}" ${where} failed`, e)
   /** 收掉之后还留在插件手里的旧按钮、还没卸完的旧树,都不再碰插件的函数。 */
   const hostWhile = (live: () => boolean): ChatPartsHost => ({
-    guard: (fn) => (live() ? guard(fn) : undefined), text: (v) => (live() ? pluginText(v) : ''), icon: vocabIcon, mark: (el) => markPluginSurface(el, pluginId),
+    guard: (fn) => (live() ? guard(fn) : undefined), text: (v) => (live() ? pluginText(v) : ''), icon: vocabIcon, avatar: chatAvatar, mark: (el) => markPluginSurface(el, pluginId),
   })
 
   /** 认领 el → 等界面那半 → 落地时 el 还归这次才挂(同 pluginStore 的 mountPart);落地前的 update 只改 cur。

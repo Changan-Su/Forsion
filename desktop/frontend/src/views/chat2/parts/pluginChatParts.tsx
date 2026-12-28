@@ -11,7 +11,6 @@ import type {
   PluginChatFace, PluginChatItem, PluginChatMessage, PluginContactBar, PluginContactHero, PluginConversation, PluginConversationList, PluginMessageList, PluginProfileCard,
 } from '../../../amadeus/plugins/types'
 import type { ChatPartsHost, TanguChatParts } from '../../../amadeus/plugins/tanguSeam'
-import { chatAvatar } from '../../../amadeus/plugins/chatAvatar'
 import { AgentAvatar } from '../../../components/AgentAvatar'
 import { HostLocaleProvider, registerMessages, useI18n } from '../../../i18n'
 import { StatusMark } from '../AttentionDot'
@@ -82,7 +81,7 @@ const Glyph = ({ host, name, size }: { host: ChatPartsHost; name?: string; size?
 
 function Face({ host, face }: { host: ChatPartsHost; face: PluginChatFace }): React.ReactElement {
   const name = host.text(face.name)
-  const avatar = chatAvatar(face.avatar)
+  const avatar = host.avatar(face.avatar)
   if (!avatar && host.icon(face.icon)) return <span className="agent-avatar-initial agent-avatar-fill cp-icon" aria-hidden="true"><Glyph host={host} name={face.icon} /></span>
   return <AgentAvatar name={name} url={avatar} fill />
 }
@@ -256,7 +255,7 @@ const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, 
     {timeRow}
     <MessageRow side={m.side} rowRef={ref} className={right ? 't2-userwrap--inline' : undefined}
       attrs={{ 'data-chat-item': m.id, ...(right ? {} : { 'data-dm': '', 'data-dm-cont': cont ? '' : undefined, 'data-names': names && !cont ? '' : undefined }) }}
-      avatarUrl={chatAvatar(m.author.avatar)} avatar={host.icon(m.author.icon) ? <Glyph host={host} name={m.author.icon} size={16} /> : firstChar(name)} avatarAttrs={hit('avatar')}
+      avatarUrl={host.avatar(m.author.avatar)} avatar={host.icon(m.author.icon) ? <Glyph host={host} name={m.author.icon} size={16} /> : firstChar(name)} avatarAttrs={hit('avatar')}
       name={<>{hits && !right ? <span className="t2-name-hit" {...hit('name')}>{name}</span> : <span className="cp-name">{name}</span>}{tag && <span className="cp-tag">{tag}</span>}</>}
       extra={cont ? null : corner(host, m.author)}>
       {/* 附件槽的位置不随气泡、操作、小字来去变:里面可能是正在打字的输入框,挪一次就丢焦点。摆法全在 chatParts.css */}
@@ -350,7 +349,7 @@ const Conversation = memo(function Conversation({ c, active, peeks, menu, api }:
   const ref = useMemo(() => (el: HTMLElement | null) => api.row(c.id, el), [api, c.id])
   const name = host.text(c.name)
   const unread = c.unread && c.unread > 0 ? c.unread : 0
-  const avatar = chatAvatar(c.avatar)
+  const avatar = host.avatar(c.avatar)
   const glyph = !avatar && host.icon(c.icon)
   const badge = corner(host, c)
   const below = (el: Element): At => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4 } }
