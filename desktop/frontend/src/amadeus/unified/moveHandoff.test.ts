@@ -109,7 +109,7 @@ it('the real draft initializer hides only the draft already inherited by this in
   const clearDraft = vi.fn()
   const evaluate = (inheritedMove: boolean, text: string) => runInNewContext(transform(initializer, { transforms: ['typescript'] }).code, {
     inheritedMove, readOnly: false, vaultRoot: 'vault', path: 'to/Note.md', pipe: { slot: 'pane', lastSaved: 'Disk' },
-    initial: 'Inherited input', diskRaw: 'Disk', fromDisk,
+    initial: 'Inherited input', diskRaw: 'Disk', fromDisk, slotLive: () => false,
     readDraft: () => ({ text, base: 'fingerprint', at: 1, slot: 'pane' }), clearDraft,
     useState: (init: () => unknown) => [init(), vi.fn()],
   })

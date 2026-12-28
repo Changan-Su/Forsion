@@ -37,7 +37,7 @@ async function setup() {
   })
   const write = (event: unknown, ...args: unknown[]) => handlers.get(IPC.writeTextFile)!(event, ...args)
   const disk = (rel: string) => fs.readFile(path.join(root, rel), 'utf8')
-  return { root, write, disk, peers, vault, handlers }
+  return { root, write, disk, peers, vault, handlers, index }
 }
 
 describe('writeTextFile CAS(G1-01)', () => {
@@ -159,6 +159,24 @@ describe('改名 / 移入回收站与在途 CAS 保存互斥(Codex 复核返修 
     })
   }
   const exists = (h: Awaited<ReturnType<typeof setup>>, rel: string) => fs.access(path.join(h.root, rel)).then(() => true, () => false)
+
+  it('informs peer draft owners after a committed move and before the index or links can delay it', async () => {
+    const h = await setup()
+    const event = { sender: 'w1' }
+    await fs.writeFile(path.join(h.root, 'n.md'), 'v1')
+    await fs.writeFile(path.join(h.root, 'busy.md'), 'v2')
+    const rename = h.handlers.get(IPC.renamePageFile)!
+    await expect(rename(event, 'n.md', 'busy')).rejects.toThrow()
+    expect(h.peers).toHaveLength(0)
+    const update = h.index.update.bind(h.index)
+    const check = vi.spyOn(h.index, 'update').mockImplementationOnce(async (rel) => {
+      expect(await h.disk('m.md')).toBe('v1')
+      expect(h.peers).toEqual([{ origin: event, channel: 'window:noteDraftMoved', payload: { root: h.root, from: 'n.md', to: 'm.md' } }])
+      return update(rel)
+    })
+    expect(await rename(event, 'n.md', 'm')).toBe('m.md')
+    expect(check).toHaveBeenCalled()
+  })
 
   it('renamePageFile:等在途保存落盘再搬 —— 旧名不复活,新名是保存后的内容', async () => {
     const h = await setup()

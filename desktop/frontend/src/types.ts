@@ -1169,6 +1169,8 @@ declare global {
       writeHostFileSync?(filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): { ok?: boolean; conflict?: boolean; mtimeMs?: number; error?: string }
       /** Count of open workspace .md tabs plus drawing and database stores with work to save or collect. */
       reportOpenEditors?(count: number): void
+      /** A peer window moved a note. Drafts follow immediately while title and link updates finish. */
+      onNoteDraftMoved?(cb: (event: { root: string; from: string; to: string }) => void): () => void
       /** Save workspace tabs and pending store changes on quit. The host waits up to a timeout for
        *  attempts to finish, including failed writes. */
       onQuitSave?(cb: () => Promise<void>): () => void
@@ -1401,6 +1403,8 @@ declare global {
       /** 远程会话待批的系统通知被点击(主进程 approvalDelivery)→ 打开那条会话。仅桌面壳。 */
       onApprovalOpen?(cb: (p: { sessionId: string }) => void): () => void
       // ── 多窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ──
+      /** Check whether an old draft may be recovered by this window. Unknown owners stay protected. */
+      canClaimDraftWindow?(owner: { kind: 'detached' | 'mini' | 'floating'; id: string } | { kind: 'legacy'; at: number }): boolean
       /** 独立窗启动握手:pull 本窗待打开的初始视图(拖出时登记的 {type,params}[];重启已恢复布局则返回空)。 */
       detachedReady?(id: string): Promise<Array<{ type: string; params?: Record<string, unknown> }>>
       /** 开一个独立窗承载给定视图(右键「移到新窗口」/拖到空桌面);screen 坐标可选(拖出落点)。 */

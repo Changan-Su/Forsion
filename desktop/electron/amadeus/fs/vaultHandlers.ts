@@ -637,6 +637,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   if (deps.pageHistory) registerPageHistoryHandlers({ vault, index, handle, withPathLock, notifyPeers: deps.notifyPeers, history: deps.pageHistory })
 
   handle(IPC.renamePageFile, async (_e, oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string> => {
+    const root = vault.getRoot()
     const dir = path.dirname(oldPath)
     let base = newBaseName.trim().replace(/[\\/]/g, '')
     if (!base) throw new Error('笔记名不能为空')
@@ -649,6 +650,11 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     // 原子写照样落到旧路径 = 旧名复活成一篇幽灵笔记。引用重写在锁外(它按页自己拿锁,新路径也在其中,锁不可重入)。
     await withPathLocks([oldPath, newPath], async () => {
       await vault.moveEntry(oldPath, newPath, '目标笔记已存在') // 纯移动:不落 v3,外来 .md 不被收编
+      // The general path broadcast follows link rewrites. A different window can quit in between.
+      if (_e != null && root) {
+        try { deps.notifyPeers?.(_e, 'window:noteDraftMoved', { root, from: vaultRel(oldPath), to: vaultRel(newPath) }) }
+        catch { /* The rename is committed even if a peer is closing. */ }
+      }
       index.remove(oldPath)
       await index.update(newPath)
     })

@@ -1557,6 +1557,7 @@ const museControlHost = createMuseControlHost(() => {
   return st?.state === 'ready' && st.url ? { url: st.url, token: backend.getToken(), mark: backend.remoteMarkSecret() } : null
 })
 let mainWindow: BrowserWindow | null = null
+const draftSessionStart = Date.now()
 const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
 startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
 // 插件桌面小窗(2026-11-26,electron/pluginDesktopWindows.ts):第一次用时才建(userData 路径要等启动时改完)
@@ -2902,8 +2903,12 @@ const detachedStatePath = (): string => join(app.getPath('userData'), 'detached-
 async function loadDetachedState(): Promise<void> {
   try {
     const arr = JSON.parse(await readFile(detachedStatePath(), 'utf8'))
-    if (Array.isArray(arr)) persistedDetached = arr.filter((x) => x && typeof x.id === 'string' && x.bounds)
-  } catch { persistedDetached = [] }
+    if (!Array.isArray(arr)) return
+    persistedDetached = arr.filter((x) => x && typeof x.id === 'string' && x.bounds)
+    if (persistedDetached.length !== arr.length) return
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return
+  }
   detachedStateLoaded = true
 }
 let saveDetachedTimer: NodeJS.Timeout | null = null
@@ -3318,6 +3323,7 @@ type MiniDockState = { edge: Edge; expanded: boolean; displayId: number; workAre
  *  自动 Mini(Computer Use 观察窗)和 App Dock 面板不在这里,各自仍是一扇。 */
 interface MiniEntry {
   id: string
+  draftId: string
   win: BrowserWindow
   /** 实体键(shared/miniPanel 的 miniEntityKey):同一个再开 = 叫出这扇。窗里换了 Space / 会话,渲染层报上来改写(window:miniEntity)。 */
   key: string
@@ -3614,7 +3620,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     canClearWithoutFrame: () => win.isDestroyed() || !win.isVisible() || win.isMinimized(),
   }) : null
   const m: MiniEntry = {
-    id, win, key, target: opts, gen: 0, dock: null, pinned, dockMotion: null, suppressMoved: false, dragging: false,
+    id, draftId: restored?.draftId ?? randomUUID(), win, key, target: opts, gen: 0, dock: null, pinned, dockMotion: null, suppressMoved: false, dragging: false,
     settleTimer: null, movedTimer: null, pollTimer: null, resizeFrom: null, resizeDock: null, resizeMaskActive: false,
     resizeUpdates: createMiniResizeQueue((bounds) => {
       if (m.freeResize?.request(bounds)) return
@@ -3724,7 +3730,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     refreshTrayMenu()
   })
   console.log('[win] mini open', id, key)
-  loadRendererWith(win, { window: 'mini', ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}) })
+  loadRendererWith(win, { window: 'mini', id: m.draftId, ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}) })
   refreshTrayMenu()
   return m
 }
@@ -3739,6 +3745,7 @@ function restoreMiniWindows(): void {
 function saveOpenMiniWindows(): void {
   if (!miniSessionRestored) return // Early quit must not erase windows awaiting startup restoration.
   miniSessionFile?.write(liveMinis().filter((m) => m.key !== VOICE_CALL_VIEW).map((m) => ({
+    draftId: m.draftId,
     target: normalizeMiniOpenOptions(m.target),
     bounds: m.dock ? expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea) : miniBounds(m),
     pinned: m.pinned, visible: m.win.isVisible(),
@@ -7114,6 +7121,26 @@ app.whenReady().then(async () => {
   ipcMain.on('window:cursorScreenPoint', (e) => {
     const point = isTrustedSender(e) ? screen.getCursorScreenPoint() : { x: 0, y: 0 }
     e.returnValue = { screenX: point.x, screenY: point.y }
+  })
+  // Only the main editor can recover another window's draft. A window awaiting restore still owns its edits.
+  ipcMain.on('window:canClaimDraft', (e, owner: { kind?: unknown; id?: unknown; at?: unknown } | null) => {
+    if (!isTrustedAppSender(e) || !owner) { e.returnValue = false; return }
+    const { kind, id, at } = owner
+    if (kind === 'legacy') {
+      // Before the window split a detached editor shared its leaf key with the main window.
+      // Never offer another window's draft from this run as an upgrade recovery.
+      e.returnValue = typeof at === 'number' && at > 0 && at < draftSessionStart &&
+        ([...detachedWindows.values(), ...miniWindows()].some(w => !w.isDestroyed() && w.webContents === e.sender) ||
+          [...floatingWindows].some(([key, w]) => !!floatingTargets.get(key)?.view && !w.isDestroyed() && w.webContents === e.sender))
+      return
+    }
+    if (mainWindow?.webContents !== e.sender || typeof id !== 'string' || !id || id.length > 256 || id.includes('\0')) {
+      e.returnValue = false
+      return
+    }
+    e.returnValue = (kind === 'detached' && detachedStateLoaded && !detachedWindows.has(id) && !persistedDetached.some(w => w.id === id)) ||
+      (kind === 'mini' && miniSessionRestored && miniSessionFile?.readable() === true && !liveMinis().some(m => m.draftId === id)) ||
+      (kind === 'floating' && !floatingWindows.has(id))
   })
   ipcMain.handle('window:detachedReady', (_e, id: string) => {
     if (!isTrustedAppSender(_e) || detachedWindows.get(String(id))?.webContents !== _e.sender) return []
