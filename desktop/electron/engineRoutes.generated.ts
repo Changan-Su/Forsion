@@ -266,6 +266,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/runs/:id/abort', access: 'allow', src: 'routes/runs.ts', why: 'stop a run' },
   { method: 'POST', path: '/agent/runs/:id/compaction/skip', access: 'allow', src: 'routes/runs.ts', why: 'skip an optional idle summary for an owned run and operation' },
   { method: 'GET', path: '/agent/runs/:id/events', access: 'allow', src: 'routes/runs.ts', why: 'run event stream' },
+  { method: 'POST', path: '/agent/runs/:id/partial', access: 'deny-remote', src: 'routes/runs.ts', why: 'words still being spoken in a voice call on this computer, for a tool that controls its apps' },
   { method: 'POST', path: '/agent/runs/:id/steer', access: 'allow', src: 'routes/runs.ts', why: 'steer a running run' },
   { method: 'DELETE', path: '/agent/runs/:id/steer/:messageId', access: 'allow', src: 'routes/runs.ts', why: 'withdraw a queued steer message' },
   { method: 'GET', path: '/agent/runs/receipt', access: 'allow', src: 'routes/runs.ts', why: 'check acceptance for an owned session and request' },
