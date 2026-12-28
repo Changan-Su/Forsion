@@ -265,8 +265,8 @@ async function addRow(path: string, ref: string, link: WidgetTableLink, id: stri
     return has() ? 'ok' : 'unknown'
   }
   const store = useDbStore.getState(), gen = store.gen
-  // Nothing here can compare before writing (phone, online): what is saved has to start from the file as it is now, and only when it
-  // is still this table. Edits made meanwhile elsewhere would otherwise be written over by the copy this card was showing.
+  // Phone and online vaults compare versions but cannot bind a write to a table ID.
+  // Check the ID on refresh and again when the store replays the edit.
   const now = await amadeus.readDatabase(path, path).catch(() => null)
   if (now?.status !== 'ok' || now.path !== path || now.data.tableId !== link.t) return 'failed'
   if (useDbStore.getState().gen !== gen || !await store.reload(path, path)) return 'failed'

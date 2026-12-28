@@ -16,7 +16,7 @@ import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import type { DbFile } from '@amadeus-shared/db/schema'
-import type { AmadeusApi, DbReadResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
+import type { AmadeusApi, DbReadResult, DbWriteCasResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
 import { storedTrashDays, storedTrashSince, TRASH_DAY_CHOICES, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import { VaultManager } from './vaultManager'
 import { VaultIndex } from './vaultIndex'
@@ -31,6 +31,8 @@ import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案与 web 桥共用一�
 // Switching from cloud back to local can create a second bridge over the same directory.
 const localStructureQueue = createStructureQueue()
 const pathChains = new Map<string, Promise<unknown>>()
+// 同一页面的桥只记录 renameDbFile 移走的路径。旧路径仍缺失时只拦截带非空票据的 CAS 写入。
+const renamedDbPaths = new Set<string>()
 const ROOT = '/vault' // 虚拟绝对根;实际落 Capacitor Data/vault/
 const LAST_PAGE_KEY = 'amadeus_last_page'
 const nowIso = (): string => new Date().toISOString()
@@ -89,7 +91,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
   // 与链接重写都经过它,锁内 读 → 比对 → 写(契约同桌面 / web:盘上不是基线 → 不写,交回 { ok:false, current })。
   // 不可重入:只包最底层那段读改写,锁里别再调会拿锁的东西。
   const withPathLock = <T>(p: string, fn: () => Promise<T>): Promise<T> => {
-    const key = p.replace(/\\/g, '/')
+    const key = path.resolve(ROOT, p.replace(/\\/g, '/'))
     const prev = pathChains.get(key) ?? Promise.resolve()
     const run = prev.then(fn, fn)
     const tail = run.catch(() => {})
@@ -123,6 +125,50 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       await vault.writeTextFile(p, text)
       return base != null ? { ok: true as const } : undefined
     })
+
+  /** 只有 statEntry 确认文件不存在才返回 null。文件仍在或父目录也读不到时保留读取错误。 */
+  async function readDbText(rel: string): Promise<string | null> {
+    const abs = vault.absPath(rel)
+    try { return await vault.readTextAbs(abs) }
+    catch (err) {
+      if (await vault.statEntry(rel) === null) return null
+      throw err
+    }
+  }
+
+  // 先排结构队列，再拿路径锁，与改名更新表名的顺序一致。锁内直接写 vault，不能再调桥的写口。
+  function saveDatabase(dbPath: string, data: DbFile, baseVersion: string | null): Promise<DbWriteCasResult> {
+    return localStructureQueue(() => withPathLock(dbPath, async () => {
+      const parsed = dbFileSchema.parse(data)
+      let cur: string | null
+      try {
+        await ensureVault()
+        cur = await readDbText(dbPath)
+      } catch (err) {
+        if (baseVersion === null) throw err
+        return { ok: false, version: '' }
+      }
+      const abs = vault.absPath(dbPath)
+      if (baseVersion !== null) {
+        if (cur === null && baseVersion && renamedDbPaths.has(abs)) return { ok: false, version: '' }
+        // 零字节文件没有内容可丢。非空文件即使解析失败也要按原文比对。
+        if (cur) {
+          const version = textFingerprint(cur)
+          if (version !== baseVersion) return { ok: false, version }
+        }
+      }
+      // 重建整表的写入者可能没有带上宿主管理的表标识。
+      if (parsed.tableId === undefined && cur) {
+        let id: unknown
+        try { id = JSON.parse(cur)?.tableId } catch { /* 原文不是 JSON，没有可保留的标识 */ }
+        if (typeof id === 'string' && id) parsed.tableId = id
+      }
+      const text = serializeDb(parsed)
+      await vault.writeTextFile(dbPath, text)
+      renamedDbPaths.delete(abs)
+      return { ok: true, version: textFingerprint(text) }
+    }))
+  }
 
   // ---- 改名 / 移动之后的全库 [[链接]] 重写(评审 G2-04;桌面 = 主进程 vaultHandlers.propagateRenames)----
   // 此前移动端只做纯移动 → 所有引用断链,点进去新建一篇空笔记。写走上面带锁的比对交换写(existingOnly)。
@@ -323,20 +369,24 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
 
     // .db 数据库块
     readDatabase: async (pagePath, ref): Promise<DbReadResult> => {
-      await ensureVault()
-      const abs = await vault.resolveAttachment(pagePath, ref)
-      const root = vault.getRoot()
-      if (!abs || !root) return { status: 'missing' }
-      const rel = path.relative(root, abs)
-      let text: string
-      try { text = await vault.readTextAbs(abs) } catch { return { status: 'missing' } }
+      let rel: string
+      let text: string | null
+      try {
+        await ensureVault()
+        const abs = await vault.resolveAttachment(pagePath, ref, { strict: true })
+        if (!abs) return { status: 'missing' }
+        rel = path.relative(ROOT, abs)
+        text = await readDbText(rel)
+      } catch { return { status: 'missing', reason: 'unknown' } }
+      if (text === null) return { status: 'missing' }
       const r = parseDb(text)
-      return r.ok ? { status: 'ok', path: rel, data: r.data } : { status: 'corrupt', path: rel, message: r.error }
+      return r.ok ? { status: 'ok', path: rel, data: r.data, version: textFingerprint(text) } : { status: 'corrupt', path: rel, message: r.error }
     },
-    writeDatabase: async (dbPath, data: DbFile) => {
-      await ensureVault()
-      const parsed = dbFileSchema.parse(data)
-      await vault.writeTextFile(dbPath, serializeDb(parsed))
+    writeDatabase: async (dbPath, data) => { await saveDatabase(dbPath, data, null) },
+    writeDatabaseCas: async (dbPath, data, baseVersion, opts) => {
+      // 本机库无法按标识定位表，不能把绑定写降为按路径写。
+      if (opts?.table !== undefined) return { ok: false, version: '', table: 'unreadable' }
+      return saveDatabase(dbPath, data, baseVersion)
     },
 
     // ---- 字节读写(PDF 阅读器 getDocument({data}) 等) ----
@@ -475,6 +525,8 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       }
       const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
       await vault.moveEntry(oldRel, newPath)
+      renamedDbPaths.add(vault.absPath(oldRel))
+      renamedDbPaths.delete(vault.absPath(newPath))
       await withPathLock(newPath, async () => {
         const raw = await vault.readTextAbs(vault.absPath(newPath))
         const next = renameDbMetadata(raw, ref => ref === oldRel ? newPath : ref, base)
