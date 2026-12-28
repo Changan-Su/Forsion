@@ -88,9 +88,10 @@ function checks(pluginId: string, where: string) {
         need(Number.isFinite(m.at), `${at}.at must be a number (milliseconds)`)
         need(isObj(m.author), `${at}.author must be an object`)
         id((m.author as Obj).id, `${at}.author.id`); face(m.author as Obj, `${at}.author.`); text((m.author as Obj).tag, `${at}.author.tag`)
+        list(m.bubbles, `${at}.bubbles`, (b, where) => { text(b.text, `${where}.text`); el(b.content, `${where}.content`); if (drawn) slot(b.content, `${where}.content`) })
         text(m.text, `${at}.text`); text(m.foot, `${at}.foot`)
         el(m.before, `${at}.before`); el(m.content, `${at}.content`); el(m.below, `${at}.below`)
-        if (drawn) for (const k of ['before', 'content', 'below']) slot(m[k], `${at}.${k}`)
+        if (drawn) for (const k of (m.bubbles as unknown[] | null)?.length ? ['before', 'below'] : ['before', 'content', 'below']) slot(m[k], `${at}.${k}`)
         list(m.actions, `${at}.actions`, button)
       })
       if (o.hero != null) { need(isObj(o.hero), 'hero must be an object'); face(o.hero as Obj, 'hero.'); text((o.hero as Obj).about, 'hero.about') }

@@ -435,9 +435,12 @@ export const useWorkspace = create<WS>((set, get) => {
     get params() { return find(rec.id)?.params ?? rec.params },
     // 幂等:标题/参数未变不 set()——桌面版 panel.api.setTitle 天生幂等,移动版若无条件 set 会让
     // 订阅方重渲染→视图再调 setTitle→无限循环(React #185)。
-    setTitle: (t: string) => {
+    setTitle: (title: string | null) => {
       const cur = find(rec.id)
-      if (!cur || cur.title === t) return
+      if (!cur || (title === null && cur.type !== rec.type)) return
+      const def = title === null ? getView(cur.type) : undefined
+      const t = title ?? (def ? label(def.displayName) : cur.title)
+      if (cur.title === t) return
       set((s) => ({ [bucketOf(rec.loc)]: s[bucketOf(rec.loc)].map((r) => r.id === rec.id ? { ...r, title: t } : r) } as Partial<WS>))
       // 让 mainTabs 标题跟随(主视图 tab 条按 mainTabs 渲染)。仅真变更时到这(上面幂等守卫已 return),
       // 且 refreshTabs 只重渲订阅 mainTabs 的 MainTabs、不碰 LeafHost/视图,故不会回激 setTitle 循环。

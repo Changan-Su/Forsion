@@ -1,9 +1,10 @@
 /* 聊天零件里只有插件用得到的几样:角标、消息列的摆法(间距、名字、浮出的操作、插槽)。
  * 气泡、时间行、联系人条、会话行、资料卡的样子在 chat2.css / orbits.css / profileCard.css,和本机私聊同一份,这里不重画。 */
 
-/* 没图没字、画图标的脸(群、文件夹……) */
+/* 没有图片的脸:首字和图标(群、文件夹……)都垫一个灰底圆,和消息行里的头像同色 */
 .cp-icon > svg { width: 46%; height: 46%; }
-:is(.t2-dm-bar, .t2-dm-empty-hero, .pc-hero) .cp-icon { background: var(--overlay-light); border-radius: 50%; }
+:is(.t2-dm-bar, .t2-dm-empty-hero) :is(.cp-icon, .cp-initial) { background: var(--overlay-medium); border-radius: 50%; }
+.pc-hero .cp-icon { background: var(--overlay-light); border-radius: 50%; }
 .cp-face { position: relative; display: inline-flex; flex: none; }
 .cp-corner {
   position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px; box-sizing: border-box; border-radius: 50%;
@@ -25,6 +26,8 @@
 /* 宿主搬进来的那一层不占盒子:.cp-list 直接按插件给的元素量高 */
 .cp-list-host { display: contents; }
 .cp-list .t2-stream-inner { gap: 16px; padding-top: 14px; }
+/* 同一个人连着发的几条贴紧,间距同一条消息里的几个气泡(6px) */
+.cp-list .t2-stream-inner > [data-cp-joined] { margin-top: -10px; }
 .cp-list .t2-stream-inner > .t2-asst { position: relative; contain-intrinsic-block-size: auto 64px; }
 .cp-list .t2-userwrap { position: relative; }
 .cp-list .t2-avatar { background: var(--overlay-medium); color: var(--text-muted); }
@@ -35,7 +38,7 @@
 }
 .cp-name, .cp-list .t2-name-hit { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cp-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
-.cp-list .cp-corner { top: 22px; bottom: auto; }
+.cp-list :is(.t2-asst, .t2-userwrap) > .cp-corner { top: 22px; bottom: auto; }
 .cp-list .t2-asst > .cp-corner { left: 21px; right: auto; }
 .cp-list .t2-userwrap > .cp-corner { right: 0; }
 /* 头像不画的那几种情况,角标跟着不画(与 chat2.css 里收起 .t2-avatar 的三处同一条件) */
@@ -44,12 +47,13 @@ html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
 @container (max-width: 520px) { .mb-shell[data-native-chrome] .cp-list .cp-corner { display: none; } }
 
 /* 一条消息的几样东西排成格子:第一行 = 气泡 + 贴在它边上的操作,附件和小字在下面占满整行;触屏上操作自己一行,排在最后。
+ * 一条消息有几个气泡时一行一个,操作跟着最后一个(--cp-last = 它在第几行)。
  * --cp-acts = 操作占的宽,气泡让出来(最多让一半,再多就折行)。没有气泡时附件坐第一行。 */
 .cp-list :is(.t2-asst-col, .t2-user-col) { flex: 1; max-width: 100%; }
 .cp-bubble { --cp-room: max(50%, calc(100% - var(--cp-acts, 0px))); display: grid; align-self: stretch; width: 100%; min-width: 0; align-items: end; }
 .cp-bubble > * { min-width: 0; }
 .t2-asst-col > .cp-bubble { grid-template-columns: fit-content(min(560px, var(--cp-room))) minmax(0, 1fr); row-gap: 6px; justify-items: start; } /* 560 = 私聊气泡的上限 */
-.t2-user-col > .cp-bubble { grid-template-columns: minmax(0, 1fr) fit-content(min(76%, var(--cp-room))); row-gap: 4px; justify-items: end; }
+.t2-user-col > .cp-bubble { grid-template-columns: minmax(0, 1fr) fit-content(min(76%, var(--cp-room))); row-gap: 6px; justify-items: end; }
 .cp-bubble > :is(.cp-below, .cp-foot) { grid-column: 1 / -1; }
 .t2-asst-col > .cp-bubble > .t2-content, .t2-asst-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 1; }
 .t2-user-col > .cp-bubble > .t2-user, .t2-user-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 2; }
@@ -66,8 +70,8 @@ html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
 .cp-actions { flex-wrap: wrap; }
 @media (hover: hover) {
   .cp-actions { padding: 0 4px 2px; }
-  .t2-asst-col > .cp-bubble > .cp-actions { grid-area: 1 / 2; }
-  .t2-user-col > .cp-bubble > .cp-actions { grid-area: 1 / 1; justify-content: flex-end; }
+  .t2-asst-col > .cp-bubble > .cp-actions { grid-area: var(--cp-last, 1) / 2; }
+  .t2-user-col > .cp-bubble > .cp-actions { grid-area: var(--cp-last, 1) / 1; justify-content: flex-end; }
 }
 @media (hover: none) {
   .cp-bubble { --cp-room: 100%; }

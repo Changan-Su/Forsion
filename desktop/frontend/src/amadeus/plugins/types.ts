@@ -948,6 +948,10 @@ export interface PluginViewContext {
   onParamsChanged?(listener: (params: Readonly<Record<string, unknown>>) => void): () => void
   /** Mini/Floating: opens the corresponding full view in the main panel. Revoked after unmount. */
   showInMainPanel?(): void
+  /** Rename this view's own tab (2026-12-28+), for example after the conversation it shows. A function or `{ zh, en }`
+   *  follows a language switch; null or empty text brings back the registered `title`. The name is not saved: call it on every
+   *  mount. The host resets it when the view closes or its mount fails. Cards inside the window keep the registered title. */
+  setTitle?(title: PluginText | null): void
   /** Close this mounted view (including Web/native Floating Panels). Revoked after unmount. */
   close?(): void
   extendView?: ExtendViewController
@@ -2824,6 +2828,9 @@ export interface PluginContactBar extends PluginChatFace {
 /** `ctx.ui.mountContactHero` and `PluginMessageList.hero` (2026-12-28+): large avatar, name and one line about it. */
 export interface PluginContactHero extends PluginChatFace { about?: PluginText }
 
+/** One bubble of a message: plain text, your element, or both (text first). */
+export interface PluginChatBubble { text?: PluginText; content?: HTMLElement }
+
 export interface PluginChatMessage {
   /** Unique in the list; the host recognizes the message by it. */
   id: string
@@ -2836,6 +2843,10 @@ export interface PluginChatMessage {
   author: PluginChatFace & { id: string; tag?: PluginText }
   /** Plain text in the bubble; line breaks are kept. Never parsed as HTML. */
   text?: PluginText
+  /** One message drawn as several bubbles, top to bottom: `before` goes into the first, `actions` sit beside the last, and
+   *  `below`, `foot`, the picture and the time still belong to the message. When this has entries, `text` and `content` of the message
+   *  are not drawn. `ctx.ui.splitChatText(text)` splits the way the host's own chats do. */
+  bubbles?: PluginChatBubble[]
   /** Your element in the bubble, above the text (a quote). */
   before?: HTMLElement
   /** Your element in the bubble, below the text (formatted text, pictures). */
@@ -3620,6 +3631,10 @@ export interface PluginContext {
     mountContactBar?(el: HTMLElement, bar: PluginContactBar): { update(patch: Partial<PluginContactBar>): void; dispose(): void }
     /** The conversation itself: bubbles, time lines, grouping and hover actions. `el` needs a definite height. */
     mountMessageList?(el: HTMLElement, list: PluginMessageList): PluginMessageListHandle
+    /** Split one message into the bubbles the host's own chats would draw (blank line = new bubble), for `PluginChatMessage.bubbles`.
+     *  Only plain prose is split; text with code, a table, a heading, a quote or a formula comes back whole, and list items stay with
+     *  the paragraph before them. */
+    splitChatText?(text: string): string[]
     /** Two-line conversation rows with time and unread count. */
     mountConversationList?(el: HTMLElement, list: PluginConversationList): PluginConversationListHandle
     /** The large avatar, name and line at the start of a conversation. */

@@ -16,13 +16,13 @@ import { pluginViewAlias } from '../../shared/pluginAliases'
 import { notePluginGesture, onPluginSetupSettled, pluginSetupSettled, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { recordDevMountError } from '@amadeus/plugins/devRecords'
 import { setDevViewBridge } from '@amadeus/plugins/devSandbox'
-import type { ViewContribution } from '@amadeus/plugins/types'
+import type { PluginText, ViewContribution } from '@amadeus/plugins/types'
 import { claimedHostView, isClaimingHostView } from '../../shared/corePlugins'
 import { PLUGIN_ICONS } from '@amadeus/components/icons'
 import { registerMessages, useI18n } from './i18n'
 import { PLUGIN_VIEW_HOST_ATTR, clearPluginViewModes, pluginViewHeadOf, pluginViewModesOf, subscribePluginViewModes } from '@amadeus/plugins/pluginViewModes'
 import { markPluginSurface, partsInside } from '@amadeus/plugins/pluginSurfaces'
-import { pluginText } from '@amadeus/plugins/pluginText'
+import { isPluginText, pluginText } from '@amadeus/plugins/pluginText'
 import { pruneStalePluginCompanions, setPluginCompanions } from './pluginCompanions'
 import { EmptyState } from './components/EmptyState'
 import { noteViewOpen } from '@amadeus/plugins/guideTips'
@@ -34,6 +34,12 @@ registerMessages({
   'pluginview.mountFailed': { zh: '插件视图加载失败', en: 'Plugin view failed to load' },
   'pluginview.retry': { zh: '重试', en: 'Retry' },
 })
+
+/** 单列壳只画当前那个标签:切走时视图卸载、标签还在,名字留着给标签列表看,切回来重新挂载时再定。Dockview 切标签不卸载视图。 */
+const tabInBackground = (id: string): boolean => {
+  const ws = useWorkspace.getState() as { api?: unknown; activeMainId?: string | null; leftActiveId?: string | null; rightActiveId?: string | null; leafById(id: string): unknown }
+  return !ws.api && !!ws.leafById(id) && ![ws.activeMainId, ws.leftActiveId, ws.rightActiveId].includes(id)
+}
 
 /** DOM-mount 宿主:div 交给插件的 mount(),卸载时跑其返回的清理函数。
  *  导出给 builtins/muse 的主槽复用:Muse Space 主区渲染 agent-muse 插件的 home 视图时走的就是这份契约。
@@ -73,6 +79,18 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
   floatSurface.current = surface
   const listeners = useRef(new Set<(params: Readonly<Record<string, unknown>>) => void>())
   useLayoutEffect(() => { for (const notify of listeners.current) notify(params) }, [params])
+  // view.setTitle:插件给自己的标签页改的名字。没改过(undefined)就不碰标签;切语言重算函数 / { zh, en }
+  const tabTitle = useRef<PluginText | null | undefined>(undefined)
+  const applyTitle = (): void => {
+    if (tabTitle.current === undefined) return
+    current.current.leaf.setTitle(pluginText(tabTitle.current).trim() || null)
+  }
+  const dropTitle = (): void => {
+    if (tabTitle.current === undefined) return
+    tabTitle.current = undefined
+    if (!tabInBackground(current.current.leaf.id)) current.current.leaf.setTitle(null)
+  }
+  useEffect(() => { applyTitle() }, [locale]) // eslint-disable-line react-hooks/exhaustive-deps
   // 插件视图读写库内路径(ctx.app.readFile / listFiles…),而库是惰性恢复的:只有左栏工作区、聊天、Agent Desk 这些
   // 宿主会唤醒它。用户直接停在插件 Space(启动即在、刷新、从主页点进来)时谁都不唤醒 → 插件读到空、写被拒
   // 「No vault is open」(2026-10-02 视频工作室 0.8 × 主页启动缺省,真 Electron 抓到)。与 WorkspaceView 同一处方;
@@ -89,6 +107,9 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     if (!el) return
     let cleanup: (() => void) | void
     let alive = true
+    // 单列壳把标题一起存盘,还原出来的可能是上次改过的名字:先回到注册名,要改由这次挂载自己改
+    const ws = useWorkspace.getState()
+    if (!ws.api && ws.leafById(current.current.leaf.id)) current.current.leaf.setTitle(null)
     const fallbackLayout = current.current.layout ? null : createViewLayout()
     const detachLayout = fallbackLayout?.attach(el)
     const geometry = current.current.layout ?? fallbackLayout!
@@ -113,6 +134,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       if (pluginId) recordDevMountError(pluginId, def.id, e)
       onError.current?.(e)
       partsInside(el)()
+      dropTitle()
       el.replaceChildren()
       setFailure({ def, attempt, line: errorLine(e) })
     }
@@ -151,6 +173,12 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
         getParams: () => { check(); return { ...liveParams() } },
         setParams: (patch) => { check(); current.current.leaf.setParams({ ...liveParams(), ...patch }) },
         setCompanionsVisible: (visible) => { check(); if (kind === 'main' && !isFloating && !isMini) setPluginCompanions(pluginId, current.current.leaf.id, def, visible) },
+        setTitle: (title) => {
+          check()
+          if (title != null && !isPluginText(title)) throw new TypeError('view.setTitle needs a string, a function, { zh, en } or null')
+          tabTitle.current = title
+          applyTitle()
+        },
         close: () => { check(); current.current.leaf.close() },
         onParamsChanged: (listener) => { check(); listeners.current.add(listener); return () => { listeners.current.delete(listener) } },
         showInMainPanel: floated ? (floated.showInMain ? () => { check(); floatSurface.current?.showInMain?.() } : undefined) : isMini ? () => {
@@ -191,6 +219,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       const disposeParts = partsInside(el)
       if (typeof cleanup === 'function') runCleanup(cleanup)
       disposeParts()
+      dropTitle()
       el.replaceChildren()
     }
     disposeBeforePaint.current = dispose
@@ -420,6 +449,7 @@ export function syncPluginViews(): void {
 
   const registered = new Map<string, ViewContribution>()
   const sync = (): void => {
+    let added = false
     const next = new Map<string, ViewContribution>()
     const st = usePluginStore.getState()
     for (const o of st.views) {
@@ -456,7 +486,10 @@ export function syncPluginViews(): void {
         forms: pluginForms(type.split(':')[1], def.forms),
       })
       adoptRenamed()
+      added = true
     }
+    // 视图比布局还原来得晚:标题还是存盘那一刻的(可能是上次 view.setTitle 改过的),按注册名重取
+    if (added) useWorkspace.getState().retitleDefaults?.()
   }
   sync()
   syncIntelligentSources(usePluginStore.getState().listSources)

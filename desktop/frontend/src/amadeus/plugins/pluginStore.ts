@@ -2257,6 +2257,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       return out
     }
     const chatParts = readTangu()?.chatParts
+    const splitChatText = readTangu()?.splitChatText
     const uiMountWebCard = (el: HTMLElement, o: import('./types').PluginWebCard): { update(patch: Partial<import('./types').PluginWebCard>): void; dispose(): void } => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountWebCard needs an HTMLElement')
@@ -3249,6 +3250,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       mountWebCard: uiMountWebCard,
       // 聊天零件画在对话界面里:没有对话界面的宿主不给这五个方法,插件按「没有」处理
       ...(chatParts ? createChatPartsUi({ pluginId, load: chatParts, alive: ctxAlive, guard, own: (d, kind) => scope.own('mount', d, kind) }) : {}),
+      ...(splitChatText ? { splitChatText: (text: string) => { if (typeof text !== 'string') throw new TypeError('splitChatText needs a string'); return splitChatText(text) } } : {}),
       // 只有桌面壳有 <webview>(web / 移动端没有):那两端不给这个口,插件按「没有」处理
       ...(isElectronHost() ? { mountWebSurface: uiMountWebSurface } : {}),
       ...(sites ? { mountVideoPlayer: uiMountVideoPlayer } : {}),

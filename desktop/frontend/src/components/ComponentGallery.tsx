@@ -163,7 +163,7 @@ function Examples() {
         actions: ['contextMenu', 'popover', 'confirm', 'openDialog'],
         views: ['setViewHead', 'setViewModes', 'mountSettingsPage', 'mountToolIsland'],
         text: ['mountMarkdown', 'mountMarkdownEditor', 'mountSelectionBar', 'mountFloatingToc'],
-        chat: ['mountChatBox', 'mountModelPicker', 'mountMessageList', 'mountConversationList', 'mountContactBar', 'mountContactHero', 'openProfileCard'],
+        chat: ['mountChatBox', 'mountModelPicker', 'mountMessageList', 'splitChatText', 'mountConversationList', 'mountContactBar', 'mountContactHero', 'openProfileCard'],
         special: ['mountRecord', 'mountBoard', 'mountWebCard', 'mountWebSurface'],
       }).map(([section, methods]) => <React.Fragment key={section}>
         <dt>{t(`gallery.${section}`)}</dt>

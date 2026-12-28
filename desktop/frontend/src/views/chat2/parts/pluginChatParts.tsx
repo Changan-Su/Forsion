@@ -38,7 +38,7 @@ function itemOf(x: PluginChatItem): PluginChatItem {
   const m = x as PluginChatMessage
   return {
     id: m.id, side: m.side, at: m.at, author: { ...faceOf(m.author), id: m.author.id, tag: words(m.author.tag) as string },
-    text: words(m.text) as string, foot: words(m.foot) as string, before: m.before, content: m.content, below: m.below, faded: !!m.faded,
+    text: words(m.text) as string, bubbles: m.bubbles?.map((b) => ({ text: words(b.text) as string, content: b.content })), foot: words(m.foot) as string, before: m.before, content: m.content, below: m.below, faded: !!m.faded,
     actions: m.actions?.map((a) => ({ id: a.id, icon: a.icon, label: words(a.label) as string, disabled: !!a.disabled, danger: !!a.danger })),
   }
 }
@@ -83,7 +83,7 @@ function Face({ host, face }: { host: ChatPartsHost; face: PluginChatFace }): Re
   const name = host.text(face.name)
   const avatar = host.avatar(face.avatar)
   if (!avatar && host.icon(face.icon)) return <span className="agent-avatar-initial agent-avatar-fill cp-icon" aria-hidden="true"><Glyph host={host} name={face.icon} /></span>
-  return <AgentAvatar name={name} url={avatar} fill />
+  return <AgentAvatar name={name} url={avatar} fill initialClassName="cp-initial" />
 }
 
 /** 没有角标 = null(不是 undefined):以后可能有,见 withCorner。 */
@@ -219,12 +219,13 @@ interface ListApi {
   row(id: string, el: HTMLElement | null): void
 }
 
-const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, presses, api }: {
+const Item = memo(function Item({ item, time, withDay, joined, names, hits, menu, presses, api }: {
   item: PluginChatItem
   /** 这条上面的时间行;没有 = undefined。 */
   time?: number
   withDay?: boolean
-  cont: boolean
+  /** 和上一条是同一个人连着发的(中间没有时间行):贴紧;左侧的头像和名字不再画。 */
+  joined: boolean
   names: boolean
   /** 头像和名字点得动 / 气泡有右键菜单。 */
   hits: boolean
@@ -246,27 +247,33 @@ const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, 
   const m = item as PluginChatMessage
   const right = m.side === 'right'
   const name = text(m.author.name)
-  const tag = text(m.author.tag), body = text(m.text), foot = text(m.foot)
+  const cont = joined && !right
+  const tag = text(m.author.tag), foot = text(m.foot)
   const hit = (from: 'avatar' | 'name') => (hits ? { ...pressable((el) => api.profile(m.id, el, from), t('dm.openProfile', { name })), 'data-profile': from } : undefined)
-  const bubble = !!(body || m.before || m.content)
+  // 引用坐第一个气泡;什么都没写的气泡不画。按位次当 key,分成几个时前面那几个里的插件元素不挪窝
+  const bubbles = (m.bubbles?.length ? m.bubbles : [{ text: m.text, content: m.content }])
+    .map((b, i) => ({ body: text(b.text), content: b.content, before: i === 0 ? m.before : undefined }))
+    .filter((b) => b.body || b.content || b.before)
+  const bubble = bubbles.length > 0
   const acts = (presses && m.actions) || []
   const onMenu = menu ? (e: React.MouseEvent) => api.menu(m.id, e) : undefined
   return <>
     {timeRow}
     <MessageRow side={m.side} rowRef={ref} className={right ? 't2-userwrap--inline' : undefined}
-      attrs={{ 'data-chat-item': m.id, ...(right ? {} : { 'data-dm': '', 'data-dm-cont': cont ? '' : undefined, 'data-names': names && !cont ? '' : undefined }) }}
+      attrs={{ 'data-chat-item': m.id, 'data-cp-joined': joined ? '' : undefined, ...(right ? {} : { 'data-dm': '', 'data-dm-cont': cont ? '' : undefined, 'data-names': names && !cont ? '' : undefined }) }}
       avatarUrl={host.avatar(m.author.avatar)} avatar={host.icon(m.author.icon) ? <Glyph host={host} name={m.author.icon} size={16} /> : firstChar(name)} avatarAttrs={hit('avatar')}
       name={<>{hits && !right ? <span className="t2-name-hit" {...hit('name')}>{name}</span> : <span className="cp-name">{name}</span>}{tag && <span className="cp-tag">{tag}</span>}</>}
       extra={cont ? null : corner(host, m.author)}>
       {/* 附件槽的位置不随气泡、操作、小字来去变:里面可能是正在打字的输入框,挪一次就丢焦点。摆法全在 chatParts.css */}
-      <div className="cp-bubble" data-bare={bubble ? undefined : ''} data-faded={m.faded ? '' : undefined} style={acts.length ? { '--cp-acts': `${acts.length * 32 + 4}px` } as React.CSSProperties : undefined}>
-        {bubble && (
-          <div className={right ? 't2-user' : 't2-content'} onContextMenu={onMenu}>
-            {m.before && <Slot el={m.before} />}
-            {body && <div className="cp-text">{body}</div>}
-            {m.content && <Slot el={m.content} />}
+      <div className="cp-bubble" data-bare={bubble ? undefined : ''} data-faded={m.faded ? '' : undefined}
+        style={{ ...(acts.length ? { '--cp-acts': `${acts.length * 32 + 4}px` } : {}), ...(bubbles.length > 1 ? { '--cp-last': bubbles.length } : {}) } as React.CSSProperties}>
+        {bubbles.map((b, i) => (
+          <div key={i} className={right ? 't2-user' : 't2-content'} style={i ? { gridRow: i + 1 } : undefined} onContextMenu={onMenu}>
+            {b.before && <Slot el={b.before} />}
+            {b.body && <div className="cp-text">{b.body}</div>}
+            {b.content && <Slot el={b.content} />}
           </div>
-        )}
+        ))}
         {m.below && <Slot el={m.below} className="cp-below" onContextMenu={bubble ? undefined : onMenu} />}
         {foot && <div className="cp-foot">{foot}</div>}
         {acts.length > 0 && (
@@ -289,15 +296,15 @@ function MessageList({ list, items, api }: { list: PluginMessageList; items: Map
   const kept = [...items.values()], rows = kept.map((x) => x.item)
   // 和本机私聊同一个算法(dm.ts):隔 5 分钟一行、当天第一行带日子;没给时间的 note / block 不参与
   const times = dmTimeRows(rows.flatMap((x) => (typeof x.at === 'number' && x.at > 0 ? [{ id: x.id, role: 'assistant' as const, timestamp: x.at }] : [])))
-  const conts = continuations(rows.map((x) => (x.kind === 'note' || x.kind === 'block'
+  const joined = continuations(rows.map((x) => (x.kind === 'note' || x.kind === 'block'
     ? { id: x.id, left: false }
-    : { id: x.id, left: (x as PluginChatMessage).side === 'left', who: (x as PluginChatMessage).author.id })), times)
+    : { id: x.id, left: true, who: `${(x as PluginChatMessage).side}:${(x as PluginChatMessage).author.id}` })), times)
   return (
     <div className="t2-stream-inner" data-has-messages={rows.length ? '' : undefined}>
       {list.hero && <Hero hero={list.hero} host={api.host} />}
       {kept.map(({ item: x, spoken: said }) => {
         const time = times.get(x.id)
-        return <Item key={x.id} item={x} time={time?.at} withDay={time?.withDay} cont={conts.has(x.id)} names={!!list.names} hits={!!list.onProfile} menu={!!list.onContextMenu} presses={!!list.onAction} said={said} api={api} />
+        return <Item key={x.id} item={x} time={time?.at} withDay={time?.withDay} joined={joined.has(x.id)} names={!!list.names} hits={!!list.onProfile} menu={!!list.onContextMenu} presses={!!list.onAction} said={said} api={api} />
       })}
     </div>
   )

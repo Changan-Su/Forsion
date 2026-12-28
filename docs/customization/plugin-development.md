@@ -2325,6 +2325,7 @@ return () => { for (const part of [list, bar, rows]) part?.dispose() }   // 视�
 - **头像地址**只画 `blob:`、`data:image/`（png、jpeg、gif、webp、avif、bmp）和 `https:`；别的当没有头像，画图标或首字。`https:` 的图由看的人的电脑直接去取，图床会知道他的网络地址；在意这一点就先下载，再给 `blob:`。
 - 文字都是 `PluginText`，一律当文本画，不解析 HTML。图标用图标词表里的名字（例如 `hash`、`users`、`at-sign`、`square-user`、`reply`、`ellipsis`）。
 - **消息列**：`items` 里可以放消息、`{ id, kind: 'note', text }`（居中灰字）和 `{ id, kind: 'block', content }`（整行归你）。时间行（隔 5 分钟以上一行，当天第一行带日子）和合并（`author.id` 相同、中间没隔东西）由宿主算。`text` 是纯文本；`before`、`content`、`below` 放你自己的元素，宿主只搬进去、摘下来；一个元素只能放一处。操作按钮要给了 `onAction` 才画：平时悬停浮在气泡边上，触屏上常驻在附件和小字下面。
+- **一条消息几个气泡**：几个短段落想画成连着几句时，用 `bubbles: [{ text }, { content: el }]` 代替 `text` / `content`，一项一个气泡。`ctx.ui.splitChatText?.(原文)` 返回宿主自己私聊会拆成的那几段：空行分开；带代码、表格、标题、引用或公式的整段不拆。引用（`before`）放在第一个气泡里；操作、小字、头像、时间整条只画一次。
 - `items` 每次整份重建也可以：宿主按 id 逐条比内容，只重画变了的那条。元素比的是同一个引用，没变时要传同一个。写成函数的文字每次更新都重新求值。
 - `el` 要有确定的高度。宿主不替你滚动，用 `handle.scroller`，挂载时当场就有。`onReady` 之后，`update()` 和 `patchItem()` 返回时 DOM 已经是新的，可以接着量高度（在 React 的 effect 里调用时会晚一拍）。
 - **资料卡**：同一时刻一张，宿主自己的卡也算在内。锚点从页面上消失就收起，`onClose` 在卡摘掉之后叫。开着时对同一个锚点再调一次就是收起，所以 `onProfile` 里每次直接调用即可。点了按钮卡会收起，`run` 返回 `false` 则留着。手机上是贴底抽屉。
@@ -2441,6 +2442,8 @@ LCL 统一保留并排的 View。空间不足时滚动工作区内容，Ribbon�
 `ctx.registerView({ layout: { minWidth: 360, minHeight: 200 }, ... })` 可声明逻辑 CSS 像素下的最小尺寸。未声明也自动遵守引擎规则；主区默认 320 × 180、左栏 220 × 180、右栏 240 × 180、底栏 240 × 140。同组多个标签取最大的最小尺寸，切标签不会来回挤压相邻 View。
 
 `mount(el, view)` 的 `view.getLayout?.()` 返回 `{ width, height, visible, compact, phase }`；`view.onLayout?.(callback)` 立即回送快照，并在尺寸、可见性或阶段变化时通知，返回取消订阅函数。`phase` 为 `transition` 或 `settled`，`compact` 表示内容宽度不足 480px。PDF、画布、终端等可在过渡中只更新轻量外框，等 `settled && visible` 再做昂贵的适配；不要因窗口变窄而重新挂载内容或重置缩放。宿主在 View 卸载时自动取消残留订阅。旧宿主没有这些方法，仍可用 `ResizeObserver`。
+
+`view.setTitle?.(标题)`（2026-12-28 起）改这个视图自己那个标签页的标题，比如跟着正在看的对话走。收字符串、函数或 `{ zh, en }`，后两种切语言时重算；给 `null` 或空字退回注册时的 `title`。名字不随布局存，每次挂载都要自己叫一次；视图关掉时宿主会退回。浮在窗口里的卡片仍用注册时的标题。
 
 `preferredWidth` / `preferredHeight` 可选：新建分屏时作为初始分配权重，侧栏尚未被用户调整时作为展开尺寸；用户保存的比例和侧栏尺寸优先。
 

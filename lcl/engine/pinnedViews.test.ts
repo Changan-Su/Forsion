@@ -4,7 +4,7 @@
  * 在每一条能把视图弄丢的路径上都成立:关闭、就地导航、拖放、替换视图、清场、文件被删,以及缺了之后补回。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useWorkspace, dropAllowed } from './dockviewStore'
+import { useWorkspace, dropAllowed, setPanelTitle } from './dockviewStore'
 import { useWorkspace as useSingle } from './singleColumnStore'
 import { isPinned, isLastPinned, missingPinned, onePageLanding, onePageRedirect, mainPageLanding, type PinnedViews } from './pinnedViews'
 import { registerView, unregisterView } from './viewRegistry'
@@ -729,5 +729,43 @@ describe('默认主页(mainPage):进 Space 先看到它', () => {
       expect(at(m.panels, 'main').sort()).toEqual(['chatv', 'filev'])
       expect((m.api.activePanel?.params as { __type?: string }).__type).toBe('chatv')
     } finally { useSpaceStore.setState({ spaces: prev.spaces, activeSpaceId: prev.activeSpaceId }) }
+  })
+})
+
+describe('视图改自己的标签名(Leaf.setTitle)', () => {
+  const setup = () => {
+    const { api, panels } = mkApi()
+    useWorkspace.setState({ api, pinned: {} } as never)
+    let name = '文件'
+    registerView({ type: 'filev', displayName: () => name, factory: () => null })
+    const leaf = useWorkspace.getState().openView('filev', {}, 'main', { newTab: true })!
+    const p = panels.find((x) => x.id === leaf.id)!
+    p.api.setTitle = ((t: string) => { p.title = t }) as never
+    return { p, leaf, rename: (n: string) => { name = n } }
+  }
+  it('改过的名字切语言不动;传空退回注册名,之后又跟着语言走', () => {
+    const { p, leaf, rename } = setup()
+    leaf.setTitle('发布会'); rename('Files')
+    useWorkspace.getState().retitleDefaults()
+    expect(p.title).toBe('发布会')
+    leaf.setTitle(null)
+    expect(p.title).toBe('Files')
+    rename('文件'); useWorkspace.getState().retitleDefaults()
+    expect(p.title).toBe('文件')
+  })
+  it('旧面板来退回标题,不动同 id 的新面板', () => {
+    const { p, leaf } = setup()
+    leaf.setTitle('新的')
+    setPanelTitle({ id: p.id, api: { setTitle: () => { throw new Error('旧面板已经不在') } } }, 'filev', null)
+    useWorkspace.getState().retitleDefaults()
+    expect(p.title).toBe('新的')
+  })
+  it('单列壳:传空退回注册名', () => {
+    useSingle.setState({ mainLeaves: [], leftLeaves: [], rightLeaves: [], activeMainId: null } as never)
+    const leaf = useSingle.getState().openView('filev', {}, 'main', { newTab: true })!
+    leaf.setTitle('发布会')
+    expect(useSingle.getState().mainLeaves[0].title).toBe('发布会')
+    leaf.setTitle(null)
+    expect(useSingle.getState().mainLeaves[0].title).toBe('filev')
   })
 })

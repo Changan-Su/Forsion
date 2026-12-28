@@ -340,6 +340,8 @@ export interface TanguProbe {
   /** 聊天零件(ctx.ui.openProfileCard / mountContactBar / mountMessageList / mountConversationList / mountContactHero)。
    *  只在有 Tangu 对话界面的宿主上给;没有 = 插件的 ctx.ui 上没有这五个方法。 */
   chatParts?(): Promise<TanguChatParts>
+  /** 本机私聊把一段正文拆成几个气泡的规则(ctx.ui.splitChatText)。当场就要结果,所以不跟 chatParts 一起懒装。 */
+  splitChatText?(text: string): string[]
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
@@ -497,7 +499,7 @@ export interface TanguHost {
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
-  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards' | 'chatParts'>): void
+  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards' | 'chatParts' | 'splitChatText'>): void
   /** 用户按着「开拍」的那一下调,换来给单子签凭证的函数(宿主 hostRuntime.ts 的 claimShootPress)。Tangu 界面只把它留在
    *  views/chat2/videoTickets.ts 的模块变量里,不进状态、props 和 ctx。外壳太旧时没有。 */
   takeShootPress?(): HostFactory['signShoot'] | null

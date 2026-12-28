@@ -137,6 +137,7 @@ const splitChat = (): void => {
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
 import { installMusePreferences } from '../tangu/musePreferences'
+import { dmBubbles } from '../views/chat2/dmBubbles'
 /** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
 async function videoCards(): Promise<TanguVideoCards> {
   const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets }, { mountPluginVideo, mountStoryboardBar }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
@@ -164,7 +165,7 @@ export function activateTangu(host: TanguHost): void {
   registerTanguViews()
   if (tanguProbeAvailable()) {
     // 编辑器「问 Tangu」只在注册了 chat-panel 的宿主上给(与 registerTanguViews 同一个谓词)
-    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards, chatParts } : {})
+    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards, chatParts, splitChatText: dmBubbles } : {})
   }
   registerTanguCommands()
   // 「到时提醒我」的定时器只在主窗跑(installEngine 每个窗口都走一遍;外观预览窗也是 main,带 #preview)

@@ -20,6 +20,7 @@ import { usePluginStore } from '../../../amadeus/plugins/pluginStore'
 import { useApp } from '../../../stores/appStore'
 import '../../../tangu/store/standalone'
 import { DmContactBar } from '../DmParts'
+import { dmBubbles } from '../dmBubbles'
 import { EditorialMessage } from '../EditorialMessage'
 import { ProfileCard } from '../ProfileCard'
 import { ConversationRow } from './chatParts'
@@ -46,7 +47,7 @@ let root: Root | null = null
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setLocaleGlobal('en')
-  setTanguProbe({ chatParts: async () => pluginChatParts } as never)
+  setTanguProbe({ chatParts: async () => pluginChatParts, splitChatText: dmBubbles } as never)
   ;({ ui, disable } = ctxOf(`chat-parts-${++nth}`))
   host = document.body.appendChild(div())
 })
@@ -161,6 +162,39 @@ describe('消息列', () => {
     expect(['1', '2', '3', '4', '5'].map((id) => h.element(id)!.hasAttribute('data-dm-cont'))).toEqual([false, true, false, false, false])
     expect(['1', '2', '4'].map((id) => h.element(id)!.hasAttribute('data-names'))).toEqual([true, false, true])
     expect(h.element('4')!.querySelector('.cp-tag')!.textContent).toBe('Lead')
+  })
+
+  it('the same person writing on is marked on both sides; a time line, another person or the other side ends it', async () => {
+    const mine = { side: 'right', author: { id: 'a', name: 'Ada' } }
+    const h = await list({ items: [
+      msg('1', mine), msg('2', { ...mine, at: T0 + 1000 }), msg('3', { at: T0 + 2000 }), msg('4', { at: T0 + 3000 }),
+      msg('5', { at: T0 + 10 * 60_000 }), msg('6', { at: T0 + 10 * 60_000 + 1, author: { id: 'b', name: 'Bo' } }),
+    ] })
+    expect(['1', '2', '3', '4', '5', '6'].map((id) => h.element(id)!.hasAttribute('data-cp-joined'))).toEqual([false, true, false, true, false, false])
+    expect(h.element('2')!.hasAttribute('data-dm-cont')).toBe(false)
+  })
+
+  it('one message in several bubbles: split like the host’s own chats, everything else once', async () => {
+    const said = 'Done, nine items.\n\nTwo have no date.', onContextMenu = vi.fn(), quote = div('quote'), extra = div('extra')
+    expect(ui.splitChatText!(said)).toEqual(['Done, nine items.', 'Two have no date.'])
+    expect(ui.splitChatText!('a\n\n```js\nx\n```')).toHaveLength(1)
+    expect(() => ui.splitChatText!(3 as never)).toThrow(TypeError)
+    const h = await list({ onAction: () => {}, onContextMenu, items: [msg('1', { text: said, content: extra, before: quote, foot: 'Read', actions: [{ id: 'copy', icon: 'copy', label: 'Copy' }] })] })
+    const row = h.element('1')!, bubbles = () => [...row.querySelectorAll('.t2-content')]
+    expect(bubbles()).toHaveLength(1)
+    const kept = extra.parentNode
+    act(() => h.patchItem('1', { bubbles: [{ text: 'Done, nine items.', content: extra }, { text: 'Two have no date.' }, { text: '' }] }))
+    expect(h.element('1')).toBe(row)
+    expect(bubbles().map((b) => b.querySelector('.cp-text')!.textContent)).toEqual(['Done, nine items.', 'Two have no date.'])
+    expect(extra.parentNode).toBe(kept)
+    expect(bubbles()[0].contains(quote)).toBe(true)
+    expect([row.querySelectorAll('.cp-foot').length, row.querySelectorAll('.cp-actions').length, row.querySelectorAll('.t2-avatar').length]).toEqual([1, 1, 1])
+    act(() => { bubbles()[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    expect(onContextMenu.mock.calls[0][0].id).toBe('1')
+    act(() => h.patchItem('1', { bubbles: undefined }))
+    expect(bubbles().map((b) => b.querySelector('.cp-text')!.textContent)).toEqual([said])
+    expect(() => h.patchItem('1', { bubbles: [{ content: quote }] })).toThrow(/already used/)
+    expect(() => h.patchItem('1', { bubbles: ['x'] as never })).toThrow(/bubbles\[0\] must be an object/)
   })
 
   it('text is text; locale switches redraw in place; callbacks get the plugin’s own object', async () => {
