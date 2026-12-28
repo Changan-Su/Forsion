@@ -3,7 +3,7 @@
  * is local and really runs the commands; the host is in memory.
  *
  * Every call of node:fs that names the folders this account's files came from, or the work folder of a sandbox, is
- * recorded. Nothing but the first copying into the sandbox may do that.
+ * recorded, and so is every program started there. Nothing but the first copying into the sandbox may do that.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -69,7 +69,10 @@ afterEach(() => { diskSpy().forbidden = []; });
  * folders when it is opened, adding up how much disk an account takes, and looking for links scripts left behind. None of them reads or changes a file for a task.
  */
 const FINE = /accountSandbox\/localFiles|Object\.provision|services\/accountStorage|walkAccount/;
-const touched = () => [...new Set(diskSpy().log.filter((t) => !FINE.test(t.stack)).map((t) => `${t.fn} ${t.path.split(env.root).join('')} ${t.stack.split('\n').filter((l) => /\/src\//.test(l)).slice(0, 3).map((l) => l.trim().replace(/^at (\S+ )?.*\/src\//, '$1')).join(' < ')}`))];
+/** Programs of this machine that were started in one of these folders, or with one as an argument. */
+const started = () => spawnLog().filter((c) => !/lib\/fake-e2b/.test(c.stack)).filter((c) => [c.cwd ?? '', ...c.command.split(/[\s'"=:]+/)].some((p) => diskSpy().forbidden.some((f) => f(p))))
+  .map((c) => ({ fn: `${c.fn} ${c.command.slice(0, 80)} in`, path: c.cwd ?? '', stack: c.stack }));
+const touched = () => [...new Set([...diskSpy().log, ...started()].filter((t) => !FINE.test(t.stack)).map((t) => `${t.fn} ${t.path.split(env.root).join('')} ${t.stack.split('\n').filter((l) => /\/src\//.test(l)).slice(0, 3).map((l) => l.trim().replace(/^at (\S+ )?.*\/src\//, '$1')).join(' < ')}`))];
 
 type Call = { name: string; args: Record<string, unknown> };
 async function ask(who: string, list: Array<Call[] | ((results: string[]) => Call[])>, o: Record<string, unknown> = {}) {
@@ -132,6 +135,12 @@ suite('an account whose files are in its sandbox', () => {
       leave();
     });
     expect(touched().join('\n')).toMatch(/readFile \/work\/a\.txt .*applyPatch/);
+  });
+
+  it('the watch over this machine also sees programs that are started in the work folder', async () => {
+    const { spawnSync } = await import('node:child_process');
+    spawnSync(process.execPath, ['--version'], { cwd: '/work' }); spawnSync(process.execPath, ['--version', `--x=${accountDir(user, 'workspace')}`]);
+    expect(started()).toHaveLength(2);
   });
 
   it('when nobody can say where the files are, tools touch neither place; the rest goes on', async () => {

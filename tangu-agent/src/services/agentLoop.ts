@@ -116,7 +116,7 @@ import { TABLE_CHART_NOTE, TABLE_QUERY_TOOL, tableChartShown } from '../contract
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
-import { enterAccountSandbox, sandboxAccess } from '../accountSandbox/gate.js';
+import { enterAccountSandbox, sandboxAccess, sandboxWhere } from '../accountSandbox/gate.js';
 import { inWork, sandboxPlace, WORK_DIR } from '../accountSandbox/paths.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
@@ -3973,7 +3973,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const rcTodos = await loadSessionTodos(sessionId).catch(() => [] as TodoItem[]);
       const rc = formatRuntimeContext([
         renderTodoState(rcTodos),
-        execMode === 'host' && ps.hostWorkspace ? await collectGitState(cwd, { cwd, execMode, hostSandbox: runHostSandbox, signal: ac.signal, remote, runId }) : null,
+        // Not for files in an account's own sandbox: the folder is not on this machine.
+        execMode === 'host' && ps.hostWorkspace && sandboxWhere().kind === 'local' ? await collectGitState(cwd, { cwd, execMode, hostSandbox: runHostSandbox, signal: ac.signal, remote, runId }) : null,
       ]);
       if (rc) {
         appendToLastUserMessage(rc);
