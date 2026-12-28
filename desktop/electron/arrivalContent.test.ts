@@ -4,7 +4,8 @@ import { createArrivalContent, revealContent } from './arrivalContent'
 
 const never = new Promise<void>(() => {})
 const splash = (): Element | null => document.getElementById('tangu-splash')
-const SHELL = '<div class="dv-render-overlay" data-lcl-visible="true"><div class="dv-react-part"><main></main></div></div>'
+const shell = (main: string): string => `<div class="dv-render-overlay" data-lcl-visible="true"><div class="dv-react-part"><main>${main}</main></div></div>`
+const SHELL = shell('<p>text</p>')
 const fill = (html: string): void => { document.getElementById('root')!.innerHTML = html }
 
 describe('主进程这边', () => {
@@ -48,6 +49,7 @@ describe('页面这边', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     document.body.innerHTML = '<div id="tangu-splash"></div><div id="root"></div>'
+    Element.prototype.checkVisibility ??= function (this: Element) { return getComputedStyle(this).display !== 'none' } // happy-dom 没有,Electron 有
   })
   afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
 
@@ -69,6 +71,39 @@ describe('页面这边', () => {
     expect(splash()).toBeNull()
     await vi.advanceTimersByTimeAsync(200)
     expect(ready).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['空的', ''], ['还透明着的骨架', '<div class="sk" style="opacity:0"></div>'], ['藏着的字', '<p style="display:none">text</p>'], ['只有样式', '<style>a{}</style>'],
+  ])('主区里只有%s:等,600 毫秒到点照样露面', async (_name, main) => {
+    const ready = vi.fn()
+    fill(shell(main))
+    revealContent(Promise.resolve(), ready)
+    await vi.advanceTimersByTimeAsync(560)
+    expect(splash()).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(80)
+    expect(splash()).toBeNull()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(ready).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['字', '<p>text</p>'], ['显出来的骨架', '<div class="sk" style="opacity:1"></div>'], ['输入框', '<textarea></textarea>'], ['画布', '<canvas></canvas>'],
+  ])('等的时候主区里有了%s:马上露面', async (_name, main) => {
+    fill(shell(''))
+    revealContent(Promise.resolve(), vi.fn())
+    await vi.advanceTimersByTimeAsync(200)
+    expect(splash()).not.toBeNull()
+    fill(shell(main))
+    await vi.advanceTimersByTimeAsync(40)
+    expect(splash()).toBeNull()
+  })
+  it('只看最大的那块:旁边的栏有字、主区还空着,接着等', async () => {
+    fill(SHELL + shell(''))
+    const [side, main] = [...document.querySelectorAll('.dv-react-part')]
+    side.getBoundingClientRect = () => ({ width: 200, height: 700 }) as DOMRect
+    main.getBoundingClientRect = () => ({ width: 800, height: 700 }) as DOMRect
+    revealContent(Promise.resolve(), vi.fn())
+    await vi.advanceTimersByTimeAsync(300)
+    expect(splash()).not.toBeNull()
   })
   it('登录页、出错页没有工作区:有内容 1.5 秒后照样露出来', async () => {
     const ready = vi.fn()

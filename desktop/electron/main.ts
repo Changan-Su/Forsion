@@ -490,17 +490,20 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
       await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
     }
     await arrivalContent?.wait(limit)
-    if (!claim()) return
-    hideMainOnLaunch = false
-    if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
-    bringBackHidden()
-    arrivalContent?.seen()
     if (!mainWindow || mainWindow.isDestroyed()) throw new Error('the main window is gone')
-    // 从后台冒出来的 app,macOS 不一定给它键盘焦点,也不一定排到前面:一显示就要,不然淡入会在对方窗口后面走完
-    const front = (win: BrowserWindow): void => { present(win); if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) }
     const win = mainWindow
     const wasVisible = win.isVisible()
-    try { await showAt(win, place, front, systemPreferences.getAnimationSettings().prefersReducedMotion) } catch (e) {
+    const take = (): boolean => {
+      if (!claim()) return false
+      hideMainOnLaunch = false
+      if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
+      bringBackHidden()
+      arrivalContent?.seen()
+      return true
+    }
+    // 从后台冒出来的 app,macOS 不一定给它键盘焦点,也不一定排到前面:一显示就要,不然淡入会在对方窗口后面走完
+    const front = (w: BrowserWindow): void => { present(w); if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) }
+    try { if (!await showAt(win, place, take, front)) return } catch (e) {
       if (!wasVisible && !win.isDestroyed()) win.hide() // 对方留在原地,别拿一扇坏窗盖着它
       throw e
     }
@@ -508,6 +511,8 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
     unitCompanion?.windowChanged()
     restoreLater?.()
   },
+  seen: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && !mainWindow.webContents.isCrashed() && !mainWindow.webContents.isLoadingMainFrame(),
+  retract: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide(); unitCompanion?.windowChanged() },
   reappear: () => showMainWindow(),
   keptHidden: () => { if (openedPlainly) showMainWindow(); else unitCompanion?.keptHidden() },
   watchPeer: () => !LOCAL_UNIT || !unitCompanion?.staysInBackground(),
@@ -2802,6 +2807,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   })
 
   // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
+  mainWindow.on('closed', () => { if (!isQuitting) unitSwitch?.lost() }) // 平常关窗走上面的 close,只是收起;到这里是窗口被销毁了
   if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
   loadRenderer(mainWindow)
 }
@@ -4261,6 +4267,7 @@ function recoverRenderer(reason: string): void {
   const now = Date.now()
   reloadTimestamps = reloadTimestamps.filter((t) => now - t < 60_000)
   if (reloadTimestamps.length >= 3) {
+    unitSwitch?.lost() // 白屏救不回来:把窗口交过来的那份放回去
     dialog
       .showMessageBox(mainWindow, {
         type: 'error',

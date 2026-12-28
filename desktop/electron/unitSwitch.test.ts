@@ -22,12 +22,14 @@ function side(self: string, over: Partial<UnitSwitchDeps> = {}) {
   made.push(u)
   return { u, d }
 }
+/** 这一份退出了:之后的请求它不会再来取。 */
+const quit = (u: UnitSwitch) => { u.dispose(); made = made.filter((x) => x !== u) }
 const leftovers = () => readdirSync(dir).filter((f) => f.startsWith('unit-switch'))
 
 describe('原地切换的交接', () => {
   it('对方在跑:收到请求、换外观、摆到同一个位置,回执之后这边才收起;不另起进程', async () => {
     const order: string[] = []
-    const org = side(ORG, { show: vi.fn(async () => { order.push('show') }) })
+    const org = side(ORG, { show: vi.fn(async (_p, claim) => { if (claim()) order.push('show') }) })
     const me = side('default', { hide: vi.fn(() => { order.push('hide') }) })
     org.u.listen()
     expect(await me.u.switchTo(ORG, { forsion_theme: 'dark', evil: 'x' })).toEqual({ ok: true })
@@ -135,20 +137,21 @@ describe('原地切换的交接', () => {
 
 /** 目录监视偶尔漏掉一次写入,那时靠 1.2 秒后多起的那份来取。 */
 const soon = (f: () => void) => vi.waitFor(f, 5_000)
-describe('反悔', () => {
-  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  /** 真的按「准备 → 接手 → 露面」走的一边;seen = 窗口看得见。 */
-  function real(self: string, seen: boolean, prepare: () => Promise<unknown>, over: Partial<UnitSwitchDeps> = {}) {
-    const w = { seen, shows: 0 }
-    const s = side(self, {
-      show: vi.fn(async (_p, claim) => { await prepare(); if (!claim()) return; w.shows++; w.seen = true }),
-      hide: vi.fn(() => { w.seen = false }), reappear: vi.fn(() => { w.seen = true }),
-      // 多起的那份拿不到单实例锁:让在跑的那份再取一次请求,自己以 0 退出
-      spawn: vi.fn((to, onExit) => { setTimeout(() => { for (const u of made) u.receive(); onExit(0) }, 10); return true }), ...over,
-    })
-    return { ...s, w }
-  }
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** 真的按「准备 → 接手 → 露面」走的一边;seen = 窗口看得见。 */
+function real(self: string, seen: boolean, prepare: () => Promise<unknown>, over: Partial<UnitSwitchDeps> = {}) {
+  const w = { seen, shows: 0, retracted: 0 }
+  const s = side(self, {
+    show: vi.fn(async (_p, claim) => { await prepare(); if (!claim()) return; w.shows++; w.seen = true }),
+    hide: vi.fn(() => { w.seen = false }), reappear: vi.fn(() => { w.seen = true }),
+    seen: () => w.seen, retract: vi.fn(() => { w.retracted++; w.seen = false }),
+    // 多起的那份拿不到单实例锁:让在跑的那份再取一次请求,自己以 0 退出
+    spawn: vi.fn((to, onExit) => { setTimeout(() => { for (const u of made) u.receive(); onExit(0) }, 10); return true }), ...over,
+  })
+  return { ...s, w }
+}
 
+describe('反悔', () => {
   it('对方还在准备时反悔:马上留在原地,对方后来准备好了也不露面;什么文件都不留下', async () => {
     let ready = () => {}
     const org = real(ORG, false, () => new Promise<void>((r) => { ready = r }))
@@ -225,7 +228,7 @@ describe('反悔', () => {
       const r = await going
       await tick(200)
       expect([gap, me.w.seen, org.w.seen]).toEqual([gap, !r.ok, r.ok])
-      org.u.dispose(); me.u.dispose()
+      quit(org.u); quit(me.u)
     }
   })
 
@@ -284,7 +287,7 @@ describe('反悔', () => {
       const r = await me.u.switchTo(ORG, null)
       expect([r.ok, me.w.seen]).toEqual([diesWhileHiding, true])
       expect(hide).toHaveBeenCalledTimes(diesWhileHiding ? 1 : 0)
-      org.u.dispose(); me.u.dispose()
+      quit(org.u); quit(me.u)
     }
   })
 
@@ -311,6 +314,171 @@ describe('反悔', () => {
     expect(await me.u.switchTo(ORG, null)).toEqual({ ok: true })
     expect([me.w.seen, org.w.seen, org.w.shows]).toEqual([false, true, 1])
     expect(me.d.spawn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('收起之前再问一次', () => {
+  /** 对方的窗口在哪一刻坏掉。lost = 它知道窗口救不回来了;不然只是看不见。 */
+  const bad: Array<[string, boolean]> = [['刚露完、回执之前', false], ['问到的那一刻', false], ['答完以后、这边收起之前', true]]
+  it.each(bad)('对方窗口坏在%s:这边不收,窗口还在', async (when, lost) => {
+    const org = real(ORG, false, async () => {}, {
+      show: vi.fn(async (_p, claim) => { if (claim()) org.w.seen = when !== '刚露完、回执之前' }),
+      seen: () => { if (when === '问到的那一刻') org.w.seen = false; if (lost) org.u.lost(); return org.w.seen },
+    })
+    const me = real('default', true, async () => {})
+    org.u.listen()
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: false, reason: 'refused' })
+    expect(me.w.seen).toBe(true)
+    expect(me.d.hide).not.toHaveBeenCalled()
+    if (!lost) { expect(org.w.retracted).toBe(1); expect(org.d.keptHidden).toHaveBeenCalledTimes(1); expect(org.u.handed()).toBe(false) }
+    expect(leftovers().filter((f) => f !== 'unit-switch-lost.json')).toEqual([])
+    org.w.seen = false
+    const again = real(ORG, false, async () => {}) // 上次留下的记录不影响下一次
+    quit(org.u); again.u.listen()
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: true })
+    expect([me.w.seen, again.w.seen]).toEqual([false, true])
+  })
+
+  it.each([false, true])('收起的当口和收起以后,对方进程还在、窗口救不回来了:放回来(盯着进程 = %s)', async (watchPeer) => {
+    for (const whileHiding of [true, false]) {
+      const org = real(ORG, false, async () => {})
+      const me = real('default', true, async () => {}, { watchPeer: () => watchPeer, hide: vi.fn(async () => { me.w.seen = false; if (whileHiding) { org.w.seen = false; org.u.lost() } }) })
+      org.u.listen()
+      expect(await me.u.switchTo(ORG, null)).toEqual({ ok: true })
+      if (!whileHiding) { expect(me.w.seen).toBe(false); org.w.seen = false; org.u.lost() }
+      await vi.waitFor(() => expect(me.w.seen).toBe(true), 3_000)
+      expect(me.d.reappear).toHaveBeenCalledTimes(1)
+      expect([me.u.away(), leftovers()]).toEqual([false, []])
+      quit(org.u); quit(me.u)
+    }
+  })
+
+  it('对方只是关窗留在后台:不放回来;不是交过来的窗口没了也不报', async () => {
+    const org = real(ORG, false, async () => {})
+    const me = real('default', true, async () => {}, { watchPeer: () => false })
+    org.u.listen()
+    me.u.lost()
+    expect(leftovers()).toEqual([])
+    await me.u.switchTo(ORG, null)
+    org.w.seen = false
+    await tick(1_300)
+    expect(me.d.reappear).not.toHaveBeenCalled()
+  })
+
+  it('对方窗口在露面以后的各个时点坏掉:最后总有一个窗口看得见', async () => {
+    for (const gap of [0, 5, 15, 30, 50, 80, 120, 200]) {
+      const org = real(ORG, false, async () => {}, { show: vi.fn(async (_p, claim) => { if (!claim()) return; org.w.seen = true; setTimeout(() => { org.w.seen = false; org.u.lost() }, gap) }) })
+      const me = real('default', true, async () => {}, { watchPeer: () => false })
+      org.u.listen()
+      await me.u.switchTo(ORG, null)
+      await tick(gap + 20)
+      await vi.waitFor(() => expect([gap, me.w.seen]).toEqual([gap, true]), 3_000)
+      quit(org.u); quit(me.u)
+    }
+  }, 30_000)
+
+  it('对方是不会答的旧版本:露面了就收起,同以前', async () => {
+    const me = real('default', true, async () => {}, { stopped: () => true, spawn: () => {
+      const { nonce } = JSON.parse(readFileSync(join(dir, 'unit-switch.json'), 'utf8'))
+      writeFileSync(join(dir, 'unit-switch-reply.json'), JSON.stringify({ schema: 1, nonce, shown: true, pid: process.pid }))
+      return true
+    } })
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: true })
+    expect(me.w.seen).toBe(false)
+  })
+})
+
+describe('对方卡住', () => {
+  const real0 = Date.now
+  let ahead = 0
+  beforeEach(() => { ahead = 0; vi.spyOn(Date, 'now').mockImplementation(() => real0() + ahead) })
+  afterEach(() => { vi.restoreAllMocks() })
+  /** 接手以后停在露面中间,等放行。 */
+  function stuck() {
+    let go = (_e?: Error) => {}
+    const org = real(ORG, false, async () => {}, { show: vi.fn(async (_p, claim) => {
+      if (!claim()) return
+      await new Promise<void>((ok, no) => { go = (e) => (e ? no(e) : ok()) })
+      org.w.shows++; org.w.seen = true
+    }) })
+    return { org, go: (e?: Error) => go(e) }
+  }
+  const taken = async (me: { u: UnitSwitch }) => { await soon(() => expect(me.u.waiting()).toBe(false)); await tick(120); ahead += 9_000 }
+
+  it('接手以后才卡住:按切成算,不报失败也不收;它露完了这边再收起', async () => {
+    const { org, go } = stuck()
+    const me = real('default', true, async () => {})
+    org.u.listen()
+    const going = me.u.switchTo(ORG, null)
+    await taken(me)
+    expect(await going).toEqual({ ok: true })
+    expect([me.w.seen, org.w.seen]).toEqual([true, false])
+    me.u.cancel() // 已经算切成,再点「先不去了」不起作用
+    go()
+    await soon(() => expect([me.w.seen, org.w.seen]).toEqual([false, true]))
+    await soon(() => expect(leftovers()).toEqual([]))
+  })
+
+  it.each(['露面失败', '进程没了'])('接手以后卡住,最后%s:这边一直留着,还能再切', async (how) => {
+    let up = true
+    const { org, go } = stuck()
+    const me = real('default', true, async () => {}, { alive: () => up })
+    org.u.listen()
+    const going = me.u.switchTo(ORG, null)
+    await taken(me)
+    expect(await going).toEqual({ ok: true })
+    if (how === '进程没了') { quit(org.u); up = false } else go(new Error('no'))
+    await tick(600)
+    expect([me.w.seen, org.w.seen, me.u.away()]).toEqual([true, false, false])
+    expect(leftovers()).toEqual([])
+    quit(org.u); up = true
+    const next = real(ORG, false, async () => {}); next.u.listen()
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: true })
+    expect([me.w.seen, next.w.seen]).toEqual([false, true])
+  })
+
+  it('卡住的时候这边又点了一次:两次并成一次,最后只剩对方的窗口', async () => {
+    const { org, go } = stuck()
+    const me = real('default', true, async () => {})
+    org.u.listen()
+    const first = me.u.switchTo(ORG, null)
+    await taken(me)
+    await first
+    const second = me.u.switchTo(ORG, null)
+    await tick(100)
+    go()
+    await soon(() => expect(org.d.show).toHaveBeenCalledTimes(2))
+    await tick(50)
+    go()
+    expect(await second).toEqual({ ok: true })
+    expect([me.w.seen, org.w.seen]).toEqual([false, true])
+    expect(leftovers()).toEqual([])
+  })
+
+  it('超时撞上对方接手,不管谁先:要么切成,要么没切成而且对方不出来', async () => {
+    for (const gap of [0, 20, 50, 70, 80, 90, 110, 150, 240]) {
+      const org = real(ORG, false, () => tick(80))
+      const me = real('default', true, async () => {})
+      org.u.listen()
+      const going = me.u.switchTo(ORG, null)
+      await tick(gap)
+      ahead += 61_000
+      const r = await going
+      await vi.waitFor(() => expect([gap, me.w.seen, org.w.seen]).toEqual([gap, !r.ok, r.ok]), 3_000)
+      await tick(150)
+      expect([gap, me.w.seen, org.w.seen]).toEqual([gap, !r.ok, r.ok])
+      quit(org.u); quit(me.u)
+    }
+  }, 30_000)
+
+  it('凭证不见了、又没有人接手:没切成', async () => {
+    const me = real('default', true, async () => {}, { stopped: () => true, spawn: () => true })
+    const going = me.u.switchTo(ORG, null)
+    for (const f of leftovers()) if (f.endsWith('.go')) rmSync(join(dir, f))
+    await tick(120)
+    ahead += 9_000
+    expect(await going).toEqual({ ok: false, reason: 'refused' })
+    expect(me.w.seen).toBe(true)
   })
 })
 

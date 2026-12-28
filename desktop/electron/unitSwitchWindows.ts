@@ -15,9 +15,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const FADE_MS = 150
 /** 完全透明时先等画面:出两帧就开始,最多等这么久。 */
 const FRAMES_MS = 120
-/** 窗口透明度只在 macOS 上用:Linux 不支持;Windows 的窗口带背景材质,不在上面叠透明度。 */
-const canFade = (win: BrowserWindow, place: UnitWindowPlace, reducedMotion: boolean): boolean =>
-  process.platform === 'darwin' && !reducedMotion && place.state === 'normal' && !win.isVisible() && !win.isFullScreen()
+/** 减少动态效果时也淡入:只变透明度,不移动。窗口透明度只在 macOS 上用:Linux 不支持;Windows 的窗口带背景材质,不在上面叠透明度。 */
+const canFade = (win: BrowserWindow, place: UnitWindowPlace): boolean =>
+  process.platform === 'darwin' && place.state === 'normal' && !win.isVisible() && !win.isFullScreen()
 
 /** 叠在对方的窗口上淡进来。对方这时还没收起;不管哪一步出错,自己都回到完全不透明。 */
 async function fadeIn(win: BrowserWindow, present: (win: BrowserWindow) => void): Promise<void> {
@@ -56,8 +56,8 @@ export async function hideWindows(main: BrowserWindow | null): Promise<BrowserWi
   return others
 }
 
-export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present: (win: BrowserWindow) => void, reducedMotion = false): Promise<void> {
-  if (win.isMinimized()) win.restore()
+/** claim 回 false = 对方不等了:不露面,回 false。它之后到露出来为止没有等待,最大化、还原也放在它后面(这两样会让收着的窗口冒出来)。 */
+export async function showAt(win: BrowserWindow, place: UnitWindowPlace, claim: () => boolean, present: (win: BrowserWindow) => void): Promise<boolean> {
   const elsewhere = screen.getDisplayMatching(win.getBounds()).id !== screen.getDisplayMatching(place.bounds).id
   if (win.isFullScreen() && (place.state !== 'fullscreen' || elsewhere)) {
     const left = once(win, 'leave-full-screen', FULLSCREEN_MS)
@@ -65,6 +65,8 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     await left
   }
   if (win.isDestroyed()) throw new Error('the main window is gone')
+  if (!claim()) return false
+  if (win.isMinimized()) win.restore()
   if (!win.isFullScreen()) {
     if (win.isMaximized() && (place.state !== 'maximized' || elsewhere)) win.unmaximize()
     // 那块屏幕已经拔了:留在自己原来的位置
@@ -73,7 +75,7 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     if (b.x < area.x + area.width && b.x + b.width > area.x && b.y < area.y + area.height && b.y + b.height > area.y) win.setBounds(b)
     if (place.state === 'maximized' && !win.isMaximized()) win.maximize()
   }
-  if (canFade(win, place, reducedMotion)) await fadeIn(win, present)
+  if (canFade(win, place)) await fadeIn(win, present)
   else present(win)
   if (win.isDestroyed()) throw new Error('the main window is gone')
   if (place.state === 'fullscreen' && !win.isFullScreen()) {
@@ -82,4 +84,5 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     await entered
   }
   if (win.isDestroyed() || !win.isVisible() || win.webContents.isCrashed()) throw new Error('the main window did not come up')
+  return true
 }
