@@ -2082,6 +2082,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const requestZone = validZone(input.timeZone);
   const uiLocale = uiSettings?.locale?.value;
+  // 后台轮次没有用户原话可推断语言:记下前台上报的界面语言,Super Agent / Muse 按它写(见 backgroundLanguage.ts)。
+  if (uiLocale && !input.background) {
+    void import('./backgroundLanguage.js').then((m) => m.rememberUiLocale(uiLocale)).catch(() => {});
+  }
   const zh = uiLocale === 'zh';
   const keptWorkNotice = zh
     ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'

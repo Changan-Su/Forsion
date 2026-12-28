@@ -76,6 +76,7 @@ import { ledger } from './telemetryLedger.js';
 import { beginMuseCache, clearMuseCache, museCacheDue, refreshMuseCache } from './museCacheKeepalive.js';
 import { museCycleStarted, museCycleFinished, museUsage } from './museTelemetry.js';
 import { museLibraryDir, museSpaceDir } from './museSpace.js';
+import { backgroundLanguage, languageRule } from './backgroundLanguage.js';
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
@@ -799,7 +800,7 @@ export const MUSE_DELIVERY_GUIDANCE =
  */
 export function buildCycleMessages(
   cfg: MuseConfig,
-  dyn: { extraKickoff?: string; hint?: string; pending?: number; quietSince?: boolean; sleepNote?: string; onboardingNote?: string; spaceNote?: string },
+  dyn: { extraKickoff?: string; hint?: string; pending?: number; quietSince?: boolean; sleepNote?: string; onboardingNote?: string; spaceNote?: string; languageNote?: string },
   opts: { memoryOff?: boolean } = {},
 ): { message: string; ephemeralHint: string } {
   const message =
@@ -839,7 +840,8 @@ export function buildCycleMessages(
     (dyn.spaceNote || '') +
     (dyn.pending ? `\n\n(${dyn.pending} of your earlier actions are still waiting for the user's approval — do not re-request them.)` : '') +
     (dyn.extraKickoff || '') +
-    (dyn.hint || '');
+    (dyn.hint || '') +
+    (dyn.languageNote || '');
   return { message, ephemeralHint: ephemeralHint.replace(/^\n+/, '') };
 }
 
@@ -855,6 +857,11 @@ async function onboardingTurn(userId: string, hadCycle: boolean, now = Date.now(
       ? `\n\n(You are in your first two weeks with this user. When you have something worth saying, say it instead of preparing quietly; at most ${MUSE_ONBOARDING_DAILY_CAP} messages a day. The buttons under your messages tell you what landed.)`
       : '';
   } catch { return ''; }
+}
+
+/** 后台周期没有用户刚说的话可推断语言:按前台记下的界面语言写明消息、待办、卡片用什么语言;不知道就不加。 */
+export function museLanguageNote(lang = backgroundLanguage()): string {
+  return lang ? '\n\n(' + languageRule(lang) + ')' : '';
 }
 
 /** 用户点「叫醒」起的这一轮(走 ephemeralHint,不落 chat_messages):人就在电脑前、刚点的,要的是完整的一轮,不是心跳。 */
@@ -914,7 +921,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   if (retries.length) extraKickoff += '\n[Failed inbox deliveries] If still wanted, retry only the saved file using deliver_scheduled_file with occurrence_id alone. Do not redo work or send a DM. IDs: ' + retries.join(', ');
   const { message, ephemeralHint } = scheduledOnly
     ? { message: 'Run only the following calendar tasks. Do not start proactive work, housekeeping or unrelated follow-ups.' + extraKickoff, ephemeralHint: '' }
-    : buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
+    : buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle), languageNote: museLanguageNote() },
     { memoryOff: !memoryUse().remember });
   const agentThinking = (await getAgent(MUSE_AGENT_SLUG).catch(() => null))?.thinkingLevel;
   if (owner !== museOwner()) throw new Error('Muse account changed during setup');
