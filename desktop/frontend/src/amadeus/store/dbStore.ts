@@ -213,7 +213,7 @@ async function persistInner(save: SaveAttempt, attempt: number, gen = useDbStore
   if (!e || e.status !== 'ok' || !e.path || !e.data) return
   const ops = [...(pendingOps.get(ref) ?? [])] // 快照:CAS 等待期间用户可能又 mutate,那些不属于本批
   try {
-    // 宿主没有比对交换写(云端 / 移动端桥),或这份数据没有票据 → 老路无条件写。默认日历(human/)一律走引擎的比对交换写。
+    // 缺少 writeDatabaseCas 写口或版本票据时用 writeDatabase 写入。默认日历始终走引擎的比对交换写。
     const human = e.path === HUMAN_CAL || ref === HUMAN_CAL
     if (!human && (!amadeus.writeDatabaseCas || !e.version)) {
       await amadeus.writeDatabase(e.path, e.data)
