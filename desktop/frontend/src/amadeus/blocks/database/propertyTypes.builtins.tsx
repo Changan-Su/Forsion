@@ -12,6 +12,7 @@ import { usePageStore } from '../../store/pageStore'
 import { LeftoverText } from './LeftoverText'
 import { registerPropertyType, type PropCellProps } from './propertyTypes'
 import { OverlayAt } from '../../lib/clampMenu'
+import { PopLayer } from './popLayer'
 import { dbIcon } from './databaseIcons'
 import { PersonCell, PERSON_TYPE } from './PersonCell'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -133,7 +134,7 @@ function CalendarDateCell({ value, onChange }: PropCellProps) {
         {cur ? <span className="amx-cal-chip">{fmtCalDateL(cur)}</span> : raw ? <LeftoverText text={raw} type={t('dbbuiltins.type.calendarDate')} /> : <span className="amx-db-blank">{t('dbbuiltins.empty')}</span>}
       </button>
       {pos && (
-        <div className="amx-db-popwrap" onMouseDown={close} onKeyDown={(event) => {
+        <PopLayer><div className="amx-db-popwrap" onMouseDown={close} onKeyDown={(event) => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return
           event.preventDefault()
           event.stopPropagation()
@@ -145,7 +146,7 @@ function CalendarDateCell({ value, onChange }: PropCellProps) {
               <button className="amx-db-opt amx-db-opt-clear" onClick={() => onChange(undefined)}>{t('dbbuiltins.clear')}</button>
             )}
           </OverlayAt>
-        </div>
+        </div></PopLayer>
       )}
     </>
   )
@@ -236,7 +237,7 @@ export function RelationPicker({ x, y, anchorTop, onPick, onClose }: {
   const linkInner = (p: string): string =>
     (dupes.get(pageKey(base(p))) ?? 0) > 1 ? `${p.replace(/\\/g, '/').replace(/\.md$/i, '')}|${base(p)}` : base(p)
   return (
-    <div className="amx-db-popwrap" onMouseDown={onClose} onKeyDown={(event) => {
+    <PopLayer><div className="amx-db-popwrap" onMouseDown={onClose} onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return
       event.preventDefault()
       event.stopPropagation()
@@ -265,7 +266,7 @@ export function RelationPicker({ x, y, anchorTop, onPick, onClose }: {
         </div>
         <button className="amx-db-opt amx-db-opt-clear" onClick={() => onPick(null)}>{t('dbbuiltins.clearRelation')}</button>
       </OverlayAt>
-    </div>
+    </div></PopLayer>
   )
 }
 

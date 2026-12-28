@@ -747,8 +747,12 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     // A release in another app never reaches this window.
     const away = (): void => { up() }
     const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
+    // A menu the card opened, drawn on body: the user is still working on that card.
+    const inPop = (n: EventTarget | null): boolean => n instanceof Element && !!n.closest('[data-follow-hold="pop"]')
     const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
-    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
+    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget) && !inPop(e.relatedTarget)) { hold.focus = false; follow() } }
+    // Leaving a menu on body is heard only here, not on the transcript.
+    const focusElsewhere = (e: FocusEvent): void => { if (hold.focus && !inCard(e.target) && !inPop(e.target)) { hold.focus = false; follow() } }
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || (e.target as HTMLElement)?.isContentEditable) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) release()
@@ -776,6 +780,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     el.addEventListener('keydown', onKey)
     el.addEventListener('focusin', focusIn)
     el.addEventListener('focusout', focusOut)
+    document.addEventListener('focusin', focusElsewhere)
     el.addEventListener(SCROLL_TO_ELEMENT_EVENT, release)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
@@ -786,6 +791,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
       el.removeEventListener('touchstart', onTouchStart); el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('pointerdown', down); el.removeEventListener('keydown', onKey)
       el.removeEventListener('focusin', focusIn); el.removeEventListener('focusout', focusOut)
+      document.removeEventListener('focusin', focusElsewhere)
       hold.pointer = hold.focus = false
       el.removeEventListener(SCROLL_TO_ELEMENT_EVENT, release)
       window.removeEventListener('pointerup', up)
