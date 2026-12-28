@@ -25,7 +25,6 @@ import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writePrivateJson } from './configWrite'
 import { defineMainMessages, mt } from './mainI18n'
-import { relaunchApp } from './relaunch'
 import { createSecretStore, type CryptoProvider, type SecretSlot, type SecretStorageStatus, type SecretStore, type SlotRead } from './secretStore'
 
 export type { SecretStorageStatus, SlotRead } from './secretStore'
@@ -378,7 +377,7 @@ export function registerSecretsIpc(ipc: IpcMain, d: {
   const impl = d.impl ?? defaultImpl
   const confirmReset = d.confirmReset ?? confirmResetNative
   // app.quit 而不是 app.exit:before-quit 里优雅停引擎、落盘电脑历史;relaunch 标记在退出时生效
-  const relaunch = d.relaunch ?? (() => { relaunchApp(); app.quit() })
+  const relaunch = d.relaunch ?? (() => { app.relaunch(); app.quit() })
   const guard = (e: IpcMainInvokeEvent): void => { if (!d.isTrustedSender(e)) throw new Error('forbidden') }
   ipc.handle('secrets:status', async (e) => {
     guard(e)

@@ -115,8 +115,8 @@ it('shows a locked organization Unit as locked and opens its lock window instead
   }
 })
 
-it('says no while the lock is still being checked: nothing switches, nothing opens, nothing is reported', async () => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'local-unit-stay-')))
+it('counts checking the lock as waiting', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'local-unit-wait-')))
   const unitDir = join(dir, 'unit')
   await mkdir(unitDir)
   await mkdir(join(dir, 'ud'))
@@ -128,7 +128,7 @@ it('says no while the lock is still being checked: nothing switches, nothing ope
   await recordOrgMembership({ registryFile, unitId: id, org }, false, Date.now())
   const sender = {}
   const spawnInstance = vi.fn(() => true)
-  const unitSwitch = { switchTo: vi.fn(async (): Promise<SwitchOutcome> => ({ ok: false, reason: 'cancelled' })), cancel: vi.fn(), waiting: vi.fn(() => false) }
+  const unitSwitch = { switchTo: vi.fn(async (): Promise<SwitchOutcome> => ({ ok: true })), waiting: vi.fn(() => false) }
   let checked = (): void => {}
   const host = createLocalUnitsHost({
     registryFile, channel: 'dev', self: null, defaultParent: dir, home: dir, guard: { strict: [], cover: [] },
@@ -140,16 +140,9 @@ it('says no while the lock is still being checked: nothing switches, nothing ope
   try {
     const asked = call('switchTo', id, null)
     expect(call('switchWaiting')).toBe(true)
-    call('cancelSwitch')
-    expect(call('switchWaiting')).toBe(false)
     checked()
-    expect(await asked).toEqual({ ok: false, code: 'cancelled' })
-    expect(unitSwitch.switchTo).not.toHaveBeenCalled()
-    expect(spawnInstance).not.toHaveBeenCalled()
-    expect(unitSwitch.cancel).toHaveBeenCalledTimes(1)
-    // Rejoined, then said no while the other side was getting ready.
-    await recordOrgMembership({ registryFile, unitId: id, org }, true, Date.now() + 1, Date.now() + 1)
-    expect(await call('switchTo', id, null)).toEqual({ ok: false, code: 'cancelled' })
+    expect(await asked).toEqual({ ok: true })
+    expect(call('switchWaiting')).toBe(false)
   } finally {
     host.dispose()
     await rm(dir, { recursive: true, force: true })

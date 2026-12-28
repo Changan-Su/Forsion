@@ -23,8 +23,8 @@ function fakeWindow(over: Record<string, unknown> = {}) {
   }
   return w
 }
-const show = (w: ReturnType<typeof fakeWindow>, state = 'normal', present = () => { w.visible = true }, claim = () => true) =>
-  showAt(w as any, { bounds, state } as any, claim, present)
+const show = (w: ReturnType<typeof fakeWindow>, state = 'normal', present = () => { w.visible = true }) =>
+  showAt(w as any, { bounds, state } as any, present)
 
 beforeEach(() => onPlatform('darwin'))
 afterEach(() => onPlatform(realPlatform))
@@ -65,40 +65,7 @@ describe('淡入', () => {
     const w = fakeWindow()
     const shown = show(w)
     setTimeout(() => { w.gone = true }, 40)
-    await expect(shown).rejects.toThrow('gone')
-  })
-})
-
-describe('接手', () => {
-  /** 最大化、还原、摆位置、露面都记下来;Electron 在 macOS 上最大化会把收着的窗口带出来。 */
-  const traced = (over: Record<string, unknown> = {}) => {
-    const did: string[] = []
-    const w = fakeWindow({
-      isMinimized: () => true, restore: () => { did.push('restore') }, setBounds: () => { did.push('bounds') },
-      maximize: () => { did.push('maximize'); w.max = true; w.visible = true }, unmaximize: () => { did.push('unmaximize'); w.max = false }, ...over,
-    })
-    return { w, did }
-  }
-  it.each(['normal', 'maximized', 'fullscreen'])('对方不等了(%s):窗口一下都不动', async (state) => {
-    const { w, did } = traced()
-    expect(await show(w, state, () => { did.push('present') }, () => false)).toBe(false)
-    expect([did, w.steps, w.visible, w.full]).toEqual([[], [], false, false])
-  })
-  it.each(['normal', 'maximized'])('接手以后当场露面,中间没有等待(%s)', async (state) => {
-    const { w, did } = traced()
-    let later = false
-    let gap: boolean | null = null
-    const shown = show(w, state, () => { did.push('present'); gap = later; w.visible = true }, () => { did.push('claim'); void Promise.resolve().then(() => { later = true }); return true })
-    expect(await shown).toBe(true)
-    expect(did[0]).toBe('claim')
-    expect(did.at(-1)).toBe('present')
-    expect(gap).toBe(false)
-  })
-  it('对方不等了:本来全屏的也不退', async () => {
-    const { w, did } = traced({ isMinimized: () => false })
-    w.full = true
-    expect(await show(w, 'normal', undefined, () => false)).toBe(false)
-    expect([w.full, did]).toEqual([true, []])
+    await expect(shown).rejects.toThrow()
   })
 })
 

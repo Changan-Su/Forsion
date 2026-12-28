@@ -72,7 +72,6 @@ export type OrgLockExit = ReturnType<typeof createOrgLockExit>
 export interface UnitSecondInstance {
   quitArg: string
   backgroundArg: string
-  switchArg: string
   quit(): void
   blocked(): boolean
   forward(): void
@@ -86,5 +85,5 @@ export function unitSecondInstance(argv: string[], d: UnitSecondInstance): void 
   if (argv.includes(d.backgroundArg)) return // 个人那份要它在后台跑:已经在跑了
   if (d.blocked()) return
   d.forward()
-  if (!d.receive() && !argv.includes(d.switchArg)) d.showMain() // 为切换来的:请求已经被取走,或者对方反悔了
+  if (!d.receive()) d.showMain()
 }

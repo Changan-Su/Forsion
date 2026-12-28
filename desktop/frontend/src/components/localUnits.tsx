@@ -34,7 +34,6 @@ registerMessages({
   'unit.org.unreadSome': { zh: '有未读', en: 'Has unread' },
   'unit.org.unreadElsewhere': { zh: '组织里有未读', en: 'Unread in an organization' },
   'unit.org.opening': { zh: '正在打开「{name}」…', en: 'Opening "{name}"…' },
-  'unit.org.stay': { zh: '先不去了', en: 'Stay here' },
   'unit.org.locked': { zh: '已锁', en: 'Locked' },
   'unit.org.noBackground': { zh: '没在后台运行，收不到提醒', en: 'Not running, no alerts' },
   'unit.org.rebuild': { zh: '重新建一份', en: 'Create it again' },
@@ -158,35 +157,29 @@ export function currentUnitLook(): UnitLook | undefined {
 export const localUnitName = (id: string): string =>
   (id === 'default' ? translate('unit.org.personal') : useLocalUnits.getState().snapshot?.units.find((u) => u.id === id)?.name ?? '')
 
-/** 对方还没准备好、正在等的那次切换;UnitOpening 照它画。 */
+/** 要等一会儿的那次切换;UnitOpening 照它画。 */
 export const useUnitOpening = create<{ opening: { id: string; name: string } | null }>(() => ({ opening: null }))
 /** 这么快就换好的什么都不说。 */
 export const UNIT_OPENING_DELAY_MS = 150
-/** 正在进行、还没说「先不去了」的那一次。 */
+/** 正在进行的那一次。 */
 let current: object | null = null
 
-/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了、不去了,或不用说)。 */
+/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了,或不用说)。 */
 export async function switchToUnit(id: string, name: string): Promise<string | null> {
   const mine = {}
   // 上一次还没完又点了一次:主进程会回 busy,提示仍归上一次
   if (!current) current = mine
-  // 对方已经在露面就不说了:它马上盖上来
-  const slow = setTimeout(() => {
-    void window.tangu?.localUnits?.switchWaiting().then((waiting) => { if (waiting && current === mine) useUnitOpening.setState({ opening: { id, name } }) }, () => {})
+  // 对方在跑着的话多半马上就好,主进程说要等才出;所以隔一会儿再问
+  const slow = setInterval(() => {
+    void window.tangu?.localUnits?.switchWaiting().then((waiting) => { if (waiting && current === mine && !useUnitOpening.getState().opening) useUnitOpening.setState({ opening: { id, name } }) }, () => {})
   }, UNIT_OPENING_DELAY_MS)
   try {
     const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
     return r.ok ? null : localUnitErrorText(r.code, r.message) || null
   } finally {
-    clearTimeout(slow)
+    clearInterval(slow)
     if (current === mine) { current = null; useUnitOpening.setState({ opening: null }) }
   }
-}
-/** 先不去了:马上回到原来的界面。 */
-export function stayInUnit(): void {
-  current = null
-  useUnitOpening.setState({ opening: null })
-  void window.tangu?.localUnits?.cancelSwitch().catch(() => {})
 }
 
 /** 「添加到桌面」的图标字形:和面板行同一套取值(emoji / 宿主图标名 / 空 = 文件夹)。 */

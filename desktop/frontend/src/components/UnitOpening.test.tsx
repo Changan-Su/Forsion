@@ -13,7 +13,6 @@ let waiting: boolean
 const api = {
   switchTo: vi.fn(() => new Promise<Result>((r) => { settle.push(r) })),
   switchWaiting: vi.fn(async () => waiting),
-  cancelSwitch: vi.fn(async () => {}),
 }
 const layer = (): HTMLElement | null => document.querySelector('[data-unit-opening]')
 const tick = (ms: number): Promise<void> => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -46,11 +45,14 @@ it('很快就换好:什么都不出', async () => {
   expect(api.switchWaiting).not.toHaveBeenCalled()
 })
 
-it('对方已经在露面:不说正在打开', async () => {
+it('对方多半马上就好:先不说;一直没好再说', async () => {
   waiting = false
   void switchToUnit('a', 'Acme')
-  await tick(1_000)
+  await tick(300)
   expect(layer()).toBeNull()
+  waiting = true
+  await tick(UNIT_OPENING_DELAY_MS)
+  expect(layer()?.textContent).toContain('Acme')
 })
 
 it('没换好:写明正在打开谁,换过去以后立刻收起', async () => {
@@ -72,19 +74,22 @@ it('没切成:收起,原因交给调用方说', async () => {
   expect(await done).toContain('no answer')
 })
 
-it.each(['button', 'Escape'])('先不去了(%s):不等主进程就收起,撤掉请求,不报错', async (how) => {
+it('没有能点的,盖着的时候按键不落到工作区;收起后焦点回到原处', async () => {
+  const input = host.parentElement!.appendChild(document.createElement('input'))
+  const typed = vi.fn()
+  input.addEventListener('keydown', typed)
+  input.focus()
   const done = switchToUnit('a', 'Acme')
   await tick(UNIT_OPENING_DELAY_MS)
-  await act(async () => {
-    if (how === 'button') layer()!.querySelector('button')!.click()
-    else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-  })
-  expect(layer()).toBeNull()
-  expect(api.cancelSwitch).toHaveBeenCalledTimes(1)
-  settle[0]({ ok: false, code: 'cancelled' })
-  await tick(1_000)
-  expect(await done).toBeNull()
-  expect(layer()).toBeNull()
+  expect(layer()!.querySelector('button, a, input')).toBeNull()
+  for (const key of ['Escape', 'Enter', 'x']) input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  expect(typed).not.toHaveBeenCalled()
+  expect(layer()).not.toBeNull()
+  settle[0]({ ok: false, code: 'io', message: 'gone' })
+  await tick(0)
+  expect(await done).toContain('gone')
+  expect(document.activeElement).toBe(input)
+  input.remove()
 })
 
 it('还在等的时候又点了一次:busy 不会收掉第一次的提示', async () => {
@@ -95,15 +100,4 @@ it('还在等的时候又点了一次:busy 不会收掉第一次的提示', asyn
   await second
   await tick(1_000)
   expect(layer()?.textContent).toContain('Acme')
-})
-
-it('先不去了,马上再点另一个:提示是新的那个,旧的那次晚回来也不收它', async () => {
-  void switchToUnit('a', 'Acme')
-  await tick(UNIT_OPENING_DELAY_MS)
-  await act(async () => { layer()!.querySelector('button')!.click() })
-  void switchToUnit('b', 'Beta')
-  await tick(UNIT_OPENING_DELAY_MS)
-  settle[0]({ ok: false, code: 'cancelled' })
-  await tick(0)
-  expect(layer()?.textContent).toContain('Beta')
 })

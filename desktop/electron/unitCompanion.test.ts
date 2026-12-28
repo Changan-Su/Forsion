@@ -23,7 +23,7 @@ function face(visible: boolean) {
   const d = {
     registryFile, post: vi.fn((n: AppNotice) => { posted.push(n); return { close: vi.fn() } }), mainVisible: () => w.visible,
     showMain: vi.fn(() => { w.visible = true }), handOver: vi.fn(), log: () => {},
-    unitSwitch: { handed: () => w.handed, away: () => w.away, arriving: () => false } as unknown as UnitSwitch,
+    unitSwitch: { handed: () => w.handed, away: () => w.away } as unknown as UnitSwitch,
   }
   return { w, d, posted }
 }
@@ -146,23 +146,6 @@ describe('closing and quitting', () => {
     expect(c.closing()).toBe(false)
     c.notify({ title: 't', body: '' })
     expect(f.posted).toHaveLength(1)
-  })
-  it('told to stay hidden without Personal: it quits, unless someone is switching to it again', () => {
-    vi.useFakeTimers()
-    try {
-      const f = face(false)
-      let arriving = true
-      const quit = vi.fn()
-      const unitSwitch = { handed: () => false, away: () => false, arriving: () => arriving } as unknown as UnitSwitch
-      const c = createUnitSideCompanion({ ...f.d, unitSwitch, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit, applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })
-      cleanup.push(() => c.quitting())
-      c.keptHidden()
-      vi.advanceTimersByTime(6_000)
-      expect(quit).not.toHaveBeenCalled()
-      arriving = false
-      vi.advanceTimersByTime(6_000)
-      expect(quit).toHaveBeenCalledTimes(1)
-    } finally { vi.useRealTimers() }
   })
   it('an organization joined while Personal is away is looked up once it is back', async () => {
     checkOrgs.mockClear()

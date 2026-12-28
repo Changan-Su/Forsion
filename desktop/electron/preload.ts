@@ -262,7 +262,6 @@ const api = {
     addExisting: (): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> => ipcRenderer.invoke('localUnits:addExisting'),
     open: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id, look),
     switchTo: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:switchTo', id, look),
-    cancelSwitch: (): Promise<void> => ipcRenderer.invoke('localUnits:cancelSwitch'),
     switchWaiting: (): Promise<boolean> => ipcRenderer.invoke('localUnits:switchWaiting'),
     rebuildOrg: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:rebuildOrg', id),
     onLook: (cb: (look: UnitLook) => void): (() => void) => {

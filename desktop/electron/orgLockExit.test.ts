@@ -97,7 +97,7 @@ describe('started again while it is running', () => {
   const run = (argv: string[], s: ReturnType<typeof setup>) => {
     const seen: string[] = []
     unitSecondInstance(argv, {
-      quitArg: '--quit', backgroundArg: '--background', switchArg: '--switch', quit: () => { seen.push('quit') }, blocked: s.exit.blocked,
+      quitArg: '--quit', backgroundArg: '--background', quit: () => { seen.push('quit') }, blocked: s.exit.blocked,
       forward: () => { seen.push('forward') }, receive: () => { seen.push('receive'); return false }, showMain: () => { seen.push('show') },
     })
     return seen
@@ -124,8 +124,6 @@ describe('started again while it is running', () => {
     expect(run([], s)).toEqual(['forward', 'receive', 'show'])
     expect(run(['--quit'], s)).toEqual(['quit'])
     expect(run(['--background'], s)).toEqual([])
-    // Started to take over a window, but the request is gone (taken already, or withdrawn): no window of its own.
-    expect(run(['--switch'], s)).toEqual(['forward', 'receive'])
     s.setLocked()
     expect(run(['--quit'], s)).toEqual(['quit'])
     expect(run(['--background'], s)).toEqual([])

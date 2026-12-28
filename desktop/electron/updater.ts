@@ -16,7 +16,6 @@
  * 所有状态广播 'updater:status' 给渲染层;dev 未打包态统一 no-op 返回 phase:'unsupported'。
  */
 import { app, BrowserWindow, shell, autoUpdater as nativeUpdater } from 'electron'
-import { relaunchApp } from './relaunch'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import electronUpdater from 'electron-updater'
@@ -1202,7 +1201,7 @@ export function installUpdate(): void {
     const onError = (err: Error): void => {
       nativeUpdater.removeListener('error', onError)
       console.warn('[updater] Squirrel.Mac failed during quitAndInstall, relaunching the current version:', err)
-      relaunchApp()
+      app.relaunch()
       app.exit(0)
     }
     nativeUpdater.on('error', onError)

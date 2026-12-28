@@ -5021,7 +5021,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   position: fixed; inset: 0; z-index: var(--z-palette);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
   background: var(--bg); color: var(--text); font-size: var(--ui-font-body, 13px);
-  -webkit-app-region: no-drag; animation: unit-opening-in var(--duration-fast) var(--ease-calm);
+  outline: none; -webkit-app-region: no-drag; animation: unit-opening-in var(--duration-fast) var(--ease-calm);
 }
 @keyframes unit-opening-in { from { opacity: 0; } }
 .account-pop .ap-unit-newwin:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
