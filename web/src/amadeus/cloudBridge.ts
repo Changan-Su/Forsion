@@ -1032,6 +1032,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     noteSeq(path, r.seq)
     seqFp.set(path, { seq: r.seq, fp: textFingerprint(content) })
     pageCache.delete(path) // 单点咽喉:任何文本写(fm 外科写/画板/trash meta…)后缓存失效;savePage 随手回填
+    if (baseSeq === 0) invalidateTree() // 新文件出现:缓存的树里没有它,紧接着的列表会漏掉刚建的多维表
     return r
   }
 
