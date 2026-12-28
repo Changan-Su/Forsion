@@ -58,6 +58,7 @@ const SOLID_BY_DESIGN: Record<string, { file: string; why: string }> = {
   // 11-08 检修时已有、这轮没审的(保持原样,改到它们时顺手判一下)
   '.chat-pick-held': { file: 'desktop/frontend/src/components/compactChatPicker.css', why: '未审' },
   '.pl-fab': { file: 'desktop/frontend/src/components/phoneList.css', why: '手机列表的悬浮钮,未审' },
+  '.unit-opening': { file: 'desktop/frontend/src/styles/base.css', why: '「正在打开」盖满整扇窗,半透会透出底下点不了的工作区' },
   '.sync-setup-progress': { file: 'desktop/frontend/src/components/syncSetup.css', why: '未审' },
   '.ob-drawer': { file: 'desktop/frontend/src/styles/base.css', why: '未审' },
   '.nc-plate': { file: 'lcl/engine/singleColumn.css', why: '未审' },
