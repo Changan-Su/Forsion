@@ -516,6 +516,7 @@ export class AccountMachine {
       const scan = await live.box.scan({ seconds, fresh, hold: opts.hold });
       if (!('manifest' in scan)) throw new BoxError(this.marked(scan.mark), 'failed');
       const { report } = scan;
+      this.background = scan.background;
       this.still(live);
       const manifest = await this.withEarlier(live, scan.manifest, report);
       await opts.check?.(manifest, report);
@@ -553,7 +554,6 @@ export class AccountMachine {
         this.still(live);
       } else this.remember({ savedAt: started });
       this.report = report;
-      this.background = scan.background;
       if (opts.hold && !scan.stopped) throw new BoxError('Some processes in the sandbox could not be stopped', 'failed');
       // A command that is still running may write after the copying: only a save without one makes everything saved. With
       // `hold` the ones in the background stand still too.
