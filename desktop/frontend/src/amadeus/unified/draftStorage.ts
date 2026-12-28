@@ -18,11 +18,13 @@ const draftBase = (vaultRoot: string | null | undefined, path: string): string =
 const draftKey = (vaultRoot: string | null | undefined, path: string, slot?: string | null): string =>
   draftBase(vaultRoot, path) + (slot ? `\u0000${slot}` : '')
 
-export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null): void {
+/** 只有写入成功才取得这份记录的归属。 */
+export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null): UnsavedDraft | null {
   try {
-    const draft: UnsavedDraft = { text, base: textFingerprint(baseText), at: Date.now() }
+    const draft = { text, base: textFingerprint(baseText), at: Date.now() }
     localStorage.setItem(draftKey(vaultRoot, path, slot), JSON.stringify(draft))
-  } catch { /* 无痕 / 配额满 / 缩略图宿主:本机草稿只是兜底,拿不到不影响正常保存 */ }
+    return draft
+  } catch { return null }
 }
 
 function parseDraft(raw: string | null, slot: string | null): UnsavedDraft | null {
@@ -31,12 +33,17 @@ function parseDraft(raw: string | null, slot: string | null): UnsavedDraft | nul
   return typeof d.text === 'string' && typeof d.base === 'string' ? { text: d.text, base: d.base, at: Number(d.at) || 0, slot } : null
 }
 
-/** stashDraft 写的那一格此刻存着的正文:空格 = null;读不出 / 解析不了 = undefined(「不知道」,调用方别当空处理)。
+function matchesDraft(raw: string, { text, base, at }: UnsavedDraft): boolean {
+  return raw === JSON.stringify({ text, base, at })
+}
+
+/** stashDraft 写的那一格此刻存着的正文:空格 = null;读不出、解析不了或与指定记录不符 = undefined(调用方别当空处理)。
  *  只看这一格:stashDraft 从不写老版本 Windows 的 legacy 键,会被它盖掉的只有这一个。 */
-export function peekDraftText(vaultRoot: string | null | undefined, path: string, slot?: string | null): string | null | undefined {
+export function peekDraftText(vaultRoot: string | null | undefined, path: string, slot?: string | null, expected?: UnsavedDraft | null): string | null | undefined {
   try {
     const raw = localStorage.getItem(draftKey(vaultRoot, path, slot))
     if (raw == null) return null
+    if (expected !== undefined) return expected && matchesDraft(raw, expected) ? expected.text : undefined
     return parseDraft(raw, slot ?? null)?.text
   } catch {
     return undefined
@@ -91,9 +98,17 @@ function readDraftAt(vaultRoot: string | null | undefined, path: string, slot: s
   }
 }
 
-/** 删草稿(slot 那一格)。给了 `onlyIfText` 时只在存着的正是这份内容时才删 —— 别把上一次会话留下、用户还没决定的那份顺手删了。 */
-export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string, slot?: string | null): void {
+/** 完整记录只核对本槽。确认已删除或已替换才返回 true，失败时调用方保留原记录供下次核对。 */
+export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string | UnsavedDraft, slot?: string | null): boolean {
   try {
+    if (typeof onlyIfText === 'object') {
+      const key = draftKey(vaultRoot, path, slot)
+      const raw = localStorage.getItem(key)
+      if (raw == null) return true
+      if (!matchesDraft(raw, onlyIfText)) return parseDraft(raw, slot ?? null) != null
+      localStorage.removeItem(key)
+      return true
+    }
     // 老版本 Windows 那种写法的键也删:readDraft 读到时挪不动(配额满)就还在那里。
     for (const p of [path, legacyWinRel(path, vaultRoot)]) {
       if (!p) continue
@@ -104,7 +119,8 @@ export function clearDraft(vaultRoot: string | null | undefined, path: string, o
       }
       localStorage.removeItem(key)
     }
-  } catch { /* 同 stashDraft */ }
+    return true
+  } catch { return false }
 }
 
 /** Copy matching paths and slots, preserving the source as a recovery copy. */
