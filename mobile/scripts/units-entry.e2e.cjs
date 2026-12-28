@@ -93,7 +93,7 @@ async function main() {
     await page.waitForTimeout(4000)
 
     // ① 开左抽屉 → 底部常驻行必须有入口,且排在设置钮**前面**(=左边;同 flex 行 DOM 序即视觉序)
-    await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+    await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
     await page.waitForTimeout(600)
     const foot = await page.evaluate((labels) => {
       const row = document.querySelector('.mb-drawer--left.open .mb-foot-row')
