@@ -136,11 +136,11 @@ No `plugin_sandbox` (mobile, web, cloud sessions, older desktop builds)? Fall ba
 2. **注入模型的文本一律英文**:工具 `description`、参数说明、promptSection —— 给模型读的全英文;用户可见字段用 `name`/`nameEn`、`description`/`descriptionEn` 双语镜像。
 3. **Stable English IDs**: external plugin manifest IDs must match `^[a-z0-9][a-z0-9-]{0,63}$` (lowercase ASCII letters, digits and hyphens, 1–64 characters). Use an English name for new IDs; keep existing published IDs stable. Localized `name` / `nameEn` are display labels, never storage identities. Namespace command/slash/tool IDs because they share global registries; a theme ID is its `data-theme` value. Store installs use the host's immutable `market-<UUID>` effective ID; do not replace it with the manifest ID or rename historical install-folder aliases.
 4. **交付=能跑+能回归**:非平凡逻辑留一个 `check.mjs`(`node check.mjs` 一条命令),范式见 `forsion-plugin-mindmap` / activitywatch 的 check 模式。**Validation errors name the field**: when a tool's arguments or a document your code saves fail validation, put the field path and what is wrong into the tool result (`data.example: missing "zh"`), not one generic line like "does not match the schema"; the model can only fix what the error shows it. Keep one negative case in `check.mjs`: break one field on purpose and assert the error names that field.
-5. **动作性能力住引擎侧,渲染端命令只做导航**(2026-08-24 拍板):注册任何入口前先问一句——这是**导航**(开视图/切面板)还是**动作**(带参数、可 headless 完成的活,比如「分析这条链接」)?动作**不要**做成命令面板命令:`Command.run(): void` 类型上就没有参数位,而且命令表活在渲染进程,聊天 agent 与自动化都够不着。正确做法=把能力做成捆绑包的**引擎侧资产**,零通道基建。**先选对形态**:靠引擎已有工具就能复现的动作 → 包根 `skills/<slug>/SKILL.md`(**全局技能,默认选它**,进所有 agent 的技能目录,`use_skill` 直接用);要专属人设 / 独立上下文预算 / 稳定的自动化入口 → 才建 `agents/<slug>/` 具名 agent(+ 它自己的 `skills/`),聊天 agent 经 `delegate(agentSlug)`、自动化经 `agent_run` 调用(⚠️`agent_run` **必须指名 agentSlug**,只发全局技能的 bundle 靠被指名的那个 agent 身上带着这份技能来够到)。需要桌面主进程能力时引擎侧已有桥工具(如 `transcribe_audio` 语音转写)。范式=青鸟收藏夹:工作台 UI 归渲染端插件,分析管线归 bundle 内嵌的 `bluebird` agent+技能,两个入口(人点工作台 / agent 委派)共用同一条引擎管线。
+5. **动作性能力住引擎侧,渲染端命令只做导航**:注册任何入口前先问一句——这是**导航**(开视图/切面板)还是**动作**(带参数、可 headless 完成的活,比如「分析这条链接」)?动作**不要**做成命令面板命令:`Command.run(): void` 类型上就没有参数位,而且命令表活在渲染进程,聊天 agent 与自动化都够不着。正确做法=把能力做成捆绑包的**引擎侧资产**。**先选对形态**:靠引擎已有工具就能复现的动作 → 包根 `skills/<slug>/SKILL.md`(**全局技能,默认选它**,进所有 agent 的技能目录,`use_skill` 直接用);要专属人设 / 独立上下文预算 / 稳定的自动化入口 → 才建 `agents/<slug>/` 具名 agent(+ 它自己的 `skills/`),聊天 agent 经 `delegate(agentSlug)`、自动化经 `agent_run` 调用(⚠️`agent_run` **必须指名 agentSlug**,只发全局技能的 bundle 靠被指名的那个 agent 身上带着这份技能来够到)。需要桌面主进程能力时引擎侧已有桥工具(如 `transcribe_audio` 语音转写)。范式=青鸟收藏夹:工作台 UI 归渲染端插件,分析管线归 bundle 内嵌的 `bluebird` agent+技能,两个入口(人点工作台 / agent 委派)共用同一条引擎管线。
 
 ## Desktop plugin UI: use the host's parts (2026-10-29+)
 
-A view that draws its own dropdowns, menus, dialogs or tab bars looks foreign in Forsion and stops following the user's theme, language, UI zoom and every later host fix. The host draws these for you: reach for a part first, and hand-draw only what no part covers (your content itself: rows, cards, charts, canvases).
+A view that draws its own dropdowns, menus, dialogs or tab bars looks foreign in Forsion and stops following the user's theme, language, UI zoom and every later host fix. The host draws these for you: hand-draw only what no part covers (your content: rows, cards, charts, canvases).
 
 | You need | Use | Not |
 |---|---|---|
@@ -152,20 +152,20 @@ A view that draws its own dropdowns, menus, dialogs or tab bars looks foreign in
 | Confirm / ask for a name / a small form | `ctx.ui.confirm({ title, danger })`; `ctx.ui.openDialog({ title, mount, actions })` with your input in `mount` | `window.prompt` (does nothing in the desktop app), `window.confirm`, `<dialog>`, a modal div |
 | A panel anchored to a button | `ctx.ui.popover(anchor, { mount })` | `position: fixed` and your own math |
 | Nothing yet | `ctx.ui.mountEmptyState(el, { icon, title, line, action })`; a list source's `empty` | a centered line of text |
-| Chats, people and their cards | `ctx.ui.mountMessageList`, `mountConversationList`, `mountContactBar`, `mountContactHero`, `openProfileCard` | your own bubbles, avatars and chat rows |
+| Chats, profile cards | `ctx.ui.mountMessageList`, `openProfileCard` (host-ui-mounts.md, Chat parts) | your own bubbles |
 | A sidebar list | `ctx.registerListSource` (references/list-sources.md) | a list view in the left pane |
 | Buttons and icons | classes `.btn` `.btn.primary` `.btn.ghost` `.btn.danger` `.btn.sm`; `ctx.ui.icon(name, { size })` | hand-styled `<button>`, pasted SVGs |
 | CSS and labels | `ctx.addStyle(css)` with public tokens only (样式契约, next); labels as `{ zh, en }` or `ctx.i18n.define` | `<style>` in `document.head`; strings frozen at registration |
 | Your plugin's settings page | `ctx.registerSettingsPage({ title, mount(page) { page.update({ groups }) } })` (2026-11-18+; older hosts: `registerSettingsView` + `ctx.ui.mountSettingsPage`) | a settings page drawn with copied `.settings-*` CSS |
 | Settings, chat box, Markdown editor, table, board | `ctx.registerSetting` / `ctx.ui.mountSettingsPage`, `mountChatBox`, `mountMarkdownEditor`, `ctx.table.mount`, `ctx.ui.mountBoard` | your own copy |
 
-Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts.md), section "Host parts" and the one for each mount. The bundle template's counter view (`samples/forsion-sample-bundle/main.js`) uses the parts; copy from it.
+Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts.md), section "Host parts" and the one for each mount. Copy from the bundle template's counter view (`samples/forsion-sample-bundle/main.js`).
 
-**Check it.** `node tools/check-plugin.mjs <plugin folder> --style` lists, under "UI parts", what the plugin still draws itself where a part exists, and `plugin_sandbox` adds the same list to every status it returns. It reports, never blocks: fix what you can and keep the rest only on purpose. A plugin whose UI is a web page in an iframe is still allowed (host tokens and theme don't reach it); mark that page's CSS lines `/* forsion-style: off */`.
+**Check it.** `node tools/check-plugin.mjs <plugin folder> --style` lists, under "UI parts", what the plugin still draws itself where a part exists, and `plugin_sandbox` adds the same list to every status it returns. It never blocks: fix what you can. A plugin whose UI is a web page in an iframe is still allowed (host tokens and theme don't reach it); mark that page's CSS lines `/* forsion-style: off */`.
 
 ### Motion: required in every view you draw (2026-12-24+)
 
-People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view.
+Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view.
 
 - **Moves**: a new page or question, a list that arrives after an action, a result (right / wrong / done), one thing changing place, progress, late images or content, playing / processing. **Stays still**: what is there when the view opens, is restored or scrolls in; the view root.
 - **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui?.slideFrom?.` (changed place), `ctx.ui` parts. Own keyframes only for the rest: host tokens, at most 250ms with delays, never blocking input, no motion setting.
