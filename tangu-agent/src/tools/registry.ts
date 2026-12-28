@@ -107,6 +107,8 @@ import { toolWait } from './toolWait.js';
 import { withWriteLock } from './writeLock.js';
 import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
+import { makeAskModel } from '../services/toolModel.js';
+import { bindLiveInput } from '../services/liveInput.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 import { WEB_SOURCE_TOOLS } from './webSources.js';
 import { usableToolDefinition } from './toolDefinitionValidation.js';
@@ -311,6 +313,7 @@ interface ToolBinding {
   /** 自动化授权只认与执行函数同一次解析得到的声明。 */
   automation?: { provider: ToolProvider; capabilities?: ToolDef['capabilities'] };
   guarded: boolean;
+  directVoice?: boolean;
 }
 export interface ToolStep {
   definitions: Tool[];
@@ -330,7 +333,8 @@ const bindingSignature = (definition: Tool, tool?: ToolDef) =>
 export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, ToolBinding>): Tool[] {
   const hasSkills = !!(ctx.enabledSkillIds && ctx.enabledSkillIds.length);
   const sources = bindings && new Map<string, ToolProvider>();
-  const tools = resolveTools(currentProfile(ctx), ctx, undefined, undefined, sources);
+  const owners = bindings && new Map<string, ToolPluginOwner>();
+  const tools = resolveTools(currentProfile(ctx), ctx, undefined, owners, sources);
   // deferred 按需装载(P0-2,借 pi deferred-tools):defer 标记的工具默认不进 defs(系统提示只留
   // 目录一行),load_tools 解锁后**追加在内置 defs 末尾**——immediate 前缀字节不动,缓存只在解锁
   // 那一刻断一次。系统驱动的 run(Muse/自动化)全量可见不吃这套;无 unlockTools 回调的调用方
@@ -406,7 +410,12 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     const source = provider ?? ctx.customTools?.get(name) ?? ctx.mcpTools?.get(name);
     if (!source) continue;
     const caps = mergeCapabilities(name, tool);
+    const owner = owners?.get(name);
+    const directVoice = name === 'live_session' && owner?.registered && !owner.addon && owner.ownerPlugin === 'computer-use'
+      && tool?.mode === 'host' && isComputerUseTool(tool) && caps.directVoice === true && caps.liveInput === true
+      && caps.hostModel === true && caps.approval === 'command' && caps.sideEffect === 'system' && caps.parallel === false;
     bindings.set(name, {
+      ...(directVoice && { directVoice }),
       source, signature: bindingSignature(definition, tool), execute: tool?.execute,
       ...(ctx.automationOrigin && provider && { automation: { provider, capabilities: tool?.capabilities } }),
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
@@ -632,6 +641,10 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
 
   // A nested invocation cannot inherit another call's reporter.
   if (ctx.reportComputerUseOutcome) ctx = { ...ctx, reportComputerUseOutcome: undefined };
+  const toolModel = ctx.toolModel;
+  if (toolModel || ctx.askModel) ctx = { ...ctx, toolModel: undefined, askModel: undefined };
+  const liveRun = ctx.liveInputRun;
+  if (liveRun || ctx.liveInput || ctx.say) ctx = { ...ctx, liveInputRun: undefined, liveInput: undefined, say: undefined };
   const trackOrigin = name === 'act_ui';
   const owners = trackOrigin ? new Map<string, ToolPluginOwner>() : undefined;
   const origins = trackOrigin ? new Map<string, 'plugin' | 'core'>() : undefined;
@@ -662,6 +675,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
     const timed = toolWait(ctx, caps);
+    const ended = new AbortController();
+    const callSignal = timed.scopedCtx.signal ? AbortSignal.any([timed.scopedCtx.signal, ended.signal]) : ended.signal;
+    const live = liveRun && caps.liveInput === true ? bindLiveInput(liveRun, call.id, callSignal, ctx.userTurnSignal, typeof caps.persistPlaceholder === 'string') : undefined;
+    const withSpeech = (result: string) => {
+      const suffix = live?.suffix();
+      return suffix ? { result: result + suffix, speechLength: suffix.length } : { result };
+    };
     // 客户端原生动作按工具收窄:没声明 clientCapability 的工具拿不到 requestClientAction,声明了的只能发自己的 ns
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
@@ -674,6 +694,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
+      ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, callSignal, live?.modelTurn) } : {}),
+      ...(live && { liveInput: live.liveInput, say: live.say, userTurnSignal: live.userTurnSignal }),
       ...(name === 'multi_edit' && args.note_revision != null ? {
         onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
       } : {}),
@@ -739,7 +761,10 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             if (block) throw new BeforeToolStart(block);
             reportOpen = true;
             try { return String(await (binding?.execute ?? impl.execute)(args, scopedCtx)); }
-            finally { reportOpen = false; }
+            finally {
+              reportOpen = false;
+              if (live) ended.abort(new Error('The tool call has ended.'));
+            }
           };
           const out = changesWork ? await ctx.amadeusWork!.track(execute,
             name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
@@ -774,18 +799,21 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         : shellRunning ? { shellRunning: true as const }
         : !isError && webSources?.length ? { sources: webSources }
         : !isError && tableResult ? tableResult : undefined;
-      return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
+      return { toolCallId: call.id, name, ...withSpeech(text), isError, ...executionMetadata(metadata) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
       if (timed.detached()) ctx.signal?.throwIfAborted();
       if (e instanceof BeforeToolStart) return notStarted(e.reason);
       if (scopedCtx.signal?.aborted && !ctx.signal?.aborted) {
-        return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true, ...executionMetadata() };
+        return { toolCallId: call.id, name, ...withSpeech(`Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`), isError: true, ...executionMetadata() };
       }
       if (isComputerUseTool(impl) && e?.code === 'computer_use_recovery_exhausted') {
-        return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
+        return { toolCallId: call.id, name, ...withSpeech(`Error: ${e.message}`), isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
       }
-      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...executionMetadata() };
+      return { toolCallId: call.id, name, ...withSpeech(`Error: ${e?.message || e}`), isError: true, ...executionMetadata() };
+    } finally {
+      ended.abort(new Error('The tool call has ended.'));
+      if (live) await live.settle();
     }
   }
 

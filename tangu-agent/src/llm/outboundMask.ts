@@ -523,17 +523,25 @@ export function createToolCallDeltaRestorer(
     return { args: full, argsLen: full.length, argsDelta };
   };
 }
-export function createStreamRestorer(map: Map<string, string>) {
+export function createStreamRestorer(map: Map<string, string>, emit?: StreamOpts['onToken']) {
   let buf = '';
+  const restore = (raw: string): string => {
+    const display = restoreText(raw, map);
+    if (display && emit) {
+      if (raw === display) emit(display);
+      else emit(display, raw);
+    }
+    return display;
+  };
   return {
     push(delta: string): string {
       buf += delta;
       const cut = holdFrom(buf);
       const ready = buf.slice(0, cut);
       buf = buf.slice(cut);
-      return restoreText(ready, map);
+      return restore(ready);
     },
-    flush(): string { const r = restoreText(buf, map); buf = ''; return r; },
+    flush(): string { const r = restore(buf); buf = ''; return r; },
   };
 }
 
@@ -596,25 +604,27 @@ export function withOutboundMasking(llm: LlmBrain, settings: () => MaskSettings 
       // 保留原 payload 的引用:multiBrain 的 TANGU_LLM_DEBUG 按 payload 对象挂标签
       Object.defineProperty(masked.payload, MASKED_FROM, { value: opts.payload, enumerable: false });
       const map = masked.map;
-      const text = createStreamRestorer(map);
+      const text = createStreamRestorer(map, opts.onToken);
       const think = createStreamRestorer(map);
       const restoreToolArgs = createToolCallDeltaRestorer(map);
       const res = await llm.streamProviderCompletion({
         ...opts,
         payload: masked.payload,
-        onToken: opts.onToken && ((d) => { const r = text.push(d); if (r) opts.onToken!(r); }),
+        onToken: opts.onToken && ((d) => { text.push(d); }),
+        onTextPart: opts.onTextPart && (() => { text.flush(); opts.onTextPart!(); }),
         onReasoning: opts.onReasoning && ((d) => { const r = think.push(d); if (r) opts.onReasoning!(r); }),
         onToolCallDelta: opts.onToolCallDelta && ((info) => {
           opts.onToolCallDelta!({ ...info, ...restoreToolArgs(info) });
         }),
       });
-      const tail = text.flush();
-      if (tail) opts.onToken?.(tail);
+      text.flush();
       const tTail = think.flush();
       if (tTail) opts.onReasoning?.(tTail);
+      const content = restoreText(res.content, map);
       return {
         ...res,
-        content: restoreText(res.content, map),
+        content,
+        ...(content !== res.content && { restoredText: true as const }),
         reasoning: restoreText(res.reasoning, map),
         toolCalls: res.toolCalls.map((tc) => restoreToolCall(tc, map)),
       };

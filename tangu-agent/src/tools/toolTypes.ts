@@ -29,7 +29,7 @@ export interface ToolContext {
   appId: string;
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Revoked immediately on incoming user input, including during a running tool call. */
+  /** User input revokes this signal except for the tool taking the input through its open reader. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
@@ -278,6 +278,14 @@ export interface ToolContext {
    *    手机那边却可能在稍后照样执行(模型以为失败、实际做了)。
    */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
+  /** 借用当前对话的模型的 run 级原件。只有 executeTool 读它,工具一律看不到(交给工具的是下面的 askModel)。 */
+  toolModel?: import('../services/toolModel.js').ToolModelRun;
+  /** 用当前对话的模型做一次补全,边写边收。只给声明了 capabilities.hostModel 的工具,每次调用一份。 */
+  askModel?: import('../services/toolModel.js').AskModel;
+  /** Internal run handle. Only the executor binds it to a call. */
+  liveInputRun?: import('../services/liveInput.js').LiveInputRun;
+  liveInput?: import('../services/liveInput.js').LiveInput;
+  say?: (text: string) => void;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
   /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
@@ -355,6 +363,8 @@ export interface ToolResult {
   toolCallId: string;
   name: string;
   result: string;
+  /** Keep the bounded speech suffix intact when the main output needs a preview. */
+  speechLength?: number;
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
@@ -386,6 +396,12 @@ export interface ToolCapabilities {
   /** 正向声明:允许作为自动化 tool_call 动作(不经 LLM 定参直执行)。缺省 false——
    *  插件工具不声明就不进动作目录(declaredAutomationSafe;内置另有 curated 白名单)。 */
   automationSafe?: boolean;
+  /** 本工具要用当前对话的模型(ctx.askModel)。费用算在这次对话里,图片会发给这个模型。 */
+  hostModel?: boolean;
+  /** Receive text and publish short replies during execution. */
+  liveInput?: boolean;
+  /** Accept an explicit spoken app request as the first live_session call. Normal approval still applies. */
+  directVoice?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 结果不落库:本轮模型拿到全文(tool 消息),而 chat_messages.tool_results / agent_steps.tool_results /
