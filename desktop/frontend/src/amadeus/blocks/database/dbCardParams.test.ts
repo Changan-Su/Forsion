@@ -66,7 +66,13 @@ describe('没存的视图', () => {
     expect(sameView(bar, [{ ...bar, id: 'donut', chartKind: 'donut' }])).toBeUndefined()
     expect(sameView(bar, [{ ...bar, id: 'b', chartKind: 'bar' }])?.id).toBe('b')
   })
-  it('表单不出页签', () => expect(cardViews(db.views!).map((v) => v.id)).toEqual(['v1']))
+  it('表单出页签,组合视图不出', () => expect(cardViews([...db.views!, { id: 'c', name: '合', type: 'combined' }]).map((v) => v.id)).toEqual(['v1', 'f']))
+  it('没存的条件不会认成表单,没指定视图的查询停在表格', () => {
+    for (const as of [undefined, 'table', 'chart', 'line', 'calendar', 'board'] as const) expect(sameView(draftViewOf(as ? { as } : {}, '名'), db.views!)?.type).not.toBe('form')
+    expect(sameView(draftViewOf({}, '名'), db.views!)?.id).toBe('v1')
+    expect(sameView(draftViewOf({}, '名'), [db.views![1]])).toBeUndefined()
+  })
+  it('问卷不受视图里留着的条件影响:那一列没了也照样画', () => expect(staleCondition({ id: 'f', name: '填', type: 'form', filters: [{ colId: 'gone', op: 'eq', value: 'x' }] }, db, kindOf)).toBeNull())
   it('列没了、或条件不适合这一列:先拦下,不当成没有条件', () => {
     const v = (f: DbView['filters']): DbView => ({ id: 'x', name: 'x', type: 'table', filters: f })
     expect(staleCondition(v([{ colId: 'no', op: 'eq', value: 1 }]), db, kindOf)).toEqual({ kind: 'column' })

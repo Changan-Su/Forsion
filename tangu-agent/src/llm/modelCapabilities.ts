@@ -359,6 +359,7 @@ const CLAUDE_ALWAYS_ON_CAP: Omit<ModelCapability, 'rule'> = { ...CLAUDE_ADAPTIVE
 const GPT6_ASTRA = /^gpt-6(?:\.3)?-astra$/i;
 // 6.2 Sol / Astra 同表(11-17 后端 400 原文:二者都只认 low/medium/high/xhigh/max,none 与 minimal 均拒;官方模型页也写明拒 none)。
 const GPT61_SOL = /^gpt-6\.(1-sol|2-(sol|astra))$/i;
+const GPT56_UP = /^gpt-5\.[6-9](?!\d)/i; // 5.6–5.9,带后缀的也算;5.60 不算
 const GPT6_SOL_LUNA = /^gpt-6(-(sol|luna)|\.1-terra)$/i; // 含 6.1 Terra:档位与 Sol/Luna 同,不随 6.1 Sol
 
 // 官方迁移指南要求带工具时走 Responses,并移除 temperature/top_p/top_logprobs。
@@ -430,6 +431,15 @@ const RULES: Rule[] = [
     cap: GPT6_CAP,
   },
   {
+    // 只认 Codex 订阅的端点:这个后端对 gpt-5.6-luna 发 minimal 回 400,合法值 = none/low/medium/high/xhigh/max。
+    // 光凭 openai-responses 协议不算:导入的 API key 和中转也是这个协议,认不认 minimal 各家自己定。
+    id: 'codex-gpt56',
+    host: /(^|\.)chatgpt\.com$/,
+    urlPath: /^\/backend-api\/codex(?:\/|$)/,
+    model: GPT56_UP,
+    cap: GPT6_CAP,
+  },
+  {
     // Codex 订阅(ChatGPT 额度)走 chatgpt.com/backend-api/codex/responses,支持完整 effort 档。
     // 此前 tuneOpenAiDirectPayload 见到 PROTOCOL_MARK 直接 return,导致订阅路径**永远拿不到档位**。
     id: 'codex-subscription',
@@ -495,7 +505,7 @@ const RULES: Rule[] = [
     // 刻意只认 5.6-5.9:GPT-6 各支的档位差异由上面的专用规则处理。
     id: 'openai-gpt5-latest',
     host: /(^|\.)api\.openai\.com$/,
-    model: /^gpt-5\.[6-9]/i,
+    model: GPT56_UP,
     cap: {
       format: 'openai-effort', levels: EFFORT_FULL_MAX, maxTokensField: 'max_completion_tokens',
       dropTemperature: true, viaResponses: true,

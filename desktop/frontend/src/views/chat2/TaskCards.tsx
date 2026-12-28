@@ -1,7 +1,8 @@
 /** 任务卡(```forsion-task)的渲染 + 落点按钮 —— 聊天(EditorialMessage)与收件箱(InboxBody)共用这一份。
  *  卡片本身什么也不做,点了才经 onTask 发消息 / 建 Muse 日程;做成了定格成「已…」(失败保留按钮)。
  *  任务书默认折叠但**必须可展开**:点下去发出的是任务书而不是标题,不能让用户看不见自己在同意什么。 */
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { Activity, ArrowDown, Calendar, Check, ClipboardList, ChevronDown, ChevronRight, Clock, FileText, Globe, MessageCircle, Quote, X, Zap } from 'lucide-react'
 import { registerMessages, useI18n } from '../../i18n'
@@ -10,14 +11,34 @@ import { getMuseTodo } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
 import type { MuseTodoEvidence, MuseTodoEvidenceKind, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { splitSuggestions, type TaskCard } from './suggest'
-import { ChildSessionsBlock, ModelChip } from './ChildSessions'
+import { ChildSessionsBlock } from './ChildSessions'
+import { baseOf, childThinkingOn, settleTaskModel, useTaskModel, type TaskModel } from './taskModel'
+import { ModelPill, modelNameById, useModelLockText } from '../../components/ModelPill'
+import { groupPickerModels, useModelPickerPreferences } from '../../modelPickerPreferences'
+import { selectableChatModels } from '../chatModelCatalog'
 import { CardTop, ChoiceDeck, ChoiceRows, type Choice } from '../../components/ChoiceRows'
 import { markTaskHandled, refreshCardMarks, taskDoneKey, taskHandled, useTaskHandledVersion, TASK_CARD_TTL_MS, type TaskLanding } from './pendingTasks'
 import './chat2.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
-  'chat.task.child': { zh: '开个子会话', en: 'Start child session' },
+  'chat.task.start': { zh: '开始', en: 'Start' },
+  'chat.task.startTip': { zh: '开个子会话做，做完把结果送回这里', en: 'Runs in a child session and brings the result back here' },
+  'chat.task.newTip': { zh: '在新会话里做', en: 'Runs in a new session' },
+  'chat.task.hereTip': { zh: '在这里做，用当前会话的模型 {model}', en: 'Do it here with this chat’s model, {model}' },
+  'chat.task.museShort': { zh: '交给 Muse', en: 'Hand to Muse' },
+  'chat.task.brief': { zh: '任务书', en: 'Brief' },
+  'chat.task.pillTitle': { zh: '新开会话时用的模型', en: 'Model for the new session' },
+  'chat.task.pinCard': { zh: 'Tangu 选的', en: 'Picked by Tangu' },
+  'chat.task.pinSession': { zh: '跟当前会话', en: 'Same as this chat' },
+  'chat.task.pinDefault': { zh: '默认模型', en: 'Default model' },
+  'chat.task.modelUnknown': { zh: 'Tangu 写的「{name}」没有对应的模型，已改用{fallback}。', en: 'No model matches “{name}”, which Tangu picked. Using {fallback} instead.' },
+  'chat.task.modelAmbiguous': { zh: 'Tangu 写的「{name}」对得上好几个模型（{list}），已改用{fallback}。', en: '“{name}”, which Tangu picked, matches several models ({list}). Using {fallback} instead.' },
+  'chat.task.modelUnchecked': { zh: '没能确认 Tangu 写的「{name}」是哪个模型，已改用{fallback}。', en: 'Couldn’t check which model “{name}”, picked by Tangu, refers to. Using {fallback} instead.' },
+  'chat.task.fallbackSession': { zh: '当前会话的模型', en: 'this chat’s model' },
+  'chat.task.fallbackDefault': { zh: '默认模型', en: 'the default model' },
+  'chat.task.modelChanged': { zh: '还没开始：{why}确认后再点一次。', en: 'Not started yet. {why} Click again to confirm.' },
+  'chat.task.modelSwapped': { zh: '没能用上 {want}，这次用的是 {got}', en: 'Couldn’t use {want}. This run uses {got}' },
   'chat.task.askNew': { zh: '新会话', en: 'New session' },
   'chat.task.askTag': { zh: '等你选', en: 'Your call' },
   'chat.task.askNote': { zh: '你选之前什么都不会开始。', en: 'Nothing starts until you choose.' },
@@ -40,8 +61,9 @@ export { TASK_CARD_TTL_MS, type TaskLanding }
 
 /** 已处理的任务卡记在 pendingTasks(落 localStorage,按会话 + 内容哈希):切走再切回、重启之后,卡片都不能又长出按钮 ——
  *  那是第二次建同一条日程的入口。从卡开出的子会话也记在那里:卡原地变成子会话行。
- *  进行中的卡(模块级):同一会话分屏 / 新标签挂了两份视图(或卡片堆里一张、流里一张)时,一处点了另一处也必须拒绝 —— busy 是组件私有状态挡不住(Codex 09-11 P1)。 */
-const inFlightTaskCards = new Set<string>()
+ *  进行中的卡(模块级):同一会话分屏 / 新标签挂了两份视图(或卡片堆里一张、流里一张)时,一处点了另一处也必须拒绝,药丸也一起锁住 —— busy 是组件私有状态挡不住。 */
+const useTaskInFlight = create<Record<string, true | undefined>>(() => ({}))
+const setInFlight = (key: string, on: boolean): void => useTaskInFlight.setState({ [key]: on || undefined })
 function hashStr(s: string): string {
   let h = 5381
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
@@ -50,6 +72,8 @@ function hashStr(s: string): string {
 export function taskCardKey(ownerId: string, index: number, c: TaskCard): string {
   return `${ownerId}:${index}:${hashStr(`${c.title}|${c.prompt}`)}`
 }
+/** 用户在药丸上改过什么按这个键记:标题和任务书相同、只有模型 / 思考档不同的两张卡各记各的。 */
+export const taskPickKey = (ownerId: string, index: number, c: TaskCard): string => `${taskCardKey(ownerId, index, c)}|${c.model || ''}|${c.thinking || ''}`
 
 /** 一条消息里的撤回标记(`withdraw: <id>`):按消息对象缓存 —— 消息不可变,没变的消息不重扫;流式中的那条不算(还没写完)。 */
 const withdrawCache = new WeakMap<UiMessage, string[]>()
@@ -62,6 +86,8 @@ function withdrawalsOf(m: UiMessage): string[] {
   }
   return hit
 }
+const withdrawnIn = (sessionId: string | undefined, id: string | undefined): boolean =>
+  !!sessionId && !!id && (useApp.getState().messagesBySession[sessionId] || []).some((m) => withdrawalsOf(m).some((x) => x.startsWith(`${id}\u0000`)))
 /** 同会话里被撤回的卡:id → 理由。选择器回一个串(没变就不重渲染)。 */
 function useWithdrawn(sessionId?: string): Map<string, string> {
   const sig = useApp((s) => (sessionId ? (s.messagesBySession[sessionId] || []).flatMap(withdrawalsOf).join('\u0001') : ''))
@@ -197,6 +223,53 @@ export function taskCardWhy(c: TaskCard, createdAt: number | undefined, t: (k: s
   return c.ask ? t('chat.task.askTag') : createdAt ? t('chat.task.valid') : ''
 }
 
+/** 焦点停在药丸 / 「任务书」/ ✕ 上时,数字键和 Esc 照样归那排按钮(用键盘选完模型,焦点会回到药丸上)。菜单开着、在输入框里不管。 */
+function toChoices(e: React.KeyboardEvent<HTMLElement>): void {
+  const from = e.target as HTMLElement
+  if (!/^([1-9]|Escape)$/.test(e.key) || e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.nativeEvent.isComposing) return
+  if (from.closest('.cr') || !from.matches('.t2-taskcard-toggle, [data-task-landing], .model-pill-btn[aria-expanded="false"]')) return
+  const cr = e.currentTarget.querySelector<HTMLElement>('.cr')
+  if (!cr) return
+  e.preventDefault()
+  cr.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true, cancelable: true }))
+}
+
+/** 卡上那颗药丸为什么没写 AI 点名的那个模型。没有问题 = 空串。 */
+function modelProblemText(m: Pick<TaskModel, 'problem'>, name: string | undefined, candidates: string[] | undefined, hasSession: boolean, t: (k: string, v?: Record<string, unknown>) => string): string {
+  if (!m.problem || !name) return ''
+  const fallback = t(hasSession ? 'chat.task.fallbackSession' : 'chat.task.fallbackDefault')
+  return m.problem === 'ambiguous' ? t('chat.task.modelAmbiguous', { name, fallback, list: (candidates || []).join(' / ') })
+    : t(m.problem === 'unknown' ? 'chat.task.modelUnknown' : 'chat.task.modelUnchecked', { name, fallback })
+}
+
+/** 底行左边那颗模型药丸:和输入框同一个控件、同一份菜单,只管「开始 / 新会话」。改的只算这一张卡(taskModel.ts)。 */
+function TaskModelPill({ card, pickKey, sessionId, withThinking, aside, disabled }: { card: TaskCard; pickKey: string; sessionId?: string; withThinking: boolean; aside: boolean; disabled: boolean }) {
+  const { t } = useI18n()
+  const m = useTaskModel(card, pickKey, sessionId)
+  const resp = useApp((s) => s.modelsResp)
+  const prefs = useModelPickerPreferences()
+  const groups = useMemo(() => groupPickerModels(selectableChatModels(resp?.models || []), prefs).map((g) => ({
+    key: g.key, label: g.provider, source: g.source, options: g.models.map((x) => ({ ...x, description: `${x.provider} · ${x.id}` })),
+  })), [resp, prefs])
+  return (
+    <span className={`t2-taskcard-model${aside ? ' is-aside' : ''}`} data-task-model={m.modelId} data-task-thinking={withThinking ? m.thinking || '' : undefined}>
+      <ModelPill
+        menuPortal scopeKey={pickKey} title={t('chat.task.pillTitle')} disabled={disabled}
+        modelId={m.modelId || undefined} groups={groups} modelsResponse={resp} onSelect={m.pickModel}
+        emptyLabel={m.pending ? card.model : m.active === 'card' ? m.cardModelName : undefined}
+        thinkingLevel={m.thinking} onThinkingChange={withThinking ? (lv) => m.pickThinking(lv) : undefined}
+        pins={{
+          rows: [
+            ...(m.cardModelId ? [{ id: 'card', modelId: m.cardModelId, note: t('chat.task.pinCard') }] : []),
+            ...(m.base.modelId ? [{ id: 'session', modelId: m.base.modelId, note: t(sessionId ? 'chat.task.pinSession' : 'chat.task.pinDefault') }] : []),
+          ],
+          active: m.active, hint: modelProblemText(m, card.model, m.candidates, !!sessionId, t as never) || undefined, onPick: m.pickPin,
+        }}
+      />
+    </span>
+  )
+}
+
 export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, onTodoRetry, sessionId, createdAt }: {
   tasks: TaskCard[]
   /** 卡片归属(消息 id):定格记录按它 + 卡序 + 内容哈希索引。 */
@@ -221,10 +294,20 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
   const [taskBusy, setTaskBusy] = useState<string | null>(null)
   const [taskOpen, setTaskOpen] = useState<Record<string, boolean>>({})
   const [evOpen, setEvOpen] = useState<Record<string, boolean>>({})
+  const [pointed, setPointed] = useState<string | null>(null) // 鼠标停在 / 焦点在哪颗按钮上:`卡 key|落点`
+  const childThinking = useApp((s) => childThinkingOn(s.modelsResp))
+  const lock = useModelLockText()
+  // 「在这里做」用的模型,写在它的提示里;外部引擎的会话用引擎自己的,不写
+  const hereModel = useApp((s) => {
+    if (!sessionId || (s.configBySession[sessionId] || s.sessions.find((x) => x.id === sessionId)?.agent_config)?.engineId) return ''
+    const { modelId } = baseOf(s, sessionId)
+    return modelId ? modelNameById(modelId, s.modelsResp?.models, s.tr) : ''
+  })
   const evidenceById = useMuseTodoEvidence()
+  const inFlight = useTaskInFlight()
   const withdrawn = useWithdrawn(sessionId)
   useTaskHandledVersion() // 另一处(卡片堆 / 分屏)处理了同一张,这里跟着定格
-  // 能开子会话:本机引擎在场 + 这条会话自己不是子会话(子会话 / @项目派遣出的会话不能再开;分支能开)。否则回落「新会话执行」(Codex 10-17 #8)。
+  // 能开子会话:本机引擎在场 + 这条会话自己不是子会话(子会话 / @项目派遣出的会话不能再开;分支能开)。否则回落「新会话」。
   const isChild = useApp((s) => { const x = sessionId ? s.sessions.find((y) => y.id === sessionId) : undefined; return !!x?.parent_session_id && !x.fork_message_id })
   const [, rerender] = useState(0)
   if (!tasks.some((c) => !c.withdraw)) return null
@@ -235,6 +318,7 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
         if (c.withdraw) return null
         const key = taskCardKey(ownerId, i, c)
         const doneKey = taskDoneKey(sessionId || ownerId, c)
+        const pickKey = taskPickKey(ownerId, i, c)
         const rec = taskHandled(doneKey)
         const done = taskDone[key] ?? rec?.landing
         const childId = rec?.childId
@@ -244,7 +328,7 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
         // Muse TODO 卡只在确认 pending 后给按钮:还在查 / 读失败 / 已不存在 / 已在别处处理 —— 一律不给(Codex 09-11 P1)。
         const todoState = !done && c.todo && todoStatus ? (todoStatus[c.todo] ?? 'checking') : 'pending'
         const locked = todoState !== 'pending'
-        const busy = taskBusy === key
+        const busy = taskBusy === key || !!inFlight[doneKey]
         const open = !!taskOpen[key]
         // 依据只给走了真状态读取的 Muse 待办卡(todoStatus 在 = MuseTodoCards / 收件箱):库里那一列,缺省收起
         const evidence = c.todo && todoStatus ? evidenceById[c.todo] : undefined
@@ -252,50 +336,80 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
         // Muse 落点只在本地引擎在场时给(Web/移动端没有 /agent/special 端点,按钮只会失败)。
         const museOk = !!window.tangu?.backendStatus
         const pick = async (landing: TaskLanding): Promise<void> => {
-          if (busy || done || locked || inFlightTaskCards.has(doneKey) || taskHandled(doneKey)) return
-          if (createdAt && Date.now() - createdAt > TASK_CARD_TTL_MS) { rerender((n) => n + 1); return } // 挂着跨过 7 天:点的这一下定格成已过期
-          inFlightTaskCards.add(doneKey)
+          if (busy || done || locked || useTaskInFlight.getState()[doneKey] || taskHandled(doneKey)) return
+          const stale = (): boolean => (!!createdAt && Date.now() - createdAt > TASK_CARD_TTL_MS) || withdrawnIn(sessionId, c.id)
+          if (stale()) { rerender((n) => n + 1); return } // 挂着跨过 7 天:点的这一下定格成已过期
+          setInFlight(doneKey, true)
           setTaskBusy(key)
+          const release = (): void => { setInFlight(doneKey, false); setTaskBusy((b) => (b === key ? null : b)) }
+          // 「开始 / 新会话」照药丸上写的发(具体模型 id,不是 AI 写的原串);其余落点不看药丸
+          let run = c
+          if (landing === 'child' || landing === 'new') {
+            const app = useApp.getState()
+            const m = await settleTaskModel(c, pickKey, sessionId)
+            const nameOf = (id: string): string => modelNameById(id, app.modelsResp?.models, app.tr)
+            if (m.changed) { release(); app.toast(t('chat.task.modelChanged', { why: modelProblemText(m, c.model, m.candidates, !!sessionId, t as never) }), true); return }
+            const info = app.modelsResp?.models.find((x) => x.id === m.modelId)
+            if (info && lock.isLocked(info)) { release(); app.toast(lock.lockTipText({ name: nameOf(m.modelId), multiplier: info.multiplier }), true); return }
+            // 当前会话 / 默认开着 Ultra、又没人点名思考档:不带档位,新会话自己把 Ultra 接过去
+            const thinking = m.ultra ? undefined : m.thinking
+            run = { ...c, model: m.modelId || undefined, thinking: landing === 'new' || childThinking ? thinking : undefined }
+          }
           // 另一端(手机 / 网页 / 连过来的电脑)可能刚处理过这张:执行前跟引擎再对一下(最多等 1.5s,等不到照旧执行)
           if (sessionId) {
             await refreshCardMarks(sessionId)
-            if (taskHandled(doneKey)) { inFlightTaskCards.delete(doneKey); setTaskBusy((b) => (b === key ? null : b)); return }
+            if (taskHandled(doneKey)) { release(); return }
           }
+          if (stale()) { release(); rerender((n) => n + 1); return } // 等上面几步的时候被撤回 / 过期了
           let ok = false
           let child: string | undefined
           try {
             // 没有执行入口(如画布视图)= 什么也没做:不能记成「已处理」(现在这条记录会同步到别的端,卡在那边也会消失)
-            const r = onTask ? await onTask(c, landing) : false
+            const r = onTask ? await onTask(run, landing) : false
             ok = r !== false
             if (r && typeof r === 'object') child = r.childId
           } catch { ok = false }
-          inFlightTaskCards.delete(doneKey)
-          setTaskBusy((b) => (b === key ? null : b))
+          release()
           if (ok) { markTaskHandled(doneKey, landing, child, sessionId); setTaskDone((p) => ({ ...p, [key]: landing })) }
         }
-        // 审批与选择卡观感 A(12-19):落点是编号行(点一行就生效,数字键直达),主次靠排在第一行,不再有实心键
-        const btn = (landing: TaskLanding, label: string): Choice => ({ id: landing, label, onPick: () => void pick(landing), attrs: { 'data-task-landing': landing } })
+        // 落点是一排按钮:第一项 = 实心、最右、数字键 1;键盘和冷却规则同编号行(ChoiceRows)
+        const btn = (landing: TaskLanding, label: string, title?: string): Choice => ({ id: landing, label, title, onPick: () => void pick(landing), attrs: { 'data-task-landing': landing } })
         // Muse 当主按钮:追踪卡(track),以及 Muse 自己提的 TODO 卡(todo:「交给 Muse 执行」= 批准它去做,见 taskLanding)。
         const musePrimary = !!(c.track || c.todo) && museOk
-        // 聊天里能开子会话:主按钮「开个子会话」(做完送回这里),其次「在这里做」;开不了(收件箱 / 子会话里 / 没有本机引擎):
-        // 照旧「在这里做」+「新会话执行」(收件箱主按钮顺延给后者)。先问卡(ask)只有「新会话 / 在这里做」。
-        // Muse 私聊里它提的待办(todo 卡,10-18 方案 B)按收件箱那张的落点:交给 Muse 执行 / 在此执行 / 新会话执行 / 忽略,不开子会话。
+        // 聊天里能开子会话:主按钮「开始」= 开个子会话(做完送回这里),其次「在这里做」;开不了(收件箱 / 子会话里 / 没有本机引擎):
+        // 「在这里做」+「新会话」(收件箱主按钮顺延给后者)。先问卡(ask)只有「新会话 / 在这里做」,也没有 ✕(那件事是用户点名要做的,只问在哪做)。
+        // Muse 私聊里它提的待办(todo 卡)按收件箱那张的落点:交给 Muse / 在这里做 / 新会话 / 忽略,不开子会话。
         const canChild = !noHere && !!sessionId && museOk && !isChild && !c.todo
-        const child = canChild ? btn('child', t(c.ask ? 'chat.task.askNew' : 'chat.task.child')) : null
-        const here = noHere ? null : btn('here', t('chat.task.here'))
-        const fresh = canChild ? null : btn('new', t(c.ask ? 'chat.task.askNew' : 'chat.task.new'))
-        const muse = museOk && !c.ask ? btn('muse', t(c.todo ? 'chat.task.museDo' : 'chat.task.muse')) : null
+        const child = canChild ? btn('child', t(c.ask ? 'chat.task.askNew' : 'chat.task.start'), t('chat.task.startTip')) : null
+        const here = noHere ? null : btn('here', t('chat.task.here'), hereModel ? t('chat.task.hereTip', { model: hereModel }) : undefined)
+        const fresh = canChild ? null : btn('new', t('chat.task.askNew'), t('chat.task.newTip'))
+        const muse = museOk && !c.ask ? btn('muse', t('chat.task.museShort'), t(c.todo ? 'chat.task.museDo' : 'chat.task.muse')) : null
         const doneText = doneTextOf(done, c)
+        const active = !!onTask && !gone && !done && !locked
+        const choices = (c.ask ? [child ?? fresh, here] : musePrimary ? [muse, child, here, fresh] : [child, here, fresh, muse])
+          .filter((x): x is Choice => !!x).map((x, n) => (n ? x : { ...x, primary: true }))
+        const over = pointed?.startsWith(`${key}|`) ? pointed.slice(key.length + 1) : null
+        // ✕ = 忽略(记成处理过,别的端也消失;想晚点再说按 Esc)。卡片堆里画在翻页旁边,卡片堆外画在卡顶
+        const close = active && !c.ask ? (
+          <button type="button" className="t2c-apv-nav t2-taskcard-x" data-task-landing="ignore" title={t('chat.task.ignore')} aria-label={t('chat.task.ignore')}
+            disabled={busy || deck.busy} onKeyDown={(e) => { if (e.repeat) e.preventDefault() }} onClick={() => { if (deck.armed && !deck.busy) void pick('ignore') }}><X size={14} /></button>
+        ) : null
         return (
-          <div key={key} className={`t2-taskcard${done || locked || gone ? ' done' : ''}${busy ? ' busy' : ''}`} data-task-state={gone || done || (c.ask ? 'ask' : 'open')}>
+          <div key={key} className={`t2-taskcard${done || locked || gone ? ' done' : ''}${busy ? ' busy' : ''}`} data-task-state={gone || done || (c.ask ? 'ask' : 'open')} onKeyDown={toChoices}>
             {/* 卡顶「任务卡 · 等你选 / 7 天内有效」:卡片堆里由托盘画(taskCardWhy),卡片堆外卡自己画 */}
-            {!deck.inDeck && <CardTop kind={t('deck.kind.task')} why={!done && !gone && !locked ? taskCardWhy(c, createdAt, t) : ''} />}
+            {!deck.inDeck && <CardTop kind={t('deck.kind.task')} why={!done && !gone && !locked ? taskCardWhy(c, createdAt, t) : ''}>{close}</CardTop>}
+            {deck.inDeck && deck.corner && close && createPortal(close, deck.corner)}
             <div className="t2-taskcard-head cr-q">
               <b>{c.title}</b>
-              {c.model && <ModelChip model={c.model} />}
               {c.track && <span className="t2-taskcard-tag">{t('chat.task.trackTag')}</span>}
             </div>
-            {c.tldr && <div className="t2-taskcard-tldr">{c.tldr}</div>}
+            <div className="t2-taskcard-tldr">
+              {c.tldr && <span>{c.tldr}</span>}
+              <button type="button" className="t2-taskcard-toggle t2-taskcard-brief" onClick={() => setTaskOpen((p) => ({ ...p, [key]: !open }))} aria-expanded={open} title={t(open ? 'chat.task.hidePrompt' : 'chat.task.showPrompt')}>
+                {t('chat.task.brief')}{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              </button>
+            </div>
+            {open && <pre className="t2-taskcard-prompt" data-motion="enter">{c.brief ?? c.prompt}</pre>}
             {evidence?.length ? (
               <>
                 <button className="t2-taskcard-toggle" data-evidence-toggle="" onClick={() => setEvOpen((p) => ({ ...p, [key]: !evShown }))} aria-expanded={evShown}>
@@ -304,10 +418,6 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
                 {evShown && <EvidenceList items={evidence} />}
               </>
             ) : null}
-            <button className="t2-taskcard-toggle" onClick={() => setTaskOpen((p) => ({ ...p, [key]: !open }))} aria-expanded={open}>
-              {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {t(open ? 'chat.task.hidePrompt' : 'chat.task.showPrompt')}
-            </button>
-            {open && <pre className="t2-taskcard-prompt" data-motion="enter">{c.brief ?? c.prompt}</pre>}
             {gone
               ? <div className="t2-taskcard-done">{gone === 'expired' ? t('chat.task.expired') : `${t('chat.task.withdrawn')}${withdrawn.get(c.id!) ? ` · ${withdrawn.get(c.id!)}` : ''}`}</div>
               : done
@@ -322,14 +432,10 @@ export function TaskCards({ tasks, ownerId, onTask, noHere = false, todoStatus, 
                 // 没有执行入口(画布视图)就不摆按钮:摆了点下去什么也不做(只读的卡,要处理回对话里)
                 : !onTask ? null : (
                 <>
-                <ChoiceRows
-                  className="t2-taskcard-choices"
-                  busy={busy}
-                  choices={[
-                    ...(c.ask ? [child ?? fresh, here] : musePrimary ? [muse, child, here, fresh] : [child, here, fresh, muse]),
-                    ...(c.ask ? [] : [btn('ignore', t('chat.task.ignore'))]),
-                  ].filter((x): x is Choice => !!x)}
-                />
+                <div className="t2-taskcard-foot">
+                  <TaskModelPill card={c} pickKey={pickKey} sessionId={sessionId} withThinking={!canChild || childThinking} aside={over === 'here' || over === 'muse'} disabled={busy} />
+                  <ChoiceRows variant="bar" className="t2-taskcard-choices" busy={busy} choices={choices} onPoint={(id) => setPointed(id && `${key}|${id}`)} />
+                </div>
                 {c.ask && <div className="t2-taskcard-note">{t('chat.task.askNote')}</div>}
                 </>
               )}

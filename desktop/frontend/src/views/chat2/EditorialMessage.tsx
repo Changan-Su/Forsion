@@ -144,6 +144,7 @@ import { MuseApprovalLine, MuseTodoCards, MuseTodoTraces, ProactiveMark, isProac
 import { MuseCardLine, MuseFeedbackRow, museCardRef } from './MuseCards'
 import { FallbackLine, FallbackModelName, QuotaChips, QuotaRemindChip, QUOTA_RE, isQuotaText, quotaResetFromError, stripQuotaAsk } from './QuotaRelay'
 import { classifyRunErrorText, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
+import { isMachineUserRow } from './machineRows'
 import { CHILD_UPDATE_OPEN, ChildUpdateLine, ForkBlock, ForkScope, HandoffBlock, SESSION_MESSAGE_OPEN, SessionMessageLine, childIdsOf, handoffIdsOf } from './ChildSessions'
 import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_SKIPPED_ANSWER, INQUIRY_UPDATE_OPEN, approvalForCall, parseApprovalUpdate, parseBackgroundUpdate, parseInquiryUpdate, pickPlanInquiry, type ApprovalOutcome, type BackgroundOutcome } from './approvalQueue'
 import { isRemoteApprover, wasDecidedHere } from '../../components/ApprovalCard'
@@ -957,6 +958,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   }
 
   if (msg.role === 'user') {
+    // 没发出去、或重试前要用户核对的机器行:下面的专用画法不带 footer,原因和操作按钮在这里补上
+    if (footer && isMachineUserRow(msg.content)) return (
+      <div ref={rootRef}>
+        <EditorialMessageView msg={msg} fileCtx={fileCtx} />
+        <div className="t2-userwrap t2-userwrap--failed"><div className="t2-user-col">{footer}</div></div>
+      </div>
+    )
     // 打断标记(引擎中止时落库的 <turn_interrupted> user 行):给模型看的机器行,对人渲染成一条
     // 轻分隔线,不摆成用户气泡(它不是用户「说」的话)。↑ 历史召回处已同规则滤除。
     if (msg.content.startsWith('<turn_interrupted>')) {

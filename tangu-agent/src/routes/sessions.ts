@@ -37,7 +37,7 @@ import { deps } from '../seams/runtime.js';
 import { bumpHistoryRevision } from '../services/historyRevision.js';
 import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js';
 import { queuedSessionIds } from '../llm/channelGate.js';
-import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
+import { CHILD_RETRY_MESSAGE, childThinkingLevel, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
 import { lastQuestions, soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
@@ -461,7 +461,7 @@ router.get('/agent/sessions/:id/background', authMiddleware, async (req: AuthReq
     // ?kind=teamwork:团队成员的工作会话(Team Desk 复原用;一人一条,按 agent_config.agentSlug 归属)。不传 = 所有隐藏子会话,最近 100 条。
     const kind = typeof req.query.kind === 'string' && /^[a-z]{1,16}$/.test(req.query.kind) ? req.query.kind : null;
     const rows = await query<any[]>(
-      `SELECT id, kind, title, created_at, agent_config FROM chat_sessions
+      `SELECT id, kind, title, model_id, created_at, agent_config FROM chat_sessions
        WHERE parent_session_id = ? AND user_id = ? AND kind != 'user'${kind ? ' AND kind = ?' : ''}
        ORDER BY created_at DESC LIMIT 100`,
       kind ? [req.params.id, userId, kind] : [req.params.id, userId],
@@ -472,10 +472,13 @@ router.get('/agent/sessions/:id/background', authMiddleware, async (req: AuthReq
         `SELECT id, status FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`,
         [s.id],
       );
-      let agentSlug: string | null = null;
-      try { const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null; } catch { /* 畸形配置按无归属 */ }
+      let agentSlug: string | null = null, model: string | null = s.model_id || null;
+      try {
+        const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null;
+        model = c?.engineId ? null : c?.delegateModel || model; // 外部 CLI 用它自己的模型,会话行里那个是父会话的
+      } catch { /* 畸形配置按无归属 */ }
       background.push({
-        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug,
+        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug, model,
         runId: r[0]?.id || null, runStatus: isDelegateActive(s.id) ? 'running' : r[0]?.status || null,
       });
     }
@@ -503,8 +506,11 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const agent = typeof req.body?.agent === 'string' ? await getAgent(req.body.agent).catch(() => null) : null;
     // 任务卡的 `model:`(11-08 会话互通升级):同样是模型写的串,按用户的模型目录解析,认不得跟主会话走
     const picked = typeof req.body?.model === 'string' && req.body.model.trim().length <= 120 ? await resolveChildModel(req.body.model).catch(() => ({} as { id?: string })) : {};
-    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(remote ? { remote } : {}) });
-    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title });
+    // 思考档:认不得的档名跟主会话走
+    const level = typeof req.body?.thinking_level === 'string' ? childThinkingLevel(req.body.thinking_level) : undefined;
+    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(level ? { thinkingLevel: level } : {}), ...(remote ? { remote } : {}) });
+    // model = 实际用的那个:客户端要的没用上(目录这一刻没读到)时能当场说明,不悄悄换掉
+    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title, model: r.model || null });
   } catch (e: any) {
     res.status(400).json({ detail: e?.message || 'start child session failed' });
   }
