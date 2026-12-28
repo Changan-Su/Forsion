@@ -386,7 +386,7 @@ describe('挪了位置之后的引用(rebaseFileRefs)', () => {
     for (const line of ['[a '.repeat(100000) + '](<x.png>)', '[](a'.repeat(80000), '](x.png) '.repeat(60000) + '[']) {
       const t0 = Date.now()
       expect(await rebaseFileRefs(line, 'notes/n.md', 'other/n.md', still, () => true)).toBe(line)
-      expect(Date.now() - t0).toBeLessThan(1500)
+      expect(Date.now() - t0).toBeLessThan(5000) // 只分得清线性和平方级(12 秒);CI 慢的时候线性的也要 1.5 秒多
     }
   })
 

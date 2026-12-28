@@ -5,6 +5,10 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    // 缺省的 5 秒 / 10 秒在 CI 上不够:不少用例要真写盘几十次,每次都 fsync,共用机器的磁盘一卡就超时。
+    // 真卡死的用例照样会红,只是晚一点;要验快慢的用例自己写断言。
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ['src/**/*.test.ts', 'test/**/*.test.{ts,mjs}'],
     // browser_* 缺省会自动接管本机开了远程调试的 Chrome:单测绝不能连到开发者正在用的浏览器(每连一次它弹一次授权框)
     env: { TANGU_BROWSER_CDP: 'off' },
