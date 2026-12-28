@@ -9428,16 +9428,33 @@ Then reply with only the command output.`,
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const read = () => api('/agent/special/super?slug=muse');
     const muse = (await api('/agent/special/config')).config.muse;
+    // --musepost-lang zh(缺省)| en | none:先跑一轮带界面语言快照的前台对话(和桌面一样经 ui_settings.locale 上报),
+    // 再按汉字比例判卜算子后台发的帖是不是这种语言(services/backgroundLanguage.ts)。前台问句用英文,
+    // 中文帖就不是被聊天内容带出来的。none = 不上报,只判能不能发出帖,详情里的比例用作对照。
+    const lang = opt('musepost-lang', 'zh');
+    if (!['zh', 'en', 'none'].includes(lang)) throw Error('--musepost-lang must be zh, en or none');
+    if (lang !== 'none') {
+      const fg = await run('musepost-lang-'+Date.now(), 'Reply with one word: ok.', 120000, {}, undefined, undefined, undefined, undefined, {ui:{locale:{value:lang,allowed:['zh','en']}}});
+      if (fg.error) return {ok:false, detail:'foreground run failed: '+fg.error};
+    }
     try {
       const before = (await feed({op:'list'})).posts.length;
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:true,modelId:MODEL,heartbeatMinutes:0,activeHours:null}})});
       const receipt = await until(async()=>(await read()).entries.find(e=>e.kind==='post'&&e.postId),90000);
       const list = await feed({op:'list'});
       const author = list.people.find(p=>p.key==='agent:muse')?.uid;
-      const posted = !!receipt && list.posts.some(p=>p.id===receipt.postId && p.author===author);
+      const post = receipt && list.posts.find(p=>p.id===receipt.postId && p.author===author);
+      const posted = !!post;
+      // 汉字占「汉字 + 拉丁字母」的比例:中文帖 ≥ 0.8,英文帖接近 0。
+      const full = post ? await feed({op:'detail',target:post.id}).catch(()=>null) : null;
+      const text = String(full?.body || full?.source || receipt?.text || '');
+      const prose = text.replace(/!\[\[[^\]]*\]\]/g, ''); // 嵌入的配图链接(![[web/…]])不算正文
+      const han = (prose.match(/\p{Script=Han}/gu) || []).length, latin = (prose.match(/[A-Za-z]/g) || []).length;
+      const ratio = han + latin ? han / (han + latin) : 0;
+      const langOk = lang === 'none' || (lang === 'zh' ? ratio >= 0.8 : ratio < 0.2);
       const view = await read();
-      return {ok:posted && list.posts.length===before+1,
-        detail:'post by Muse '+posted+' · posts '+before+' → '+list.posts.length+' · turns '+view.ledger.map(x=>x.lane+(x.failure?':'+x.failure:'')).join(',')+' · entries '+view.entries.map(e=>e.kind).join(',')};
+      return {ok:posted && list.posts.length===before+1 && langOk,
+        detail:'post by Muse '+posted+' · lang '+lang+' han '+ratio.toFixed(2)+' · '+JSON.stringify(text.slice(0,120))+' · posts '+before+' → '+list.posts.length+' · turns '+view.ledger.map(x=>x.lane+(x.failure?':'+x.failure:'')).join(',')+' · entries '+view.entries.map(e=>e.kind).join(',')};
     } finally {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }

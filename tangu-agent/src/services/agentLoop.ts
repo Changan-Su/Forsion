@@ -1,5 +1,6 @@
 import { heartbeatLease, runWithHeartbeat, takeHeartbeat } from '../core/heartbeatContext.js';
 import { validZone } from '../contracts/requestZone.js';
+import { rememberUiLocale } from './backgroundLanguage.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
@@ -2083,6 +2084,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const requestZone = validZone(input.timeZone);
   const uiLocale = uiSettings?.locale?.value;
+  // 记下前台上报的界面语言,Super Agent / Muse 的后台轮次按它写(backgroundLanguage.ts)。路径在 run 开始时
+  // 同步算好,和本 run 同一账号作用域;断线恢复的 run 带的是旧快照,不记。
+  if (uiLocale && !input.background && input.trigger !== 'recovery') rememberUiLocale(uiLocale);
   const zh = uiLocale === 'zh';
   const keptWorkNotice = zh
     ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'

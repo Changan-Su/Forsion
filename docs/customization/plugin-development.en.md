@@ -2311,6 +2311,16 @@ Since 2026-11-26 the work folder holds only the notes the plugin saves for the u
 
 A status query without a plan can reconcile the migration journal of the previous display-name folder; write plans for an old target are still rejected, and manual preferences and vault / revocation checks still apply. Before migrating, bare media links are resolved against the original vault as they actually resolve there, keeping user-added attachments where they are (beside notes) instead of assuming an `assets/` location.
 
+### Updating a database with a version check
+
+Use `ctx.app.mutateDb(path, fn)` with a vault-relative path to update an existing `.db` file on desktop, in a phone's local vault, or in a cloud vault. After a version conflict, the host rereads the file before calling `fn` again. It retries up to three times, for at most four calls including the first. Use a pure function and return `null` to skip the write.
+
+If the host detects a change of vault or online account during the operation, it stops and returns `{ ok: false, error }`. If the first read included a `tableId` and that ID changes or disappears on a later read, the host returns the same result without calling `fn` again. Older tables with no ID on the first read still use the file path for retries.
+
+If the write throws, the host returns `{ ok: false, error }` without retrying. The write may already have succeeded. Reread the file before trying again to avoid duplicate entries. Never overwrite the file with `writeFile` after receiving `ok: false`.
+
+Use `ctx.databases.mutate(path, fn)` to include unsaved edits from the UI. Declare `databases` in the plugin manifest's `capabilities`. The target must be a loaded, writable classic table. A return value of `true` only means the host queued the change for saving. The save may still be pending.
+
 ### Personal calendar (Desktop 2.13.6+)
 
 Plugins that declare both `databases` and `calendar` receive `human://CALENDAR.db` when the local engine provides a personal calendar. Calendar members list it first and hide its old vault mirror. Pass this opaque reference unchanged to `ctx.databases`, `ctx.ui.mountRecord` and `ctx.app.mutateDb` (for schema / name changes); never hand it to filesystem read/write APIs. Membership and the date / done column mapping are managed by the host: `setMember` / `removeMember` return false, and hiding uses `setHidden`. Plugins with only the `databases` capability cannot access it; remote or mobile hosts without this source don't list it. Writes reuse the host's CAS and conflict replay.
