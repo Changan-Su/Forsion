@@ -478,7 +478,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       )
     }
     return (
-      // 私聊像聊天列表:名字下面最后一句话,右边时间和未读数(私聊聊天化方案 A)
+      // 私聊像聊天列表:名字下面最后一句话,右边时间和未读数
       <ConversationRow
         key={o.rowKey} active={o.active} gone={o.gone} pinned={pinned}
         attrs={{ ...o.tip, onKeyDown: menuKey, onContextMenu: (e) => openRowMenuAtPointer(e, o.kind, o.slug, o.entryKey) }}

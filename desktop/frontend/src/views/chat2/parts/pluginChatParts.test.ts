@@ -23,7 +23,9 @@ import { DmContactBar } from '../DmParts'
 import { EditorialMessage } from '../EditorialMessage'
 import { ProfileCard } from '../ProfileCard'
 import { ConversationRow } from './chatParts'
-import { pluginChatParts, sameValue, snapshot } from './pluginChatParts'
+import { ProfileCardFrame } from './ProfileCardFrame'
+import { pluginChatParts } from './pluginChatParts'
+import { PluginViewHost } from '../../../pluginViews'
 
 const ctxOf = (id: string) => {
   let ref: PluginContext | null = null
@@ -179,7 +181,7 @@ describe('消息列', () => {
     const avatar = row.querySelector<HTMLElement>('.t2-avatar')!
     act(() => avatar.click())
     expect(onProfile).toHaveBeenCalledWith(m, avatar, 'avatar')
-    act(() => { row.querySelector('.cp-bubble')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 })) })
+    act(() => { row.querySelector('.t2-content')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 })) })
     expect(onContextMenu).toHaveBeenCalledWith(m, { x: 3, y: 4 })
     expect(onContextMenu.mock.calls[0][0]).toBe(m)
   })
@@ -336,13 +338,222 @@ describe('形状', () => {
     const { ui: bare } = ctxOf('bare')
     for (const k of ['openProfileCard', 'mountContactBar', 'mountMessageList', 'mountConversationList', 'mountContactHero'] as const) expect(bare[k]).toBeUndefined()
   })
+})
 
-  it('snapshot and sameValue compare by value, elements and functions by reference', () => {
-    const el = div(), f = () => ''
-    const v = { a: [1, { b: el }], f }
-    expect(sameValue(snapshot(v), v)).toBe(true)
-    expect(sameValue({ a: el }, { a: div() })).toBe(false)
-    expect(sameValue({ a: 1 }, { a: 1, b: undefined })).toBe(false)
-    expect(sameValue([1], { 0: 1 })).toBe(false)
+describe('一次更新都不丢', () => {
+  it('the handle works inside onReady: element is there, a patch is drawn', async () => {
+    let seen: HTMLElement | null = null
+    const h = ui.mountMessageList!(host, { items: [msg('x')], onReady: () => { seen = h.element('x'); h.patchItem('x', { text: 'new' }) } })
+    await settle()
+    expect(seen).not.toBeNull()
+    expect(h.element('x')!.querySelector('.cp-text')!.textContent).toBe('new')
+  })
+
+  it('a text function that updates the list while it is being drawn: the last update is drawn', async () => {
+    let once = true
+    const h = await list({ items: [msg('x'), msg('y')] })
+    await act(async () => { h.patchItem('x', { text: () => { if (once) { once = false; h.patchItem('y', { text: 'late' }) } return 'x2' } }) })
+    await settle()
+    expect(h.element('x')!.querySelector('.cp-text')!.textContent).toBe('x2')
+    expect(h.element('y')!.querySelector('.cp-text')!.textContent).toBe('late')
+  })
+
+  it('function texts are read again on every update', async () => {
+    let n = 1
+    const foot = () => `Read by ${n}`
+    const h = await list({ items: [msg('x', { foot })] })
+    n = 2
+    act(() => h.update({}))
+    expect(h.element('x')!.querySelector('.cp-foot')!.textContent).toBe('Read by 2')
+  })
+
+  it('extra fields of the plugin, cyclic or not, are left alone', async () => {
+    const m = msg('x') as PluginChatItem & { thread?: unknown }
+    m.thread = { messages: [m] }
+    const h = await list({ items: [m] })
+    act(() => h.patchItem('x', { text: 'ok' }))
+    expect(h.element('x')!.querySelector('.cp-text')!.textContent).toBe('ok')
+  })
+})
+
+describe('收掉', () => {
+  it('closing the view takes its parts along, loaded or still loading, without a cleanup from the plugin', async () => {
+    for (const early of [true, false]) {
+      let h!: ReturnType<NonNullable<typeof ui.mountMessageList>>
+      const onReady = vi.fn(), own = div('mine')
+      const mount = (el: HTMLElement) => { h = ui.mountMessageList!(el, { items: [msg('x', { below: own })], onReady }) }
+      const box = document.body.appendChild(div())
+      const r = createRoot(box)
+      const def = { id: 'v', title: 'V', mount }
+      const leaf = { id: 'l', type: 'plugin:p:v', params: {}, setParams() {}, close() {} }
+      act(() => r.render(createElement(PluginViewHost as never, { def, pluginId: 'p', leaf, params: {} } as never)))
+      if (!early) { await settle(); expect(h.element('x')).not.toBeNull() }
+      act(() => r.unmount())
+      await settle()
+      expect(onReady).toHaveBeenCalledTimes(early ? 0 : 1)
+      expect(h.element('x')).toBeNull()
+      expect(own.parentNode).toBeNull()
+    }
+  })
+
+  it('after dispose nothing reacts: elements are back at once, old buttons are dead, patches are not even read', async () => {
+    const onAction = vi.fn(), below = div('file'), text = vi.fn(() => 'x')
+    const h = await list({ items: [msg('x', { text, below, actions: [{ id: 'r', icon: 'reply', label: 'Reply' }] })], onAction })
+    const btn = h.element('x')!.querySelector<HTMLElement>('[data-act=r]')!
+    text.mockClear()
+    h.dispose()
+    expect(below.parentNode).toBeNull()
+    btn.click()
+    expect(onAction).not.toHaveBeenCalled()
+    const get = vi.fn(() => 'later')
+    h.patchItem('x', Object.defineProperty({}, 'text', { enumerable: true, get }))
+    expect(get).not.toHaveBeenCalled()
+    await settle()
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('a later mount on the same element ends the first one: elements back, its handle inert', async () => {
+    const below = div('file')
+    const old = await list({ items: [msg('x', { below })] })
+    ui.mountContactBar!(host, { name: 'Ada' })
+    await settle()
+    expect(below.parentNode).toBeNull()
+    expect(host.contains(old.scroller)).toBe(false)
+    expect(old.element('x')).toBeNull()
+    expect(() => old.update({ items: 3 as never })).not.toThrow()
+  })
+
+  it('dispose from onReady leaves nothing behind', async () => {
+    const h = ui.mountMessageList!(host, { items: [msg('x')], onReady: () => h.dispose() })
+    await settle()
+    expect(h.element('x')).toBeNull()
+    expect(host.childNodes).toHaveLength(0)
+  })
+
+  it('when the parts fail to load, the empty frame does not stay', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setTanguProbe({ chatParts: async () => { throw new Error('offline') } } as never)
+    const { ui: broken } = ctxOf('chat-parts-broken')
+    broken.mountMessageList!(host, { items: [msg('x')] })
+    await settle()
+    expect(host.childNodes).toHaveLength(0)
+  })
+})
+
+describe('插件自己的元素', () => {
+  it('typing in an attachment survives actions, text and the side changing around it', async () => {
+    const f = { el: div(), input: document.createElement('input') }
+    f.el.append(f.input)
+    const h = await list({ items: [msg('x', { text: undefined, below: f.el })], onAction() {} })
+    f.input.focus()
+    const slot = f.el.parentElement
+    for (const patch of [{ actions: [{ id: 'r', icon: 'reply', label: 'Reply' }] }, { text: 'hello' }, { side: 'right' }, { side: 'left' }, { text: undefined, actions: [] }] as const) {
+      act(() => h.patchItem('x', patch as never))
+      expect(document.activeElement, JSON.stringify(patch)).toBe(f.input)
+      expect(f.el.parentElement).toBe(slot)
+    }
+  })
+
+  it('one element in two places is refused, and what is drawn stays', async () => {
+    const el = div('file')
+    expect(() => ui.mountMessageList!(host, { items: [msg('x', { below: el }), msg('y', { below: el })] })).toThrow(TypeError)
+    const h = await list({ items: [msg('x', { below: el }), msg('y')] })
+    expect(() => h.patchItem('y', { content: el })).toThrow(TypeError)
+    expect(h.element('x')!.contains(el)).toBe(true)
+  })
+
+  it('actions come after the attachment, and only when someone listens', async () => {
+    const actions = [{ id: 'r', icon: 'reply', label: 'Reply' }]
+    const h = await list({ items: [msg('x', { below: div('file'), foot: 'Read', actions })] })
+    expect(h.element('x')!.querySelector('.cp-actions')).toBeNull()
+    act(() => h.update({ onAction() {} }))
+    expect([...h.element('x')!.querySelector('.cp-bubble')!.children].map((n) => ['t2-content', 'cp-below', 'cp-foot', 'cp-actions'].find((c) => n.classList.contains(c)))).toEqual(['t2-content', 'cp-below', 'cp-foot', 'cp-actions'])
+  })
+})
+
+describe('头像地址', () => {
+  it('blob:, bitmap data: and https: are drawn; anything else counts as no picture, everywhere', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const good = ['https://example.com/a.png', 'blob:https://example.com/1', 'data:image/png;base64,AA==']
+    const bad = ['http://127.0.0.1:9000/a.png', '/etc/a.png', 'file:///a.png', 'data:image/svg+xml,<svg/>', 'data:text/html,x', 'javascript:0', '//example.com/a.png']
+    const h = await list({ items: [...good, ...bad].map((avatar, i) => msg(`m${i}`, { author: { id: `p${i}`, name: 'Ada', avatar } })) })
+    expect([...h.scroller.querySelectorAll('img')].map((x) => x.getAttribute('src'))).toEqual(good)
+    expect(h.element('m3')!.querySelector('.t2-avatar')!.textContent).toBe('A')
+    expect(warn).toHaveBeenCalled()
+    const at = () => document.body.appendChild(div())
+    const face = { name: 'Ada', avatar: bad[0] }
+    ui.mountContactBar!(at(), face)
+    ui.mountContactHero!(at(), face)
+    ui.mountConversationList!(at(), { items: [{ id: 'c', ...face }], onOpen() {} })
+    ui.openProfileCard!(host, face)
+    await settle()
+    expect(document.querySelector('.pc-card')).not.toBeNull()
+    expect([...document.querySelectorAll('img')].filter((x) => !h.scroller.contains(x))).toEqual([])
+  })
+})
+
+describe('资料卡的收尾', () => {
+  const anchor = () => { const a = document.createElement('button'); host.append(a); return a }
+  const card = () => document.querySelector('.pc-card')
+
+  it('the anchor leaves the page: the card closes, on the desktop and as a phone sheet', async () => {
+    for (const phone of [false, true]) {
+      if (phone) vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+      if (phone) vi.stubGlobal('innerWidth', 400)
+      const wrap = host.appendChild(div()), a = wrap.appendChild(document.createElement('button')), onClose = vi.fn()
+      ui.openProfileCard!(a, { name: 'Ada', onClose })
+      await settle()
+      expect(card()!.classList.contains('pc-card--sheet')).toBe(phone)
+      await act(async () => { wrap.remove() })
+      await settle()
+      expect(card()).toBeNull()
+      expect(onClose).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('an anchor already gone when the parts arrive opens nothing', async () => {
+    const a = anchor(), onClose = vi.fn()
+    ui.openProfileCard!(a, { name: 'Ada', onClose })
+    a.remove()
+    await settle()
+    expect(card()).toBeNull()
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('onClose runs when the card is off the page; a second call on the same anchor reports after the first', async () => {
+    const a = anchor(), log: string[] = []
+    const note = (who: string) => () => { log.push(`${who}:${card() ? 'still there' : 'gone'}`) }
+    ui.openProfileCard!(a, { name: 'Ada', onClose: note('first') })
+    await settle()
+    ui.openProfileCard!(a, { name: 'Ada', onClose: note('second') })
+    await settle(); await settle()
+    expect(log).toEqual(['first:gone', 'second:gone'])
+    expect(a.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('one card at a time counts the host’s own card too', async () => {
+    const a = anchor(), closed = vi.fn()
+    await native(createElement(ProfileCardFrame, { anchor: a, from: 'avatar', side: 'right', label: 'Ada', onClose: closed, children: () => null }))
+    expect(closed).not.toHaveBeenCalled()
+    ui.openProfileCard!(anchor(), { name: 'Bo' })
+    await settle()
+    expect(closed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a badge coming and going keeps the element the card hangs on', async () => {
+    const h = ui.mountContactBar!(host, { name: 'Ada', onProfile() {} })
+    await settle()
+    const face = host.querySelector('[data-profile-hit=avatar]')
+    act(() => h.update({ badge: 'bot' }))
+    expect(host.querySelector('.cp-corner')).not.toBeNull()
+    expect(host.querySelector('[data-profile-hit=avatar]')).toBe(face)
+  })
+
+  it('Escape while an input method is composing is not for the card', async () => {
+    ui.openProfileCard!(anchor(), { name: 'Ada' })
+    await settle()
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true })) })
+    await settle()
+    expect(card()).not.toBeNull()
   })
 })

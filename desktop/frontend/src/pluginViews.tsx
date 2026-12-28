@@ -21,7 +21,7 @@ import { claimedHostView, isClaimingHostView } from '../../shared/corePlugins'
 import { PLUGIN_ICONS } from '@amadeus/components/icons'
 import { registerMessages, useI18n } from './i18n'
 import { PLUGIN_VIEW_HOST_ATTR, clearPluginViewModes, pluginViewHeadOf, pluginViewModesOf, subscribePluginViewModes } from '@amadeus/plugins/pluginViewModes'
-import { markPluginSurface } from '@amadeus/plugins/pluginSurfaces'
+import { markPluginSurface, partsInside } from '@amadeus/plugins/pluginSurfaces'
 import { pluginText } from '@amadeus/plugins/pluginText'
 import { pruneStalePluginCompanions, setPluginCompanions } from './pluginCompanions'
 import { EmptyState } from './components/EmptyState'
@@ -112,6 +112,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       console.error(`[plugin-view] mount "${def.id}" failed`, e)
       if (pluginId) recordDevMountError(pluginId, def.id, e)
       onError.current?.(e)
+      partsInside(el)()
       el.replaceChildren()
       setFailure({ def, attempt, line: errorLine(e) })
     }
@@ -187,7 +188,9 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       for (const t of gestureEvents) el.removeEventListener(t, onGesture, true)
       unmarkSurface?.()
       detachAddons()
+      const disposeParts = partsInside(el)
       if (typeof cleanup === 'function') runCleanup(cleanup)
+      disposeParts()
       el.replaceChildren()
     }
     disposeBeforePaint.current = dispose

@@ -59,23 +59,27 @@ export function MessageRow({ side, rowRef, className, attrs, avatarUrl, avatar, 
 }): React.ReactElement {
   const right = side === 'right'
   const face = (
-    <div className={`t2-avatar${right ? ' t2-user-avatar' : ''}`} style={avatarStyle} {...avatarAttrs}>
+    <div key="face" className={`t2-avatar${right ? ' t2-user-avatar' : ''}`} style={avatarStyle} {...avatarAttrs}>
       {avatarUrl ? <img src={avatarUrl} alt="" /> : avatar}
     </div>
   )
   const col = (
-    <div className={right ? 't2-user-col' : 't2-asst-col'} {...colAttrs}>
+    <div key="col" className={right ? 't2-user-col' : 't2-asst-col'} {...colAttrs}>
       <div className={right ? 't2-username' : 't2-name'} style={nameStyle} {...nameAttrs}>{name}</div>
       {children}
     </div>
   )
   return (
     <div ref={rowRef} className={`${right ? 't2-userwrap' : 't2-asst'}${className ? ` ${className}` : ''}`} {...attrs}>
-      {right ? <>{col}{face}</> : <>{face}{col}</>}
+      {right ? [col, face] : [face, col]}
       {extra}
     </div>
   )
 }
+
+/** 头像连着角标的那一层。corner 给 null = 现在没有角标、以后可能有:那一层先包上,角标来去时头像还是同一个元素
+ *  (资料卡锚在它上面)。不给 = 从来没有,结构里不多一层。 */
+export const withCorner = (face: React.ReactElement, corner: React.ReactNode): React.ReactElement => (corner === undefined ? face : <span className="cp-face">{face}{corner}</span>)
 
 /** 连着几条的合并:左侧、和上一条是同一个人、中间没隔时间行 → 不再画头像。
  *  who 缺省 = 左侧只有一个人(私聊);插在中间的整行写成 `{ id, left: false }`,后面那条重新画头像。 */
@@ -126,7 +130,7 @@ export function ContactBarFrame({ attrs, lead, avatar, avatarAttrs, corner, name
   return (
     <div className="t2-dm-bar" {...attrs}>
       {lead}
-      {corner ? <span className="cp-face">{face}{corner}</span> : face}
+      {withCorner(face, corner)}
       <span className="t2-dm-bar-id">
         <span className="t2-dm-bar-name" {...nameAttrs}>{name}</span>
         {status}
@@ -146,7 +150,7 @@ export function ContactHeroFrame({ attrs, avatar, corner, name, about }: { attrs
   const face = <span className="t2-dm-empty-avatar">{avatar}</span>
   return (
     <div className="t2-dm-empty-hero" {...attrs}>
-      {corner ? <span className="cp-face">{face}{corner}</span> : face}
+      {withCorner(face, corner)}
       <div className="t2-dm-empty-name">{name}</div>
       {about && <div className="t2-dm-empty-about">{about}</div>}
     </div>

@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom'
 import { OverlayAt, createTextAnchor, openPanel, type Droplet } from '@lcl/engine'
 import { registerMessages } from '../../../i18n'
 import { currentPlatform } from '../../../services/platform'
+import { withCorner } from './chatParts'
 import '../profileCard.css'
 
 registerMessages({
@@ -20,6 +21,9 @@ const phoneSheet = (): boolean => currentPlatform() === 'mobile' || (typeof matc
 
 /** 包一层动作:先做事再收卡;返回 false = 没办成(如输入框拒收 @),卡留着。 */
 export type CardAct = (fn: () => void | boolean) => () => void
+/** 同一时刻一张卡,本机的和插件的一起算:新的一挂上就收掉旧的,Esc 也就只有一张卡在听。 */
+let live: { close(): void } | null = null
+
 export interface ProfileCardControl { dismiss(): void }
 
 export function ProfileCardFrame({ anchor, from, side, label, onClose, control, elRef, children }: {
@@ -50,6 +54,22 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
   const act = (fn: () => void | boolean) => () => { if (fn() !== false) dismiss() }
   const dismissRef = useRef(dismiss); dismissRef.current = dismiss
 
+  const closeRef = useRef(onClose); closeRef.current = onClose
+  useEffect(() => {
+    const me = { close: () => closeRef.current() }
+    const before = live
+    live = me
+    before?.close()
+    return () => { if (live === me) live = null }
+  }, [])
+  // 锚点被整个摘走(那条消息、联系人条、整个视图没了):测量那条路只在锚点所在的列还在时才报得出来,手机抽屉没有测量。
+  useEffect(() => {
+    if (!anchor.isConnected) return
+    const mo = new MutationObserver(() => { if (!anchor.isConnected) { mo.disconnect(); closeRef.current() } })
+    for (let root: Node | undefined = anchor.getRootNode(); root; root = (root as ShadowRoot).host?.getRootNode()) mo.observe(root, { childList: true, subtree: true })
+    return () => mo.disconnect()
+  }, [anchor])
+
   useImperativeHandle(control, () => ({ dismiss: () => dismissRef.current() }), [])
 
   useLayoutEffect(() => {
@@ -70,7 +90,7 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
       dismissRef.current()
     }
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.isComposing) return
       e.stopPropagation()
       const inside = !!popRef.current?.contains(document.activeElement)
       dismissRef.current()
@@ -87,7 +107,7 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
     }
   }, [anchor, sheet])
 
-  // 卡跟着头像走(LCL 表面规范 · 划线菜单方案 B:锚在东西上的浮层跟滚动,不一滚就收):对话滚动 / 流式输出自动滚到底时卡一起挪,
+  // 卡跟着头像走(锚在东西上的浮层跟滚动,不一滚就收):对话滚动 / 流式输出自动滚到底时卡一起挪,
   // 头像滚出可见区卡就淡出(data-anchor-hidden),那条消息没了才收。头像那种:量出「头像右边(你自己:左边)8px、顶边上 4px」那条竖线,
   // gap 取负的头像高 —— useClampedMenu 的 y = 锚点底 + gap,正好落在头像顶边上 4px。
   const follow = useMemo(() => {
@@ -125,7 +145,7 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
     )
   }
   // 贴着点的那个东西开:头像在左(助手)往右开、在右(你自己)往左开 —— 只夹不翻(卡在头像旁边,往上挪也盖不住头像);
-  // 名字条往下开,下面放不下就翻到名字条上面(走查:只夹会把卡推上来盖住刚点的名字条)。
+  // 名字条往下开,下面放不下就翻到名字条上面(只夹会把卡推上来盖住刚点的名字条)。
   // x / y 只是第一帧(锚点量不出来时)的兜底,之后都按 follow 现量。
   const r = anchor.getBoundingClientRect()
   const right = side === 'left'
@@ -142,7 +162,7 @@ export function ProfileCardFrame({ anchor, from, side, label, onClose, control, 
 export function CardHero({ portrait, corner, name, chip, handle, state, more, big = true }: { portrait: React.ReactNode; corner?: React.ReactNode; name: string; chip?: React.ReactNode; handle?: React.ReactNode; state?: React.ReactNode; more?: React.ReactNode; big?: boolean }) {
   const face = <span className={`pc-portrait${big ? '' : ' pc-portrait--sm'}`}>{portrait}</span>
   return <div className="pc-hero">
-    {corner ? <span className="cp-face">{face}{corner}</span> : face}
+    {withCorner(face, corner)}
     <div className="pc-id">
       <div className="pc-name"><span className="pc-name-tx">{name}</span>{chip}</div>
       {handle && <div className="pc-handle">{handle}</div>}

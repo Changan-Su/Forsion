@@ -14,7 +14,7 @@ import { desktopAccount } from './desktopAccount'
 import { readEntitlement } from './entitlement'
 import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
 import { slideFrom } from './pluginMotion'
-import { markPluginSurface } from './pluginSurfaces'
+import { markPluginSurface, partsInside } from './pluginSurfaces'
 import { createChatPartsUi } from './chatPartsUi'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
@@ -3356,7 +3356,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         } as FloatOptions)
         h.el.dataset.floatOwner = pluginId
         const unmark = markPluginSurface(h.el, pluginId) // 浮层是本插件的表面:窗口级浮层是摆比面板大的演示图的唯一地方
-        const dispose = scope.own('mount', () => { unmark(); h.close() }, 'float')
+        const dispose = scope.own('mount', () => { unmark(); partsInside(h.el)(); h.close() }, 'float')
         return { el: h.el, get anchor() { return h.anchor }, get closed() { return h.closed }, move: (a) => h.move(a), close: dispose }
       },
       slideFrom: (el, from) => { if (ctxAlive()) slideFrom(el, from) },

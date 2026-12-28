@@ -2,7 +2,7 @@
  * Chat 头像资料卡(方案 B,docs/ToBeImproved/聊天头像资料卡方案_2026-11-27):点消息的头像 / 名字条,卡贴着它弹出。
  * 外壳(定位、开合、手机抽屉、收起)在 parts/ProfileCardFrame.tsx,插件的资料卡用的是同一份。
  * - 桌面 / 网页:portal + OverlayAt(只夹不翻,同日历事件卡)+ openPanel(液滴 / 拉伸 / 淡入随动效主题,同左下角账号面板);
- *   点别处 / Esc / 失焦 / 对话滚动 = 倒放缩回。
+ *   点别处 / Esc / 失焦 = 倒放缩回;对话滚动时卡跟着头像走。
  * - 手机(触屏窄屏):贴底抽屉,同改动回执那张(ChangeReceipt 的 ct-sheet)。
  * 卡只是摘要 + 入口:每一行都摘自现成字段(profileCard.ts),动作都走现成命令(私聊 openSolo、资料 peekAgentProfile 开浮动面板、
  * 账号 = 现有账号面板);只有「记忆几条」「画像第一句」「额度」在打开时现取一次。

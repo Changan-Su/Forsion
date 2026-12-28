@@ -2775,7 +2775,9 @@ export interface PluginEmptyState {
  *  first letter of the name on grey. Shared by every chat part below. */
 export interface PluginChatFace {
   name: PluginText
-  /** Image address (blob:, data: or https:). Update it with a new address to change the picture. */
+  /** Image address: `blob:`, a bitmap `data:image/` (png, jpeg, gif, webp, avif, bmp) or `https:`. Anything else counts
+   *  as no picture. An `https:` picture is fetched by the viewer's computer, so its host learns their network address.
+   *  Update it with a new address to change the picture. */
   avatar?: string | null
   /** Drawn instead of the first letter when there is no picture, for example 'hash' for a group. */
   icon?: PluginIconName | (string & {})
@@ -2804,7 +2806,7 @@ export interface PluginProfileCard extends PluginChatFace {
   side?: 'right' | 'left'
   /** What was clicked: an avatar (the card opens beside it, default) or a name (the card opens below it). */
   from?: 'avatar' | 'name'
-  /** Runs once when the card is gone, whoever closed it. */
+  /** Runs once when the card is off the page, whoever closed it (its anchor leaving the page closes it too). */
   onClose?(): void
 }
 
@@ -2844,7 +2846,8 @@ export interface PluginChatMessage {
   foot?: PluginText
   /** Being sent, or not sent: the bubble goes one step paler. */
   faded?: boolean
-  /** Shown on hover and keyboard focus; always visible on touch screens. */
+  /** Shown beside the bubble on hover and keyboard focus; on touch screens always visible, under `below` and `foot`.
+   *  Drawn only when the list has `onAction`. */
   actions?: PluginChatAction[]
 }
 /** A centred grey line. */
@@ -2856,7 +2859,8 @@ export type PluginChatItem = PluginChatMessage | PluginChatNote | PluginChatBloc
 /** `ctx.ui.mountMessageList` (2026-12-28+). */
 export interface PluginMessageList {
   /** Oldest first. Rebuilding the whole array is fine: the host compares by id and value and redraws only what changed.
-   *  `before` / `content` / `below` compare by element, so keep passing the same element while nothing changed. */
+   *  `before` / `content` / `below` compare by element, so keep passing the same element while nothing changed; one element has one
+   *  place in the list. Texts written as functions are read again on every update. */
   items: PluginChatItem[]
   /** Write the name and tag above the first message of each group on the left (group chats). */
   names?: boolean
@@ -2866,7 +2870,7 @@ export interface PluginMessageList {
   onAction?(message: PluginChatMessage, actionId: string, anchor: HTMLElement): void
   /** Right click, or a long press on a touch screen, on a bubble. */
   onContextMenu?(message: PluginChatMessage, at: { x: number; y: number }): void
-  /** Runs once, after the first draw. */
+  /** Runs once, after the first draw; the handle already works in it. */
   onReady?(): void
 }
 export interface PluginMessageListHandle {
@@ -3605,7 +3609,8 @@ export interface PluginContext {
      *  `empty` use. See PluginEmptyState. Feature-detect: `ctx.ui?.mountEmptyState`. */
     mountEmptyState?(el: HTMLElement, opts: PluginEmptyState): { update(patch: Partial<PluginEmptyState>): void; dispose(): void }
     /** Chat parts (2026-12-28+): the pieces the host's own chats are made of. Data in, callbacks out; every text is
-     *  drawn as text, and language, theme and avatar changes redraw in place. Each method may be missing (older hosts,
+     *  drawn as text, and language and theme changes redraw in place. A part is disposed for you when the view, dialog,
+     *  popover or float around it closes. Each method may be missing (older hosts,
      *  hosts without the chat interface), so check them one by one.
      *
      *  The card behind an avatar. One at a time: opening another closes it, and opening it again on the same anchor

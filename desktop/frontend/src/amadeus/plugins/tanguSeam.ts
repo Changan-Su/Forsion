@@ -252,18 +252,19 @@ export interface ChatPartsHost {
   guard<T>(fn: () => T): T | undefined
   text(v: unknown): string
   icon(name: unknown): ComponentType<{ size?: string | number; className?: string }> | undefined
-  /** 画在 body 上的那张卡记作本插件的表面。 */
-  mark(el: HTMLElement): void
+  /** 画在 body 上的那张卡记作本插件的表面;返回撤销。 */
+  mark(el: HTMLElement): () => void
 }
 type ChatPart<V> = { update(next: V): void; dispose(): void }
-/** 插件用的聊天零件。值都是整份(补丁由 pluginStore 先合好、查过形状)。 */
+/** 插件用的聊天零件。值都是整份(补丁由 pluginStore 先合好、查过形状)。
+ *  `gone`:这次挂载结束时叫一次,不管是谁结束的(后来的挂载接走了同一个 el 也算)。 */
 export interface TanguChatParts {
-  card(anchor: HTMLElement, card: PluginProfileCard, host: ChatPartsHost, closed: () => void): { update(next: PluginProfileCard): void; close(): void }
-  bar(el: HTMLElement, bar: PluginContactBar, host: ChatPartsHost): ChatPart<PluginContactBar>
-  hero(el: HTMLElement, hero: PluginContactHero, host: ChatPartsHost): ChatPart<PluginContactHero>
+  card(anchor: HTMLElement, card: PluginProfileCard, host: ChatPartsHost, on: { /** 开始收了,句柄从这一刻起作废。 */ gone(): void; /** 已经从页面上摘掉。 */ closed(): void }): { update(next: PluginProfileCard): void; close(): void }
+  bar(el: HTMLElement, bar: PluginContactBar, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactBar>
+  hero(el: HTMLElement, hero: PluginContactHero, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactHero>
   /** frame:挂载那一刻就同步建好的外框和滚动容器(插件当场要用 scroller)。 */
-  list(el: HTMLElement, frame: { wrap: HTMLElement; scroller: HTMLElement }, list: PluginMessageList, host: ChatPartsHost): ChatPart<PluginMessageList> & { element(id: string): HTMLElement | null }
-  conversations(el: HTMLElement, v: PluginConversationList, host: ChatPartsHost): ChatPart<PluginConversationList> & { element(id: string): HTMLElement | null }
+  list(el: HTMLElement, frame: { wrap: HTMLElement; scroller: HTMLElement }, list: PluginMessageList, host: ChatPartsHost, gone: () => void): ChatPart<PluginMessageList> & { element(id: string): HTMLElement | null }
+  conversations(el: HTMLElement, v: PluginConversationList, host: ChatPartsHost, gone: () => void): ChatPart<PluginConversationList> & { element(id: string): HTMLElement | null }
 }
 
 /** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */

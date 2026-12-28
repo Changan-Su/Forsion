@@ -3,7 +3,7 @@
  * 结构和类名来自 chatParts.tsx / ProfileCardFrame.tsx,本机私聊、团队、侧栏画的是同一份;这里只把插件给的数据接上去。
  * 数据形状由 pluginStore 先查过;插件的字一律当文本画,回调一律经 host.guard。生命周期由 pluginStore 记账。
  */
-import React, { memo, useLayoutEffect, useMemo, useRef } from 'react'
+import React, { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { ChevronLeft } from 'lucide-react'
 import { mountHostReact } from '@lcl/components'
@@ -11,6 +11,7 @@ import type {
   PluginChatFace, PluginChatItem, PluginChatMessage, PluginContactBar, PluginContactHero, PluginConversation, PluginConversationList, PluginMessageList, PluginProfileCard,
 } from '../../../amadeus/plugins/types'
 import type { ChatPartsHost, TanguChatParts } from '../../../amadeus/plugins/tanguSeam'
+import { chatAvatar } from '../../../amadeus/plugins/chatAvatar'
 import { AgentAvatar } from '../../../components/AgentAvatar'
 import { HostLocaleProvider, registerMessages, useI18n } from '../../../i18n'
 import { StatusMark } from '../AttentionDot'
@@ -27,29 +28,47 @@ type At = { x: number; y: number }
 
 // ── 比内容,不比对象 ─────────────────────────────────────────────────────────
 
-const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !(v instanceof Node)
+const words = (v: unknown): unknown => (v && typeof v === 'object' ? { ...v } : v)
+const faceOf = (f: PluginChatFace): PluginChatFace => ({ name: words(f.name) as PluginChatFace['name'], avatar: f.avatar, icon: f.icon, badge: f.badge })
 
-/** 插件可能就地改自己的对象再传回来:留一份快照才比得出变没变。函数和 DOM 元素按引用留。 */
-export function snapshot<V>(v: V): V {
-  if (Array.isArray(v)) return v.map(snapshot) as V
-  if (!isPlain(v)) return v
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, snapshot(x)])) as V
+/** 插件可能就地改自己的对象再传回来:留一份快照才比得出变没变。只抄画得到的那几个字段 —— 插件自己挂的别的东西
+ *  (指回整个会话的引用之类)不碰。函数和 DOM 元素按引用留。 */
+function itemOf(x: PluginChatItem): PluginChatItem {
+  if (x.kind === 'note') return { id: x.id, kind: 'note', at: x.at, text: words(x.text) as string }
+  if (x.kind === 'block') return { id: x.id, kind: 'block', at: x.at, content: x.content }
+  const m = x as PluginChatMessage
+  return {
+    id: m.id, side: m.side, at: m.at, author: { ...faceOf(m.author), id: m.author.id, tag: words(m.author.tag) as string },
+    text: words(m.text) as string, foot: words(m.foot) as string, before: m.before, content: m.content, below: m.below, faded: !!m.faded,
+    actions: m.actions?.map((a) => ({ id: a.id, icon: a.icon, label: words(a.label) as string, disabled: !!a.disabled, danger: !!a.danger })),
+  }
 }
+const conversationOf = (c: PluginConversation): PluginConversation => ({ ...faceOf(c), id: c.id, preview: words(c.preview) as string, at: c.at, unread: c.unread, muted: !!c.muted, working: !!c.working })
 
-export function sameValue(a: unknown, b: unknown): boolean {
+/** 快照里只有普通对象、数组、函数、元素,不会绕圈。 */
+function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
-  if (!isPlain(a) || !isPlain(b) || Array.isArray(a) !== Array.isArray(b)) return false
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || a instanceof Node || b instanceof Node) return false
   const ka = Object.keys(a), kb = Object.keys(b)
-  return ka.length === kb.length && ka.every((k) => k in b && sameValue(a[k], b[k]))
+  return ka.length === kb.length && ka.every((k) => sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
 }
 
+/** 函数写的文字这一刻的值,连成一串:函数还是那个函数,字可能已经变了。没有函数 = 空串。 */
+function spoken(v: unknown, text: ChatPartsHost['text']): string {
+  if (typeof v === 'function') return `${text(v)}\0`
+  if (!v || typeof v !== 'object' || v instanceof Node) return ''
+  return Object.values(v).map((x) => spoken(x, text)).join('')
+}
+
+interface Kept<I> { item: I; spoken: string }
 /** 按 id 对上一轮:内容没变的那条沿用旧快照(memo 的行不重画)。重复的 id 只留第一条。 */
-function reconcile<I extends { id: string }>(prev: Map<string, I>, items: I[], where: string): Map<string, I> {
-  const out = new Map<string, I>()
+function reconcile<I extends { id: string }>(prev: Map<string, Kept<I>>, items: I[], copy: (x: I) => I, text: ChatPartsHost['text'], where: string): Map<string, Kept<I>> {
+  const out = new Map<string, Kept<I>>()
   for (const it of items) {
     if (out.has(it.id)) { console.warn(`[amadeus] ${where}: duplicate id "${it.id}" ignored`); continue }
-    const old = prev.get(it.id)
-    out.set(it.id, old && sameValue(old, it) ? old : snapshot(it))
+    const old = prev.get(it.id), next = copy(it), said = spoken(next, text)
+    const same = !!old && sameValue(old.item, next)
+    out.set(it.id, same && old.spoken === said ? old : { item: same ? old.item : next, spoken: said })
   }
   return out
 }
@@ -63,31 +82,40 @@ const Glyph = ({ host, name, size }: { host: ChatPartsHost; name?: string; size?
 
 function Face({ host, face }: { host: ChatPartsHost; face: PluginChatFace }): React.ReactElement {
   const name = host.text(face.name)
-  if (!face.avatar && host.icon(face.icon)) return <span className="agent-avatar-initial agent-avatar-fill cp-icon" aria-hidden="true"><Glyph host={host} name={face.icon} /></span>
-  return <AgentAvatar name={name} url={face.avatar || undefined} fill />
+  const avatar = chatAvatar(face.avatar)
+  if (!avatar && host.icon(face.icon)) return <span className="agent-avatar-initial agent-avatar-fill cp-icon" aria-hidden="true"><Glyph host={host} name={face.icon} /></span>
+  return <AgentAvatar name={name} url={avatar} fill />
 }
 
+/** 没有角标 = null(不是 undefined):以后可能有,见 withCorner。 */
 const corner = (host: ChatPartsHost, face: PluginChatFace): React.ReactNode =>
   (host.icon(face.badge) ? <span className="cp-corner" aria-hidden="true"><Glyph host={host} name={face.badge} /></span> : null)
 
+/** 这次挂载里正搬着的插件元素。React 卸载要晚一拍,收掉那一刻按这份当场归还。 */
+type Held = Set<() => void>
+const HeldSlots = createContext<Held | null>(null)
+
 /** 插件自己的 DOM:只搬进来、摘下去,不改不克隆。 */
-function Slot({ el, className = 'cp-slot' }: { el: HTMLElement; className?: string }): React.ReactElement {
+function Slot({ el, className = 'cp-slot', onContextMenu }: { el: HTMLElement; className?: string; onContextMenu?: React.MouseEventHandler }): React.ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
+  const held = useContext(HeldSlots)
   useLayoutEffect(() => {
     const at = ref.current!
     at.append(el)
-    return () => { if (el.parentNode === at) el.remove() }
-  }, [el])
-  return <div ref={ref} className={className} />
+    const release = (): void => { held?.delete(release); if (el.parentNode === at) el.remove() }
+    held?.add(release)
+    return release
+  }, [el, held])
+  return <div ref={ref} className={className} onContextMenu={onContextMenu} />
 }
 
-const tree = (node: React.ReactNode): React.ReactElement => <HostLocaleProvider>{node}</HostLocaleProvider>
-
 /** update() 返回时 DOM 已经是新的:插件接着量高度、定滚动位置。 */
-function mountSync<V>(el: HTMLElement, value: V, draw: (v: V) => React.ReactNode): { update(v: V): void; dispose(): void } {
+function mountSync<V>(el: HTMLElement, value: V, draw: (v: V) => React.ReactNode, gone: () => void = () => {}): { update(v: V): void; dispose(): void } {
+  const held: Held = new Set()
+  const tree = (v: V): React.ReactElement => <HostLocaleProvider><HeldSlots.Provider value={held}>{draw(v)}</HeldSlots.Provider></HostLocaleProvider>
   let m!: ReturnType<typeof mountHostReact>
-  flushSync(() => { m = mountHostReact(el, tree(draw(value))) })
-  return { update: (v) => flushSync(() => m.render(tree(draw(v)))), dispose: m.dispose }
+  flushSync(() => { m = mountHostReact(el, tree(value), () => { for (const release of [...held]) release(); gone() }) })
+  return { update: (v) => flushSync(() => m.render(tree(v))), dispose: m.dispose }
 }
 
 // ── 资料卡 ───────────────────────────────────────────────────────────────
@@ -95,14 +123,15 @@ function mountSync<V>(el: HTMLElement, value: V, draw: (v: V) => React.ReactNode
 function Card({ anchor, card, host, control, onClose }: { anchor: HTMLElement; card: PluginProfileCard; host: ChatPartsHost; control: React.Ref<ProfileCardControl>; onClose: () => void }): React.ReactElement {
   const { t } = useI18n()
   const { text } = host
-  const marked = useRef<HTMLElement | null>(null)
+  const marked = useRef<{ el: HTMLElement; undo: () => void } | null>(null)
+  useEffect(() => () => { marked.current?.undo(); marked.current = null }, [])
   const name = text(card.name)
   const tag = text(card.tag), subtitle = text(card.subtitle), state = text(card.status?.label), note = text(card.note)
   const tone = card.status?.tone ?? 'idle'
   return (
     <ProfileCardFrame anchor={anchor} from={card.from === 'name' ? 'name' : 'avatar'} side={card.side === 'left' ? 'left' : 'right'}
       label={t('pc.label', { name })} onClose={onClose} control={control}
-      elRef={(el) => { if (marked.current !== el) { marked.current = el; host.mark(el) } }}>
+      elRef={(el) => { if (marked.current?.el !== el) { marked.current?.undo(); marked.current = { el, undo: host.mark(el) } } }}>
       {(act) => <>
         <CardHero portrait={<Face host={host} face={card} />} corner={corner(host, card)} name={name}
           chip={tag ? <CardChip>{tag}</CardChip> : undefined} handle={subtitle || undefined}
@@ -118,33 +147,40 @@ function Card({ anchor, card, host, control, onClose }: { anchor: HTMLElement; c
   )
 }
 
-/** 同一时刻一张,不分是哪个插件开的。 */
-let openCard: { anchor: HTMLElement; dismiss(): void; close(): void } | null = null
+/** 插件开着的那张。和本机的卡一起只留一张,由 ProfileCardFrame 管;这里认的是「同一个锚点再点一次」。 */
+let openCard: { anchor: HTMLElement; dismiss(): void; close(): void; after: Array<() => void> } | null = null
 
-const card: TanguChatParts['card'] = (anchor, first, host, closed) => {
-  if (openCard?.anchor === anchor) { // 再点同一个头像 = 收起
+const card: TanguChatParts['card'] = (anchor, first, host, on) => {
+  if (openCard?.anchor === anchor) { // 再点同一个头像 = 收起;这一次的 onClose 排在那张卡后面
+    openCard.after.push(on.closed)
+    on.gone()
     openCard.dismiss()
-    closed()
     return { update() {}, close() {} }
   }
   openCard?.close()
   const control = React.createRef<ProfileCardControl>()
+  let m: ReturnType<typeof mountSync<PluginProfileCard>> | null = null
   let gone = false
-  const draw = (c: PluginProfileCard): React.ReactNode => <Card anchor={anchor} card={c} host={host} control={control} onClose={() => close()} />
-  const me = { anchor, dismiss: () => { if (control.current) control.current.dismiss(); else close() }, close: () => close() }
+  const finish = (): void => {
+    m?.dispose()
+    // 卡画在 body 上,要等 React 卸完(dispose 排的那个 microtask)才真的不在页面上
+    queueMicrotask(() => { for (const f of [on.closed, ...me.after]) f() })
+  }
   const close = (): void => {
     if (gone) return
     gone = true
     if (openCard === me) openCard = null
     anchor.setAttribute('aria-expanded', 'false')
-    m?.dispose()
-    closed()
+    on.gone()
+    if (m) finish()
   }
-  let m: ReturnType<typeof mountSync<PluginProfileCard>> | null = null
+  const me = { anchor, dismiss: () => { if (control.current) control.current.dismiss(); else close() }, close, after: [] as Array<() => void> }
   openCard = me
   anchor.setAttribute('aria-expanded', 'true')
-  m = mountSync(document.createElement('div'), first, draw)
-  if (gone) m.dispose() // 第一次画的时候锚点就没了
+  try {
+    m = mountSync(document.createElement('div'), first, (c) => <Card anchor={anchor} card={c} host={host} control={control} onClose={close} />)
+  } catch (e) { close(); finish(); throw e }
+  if (gone) finish() // 第一次画的时候就被收掉了
   return { update: (c) => { if (!gone) m!.update(c) }, close }
 }
 
@@ -184,7 +220,7 @@ interface ListApi {
   row(id: string, el: HTMLElement | null): void
 }
 
-const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, api }: {
+const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, presses, api }: {
   item: PluginChatItem
   /** 这条上面的时间行;没有 = undefined。 */
   time?: number
@@ -194,6 +230,10 @@ const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, 
   /** 头像和名字点得动 / 气泡有右键菜单。 */
   hits: boolean
   menu: boolean
+  /** 有人听操作按钮;没有就不画,免得画出点了没反应的。 */
+  presses: boolean
+  /** 函数写的文字现在的值(spoken):只用来让 memo 认出字变了。 */
+  said: string
   api: ListApi
 }): React.ReactElement {
   const { t } = useI18n()
@@ -210,45 +250,44 @@ const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, 
   const tag = text(m.author.tag), body = text(m.text), foot = text(m.foot)
   const hit = (from: 'avatar' | 'name') => (hits ? { ...pressable((el) => api.profile(m.id, el, from), t('dm.openProfile', { name })), 'data-profile': from } : undefined)
   const bubble = !!(body || m.before || m.content)
-  const acts = m.actions ?? []
+  const acts = (presses && m.actions) || []
+  const onMenu = menu ? (e: React.MouseEvent) => api.menu(m.id, e) : undefined
   return <>
     {timeRow}
     <MessageRow side={m.side} rowRef={ref} className={right ? 't2-userwrap--inline' : undefined}
       attrs={{ 'data-chat-item': m.id, ...(right ? {} : { 'data-dm': '', 'data-dm-cont': cont ? '' : undefined, 'data-names': names && !cont ? '' : undefined }) }}
-      avatarUrl={m.author.avatar} avatar={host.icon(m.author.icon) ? <Glyph host={host} name={m.author.icon} size={16} /> : firstChar(name)} avatarAttrs={hit('avatar')}
-      name={<>{hits && !right ? <span className="t2-name-hit" {...hit('name')}>{name}</span> : name}{tag && <span className="cp-tag">{tag}</span>}</>}
+      avatarUrl={chatAvatar(m.author.avatar)} avatar={host.icon(m.author.icon) ? <Glyph host={host} name={m.author.icon} size={16} /> : firstChar(name)} avatarAttrs={hit('avatar')}
+      name={<>{hits && !right ? <span className="t2-name-hit" {...hit('name')}>{name}</span> : <span className="cp-name">{name}</span>}{tag && <span className="cp-tag">{tag}</span>}</>}
       extra={cont ? null : corner(host, m.author)}>
-      {(bubble || acts.length > 0) && (
-        <div className="cp-bubble" data-faded={m.faded ? '' : undefined} style={acts.length ? { '--cp-acts': `${acts.length * 32 + 4}px` } as React.CSSProperties : undefined}
-          onContextMenu={menu ? (e) => api.menu(m.id, e) : undefined}>
-          {bubble
-            ? <div className={right ? 't2-user' : 't2-content'}>
-                {m.before && <Slot el={m.before} />}
-                {body && <div className="cp-text">{body}</div>}
-                {m.content && <Slot el={m.content} />}
-              </div>
-            : m.below && <Slot el={m.below} className="cp-below" />}
-          {acts.length > 0 && (
-            <div className="t2-actions cp-actions">
-              {acts.map((a) => {
-                const label = text(a.label)
-                return (
-                  <button key={a.id} type="button" className="t2-iconbtn" data-act={a.id} data-danger={a.danger ? '' : undefined} disabled={a.disabled} aria-label={label} title={label}
-                    onClick={(e) => api.action(m.id, a.id, e.currentTarget)}><Glyph host={host} name={a.icon} size={14} /></button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      )}
-      {m.below && (bubble || !acts.length) && <Slot el={m.below} className="cp-below" />}
-      {foot && <div className="cp-foot">{foot}</div>}
+      {/* 附件槽的位置不随气泡、操作、小字来去变:里面可能是正在打字的输入框,挪一次就丢焦点。摆法全在 chatParts.css */}
+      <div className="cp-bubble" data-bare={bubble ? undefined : ''} data-faded={m.faded ? '' : undefined} style={acts.length ? { '--cp-acts': `${acts.length * 32 + 4}px` } as React.CSSProperties : undefined}>
+        {bubble && (
+          <div className={right ? 't2-user' : 't2-content'} onContextMenu={onMenu}>
+            {m.before && <Slot el={m.before} />}
+            {body && <div className="cp-text">{body}</div>}
+            {m.content && <Slot el={m.content} />}
+          </div>
+        )}
+        {m.below && <Slot el={m.below} className="cp-below" onContextMenu={bubble ? undefined : onMenu} />}
+        {foot && <div className="cp-foot">{foot}</div>}
+        {acts.length > 0 && (
+          <div className="t2-actions cp-actions">
+            {acts.map((a, i) => {
+              const label = text(a.label)
+              return (
+                <button key={i} type="button" className="t2-iconbtn" data-act={a.id} data-danger={a.danger ? '' : undefined} disabled={a.disabled} aria-label={label} title={label}
+                  onClick={(e) => api.action(m.id, a.id, e.currentTarget)}><Glyph host={host} name={a.icon} size={14} /></button>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </MessageRow>
   </>
 })
 
-function MessageList({ list, items, api }: { list: PluginMessageList; items: Map<string, PluginChatItem>; api: ListApi }): React.ReactElement {
-  const rows = [...items.values()]
+function MessageList({ list, items, api }: { list: PluginMessageList; items: Map<string, Kept<PluginChatItem>>; api: ListApi }): React.ReactElement {
+  const kept = [...items.values()], rows = kept.map((x) => x.item)
   // 和本机私聊同一个算法(dm.ts):隔 5 分钟一行、当天第一行带日子;没给时间的 note / block 不参与
   const times = dmTimeRows(rows.flatMap((x) => (typeof x.at === 'number' && x.at > 0 ? [{ id: x.id, role: 'assistant' as const, timestamp: x.at }] : [])))
   const conts = continuations(rows.map((x) => (x.kind === 'note' || x.kind === 'block'
@@ -257,17 +296,18 @@ function MessageList({ list, items, api }: { list: PluginMessageList; items: Map
   return (
     <div className="t2-stream-inner" data-has-messages={rows.length ? '' : undefined}>
       {list.hero && <Hero hero={list.hero} host={api.host} />}
-      {rows.map((x) => {
+      {kept.map(({ item: x, spoken: said }) => {
         const time = times.get(x.id)
-        return <Item key={x.id} item={x} time={time?.at} withDay={time?.withDay} cont={conts.has(x.id)} names={!!list.names} hits={!!list.onProfile} menu={!!list.onContextMenu} api={api} />
+        return <Item key={x.id} item={x} time={time?.at} withDay={time?.withDay} cont={conts.has(x.id)} names={!!list.names} hits={!!list.onProfile} menu={!!list.onContextMenu} presses={!!list.onAction} said={said} api={api} />
       })}
     </div>
   )
 }
 
-const list: TanguChatParts['list'] = (el, frame, first, host) => {
+const list: TanguChatParts['list'] = (el, frame, first, host, gone) => {
   let cur = first
-  let items = reconcile(new Map<string, PluginChatItem>(), first.items, 'mountMessageList')
+  const read = (prev: Map<string, Kept<PluginChatItem>>, v: PluginMessageList): typeof prev => reconcile(prev, v.items, itemOf, host.text, 'mountMessageList')
+  let items = read(new Map(), first)
   const els = new Map<string, HTMLElement>()
   /** 交还给插件的是它自己那个对象(最新一次给的),不是快照。 */
   const own = (id: string): PluginChatMessage | undefined => cur.items.find((x) => x.id === id) as PluginChatMessage | undefined
@@ -286,10 +326,9 @@ const list: TanguChatParts['list'] = (el, frame, first, host) => {
   const m = mountSync(el, first, (v) => <>
     <Slot el={frame.wrap} className="cp-list-host" />
     {createPortal(<MessageList list={v} items={items} api={api} />, frame.scroller)}
-  </>)
-  if (cur.onReady) host.guard(() => cur.onReady!())
+  </>, gone)
   return {
-    update(next) { cur = next; items = reconcile(items, next.items, 'mountMessageList'); m.update(next) },
+    update(next) { cur = next; items = read(items, next); m.update(next) },
     element: (id) => els.get(id) ?? null,
     dispose: m.dispose,
   }
@@ -305,20 +344,21 @@ interface RowsApi {
   row(id: string, el: HTMLElement | null): void
 }
 
-const Conversation = memo(function Conversation({ c, active, peeks, menu, api }: { c: PluginConversation; active: boolean; peeks: boolean; menu: boolean; api: RowsApi }): React.ReactElement {
+const Conversation = memo(function Conversation({ c, active, peeks, menu, api }: { c: PluginConversation; said: string; active: boolean; peeks: boolean; menu: boolean; api: RowsApi }): React.ReactElement {
   const { t } = useI18n()
   const { host } = api
   const ref = useMemo(() => (el: HTMLElement | null) => api.row(c.id, el), [api, c.id])
   const name = host.text(c.name)
   const unread = c.unread && c.unread > 0 ? c.unread : 0
-  const glyph = !c.avatar && host.icon(c.icon)
+  const avatar = chatAvatar(c.avatar)
+  const glyph = !avatar && host.icon(c.icon)
   const badge = corner(host, c)
   const below = (el: Element): At => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4 } }
   return (
     <ConversationRow rowRef={ref} twoLine active={active} name={name} preview={host.text(c.preview) || undefined} at={c.at}
       leadClass={[glyph && 't2o-lead-box', badge && 'cp-lead-badge'].filter(Boolean).join(' ') || undefined}
       lead={<>
-        {glyph ? <Glyph host={host} name={c.icon} size={16} /> : <AgentAvatar name={name} url={c.avatar || undefined} className="t2o-avatar" initialClassName="t2o-avatar-text" size={30} />}
+        {glyph ? <Glyph host={host} name={c.icon} size={16} /> : <AgentAvatar name={name} url={avatar} className="t2o-avatar" initialClassName="t2o-avatar-text" size={30} />}
         {badge}
         {c.working && <span className="t2s-dot running" />}
       </>}
@@ -336,18 +376,19 @@ const Conversation = memo(function Conversation({ c, active, peeks, menu, api }:
   )
 })
 
-function Conversations({ v, items, api }: { v: PluginConversationList; items: Map<string, PluginConversation>; api: RowsApi }): React.ReactElement {
+function Conversations({ v, items, api }: { v: PluginConversationList; items: Map<string, Kept<PluginConversation>>; api: RowsApi }): React.ReactElement {
   useI18n()
   return (
     <div className="cp-rows" role="group" aria-label={api.host.text(v.label) || undefined}>
-      {[...items.values()].map((c) => <Conversation key={c.id} c={c} active={v.selected === c.id} peeks={!!v.onPeek} menu={!!v.onContextMenu} api={api} />)}
+      {[...items.values()].map(({ item: c, spoken: said }) => <Conversation key={c.id} c={c} said={said} active={v.selected === c.id} peeks={!!v.onPeek} menu={!!v.onContextMenu} api={api} />)}
     </div>
   )
 }
 
-const conversations: TanguChatParts['conversations'] = (el, first, host) => {
+const conversations: TanguChatParts['conversations'] = (el, first, host, gone) => {
   let cur = first
-  let items = reconcile(new Map<string, PluginConversation>(), first.items, 'mountConversationList')
+  const read = (prev: Map<string, Kept<PluginConversation>>, v: PluginConversationList): typeof prev => reconcile(prev, v.items, conversationOf, host.text, 'mountConversationList')
+  let items = read(new Map(), first)
   const els = new Map<string, HTMLElement>()
   const api: RowsApi = {
     host,
@@ -356,9 +397,9 @@ const conversations: TanguChatParts['conversations'] = (el, first, host) => {
     menu: (id, at) => { const row = els.get(id); if (row) host.guard(() => cur.onContextMenu?.(id, at, row)) },
     row: (id, node) => { if (node) els.set(id, node); else els.delete(id) },
   }
-  const m = mountSync(el, first, (v) => <Conversations v={v} items={items} api={api} />)
+  const m = mountSync(el, first, (v) => <Conversations v={v} items={items} api={api} />, gone)
   return {
-    update(next) { cur = next; items = reconcile(items, next.items, 'mountConversationList'); m.update(next) },
+    update(next) { cur = next; items = read(items, next); m.update(next) },
     element: (id) => els.get(id) ?? null,
     dispose: m.dispose,
   }
@@ -366,6 +407,6 @@ const conversations: TanguChatParts['conversations'] = (el, first, host) => {
 
 export const pluginChatParts: TanguChatParts = {
   card, list, conversations,
-  bar: (el, v, host) => mountSync(el, v, (x) => <Bar bar={x} host={host} />),
-  hero: (el, v, host) => mountSync(el, v, (x) => <Hero hero={x} host={host} />),
+  bar: (el, v, host, gone) => mountSync(el, v, (x) => <Bar bar={x} host={host} />, gone),
+  hero: (el, v, host, gone) => mountSync(el, v, (x) => <Hero hero={x} host={host} />, gone),
 }

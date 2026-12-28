@@ -7,7 +7,7 @@
 .cp-face { position: relative; display: inline-flex; flex: none; }
 .cp-corner {
   position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px; box-sizing: border-box; border-radius: 50%;
-  display: inline-grid; place-items: center; background: var(--bg-card); border: var(--border-width) solid var(--border); color: var(--text-muted);
+  display: inline-grid; place-items: center; pointer-events: none; background: var(--bg-card); border: var(--border-width) solid var(--border); color: var(--text-muted);
 }
 .cp-corner > svg { width: 9px; height: 9px; }
 .t2-dm-empty-hero .cp-corner, .pc-hero .cp-corner { width: 20px; height: 20px; right: 0; bottom: 0; }
@@ -20,7 +20,7 @@
 /* ── 消息列 ── 滚动容器自己成一个尺寸容器:窄栏那几条规则按插件给的这块地方算,不按整个窗口 */
 .cp-list {
   position: relative; display: flex; flex-direction: column; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0;
-  container-type: size; --t2-composer-h: 10px;
+  container-type: size; --t2-composer-h: 16px; /* 底部留白 = 它 + 8,正好等于底边渐隐的 24 */
 }
 /* 宿主搬进来的那一层不占盒子:.cp-list 直接按插件给的元素量高 */
 .cp-list-host { display: contents; }
@@ -33,7 +33,8 @@
   display: flex; align-items: center; gap: 6px; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-weight: 400;
   letter-spacing: 0; text-transform: none; color: var(--text-muted);
 }
-.cp-tag { flex: none; padding: 0 6px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
+.cp-name, .cp-list .t2-name-hit { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
 .cp-list .cp-corner { top: 22px; bottom: auto; }
 .cp-list .t2-asst > .cp-corner { left: 21px; right: auto; }
 .cp-list .t2-userwrap > .cp-corner { right: 0; }
@@ -42,33 +43,41 @@ html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
 @container (aspect-ratio < 9 / 16) { .cp-list .cp-corner { display: none; } }
 @container (max-width: 520px) { .mb-shell[data-native-chrome] .cp-list .cp-corner { display: none; } }
 
-/* 气泡 + 贴在它边上的操作。--cp-acts = 操作占的宽,气泡让出来,浮出时不顶出这一行 */
+/* 一条消息的几样东西排成格子:第一行 = 气泡 + 贴在它边上的操作,附件和小字在下面占满整行;触屏上操作自己一行,排在最后。
+ * --cp-acts = 操作占的宽,气泡让出来(最多让一半,再多就折行)。没有气泡时附件坐第一行。 */
 .cp-list :is(.t2-asst-col, .t2-user-col) { flex: 1; max-width: 100%; }
-.cp-bubble { position: relative; display: flex; flex-direction: column; min-width: 0; max-width: calc(100% - var(--cp-acts, 0px)); }
-.t2-user-col > .cp-bubble { align-items: flex-end; max-width: min(76%, calc(100% - var(--cp-acts, 0px))); }
-.t2-asst-col > .cp-bubble { align-items: flex-start; max-width: min(560px, calc(100% - var(--cp-acts, 0px))); } /* 560 = 私聊气泡的上限,折行后操作才贴着气泡 */
-.cp-bubble[data-faded] > :not(.t2-actions) { opacity: .6; }
+.cp-bubble { --cp-room: max(50%, calc(100% - var(--cp-acts, 0px))); display: grid; align-self: stretch; width: 100%; min-width: 0; align-items: end; }
+.cp-bubble > * { min-width: 0; }
+.t2-asst-col > .cp-bubble { grid-template-columns: fit-content(min(560px, var(--cp-room))) minmax(0, 1fr); row-gap: 6px; justify-items: start; } /* 560 = 私聊气泡的上限 */
+.t2-user-col > .cp-bubble { grid-template-columns: minmax(0, 1fr) fit-content(min(76%, var(--cp-room))); row-gap: 4px; justify-items: end; }
+.cp-bubble > :is(.cp-below, .cp-foot) { grid-column: 1 / -1; }
+.t2-asst-col > .cp-bubble > .t2-content, .t2-asst-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 1; }
+.t2-user-col > .cp-bubble > .t2-user, .t2-user-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 2; }
+.cp-bubble[data-faded] > :is(.t2-content, .t2-user), .cp-bubble[data-faded][data-bare] > .cp-below { opacity: .6; }
 .cp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cp-slot { white-space: normal; min-width: 0; }
 .cp-bubble > :is(.t2-content, .t2-user) > * + * { margin-top: 6px; }
 .cp-below { max-width: 100%; }
-.cp-foot { font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.4; color: var(--text-faint, var(--text-muted)); }
+.cp-foot { overflow-wrap: anywhere; font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.4; color: var(--text-faint, var(--text-muted)); }
 .cp-note { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
 .cp-block { width: 100%; min-width: 0; }
 .cp-actions .t2-iconbtn[data-danger]:hover { color: var(--danger); }
 .cp-actions .t2-iconbtn:disabled { opacity: .45; cursor: default; background: transparent; }
+.cp-actions { flex-wrap: wrap; }
 @media (hover: hover) {
-  .cp-actions { position: absolute; bottom: 2px; }
-  .t2-asst .cp-actions { left: calc(100% + 4px); }
-  .t2-userwrap .cp-actions { right: calc(100% + 4px); }
+  .cp-actions { padding: 0 4px 2px; }
+  .t2-asst-col > .cp-bubble > .cp-actions { grid-area: 1 / 2; }
+  .t2-user-col > .cp-bubble > .cp-actions { grid-area: 1 / 1; justify-content: flex-end; }
 }
 @media (hover: none) {
-  .cp-bubble { --cp-acts: 0px !important; }
-  .cp-actions { margin-top: 2px; }
+  .cp-bubble { --cp-room: 100%; }
+  .cp-bubble > .cp-actions { grid-column: 1 / -1; }
 }
 
 /* ── 会话行 ── */
 .cp-rows { display: flex; flex-direction: column; gap: 1px; }
+/* 没有「⋯」的行,悬停时时间和未读数照旧露着 */
+.cp-rows .t2o-row--dm:not(:has(.t2o-tail)):hover .t2o-meta { visibility: visible; }
 .cp-rows .t2s-dot.running { background: var(--accent-ink); }
 .cp-rows .cp-lead-badge .t2s-dot { top: -1px; bottom: auto; }
 .cp-rows .t2o-row[data-unread] .t2o-name { font-weight: 600; }
