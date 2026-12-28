@@ -1,7 +1,6 @@
 import { DatabaseDirectory } from './DatabaseDirectory'
 import { useWorkspace } from '@lcl/engine'
 import { CombinedView } from './CombinedView'
-import { writePinnedDb } from '../../store/dbStore'
 import { Binding, cellText, Projection, scopedRows, useBinding } from './linkedCards'
 import { DashFiltersCtx, useDashFields } from '../../dashboard/dashFiltersCtx'
 import { resolveDashFilters } from '@amadeus-shared/dashboardData'
@@ -85,7 +84,7 @@ import { cellToFmValue, deriveColumns } from '@amadeus-shared/db/pageFrontmatter
 import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseType, usePropertyTypesVersion } from './propertyTypes'
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
-import { useDbStore } from '../../store/dbStore'
+import { retryDbSave, useDbStore, writePinnedDb } from '../../store/dbStore'
 import { forgetUndo, mutateWithUndo, undoGroup, withoutUndo } from '../../store/dbUndo'
 import { mutateLinked, setNoteCell } from './undoableEdits'
 import { handleUndoKey, keepFocus, useDbUndoKeys, withRowsDeleted, withUndoToast } from './dbUndoKeys'
@@ -93,7 +92,7 @@ import { renameDb } from '../../lib/dbFileOps'
 import { useNoteViewStore } from '../../store/noteViewStore'
 import { usePageStore, useScopedPageStore } from '../../store/pageStore'
 import { amadeus } from '../../api'
-import { Settings2, ExternalLink, Plus, Paperclip, ArrowRightLeft, ChevronRight, Download, RotateCw } from 'lucide-react'
+import { AlertCircle, Settings2, ExternalLink, Plus, Paperclip, ArrowRightLeft, ChevronRight, Download, RotateCw } from 'lucide-react'
 import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
@@ -190,6 +189,7 @@ registerMessages({
   'dbembed.loading': { zh: '读取多维表…', en: 'Loading database…' },
   'dbembed.renaming': { zh: '正在重命名多维表…', en: 'Renaming database…' },
   'dbembed.missing': { zh: '多维表文件缺失：', en: 'Database file is missing: ' },
+  'dbembed.unreadable': { zh: '暂时读不到多维表「{name}」。', en: 'Can’t read “{name}” right now.' },
   'dbembed.retry': { zh: '重试', en: 'Retry' },
   'dbembed.corrupt': { zh: '多维表文件已损坏，已进入只读保护。', en: 'This database file is corrupted — it is now read-only.' },
   'dbembed.corruptDetail': { zh: '多维表文件已损坏（{detail}），已进入只读保护。', en: 'This database file is corrupted ({detail}) — it is now read-only.' },
@@ -752,10 +752,10 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
     return <div className="amx-db amx-db-state">{t('dbembed.loading')}</div>
   }
   if (entry.status === 'missing') {
-    if (card) return <LostSource path={file} table={card.opts.dashTableId} card />
+    if (card && entry.reason !== 'unknown') return <LostSource path={file} table={card.opts.dashTableId} card />
     return (
       <div className="amx-db amx-db-state">
-        {t('dbembed.missing')}<code>{target}</code>
+        {entry.reason === 'unknown' ? t('dbembed.unreadable', { name: target }) : <>{t('dbembed.missing')}<code>{target}</code></>}
         <button className="amx-db-linkbtn" onClick={() => void useDbStore.getState().reload(pagePath, target)}>{t('dbembed.retry')}</button>
       </div>
     )
@@ -773,8 +773,18 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
       </div>
     )
   }
-  // 换一组条件 = 换一张:本地视图只在挂上时起头。按内容取 key,父组件重渲不会清掉本地改动;没有 draftView 时不给 key,文件内容怎么变都不重挂
-  return <DbTable key={surface.draftView ? JSON.stringify([target, surface.draftView]) : undefined} {...surface} dbRef={entry.identity ?? fileReferenceKey(pagePath, target)} db={entry.data} pagePath={pagePath} initialView={initialView} onViewChange={onViewChange} />
+  const dbRef = entry.identity ?? fileReferenceKey(pagePath, target)
+  return <>
+    {entry.saveFailed && (
+      <div className="mk-notice is-error db-savebar" data-save="failed" data-motion="enter" role="alert">
+        <AlertCircle size={15} />
+        <div className="mk-notice-body"><span>{t(entry.needsRefresh ? 'dbstore.unconfirmed' : 'dbstore.unsaved', { name: entry.data.name || entry.path })}</span></div>
+        <button type="button" className="btn sm" onClick={() => retryDbSave(dbRef)}>{t('dbembed.retry')}</button>
+      </div>
+    )}
+    {/* 有草稿时，表或草稿条件变化会重挂；提示条显隐和数据刷新保留本地视图。 */}
+    <DbTable key={surface.draftView ? JSON.stringify([target, surface.draftView]) : undefined} {...surface} dbRef={dbRef} db={entry.data} pagePath={pagePath} initialView={initialView} onViewChange={onViewChange} />
+  </>
 }
 
 /** initialSort 只作用在**首个视图**上(内存表恒一个视图;真文件挂只读时也只可能看首个)。 */

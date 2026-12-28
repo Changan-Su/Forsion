@@ -35,6 +35,15 @@ function fakeApi(initial: DbFile, opts: { interfere?: (attempt: number, disk: Db
 const addCol = (d: DbFile): DbFile => ({ ...d, columns: [...d.columns, { id: 'c2', name: '备注', type: 'text' }] })
 
 describe('mutateDbCas', () => {
+  it('暂时读不到时不报告文件缺失，也不调用修改函数', async () => {
+    const f = fakeApi(db([]))
+    f.api.readDatabase = async () => ({ status: 'missing', reason: 'unknown' })
+    const fn = vi.fn(addCol)
+    expect(await mutateDbCas(f.api, 'T.db', fn)).toEqual({ ok: false, error: 'could not read database file' })
+    expect(fn).not.toHaveBeenCalled()
+    expect(f.writes).toHaveLength(0)
+  })
+
   it('正常路:读 → fn → CAS 写一次,rows 原样', async () => {
     const f = fakeApi(db([{ id: 'r1', cells: { c1: '甲' } }]))
     const r = await mutateDbCas(f.api, 'T.db', addCol)
