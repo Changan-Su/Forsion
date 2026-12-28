@@ -24,6 +24,64 @@ describe('tuneOpenAiDirectPayload(直连档位下发)', () => {
   const base = () => ({ model: 'gpt-5.6-luna', temperature: 0.7, messages: [], tools: [{}] }) as any;
   const OFFICIAL = 'https://api.openai.com/v1';
 
+  it('uses none only for a live Luna action and exposes only delivered finals to that reader', async () => {
+    const runtime = await import('../seams/runtime.js');
+    const { makeAskModel } = await import('../services/toolModel.js');
+    const { bindLiveInput, LiveInputRun } = await import('../services/liveInput.js');
+    const reg = createProviderRegistry([{
+      providerId: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex', protocol: 'openai-responses',
+      accountId: 'test-account', modelIds: ['gpt-6-luna', 'gpt-6-astra'],
+    }]);
+    const wire = vi.fn(async (_args: { payload: { reasoning: { effort: string } } }) => ({ content: 'wait' }));
+    const mock = vi.spyOn(runtime, 'deps').mockReturnValue({
+      brain: {
+        users: { getUserById: async () => ({ id: 'u' }) },
+        llm: {
+          resolveModelAndKey: async (id: string) => reg.resolve(id),
+          buildProviderPayload: async (opts: Parameters<typeof buildOpenAiCompatPayload>[0]) => {
+            const payload = buildOpenAiCompatPayload(opts);
+            tuneOpenAiDirectPayload(payload, opts.thinkingLevel, { apiModelId: opts.apiModelId });
+            return openaiToResponsesBody(payload);
+          },
+          streamProviderCompletion: wire,
+        },
+      },
+      billing: { calculateCost: async () => 0, canConsumeTokenPoints: async () => ({ ok: true }),
+        consumeTokenPoints: async () => {}, logApiUsage: async () => {} },
+    } as never);
+    const stop = new AbortController();
+    try {
+      const run = new LiveInputRun(async () => {}, () => false, true);
+      run.heard('first');
+      const bound = bindLiveInput(run, 'call', stop.signal);
+      const ask = (modelId = 'codex/gpt-6-luna') => makeAskModel({
+        modelId, sessionId: 's', userId: 'u', runId: 'r', thinkingLevel: () => 'high',
+        charge() {}, costExceeded: () => false, visionMode: 'off',
+      }, stop.signal, bound.modelTurn);
+      const request = { instructions: 'Act', text: 'first', images: ['data:image/jpeg;base64,AAAA'], thinking: 'low' as const, liveAction: true };
+      const reader = bound.liveInput.open();
+      run.partial('draft', 1, run.readerId!, 'one');
+      expect((await reader.next()).final).toBe(false);
+      await run.offer('final', async () => {}, () => {}, () => {});
+      expect(bound.liveInput.said).toEqual(['first']);
+      expect(wire).not.toHaveBeenCalled();
+      await reader.next();
+      expect(bound.liveInput.said).toEqual(['first', 'final']);
+      await ask()(request);
+      await ask()({ ...request, liveAction: undefined });
+      await ask('codex/gpt-6-astra')(request);
+      reader.close();
+      await ask()(request);
+      expect(wire.mock.calls.map(([{ payload }]) => payload.reasoning.effort)).toEqual(['none', 'low', 'low', 'low']);
+      stop.abort();
+      await expect(ask()(request)).rejects.toThrow();
+      expect(wire).toHaveBeenCalledTimes(4);
+    } finally {
+      stop.abort();
+      mock.mockRestore();
+    }
+  });
+
   it.each([
     ['codex', 'gpt-6-astra'], ['openai', 'gpt-6-astra'],
     ['codex', 'gpt-6.1-sol'], ['openai', 'gpt-6.1-sol'],
