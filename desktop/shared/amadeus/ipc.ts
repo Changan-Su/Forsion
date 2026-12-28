@@ -1138,7 +1138,8 @@ export interface EmbedResolved {
  *  云端桥使用所读原文的 seq 作为票据;旧宿主未提供 version 时保留兼容写入路径。 */
 export type DbReadResult =
   | { status: 'ok'; path: string; data: DbFile; version?: string } // path = 解析后的 vault 相对路径,后续写回用它
-  | { status: 'missing' }
+  /** reason 为 unknown 表示读取失败，无法确定文件是否存在。保留已有内容，不据此新建或覆盖。 */
+  | { status: 'missing'; reason?: 'unknown' }
   | { status: 'corrupt'; path: string; message: string }
 
 /** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
@@ -1146,7 +1147,8 @@ export type DbReadResult =
  *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
 export interface DbWriteCasOptions { table?: string; claim?: boolean }
 /** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
- *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false asks the caller to re-read and replay
+ *  pending edits. A failed read under the lock returns an empty version and leaves the file untouched. */
 export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
 /** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
  *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
@@ -1660,10 +1662,12 @@ export interface AmadeusApi {
   hostCaps?: AmadeusHostCaps
   /** 解析 `![[xxx.db]]` 目标(basename 或页相对路径,与附件同一解析语义)并读取数据库。 */
   readDatabase(pagePath: string, ref: string): Promise<DbReadResult>
-  /** 按 `db:read` 返回的确切 vault 相对路径原子写回(主进程 schema 校验,坏数据拒写)。 */
+  /** 按 `db:read` 返回的确切库内相对路径原子写回，不比对版本，可能覆盖并发改动。
+   *  桌面主进程会校验数据并读取原文件，校验或读取失败时拒写。文件确实不存在时可新建。 */
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
-  /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
-   *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
+  /** 比对交换写。版本冲突时不写，返回 ok:false 和当前版本号。
+   *  拒写时 version 为空表示没有可用的版本号（如锁内读取失败或未取得锁），不能据此认定文件缺失。
+   *  普通写入被拒后应重读并重放待写改动。绑定写入还要检查返回的 table。宿主不支持时渲染端使用 writeDatabase。 */
   writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
   /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
    *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */

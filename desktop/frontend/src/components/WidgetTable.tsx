@@ -269,8 +269,10 @@ async function addRow(path: string, ref: string, link: WidgetTableLink, id: stri
   // is still this table. Edits made meanwhile elsewhere would otherwise be written over by the copy this card was showing.
   const now = await amadeus.readDatabase(path, path).catch(() => null)
   if (now?.status !== 'ok' || now.path !== path || now.data.tableId !== link.t) return 'failed'
-  await store.reloadByPath(path)
-  if (useDbStore.getState().gen !== gen || useDbStore.getState().entries[ref]?.data?.tableId !== link.t) return 'failed'
+  if (useDbStore.getState().gen !== gen || !await store.reload(path, path)) return 'failed'
+  const current = useDbStore.getState()
+  const refreshed = current.entries[path]
+  if (current.gen !== gen || refreshed?.path !== path || refreshed !== current.entries[ref] || refreshed.data?.tableId !== link.t) return 'failed'
   store.mutate(ref, (d) => (d.tableId === link.t ? add(d) : d))
   await store.flushAll()
   if (useDbStore.getState().gen !== gen) return 'unknown'

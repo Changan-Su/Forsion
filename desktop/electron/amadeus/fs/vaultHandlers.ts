@@ -353,18 +353,27 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   )
 
   // Database(.db JSON):read 按 ref 解析(与附件同一 basename 语义),write 按 read 返回的精确相对路径。
+  const readDbText = async (abs: string): Promise<string | null> => {
+    try { return await fs.readFile(abs, 'utf8') }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
+      throw err
+    }
+  }
+
   handle(IPC.dbRead, async (_e, pagePath: string, ref: string): Promise<DbReadResult> => {
     const abs = await vault.resolveAttachment(pagePath, ref)
     if (!abs) return { status: 'missing' }
     const root = vault.getRoot()
     if (!root) return { status: 'missing' }
     const rel = vaultRel(path.relative(root, abs))
-    let text: string
+    let text: string | null
     try {
-      text = await fs.readFile(abs, 'utf8')
+      text = await readDbText(abs)
     } catch {
-      return { status: 'missing' }
+      return { status: 'missing', reason: 'unknown' }
     }
+    if (text === null) return { status: 'missing' }
     const r = parseDb(text)
     return r.ok
       ? { status: 'ok', path: rel, data: r.data, version: dbVersion(text) }
@@ -373,8 +382,8 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
 
   /** DbFile.tableId is host-owned (a card's to-do target is bound to it): a full-file write whose payload has no tableId keeps
    *  the one the file on disk carries, so a writer rebuilding the table cannot make it look deleted. A payload that sets one
-   *  keeps its own. cur = the file's current text ('' = none / unreadable: nothing to keep). */
-  const keepTableId = (parsed: ReturnType<typeof dbFileSchema.parse>, cur: string): ReturnType<typeof dbFileSchema.parse> => {
+   *  keeps its own. cur is null only when the file does not exist. */
+  const keepTableId = (parsed: ReturnType<typeof dbFileSchema.parse>, cur: string | null): ReturnType<typeof dbFileSchema.parse> => {
     if (parsed.tableId !== undefined || !cur) return parsed
     let id: unknown
     try { id = (JSON.parse(cur) as { tableId?: unknown } | null)?.tableId } catch { return parsed }
@@ -383,8 +392,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
 
   handle(IPC.dbWrite, async (_e, dbPath: string, data: unknown) => {
     const parsed = dbFileSchema.parse(data) // 防御性校验:坏数据拒写,绝不落半截文件
-    // Unconditional write, no lock (as before): read the file only to keep its identity.
-    const cur = parsed.tableId === undefined ? await fs.readFile(vault.absPath(dbPath), 'utf8').catch(() => '') : ''
+    const cur = await readDbText(vault.absPath(dbPath))
     await vault.writeTextFile(dbPath, serializeDb(keepTableId(parsed, cur)))
   })
 
@@ -400,9 +408,10 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
    *  tells which table it is. */
   type DbOnDisk = { kind: 'missing' } | { kind: 'unreadable'; text?: string } | { kind: 'ok'; text: string; tableId: unknown }
   const readDbOnDisk = async (rel: string): Promise<DbOnDisk> => {
-    let text: string
-    try { text = await fs.readFile(vault.absPath(rel), 'utf8') }
-    catch (err) { return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable' } }
+    let text: string | null
+    try { text = await readDbText(vault.absPath(rel)) }
+    catch { return { kind: 'unreadable' } }
+    if (text === null) return { kind: 'missing' }
     let raw: unknown
     try { raw = JSON.parse(text) } catch { return { kind: 'unreadable', text } }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { kind: 'unreadable', text }
@@ -443,8 +452,11 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
     if (table !== null) return boundDbWriteCas(dbPath, parsed, baseVersion, table, (opts as { claim?: unknown }).claim === true)
     try {
       return await withDbLock(vault.absPath(dbPath), async () => {
-        let cur = ''
-        try { cur = Buffer.from(await vault.readVaultBytes(dbPath)).toString('utf8') } catch { cur = '' } // 文件不在=新建,视为无冲突
+        // 读不到就拒写。null 表示可新建，空串表示读到了零字节文件，没有内容可丢。
+        // 非空原文即使不是有效 JSON 也要比对版本。
+        let cur: string | null
+        try { cur = await readDbText(vault.absPath(dbPath)) }
+        catch { return { ok: false, version: '' } }
         const curVersion = cur ? dbVersion(cur) : ''
         if (cur && curVersion !== baseVersion) return { ok: false, version: curVersion }
         const text = serializeDb(keepTableId(parsed, cur)) // under the lock, against the text just compared
