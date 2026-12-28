@@ -3,7 +3,7 @@
  * 11-28 起按段落排,见文件后半的 segmentSteps):
  * 思考 + 一串连续的工具调用收成一行,不垫底、不画完成勾。
  * 折叠时:思考中→这一段思考的小标题(模型给了才有),没有就「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」,跑命令时模型写了说明就显示说明;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
- * 两步之间的空档不退回汇总,换字的节奏在 calmLine.ts。
+ * 两步之间的空档不退回汇总,换字的节奏在 tangu/calmLine.ts。
  * 展开:竖排步骤(图标列 + 步骤间细线),思考原文在第一步下;每个调用一行(动作 + 目标 + 可选 +增/-删),可再展开看参数/结果。
  * 复用 .tool-card-body/.label 样式;+增/-删 best-effort(算不出就只显目标)。
  */
@@ -25,7 +25,7 @@ import { kickToolOwners, useEngineTools, useToolLabelOf, type HostToolLabel, typ
 import { useAppIcon } from './appRefs'
 import { inflightOf, inflightTextKey } from '../tangu/inflightTool'
 import { extractStreamingString } from '../stores/deskPlan'
-import { useCalmLine, type LineCandidate } from './calmLine'
+import { useCalmLine, type LineCandidate } from '../tangu/calmLine'
 
 registerMessages({
   // 过程分段(11-28):看图那一段的摘要;段太多时中间折起来的那一行

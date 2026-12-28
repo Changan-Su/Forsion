@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolEvent } from '../types'
 import { ToolGroup } from './ToolGroup'
-import { stepCalm, type CalmState, type LineCandidate } from './calmLine'
+import { stepCalm, type CalmState, type LineCandidate } from '../tangu/calmLine'
 
 const read = (id: string, done = false): ToolEvent => ({ id, name: 'read_file', arguments: JSON.stringify({ path: `${id}.md` }), done, ...(done ? { result: 'ok' } : {}) })
 const bash = (id: string, note: string, done = false): ToolEvent => ({ id, name: 'run_bash', arguments: JSON.stringify({ user_note: note, command: 'make' }), done, ...(done ? { result: 'ok' } : {}) })
