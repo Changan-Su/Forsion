@@ -89,7 +89,10 @@ describe('resolveModelCapability — 路由矩阵', () => {
     ['Claude 托管 provider(4.6)', { provider: 'anthropic', modelId: 'claude-sonnet-4-6' }, 'anthropic-provider'],
     ['Claude 预算', { baseUrl: 'https://api.anthropic.com', modelId: 'claude-sonnet-4-20250514' }, 'anthropic-budget'],
     ['Claude 旧款', { baseUrl: 'https://api.anthropic.com', modelId: 'claude-3-5-haiku' }, 'anthropic-legacy'],
-    ['Codex 订阅', { protocol: 'openai-responses', modelId: 'gpt-5.6-codex' }, 'codex-subscription'],
+    ['Codex 订阅', { protocol: 'openai-responses', modelId: 'gpt-5.5-codex' }, 'codex-subscription'],
+    // 后端对 gpt-5.6-luna 发 minimal 回 400
+    ['Codex GPT-5.6 Luna 请求', { protocol: 'openai-responses', modelId: 'gpt-5.6-luna' }, 'codex-gpt56'],
+    ['Codex GPT-5.6 Luna 目录', { provider: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex', modelId: 'gpt-5.6-luna' }, 'codex-gpt56'],
     ['Anthropic API key(5 家族)', { protocol: 'anthropic-messages', modelId: 'claude-sonnet-5' }, 'anthropic-messages-adaptive'],
     ['Anthropic API key(4.6)', { protocol: 'anthropic-messages', modelId: 'claude-sonnet-4-6' }, 'anthropic-messages'],
     ['Gemini 兼容层', { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', modelId: 'gemini-2.5-flash' }, 'gemini-openai-compat'],

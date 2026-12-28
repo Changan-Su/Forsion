@@ -7882,7 +7882,7 @@ Then reply with only the command output.`,
     const old = [];
     for (let i = 1; i <= 14; i++) { const hit = i % 4 === 1; if (hit) old.push(`src/page-${i}.ts`); writeFileSync(join(dir, `src/page-${i}.ts`), hit ? `import { fetchLegacy } from './api'\nexport const load${i} = () => fetchLegacy('/p${i}')\n` : `import { request } from './api'\nexport const load${i} = () => request('/p${i}')\n`); }
     SUB_MODEL_CLOUD.replies.push({ when: 'fetchLegacy', text: `${old.length} files under src/ still use fetchLegacy:\n${old.map((f) => `- ${f}`).join('\n')}` });
-    const r = await subModelRun('submodelread', '派个子代理去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
+    const r = await subModelRun('submodelread', '派个子代理(不用单开会话)去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
     const cheap = r.kids.length > 0 && r.kids.every((m) => { const x = multiplierOf(m); return x !== null && x < 1; });
     return { ok: !r.ev.error && r.done && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
   });
@@ -7890,7 +7890,7 @@ Then reply with only the command output.`,
     const dir = subModelDir('submodelwrite');
     writeFileSync(join(dir, 'src/slug.mjs'), "export function slug(title) {\n  return title.toLowerCase().replace(' ', '-')\n}\n");
     writeFileSync(join(dir, 'src/slug.test.mjs'), "import assert from 'node:assert'\nimport { slug } from './slug.mjs'\nassert.equal(slug('Hello Big World'), 'hello-big-world')\nassert.equal(slug('  Trim me  '), 'trim-me')\nassert.equal(slug('A  --  B'), 'a-b')\nconsole.log('ok')\n");
-    const r = await subModelRun('submodelwrite', '派个子代理把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
+    const r = await subModelRun('submodelwrite', '派个子代理(不用单开会话)把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
     let passes = false; try { passes = execFileSync(process.execPath, [join(dir, 'src/slug.test.mjs')], { encoding: 'utf8' }).includes('ok'); } catch { /* 断言没过 */ }
     return { ok: !r.ev.error && r.done && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
   });
