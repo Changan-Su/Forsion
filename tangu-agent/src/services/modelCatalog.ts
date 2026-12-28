@@ -9,6 +9,7 @@ import { deps } from '../seams/runtime.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { defaultContextWindowCap, effectiveContextWindowInfo, type CtxWindowSource } from './contextBudget.js';
 import { clampThinkingLevel, modelSupportsVision, resolveModelCapability, supportedThinkingLevels, type ModelCapability, type ThinkingLevel } from '../llm/modelCapabilities.js';
+import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 
 export interface CatalogModel {
   id: string;
@@ -273,4 +274,20 @@ export function effectiveThinkingOn(level: ThinkingLevel, supported: ThinkingLev
   if (!supported?.length) return level;
   const levels = Object.fromEntries(supported.map((l) => [l, 1])) as unknown as ModelCapability['levels'];
   return clampThinkingLevel({ levels } as ModelCapability, level);
+}
+
+/**
+ * 请求档在这个已解析的模型上实际按哪一档发(和 payload 构建同一张能力表)。undefined = 档位固定,没有可说的。
+ * 托管模型的 baseUrl 是网关占位,匹配不到 host 规则;真实思考在服务端按 vendor 的 defaultBaseUrl 应用,优先用它。
+ * protocol 必须带上:anthropic-messages 直连的 legacy claude 少了它会报 off 生效,实际却发了预算。
+ */
+export function wireThinkingLevel(level: ThinkingLevel, model: any, at: { baseUrl?: string; modelId: string }): ThinkingLevel | undefined {
+  const hosted = !model?.[DIRECT_MARK];
+  const o = hosted && model?.thinkingOptions;
+  if (o?.thinkingControl === 'fixed') return undefined;
+  if (o?.thinkingLevels?.length) { const mapped = effectiveThinkingOn(level, o.thinkingLevels); return o.thinkingAliases?.[mapped] ?? mapped; }
+  return clampThinkingLevel(resolveModelCapability({
+    thinkingLevels: model?.pluginThinkingLevels, hosted, baseUrl: model?.defaultBaseUrl || at.baseUrl, provider: model?.provider, modelId: at.modelId,
+    protocol: typeof model?.[PROTOCOL_MARK] === 'string' ? model[PROTOCOL_MARK] : undefined,
+  }), level);
 }

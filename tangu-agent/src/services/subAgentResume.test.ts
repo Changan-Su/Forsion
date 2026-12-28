@@ -40,6 +40,7 @@ const profile = createTanguProfile({ sandboxMode: 'none' });
 let home: string;
 let requests: any[];
 let resolved: string[];
+let modelId: string;
 let script: Array<(o?: any) => any>;
 let model: Record<string, unknown>;
 let events: Array<{ type: string; payload: any }>;
@@ -62,12 +63,12 @@ const rowsOf = (id: string) => query<any[]>('SELECT id, role, content FROM chat_
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-subresume-'));
   process.env.TANGU_HOME = home;
-  requests = []; resolved = []; script = []; events = []; model = { provider: 'test', name: 'test' };
+  requests = []; resolved = []; modelId = 'm'; script = []; events = []; model = { provider: 'test', name: 'test' };
   const sqlite = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db = sqlite.db;
   sqlite.db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const llm: any = {
-    resolveModelAndKey: async (id: string) => (resolved.push(id), { model, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
+    resolveModelAndKey: async (id: string) => (resolved.push(id), { model, apiKey: 'k', baseUrl: 'b', apiModelId: modelId }),
     buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey, thinkingLevel: o.thinkingLevel }),
     streamProviderCompletion: async (o: any) => {
       requests.push(o.payload);
@@ -214,6 +215,16 @@ describe('delegate resume', () => {
   it('模型已停用、服务端改用别的:回报写实际用的那个', async () => {
     script = [(o: any) => { o.onNotice?.({ kind: 'model_fallback', from: 'm1', to: 'm9' }); return reply('done'); }];
     expect(await execute({ task: 'a' }, ctxOf())).toContain('[ran on: m9 · thinking medium] m1 has been turned off, so the server used m9.');
+  }, 20_000);
+
+  it('模型没有请求的那一档:回报和界面写实际发的档,续用仍按请求档', async () => {
+    model = { provider: 'codex', name: 'x', __tangu_direct: true, __tangu_protocol: 'openai-responses', defaultBaseUrl: 'https://chatgpt.com/backend-api/codex' };
+    modelId = 'gpt-5.6-luna';
+    script = [() => reply('first')];
+    expect(await execute({ task: 'a', thinkingLevel: 'minimal' }, ctxOf())).toContain('· thinking low]');
+    expect(events.find((e) => e.type === 'subagent' && e.payload.phase === 'start')?.payload.thinking).toBe('low');
+    const [row] = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE kind = 'delegate'`);
+    expect(JSON.parse(row.agent_config).delegateThinking).toBe('minimal');
   }, 20_000);
 
   it('授予按当前口径重验:父代理已失去的工具续不了,还在的原样沿用', async () => {

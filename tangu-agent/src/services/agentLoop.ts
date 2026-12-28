@@ -56,8 +56,7 @@ import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
 import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '../core/types.js';
-import { effectiveThinkingOn } from './modelCatalog.js';
-import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
+import { wireThinkingLevel } from './modelCatalog.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
@@ -3780,24 +3779,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // context 视图数据(H5/H8/B2):窗口值+来源、指令文件清单+截断、注入段分解、历史规模。
     // 纯只读一次性事件,不进模型上下文;桌面 ctx 环弹层消费。
     // 思考档:请求档 vs 实际生效档(能力表 clamp;与 payload 构建同一张表,H6 降档可见)。
-    // ⚠️ 托管模型的 baseUrl 是网关占位,匹配不到任何 host 规则;真实思考在服务端按 vendor
-    // defaultBaseUrl 应用——model 行带着它(resolve 只剥 apiKey),优先用它对齐 wire 口径(评审实证)。
-    // protocol 同理必须带上:anthropic-messages 直连的 legacy claude,少了它会报 off 生效而 wire 实发预算。
-    const hostedOptions = !(model as any)?.[DIRECT_MARK] && (model as any)?.thinkingOptions;
-    const mapped = effectiveThinkingOn(thinkingLevel, hostedOptions?.thinkingLevels);
-    const thinkingEffective = hostedOptions?.thinkingControl === 'fixed' ? undefined
-      : hostedOptions?.thinkingLevels?.length ? hostedOptions.thinkingAliases?.[mapped] ?? mapped
-      : clampThinkingLevel(
-      resolveModelCapability({
-        thinkingLevels: model?.pluginThinkingLevels,
-        hosted: !(model as any)?.[DIRECT_MARK],
-        baseUrl: (model as any)?.defaultBaseUrl || baseUrl,
-        provider: model?.provider,
-        modelId: apiModelId || modelId,
-        protocol: typeof (model as any)?.[PROTOCOL_MARK] === 'string' ? (model as any)[PROTOCOL_MARK] : undefined,
-      }),
-      thinkingLevel,
-    );
+    const thinkingEffective = wireThinkingLevel(thinkingLevel, model, { baseUrl, modelId: apiModelId || modelId });
     void publish(runId, 'status', {
       phase: 'context_info',
       ctxWindow: ctxWindowTokens,
