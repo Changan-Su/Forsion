@@ -65,15 +65,27 @@ def folder_of(name):
     return os.path.join(CMD, name)
 
 def group_lives(pgid):
+    """Something of the group still runs. What has ended and only waits to be collected does not count."""
     try:
         os.killpg(pgid, 0)
-        return True
     except PermissionError:
         return True
     except OSError:
         return False
+    if not os.path.isdir('/proc/self'):
+        return True
+    for pid in os.listdir('/proc'):
+        if pid.isdigit():
+            try:
+                with open('/proc/%s/stat' % pid) as f:
+                    state, _, group = f.read().rpartition(')')[2].split()[:3]
+            except OSError:
+                continue
+            if int(group) == pgid and state not in 'ZX':
+                return True
+    return False
 
-def end_group(pgid):
+def end_group(pgid, collect=lambda: None):
     """Asks, then forces. False = something of it is still there."""
     for sig, limit in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 5.0)):
         try:
@@ -82,6 +94,7 @@ def end_group(pgid):
             pass
         until = time.monotonic() + limit
         while time.monotonic() < until:
+            collect()
             if not group_lives(pgid):
                 return True
             time.sleep(0.05)
@@ -137,7 +150,7 @@ def watch(folder, o, command):
             exited = now
         if exited is None and (os.path.exists(os.path.join(folder, 'stop')) or o.get('timeout') and state['elapsed'] > o['timeout']):
             state['timedOut'] = not os.path.exists(os.path.join(folder, 'stop')); state['stopped'] = not state['timedOut']
-            gone = end_group(p.pid)
+            gone = end_group(p.pid, p.poll)
             try:
                 p.wait(1)
             except subprocess.TimeoutExpired:

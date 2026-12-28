@@ -373,10 +373,13 @@ def background():
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         try:
             with open(os.path.join(folder, name, 'watcher')) as f:
-                os.kill(int(f.read()), 0)
-            return True
-        except PermissionError:
-            return True
+                pid = int(f.read())
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            if not os.path.isdir('/proc/self') or info(pid)[0] not in 'ZX':
+                return True
         except (OSError, ValueError):
             pass
     return False
@@ -534,7 +537,12 @@ def op_place(options):
     if out['digest'] != options['digest'] or out['unsavedCount']:
         raise Failed('the restored folder does not match the saved list')
     if os.path.lexists(WORK):
-        os.rename(WORK, old)
+        try:
+            os.rename(WORK, old)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            shutil.rmtree(WORK)  # comes with the image, on a file system that cannot rename such a folder; it goes away in any case
     st = os.lstat(new)
     os.rename(new, WORK)
     store(MARK, {'folder': [st.st_dev, st.st_ino]})  # exactly the folder that was just checked
