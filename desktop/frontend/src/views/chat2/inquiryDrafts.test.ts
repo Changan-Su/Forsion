@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../../i18n.generated'
 import type { InquiryRequest, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { useApp } from '../../stores/appStore'
-import { pendingPromptsOf } from './approvalQueue'
+import { INQUIRY_SKIPPED_ANSWER, pendingPromptsOf } from './approvalQueue'
 import { bindDraftRecall, setDraftField, useComposerDrafts } from './composerDrafts'
 
 const { ApprovalTray } = await import('./ApprovalTray')
@@ -120,6 +120,27 @@ it('自己答了不搬:发打的字、点选项都算;结果事件先于回执�
   await click('[data-choice="o0"]')
   await settle('A', ask('o2', { status: 'answered', answer: 'yes' }))
   expect(draftOf('A')).toBe('')
+})
+
+it('跳过不占数字键;只收固定选项的确认和计划审阅没有跳过', async () => {
+  put('A', ask('n1')); await show('A'); await armed()
+  const key = (k: string) => act(async () => { host.querySelector('.inquiry-choices')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })) })
+  await key('4')
+  expect(onAnswer).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-choice="skip"]')).not.toBeNull()
+  await settle('A', ask('n2', { allowFreeText: false }))
+  expect(host.querySelector('.inquiry-choices')).not.toBeNull()
+  expect(host.querySelector('[data-choice="skip"]')).toBeNull()
+  await settle('A', ask('n3', { kind: 'plan' }))
+  expect(host.querySelector('[data-choice="skip"]')).toBeNull()
+})
+
+it('跳过:发出约定的整句,卡片离开;打了一半的字没发出去,接到草稿末尾', async () => {
+  put('A', ask('k1')); await show('A'); await type('half'); await armed()
+  await click('[data-choice="skip"]')
+  expect(onAnswer).toHaveBeenCalledWith('m', 'k1', INQUIRY_SKIPPED_ANSWER)
+  await settle('A', ask('k1', { status: 'answered', answer: INQUIRY_SKIPPED_ANSWER }))
+  expect(draftOf('A')).toBe('Question k1\nhalf')
 })
 
 it('发送失败:字还在卡里;提问随后过期才搬', async () => {
