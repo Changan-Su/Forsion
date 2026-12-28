@@ -883,7 +883,7 @@ describe('child sessions', () => {
   it('start_session 的 model / thinking_level:认得的才用,认不得跟主会话并说明', async () => {
     await setup();
     const out = String(await tool('start_session').execute({ title: 'M', message: 'm', model: 'no-such-model-xyz', thinking_level: 'bogus' }, ctx()));
-    expect(out).toContain('No model matches "no-such-model-xyz"');
+    expect(out).toContain('"no-such-model-xyz" could not be checked'); // 这里没接云端:目录读不到,不说成没有这个模型
     const m = idOf(out);
     const row = (await query<any[]>(`SELECT model_id, agent_config FROM chat_sessions WHERE id = ?`, [m]))[0];
     expect(row.model_id).toBe('m1');

@@ -131,6 +131,7 @@ it('keeps a prepared online vault mounted if the account switch did not commit',
 it('passes a save acknowledgement only after this window successfully saved the same online vault', async () => {
   fixture.online = online
   await prepare()
+  expect(fixture.flush).toHaveBeenCalledWith(true, { retainOnlineDb: true })
   changed(true)
   await settled()
   expect(fixture.restoreOnline).toHaveBeenLastCalledWith({ saved: online })

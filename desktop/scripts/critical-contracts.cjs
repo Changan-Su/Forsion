@@ -99,7 +99,7 @@ const suites = {
     'frontend/src/services/backendService.memberEngine.test.ts',
     // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
     'frontend/src/views/chat2/DmTimeRow.native.test.ts',
-    'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
+    'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts', 'frontend/src/components/DefaultModelsPage.subagent.test.ts', 'frontend/src/components/DelegateModel.test.ts',
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitDurability.test.ts', 'electron/unitCloudHost.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/unitNotesLink.test.ts', 'electron/unitNotesLinkWeb.test.ts', 'electron/clipExtension.test.ts',
@@ -193,7 +193,7 @@ const suites = {
     'frontend/src/amadeus/blocks/database/gridClipboard.test.ts',
     'frontend/src/amadeus/blocks/database/dbGridSelection.test.ts',
     'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
-    'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
+    'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/dbStore.online.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
     'frontend/src/amadeus/notebook/stripLayers.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts', 'frontend/src/amadeus/store/pageStore.filestores.test.ts',

@@ -414,6 +414,7 @@
     "check:fileviewmemory": "node scripts/file-view-memory.electron.cjs",
     "check:wsfileflush": "node scripts/wsfile-close-flush.check.cjs",
     "check:unsaved-exit": "node scripts/unsaved-exit.check.cjs",
+    "check:online-db-keep": "node scripts/online-db-keep.check.cjs",
     "check:db-read-failure": "node scripts/db-read-failure.check.cjs",
     "check:boardtools": "node scripts/board-tools.electron.cjs",
     "check:boardagentui": "node scripts/board-agent-ui.electron.cjs",

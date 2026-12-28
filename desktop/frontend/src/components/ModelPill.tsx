@@ -96,6 +96,8 @@ export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' 
 export interface ModelPillGroup { key?: string; label: string; source?: ModelInfo['source']; options: ModelPillOption[] }
 type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
+/** 原生选择器里 pins 那几行的值前缀(和模型 id 分开:选「跟当前会话」不等于选了同一个模型)。 */
+const PIN = '@pin/'
 /** 一级行悬停多久才开 / 切二级面板(手感旋钮:调大更不易误切,但悬停开面板更迟钝)。 */
 const PANE_HOVER_MS = 150
 
@@ -347,6 +349,9 @@ export const ModelPill: React.FC<{
   title?: string
   /** 药丸最前面的图标:不传 = 机器人;null = 不要图标。 */
   icon?: React.ReactNode
+  /** 任务卡上的药丸:模型列表最上面几行带来历的选项(「Tangu 选的」「跟当前会话」),`active` = 勾着的是哪一行(null = 用户另挑了一个)。
+   *  给了它,「高级」和「管理模型」都不出现:那里改的是全局设置,不该从一张卡里改。`hint` = 列表上方一句说明(AI 写的名字认不出)。 */
+  pins?: { rows: Array<{ id: string; modelId: string; note: string }>; active: string | null; hint?: string; onPick: (id: string) => void }
   /** 手机(有原生半屏时):点药丸出的是一张合并菜单 —— 模型 / 思考档位各一行(当前值写在行上,点进去是选项页),
    *  后面接 `extra` 给的行(Composer2 给「模式」),再往下是高级。原生呈现不了、或目录太大放不下时调
    *  `onUnavailable`,并照旧走模型选择器。不传 = 模型选择器(插件的输入框等)。 */
@@ -354,7 +359,7 @@ export const ModelPill: React.FC<{
 }> = ({
   className, scopeKey, onSelectionChange, menuPortal = false, open: controlledOpen, onOpenChange, capsule,
   disabled, modelId, groups, onSelect, thinkingLevel, onThinkingChange, allowUltra = false, ultra, running = false, supportedThinking, effectiveThinking,
-  fast, fastTier, ultrafastTier, onFastChange, modelsResponse, defaultModelIds, onDefaultModelChange, onContextWindowChange, emptyLabel, footnote, title, icon, hub,
+  fast, fastTier, ultrafastTier, onFastChange, modelsResponse, defaultModelIds, onDefaultModelChange, onContextWindowChange, emptyLabel, footnote, title, icon, hub, pins,
 }) => {
   const { t, locale } = useI18n()
   const pickerPrefs = useModelPickerPreferences()
@@ -547,6 +552,7 @@ export const ModelPill: React.FC<{
   }))
 
   const slotModels = (slot: DefaultModelSlot): ModelInfo[] => catalogForDefaultSlot(modelsResponse?.models || [], slot)
+  const pinnedModel = (value: string): string => pins?.rows.find((r) => value === PIN + r.id)?.modelId ?? value
   const cloudDefaultFor = (slot: DefaultModelSlot): string | null | undefined => modelsResponse?.[slot]
   const modelName = (id?: string | null): string => {
     if (!id) return ''
@@ -637,7 +643,8 @@ export const ModelPill: React.FC<{
         return { value: m.id, label: displayName(m), detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
       }),
     }))
-    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', valueLabel: modelName(modelId), groups: toGroups(groups) }]
+    const pinGroup: PickerGroup[] = pins ? [{ label: '', options: pins.rows.map((r) => ({ value: PIN + r.id, label: modelName(r.modelId), detail: r.note })) }] : []
+    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: pins?.active ? PIN + pins.active : modelId || '', valueLabel: modelName(modelId) || emptyLabel, groups: [...pinGroup, ...toGroups(groups)] }]
     if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
@@ -660,7 +667,11 @@ export const ModelPill: React.FC<{
   const applyChanges = (changes: ModelPickerValues): void => {
     const patch: { modelId?: string; thinkingLevel?: Thinking; ultra?: boolean } = {}
     // 唯一的选模型闸(原生选择器、合并菜单都经这里):用不了的不落,改给说明;别的改动照常
-    if ('model' in changes && lockedModel(changes.model)) { lockedPicked(changes.model); changes = { ...changes }; delete changes.model }
+    if ('model' in changes && lockedModel(pinnedModel(changes.model))) {
+      lockedPicked(pinnedModel(changes.model)); changes = { ...changes }; delete changes.model
+      delete changes.thinking // 档位是照那个没换成的模型选的
+    }
+    if (changes.model?.startsWith(PIN)) { pins?.onPick(changes.model.slice(PIN.length)); changes = { ...changes }; delete changes.model }
     if ('model' in changes) patch.modelId = changes.model
     if ('thinking' in changes) {
       patch.thinkingLevel = changes.thinking === 'ultra' || (isUltra && toggle && changes.thinking === 'medium')
@@ -734,7 +745,7 @@ export const ModelPill: React.FC<{
     if (!present || open) { if (capsule) capsule.toggle(); else setPillOpen(!open); return }
     const fields = pickerFields()
     const palette = readNativeTheme()
-    const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
+    const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote: [pins?.hint, footnote].filter(Boolean).join('\n') || undefined,
       labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced'), retired: t('model.retired') },
       // Older hosts use accent directly for text. Newer sheets also read the surfaces.
       theme: { ...palette, accent: palette.accentInk ?? palette.accent },
@@ -746,7 +757,9 @@ export const ModelPill: React.FC<{
       const indices = new Map<string, number>()
       const map = new Map(all.map(m => [m.id, m]))
       for (const option of fields[0].groups.flatMap(g => g.options)) {
-        const variant = thinkingField(thinkingChoices(map.get(option.value), requested), map.get(option.value)?.thinkingMode ?? 'native')
+        const id = pinnedModel(option.value)
+        const model = map.get(id) || modelsResponse?.models.find(m => m.id === id) // 顶上那两行可能是用户在偏好里藏起来的模型
+        const variant = thinkingField(thinkingChoices(model, requested), model?.thinkingMode ?? 'native')
         const key = JSON.stringify(variant)
         if (!indices.has(key)) { indices.set(key, variants.length); variants.push(variant) }
         option.thinkingIndex = indices.get(key)
@@ -829,7 +842,7 @@ export const ModelPill: React.FC<{
         >
           {compact && <ComposerMenuHeader title={pane === 'model' ? t('pill.rowModel') : pane === 'context' ? t('pill.rowContext') : slot ? slotRows.find(row => row.slot === slot)!.label : t('pill.compactTitle')} onBack={pane ? backToMain : undefined} onClose={dismissPill} />}
           <div className="cm-main" hidden={compact && !!pane}>
-          {onThinkingChange && (
+          {onThinkingChange && !pins && (
             <>
               {/* 高级内容放在触发行上方；菜单底边固定，所以展开时卡片向上生长、后三行不位移。 */}
               <div className={`cm-advanced-reveal${advanced ? ' is-open' : ''}`} aria-hidden={!advanced}>
@@ -1038,7 +1051,17 @@ export const ModelPill: React.FC<{
                       <span className="mi-check">{paneValue ? '' : '✓'}</span>
                     </button>
                   )}
-                  <ModelOptionList groups={paneGroups} value={paneValue || ''} nameOf={displayName} lock={lock}
+                  {pane === 'model' && pins && !q && <>
+                    {pins.hint && <div className="menu-section cm-foot cm-pin-hint">{pins.hint}</div>}
+                    {pins.rows.map((r) => (
+                      <button type="button" key={r.id} data-pin={r.id} className={`menu-item${pins.active === r.id ? ' active' : ''}`}
+                        onClick={() => { if (lockedModel(r.modelId)) { useApp.getState().toast(lockTipText({ name: modelName(r.modelId), multiplier: modelsResponse?.models.find((m) => m.id === r.modelId)?.multiplier }), true); return } pins.onPick(r.id); setPillOpen(false) }}>
+                        <span className="grow cm-pin"><ModelNameLabel text={modelName(r.modelId)} /><span className="cm-pin-note">{r.note}</span></span>
+                        <span className="mi-check">{pins.active === r.id ? '✓' : ''}</span>
+                      </button>
+                    ))}
+                  </>}
+                  <ModelOptionList groups={paneGroups} value={pane === 'model' && pins?.active ? '' : paneValue || ''} nameOf={displayName} lock={lock}
                     lockTip={lockTip} onLockTip={setLockTip} onUpgrade={canUpgrade ? openUpgrade : undefined}
                     onPick={(id) => {
                       if (pane === 'model') { onSelect(id); setPillOpen(false) }
@@ -1046,7 +1069,7 @@ export const ModelPill: React.FC<{
                     }} />
                   {!paneGroups.length && <div className="menu-section">{t('pill.noModels')}</div>}
                   {/* 模型与服务(11-26):从模型菜单直达设置里加 / 管模型 */}
-                  {pane === 'model' && <button type="button" className="menu-item cm-manage-models" onClick={() => { setPillOpen(false); useApp.getState().openSettings('model/m-display') }}>
+                  {pane === 'model' && !pins && <button type="button" className="menu-item cm-manage-models" onClick={() => { setPillOpen(false); useApp.getState().openSettings('model/m-display') }}>
                     <Settings2 size={13} aria-hidden="true" /><span className="grow">{t('pill.manageModels')}</span>
                   </button>}
                 </>

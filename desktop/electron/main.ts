@@ -960,6 +960,8 @@ interface TanguStoredConfig {
   translateModelId: string
   /** 辅助模型 · 补全(插件 ctx.tangu.fim 的行内补全用;落 config.json models.fim;缺省 = 目录里第一个补全模型)。 */
   fimModelId: string
+  /** 派出去的子代理默认用的模型(落 config.json models.subagent;空 = 跟当前会话)。引擎 services/subAgentModels.ts 读。 */
+  subagentModelId: string
   /** 额度用完时改用的模型(落 config.json models.quotaFallback;空 = 停下报错)。引擎 llm/quotaRelay.ts 读。 */
   quotaFallbackModelId: string
   /** 换之前先问我(models.quotaFallbackAsk):开着时停在失败卡上让人选。 */
@@ -1096,6 +1098,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   visionMode: 'auto',
   translateModelId: '',
   fimModelId: '',
+  subagentModelId: '',
   quotaFallbackModelId: '',
   quotaFallbackAsk: false,
   channelConcurrency: 0,
@@ -1396,6 +1399,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       visionModelId: auxModels.vision || '',
       translateModelId: auxModels.translate || '',
       fimModelId: auxModels.fim || '',
+      subagentModelId: typeof auxModels.subagent === 'string' ? auxModels.subagent : '',
       quotaFallbackModelId: typeof auxModels.quotaFallback === 'string' ? auxModels.quotaFallback : '',
       quotaFallbackAsk: auxModels.quotaFallbackAsk === true,
       channelConcurrency: Number.isInteger(auxModels.channelConcurrency) && auxModels.channelConcurrency > 0 ? auxModels.channelConcurrency : 0,
@@ -1481,6 +1485,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('visionMode' in patch) { auxModels.visionMode = patch.visionMode; mT = true }
   if ('translateModelId' in patch) { auxModels.translate = patch.translateModelId; mT = true }
   if ('fimModelId' in patch) { auxModels.fim = patch.fimModelId; mT = true }
+  if ('subagentModelId' in patch) { auxModels.subagent = patch.subagentModelId; mT = true }
   if ('quotaFallbackModelId' in patch) { auxModels.quotaFallback = patch.quotaFallbackModelId; mT = true }
   if ('quotaFallbackAsk' in patch) { auxModels.quotaFallbackAsk = patch.quotaFallbackAsk === true; mT = true }
   if ('channelConcurrency' in patch) {
@@ -5076,7 +5081,7 @@ app.whenReady().then(async () => {
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
     if (mainWindow && !mainWindow.isDestroyed() && [
       'modelId', 'imageModelId', 'videoModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
-      'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',
+      'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId', 'subagentModelId',
     ].some(key => key in patch)) mainWindow.webContents.send('config:changed')
     if (patch.activityLogEnabled !== undefined) setActivityLogEnabled(patch.activityLogEnabled !== false)
     if (patch.activeWindowEnabled !== undefined) {

@@ -15,6 +15,7 @@ import { useDbStore, type DbEntry } from '../../store/dbStore'
 import { usePageStore } from '../../store/pageStore'
 import { OverlayAt } from '../../lib/clampMenu'
 import { leaveCell } from './cellFocus'
+import { PopLayer } from './popLayer'
 import type { PropCellProps } from './propertyTypes'
 
 /** ⚠️ 'person' 是发布出去的类型 id(存进 DbColumn.type,自动化「通知到人」将来点名认它),永不改名。 */
@@ -136,7 +137,7 @@ function PersonPop({ x, y, anchorTop, query, exclude, active, onPick }: {
   return (
     // ponytail: 无 .amx-db-popwrap(全屏 fixed 壳会盖住输入框,combobox 得让用户能点回去),z-index/高亮先内联,
     //           等样式沉淀再挪进 amadeus-host.css
-    <OverlayAt className="amx-db-pop amx-db-personpop" x={x} y={y} anchorTop={anchorTop} style={{ zIndex: 80 }}>
+    <PopLayer><OverlayAt className="amx-db-pop amx-db-personpop" x={x} y={y} anchorTop={anchorTop} style={{ zIndex: 80 }}>
       <div className="amx-db-pop-list">
         {names.map((n, i) => (
           <button
@@ -151,7 +152,7 @@ function PersonPop({ x, y, anchorTop, query, exclude, active, onPick }: {
           </button>
         ))}
       </div>
-    </OverlayAt>
+    </OverlayAt></PopLayer>
   )
 }
 

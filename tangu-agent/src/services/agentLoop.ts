@@ -1,5 +1,6 @@
 import { heartbeatLease, runWithHeartbeat, takeHeartbeat } from '../core/heartbeatContext.js';
 import { validZone } from '../contracts/requestZone.js';
+import { rememberUiLocale } from './backgroundLanguage.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
@@ -55,8 +56,7 @@ import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
 import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '../core/types.js';
-import { effectiveThinkingOn } from './modelCatalog.js';
-import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
+import { wireThinkingLevel } from './modelCatalog.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
@@ -102,6 +102,7 @@ import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
+import { subModelsSection } from './subAgentModels.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
 import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, sayFirstReminder, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
@@ -2123,6 +2124,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const requestZone = validZone(input.timeZone);
   const uiLocale = uiSettings?.locale?.value;
+  // 记下前台上报的界面语言,Super Agent / Muse 的后台轮次按它写(backgroundLanguage.ts)。路径在 run 开始时
+  // 同步算好,和本 run 同一账号作用域;断线恢复的 run 带的是旧快照,不记。
+  if (uiLocale && !input.background && input.trigger !== 'recovery') rememberUiLocale(uiLocale);
   const zh = uiLocale === 'zh';
   const keptWorkNotice = zh
     ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'
@@ -3431,6 +3435,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       try { const roster = await buildAgentRoster(activeAgentSlug, { viaTasks: dmDelegates }); if (roster) systemParts.push(roster); }
       catch (e) { console.warn('[agent-core] agent roster skipped:', (e as Error)?.message || e); }
     }
+    // 派出去的活有哪些模型可挑:工具表里有 delegate / start_session 才写。
+    if (promptTools.tools.has('delegate') || promptTools.tools.has('start_session')) {
+      const models = await subModelsSection(sessionId, modelId, profile);
+      if (models) systemParts.push(models);
+    }
     ctxMark('agentFolder');
     // Freeze a bounded Agent-scoped recall snapshot for this run (no embedding/network index).
     // B1:§1 存储证据留原位(与查询/会话无关,跨会话同一份);§2/§3 带 [session_id=…] 且按本条消息打分,
@@ -3811,24 +3820,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // context 视图数据(H5/H8/B2):窗口值+来源、指令文件清单+截断、注入段分解、历史规模。
     // 纯只读一次性事件,不进模型上下文;桌面 ctx 环弹层消费。
     // 思考档:请求档 vs 实际生效档(能力表 clamp;与 payload 构建同一张表,H6 降档可见)。
-    // ⚠️ 托管模型的 baseUrl 是网关占位,匹配不到任何 host 规则;真实思考在服务端按 vendor
-    // defaultBaseUrl 应用——model 行带着它(resolve 只剥 apiKey),优先用它对齐 wire 口径(评审实证)。
-    // protocol 同理必须带上:anthropic-messages 直连的 legacy claude,少了它会报 off 生效而 wire 实发预算。
-    const hostedOptions = !(model as any)?.[DIRECT_MARK] && (model as any)?.thinkingOptions;
-    const mapped = effectiveThinkingOn(thinkingLevel, hostedOptions?.thinkingLevels);
-    const thinkingEffective = hostedOptions?.thinkingControl === 'fixed' ? undefined
-      : hostedOptions?.thinkingLevels?.length ? hostedOptions.thinkingAliases?.[mapped] ?? mapped
-      : clampThinkingLevel(
-      resolveModelCapability({
-        thinkingLevels: model?.pluginThinkingLevels,
-        hosted: !(model as any)?.[DIRECT_MARK],
-        baseUrl: (model as any)?.defaultBaseUrl || baseUrl,
-        provider: model?.provider,
-        modelId: apiModelId || modelId,
-        protocol: typeof (model as any)?.[PROTOCOL_MARK] === 'string' ? (model as any)[PROTOCOL_MARK] : undefined,
-      }),
-      thinkingLevel,
-    );
+    const thinkingEffective = wireThinkingLevel(thinkingLevel, model, { baseUrl, modelId: apiModelId || modelId });
     void publish(runId, 'status', {
       phase: 'context_info',
       ctxWindow: ctxWindowTokens,

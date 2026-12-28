@@ -553,7 +553,13 @@ it('sweep keeps a displaced link when the original name has been restored', asyn
   const bin = join(f.home, '.market-updates', '.aside', '.sweeping')
   let step = 0
   fsHook.afterLstat = async (p) => {
-    if (p === aside && step === 0) { step = 1; await rename(aside, `${aside}-elsewhere`); await symlink(tmpdir(), aside); return }
+    if (p === aside && step === 0) {
+      step = 1
+      const original = `${aside}-elsewhere`
+      await rename(aside, original)
+      await symlink(original, aside, process.platform === 'win32' ? 'junction' : 'dir')
+      return
+    }
     if (step === 1 && dirname(p) === bin) { step = 2; await writeFile(aside, 'restored file') }
   }
   await createMarketPluginUpdater({ ...f.options, now: () => t0 + 31 * DAY }).init()
