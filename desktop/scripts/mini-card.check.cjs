@@ -122,9 +122,14 @@ async function main() {
     await mini.locator('.amx-qf-input').waitFor()
     await mini.keyboard.type('Mini')
     await mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first().waitFor()
-    const qf = await mini.evaluate(() => { const r = document.querySelector('.amx-qf').getBoundingClientRect(); return { left: r.left, right: r.right, vw: innerWidth, top: r.top } })
-    check('Mini search: capsule button opens quick find inside the card', qf.left >= 0 && qf.right <= qf.vw && qf.top >= 40, JSON.stringify(qf))
-    await mini.screenshot({ path: path.join(shots, 'amadeus-search.png') })
+    const card = await mini.locator('.mini-card-shell').boundingBox()
+    const qf = await mini.locator('.amx-qf').boundingBox()
+    check('Mini search: capsule button opens quick find inside the card', qf.x >= card.x && qf.x + qf.width <= card.x + card.width
+      && qf.y >= card.y + 40 && qf.y + qf.height <= card.y + card.height, JSON.stringify({ card, qf }))
+    const row = await mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first().boundingBox()
+    check('Mini search: the preview never covers the list of matches', row.width >= qf.width / 2
+      && row.x >= qf.x && row.x + row.width <= qf.x + qf.width && !await mini.locator('.amx-qf-preview').isVisible(), JSON.stringify(row))
+    await mini.screenshot({ path: path.join(shots, 'amadeus-search.png'), clip: card })
     await mini.keyboard.press('Enter')
     await mini.waitForTimeout(800)
     check('Mini search: picking a note opens it in Mini, panel closes', await mini.locator('.amx-qf').count() === 0 && await mini.locator('.mini-amadeus .amx-pane').count() === 1)
@@ -294,7 +299,13 @@ async function main() {
       return content.right <= grip.left + 0.1
     }))
     await mini.screenshot({ path: path.join(shots, 'todo-resized.png') })
-    await releaseEdge(); await pause(100)
+    // After resizing on a single display, a work-area change must restore
+    // native card bounds before the following docking and compact-resize tests.
+    await releaseEdge(process.platform === 'win32' ? () => app.evaluate(({ screen }) => {
+      screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['workArea'])
+    }) : undefined)
+    await pause(100)
+    check('work-area changes preserve the resized card', JSON.stringify(shorter) === JSON.stringify(await bounds()))
     // 松手后主进程要忘掉起手位置:此时再来一条不带起手的「拖动」,只能从当前光标重新起算(位移为零)
     await nudge(0, -100); await mini.evaluate(() => window.tangu.miniResize('s')); await pause(100)
     check('releasing ends the resize', JSON.stringify(shorter) === JSON.stringify(await bounds()))
@@ -356,6 +367,18 @@ async function main() {
     const smallest = await bounds()
     check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height,
       JSON.stringify({ atRelease, smallest, layouts: minimumLayouts }))
+    await switchTo('Amadeus')
+    await mini.getByRole('button', { name: '搜索文件', exact: true }).click()
+    await mini.locator('.amx-qf-input').fill('Mini note')
+    const match = mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first()
+    await match.waitFor()
+    check('Mini search: a complete row is visible at the minimum size', await match.evaluate(el => {
+      const row = el.getBoundingClientRect(), list = el.closest('.amx-qf-list').getBoundingClientRect()
+      return row.height > 0 && row.top >= list.top && row.bottom <= list.bottom && el.contains(document.elementFromPoint(row.x + row.width / 2, row.y + row.height / 2))
+    }))
+    await mini.screenshot({ path: path.join(shots, 'amadeus-search-min.png'), clip: await mini.locator('.mini-card-shell').boundingBox() })
+    await match.click()
+    await mini.waitForSelector('.mini-amadeus [data-unified-path="Mini note.md"]')
     await switchTo('Tangu'); await mini.waitForSelector('.mini-tangu .t2c-ta'); await pause(300)
     check('no overflow at the minimum size', await fills() && await mini.evaluate(() => { const root = document.querySelector('.mini-card-shell'); return root.scrollWidth === root.clientWidth }))
     await mini.screenshot({ path: path.join(shots, 'tangu-min.png') })
