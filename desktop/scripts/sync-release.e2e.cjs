@@ -60,6 +60,7 @@ const path = require('path')
 const net = require('net')
 const crypto = require('crypto')
 const { spawnSync, execFileSync } = require('child_process')
+const { copyBuild, electronVersionFile, linkDependency, preparePenzorFixture } = require('./lib/penzor-fixture.cjs')
 
 const ROOT = path.resolve(process.env.GENESIS_DESKTOP || path.join(__dirname, '..'))
 const ENGINE = path.resolve(ROOT, '..', 'tangu-agent')
@@ -112,6 +113,11 @@ const until = async (fn, ms, step = 500) => { const t0 = Date.now(); for (;;) { 
 /** Replace exactly one occurrence, or fail loudly (a silent no-op patch makes a negative control vacuous). */
 function patchOnce(file, from, to) {
   const src = fs.readFileSync(file, 'utf8')
+  if (from instanceof RegExp) {
+    const matches = src.match(from) ?? []
+    if (!from.global || matches.length !== 1) throw Error('expected one patch anchor, found ' + matches.length + ' in ' + path.basename(file))
+    from = matches[0]
+  }
   const n = src.split(from).length - 1
   if (n !== 1) throw Error(`patch anchor matched ${n}× in ${path.basename(file)}: ${from.slice(0, 80)}`)
   fs.writeFileSync(file, src.replace(from, () => to))
@@ -199,7 +205,11 @@ function seedHome({ home, cloudUrl, extendPkg }) {
   w(path.join(home, 'content-sync-device.json'), JSON.stringify({ id: CONTENT_DEVICE_ID, name: 'Rig Mac' })) // no hostname fallback
   // A My-profile file the first new-sync round can carry no matter how far the engine got with its own human/ files
   // (HUMAN.md is on Extend's human/ whitelist and the engine's legacy mirror leaves it alone).
-  w(path.join(home, 'tangu', 'human', 'HUMAN.md'), note('About me', ['- Prefers short answers.']))
+  const profile = path.join(home, 'tangu', 'human', 'HUMAN.md')
+  w(profile, note('About me', ['- Prefers short answers.']))
+  // The compat client defers edits under human/ for 30 s. Model an existing profile even on a fast launch.
+  const settled = new Date(Date.now() - 60_000)
+  fs.utimesSync(profile, settled, settled)
   // human/ consent on before the new sync ever claims (the account switch the engine keeps per cloud account)
   const scope = engineScopeOf(cloudUrl)
   w(path.join(home, 'tangu', 'agents', '.cloudsync-default.json'), JSON.stringify({ accounts: { [scope]: { enabled: true, revision: 1 } } }, null, 2))
@@ -235,7 +245,7 @@ function preflight() {
   if (MODE === 'full' && !v2) throw Error(`full mode needs an Extend with the vault-sync v2 runtime (${EXTEND} has none): set EXTEND_PKG to a current Extend build`)
   if (process.env.ELECTRON_BIN) {
     const want = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/electron/package.json'), 'utf8')).version
-    const verFile = path.resolve(path.dirname(process.env.ELECTRON_BIN), '../../../version')
+    const verFile = electronVersionFile(process.env.ELECTRON_BIN)
     const got = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf8').trim().replace(/^v/, '') : null
     if (got !== want) throw Error(`ELECTRON_BIN is Electron ${got}, desktop wants ${want}`)
   }
@@ -253,12 +263,9 @@ function preflight() {
   return heads
 }
 
-/** Throwaway Extend copy for NEG=marker: the legacy ignore list loses the marker. Signed afterwards by preparePenzorFixture. */
-function extendForScenario(tmp) {
-  if (NEG !== 'marker' && NEG !== 'no-guards') return EXTEND
-  const pkg = JSON.parse(fs.readFileSync(path.join(EXTEND, 'package.json'), 'utf8'))
-  const dest = path.join(tmp, 'extend-src')
-  for (const f of ['package.json', ...pkg.files, 'scripts']) if (fs.existsSync(path.join(EXTEND, f))) { fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true }); fs.cpSync(path.join(EXTEND, f), path.join(dest, f), { recursive: true, dereference: true }) }
+/** Inject faults in the validated, isolated package before the fixture signs it. */
+function patchExtend(dest) {
+  if (NEG !== 'marker' && NEG !== 'no-guards') return
   const file = path.join(dest, 'dist/desktop.mjs')
   // Never patch through a link into the real build
   if (fs.lstatSync(file).isSymbolicLink() || !fs.realpathSync(file).startsWith(fs.realpathSync(dest) + path.sep)) throw Error(`refusing to patch ${file}: it resolves outside the throwaway copy`)
@@ -269,25 +276,26 @@ function extendForScenario(tmp) {
     const hits = [...src.matchAll(/([\w$]+)\.size&&\(([\w$]+)=\2\.filter\(([\w$]+)=>!\1\.has\(\3\.vaultRoot\)\)\);/g)]
     if (hits.length !== 1) throw Error(`takeover gate filter matched ${hits.length}× in Extend dist`)
     fs.writeFileSync(file, src.slice(0, hits[0].index) + ';' + src.slice(hits[0].index + hits[0][0].length))
-    return dest
+    return
   }
-  const m = /var (\w+)="\.forsion-sync-id\.json";function \w+\((\w+)\)\{return!!\(/.exec(src)
-  if (!m) throw Error('marker ignore anchor not found in Extend dist')
-  const needle = `||${m[2]}===${m[1]}||`, at = src.indexOf(needle, m.index)
-  if (at < 0 || at - m.index > 200) throw Error('marker ignore clause not found next to its constant')
-  fs.writeFileSync(file, src.slice(0, at) + '||' + src.slice(at + needle.length))
-  return dest
+  // The legacy sync ignores the marker between Icon\r and .sync-trash. Newer bundles call
+  // isContentSyncIdName(baseName) here, older ones compare baseName to the marker constant.
+  const clauses = [...src.matchAll(/([\w$]+)==="Icon\\r"\|\|(\1===[\w$]+|[\w$]+\(\1\))\|\|\1===".sync-trash"/g)]
+  if (clauses.length !== 1) throw Error('expected one marker ignore clause, found ' + clauses.length)
+  const [anchor, , marker] = clauses[0]
+  patchOnce(file, anchor, anchor.replace(marker + '||', ''))
 }
 
 /** The host resolves the dev engine at <app>/../tangu-agent/dist/standalone/main.js. Link it; NEG=human-off gets a patched dist copy. */
 function linkEngine(fixtureRoot) {
   const dest = path.join(fixtureRoot, 'tangu-agent')
-  if (NEG !== 'human-off') { fs.symlinkSync(ENGINE, dest); return }
+  if (NEG !== 'human-off') { linkDependency(ENGINE, dest); return }
   fs.mkdirSync(dest)
-  for (const name of fs.readdirSync(ENGINE)) if (name !== 'dist') fs.symlinkSync(path.join(ENGINE, name), path.join(dest, name))
-  fs.cpSync(path.join(ENGINE, 'dist'), path.join(dest, 'dist'), { recursive: true })
+  for (const name of fs.readdirSync(ENGINE)) if (name !== 'dist') linkDependency(path.join(ENGINE, name), path.join(dest, name))
+  copyBuild(path.join(ENGINE, 'dist'), path.join(dest, 'dist'))
   // The engine's content-owner route (claim / release) writes the account entry through withLegacyContentOwner
-  patchOnce(path.join(dest, 'dist/contracts/contentSyncOwner.js'), 'return { enabled: entry?.enabled === true, revision: nextRevision(entry), ...(enabled ?', 'return { enabled: enabled && entry?.enabled === true, revision: nextRevision(entry), ...(enabled ?')
+  const prefix = 'return { enabled: entry?.enabled === true, revision: nextRevision(entry),'
+  patchOnce(path.join(dest, 'dist/contracts/contentSyncOwner.js'), prefix, prefix.replace('entry?.enabled', 'enabled && entry?.enabled'))
 }
 
 function patchHost(appDir) {
@@ -296,10 +304,12 @@ function patchHost(appDir) {
     if (NEG === 'no-stop') patchOnce(main, 'if (owned) await host.stopSync();', 'if (owned) await Promise.resolve();')
     if (NEG === 'no-restart') patchOnce(main, 'else await host.restartSync();', 'else await Promise.resolve();')
   } else {
-    if (NEG === 'no-guards') patchOnce(main, 'entrySync: (cfg.entrySync ?? []).filter((v) => !roots.has(canonRoot(v.vaultRoot)))', 'entrySync: cfg.entrySync ?? []')
-    // #967 moved the restart out of the config write queue (ownership.set keeps the queued mirrorRetired), so `next` is no longer in
-    // scope there: record the root count inside the queue and decide the restart after it.
-    if (NEG === 'no-restart') patchOnce(main, '        } else await host.writeV2(account, next);\n      });\n      assertAccount(account);\n      await host.restartSync();', '        } else await host.writeV2(account, next);\n        globalThis.__rigNextRoots = next.entryRoots.length;\n      });\n      assertAccount(account);\n      if (globalThis.__rigNextRoots) await host.restartSync(); else globalThis.__rigSkippedRestarts = (globalThis.__rigSkippedRestarts ?? 0) + 1;')
+    if (NEG === 'no-guards') patchOnce(main, /entrySync: \(cfg\.entrySync \?\? \[\]\)\.filter\(\(v\) => !roots\d*\.has\(canonRoot\(v\.vaultRoot\)\)\)/g, 'entrySync: cfg.entrySync ?? []')
+    // Skip only the successful hand-back. The rollback path must keep its own restart.
+    if (NEG === 'no-restart') {
+      const success = 'assertAccount(account);\n      await host.restartSync();\n      assertAccount(account);'
+      patchOnce(main, success, success.replace('await host.restartSync();', 'if (o.entryRoots.length) await host.restartSync(); else globalThis.__rigSkippedRestarts = (globalThis.__rigSkippedRestarts ?? 0) + 1;'))
+    }
   }
 }
 
@@ -319,7 +329,7 @@ async function main() {
   let fixture = null, cloud = null, app = null, win = null, enginePid = null, fault = null
   try {
     const home = path.join(tmp, 'home'); fs.mkdirSync(home)
-    fixture = await require(path.join(ROOT, 'scripts/lib/penzor-fixture.cjs')).preparePenzorFixture(ROOT, extendForScenario(tmp))
+    fixture = await preparePenzorFixture(ROOT, EXTEND, patchExtend)
     linkEngine(fixture.root)
     patchHost(fixture.app)
     cloud = await startVaultSyncCloud({ vaultFiles: cloudFiles(), devices: [[CONTENT_DEVICE_ID, 'Rig Mac']], desktop: ROOT })
