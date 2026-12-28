@@ -56,8 +56,9 @@ export async function hideWindows(main: BrowserWindow | null): Promise<BrowserWi
   return others
 }
 
-/** claim 回 false = 对方不等了:不露面,回 false。它之后到露出来为止没有等待,最大化、还原也放在它后面(这两样会让收着的窗口冒出来)。 */
+/** 动窗口之前先问 claim:回 false = 对方不等了,一下都不动。最大化、还原会让收着的窗口冒出来,所以也在它后面。 */
 export async function showAt(win: BrowserWindow, place: UnitWindowPlace, claim: () => boolean, present: (win: BrowserWindow) => void): Promise<boolean> {
+  if (!claim()) return false
   const elsewhere = screen.getDisplayMatching(win.getBounds()).id !== screen.getDisplayMatching(place.bounds).id
   if (win.isFullScreen() && (place.state !== 'fullscreen' || elsewhere)) {
     const left = once(win, 'leave-full-screen', FULLSCREEN_MS)
@@ -65,7 +66,6 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, claim: 
     await left
   }
   if (win.isDestroyed()) throw new Error('the main window is gone')
-  if (!claim()) return false
   if (win.isMinimized()) win.restore()
   if (!win.isFullScreen()) {
     if (win.isMaximized() && (place.state !== 'maximized' || elsewhere)) win.unmaximize()

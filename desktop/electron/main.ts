@@ -511,8 +511,6 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
     unitCompanion?.windowChanged()
     restoreLater?.()
   },
-  seen: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && !mainWindow.webContents.isCrashed() && !mainWindow.webContents.isLoadingMainFrame(),
-  retract: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide(); unitCompanion?.windowChanged() },
   reappear: () => showMainWindow(),
   keptHidden: () => { if (openedPlainly) showMainWindow(); else unitCompanion?.keptHidden() },
   watchPeer: () => !LOCAL_UNIT || !unitCompanion?.staysInBackground(),
@@ -2807,7 +2805,8 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   })
 
   // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
-  mainWindow.on('closed', () => { if (!isQuitting) unitSwitch?.lost() }) // 平常关窗走上面的 close,只是收起;到这里是窗口被销毁了
+  // 平常关窗走上面的 close,只是收起;到这里是窗口意外没了。对方已经收起,这一份自己重建
+  mainWindow.on('closed', () => { if (!isQuitting && unitSwitch?.handed()) setImmediate(() => showMainWindow()) })
   if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
   loadRenderer(mainWindow)
 }
@@ -4267,7 +4266,6 @@ function recoverRenderer(reason: string): void {
   const now = Date.now()
   reloadTimestamps = reloadTimestamps.filter((t) => now - t < 60_000)
   if (reloadTimestamps.length >= 3) {
-    unitSwitch?.lost() // 白屏救不回来:把窗口交过来的那份放回去
     dialog
       .showMessageBox(mainWindow, {
         type: 'error',

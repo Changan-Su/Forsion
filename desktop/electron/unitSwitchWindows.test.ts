@@ -94,13 +94,11 @@ describe('接手', () => {
     expect(did.at(-1)).toBe('present')
     expect(gap).toBe(false)
   })
-  it('要先退全屏的:退完才接手', async () => {
+  it('对方不等了:本来全屏的也不退', async () => {
     const { w, did } = traced({ isMinimized: () => false })
     w.full = true
-    let full: boolean | null = null
-    await show(w, 'normal', undefined, () => { full = w.full; did.push('claim'); return true })
-    expect(full).toBe(false)
-    expect(did[0]).toBe('claim')
+    expect(await show(w, 'normal', undefined, () => false)).toBe(false)
+    expect([w.full, did]).toEqual([true, []])
   })
 })
 
