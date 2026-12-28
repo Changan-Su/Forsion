@@ -151,7 +151,7 @@ async function scenario(browser, { lang, mode, shot, full, via = 'directory' }) 
   await page.waitForTimeout(4000)
 
   // 开左抽屉 → 底部行的互联入口 → 弹层
-  await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+  await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
   await page.waitForTimeout(600)
   const entry = page.locator('.mb-drawer--left.open .mb-foot-row .mb-icon-btn').filter({ has: page.locator('svg') })
   let opened = false
@@ -309,7 +309,7 @@ async function simScenario(browser, starting = false) {
     window.__sim.reg = remoteOff
     window.__sim.access = ['trusted']
   }, { cold: starting === 'retry', remoteOff: starting === 'blocked' })
-  await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+  await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
   await page.waitForTimeout(600)
   for (const label of UNIT_LABELS) {
     const btn = page.locator(`.mb-drawer--left.open .mb-foot-row [aria-label="${label}"]`)
@@ -507,7 +507,7 @@ async function refusalMatrix(browser, lang) {
       return json({ detail: 'not found' }, 404)
     }
   })
-  await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+  await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
   await page.waitForTimeout(600)
   for (const label of UNIT_LABELS) {
     const btn = page.locator(`.mb-drawer--left.open .mb-foot-row [aria-label="${label}"]`)
