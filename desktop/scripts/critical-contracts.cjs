@@ -155,6 +155,7 @@ const suites = {
     'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
     'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
+    'frontend/src/services/mobileDbVersion.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/stores/agentVisibility.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'frontend/src/views/HomeWorkspace.test.tsx',

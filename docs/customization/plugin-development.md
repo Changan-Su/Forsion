@@ -2362,6 +2362,16 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 - 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘，以及这个路径上文件的出现和消失（回调里重读，`missing` 就是没了）。不比内容，你自己提交的那次至少来一次，可能早于 `commitBytes` 返回；用 `readVersioned` 的 `version` 和你提交的比，相同就不用重载。
 - 宿主挡不住不拿这把锁的程序（Word、脚本、另一个同时开着这个库的 Forsion）恰好在比对和写入之间存盘；写前的第二次比对、`open-elsewhere` 和外部改动通知是对策。
 
+### 按版本修改多维表
+
+桌面、手机本机库和云端库都支持用 `ctx.app.mutateDb(path, fn)` 修改已有的 `.db`。传入库内相对路径。宿主在版本冲突后先重读再调用 `fn`，最多重试三次，连首次最多调用四次。请用纯函数，返回 `null` 可跳过写入。
+
+操作中检测到切库或在线账号变化，宿主会停止并返回 `{ ok: false, error }`。如果首次读取时有 `tableId`，重读时标识改变或消失也会返回 `ok: false`，不再调用 `fn`。首次没有标识的旧表仍按路径重试。
+
+写入抛错时也会返回 `{ ok: false, error }`。写入可能已经生效，宿主不会自动重试。请先重读核对，避免重复追加。遇到 `ok: false` 时不要用 `writeFile` 覆盖原表。
+
+要包含界面里尚未保存的编辑，可用 `ctx.databases.mutate(path, fn)`。插件须在清单的 `capabilities` 中声明 `databases`，目标必须是已载入且可写的经典表。返回 `true` 只表示修改已进入保存队列，保存可能尚未完成。
+
 ### 个人日历（Desktop 2.13.6+）
 
 同时声明 `databases` 与 `calendar` 的插件，在本机引擎提供个人日历时，会收到 `human://CALENDAR.db`。日历成员把它排第一并隐藏旧智库镜像。把该不透明引用原样传给 `ctx.databases`、`ctx.ui.mountRecord` 和用于表结构/名称的 `ctx.app.mutateDb`，不要交给文件系统读写 API。成员与日期/完成列映射由宿主管理，`setMember` / `removeMember` 返回 false；隐藏用 `setHidden`。只有 `databases` 能力的插件不可访问；无此来源的远程或移动宿主不列出。写入复用宿主 CAS 与冲突重放。
