@@ -41,7 +41,9 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, pageSlideBack, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, useCommandStore, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, pageSlideBack, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { useWorkspace } from '@lcl/engine/singleColumnStore'
+import { listFirstNarrow } from '@lcl/engine/listFirst'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
@@ -123,10 +125,10 @@ function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
   // 手机 Dock 的「应用」「我」(lcl phoneDock.ts):盖在第一层上的一整页,返回 = 收起它回主页(和别的一级页一样,见 leaveOrHome),
   // 盖在主页上时只收起。横过来时这一页不画(竖条照旧),不接。
   if (phonePageShown()) return { run: closePhonePageToHome }
-  // 两级导航(原生底栏,见 lcl 的 listFirstNow):左栏是这个 Space 的第一层 → 在列表层按返回 = 已在链底(见 leaveOrHome);
+  // 竖屏列表和分屏悬浮列表都能接住返回。只有与正文并排时，返回才不需要再打开列表。
   // 在主区按返回 = 先页内后退(只退这一趟进来之后走过的页,见 lcl 的 listTrips),退无可退就回列表
   // (不关视图,再点同一条目即回)。
-  const listFirst = listFirstNow()
+  const listFirst = !ws.leftDocked && listFirstNarrow()
   if (listFirst && ws.leftVisible) {
     // 列表层自己还有一层(笔记列表里就地打开的检索):先收它,再按才是离开这一层。问法同上面的浮层(先发 probe),
     // 但排在它们后面 —— 列表上面开着半屏(切换设备 / 智库)时,这一下该关的是半屏。

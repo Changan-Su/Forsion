@@ -25,7 +25,12 @@ function homeIndicator(): number {
 
 let shown = false
 const watchers = new Set<() => void>()
-const setShown = (next: boolean): void => { if (next !== shown) { shown = next; watchers.forEach((fn) => fn()) } }
+const setShown = (next: boolean): void => {
+  if (next === shown) return
+  shown = next
+  document.documentElement.toggleAttribute('data-ios-keyboard', shown)
+  watchers.forEach((fn) => fn())
+}
 /** The keyboard is up in the iOS app; always false elsewhere. The dock goes away meanwhile, as on Android. */
 export const iosKeyboardShown = (): boolean => shown
 export function subscribeIosKeyboard(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn) } }
@@ -43,7 +48,7 @@ export function installIosKeyboard(): void {
     const next = Math.max(0, (e.keyboardHeight ?? 0) - strip)
     keyboardRise({ rise: next - up, ms: MS })
     up = next
-    setShown(true)
+    setShown(next > 0)
   })
   void plugin.addListener('keyboardWillHide', () => { up = 0; keyboardRise({ rise: 0, ms: MS }); setShown(false) })
 }
