@@ -1135,7 +1135,7 @@ export interface EmbedResolved {
 /** `db:read` 的结果:错误是数据不是异常(前端按 status 分支渲染,不用 try/catch 猜原因)。 */
 /** 写回票据:文件内容的短哈希。渲染端把它随 dbWriteCas 带回,主进程比对不上就拒写 ——
  *  防的是「渲染端 500ms 防抖里握着旧快照,期间引擎/自动化改了同一张表,防抖一落盘把人家整行抹掉」。
- *  云端桥使用所读原文的 seq 作为票据;旧宿主未提供 version 时保留兼容写入路径。 */
+ *  手机本机库用所读原文的 textFingerprint，云端库用 seq。旧宿主未提供 version 时保留兼容写入路径。 */
 export type DbReadResult =
   | { status: 'ok'; path: string; data: DbFile; version?: string } // path = 解析后的 vault 相对路径,后续写回用它
   /** reason 为 unknown 表示读取失败，无法确定文件是否存在。保留已有内容，不据此新建或覆盖。 */
@@ -1662,12 +1662,15 @@ export interface AmadeusApi {
   hostCaps?: AmadeusHostCaps
   /** 解析 `![[xxx.db]]` 目标(basename 或页相对路径,与附件同一解析语义)并读取数据库。 */
   readDatabase(pagePath: string, ref: string): Promise<DbReadResult>
-  /** 按 `db:read` 返回的确切库内相对路径原子写回，不比对版本，可能覆盖并发改动。
-   *  桌面主进程会校验数据并读取原文件，校验或读取失败时拒写。文件确实不存在时可新建。 */
+  /** 按 `db:read` 返回的确切库内相对路径写回，不比对版本，可能覆盖并发改动。
+   *  桌面和手机本机库校验数据并读取原文件，校验或读取失败时拒写。文件确实不存在时可新建。 */
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
-  /** 比对交换写。版本冲突时不写，返回 ok:false 和当前版本号。
+  /** 比对交换写。版本冲突时不写，返回 ok:false。桌面和手机本机库返回当前版本，云端库返回传入的 baseVersion。
+   *  普通写入被拒后必须重读，再用重读取得的票据重放待写改动。
    *  拒写时 version 为空表示没有可用的版本号（如锁内读取失败或未取得锁），不能据此认定文件缺失。
-   *  普通写入被拒后应重读并重放待写改动。绑定写入还要检查返回的 table。宿主不支持时渲染端使用 writeDatabase。 */
+   *  桌面和手机本机库的普通写入有两种例外。文件确认缺失时即使票据非空也可新建，零字节文件可直接写入。
+   *  手机本机库在 renameDbFile 改名后拒绝用非空票据重建仍缺失的旧路径，也拒绝带 table 的绑定写入。
+   *  绑定写入须先确认宿主提供 findDatabaseByTableId，并检查返回的 table。旧宿主缺少比对写口时渲染端使用 writeDatabase。 */
   writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
   /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
    *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */

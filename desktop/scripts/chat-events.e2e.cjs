@@ -336,7 +336,7 @@ async function main() {
       return {
         kind: body?.getAttribute('data-tray-kind'),
         question: (body?.querySelector('.inquiry-q-text')?.textContent || '').trim(),
-        options: body ? body.querySelectorAll('.inquiry-choices .cr-row:not(.cr-free)').length : 0,
+        options: body ? body.querySelectorAll('.inquiry-choices .cr-row:not(.cr-free):not([data-choice="skip"])').length : 0,
         // 卡片堆在流的末尾(10-23 方案 B):算「流里插了待答卡」时不算堆里那张
         streamCards: [...document.querySelectorAll('.t2-stream .inquiry-card')].filter((c) => !c.closest('[data-pending-deck]')).length,
         inTail: !!document.querySelector('.t2-stream [data-pending-deck] .t2c-apv'),
