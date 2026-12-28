@@ -12,7 +12,7 @@ import { registerMessages, translate } from '../../i18n'
 import { notifyApp, useNotifications } from '../../stores/notificationStore'
 import { registerQuitSave } from '../../views/openMdEditors'
 import { accountStorageId, onAccountStorageChanged, watchCloudLogin } from '../../services/engine/targets'
-import { DB_DRAFT_PREFIX, discard, memory, sameScope, sameTable, saveDraft, settle, type Backup, type DbDraft, type DbScope } from './dbDrafts'
+import { DB_DRAFT_PREFIX, discard, memory, sameScope, saveDraft, settle, type Backup, type DbDraft, type DbScope } from './dbDrafts'
 import { DraftRecovery } from './dbDraftRecovery'
 
 registerMessages({
@@ -358,88 +358,138 @@ function set0(ref: string, fn: (e: DbEntry) => DbEntry): void {
 
 type Source = { draft: DbDraft; backup: Backup }
 
-/** 读和写重叠时，等写结束后重新读。缺失和身份判断只用最后一次有效的读。 */
+function pendingSnapshot(entry?: DbEntry): Pending | undefined {
+  const q = entry?.identity && pending.get(entry.identity)
+  return q && !q.ops ? q : undefined
+}
+
+/** 读一个 .db 并换上条目;还没落盘的改动在同一步里重放到读到的内容上(分两步的话,两次重读交错会重放两遍)。
+ *  save 表示保存流程为确认写入目标或处理冲突发起的重读，不能等待自身的 saving。 */
 async function readEntry(pagePath: string, ref: string, reuse = false, save?: SaveAttempt, source?: Source): Promise<boolean> {
   const { getState: get, setState: set } = useDbStore
-  const gen = get().gen, session = recovery, startedAt = saveSeq
-  const key = fileReferenceKey(pagePath, ref), previous = entryOf(key)
+  const gen = get().gen
+  const key = fileReferenceKey(pagePath, ref)
+  const previous = get().entries[key]
+  const startedAt = saveSeq
+  const session = recovery
   const live = () => gen === get().gen && (ref === HUMAN_CAL || !mounted || session.live())
-  const again = () => readEntry(pagePath, ref, reuse, save, source)
+  if (!live()) return false
+  // 普通读等保存或发现版本变化后，不能靠重读接手期间才产生的快照。
+  const snapshot = pagePath === ref && previous?.path === ref ? pendingSnapshot(previous) : undefined
+  const reread = () => pagePath === ref && pendingSnapshot(get().entries[key]) ? false : readEntry(pagePath, ref, reuse, save)
   const unreadable = (): false => {
-    const now = entryOf(key)
-    if (live() && (now?.status === 'loading' || now?.status === 'missing')) {
-      set0(key, cur => ({ ...cur, status: 'missing', reason: 'unknown' }))
-    }
+    if (!live()) return false
+    const now = get().entries[key]
+    if (now?.status === 'loading' || now?.status === 'missing') set0(key, cur => ({ ...cur, status: 'missing', reason: 'unknown' }))
     return false
   }
-  if (!live()) return false
-  if (!previous) set(s => ({ entries: { ...s.entries, [key]: { status: 'loading', path: null, data: null } } }))
+  if (!previous) set((s) => ({ entries: { ...s.entries, [key]: { status: 'loading', path: null, data: null } } }))
   try {
     const r = ref === HUMAN_CAL ? await readHumanCal() : await amadeus.readDatabase(pagePath, ref)
     if (!live()) return false
-    const now = entryOf(key), exact = pagePath === ref
-    if (exact && previous?.identity && previous.path === ref && (now?.identity !== previous.identity || now.path !== ref)) return false
     const reason = r.status === 'missing' ? r.reason : undefined
     if (reason === 'unknown') return unreadable()
-    if (source && (r.status === 'corrupt' || (r.status === 'ok' && r.path !== ref))) return unreadable()
-    const existing = r.status === 'missing' || now?.path === r.path ? now : entryOf(r.path)
-    const id = existing?.identity ?? newFileIdentity()
-    if (reuse && existing?.identity && r.status === 'ok' && existing.path === r.path) {
-      set(s => ({ entries: publishFileEntry(s.entries, key, existing) }))
-      return true
-    }
-    if (!save) {
-      const running = saving.get(id)
-      if (running) await running
-      if (!live()) return false
-      if (running || (savedAt.get(id) ?? 0) > startedAt) {
-        if (entryOf(id)?.path !== existing?.path && entryOf(key)?.status !== 'loading') return false
-        return again()
+    const now = get().entries[key]
+    // An exact recovery read can finish after a move, deletion or replacement.
+    if (pagePath === ref && previous?.identity && previous.path === ref &&
+      (now?.identity !== previous.identity || now.path !== ref)) return false
+    // 默认日历由引擎比对版本。重读失败时保留待写改动和原票据，交给保存流程重试。
+    if (ref === HUMAN_CAL && r.status !== 'ok' && now?.data && now.identity && pending.has(now.identity)) return false
+    if (source || snapshot) {
+      if (r.status === 'corrupt' || (r.status === 'ok' && r.path !== ref)) return unreadable()
+      const target = now?.path === ref ? now : Object.values(get().entries).find(e => e.path === ref && e.identity)
+      const id = target?.identity ?? newFileIdentity()
+      const q = pending.get(id)
+      if (q !== snapshot || (source && q)) return false
+      if (!save) {
+        const running = saving.get(id)
+        if (running) await running
+        if (!live()) return false
+        if (running || (savedAt.get(id) ?? 0) > startedAt || (source && previous?.identity !== now?.identity) ||
+          (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version)) {
+          if (get().entries[id]?.path !== ref || get().entries[key]?.identity !== id || pending.get(id) !== q) return false
+          return readEntry(pagePath, ref, reuse, save, source)
+        }
       }
-    }
-    if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return again()
-    const q = pending.get(id)
-    if (source && q) return false
-    const entry: DbEntry = r.status === 'ok'
-      ? { status: 'ok', path: r.path, data: r.data, version: r.version, identity: id }
-      : r.status === 'corrupt'
-        ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: id }
-        : { status: 'missing', path: null, data: null, identity: existing?.identity, ...(reason ? { reason } : {}) }
-    if (mounted && entry.data && entry.path !== HUMAN_CAL) entry.base = entry.data
-    const snapshot = source?.draft ?? (q && !q.ops && existing?.base && existing.data
-      ? { base: existing.base, mine: existing.data, sent: q.sent } : null)
-    if (snapshot) {
-      if (r.status === 'corrupt' || (!exact && r.status === 'missing') || (exact && r.status === 'ok' && r.path !== ref)) return false
-      const result = settle(snapshot, entry.data)
+      const draft = source?.draft ?? (target?.base && target.data
+        ? { base: target.base, mine: target.data, sent: q?.sent } : null)
+      if (!draft) return false
+      const entry: DbEntry = r.status === 'ok'
+        ? { status: 'ok', path: ref, data: r.data, base: r.data, version: r.version, identity: id }
+        : { status: 'missing', path: null, data: null, identity: target?.identity }
+      // 留底和清理提示也能同步触发订阅。发布前允许提示变化，不能换表或覆盖新编辑。
+      const current = (expected: Pending | undefined) => {
+        const entries = get().entries, cur = entries[id]
+        if (!live() || pending.get(id) !== expected || (!save && (saving.has(id) || (savedAt.get(id) ?? 0) > startedAt))) return false
+        if (entries[key] !== (now === target ? cur : now)) return false
+        return !target || (cur?.identity === id && cur.path === ref && cur.data === target.data && cur.version === target.version)
+      }
+      const result = settle(draft, entry.data)
       if (result.copy) {
-        const path = existing?.path ?? ref
-        if (!await session.copy(path, snapshot.mine, source?.draft.at ?? q?.backup?.at ?? Date.now(), result.copy)) return false
-        if (!live() || pending.get(id) !== q || entryOf(key) !== now || (existing?.identity && entryOf(id)?.data !== existing.data)) return false
+        if (!await session.copy(ref, draft.mine, source?.draft.at ?? q?.backup?.at ?? Date.now(), result.copy)) return false
+        if (!current(q)) return false
       }
+      let next = q
       if (result.data === entry.data) {
         if (source) discard(source.backup)
         else confirmed(id)
+        next = undefined
       } else {
         entry.data = result.data
-        if (source) pending.set(id, { backup: source.backup })
-        else if (q) { q.sent = undefined; q.refresh = false }
+        if (source) {
+          next = { backup: source.backup }
+          pending.set(id, next)
+        } else if (q) { q.sent = undefined; q.refresh = false }
+        if (target?.saveFailed) entry.saveFailed = true
         if (!save) { retain(id, entry); arm(id) }
       }
-    } else if (q && existing?.data) {
-      if (ref === HUMAN_CAL && r.status !== 'ok') return false
-      if (r.status !== 'ok' || (existing.base ? !sameTable(existing.base, r.data) :
-        existing.data.tableId && existing.data.tableId !== r.data.tableId)) {
-        if (!existing.needsRefresh) set0(id, cur => ({ ...cur, needsRefresh: true }))
-        if (save?.ref === id && exact && existing.path === ref) save.unconfirmedPath = ref
+      if (!current(next)) return false
+      set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
+      return !!source || r.status === 'ok'
+    }
+    // 普通写口能新建文件。缺失、损坏或表编号不符时，保留改动，先确认写入目标。
+    if (now?.status === 'ok' && now.identity && now.path !== HUMAN_CAL &&
+      (r.status !== 'ok' || (now.data?.tableId && now.data.tableId !== r.data.tableId))) {
+      if (pending.has(now.identity)) {
+        if (!now.needsRefresh) set0(now.identity, cur => ({ ...cur, needsRefresh: true }))
+        if (save?.ref === now.identity && pagePath === ref && now.path === ref) save.unconfirmedPath = ref
         return false
       }
-      entry.data = q.ops!.reduce((data, fn) => fn(data), r.data)
-      if (!save && existing.needsRefresh) arm(id)
+      if (saving.has(now.identity) || (savedAt.get(now.identity) ?? 0) > startedAt) return false
     }
-    if (existing?.saveFailed && pending.has(id)) entry.saveFailed = true
-    set(s => ({ entries: publishFileEntry(s.entries, key, entry) }))
-    return !!source || r.status === 'ok'
-  } catch { return unreadable() }
+    // 读的过程中本机写成功过一次:读到的可能是写之前的,盖上去界面就退回旧内容(那批改动已经确认,不会再重放)。重读一次。
+    if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return reread()
+    const existing = r.status !== 'missing' ? Object.values(get().entries).find(e => e.path === r.path && e.identity) : undefined
+    const id = existing?.identity
+    if (r.status === 'ok' && id && !reuse && !save) {
+      const running = saving.get(id)
+      if (running) await running // persistInner 自己接住错误,不会 reject
+      if (!live()) return false
+      if (running || (savedAt.get(id) ?? 0) > startedAt) {
+        // 等的时候文件被挪走 / 删掉 / 清场:别再去旧路径读,读到的「缺失」会盖到已经改指新路径的条目上。
+        if (get().entries[id]?.path !== r.path && get().entries[key]?.status !== 'loading') return false
+        return reread()
+      }
+    }
+    // 其他引用共享待写的整表，不能把这次读到的原文盖在快照上。
+    if (pendingSnapshot(existing)) reuse = true
+    const entry: DbEntry = reuse && existing ? existing : r.status === 'ok'
+      ? { status: 'ok', path: r.path, data: r.data, version: r.version, identity: existing?.identity ?? newFileIdentity() }
+      : r.status === 'corrupt'
+        ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: existing?.identity ?? newFileIdentity() }
+        : { status: 'missing', path: null, data: null, identity: previous?.identity, ...(reason ? { reason } : {}) }
+    if (mounted && entry !== existing && entry.data && entry.path !== HUMAN_CAL) entry.base = entry.data
+    const q = entry !== existing && entry.identity ? pending.get(entry.identity) : undefined
+    if (entry.data && q?.ops?.length) {
+      entry.data = q.ops.reduce((d, fn) => fn(d), entry.data)
+      if (existing?.saveFailed) entry.saveFailed = true
+    }
+    set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
+    if (!save && existing?.needsRefresh && !entry.needsRefresh && entry.identity && q?.ops?.length) arm(entry.identity)
+    return r.status === 'ok'
+  } catch {
+    return unreadable()
+  }
 }
 
 function enqueueMutation(ref: string, fn: DbOperation): void {
@@ -493,6 +543,7 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
   },
 
   dropByPath(dbPath) {
+    if (!Object.values(get().entries).some(e => e.path === dbPath)) return
     const entries = { ...get().entries }
     for (const [ref, entry] of Object.entries(entries)) {
       if (entry.path !== dbPath) continue
@@ -522,7 +573,7 @@ function mount(s: ReturnType<typeof usePageStore.getState>) {
 }
 
 usePageStore.subscribe((s, p) => {
-  if (s.vaultRoot === p.vaultRoot && s.onlineVault?.account === p.onlineVault?.account) return
+  if (s.vaultRoot === p.vaultRoot && (!s.vaultRoot || s.onlineVault?.account === p.onlineVault?.account)) return
   if (mounted && [...pending.keys()].some(ref => entryOf(ref)?.base)) console.warn('[amadeus] Parking unsaved online database edits')
   useDbStore.setState(d => ({ entries: {}, renaming: new Set(), gen: d.gen + 1 }))
   mount(s)

@@ -66,7 +66,7 @@ async function boot(user = 'A', origin = api) {
     vaultRoot: null as string | null, onlineVault: null as { account: string } | null,
   }))
   vi.doMock('./pageStore', () => ({
-    usePageStore, onNotePathGone: vi.fn(),
+    usePageStore, onNotePathGone: (cb: typeof moved) => { moved = cb; return () => {} },
     flushAllScopes: (strict: boolean, opts?: { retainOnlineDb?: boolean }) => get().flushAll(strict, opts?.retainOnlineDb),
   }))
   vi.doMock('../../services/interactionLock', () => ({ holdInteraction: () => () => {} }))
@@ -93,6 +93,7 @@ async function boot(user = 'A', origin = api) {
   const openDb = vi.fn()
   vi.doMock('../../amadeusNav', () => ({ openDb }))
   let issued = 0
+  let moved!: (from: string, kind: 'file' | 'folder', to: string | null) => void
   const events = new EventTarget()
   const report = vi.fn()
   let quit!: () => Promise<void>
@@ -124,6 +125,7 @@ async function boot(user = 'A', origin = api) {
     open: () => useNotifications.getState().items.find(n => n.action?.label === '打开副本')!.action!.run(),
     signIn: (next: string) => { user = next; issued++; targets.notifyAccountStorageChanged() },
     configure: () => { origin = api; targets.notifyAccountStorageChanged() },
+    move: (to: string) => { files.set(to, files.get(path)!); files.delete(path); moved(path, 'file', to) },
     leave: () => mount(null), unload: () => events.dispatchEvent(new Event('beforeunload')),
     changed: (key: string) => events.dispatchEvent(Object.assign(new Event('storage'), { key })),
     async start(desktop = true) { mount(root, desktop); await get().load(path, path) },
@@ -152,6 +154,39 @@ it.each([false, true])('keeps an undo after a lost reply with a concurrent remot
   if (remote) put(append('remote')(disk()))
   await reopen()
   expect(disk()).toEqual(remote ? append('remote')(table()) : table())
+  expect(keys()).toEqual([])
+})
+
+it.each([true, false])('saves an unconfirmed edit to the moved table when the old path is reused = %s', async reused => {
+  const f = await boot()
+  await f.start()
+  fault = 'lost'
+  f.change()
+  await f.get().flushAll()
+  f.move('moved/T.db')
+  const stranger = { ...table('Stranger'), tableId: 'stranger' }
+  if (reused) put(stranger)
+  await f.get().reload(path, path)
+  fault = ''
+  await tick(4100)
+  expect(disk('moved/T.db')).toEqual(append('mine')(table()))
+  expect(files.get(path)?.data).toEqual(reused ? stranger : undefined)
+  expect(copies.size).toBe(0)
+  expect(keys()).toEqual([])
+})
+
+it('recognizes a column deletion that landed without a reply on a table with no id', async () => {
+  const two = { ...table(), columns: [...table().columns, { id: 'd', name: 'Extra', type: 'text' as const }] }
+  put(two)
+  const f = await boot()
+  await f.start()
+  fault = 'lost'
+  f.change(() => table())
+  await f.get().flushAll()
+  f.leave()
+  await reopen()
+  expect(disk()).toEqual(table())
+  expect(copies.size).toBe(0)
   expect(keys()).toEqual([])
 })
 
@@ -285,6 +320,75 @@ it('unload saves the latest edit synchronously while a request is pending, then 
   put(table())
   await reopen()
   expect(disk()).toEqual(append('last')(table()))
+})
+
+it('does not replay a rejected edit when the replacement has the same columns but no table ID', async () => {
+  const original = { ...table(), tableId: 'original' }
+  const version = put(original)
+  const f = await boot()
+  f.mount()
+  await f.get().load('notes/n.md', 'T.db')
+  f.get().mutate('T.db', append('mine'))
+  const replacement = table('Replacement')
+  put(replacement)
+  const saved = await f.get().flushAll(true).then(() => true, () => false)
+  const mine = append('mine')(original)
+  expect.soft(saved).toBe(false)
+  expect.soft(disk()).toEqual(replacement)
+  expect.soft(f.write.mock.calls).toEqual([[path, mine, version]])
+  expect.soft(f.get().entries[path]).toMatchObject({ status: 'ok', path, data: mine, base: original, version, needsRefresh: true })
+  expect(f.get().entries['T.db']).toBe(f.get().entries[path])
+  expect(f.copy).not.toHaveBeenCalled()
+  expect(f.dirty()).toBe(1)
+})
+
+it('does not settle a snapshot from a read issued before the write lost its reply', async () => {
+  const f = await boot(), g = gate()
+  await f.start()
+  const read = f.read.getMockImplementation()!
+  f.read.mockImplementationOnce(async (...args) => {
+    const result = await read(...args)
+    await g.wait
+    return result
+  })
+  const late = f.get().reload(path, path)
+  f.change()
+  fault = 'lost'
+  await f.get().flushAll()
+  const pending = f.get().entries[path]
+  g.release()
+  await late
+  expect(f.get().entries[path]).toBe(pending)
+  expect(draft().mine).toEqual(disk())
+  expect(f.dirty()).toBe(1)
+  await f.get().flushAll(true)
+  expect(keys()).toEqual([])
+  expect(disk()).toEqual(append('mine')(table()))
+  expect(f.write).toHaveBeenCalledOnce()
+  expect(f.copy).not.toHaveBeenCalled()
+})
+
+it('only an exact path can retire a snapshot when the remote table loses its ID', async () => {
+  const original = { ...table(), tableId: 'original' }
+  put(original)
+  const f = await boot()
+  await f.start()
+  await f.get().load('notes/n.md', 'T.db')
+  f.change()
+  fault = 'offline'
+  await f.get().flushAll()
+  const replacement = table('Replacement')
+  put(replacement)
+  expect(await f.get().reload('notes/n.md', 'T.db')).toBe(false)
+  expect(f.copy).not.toHaveBeenCalled()
+  expect(f.get().entries[path]).toMatchObject({ path, needsRefresh: true, data: append('mine')(original) })
+  expect(draft().mine).toEqual(append('mine')(original))
+  await f.get().flushAll(true)
+  expect([...copies.values()].map(v => JSON.parse(v))).toEqual([append('mine')(table())])
+  expect(f.get().entries[path]).toMatchObject({ status: 'ok', path, data: replacement })
+  expect(disk()).toEqual(replacement)
+  expect(f.write).toHaveBeenCalledOnce()
+  expect(keys()).toEqual([])
 })
 
 it('replays functions on an ordinary version refusal and cancels the backup timer on success', async () => {
@@ -587,6 +691,23 @@ it('ignores malformed, mismatched and duplicate identifiers without touching the
   expect(f.dirty()).toBe(0)
   expect(f.write).not.toHaveBeenCalled()
   expect(copies.size).toBe(0)
+})
+
+it('rechecks a missing recovery read when a new reference has since loaded the table', async () => {
+  seed()
+  const f = await boot(), g = gate()
+  f.read.mockImplementationOnce(async () => { await g.wait; return { status: 'missing' } })
+  f.mount()
+  await tick()
+  await f.get().load('notes/n.md', 'T.db')
+  const id = f.get().entries['T.db'].identity
+  g.release()
+  await tick(1100)
+  expect(f.copy).not.toHaveBeenCalled()
+  expect(f.write.mock.calls).toEqual([[path, append('R')(table()), '1']])
+  expect(disk()).toEqual(append('R')(table()))
+  expect(f.get().entries['T.db']).toMatchObject({ status: 'ok', path, identity: id, data: disk() })
+  expect(keys()).toEqual([])
 })
 
 it('uses only the last valid exact read after a concurrent save', async () => {

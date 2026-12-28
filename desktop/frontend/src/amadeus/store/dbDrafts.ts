@@ -20,7 +20,7 @@ function validTable(value: DbFile): boolean {
 }
 
 export function sameTable(base: DbFile, theirs: DbFile): boolean {
-  if (base.tableId && theirs.tableId) return base.tableId === theirs.tableId
+  if (base.tableId) return base.tableId === theirs.tableId
   const ids = new Set(theirs.columns.map(c => c.id))
   return base.columns.every(c => ids.has(c.id))
 }
@@ -47,17 +47,19 @@ export type CopyReason = 'gone' | 'cell' | 'conflict'
 export function settle({ base, mine, sent }: Snapshot, theirs: DbFile | null): { data: DbFile | null; copy?: CopyReason } {
   if (!theirs) return { data: null, copy: 'gone' }
   const text = JSON.stringify(theirs), remote = canonical(theirs)
+  // 没有编号的表删过列以后，和 base 的列对不上。云端正是上次发出的那份，就还是同一张表。
+  const landed = !!sent && canonical(sent) === remote
+  if (!landed && !sameTable(base, theirs)) return { data: theirs, copy: 'gone' }
   const merge = (data: DbFile) => mergeDbFile(JSON.stringify(data), JSON.stringify(base), text, { cells: true })
   const lostOrder = (local: DbFile, result: DbFile) => lists.some(k => reordered(base, local, k) && reordered(local, result, k))
   if (sent) {
-    if (canonical(sent) === remote) base = sent
+    if (landed) base = sent
     else {
       const check = merge(sent)
       if (check?.content === text && !check.conflict && !check.details?.baseDropped && !lostOrder(sent, theirs)) base = sent
     }
   }
   if (canonical(base) === remote) return { data: canonical(mine) === remote ? theirs : mine }
-  if (!sameTable(base, theirs)) return { data: theirs, copy: 'gone' }
   const result = merge(mine)
   if (!result || result.details?.baseDropped) return { data: theirs, copy: 'conflict' }
   const data: DbFile = result.content === text ? theirs : JSON.parse(result.content)
