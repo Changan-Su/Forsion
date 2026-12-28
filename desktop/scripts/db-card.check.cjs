@@ -322,7 +322,7 @@ const CASES = {
     const fold = p.locator('[data-act="dbcard-fold"]')
     check('Agent 指定了表单:卡停在表单,页签带自己的图标', await tab(p, '表单').getAttribute('aria-selected') === 'true' && await tab(p, '表单').locator('svg.lucide-clipboard-list').count() === 1, await p.locator('.dbc').innerText())
     const face = await p.evaluate(() => { const f = document.querySelector('.dbc-form'); return { h: f.offsetHeight, foot: document.querySelector('.dbc-foot').innerText.replace(/\s+/g, ' ').trim(), title: !!f.querySelector('.amx-db-form-title') } })
-    check('收起:和表格一样高,写着几题、几份回答;没起标题就不写', face.h === 174 && face.foot === '展开全部 16 题 0 份回答 打开问卷' && !face.title, face)
+    check('收起:和表格一样高,写着几题、几份回答;没起标题就不写', face.h === 174 && face.foot === '展开全部 17 题 0 份回答 打开问卷' && !face.title, face)
     await shot(p, 'form-folded')
     const h = await height(p)
     await pick(p, '表格')
@@ -342,7 +342,7 @@ const CASES = {
     for (let i = 0; i < 12; i++) { mid.push(await p.evaluate(() => document.querySelector('.dbc-form').offsetHeight)); await p.waitForTimeout(20) }
     await p.waitForTimeout(400)
     const full = await p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, inner: document.querySelector('.dbc-form-in').offsetHeight, fields: document.querySelectorAll('.dbc-form .amx-db-form-field').length, val: document.querySelector('.dbc-form [data-col="q1"]').innerText }))
-    check('点题目露出的地方就展开到完整高度,中间有过渡', full.h > 1000 && Math.abs(full.h - full.inner) < 1 && full.fields === 15 && mid.some((x) => x > 180 && x < full.h - 10), { full, mid })
+    check('点题目露出的地方就展开到完整高度,中间有过渡', full.h > 1000 && Math.abs(full.h - full.inner) < 1 && full.fields === 16 && mid.some((x) => x > 180 && x < full.h - 10), { full, mid })
     check('按钮变成「收起」', (await fold.innerText()).trim() === '收起' && await fold.getAttribute('aria-expanded') === 'true', await fold.innerText())
     await p.setViewportSize({ width: 800, height: 1900 })
     await shot(p, 'form-open')
@@ -362,6 +362,11 @@ const CASES = {
     await fold.click(); await p.waitForTimeout(400)
     // 交:先漏一题,再补齐
     const submit = p.locator('.dbc-form .amx-db-form-submit')
+    // 日期题的弹层也一样
+    await p.locator('.dbc-form [data-col="q17"] button').first().click(); await p.waitForSelector('.amx-cal-pop'); await p.waitForTimeout(300)
+    const cal = await p.evaluate(() => { const a = document.querySelector('.dbc-form [data-col="q17"] button').getBoundingClientRect(), b = document.querySelector('.amx-cal-pop').getBoundingClientRect(); return { dx: Math.abs(a.left - b.left), dy: Math.min(Math.abs(b.top - a.bottom), Math.abs(a.top - b.bottom)), inBody: !document.querySelector('.dbc').contains(document.querySelector('.amx-cal-pop')) } })
+    check('日程题的弹层贴着那一题', cal.dx < 12 && cal.dy < 12 && cal.inBody, cal)
+    await p.keyboard.press('Escape')
     await submit.click()
     check('漏了必填的:标出来,没写表', await p.locator('.dbc-form [data-col="q2"][data-err]').count() === 1 && await writes(p) === 0, await writes(p))
     await p.locator('.dbc-form [data-col="q2"] .fq-tile', { hasText: '城西' }).click()
@@ -374,12 +379,12 @@ const CASES = {
     await p.locator('.amx-db-pop .amx-db-opt', { hasText: '山脚馆' }).click(); await p.keyboard.press('Escape'); await p.waitForTimeout(150)
     await submit.click(); await p.waitForTimeout(900)
     const saved = await p.evaluate(() => { const d = window.__dbcard.dbs.get('读者问卷.db'); return { rows: d.rows.map((r) => r.cells), views: d.views.length, cols: d.columns.length, n: window.__dbcard.writes.length, foot: document.querySelector('.dbc-foot').innerText, first: document.querySelector('.dbc-form [data-col="q1"]').innerText } })
-    check('交了:表里多一行,别的没动', saved.rows.length === 1 && saved.rows[0].q1 === '小夏' && saved.rows[0].q2 === '城西' && saved.rows[0].q6 === '参加过' && JSON.stringify(saved.rows[0].q11).includes('b1') && saved.views === 2 && saved.cols === 16 && saved.n === 1, saved)
+    check('交了:表里多一行,别的没动', saved.rows.length === 1 && saved.rows[0].q1 === '小夏' && saved.rows[0].q2 === '城西' && saved.rows[0].q6 === '参加过' && JSON.stringify(saved.rows[0].q11).includes('b1') && saved.views === 2 && saved.cols === 17 && saved.n === 1, saved)
     check('回答数跟着变,问卷清空等下一份', /1 份回答/.test(saved.foot) && !/小夏/.test(saved.first) && /已提交 1 条/.test(await p.locator('.dbc-form').innerText()), saved)
     await pick(p, '表格')
     check('切到表格就看得到,只读视图的写口没放开', await p.locator('.dbc-tr:not(.dbc-th)').count() === 1 && await p.locator('.dbc-face [data-db-cell], .dbc-face input, .amx-db-addrow').count() === 0, null)
     await pick(p, '表单')
-    check('展开着没有:每张卡自己记着', await fold.getAttribute('aria-expanded') === 'true', null)
+    check('切回来还是展开着', await fold.getAttribute('aria-expanded') === 'true', null)
     await p.locator('[data-act="dbcard-open"]').click()
     check('「打开问卷」停在这份问卷', JSON.stringify(await opened(p)).includes('表单') || JSON.stringify(await opened(p)).includes('s2'), await opened(p))
     check('没有页面报错', !p.errors.length, p.errors)
@@ -387,15 +392,15 @@ const CASES = {
   },
   // 交不成:填的字留着、不说已提交、表里不多行;磁盘好了再交一次只多一行。换了表 / 表没了:一个字也不写
   async formFails(b) {
-    for (const [name, qs, how] of [['桌面', '', 'disk'], ['网页', '&web', 'disk'], ['桌面', '', 'swap'], ['网页', '&web', 'swap'], ['桌面', '', 'gone'], ['网页', '&web', 'gone']]) {
+    for (const [name, qs, how] of [['桌面', '', 'disk'], ['网页', '&web', 'disk'], ['桌面', '', 'swap'], ['网页', '&web', 'swap'], ['桌面', '', 'gone'], ['网页', '&web', 'gone'], ['桌面', '', 'retype'], ['网页', '&web', 'retype']]) {
       const p = await open(b, `state=formshort${qs}`)
       await p.locator('.dbc-form .amx-db-form-cell').click(); await p.keyboard.type('阿北'); await p.keyboard.press('Tab')
-      await p.evaluate((x) => { const d = window.__dbcard; if (x === 'disk') d.failWrites = true; else if (x === 'swap') { d.dbs.get('读者问卷.db').tableId = 'tbl-other'; d.bump() } else d.dbs.delete('读者问卷.db') }, how)
+      await p.evaluate((x) => { const d = window.__dbcard; if (x === 'disk') d.failWrites = true; else if (x === 'swap') { d.dbs.get('读者问卷.db').tableId = 'tbl-other'; d.bump() } else if (x === 'retype') { d.dbs.get('读者问卷.db').columns[0].type = 'number'; d.bump() } else d.dbs.delete('读者问卷.db') }, how)
       await p.locator('.dbc-form .amx-db-form-submit').click()
       const told = await p.locator('.dbc-form [role=alert]').waitFor({ timeout: 9500 }).then(() => true, () => false)
       const g = await p.evaluate(() => ({ text: document.querySelector('.dbc').innerText, rows: window.__dbcard.dbs.get('读者问卷.db')?.rows.length ?? null, n: window.__dbcard.writes.length }))
       // 表换了或没了,整张卡会换成「读不到」,那也算说清楚了
-      check(`${name}/${how}:没交成就说清楚,没写表`, g.n === 0 && (g.rows ?? 0) === 0 && !/已提交/.test(g.text) && (told ? /阿北/.test(g.text) : how !== 'disk' && /读不到|不在了/.test(g.text)), { told, ...g })
+      check(`${name}/${how}:没交成就说清楚,没写表`, g.n === 0 && (g.rows ?? 0) === 0 && !/已提交/.test(g.text) && (told ? how === 'retype' || /阿北/.test(g.text) : how !== 'disk' && /读不到|不在了/.test(g.text)), { told, ...g })
       if (how === 'disk') {
         await p.waitForTimeout(800)
         await p.evaluate(() => { window.__dbcard.failWrites = false }); await p.waitForTimeout(1500)
@@ -457,7 +462,7 @@ const CASES = {
 
     const en = await open(b, 'state=form&en&answers=1')
     const text = (await en.locator('.dbc-foot').innerText()).replace(/\s+/g, ' ').trim()
-    check('英文', text === 'Show all 16 questions 1 answer Open form', text)
+    check('英文', text === 'Show all 17 questions 1 answer Open form', text)
     await en.context().close()
 
     for (const [where, folds] of [['cards', true], ['dashboard', false], ['home', false]]) {

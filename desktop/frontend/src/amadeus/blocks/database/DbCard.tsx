@@ -110,18 +110,22 @@ const viewAddition = (view: DbView): Addition => ({
   add: (d) => ({ ...d, views: [...viewsOf(d), view] }),
   drop: (d) => (d.views ? { ...d, views: d.views.filter((v) => v.id !== view.id) } : d),
 })
+/** 答案对着的还是那份问卷吗:视图在、答过的列都在、题型没换。对不上就不写,填的字留在卡里。 */
+const sameForm = (d: DbFile, was: DbFile, viewId: string, cells: Record<string, CellValue>): boolean =>
+  !d.source && viewsOf(d).some((v) => v.id === viewId && v.type === 'form') &&
+  Object.keys(cells).every((id) => { const c = d.columns.find((x) => x.id === id); return !!c && c.type === was.columns.find((x) => x.id === id)?.type })
 const rowAddition = (id: string, cells: Record<string, CellValue>): Addition => ({
   has: (d) => d.rows.some((r) => r.id === id),
   add: (d) => ({ ...d, rows: [...d.rows, { id, cells: { ...cells, ...newRowCells(d) } }] }), // 盖章按写的那一刻的行算,压在最后
   drop: (d) => ({ ...d, rows: d.rows.filter((r) => r.id !== id) }),
 })
 /** 加进表里,确认落了盘才回 true。没成就不留:表里不多东西,也不会过一会儿自己写进去。 */
-async function commit(src: Table, what: Addition): Promise<boolean> {
+async function commit(src: Table, what: Addition, fits: (d: DbFile) => boolean = () => true): Promise<boolean> {
   const table = src.db.tableId
   const add = (d: DbFile): DbFile => (what.has(d) ? d : what.add(d))
   if (table && pinnedWritesSupported()) {
     // 只写给编号对得上、还在原处的那张表:普通写口撞上缺文件会重建,撞上换过的文件会把视图加给别的表
-    const r = await writePinnedDb(src.path, (d) => (d.tableId === table ? { table, next: add(d) } : null), Date.now() + 8000)
+    const r = await writePinnedDb(src.path, (d) => (d.tableId === table && fits(d) ? { table, next: add(d) } : null), Date.now() + 8000)
     if (r.status === 'ok') return true
     if (r.status !== 'unknown') return false
     await useDbStore.getState().reloadByPath(src.path)
@@ -129,7 +133,7 @@ async function commit(src: Table, what: Addition): Promise<boolean> {
   }
   // 按不了编号写的地方(网页、手机、没有编号的表):先看一眼还是不是这张表。没有编号就看列还在不在
   const { gen } = useDbStore.getState()
-  const same = (d: DbFile): boolean => d.tableId === table && (!!table || src.db.columns.every((c) => d.columns.some((x) => x.id === c.id)))
+  const same = (d: DbFile): boolean => d.tableId === table && fits(d) && (!!table || src.db.columns.every((c) => d.columns.some((x) => x.id === c.id)))
   const now = await amadeus.readDatabase(src.path, src.path).catch(() => null)
   if (now?.status !== 'ok' || now.path !== src.path || !same(now.data) || useDbStore.getState().gen !== gen) return false
   useDbStore.getState().mutate(src.ref, (d) => (same(d) ? add(d) : d))
@@ -249,7 +253,10 @@ export function DbCard({ params, surface, state, onGone }: {
   const submit = async (cells: Record<string, CellValue>): Promise<boolean> => {
     if (src.status !== 'ok') return false
     answerId.current ||= dbId()
-    if (!(await commit(src, rowAddition(answerId.current, cells)))) return false
+    if (!(await commit(src, rowAddition(answerId.current, cells), (d) => sameForm(d, src.db, viewId, cells)))) {
+      void useDbStore.getState().reloadByPath(src.path) // 表在别处改过了:换成现在的题目再填
+      return false
+    }
     answerId.current = ''
     act('row.new', { db: src.ref })
     return true
@@ -262,7 +269,8 @@ export function DbCard({ params, surface, state, onGone }: {
       onSubmit: submit, open: opened.includes(viewId),
       onToggle: (on) => { const next = on ? [...opened, viewId] : opened.filter((x) => x !== viewId); setOpened(next); keep({ open: next }) },
       memo: { get: () => saved().typed?.[viewId], set: (v) => keep({ typed: { ...saved().typed, [viewId]: v } }) },
-      onGoTable: () => { const to = tabs.find((v) => v.type === 'table'); if (to) pick(to.id) },
+      // 卡片区里没有页签,切过去就回不来;「这次查的」带着条件,刚交的一行可能不在里面
+      onGoTable: () => { const to = inChat && tabs.find((v) => v.type === 'table' && v.id !== DRAFT_VIEW_ID); if (to) pick(to.id) },
     },
   }
   const note = params.was ? <small>{wasText(params.was, db?.columns.find((c) => c.id === params.sum))}</small> : null
@@ -272,7 +280,7 @@ export function DbCard({ params, surface, state, onGone }: {
   const foot = <div className="dbc-foot"><span className="dbc-sum" /><button type="button" className="dbc-link" data-act="dbcard-open" onClick={() => open()}>{t('dbcard.open')}</button></div>
 
   // 题目的弹层挂到 body:聊天里每条消息有 content-visibility,框里 fixed 的东西会按消息定位、被消息裁掉。
-  // data-follow-hold="pop":焦点进了弹层仍算在这张卡里,聊天不趁机滚到底
+  // data-follow-hold:焦点在卡里(页签、题目、"pop" = 挂到 body 的弹层)时,聊天有新内容也不自己滚到底
   const [popHost, setPopHost] = useState<HTMLElement | null>(null)
   const pops = isForm && createPortal(<div ref={setPopHost} className="am-app tangu-lovable" data-mode={mode} data-follow-hold="pop" style={{ display: 'contents' }} />, document.body)
 
@@ -288,7 +296,7 @@ export function DbCard({ params, surface, state, onGone }: {
   else body = <div className="am-app tangu-lovable" data-mode={mode} style={{ display: 'contents' }}><DatabaseEmbed target={src.path} pagePath={src.path} readOnly compact={spec} popHost={popHost} {...(draft ? { draftView: draft } : {})} /></div>
 
   return (
-    <div className="dbc" ref={root} data-dbcard={src.status} data-narrow={narrow || undefined} data-phone={phone || undefined} data-pinned={!inChat || undefined}>
+    <div className="dbc" ref={root} data-dbcard={src.status} data-narrow={narrow || undefined} data-phone={phone || undefined} data-pinned={!inChat || undefined} data-follow-hold={isForm || undefined}>
       {inChat ? (
         <div className="dbc-head">
           <Table2 size={14} aria-hidden /><b>{name}</b>{cond && <span className="dbc-cond" title={cond}>{cond}</span>}

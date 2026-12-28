@@ -383,7 +383,7 @@ export function queryTable(
   if (misread) shape = { as: 'table', note: misread };
   const statValues = stats.map((s) => ({ ...s, value: stat(hits, s) }));
   const card = cardOf(db, where, { view, viewFilters, viewMatch, own, match, sorts, total: hits.length, stats: statValues, groupCol, shape });
-  const cardNote = shape.note ? `The card shows a plain table: ${shape.note}.` : view ? viewNote(view, card, own.length > 0) : undefined;
+  const cardNote = shape.note && !card.none ? `The card shows a plain table: ${shape.note}.` : view ? viewNote(view, card, own.length > 0) : undefined;
   return {
     total: hits.length, offset, rows: hits.slice(offset, offset + limit), columns, stats: statValues, ...(groups ? { groups } : {}),
     unknown: db.columns.filter((c) => unknown.has(c.id)),
@@ -397,12 +397,12 @@ const LOOK_TYPE: Record<string, string> = { chart: 'chart', line: 'chart', calen
 function viewNote(view: SavedView, card: DbCardParams, narrowed: boolean): string | undefined {
   if (card.view) return undefined;
   const form = view.type === 'form';
+  if (form && !card.none) return 'The card shows the matching rows, not the form: filters, sort and show_as are about the rows. Leave all three out to show the form.';
   if (card.none) return form ? 'There is no card for this query, so the user does not see the form.' : undefined;
-  if (card.as && (form || LOOK_TYPE[card.as] !== (view.type || 'table'))) {
-    return `The card does not show the saved view: show_as asked for another look. Leave show_as out to show the ${form ? 'form' : 'view'}.`;
+  if (card.as && LOOK_TYPE[card.as] !== (view.type || 'table')) {
+    return `The card does not show the saved view: show_as asked for another look. Leave show_as out to show the view.`;
   }
   if (card.as && card.as !== 'table') return undefined;
-  if (form) return 'The card shows the matching rows as a table, not the form: a form shows its questions, whatever the filters and sorting. Pass only table and view to show the form.';
   return `The card shows the rows of this query as a table, not the saved view: ${narrowed ? 'filters were added' : 'the sorting was changed'}.`;
 }
 

@@ -112,7 +112,9 @@
 .dbc-form > div { min-height: var(--dbc-face); padding: 0 8px; }
 .dbc-form .amx-db-form { max-width: none; padding: 4px 0; }
 .dbc-form .amx-db-form-submit { margin-left: 0; }
-.dbc .dbc-fold { display: inline-flex; align-items: center; gap: 4px; }
+.dbc .dbc-fold { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; }
+.dbc-fold > svg { flex: none; }
+.dbc-fold > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* 起名 */
 .dbc-name { width: 300px; max-width: calc(100vw - 16px); padding: 14px; z-index: var(--z-menu); font-size: var(--ui-font-body, 13px); }

@@ -8,7 +8,7 @@ import './dbCard.css'
 
 registerMessages({
   'dbcard.unfold': { zh: '展开全部 {n} 题', en: 'Show all {n} questions' },
-  'dbcard.unfold1': { zh: '展开这道题', en: 'Show the whole question' },
+  'dbcard.unfold1': { zh: '展开问卷', en: 'Show the whole form' },
   'dbcard.fold': { zh: '收起', en: 'Show less' },
   'dbcard.answers': { zh: '{n} 份回答', en: '{n} answers' },
   'dbcard.answer1': { zh: '1 份回答', en: '1 answer' },
@@ -60,8 +60,8 @@ export function DbFormFace({ spec, questions, answers, children }: { spec: DbCom
   }
   const use = (): void => { if (!folded) using.current = true }
   return (
-    // data-follow-hold:焦点在卡里时,聊天有新内容也不自己滚到底。tabIndex:点空白处焦点也留在卡里
-    <div className="dbc-formbox" data-follow-hold tabIndex={-1} onPointerDownCapture={use} onFocusCapture={use}>
+    // tabIndex:点空白处焦点也留在卡里,聊天不会趁机滚到底(DbCard 的 data-follow-hold)
+    <div className="dbc-formbox" tabIndex={-1} onPointerDownCapture={use} onFocusCapture={use}>
       <div ref={face} className="dbc-form" data-motion="collapse" data-open={!folded} data-view="form" data-fade={(folded && tall !== false) || undefined}
         onClick={folded ? () => { if (expands) toggle(); else spec.onOpen() } : undefined}>
         <div inert={folded}><div ref={inner} className="amx-db dbc-form-in">{children}</div></div>
@@ -70,7 +70,7 @@ export function DbFormFace({ spec, questions, answers, children }: { spec: DbCom
         {expands && tall && (
           <button type="button" className="dbc-link dbc-fold" data-act="dbcard-fold" aria-expanded={open} onClick={toggle}>
             {open ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
-            {open ? t('dbcard.fold') : questions === 1 ? t('dbcard.unfold1') : t('dbcard.unfold', { n: questions })}
+            <span>{open ? t('dbcard.fold') : questions <= 1 ? t('dbcard.unfold1') : t('dbcard.unfold', { n: questions })}</span>
           </button>
         )}
         <span className="dbc-sum">{answers === 1 ? t('dbcard.answer1') : t('dbcard.answers', { n: answers })}</span>

@@ -51,14 +51,14 @@ const bills = (): DbFile => ({
     { id: 'v7', name: '填一笔', type: 'form' },
   ],
 })
-/** 问卷(?state=form…):16 题、有一题选项特别多、有一题要选了别的才出现、一个关联列;?answers=n 份回答。short = 只有一题,titled = 起过标题。 */
+/** 问卷(?state=form…):17 题、有一题选项特别多、有一题要选了别的才出现、一个关联列;?answers=n 份回答。short = 只有一题,titled = 起过标题。 */
 const survey = (kind: string): DbFile => {
   const pick = (id: string, name: string, options: string[], type: 'select' | 'multiselect' = 'select'): DbFile['columns'][number] => ({ id, name, type, options })
   const all: DbFile['columns'] = [
     { id: 'q1', name: '怎么称呼你', type: 'text' }, pick('q2', '你住在哪一带', ['城东', '城西', '城南', '城北', '郊区']), pick('q3', '多久来一次', ['每天', '每周', '每月', '很少']), pick('q4', '通常和谁一起来', ['自己', '家人', '朋友', '同事']),
     pick('q5', '借过哪几类书', Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 类`), 'multiselect'), pick('q6', '参加过活动吗', ['参加过', '没有']), { id: 'q7', name: '参加过哪一场', type: 'text' }, { id: 'q8', name: '一年读几本', type: 'number' },
     { id: 'q9', name: '哪天方便来', type: 'date' }, { id: 'q10', name: '愿意收到提醒', type: 'checkbox' }, { id: 'q11', name: '想看的分馆', type: 'rowlink', refDb: '分馆.db' }, pick('q12', '座位够不够', ['够', '不够']), pick('q13', '灯光怎么样', ['太亮', '正好', '太暗']),
-    { id: 'q14', name: '最想添什么', type: 'text' }, pick('q15', '会推荐给朋友吗', ['会', '不会', '说不好']), { id: 'q16', name: '还想说什么', type: 'text' },
+    { id: 'q14', name: '最想添什么', type: 'text' }, pick('q15', '会推荐给朋友吗', ['会', '不会', '说不好']), { id: 'q16', name: '还想说什么', type: 'text' }, { id: 'q17', name: '约个时间聊聊', type: 'calendarDate' },
   ]
   const columns = kind === 'formshort' ? all.slice(0, 1) : all
   return {

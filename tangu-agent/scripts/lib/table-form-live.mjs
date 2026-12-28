@@ -37,7 +37,7 @@ export async function tableFormLive({ run, rounds, vault, workspace }) {
   const seed = join(vault, '读者问卷.db');
   const cfg = { execMode: 'host', cwd: workspace, approvalMode: 'full-auto' };
   const say = (sid, text) => run(sid, text, 300_000, cfg, 'desktop/live-harness', undefined, undefined, undefined, ZH);
-  const cards = (ev) => ev.toolResults.filter((r) => r.name === 'amadeus_query_table' && !r.isError && !/^Error/.test(r.full || '')).map((r) => (/already sees this form/.test(r.full || '') ? 'form' : 'rows'));
+  const cards = (ev) => ev.toolResults.filter((r) => r.name === 'amadeus_query_table' && !r.isError && !/^Error/.test(r.full || '')).map((r) => { const head = (r.full || '').split('<web_data')[0]; return /already sees this form/.test(head) ? 'form' : 'rows'; });
   const listed = (ev, names) => names.filter((n) => (ev.content || '').includes(n)).length;
   for (let i = 1; i <= rounds; i++) {
     const tag = rounds > 1 ? `R${i} ` : '';
@@ -63,7 +63,7 @@ export async function tableFormLive({ run, rounds, vault, workspace }) {
     try { db = JSON.parse(readFileSync(join(vault, fresh[0]), 'utf8')); } catch { /* reported below */ }
     const qs = (db?.columns || []).map((c) => String(c.name));
     const hit = listed(made, qs);
-    leg('建问卷', [...(db?.views?.some((v) => v.type === 'form') ? [] : ['没建出带表单的表']), ...(cards(made).at(-1) === 'form' ? [] : ['卡没停在表单']), ...(hit <= 4 ? [] : ['回复里又把题目列了一遍'])], `${fresh.join(',') || '没有新表'};${qs.length} 列,回复提到 ${hit} 题`, made);
+    leg('建问卷', [...(db?.views?.some((v) => v.type === 'form') ? [] : ['没建出带表单的表']), ...(cards(made).at(-1) === 'form' && /活动报名/.test(made.toolArgs.filter((t) => t.name === 'amadeus_query_table').at(-1)?.arguments || '') ? [] : ['卡没停在新问卷的表单']), ...(hit <= 4 ? [] : ['回复里又把题目列了一遍'])], `${fresh.join(',') || '没有新表'};${qs.length} 列,回复提到 ${hit} 题`, made);
     const any = await say(s, '现在有人填了吗？');
     leg('建完问有没有人填', cards(any).at(-1) === 'form' ? ['卡停在了表单'] : [], cards(any).length ? '' : '没查表', any);
     for (const f of fresh) if (existsSync(join(vault, f))) rmSync(join(vault, f)); // made in this round, in the harness's own vault

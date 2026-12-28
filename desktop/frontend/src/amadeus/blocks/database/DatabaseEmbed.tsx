@@ -117,6 +117,7 @@ import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { DbFormFace } from './DbFormFace'
+import { PopHostCtx, PopLayer } from './popLayer'
 import { FormEditor } from './FormEditor'
 import { FormResults } from './FormResults'
 import { nextColumnName, renameKeepingTitles } from './formEditorLogic'
@@ -615,21 +616,11 @@ interface CellEnv {
   projectionIssue(col: DbColumn): string | null
 }
 
-/** `.amx-db-pop` 的 portal 落点。宿主容器带 `container-type`(插件面板就是)时,`position:fixed` 的包含块
- *  变成那个容器 —— 弹层会锚到面板而不是视口,还被面板的 overflow 裁掉。给了落点就整个弹层壳(遮罩 + 浮层)
- *  一起 portal 出去:**只搬浮层不搬遮罩**的话,「点面板外面」关不掉菜单。
- *  ⚠️ 点外关闭走的是遮罩的 React onMouseDown —— 合成事件穿 portal 照常冒泡到 DbTable,所以 portal 之后
- *  「点弹层里面」仍被 stopPropagation 挡住,不会被当成外面。 */
-const PopHostCtx = createContext<HTMLElement | null>(null)
 /** 这一格在「点一下选中」的表里。记录页、触屏上的表不在。 */
 const InGridCtx = createContext(false)
 /** The column whose text is inline Markdown (a todo list's title column, written by the todo Chat Box with
  *  `format: 'inline'`): table cells show the formatting, the other layouts read it as plain text. null = none. */
 const MarkdownTitleColCtx = createContext<string | null>(null)
-function PopLayer({ children }: { children: ReactNode }): ReactNode {
-  const host = useContext(PopHostCtx)
-  return host ? createPortal(children, host) : children
-}
 
 interface Pop {
   kind: 'options' | 'colmenu' | 'folder' | 'viewmenu' | 'addview' | 'row' | 'filters' | 'stat' | 'calendar' | 'groups' | 'fold' | 'sorts'
@@ -1347,7 +1338,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   // eslint-disable-next-line react-hooks/exhaustive-deps -- targetOf 闭包依赖 refPaths/refDbs/db.columns(已在列)
   const cellEnv = useMemo<CellEnv>(() => ({
     dbPath,
-    readOnly: readOnly && !cardForm, // 问卷里传附件只动草稿行
+    readOnly: readOnly && !cardForm, // 问卷里的附件题照样能传
     targetOf,
     backLinkEdit: editBackLink,
     projectionIssue: (c) => projectionIssue(c, refDbByPath, [dbPath, dbRef])?.detail ?? null,

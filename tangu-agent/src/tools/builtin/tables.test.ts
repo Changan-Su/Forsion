@@ -111,7 +111,7 @@ describe('amadeus_query_table', () => {
     expect(some.value.matchingRows).toBe(6);
     expect(some.card).toEqual({ v: 1, db: T, f: [{ c: 'c2', o: 'eq', v: 'Food' }], was: { n: 6 } });
     expect(some.value.card).toBeUndefined();
-    expect(some.value.cardNote).toMatch(/matching rows as a table, not the form/);
+    expect(some.value.cardNote).toMatch(/matching rows, not the form/);
     const sorted = await look({ view: 'q1', sort: [{ column: 'Amount' }] });
     expect(sorted.card).toMatchObject({ s: [{ c: 'c3', d: 'asc' }] });
     expect(sorted.value.cardNote).toMatch(/not the form/);
@@ -119,11 +119,12 @@ describe('amadeus_query_table', () => {
       const other = await look({ view: 'q1', show_as });
       expect(other.card).toMatchObject({ as: show_as });
       expect(other.card.view).toBeUndefined();
-      expect(other.value.cardNote).toMatch(/show_as asked for another look/);
+      expect(other.value.cardNote).toMatch(/not the form/);
     }
     // A look that could not be drawn keeps its own reason.
     expect((await look({ view: 'q1', show_as: 'chart' })).value.cardNote).toMatch(/^The card shows a plain table: a chart needs group_by/);
     expect((await look({ view: 'v1', filters: [{ column: 'Amount', op: 'gt', value: 5 }] })).value.cardNote).toMatch(/not the saved view: filters were added/);
+    expect((await look({ view: 'v1', show_as: 'calendar' })).value.cardNote).toMatch(/show_as asked for another look/);
     expect((await look({ view: 'k1', show_as: 'calendar' })).value.cardNote).toBeUndefined();
     expect((await look({ view: 'v1' })).value.cardNote).toBeUndefined();
     expect((await look({})).value.cardNote).toBeUndefined();
