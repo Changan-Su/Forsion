@@ -727,7 +727,7 @@ const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[]; live?: 
               {all.length > 1 && live.n != null && <span className="tool-group-step"> · {t('tool.step', { n: live.n })}</span>}
             </span>
           ) : (
-            <span key="sum" className={`tool-group-sum${active ? ' chat-run-shimmer-text' : ''}`}>
+            <span key="sum" className={`tool-group-sum${active && local >= 0 ? ' chat-run-shimmer-text' : ''}`}>
               <span className="tool-group-sum-long"><SumParts parts={summaryParts} /></span>
               <span className="tool-group-sum-short"><SumParts parts={shortParts} /></span>
             </span>
@@ -792,13 +792,14 @@ export function thinkHeadline(text: string): string | undefined {
   return last
 }
 
-/** 最近一轮思考的小标题,思考结束后仍留着,给紧跟着新开的那一组过程行接着显示。 */
-export function useLastHeadline(reasoning: string, thinking: boolean): string | undefined {
+/** 最近一轮思考的小标题。思考结束后仍留着,给紧跟着新开的那一组过程行接着显示;之后又写出了正文(textLength 变了)就作废。 */
+export function useLastHeadline(reasoning: string, thinking: boolean, textLength: number): string | undefined {
   const from = useRef(0)
-  const last = useRef<string | undefined>(undefined)
-  if (thinking) last.current = thinkHeadline(reasoning.slice(from.current))
-  else from.current = reasoning.length
-  return last.current
+  const last = useRef<{ text?: string; at: number }>({ at: 0 })
+  // 最后一段思考和后面的工具可能在同一次渲染里到:没在思考了,也把还没看过的那截找一遍
+  if (thinking || reasoning.length > from.current) last.current = { text: thinkHeadline(reasoning.slice(from.current)), at: textLength }
+  if (!thinking) from.current = reasoning.length
+  return last.current.at === textLength ? last.current.text : undefined
 }
 
 /** 这一次思考里最近的小标题。整条回答的思考接在一份原文里:只在这一次新写的部分里找,不然刚开始想时会先闪一下上一次的。 */
@@ -846,9 +847,9 @@ const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }
   )
 }
 
-/** 此刻该写什么。参数还没流出能认的内容(「写入 …」「运行 …」)时按空档算,免得先闪一个空动作。 */
+/** 此刻该写什么。参数还没流出说明或文件名(「写入 …」「编辑 patch…」)时按空档算,免得先闪一个空动作。 */
 function lineCandidate(ev: ToolEvent | undefined, d: Desc | undefined, o: { headline?: string; urgent: boolean }): LineCandidate {
-  if (ev && d && (o.urgent || d.note || d.sentence || d.target || argsComplete(ev))) {
+  if (ev && d && (o.urgent || d.note || d.file || argsComplete(ev))) {
     return { key: `cur-${ev.id}`, kind: d.note ? 'intent' : 'step', urgent: o.urgent }
   }
   return !ev && o.headline ? { key: `think-${o.headline}`, kind: 'intent' } : { key: 'idle', kind: 'idle' }
@@ -865,9 +866,9 @@ export const ToolGroup: React.FC<{
   reasoning?: string
   /** 思考用时(本次运行里由 appStore 记;历史消息没有)。 */
   reasoningMs?: number
-  /** 思考正在进行(这一行是消息里最后一块时才传 true)。 */
+  /** 思考正在进行(tail 的那一组才传 true)。 */
   thinking?: boolean
-  /** 这一组是正在写的回答里最后一块:两步之间的空档接着显示在做什么,不退回汇总。 */
+  /** 这一组是正在写的回答里最后一组步骤,后面还没有正文(可以有结果卡):两步之间的空档接着显示在做什么,不退回汇总。 */
   tail?: boolean
   /** 最近一轮思考的小标题(useLastHeadline)。 */
   headline?: string
@@ -904,13 +905,15 @@ export const ToolGroup: React.FC<{
   const curEv = curIdx >= 0 ? groupedEvents[curIdx] : undefined
   const stepLine = (i: number): LiveLine => ({ key: `cur-${groupedEvents[i].id}`, ev: groupedEvents[i], n: i + 1 })
   const liveSeg = segs.findIndex((sg) => sg.idx.includes(curIdx >= 0 ? curIdx : groupedEvents.length - 1))
-  const calm = useCalmLine(!(running && tail) ? null : lineCandidate(curEv, curEv && descs[curIdx], {
+  // 没有正在跑的步骤时,这两种不接着显示:最后一步挂起等人(行尾有暂停图标),下面正在生图(那边自己在动)
+  const quiet = !curEv && (!!groupedEvents[groupedEvents.length - 1]?.parked || activeImageJobs.length > 0)
+  const calm = useCalmLine(!(running && tail) || quiet ? null : lineCandidate(curEv, curEv && descs[curIdx], {
     headline: thinkingNow ? headline : undefined,
     urgent: !!curEv && ((!!awaitingAnswer && ASKS_YOU.has(curEv.name)) || !!approvals?.some((a) => a.status === 'pending' && a.toolCallId === curEv.id)),
   }), {
     // 新开的一组接着显示刚才思考的小标题
     initial: headline ? { key: `think-${headline}`, kind: 'intent' } : undefined,
-    // 文件名只在它自己那一段上留着,不带到下一段去;挂起等批准的那一步已经不在跑了,不接着显示
+    // 文件名只在它自己那一段上留着,不带到下一段去;挂起等人的那一步已经不在跑了,不接着显示
     stale: (shown) => shown.key.startsWith('cur-') && (groupedEvents.some((e) => e.parked && `cur-${e.id}` === shown.key)
       || (shown.kind === 'step' && !segs[liveSeg]?.idx.some((i) => `cur-${groupedEvents[i].id}` === shown.key))),
   })

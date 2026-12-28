@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolEvent } from '../types'
-import { ToolGroup } from './ToolGroup'
+import { ToolGroup, useLastHeadline } from './ToolGroup'
 import { stepCalm, type CalmState, type LineCandidate } from '../tangu/calmLine'
 
 const read = (id: string, done = false): ToolEvent => ({ id, name: 'read_file', arguments: JSON.stringify({ path: `${id}.md` }), done, ...(done ? { result: 'ok' } : {}) })
@@ -68,10 +68,25 @@ describe('calm process line', () => {
     expect(host.querySelectorAll('.chat-run-shimmer-text')).toHaveLength(0)
   })
 
-  it('a parked step is not kept as if it were running', async () => {
+  it('a step parked for you is not kept as if it were running, nor covered by "thinking"', async () => {
     await render([bash('n', 'Totals by month')])
     await render([{ ...bash('n', 'Totals by month', true), parked: true } as ToolEvent])
-    expect(line()).toMatch(/^(思考中|Thinking)$/)
+    expect(line()).toBe('')
+    expect(host.querySelectorAll('.chat-run-shimmer-text')).toHaveLength(0)
+  })
+
+  it('while a picture is being made only that field is live', async () => {
+    await render([read('a')])
+    await render([read('a', true), { id: 'g', name: 'generate_image', arguments: '{"prompt":"x"}', done: false }])
+    expect(host.querySelector('.image-generation-jobs')).not.toBeNull()
+    expect(line()).toBe('')
+  })
+
+  it('a step without a file name yet does not flash an empty action', async () => {
+    await render([read('a')])
+    await render([read('a', true), { id: 'p', name: 'apply_patch', arguments: '{"patch":"*** Begin', done: false }])
+    await wait(1600)
+    expect(line()).not.toContain('patch')
   })
 
   it('the heading of the thinking just before carries into a new group', async () => {
@@ -88,7 +103,32 @@ describe('calm process line', () => {
   })
 })
 
+describe('useLastHeadline', () => {
+  it('finds a heading that arrives together with the next step, and drops it once text follows', async () => {
+    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    const root = createRoot(document.createElement('div'))
+    let got: string | undefined
+    const Probe: React.FC<{ r: string; on: boolean; text: number }> = ({ r, on, text }) => { got = useLastHeadline(r, on, text); return null }
+    const show = (r: string, on: boolean, text: number): Promise<void> => act(async () => root.render(React.createElement(Probe, { r, on, text })))
+    await show('**Compar', true, 0)
+    await show('**Comparing totals**\n', false, 0)
+    expect(got).toBe('Comparing totals')
+    await show('**Comparing totals**\n', false, 12)
+    expect(got).toBeUndefined()
+    await act(async () => root.unmount())
+  })
+})
+
 describe('stepCalm', () => {
+  it('a second note that finished while waiting is still shown', () => {
+    const a: LineCandidate = { key: 'a', kind: 'intent' }, b: LineCandidate = { key: 'b', kind: 'intent' }, idle: LineCandidate = { key: 'idle', kind: 'idle' }
+    let st = stepCalm(null, a, 0).state
+    st = stepCalm(st, b, 500).state
+    const gap = stepCalm(st, idle, 750)
+    expect(gap.state.shown.key).toBe('a')
+    expect(gap.wait).toBe(750)
+    expect(stepCalm(gap.state, idle, 1500).state.shown.key).toBe('b')
+  })
   it('a note never blocks file steps for more than ten seconds', () => {
     let st: CalmState | null = stepCalm(null, { key: 'n', kind: 'intent' }, 0).state
     const at = (key: string, now: number): string => { const o = stepCalm(st, { key, kind: 'step' } as LineCandidate, now); st = o.state; return st.shown.key }

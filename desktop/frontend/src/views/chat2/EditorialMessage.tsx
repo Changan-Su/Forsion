@@ -109,6 +109,7 @@ const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
   ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
   : r.status === 'timed_out' ? 'chat.background.update.timedOut'
     : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
+import { isSelfWriteReceipt } from '../../services/selfUpdates'
 import { ThinkTail, ToolGroup, useLastHeadline, describeTool, toolVerb } from '../../components/ToolGroup'
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
@@ -877,7 +878,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 建议芯片是一次性的:点了就等于用户按了回车,整排随即失效 —— 不然双击会把同一句排两遍。
   const [suggestSent, setSuggestSent] = useState(false)
   const [rewindOpen, setRewindOpen] = useState(false)
-  const headline = useLastHeadline(msg.reasoning || '', msg.status === 'streaming' && msg.reasoningSince != null)
+  const headline = useLastHeadline(msg.reasoning || '', msg.status === 'streaming' && msg.reasoningSince != null, msg.content.trim().length)
   const [previewQuote, setPreviewQuote] = useState<{ text: string; note?: string } | null>(null)
   const closeBubble = useRef<(() => void) | null>(null)
   useLayoutEffect(() => () => {
@@ -1265,7 +1266,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 const parsed = splitSuggestions(i === lastTextIdx ? refusedBody(seg.text, msg.refused) : seg.text, { streaming: streaming || i !== lastTextIdx, state: fenceState, kinds: fenceKinds })
                 fenceState = parsed.state
                 const segBody = parsed.text
-                if (!segBody) return null
+                if (!segBody.trim()) return null
                 // 私聊:空行分开的几段画成几个气泡(dmBubbles 只拆纯文字);流式时最后一个气泡带 streaming-tail。
                 const bubbles = dm ? dmBubbles(segBody) : [segBody]
                 const md = (body: string, k = 0) => <Markdown proseBase={(i * 64 + k) * 1e6} content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} />
@@ -1275,8 +1276,11 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
               const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce, tableOnce)).slice(skip)
-              const isTail = (k: number) => streaming && i === lastSeg && k === parts.length - 1
-              if (parts.length && isTail(parts.length - 1) && parts[parts.length - 1].t === 'tools') tailInGroup = true
+              // 结果卡排在步骤后面也不算断:认这一段里最后一组步骤
+              const lastTools = parts.reduce((acc, p, k) => (p.t === 'tools' ? k : acc), -1)
+              const isTail = (k: number) => streaming && i === lastSeg && k === lastTools
+              const tailPart = parts[lastTools]
+              if (streaming && i === lastSeg && tailPart?.t === 'tools' && tailPart.events.some((ev) => !isSelfWriteReceipt(ev))) tailInGroup = true
               return parts.length ? (
                 <Fragment key={i}>
                   {/* key 只认第一步:追加步骤时这一行不重挂,展开着的不会被收起 */}
@@ -1307,8 +1311,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               ) : null
             })
             const noneYet = nodes.every((n) => n == null)
-            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} tail={streaming && noneYet} headline={noneYet ? headline : undefined} {...think(noneYet)} />
-            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!noneYet && !tailInGroup} />
+            // 打头那一组后面只跟着它自己的结果卡时,它仍是最后一组步骤
+            const headTail = streaming && (noneYet || (!!headEvents && lastSeg === firstIdx && !firstParts.slice(1).some((p) => p.t === 'tools')))
+            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} tail={headTail} headline={headTail ? headline : undefined} {...think(headTail)} />
+            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!headTail && !tailInGroup} />
             return <>{head}{handoff}{nodes}{thinkTail}</>
           }
           // 老序:插件卡片挪到尾部(trailingCards),不在这一行里再列一遍

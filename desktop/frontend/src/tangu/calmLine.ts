@@ -10,11 +10,11 @@ import { useEffect, useRef, useState } from 'react'
 /** intent = 说得出目的的话;step = 动作 + 文件名 / 命令;idle = 两步之间,没有正在跑的。 */
 export type LineCandidate = { key: string; kind: 'intent' | 'step' | 'idle'; /** 要人处理的,立刻显示。 */ urgent?: boolean }
 
-/** 任何一句至少留这么久。 */
+/** 目的句和文件操作至少留这么久;要人处理的、和目的句顶掉文件操作时不受这条限制。 */
 export const LINE_MIN_MS = 1500
 /** 文件操作要顶掉目的句、「思考中」要顶掉文件操作,得先持续这么久。 */
 export const LINE_SETTLE_MS = 3000
-/** 目的句最多挡这么久。 */
+/** 目的句从出现算起,最多挡这么久。 */
 export const LINE_INTENT_MAX_MS = 10_000
 
 export interface CalmState { shown: LineCandidate; shownAt: number; next: LineCandidate; nextAt: number }
@@ -31,8 +31,11 @@ function dueAt({ shown, shownAt, next, nextAt }: CalmState): number {
   return next.kind === 'idle' ? Math.max(min, nextAt + LINE_SETTLE_MS) : min
 }
 
-/** 走一步。wait = 还要等多久才换;undefined = 不用等。 */
-export function stepCalm(prev: CalmState | null, cand: LineCandidate, now: number): { state: CalmState; wait?: number } {
+/** 走一步。wait = 还要等多久才换;没有就是已经显示着最新的一句。 */
+export function stepCalm(prev: CalmState | null, latest: LineCandidate, now: number): { state: CalmState; wait?: number } {
+  // 还在排队的目的句,自己那一步先做完了也照样要显示出来,不被空档冲掉
+  const queued = prev && prev.next.kind === 'intent' && prev.next.key !== prev.shown.key
+  const cand = queued && latest.kind === 'idle' ? prev.next : latest
   const show = (): { state: CalmState } => ({ state: { shown: cand, shownAt: now, next: cand, nextAt: now } })
   if (!prev) return show()
   // 同一步补出了说明:原地更新,不重新计时

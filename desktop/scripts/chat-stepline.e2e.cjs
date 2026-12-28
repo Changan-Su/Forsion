@@ -1,7 +1,7 @@
 /**
  * 过程行换字的节奏 —— 真 Electron × 真组件 × 可编剧假引擎,逐帧记下正在进行的那一行写了什么。
  * 钉住:两步之间不退回「编辑 N 文件 · 运行 N 命令」的汇总;命令说明不被一闪而过的文件操作顶掉;同时只有一行在亮;
- * 追加步骤时过程行不重挂(展开着的不会被收起);回答写出来后立刻变回汇总。
+ * 追加步骤时第一条过程行不重挂;回答写出来后变回汇总。
  *
  * 需先 npm run build。用法:node scripts/chat-stepline.e2e.cjs(约 40 秒);截图和时间线写在 OUT(缺省系统临时目录)。
  */
@@ -44,35 +44,15 @@ async function send(win, text) {
   await win.keyboard.press('Enter')
 }
 
-/** 假后端没有云同步端点会弹常驻错误；它与本用例无关,截图前收掉,免得遮住 Pin Summary。 */
-async function dismissNotifications(win) {
-  const close = win.locator('.ntf-close')
-  await close.evaluateAll((buttons) => buttons.forEach((button) => button.click())).catch(() => {})
-  await win.waitForTimeout(250)
-}
-
-/** 启动缺省是 Home Space；先切 Agent Space，再把侧栏切到会话列表。 */
+/** 切到 Tangu Space,打开那条会话。 */
 async function openChatSession(win) {
   await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
   await win.waitForTimeout(1000)
-  const clicked = await win.evaluate((names) => {
-    const button = [...document.querySelectorAll('button.rb-space')]
-      .find((item) => names.some((name) => (item.getAttribute('aria-label') || item.getAttribute('title') || item.textContent || '').includes(name)))
-    if (button) { button.click(); return (button.getAttribute('aria-label') || button.getAttribute('title') || button.textContent || '').trim() }
-    return null
-  }, ['Agent', 'Tangu'])
-  await win.waitForTimeout(1500)
-  if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) {
-    await win.click('.dv-edge-left').catch(() => {})
-    await win.waitForTimeout(700)
-  }
-  const row = win.locator('.t2s-srow', { hasText: '过程行节奏' }).first()
-  if (!(await row.count().catch(() => 0))) {
-    const shot = path.join(os.tmpdir(), 'forsion-chat-stepline-nav-fail.png')
-    await win.screenshot({ path: shot })
-    throw new Error(`没找到会话行(切到的 Space=${JSON.stringify(clicked)});截图 ${shot}`)
-  }
-  await row.click()
+  await win.locator('.rb-slot[data-id="space:tangu"] .rb-space').first().click()
+  // 左栏收没收着都行:行挂在 DOM 里就点得到
+  const row = win.locator('.t2s-srow', { hasText: SESSION.title }).first()
+  await row.waitFor({ state: 'attached', timeout: 15_000 })
+  await row.evaluate((el) => el.click())
   await win.waitForTimeout(900)
 }
 
@@ -96,7 +76,7 @@ async function main() {
       if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
     }
     await openChatSession(win)
-    // 间隔照真实任务的中位数:一步不到 1 秒,两步之间约 2 秒
+    // 一步 200–900 毫秒,两步之间 1.5–2 秒:短操作一个接一个
     stub.script([
       { type: 'token', delay: 300, payload: { delta: '先看一下明细。' } },
       ...step(1500, 200, 'read_file', { path: 'data/三月.csv' }),
@@ -133,10 +113,11 @@ async function main() {
     fs.writeFileSync(path.join(OUT, 'stepline-timeline.json'), JSON.stringify(log, null, 1))
     const from = log.findIndex((x) => x.cur.length)
     const to = log.findIndex((x, i) => i > from && !x.cur.length)
-    const lit = log.slice(from, to < 0 ? undefined : to)
+    if (from < 0 || to < 0) throw new Error(`没录到完整的一段(from=${from} to=${to}),看 ${OUT} 里的截图和时间线`)
+    const lit = log.slice(from, to)
     const words = lit.map((x) => x.cur[0]).filter((w, i, a) => w !== a[i - 1])
     console.log(lit.map((x) => `${((x.t - lit[0].t) / 1000).toFixed(1)}s ${x.cur.join(' ‖ ')}`).join('\n'))
-    check('运行中这一行一直在说在做什么,没有中途退回汇总', from >= 0 && !log.slice(to).some((x) => x.cur.length) && to > from, `${words.length} 句`)
+    check('运行中这一行一直在说在做什么,没有中途退回汇总', !log.slice(to).some((x) => x.cur.length), `${words.length} 句`)
     check('同时只有一行在亮', lit.every((x) => x.cur.length === 1))
     const at = (w) => lit.findIndex((x) => x.cur[0].includes(w))
     const note = lit[at('逐月汇总明细')]
