@@ -15,6 +15,9 @@ import { runSubAgent, SUB_MAX_ITERATIONS, type SubAgentParams } from '../../serv
 import { claimDelegate, findDelegate, releaseDelegate } from '../../services/delegateTranscript.js';
 import { query } from '../../core/db.js';
 import { deps } from '../../seams/runtime.js';
+import { THINKING_LEVELS } from '../../llm/modelCapabilities.js';
+import { childThinkingLevel } from '../../services/childSessions.js';
+import { SUB_MODELS_HEADER } from '../../services/subAgentModels.js';
 import { resolveTools, canonicalToolName, SUB_AGENT_GRANTABLE_TOOLS, type ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 import { processOriginOf } from '../processRegistry.js';
@@ -52,7 +55,7 @@ function validateGrants(raw: unknown, ctx: ToolContext): { names: string[]; erro
 }
 
 /** 这些在第一次委派时就定了,续用时改不了(尤其 grantTools:续用不是加权限的入口)。 */
-const RESUME_FIXED = ['agentSlug', 'instructions', 'name', 'grantTools', 'engine'];
+const RESUME_FIXED = ['agentSlug', 'instructions', 'name', 'grantTools', 'engine', 'model', 'thinkingLevel'];
 
 /**
  * 续用校验:通过则**占位**并返回原人设 + 授予(调用方负责放开占位),否则返回面向模型的错误。
@@ -74,7 +77,7 @@ async function resumeParams(handle: string, args: Record<string, unknown>, ctx: 
   const inflight = await query<any[]>(`SELECT 1 FROM agent_runs WHERE session_id = ? AND status IN ('queued','running') LIMIT 1`, [found.id])
     .catch((e) => { releaseDelegate(found.id); throw e; });
   if (inflight.length) { releaseDelegate(found.id); return busy; }
-  return { resume: found.id, agentSlug: found.agentSlug, instructions: found.instructions, name: found.title, grantTools: grant.names };
+  return { resume: found.id, resumeModel: found.modelId, thinkingLevel: found.thinkingLevel, agentSlug: found.agentSlug, instructions: found.instructions, name: found.title, grantTools: grant.names };
 }
 
 /** 已登录可直接用的外部引擎。云端/未装 CLI → 空数组 → 不暴露 engine 参数(零噪音)。 */
@@ -155,6 +158,17 @@ export const delegateProvider: ToolProvider = {
                     'The subagent id from an earlier delegate report in this conversation. Set it whenever this call follows up on that subagent\'s work: without it you get a blank subagent. It continues with its full prior context, so task only needs the follow-up, not the background again. ' +
                     'It keeps its original agent, instructions and grants, so agentSlug, instructions, name, grantTools and engine cannot be combined with resume. Only one resume of an id at a time. If the id is rejected, delegate a new subagent with a self-contained task.',
                 },
+                // 具体有哪些模型在系统提示的名册里(subAgentModels.ts),不写进这里:目录会变,这份定义不能变。
+                model: {
+                  type: 'string',
+                  description:
+                    `Optional: the model this subagent runs on (id or part of a name). See "${SUB_MODELS_HEADER.slice(3)}" in the system prompt for the choices and how to pick. Omit it for the default. ` +
+                    'Cannot be combined with resume (a resumed subagent keeps its first model) or engine (that CLI uses its own).',
+                },
+                thinkingLevel: {
+                  type: 'string', enum: [...THINKING_LEVELS],
+                  description: 'Optional: thinking level for this subagent. Omit it for the default. Same limits as model.',
+                },
                 ...engineProp,
               },
               required: ['task'],
@@ -195,6 +209,8 @@ export const delegateProvider: ToolProvider = {
               return `Error: grantTools does not apply to engine delegation — '${engineId}' runs its own tools and never sees ${grantTools.join(', ')}. ` +
                 'Drop grantTools, or delegate to a built-in subagent instead (omit engine).';
             }
+            const own = ['model', 'thinkingLevel'].find((k) => args[k] !== undefined && args[k] !== null);
+            if (own) return `Error: ${own} does not apply to engine delegation: '${engineId}' uses the model set for it. Drop ${own}, or omit engine.`;
           }
           try {
             if (ctx.userTurnSignal?.aborted) return 'Error: Not run. New user input arrived before delegation.';
@@ -209,6 +225,8 @@ export const delegateProvider: ToolProvider = {
               name: args.name ? String(args.name) : undefined,
               engineId: engineId || undefined,
               ...(grantTools.length ? { grantTools } : {}),
+              model: typeof args.model === 'string' ? args.model : undefined,
+              thinkingLevel: typeof args.thinkingLevel === 'string' ? childThinkingLevel(args.thinkingLevel) : undefined,
               ...resumed,
             });
           } catch (e: any) {

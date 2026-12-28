@@ -98,7 +98,7 @@ const suites = {
     'frontend/src/services/backendService.memberEngine.test.ts',
     // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
     'frontend/src/views/chat2/DmTimeRow.native.test.ts',
-    'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
+    'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts', 'frontend/src/components/DefaultModelsPage.subagent.test.ts', 'frontend/src/components/DelegateModel.test.ts',
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitDurability.test.ts', 'electron/unitCloudHost.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/unitNotesLink.test.ts', 'electron/unitNotesLinkWeb.test.ts', 'electron/clipExtension.test.ts',

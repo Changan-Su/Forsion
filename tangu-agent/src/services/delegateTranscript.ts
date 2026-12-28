@@ -17,7 +17,7 @@ export function claimDelegate(id: string): boolean {
 }
 export const releaseDelegate = (id: string): void => { activeDelegates.delete(id); };
 
-export interface ResumableDelegate { id: string; title: string; agentSlug?: string; instructions?: string; grants: string[]; engineId?: string }
+export interface ResumableDelegate { id: string; title: string; agentSlug?: string; instructions?: string; grants: string[]; engineId?: string; /** 第一次用的模型 / 思考档:续用固定在这上面。 */ modelId?: string; thinkingLevel?: string }
 
 /** 回报里给模型的 subagent id = 子会话 id 的前 8 位。36 位 UUID 模型真会抄错(live 10-30:中段串了一位,续用落空)。 */
 export const delegateHandle = (id: string): string => id.slice(0, 8);
@@ -28,7 +28,7 @@ export const delegateHandle = (id: string): string => id.slice(0, 8);
 export async function findDelegate(handle: string, parent: Pick<ToolContext, 'sessionId' | 'userId'>): Promise<ResumableDelegate | null> {
   if (!parent.sessionId || !/^[0-9a-f-]{8,36}$/.test(handle)) return null; // 同时挡住 LIKE 的通配符
   const rows = await query<any[]>(
-    `SELECT id, title, agent_config FROM chat_sessions WHERE id LIKE ? AND kind = 'delegate' AND parent_session_id = ? AND user_id = ?`,
+    `SELECT id, title, model_id, agent_config FROM chat_sessions WHERE id LIKE ? AND kind = 'delegate' AND parent_session_id = ? AND user_id = ?`,
     [`${handle}%`, parent.sessionId, parent.userId],
   );
   if (rows.length !== 1) return null;
@@ -37,6 +37,8 @@ export async function findDelegate(handle: string, parent: Pick<ToolContext, 'se
   return {
     id: String(row.id), title: String(row.title || ''), agentSlug: cfg?.delegateAgentSlug, instructions: cfg?.delegateInstructions,
     grants: !isMultiAccount() && Array.isArray(cfg?.subAgentGrants) ? cfg.subAgentGrants : [], engineId: cfg?.engineId,
+    // 第一次的模型和档位单独存:会话行的 model_id 和 agent_config.thinkingLevel 用户在子会话里能改。老子会话没存这两项,模型看会话行,档位跟父会话
+    modelId: cfg?.delegateModel || row.model_id || undefined, thinkingLevel: cfg?.delegateThinking,
   };
 }
 

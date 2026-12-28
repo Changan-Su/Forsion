@@ -115,6 +115,10 @@ export interface SubChat {
   /** 由 /background 并进来的行:引擎给的后台会话 kind(historian / discussion …);实时 subagent 行没有。
    *  右栏按它(而不是标题)认出 Historian 的旧 run —— 普通子会话也可能叫「Historian」。 */
   bgKind?: string
+  /** subagent 用的模型 / 思考档,和派它的那次工具调用(start 事件带来;老引擎没有)。 */
+  model?: string
+  thinking?: ThinkingLevel
+  toolCallId?: string
   streaming: boolean
   segs: SubChatSeg[]         // subagent 内容随主流累积;discussion 由面板二开 SSE 现拉,segs 保持空
 }
@@ -682,6 +686,15 @@ export interface ModelInfo {
   ultrafastTier?: string
 }
 
+/** GET /agent/models?resolve=<名字> 的 resolved:随手写的模型名 → 目录里的一条。有 id = 认出来了;没有 id 时 reason 说明为什么
+ *  (unknown 没有这个模型 / ambiguous 对得上好几个,candidates 列名字 / catalog_error 云端目录这会儿没读到,不等于没有)。 */
+export interface ResolvedModelName {
+  id?: string
+  name?: string
+  reason?: 'unknown' | 'ambiguous' | 'catalog_error'
+  candidates?: string[]
+}
+
 /** GET /agent/models/quota 的 quota:直连来源的额度 / 余额(口径见 llm/providerQuota.ts)。 */
 export interface QuotaWindow {
   /** 窗口长度(秒):18000 = 5 小时,604800 = 每周。客户端据此起名。 */
@@ -734,6 +747,8 @@ export interface ModelsResponse {
   modelOverridesWritable?: boolean
   /** 引擎的 Ultra run 不受缺省上限约束(09-27)。缺省 = 老引擎,Ultra 也封顶:界面别按拉满显示窗口。 */
   ultraUncapped?: boolean
+  /** 开子会话的接口收思考档(thinking_level)。缺省 = 老引擎,会静默丢掉:任务卡的药丸不显示思考档。 */
+  childThinking?: boolean
   /** 云端托管面诊断:empty=可达但 admin 没配模型;error=不可达/未授权/未部署 brain-api。 */
   forsion?: { status: 'ok' | 'empty' | 'error'; detail: string | null }
 }
@@ -1436,6 +1451,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   translateModelId?: string
   /** 辅助模型 · 补全:插件 ctx.tangu.fim(行内补全)用;只能选补全(FIM)模型;空 = 目录里第一个补全模型。 */
   fimModelId?: string
+  /** 派出去的子代理默认用的模型(config.json models.subagent);空 = 跟当前会话。引擎 services/subAgentModels.ts 读。 */
+  subagentModelId?: string
   /** 额度用完时改用的模型(config.json models.quotaFallback);空 = 停下报错。 */
   quotaFallbackModelId?: string
   /** 换之前先问我(models.quotaFallbackAsk)。 */

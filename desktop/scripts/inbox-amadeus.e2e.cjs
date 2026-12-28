@@ -7,7 +7,7 @@
  *  ① agent 消息:正文经 UnifiedPage 只读渲染(表格 / 标题是 Milkdown DOM),页面标题被隐、阅读面板 h1 唯一,围栏原文不进正文;
  *  ② 末尾 forsion-approval 围栏 → 审批卡,卡上的预览来自 GET /agent/special/approvals 的行(正文里没这串字);
  *     点「批准并执行」→ POST /agent/special/approvals/apv-1/approve,卡定格「已批准并执行」+ 结果;
- *  ③ 末尾 forsion-task 围栏 → 任务卡,三个落点(没有「在此执行」);点「忽略」→ 反馈行进 Muse LOG;
+ *  ③ 末尾 forsion-task 围栏 → 任务卡,新会话 / 交给 Muse 两颗 + ✕(没有「在这里做」);点 ✕(忽略)→ 反馈行进 Muse LOG;
  *  ④ forsion-button 块渲染成按钮(桥在场 → 显示「规则不存在」而非「不支持」),只读态没有齿轮;未配置的按钮 disabled、不开构建器;
  *  ⑤ 服务端广播里的同名围栏:不出卡,按代码块显示(信任闸)。
  *  ⑥ 广播附件的领取条件(版本 / 会员档位):不满足 → 物品与条件都看得到、按钮禁用且硬点不发请求;
@@ -323,12 +323,12 @@ async function main() {
     })
     check('审批卡:预览 = 假引擎行里的文字(正文里没有它),状态 pending,两个按钮', apv.n === 1 && apv.status === 'pending' && apv.preview === PREVIEW && apv.buttons.length === 2 && apv.buttons[0].includes('批准'), JSON.stringify(apv))
 
-    // ③ 任务卡:三个落点,没有「在此执行」
+    // ③ 任务卡:底行 新会话(主)/ 交给 Muse,卡顶 ✕,没有「在这里做」;药丸写默认模型
     const task = await win.evaluate(() => {
       const c = document.querySelector('.ibx-cards .t2-taskcard:not(.ibx-approval)')
-      return { n: document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)').length, title: c?.querySelector('.t2-taskcard-head b')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()) }
+      return { n: document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)').length, title: c?.querySelector('.t2-taskcard-head b')?.textContent, buttons: [...(c?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), x: !!c?.querySelector('.cr-top [data-task-landing="ignore"]'), pill: !!c?.querySelector('.t2-taskcard-foot .model-pill-btn') }
     })
-    check('任务卡:标题对、三个落点(新会话 / Muse / 忽略),没有「在此执行」', task.n === 1 && task.title === '补 README 的 Windows 安装步骤' && task.buttons.length === 3 && !task.buttons.some((b) => b.includes('在此')) && task.buttons.some((b) => b.includes('新会话')) && task.buttons.some((b) => b.includes('Muse')), JSON.stringify(task))
+    check('任务卡:标题对,底行 新会话 / 交给 Muse + 模型药丸,卡顶 ✕,没有「在这里做」', task.n === 1 && task.title === '补 README 的 Windows 安装步骤' && JSON.stringify(task.buttons) === '["新会话","交给 Muse"]' && task.x && task.pill, JSON.stringify(task))
     if (!NEGATIVE_CONTROL) await win.screenshot({ path: SHOT }).catch(() => {})
 
     // 批准 → 引擎收到 POST,卡定格
@@ -342,7 +342,7 @@ async function main() {
     check('「批准并执行」→ POST /agent/special/approvals/apv-1/approve,卡定格「已批准并执行」+ 结果,按钮消失', seen.approve.length === 1 && seen.approve[0].id === 'apv-1' && seen.approve[0].decision === 'approve' && seen.approve[0].method === 'POST' && after.status === 'approved' && after.done === '已批准并执行' && (after.result || '').includes('wrote todo.md') && after.buttons === 0, JSON.stringify({ approve: seen.approve, after }))
 
     // 忽略任务卡 → 反馈行
-    const ignoreBtn = win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '忽略' }).first()
+    const ignoreBtn = win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) [data-task-landing="ignore"]').first()
     if (await ignoreBtn.count()) await ignoreBtn.click()
     await win.waitForTimeout(800)
     check('任务卡「忽略」→ Muse LOG 收到 [feedback] 行,卡定格', seen.feedback.some((x) => /ignored/.test(x)) && (await win.locator('.ibx-cards .t2-taskcard.done:not(.ibx-approval)').count()) === 1, JSON.stringify(seen.feedback))
@@ -504,17 +504,17 @@ async function main() {
     const cardOf = () => win.evaluate(() => {
       const cards = [...document.querySelectorAll('.ibx-cards .t2-taskcard:not(.ibx-approval)')]
       const btns = [...(cards[0]?.querySelectorAll('.t2-taskcard-choices .cr-row') || [])]
-      return { n: cards.length, title: cards[0]?.querySelector('.t2-taskcard-head b')?.textContent || '', buttons: btns.map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), primary: btns.slice(0, 1).map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), // 12-19 起主次靠排第一 body: document.querySelector('.ibx-reader-body .ibx-amadeus')?.textContent || '' }
+      return { n: cards.length, title: cards[0]?.querySelector('.t2-taskcard-head b')?.textContent || '', buttons: btns.map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), tips: btns.map((b) => b.title), primary: btns.filter((b) => b.classList.contains('is-primary')).map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()), body: document.querySelector('.ibx-reader-body .ibx-amadeus')?.textContent || '' }
     })
     await openMessage(win, '恢复并验收')
     await win.waitForSelector('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { timeout: 10_000 }).catch(() => {}) // 状态确认 pending 后才有按钮
     const todoCard = await cardOf()
-    check('Muse TODO 信:正文 = detail(围栏原文不露),末尾任务卡的主按钮是排第一的「交给 Muse 执行」,另有新会话 / 忽略',
-      todoCard.n === 1 && todoCard.buttons.length === 3 && todoCard.buttons[0] === '交给 Muse 执行' && todoCard.primary.length === 1 && todoCard.primary[0] === '交给 Muse 执行' && todoCard.buttons.some((b) => b.includes('新会话')) && todoCard.body.includes('pelican-cycling.html') && !todoCard.body.includes('forsion-task') && !todoCard.body.includes('todo-fixture-1'),
+    check('Muse TODO 信:正文 = detail(围栏原文不露),末尾任务卡的实心那颗是「交给 Muse」(提示写执行),另有新会话',
+      todoCard.n === 1 && JSON.stringify(todoCard.buttons) === '["交给 Muse","新会话"]' && todoCard.primary.length === 1 && todoCard.primary[0] === '交给 Muse' && todoCard.tips[0].startsWith('交给 Muse 执行') && todoCard.body.includes('pelican-cycling.html') && !todoCard.body.includes('forsion-task') && !todoCard.body.includes('todo-fixture-1'),
       JSON.stringify(todoCard))
     if (!NEGATIVE_CONTROL) await win.screenshot({ path: SHOT_TODO }).catch(() => {})
     const nSched = seen.schedule.length
-    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '交给 Muse 执行' }).first().click({ timeout: 3000 }).catch(() => {})
+    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval)  .t2-taskcard-choices [data-task-landing="muse"]').first().click({ timeout: 3000 }).catch(() => {})
     await win.waitForTimeout(1000)
     const doneText = await win.locator('.ibx-cards .t2-taskcard.done:not(.ibx-approval) .t2-taskcard-done').first().textContent({ timeout: 2000 }).catch(() => '')
     check('「交给 Muse 执行」= POST /agent/special/muse/todos/todo-fixture-1/approve(引擎按 id 读任务书),前端不自己建日程,卡定格',
@@ -524,7 +524,7 @@ async function main() {
     await win.waitForSelector('.ibx-cards .t2-taskcard:not(.done)', { timeout: 10_000 }).catch(() => {})
     const openFence = await cardOf()
     const nFeedback = seen.feedback.length
-    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) .t2-taskcard-choices .cr-row', { hasText: '忽略' }).first().click({ timeout: 3000 }).catch(() => {})
+    await win.locator('.ibx-cards .t2-taskcard:not(.ibx-approval) [data-task-landing="ignore"]').first().click({ timeout: 3000 }).catch(() => {})
     await win.waitForTimeout(800)
     check('detail 的代码块没收口也照样出卡(引擎补了收口);「忽略」= 回写 dismissed,前端不另记反馈(引擎 PATCH 路由自己写,见引擎 museTodoApprove.test)',
       openFence.n === 1 && openFence.title === '给导出脚本补上错误处理' && openFence.body.includes('exportAll') && !openFence.body.includes('forsion-task') && seen.todo.some((x) => x.id === 'todo-fixture-2' && x.status === 'dismissed' && x.from === 'pending') && seen.feedback.length === nFeedback,
@@ -532,8 +532,8 @@ async function main() {
     await openMessage(win, '别的 agent 抄来的待办卡')
     await win.waitForSelector('.ibx-cards .t2-taskcard', { timeout: 10_000 }).catch(() => {})
     const forged = await cardOf()
-    check('别的 agent 的信里写了 todo 头:只当普通任务卡(主按钮「新会话执行」、Muse 那档是「追踪」),不冒充 Muse 的待办',
-      forged.n === 1 && forged.primary.length === 1 && forged.primary[0] === '新会话执行' && forged.buttons.includes('交给 Muse 追踪') && !forged.buttons.includes('交给 Muse 执行'),
+    check('别的 agent 的信里写了 todo 头:只当普通任务卡(主按钮「新会话」、Muse 那颗的提示是「追踪」),不冒充 Muse 的待办',
+      forged.n === 1 && forged.primary.length === 1 && forged.primary[0] === '新会话' && forged.tips.some((x) => x.startsWith('交给 Muse 追踪')) && !forged.tips.some((x) => x.startsWith('交给 Muse 执行')),
       JSON.stringify(forged))
     await openMessage(win, '重启前已经交给 Muse 的待办')
     await win.waitForSelector('.ibx-cards .t2-taskcard', { timeout: 10_000 }).catch(() => {})

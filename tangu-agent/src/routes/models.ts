@@ -7,6 +7,8 @@
  *       defaultModelId,
  *       forsion: { status: 'ok'|'empty'|'error', detail }               // 云端托管面诊断(空列表不再静默)
  *     }
+ *   GET /agent/models?resolve=<名字> → { resolved: ResolvedModelName }(只认名字、不回目录:任务卡 `model:` 写的是模型随手写的名字,
+ *     界面拿它换成具体模型。规则只有 resolveChildModel 一份;老引擎不认这个参数,照旧回整份目录、没有 resolved 键)
  *   GET /agent/models/quota?model=<id> → { quota }(直连来源的额度 / 余额,见 llm/providerQuota.ts)
  * forsion 部分经 deps().brain.models(microserver 进程内直连 / standalone 走 brain-api);
  * 优先 listModelsForProject(profile.appId) 遵守 admin「应用模型配置」,旧 brain 回退 listGlobalModels。
@@ -21,6 +23,7 @@ import { deps } from '../seams/runtime.js';
 import { CONTEXT_WINDOW_TOKENS } from '../services/contextBudget.js';
 import { MIN_OVERRIDE_TOKENS, setModelContextWindow } from '../services/modelOverrides.js';
 import { listModelCatalog } from '../services/modelCatalog.js';
+import { resolveChildModel } from '../services/childSessions.js';
 import { remoteRole } from '../services/remoteOrigin.js';
 import { isMultiAccount } from '../core/accountScope.js';
 
@@ -55,6 +58,12 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
     const profile = appIdQ ? store.resolve(appIdQ) : (store.resolve(null) ?? deps().profile);
     if (!profile) return res.status(400).json({ detail: `unknown app_id: ${appIdQ}` });
     // 字段口径(contextWindow / modelType / supportsVision / thinkingLevels …)见 services/modelCatalog.ts。
+    const wanted = typeof req.query.resolve === 'string' ? req.query.resolve.trim() : '';
+    if (wanted) {
+      if (wanted.length > 120) return res.status(400).json({ detail: 'resolve: name too long (max 120 characters)' });
+      const { id, name, reason, candidates } = await resolveChildModel(wanted, profile);
+      return res.json({ resolved: { id, name, reason, candidates } });
+    }
     const cat = await listModelCatalog(profile);
     let forsion = cat.forsion;
     if (forsion.status === 'ok' && !cat.models.some((m) => m.source === 'forsion')) {
@@ -92,6 +101,7 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
       // Ultra 的 run 不受缺省上限约束(09-27,agentLoop 按 ultraRequested 传 uncapped)。客户端只在引擎声明了它时才按拉满显示窗口:
       // 老引擎 Ultra 照样封顶,context_info 也不带 ultra —— 不声明的话新桌面会把 272k 的 run 显示成 1M(Codex 09-27)。
       ultraUncapped: true,
+      childThinking: true, // POST /agent/sessions/:id/children 收 thinking_level:没有它的老引擎会静默丢掉,任务卡的药丸就不显示思考档
       // PUT /agent/models/overrides 在本进程能不能写(与它同一道 hostExec 门):桌面连外部 / 云端 worker 时为 false,
       // 模型菜单据此不露「上下文上限」—— 靠前端猜宿主(backendStatus)会在 external 模式下露出一个必然 404 的开关。
       modelOverridesWritable: deps().profile.capabilities.hostExec && !isMultiAccount(), // 多账号模式这个写接口不开

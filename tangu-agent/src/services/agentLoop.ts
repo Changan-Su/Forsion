@@ -103,6 +103,7 @@ import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
+import { subModelsSection } from './subAgentModels.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
 import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, sayFirstReminder, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
@@ -3393,6 +3394,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (execMode === 'host' && ps.hostExtras && !isTeamMember && !agentConfig.delegatedFrom && !standIn) { // 分身委派不了别的 Agent,不给名册
       try { const roster = await buildAgentRoster(activeAgentSlug, { viaTasks: dmDelegates }); if (roster) systemParts.push(roster); }
       catch (e) { console.warn('[agent-core] agent roster skipped:', (e as Error)?.message || e); }
+    }
+    // 派出去的活有哪些模型可挑:工具表里有 delegate / start_session 才写。
+    if (promptTools.tools.has('delegate') || promptTools.tools.has('start_session')) {
+      const models = await subModelsSection(sessionId, modelId, profile);
+      if (models) systemParts.push(models);
     }
     ctxMark('agentFolder');
     // Freeze a bounded Agent-scoped recall snapshot for this run (no embedding/network index).
