@@ -35,6 +35,8 @@ export interface Choice {
   /** variant="bar":实心的那一颗(一排里只有一颗)。 */
   primary?: boolean
   onPick?: () => void
+  /** 不编号、数字键也选不到它(只能点,或方向键 + 回车)。带这个标记的行排在最后。 */
+  noKey?: boolean
   /** 输入行:占位 + 回车发出(空的不发)。给了 text + onText = 字由外面存着(卡片重新挂载也不丢),不给就存在这排行里。 */
   input?: { placeholder: string; onSubmit: (text: string) => void; text?: string; onText?: (text: string) => void }
   /** 额外的 data-* 钩子(e2e / 单测认的老属性)。 */
@@ -145,6 +147,7 @@ export function ChoiceRows({ choices, variant = 'rows', onPoint, keys = 'keyboar
     if (e.metaKey || e.ctrlKey || e.altKey) return
     if (!inInput && locked && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return }
     const n = choices.length
+    const keyed = choices.filter((c) => !c.noKey).length
     if (inInput) {
       const i = Number(target.closest<HTMLElement>('[data-cr-i]')?.dataset.crI ?? -1)
       if (e.key === 'Enter') { e.preventDefault(); if (i >= 0) pick(choices[i], i); return }
@@ -152,7 +155,7 @@ export function ChoiceRows({ choices, variant = 'rows', onPoint, keys = 'keyboar
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setKb(true); focusRow(Math.max(0, Math.min(n - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))) }
       return
     }
-    if (/^[1-9]$/.test(e.key) && Number(e.key) <= n) {
+    if (/^[1-9]$/.test(e.key) && Number(e.key) <= keyed) {
       e.preventDefault(); setKb(true)
       const i = Number(e.key) - 1
       if (choices[i].input) { focusRow(i); return }
@@ -174,7 +177,7 @@ export function ChoiceRows({ choices, variant = 'rows', onPoint, keys = 'keyboar
     if (free >= 0 && e.key.length === 1 && e.key !== ' ') { setKb(true); focusRow(free) }
   }
 
-  const n = choices.length
+  const n = choices.filter((c) => !c.noKey).length
   const showKeys = variant === 'rows' && n > 0 && (keys === 'always' || (keys === 'keyboard' && kb))
   const [pickA, pickB] = t('choice.keys.pick', { range: '\u0000' }).split('\u0000')
   return (
@@ -191,7 +194,7 @@ export function ChoiceRows({ choices, variant = 'rows', onPoint, keys = 'keyboar
         {variant === 'rows' && <span ref={plate} className="cr-plate" aria-hidden="true" />}
         {choices.map((c, i) => {
           const cls = `cr-row${i === focus ? ' is-focus' : ''}${c.id === chosen ? ' is-chosen' : ''}`
-          const kbd = i < 9 ? <kbd className="cr-kbd">{i + 1}</kbd> : <span className="cr-kbd cr-kbd-none" />
+          const kbd = i < 9 && !c.noKey ? <kbd className="cr-kbd">{i + 1}</kbd> : <span className="cr-kbd cr-kbd-none" />
           if (c.input) {
             const input = c.input
             const text = input.text ?? texts[c.id] ?? ''
