@@ -288,14 +288,22 @@ async function main() {
       const firstRelease=frames.find(frame=>frame.phase==='released')
       const originalWindow=frames.filter(frame=>frame.phase!=='released'||(firstRelease&&frame.timeMs-firstRelease.timeMs<200))
       const stable=originalWindow.filter(frame=>frame.stableGeometry)
+      // The cover can appear during the copy. Until the owner first changes
+      // size the card still occupies the original rectangle, so a cover change
+      // must not hide a square-corner frame from the pixel check.
+      const initial=originalWindow[0]
+      const resized=originalWindow.findIndex(f=>f.clientWidth!==initial.clientWidth||f.clientHeight!==initial.clientHeight||
+        f.nextClientWidth!==initial.clientWidth||f.nextClientHeight!==initial.clientHeight)
+      const opening=originalWindow.slice(0,resized<0?originalWindow.length:resized)
+      const bad=originalWindow.filter((frame,i)=>(frame.stableGeometry||i<opening.length)&&!visuallyWhole(frame))
       const backing=backingDuringDrag(stable)
       check('northwest compositor follows the pointer while both opposite edges stay anchored',
         closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
         closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
         {before,after},true)
       check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
-        backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&stable.every(visuallyWhole),
-        {samples:frames.length,inspected:originalWindow.length,stable:stable.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+        backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&opening.length>0&&!bad.length,
+        {samples:frames.length,inspected:originalWindow.length,stable:stable.length,opening:opening.length,backing,bad},true)
       check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
         stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       const handoffs=handoffFrames(northwest)
