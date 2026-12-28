@@ -28,6 +28,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const results = []
@@ -88,11 +89,7 @@ async function main() {
   }
   const win = await app.firstWindow()
   await win.waitForSelector('#root', { timeout: 30_000 })
-  await win.waitForTimeout(2500)
-  for (const label of ['跳过引导', 'Skip']) {
-    const b = win.locator(`text=${label}`).first()
-    if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
-  }
+  check('main window left onboarding', await skipOnboarding(win))
   await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
   await win.waitForTimeout(1500)
   await win.evaluate(INJECT)
