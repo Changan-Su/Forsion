@@ -70,8 +70,11 @@ const load = async (): Promise<void> => {
     sched: await import('../src/services/agentSchedule.js'),
   };
 };
+/** 起周期时存 muse-state.json 不等写完;排到它后面等一下,否则迟到的写会落进下一条用例,下一条就以为刚跑过、不起周期。 */
+const stateWritten = async (): Promise<void> => (await import('../src/services/museState.js')).patchMuseState({});
 /** 引擎重启:进程内状态全丢,只剩盘上的。 */
 const restart = async (): Promise<void> => {
+  await stateWritten();
   vi.resetModules();
   const rt = await import('../src/seams/runtime.js');
   rt.configureTangu({ host, brain: brain as never, billing: {} as never, profile });
@@ -102,6 +105,7 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 beforeEach(async () => {
+  await stateWritten();
   for (const t of ['agent_runs', 'agent_run_events', 'agent_steps', 'chat_sessions', 'chat_messages', 'inbox_messages', 'automation_executions', 'muse_cards']) db.exec(`DELETE FROM ${t}`);
   try { db.exec('DELETE FROM muse_quota_pauses'); } catch { /* 没有这张表 = 还没实现 */ }
   rmSync(join(home, 'muse-state.json'), { force: true });

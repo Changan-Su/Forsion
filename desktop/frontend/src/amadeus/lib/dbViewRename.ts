@@ -24,7 +24,7 @@ export async function propagateDbViewRename(root: string, dbPath: string, id: st
     await flushNoteForReplace()
     if (!sameScope()) return
     const paths = amadeus.noteReplaceCandidates ? await amadeus.noteReplaceCandidates(oldName) : await amadeus.listPages()
-    for (const path of new Set(paths)) {
+    notes: for (const path of new Set(paths)) {
       if (!sameScope()) return
       if (!isReplaceNotePath(path) || readNoteLocked(root, path) || pluginNoteOwnership(root)(path)) continue
       let held: Awaited<ReturnType<typeof holdLegacyForReplace>> | undefined
@@ -41,6 +41,10 @@ export async function propagateDbViewRename(root: string, dbPath: string, id: st
         for (const ref of targets) {
           if (!sameScope()) return
           const entry = await amadeus.readDatabase(path, ref)
+          if (entry.status === 'missing' && entry.reason === 'unknown') {
+            failed.push(path)
+            continue notes
+          }
           if (entry.status !== 'ok' || entry.path !== dbPath) continue
           const views = viewsOf(entry.data)
           const view = resolveViewSelector(views, oldName)

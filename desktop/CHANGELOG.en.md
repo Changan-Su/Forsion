@@ -1,5 +1,10 @@
 # Forsion changelog
 
+## Unreleased (2026-12-27)
+
+- **See how long a video has been filming** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
+- **A database file that can’t be read is no longer overwritten** — If the file can’t be read for a moment just before saving, Forsion no longer writes over it. Your edits are kept and retried, then saved together with changes made elsewhere once the file can be read. If they still aren’t saved after 3 seconds, a notice above the table says so, with a Retry button.
+
 ## 2.15.17 (2026-12-27)
 
 - **Stop really stops** — When a tool ignores Stop, the turn still ends within a few seconds, and commands moved to the background stop with it. If a stop is not confirmed, the chat no longer stays on “running” and you can press Stop again. Messages still waiting in line stay where they are, marked “Queue paused”, until you send another message.

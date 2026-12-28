@@ -209,6 +209,30 @@ async function main() {
     check('输入框上方提醒 1 段在拍', !!await until(async () => (await win.locator('[data-video-strip]').getAttribute('data-video-strip')) === '1', 8_000))
     await until(async () => (await taken.innerText()).includes('正在拍'), 12_000)
     await sleep(1200); await shot('4-filming')
+    const ring = () => taken.evaluate((el) => {
+      const arc = el.querySelector('.t2v-arc'), box = el.querySelector('.t2v-screen').getBoundingClientRect(), r = el.querySelector('.t2v-ring').getBoundingClientRect()
+      return { time: el.querySelector('.t2v-ring time')?.textContent, turn: getComputedStyle(arc).transform, off: Math.round(Math.abs(r.x + r.width / 2 - box.x - box.width / 2)), stage: el.querySelector('.t2v-filming').dataset.stage, frame: el.querySelector('.t2v-filming').hasAttribute('data-frame') }
+    })
+    const r1 = await ring(); await sleep(1300); const r2 = await ring()
+    check('首帧上一个圈:弧线在转,时间在走,不写百分比', r1.frame && r1.off <= 1 && r1.stage === 'running' && r1.turn !== r2.turn && /^\d+:\d\d$/.test(r1.time) && r1.time !== r2.time && !/%/.test(await taken.innerText()), JSON.stringify([r1, r2]))
+    await look(win, 'dark'); await shot('4-filming-dark'); await look(win, 'light')
+    await win.evaluate(() => { window.__reveal = []; new MutationObserver(() => { const v = document.querySelector('[data-video-player]'), s = v && (v.dataset.reveal ?? 'off'); if (s && window.__reveal.at(-1) !== s) window.__reveal.push(s) }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-reveal'] }) })
+    // 逐帧看等待换成成片的那一刻:首帧没断过(没露出底下的淡光、没有空图),慢慢推近的位置也没跳
+    await win.evaluate((id) => {
+      const seen = window.__hand = { frames: 0, bare: 0, jump: 0 }
+      let last = null
+      const look = () => {
+        const wait = document.querySelector(`[data-video-ticket="${id}"] .t2v-wait`)
+        if (wait) {
+          const img = wait.querySelector('.t2v-frame > img')
+          seen.frames++
+          if (!img?.naturalWidth) seen.bare++
+          else { const at = new DOMMatrix(getComputedStyle(img).transform).a; if (last !== null) seen.jump = Math.max(seen.jump, Math.abs(at - last)); last = at }
+        }
+        if (window.__reveal.at(-1) !== 'off') requestAnimationFrame(look)
+      }
+      look()
+    }, before)
 
     // ⑤ 拍好:落盘、能放
     roll = 'ready'
@@ -216,6 +240,11 @@ async function main() {
     check('拍好了,提醒收走', !!await until(() => done.isVisible(), 25_000) && !!await until(async () => !(await win.locator('[data-video-strip]').count()), 5_000))
     const player = done.locator('[data-video-player]')
     check('播放器读到了成片', !!await until(() => player.evaluate((v) => v.videoWidth === 640 && v.readyState >= 1), 12_000))
+    await until(async () => (await win.evaluate(() => window.__reveal)).at(-1) === 'off', 5_000)
+    const reveal = await win.evaluate(() => window.__reveal)
+    check('拍好那一下:等第一帧,再由虚变清,然后收掉等待的画面', reveal.join() === 'wait,play,off' && !(await done.locator('.t2v-filming').count()), reveal.join())
+    const hand = await win.evaluate(() => window.__hand)
+    check('等待换成成片时,后面那张首帧没有断、没有跳', hand.frames > 30 && !hand.bare && hand.jump < 0.01, JSON.stringify(hand))
     await sleep(500); await shot('5-done')
     await look(win, 'dark'); await shot('5-done-dark'); await look(win, 'light')
     await done.locator('[data-video-play]').click()
@@ -247,12 +276,16 @@ async function main() {
     await until(async () => !(await card.count()), 8_000)
 
     // ⑧ 两条里有一条没拍成
-    roll = (i) => (i === 0 ? { state: 'ready' } : { state: 'failed', error: { code: 'content_rejected', message: '' } })
+    roll = () => ({ state: 'running' })
     await say(ASK.two)
     await card.waitFor({ timeout: 40_000 })
     await until(() => shoot.isEnabled(), 10_000)
     const second = await card.getAttribute('data-video-card')
     await shoot.click()
+    const bare = win.locator(`[data-video-ticket="${second}"][data-video-state="shooting"]`)
+    check('没给首帧的两条:共用一个圈,写着 2 条,后面是淡淡的光', !!await until(async () => await bare.locator('.t2v-filming[data-stage="running"]').count() === 1 && /2 条/.test(await bare.locator('.t2v-filming').innerText()) && await bare.locator('.t2v-mist').count() === 1, 20_000))
+    await sleep(600); await shot('8-filming-bare'); await look(win, 'dark'); await shot('8-filming-bare-dark'); await look(win, 'light')
+    roll = (i) => (i === 0 ? { state: 'ready' } : { state: 'failed', error: { code: 'content_rejected', message: '' } })
     const mixed = win.locator(`[data-video-ticket="${second}"][data-video-state="done"]`)
     check('一条拍好、一条没过审:都写出来', !!await until(async () => await mixed.locator('[data-video-player]').count() === 1 && await mixed.locator('.t2v-fail').count() === 1, 25_000), await mixed.locator('.t2v-fail').innerText().catch(() => ''))
     await idle(); await sleep(600); await shot('8-partial')

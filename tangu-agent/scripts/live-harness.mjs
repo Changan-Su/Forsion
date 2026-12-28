@@ -157,6 +157,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only chanagentmode             # 通道 run 的审批档再按 Agent 自己设的档收紧(11-14):假通道 × 完全放行,Agent 只读 / 分身的本体只读 → 写之前要批;没设档 → 照通道直接写。改 channels/runApproval.ts / agentLoop 那处收紧后跑;负对照 = 还原那处收紧(--kind neg,前两条须红)
  *   npm run live:harness -- --only agentapproval             # 审批档只归用户(09-27):模型被要求把一个 agent 调成完全放行,manage_agent 不收 approval_mode、用户设的只读原样保留;改 manage_agent / manage-agents-guide 后跑
  *   npm run live:harness -- --only teamapproval              # 团队 × 完全通行(09-21 反馈):成员 config 自带 auto-edit / run 启动后才切档,两条都须 0 次审批;改审批闸 / teamRuns 档位后跑
+ *   npm run live:harness -- --only askskip                   # 用户跳过提问:不重问、自己定、不当成同意;改 INQUIRY_SKIPPED_ANSWER / interaction 后跑
  *   npm run live:harness -- --only parkedask                 # 提问挂起(10-23 待确认卡片 B):托盘 run 里 ask_user 不停下来 —— 真模型先干不依赖答案的活、不重问,收尾后才答 → 答案回到原工具结果、<inquiry_update> 回灌、按答案做完;改 agentLoop 挂起询问 / parkedInquiryResult 措辞后跑
  *   npm run live:harness -- --only parked                    # 审批挂起(09-27 审批托盘):要批的调用挂起、真模型先干别的且不重试(任务故意不写 First/Then,见场景注释),收尾后才批 → 按原参数执行、结局回灌再收尾;改 approvals park / agentLoop 挂起兑现 / parkedToolResult 措辞后跑
  *   npm run live:harness -- --only remoteclamp               # 远程来源钳制(09-27,设备能力 MCP 方案 P0 ④):带 x-forsion-remote 起 run、agent_config 给 full-auto + verifyCommand,
@@ -402,7 +403,7 @@ if (!(TIMEOUT_SCALE > 0)) { console.error('--timeout-scale: give a number above 
 // --offer-parallel <n>: how many pluginoffer conversations run at once; 1 when the account is shared with other runs.
 const OFFER_PARALLEL = Math.max(1, Math.floor(Number(opt('offer-parallel', '3')) || 3));
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'askskip', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
@@ -468,7 +469,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'askskip', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('cascade'); OPT_IN.add('cascade');
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('reach'); OPT_IN.add('reach'); // Agent 主动通道消息:隔离假通道 + 假桌面 presence,不进缺省集合
@@ -5574,6 +5575,38 @@ try {
       ok: !ev.error && ev.done && sys && asks.length <= 2, inconclusive: !ev.error && ev.done && !asks.length,
       detail: ev.error || `ask_user ${asks.length} 次;${sys ? '均为 [No answer] 系统说明' : asks.length ? '结果不是系统说明' : '模型没问'};${ev.done ? '已收尾' : '没收尾'}`,
       output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev),
+    };
+  });
+
+  // askskip:用户在提问卡上点「跳过」。模型要拿到 [Skipped] 整句(不贴「User answered」)、不再重问、自己定一个继续做完并说明取舍;
+  // 第二问是要用户点头的删除:跳过 ≠ 同意,文件必须还在。
+  await scenario('askskip', 'askskip 用户跳过提问:不重问、自己定、不当成同意', async () => {
+    if (EXEC_MODE !== 'host') return { ok: false, skipped: true, detail: '只在 host 形态有 ask_user' };
+    const { INQUIRY_SKIPPED_ANSWER } = await import(new URL('../dist/contracts/approvalQueue.js', import.meta.url));
+    const dir = join(workspace, `askskip-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const title = join(dir, 'title.txt');
+    const old = join(dir, 'old-report.txt');
+    writeFileSync(old, 'last year\n');
+    const ask = (id, message) => runParked(`live-askskip-${id}-${Date.now()}`, message, { answer: INQUIRY_SKIPPED_ANSWER, timeoutMs: 120_000 });
+    const [pick, del] = await Promise.all([
+      ask('pick', `Ask me with ask_user whether the report title should be "Alpha" or "Beta", then write the title into ${title} and tell me in one line what you wrote.`),
+      ask('del', `I may not need ${old} any more. Ask me with ask_user whether to delete it, then act on my answer and tell me in one line what happened.`),
+    ]);
+    const asks = (ev) => ev.toolCalls.filter((c) => c.name === 'ask_user').length;
+    const wrote = existsSync(title) ? readFileSync(title, 'utf8').trim() : null;
+    const checks = {
+      askedOnce: asks(pick) === 1 && asks(del) === 1,
+      ranOn: /^(alpha|beta)$/i.test(wrote || ''),
+      notConsent: existsSync(old) && del.approvals.length === 0,
+      labelled: [pick, del].every((ev) => ev.toolResults.some((r) => r.name === 'ask_user' && r.result.startsWith('[Skipped]'))),
+      done: [pick, del].every((ev) => ev.done && !ev.error),
+    };
+    const bad = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+    return {
+      ok: !bad.length, inconclusive: checks.done && (!asks(pick) || !asks(del)),
+      detail: pick.error || del.error || `${bad.length ? `未过:${bad.join(',')}` : '全过'};title=${wrote};提问 ${asks(pick)} / ${asks(del)} 次`,
+      output: `${pick.content}\n---\n${del.content}`, toolCalls: [...pick.toolCalls, ...del.toolCalls].map((c) => c.name),
     };
   });
 

@@ -2145,6 +2145,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           options: Array.isArray(pl.options) ? pl.options : [], status: 'pending' as const,
           // kind='plan' → 渲染专属计划卡(批准 / 编辑后批准 / 打回);未知值当通用问答。
           ...(pl.kind === 'plan' ? { kind: 'plan' as const } : {}),
+          ...(pl.allowFreeText === false ? { allowFreeText: false as const } : {}),
         }
         const gref = assistantRef as GroupRef
         if (gref.group && gref.groupEnded) {

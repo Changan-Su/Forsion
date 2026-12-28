@@ -11,7 +11,7 @@
  *  没有 CAS 写口的宿主(云端 / 移动端桥)直接 `{ ok:false, error }`,让插件走自己的回落路,别在这里
  *  偷偷降级成无票据覆盖 —— 那等于把 codex 抓的洞换个地方开。 */
 import type { DbFile } from '@amadeus-shared/db/schema'
-import { HUMAN_CAL, readHumanCal, writeHumanCalCas } from '../store/humanCalendarIo'
+import { HUMAN_CAL, readHumanCal, writeHumanCalCas, type HumanCalMissingReason } from '../store/humanCalendarIo'
 
 export interface MutateDbResult {
   ok: boolean
@@ -24,7 +24,7 @@ export interface MutateDbResult {
 
 /** 只依赖这三个桥方法,单测直接注入。 */
 export interface MutateDbApi {
-  readDatabase(pagePath: string, ref: string): Promise<{ status: 'ok'; path: string; data: DbFile; version?: string } | { status: 'corrupt' | 'missing' }>
+  readDatabase(pagePath: string, ref: string): Promise<{ status: 'ok'; path: string; data: DbFile; version?: string } | { status: 'corrupt' } | { status: 'missing'; reason?: HumanCalMissingReason }>
   writeDatabaseCas?(path: string, data: DbFile, version: string): Promise<{ ok: boolean; version: string }>
 }
 
@@ -56,6 +56,7 @@ export async function mutateDbCas(
       return { ok: false, error: String((e as Error)?.message || e) }
     }
     if (r.status === 'corrupt') return { ok: false, corrupt: true, error: 'host rejected the file (schema)' }
+    if (r.status === 'missing' && r.reason === 'unknown') return { ok: false, error: 'could not read database file' }
     if (r.status !== 'ok') return { ok: false, error: 'file missing or no vault is open' }
     if (!r.version) return { ok: false, error: 'host gave no version ticket' } // 无票据 = 没法比对,不退化成覆盖
     if (!isLive()) return revoked() // 读回来这一刻插件已被吊销 → 回调根本不调(它的副作用也不该发生)
