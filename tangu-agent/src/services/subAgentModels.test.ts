@@ -54,6 +54,13 @@ describe('名册', () => {
     expect(s.split('\n')).toHaveLength(4);
     expect(s.length).toBeLessThan(800);
   });
+  it('别的渠道上和当前模型同名的不列,点名仍认得出', async () => {
+    h.models = [M('codex/luna-6', undefined, { name: 'luna-6' }), M('luna-6-cloud', 1, { name: 'Luna 6' }), M('kimi-k3', 0.4)];
+    const s = await subModelsSection('s5', 'codex/luna-6');
+    expect(s).toContain('`kimi-k3`');
+    expect(s).not.toContain('luna-6-cloud');
+    expect(await pickSubAgentModel({ sessionModel: 'codex/luna-6', want: 'luna-6-cloud' })).toEqual({ modelId: 'luna-6-cloud' });
+  });
   it('没有别的模型可挑:不写', async () => {
     h.models = [M('main', 1)];
     expect(await subModelsSection('s3', 'main')).toBe('');

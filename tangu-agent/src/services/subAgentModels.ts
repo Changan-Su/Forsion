@@ -61,9 +61,13 @@ async function usableModels(profile?: AppProfile): Promise<{ usable: CatalogMode
 const costOf = (m: CatalogModel): string => (typeof m.multiplier === 'number' ? `${m.multiplier.toFixed(2)}x` : m.source === 'direct' ? "user's own account" : '');
 const lineOf = (m: CatalogModel): string => `- ${clean(m.name)}${m.name === m.id ? '' : ` (\`${m.id}\`)`}${costOf(m) ? ` — ${costOf(m)}` : ''}`;
 
-/** 菜单顺序;超过 8 个时先保住最便宜的三个(不然只读的活没得挑)。当前模型不占名额,写在开头那句里。 */
+const sameName = (a: string, b: string): boolean => a.toLowerCase().replace(/[\W_]+/g, '') === b.toLowerCase().replace(/[\W_]+/g, '');
+
+/** 菜单顺序;超过 8 个时先保住最便宜的三个(不然只读的活没得挑)。当前模型不占名额,写在开头那句里;
+ *  别的渠道上和它同名的也不列:挑它不会更便宜,只会把花费从一个账号挪到另一个。用户点名时照样认得出。 */
 export function listedModels(models: CatalogModel[], currentId: string): CatalogModel[] {
-  const pool = models.filter((m) => m.id !== currentId && listable(m));
+  const current = models.find((m) => m.id === currentId);
+  const pool = models.filter((m) => m.id !== currentId && listable(m) && !(current && sameName(m.name, current.name)));
   if (pool.length <= MAX_LISTED) return pool;
   const cheap = pool.filter((m) => typeof m.multiplier === 'number').sort((a, b) => a.multiplier! - b.multiplier!).slice(0, 3);
   const picked = new Set([...new Set([...cheap, ...pool])].slice(0, MAX_LISTED));
