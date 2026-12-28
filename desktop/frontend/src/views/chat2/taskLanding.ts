@@ -1,7 +1,7 @@
 /** 任务卡落点(```forsion-task,对标 Claude Code 的 spawn_task)—— 聊天与收件箱共用
  *  (card.model / card.thinking 到这里已经是药丸上那一份:具体模型 id,见 taskModel.ts;只有 child 和 new 用它):
  *   child = 在当前会话下开子会话(任务书当第一条消息,做完送回);here = 任务书当用户消息发进当前会话;
- *   new = 开新会话再发(隐式建会话,沿用当前默认;收件箱没有当前会话时用);
+ *   new = 开新会话再发(隐式建会话;模型和思考档跟着这次发送走,不写进空白新对话的草稿);
  *   muse = 写一条 Muse 日程(repeat 1d, auto)= Track,到期回灌 Muse 周期,Calendar 可见;ignore = 只留反馈。
  * 四档都往 Muse 的 LOG 写一条 [feedback] 行(与 TODO 处理同通道)—— 没点 ≠ 不喜欢,反馈只用于调校提议频率。
  * Muse TODO 卡(`todo:` 头 —— 只在收件箱里 Muse 自己的信上生效,见 InboxBody):状态迁移交给引擎 ——
@@ -99,19 +99,11 @@ export async function runTaskCard(card: TaskCard, landing: TaskLanding, sessionI
     if (card.todo && !(await syncTodo(card.todo, 'injected'))) return false
     let ok = false
     try {
-      if (landing === 'new') {
-        openNewChat()
-        // 只给这一个新会话:发完就从草稿里拿掉,不留给下一个空白新对话
-        if (card.model) app.setNewChatModel(card.model)
-        if (card.thinking) app.setNewChatCfg((c) => ({ ...c, thinkingLevel: card.thinking, ultra: false }))
-      }
+      if (landing === 'new') openNewChat()
       const { text, skillIds } = taskCardMessage(card, hiddenSkillChannel(landing === 'here' ? sessionId : null) ? useApp.getState().skillsList : null)
-      ok = !!(await useApp.getState().send(text, [], undefined, skillIds, undefined, landing === 'here' ? sessionId : null))
+      ok = !!(await useApp.getState().send(text, [], undefined, skillIds, undefined, landing === 'here' ? sessionId : null,
+        undefined, undefined, landing === 'new' ? { fresh: { model: card.model, thinkingLevel: card.thinking } } : undefined))
     } finally {
-      if (landing === 'new') {
-        if (card.model && useApp.getState().newChatModel === card.model) app.setNewChatModel(null)
-        if (card.thinking) app.setNewChatCfg(({ thinkingLevel: _t, ultra: _u, ...c }) => c)
-      }
       if (!ok && card.todo) await revertTodo(card.todo)
     }
     if (ok) feedback(`${label} accepted: ${landing === 'here' ? 'run here' : 'run in a new session'}`)

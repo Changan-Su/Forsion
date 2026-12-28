@@ -52,15 +52,15 @@ const CREATION_NAME_MAX = 100
 const CREATION_PATH_MAX = 500
 /** 审批 id 只认引擎生成的形态(uuid / 短 id);别的一律当写坏还回正文。 */
 const APPROVAL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
-/** 任务卡 `model:`(模型 id 或名字的一部分,如 `codex/gpt-6-luna`、`Kimi K3`):短、单行、只认 id / 名字里会出现的字符;
+/** 任务卡 `model:`(模型 id 或名字的一部分,如 `codex/gpt-6-luna`、`Kimi K3`):短、单行、不含尖括号、引号这类 id / 名字里不会出现的字符;
  *  写坏了只丢这个键(卡照出,子会话照会话缺省模型开)。引擎那边还会按模型目录再认一遍。 */
-const MODEL_RE = /^[A-Za-z0-9][\w ./:@+-]{0,79}$/
+const MODEL_RE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _./:@+()·-]{0,119}$/u
 const MAX_APPROVALS = 2
 /** 任务卡 `thinking:`(思考档):只认档名,写坏了只丢这个键。`light` 是界面上的叫法,存值是 low。 */
 const THINKING_WORDS: Record<string, ThinkingLevel> = { off: 'off', minimal: 'minimal', low: 'low', light: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', 'x-high': 'xhigh', max: 'max' }
 
 /** 任务卡:title 必填;prompt = 自包含任务书(新会话不共享上下文,路径/症状/文件都得写死在里面);
- *  track=true 表示「不必马上做 / 要持续跟进」→ 卡片主按钮变「交给 Muse 追踪」。 */
+ *  track=true 表示「不必马上做 / 要持续跟进」→ 卡片主按钮变「交给 Muse」。 */
 export interface TaskCard {
   title: string
   tldr?: string

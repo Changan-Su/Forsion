@@ -221,7 +221,7 @@ async function main() {
     await win.locator('.t2c-apv').scrollIntoViewIfNeeded()
     await win.screenshot({ path: path.join(dir, 'cards.png') })
 
-    // ── 任务卡 A:药丸换模型 → 开始(发出去的就是药丸上写的);先问卡没有 ✕ ──
+    // ── 任务卡:药丸换模型 → 开始(发出去的就是药丸上写的);先问卡没有 ✕ ──
     const card = win.locator('.t2-taskcard[data-task-state="open"]')
     await card.locator('.model-pill-btn').click()
     await win.locator('.cm-row[data-pane-trigger="model"]').click()

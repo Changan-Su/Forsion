@@ -507,7 +507,7 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const level = typeof req.body?.thinking_level === 'string' ? childThinkingLevel(req.body.thinking_level) : undefined;
     const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(level ? { thinkingLevel: level } : {}), ...(remote ? { remote } : {}) });
     // model = 实际用的那个:客户端要的没用上(目录这一刻没读到)时能当场说明,不悄悄换掉
-    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title, model: picked.id || s.model_id || null });
+    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title, model: r.model || null });
   } catch (e: any) {
     res.status(400).json({ detail: e?.message || 'start child session failed' });
   }

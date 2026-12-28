@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-/** 任务卡 A:底行一颗模型药丸 + 一排按钮 + 卡顶 ✕。
- *  落点(Codex 10-17 #8/#9/#11):能开子会话才给「开始」,子会话里 / 没本机引擎回落「新会话」;收件箱先问卡有按钮;
+/** 任务卡:底行一颗模型药丸 + 一排按钮 + 卡顶 ✕。
+ *  落点:能开子会话才给「开始」,子会话里 / 没本机引擎回落「新会话」;收件箱先问卡有按钮;
  *  挂着跨过 7 天,点的那一下不执行、定格成已过期。
  *  模型:药丸上写的 = 交给落点的那张卡上写的(具体 id);认不出的名字不发原串;改过的只算这一张。 */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,12 +13,12 @@ g.IS_REACT_ACT_ENVIRONMENT = true
 g.React = React
 
 const resolveModelName = vi.fn()
-vi.mock('../../services/backendService', async (orig) => ({ ...(await orig() as object), resolveModelName: (...a: unknown[]) => resolveModelName(...a), getSessionCardMarks: async () => ({}), postSessionCardMarks: async () => ({}) }))
+vi.mock('../../services/backendService', async (orig) => ({ ...(await orig() as object), resolveModelName: (...a: unknown[]) => resolveModelName(...a), getSessionCardMarks: async () => ({}), postMuseFeedback: async () => ({}), postSessionCardMarks: async () => ({}) }))
 
-const { TaskCards, TASK_CARD_TTL_MS } = await import('./TaskCards')
+const { TaskCards, TASK_CARD_TTL_MS, taskPickKey } = await import('./TaskCards')
 const { ChoiceDeck } = await import('../../components/ChoiceRows')
 const { taskModelOf, useTaskPicks } = await import('./taskModel')
-const { taskDoneKey } = await import('./pendingTasks')
+const { runTaskCard } = await import('./taskLanding')
 const { useApp } = await import('../../stores/appStore')
 await import('../../tangu/store/standalone')
 const { translate } = await import('../../i18n')
@@ -38,6 +38,8 @@ const rows = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>
 const labels = (host: HTMLElement): string[] => rows(host).map((b) => (b.querySelector('.cr-label')?.textContent || '').trim())
 const land = async (host: HTMLElement, l: string) => { await act(async () => { host.querySelector<HTMLButtonElement>(`[data-task-landing="${l}"]`)!.click() }); await settle() }
 const pill = (host: HTMLElement) => host.querySelector<HTMLElement>('.t2-taskcard-model')!
+/** 等于用户在第一张卡的药丸里改了一次。 */
+const changePick = (ownerId: string, c: any, v: Record<string, unknown>): void => { act(() => useTaskPicks.setState({ [taskPickKey(ownerId, 0, c)]: v } as any)) }
 const M = (id: string, name: string) => ({ id, name, provider: 'forsion', source: 'forsion', modelType: 'llm', thinkingLevels: ['off', 'low', 'medium', 'high', 'max'] })
 
 beforeEach(() => {
@@ -144,12 +146,51 @@ describe('TaskCards 模型药丸', () => {
   })
   it('用户改过的:重挂还在,不影响下一张,也不改当前会话', async () => {
     const a = card({ model: 'kimi' })
-    useTaskPicks.setState({ [taskDoneKey('S1', a)]: { model: { id: 'pr-ds' }, thinking: 'max' } })
-    const { shown, sent } = await started([a])
+    const ownerId = 'keep'
+    mount({ sessionId: 'S1', tasks: [a], ownerId }); await settle()
+    changePick(ownerId, a, { model: { id: 'pr-ds' }, thinking: 'max' })
+    const { shown, sent } = await started([a], undefined, { ownerId })
     expect(shown).toEqual({ model: 'pr-ds', thinking: 'max' })
     expect(sent).toMatchObject({ model: 'pr-ds', thinking: 'max' })
-    expect((await started([card()])).shown.model).toBe('pr-main')
+    expect((await started([card()], undefined, { ownerId })).shown.model).toBe('pr-main')
     expect(useApp.getState().sessions[0].model_id).toBe('pr-main')
+  })
+  it('同名同任务书、只有模型不同的两张卡:改第一张不带到第二张', async () => {
+    const a = card({ model: 'kimi' })
+    const host = mount({ sessionId: 'S1', ownerId: 'twins', tasks: [a, { ...a, model: undefined }] }); await settle()
+    changePick('twins', a, { model: { id: 'pr-ds' } })
+    await settle()
+    expect([...host.querySelectorAll<HTMLElement>('.t2-taskcard-model')].map((x) => x.dataset.taskModel)).toEqual(['pr-ds', 'pr-main'])
+  })
+  it('点了「开始」、等引擎那一下被撤回:不开始', async () => {
+    let answer!: (v: unknown) => void
+    resolveModelName.mockImplementation(() => new Promise((r) => { answer = r }))
+    const onTask = vi.fn(() => true)
+    const host = mount({ sessionId: 'S1', tasks: [card({ id: 'w1', model: 'slowkimi' })], onTask }); await settle()
+    await land(host, 'child')
+    await act(async () => {
+      useApp.setState({ messagesBySession: { S1: [{ id: 'x', role: 'assistant', status: 'done', content: '```forsion-task\nwithdraw: w1\nreason: r\n```' }] as any } })
+      answer({ id: 'pr-kimi', name: 'Kimi K3' })
+    }); await settle()
+    expect(onTask).not.toHaveBeenCalled()
+    expect(host.querySelector('.t2-taskcard')!.getAttribute('data-task-state')).toBe('withdrawn')
+    useApp.setState({ messagesBySession: {} })
+  })
+  it('焦点停在药丸上按 1:照样是「开始」', async () => {
+    const onTask = vi.fn((_c: any, _l: string) => true)
+    const host = mount({ sessionId: 'S1', onTask }); await settle()
+    await act(async () => { pill(host).querySelector('.model-pill-btn')!.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true })) })
+    await settle()
+    expect(onTask.mock.calls[0]?.[1]).toBe('child')
+  })
+  it('「新会话」:模型和思考档跟着这次发送走,不碰空白新对话的草稿', async () => {
+    const send = vi.fn(async () => true)
+    const old = useApp.getState().send
+    useApp.setState({ send, newChatModel: 'pr-draft' } as any)
+    await runTaskCard(card({ model: 'pr-kimi', thinking: 'low' }), 'new', null)
+    expect((send.mock.calls[0] as unknown[])[8]).toEqual({ fresh: { model: 'pr-kimi', thinkingLevel: 'low' } })
+    expect(useApp.getState().newChatModel).not.toBe('pr-kimi')
+    useApp.setState({ send: old, newChatModel: null } as any)
   })
   it('「在这里做」不看药丸:原卡原样交出去', async () => {
     const onTask = vi.fn((_c: any, _l: string) => true)
@@ -158,7 +199,7 @@ describe('TaskCards 模型药丸', () => {
     await settle(); await land(host, 'here')
     expect(onTask.mock.calls[0]).toEqual([c, 'here'])
   })
-  it('收件箱没有当前会话:默认模型;没点名思考档就不带', async () => {
+  it('收件箱没有当前会话:默认模型;开着 Ultra、没点名思考档就不带档位', async () => {
     useApp.setState({ cfg: { ...useApp.getState().cfg, modelId: 'pr-kimi' }, desktopConfig: { lastThinkingLevel: 'max', lastUltra: true } as any })
     const { shown, sent } = await started([card()], undefined, { noHere: true, sessionId: undefined })
     expect(shown.model).toBe('pr-kimi')

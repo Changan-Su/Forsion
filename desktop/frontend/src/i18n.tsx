@@ -1780,7 +1780,7 @@ const zh: Dict = {
   'special.muse.injectPrefix': '请处理以下来自 Muse 的待办：',
   'muse.lib.openEditor': '在编辑器中打开',
   'special.muse.tracks': '追踪中',
-  'special.muse.tracksEmpty': '没有正在追踪的任务。在聊天里的任务卡上点「交给 Muse 追踪」即可添加。',
+  'special.muse.tracksEmpty': '没有正在追踪的任务。在聊天里的任务卡上点「交给 Muse」即可添加。',
   'special.muse.trackDelete': '停止追踪',
   'special.muse.modeLabel': '权限档',
   'special.muse.pending': '{n} 项待批',

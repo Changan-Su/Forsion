@@ -112,7 +112,8 @@ export type SpecialKind = 'agents' | 'workspace'
 type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
 type RetryTarget = RetrySource & { make?: ComposerMake; userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
 /** make:这条发出时输入框参数行的设置。插话、排队、重试、编辑重发都带原来那份,不取当下的。 */
-export interface SendOpts { make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+/** fresh:只管这一次隐式新建的会话用什么模型 / 思考档(任务卡「新会话」),不经过空白新对话的草稿 —— 那是用户正在写的下一条的。 */
+export interface SendOpts { fresh?: { model?: string; thinkingLevel?: AgentConfig['thinkingLevel'] }; make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
 
 function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -3982,10 +3983,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 与选择条状态句同源(newChatProjectPath):非 chat 且落点是项目工作区时 path 恰为 ws.path(isProjectWorkspace 要求 local + path)。
       const projectPath = newChatProjectPath(get(), currentPlatform())
       const projectDefaults = projectPath ? projectDefaultsForNewSession(await get().ensureProjectSettings(projectPath).catch(() => null), get().teams) : { config: {} }
-      const model_id = get().newChatModel || projectDefaults.model || newChatModelId(get())
+      const model_id = opts?.fresh?.model || get().newChatModel || projectDefaults.model || newChatModelId(get())
       // 初始配置先算好、随建会话请求原子落库(老引擎忽略 agent_config → 回来为空 → 补 PUT;同 createInWorkspace)。
       // 显式选择(newChatCfg)> 项目默认 > 上次用的档位(newSessionConfig)。
-      const draft = newSessionConfig(stickyDefaults(get().desktopConfig, !!path, preset, get().newChatCfg.agentSlug || projectDefaults.config.agentSlug || get().defaultAgentSlug), projectDefaults.config, get().newChatCfg)
+      const draft = newSessionConfig(stickyDefaults(get().desktopConfig, !!path, preset, get().newChatCfg.agentSlug || projectDefaults.config.agentSlug || get().defaultAgentSlug), projectDefaults.config,
+        opts?.fresh?.thinkingLevel ? { ...get().newChatCfg, thinkingLevel: opts.fresh.thinkingLevel, ultra: false } : get().newChatCfg)
       const base = applyPreset(path
         ? { ...draft, execMode: 'host', cwd: path }
         // 草稿里的额外文件夹(ExtraFolders)只给本机会话:云端 / 无项目 / Chat 会话不带(那里看不到那几枚胶囊,带进去就是没人看见的授权)

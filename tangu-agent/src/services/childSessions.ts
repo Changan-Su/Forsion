@@ -138,7 +138,7 @@ export async function startChildSession(p: {
   handoff?: { fromId: string; fromTitle: string };
   /** 起这个子会话的那一轮带着的审批上限(会话互发的那一轮,runApprovalCap):子会话存的档钳到它,派生出去也不比这一轮松。 */
   approvalCap?: CapMode;
-}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean; /** 重试认回了已有的任务,而且它那一轮已经结束。 */ finished?: boolean }> {
+}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean; /** 子会话建会话时用的模型。 */ model?: string; /** 重试认回了已有的任务,而且它那一轮已经结束。 */ finished?: boolean }> {
   const [parent] = await query<any[]>(
     `SELECT id, user_id, app_id, kind, parent_session_id, fork_message_id, project_path, project_name, projectless, agent_config, model_id, title FROM chat_sessions WHERE id = ?`,
     [p.parentId],
@@ -189,7 +189,7 @@ export async function startChildSession(p: {
   const src = p.handoff ? { id: p.handoff.fromId, title: p.handoff.fromTitle } : { id: p.parentId, title: String(parent.title || '') };
   const forked = !orphan && (p.fork || p.handoff) ? await seedForkContext(sessionId, src.id, src.title, modelId, p.parentMessages, !!p.handoff).catch(() => false) : false;
   const runId = await queueFromParent({ initial:!!replayable,sessionId, userId: p.userId, appId: parent.app_id, modelId, message: p.message, agentConfig: runConfig, remote: p.remote, handoff: !!p.handoff, approvalCap: p.approvalCap });
-  return { sessionId, runId, title, forked };
+  return { sessionId, runId, title, forked, ...(modelId ? { model: modelId } : {}) };
 }
 
 /** 子会话自己的模型(start_session 的 model / 任务卡的 model:):按用户的模型目录解析(认部分名字);认不得 / 有歧义 → 不改,回一句说明。 */
@@ -203,6 +203,7 @@ export async function resolveChildModel(want: string, profile?: AppProfile): Pro
   const reason = hit.kind === 'ambiguous' ? 'ambiguous' : catalog.forsion.status === 'error' ? 'catalog_error' : 'unknown';
   return { reason, ...(hit.kind === 'ambiguous' ? { candidates: hit.candidates.slice(0, 6).map((m) => m.name || m.id) } : {}), note: hit.kind === 'ambiguous'
     ? `"${q}" matches several models (${hit.candidates.slice(0, 6).map((m) => m.id).join(', ')}), so the child uses this session's model.`
+    : reason === 'catalog_error' ? `The model list could not be read, so "${q}" could not be checked and the child uses this session's model.`
     : `No model matches "${q}", so the child uses this session's model.` };
 }
 

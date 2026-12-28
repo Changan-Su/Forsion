@@ -364,12 +364,12 @@ describe('任务卡 model 头(11-08)', () => {
   it('模型 id 或名字的一部分都收', () => {
     expect(card('model: codex/gpt-6-luna\n').model).toBe('codex/gpt-6-luna')
     expect(card('model: Kimi K3\n').model).toBe('Kimi K3')
+    expect(card('model: 豆包 2.1\n').model).toBe('豆包 2.1')
     expect(card('agent: coding\nmodel: kimi-k3\n')).toMatchObject({ agent: 'coding', model: 'kimi-k3', prompt: '做一个转写插件' })
   })
   it('写坏了只丢这个键,卡照出', () => {
     expect(card('model: <script>\n').model).toBeUndefined()
-    expect(card(`model: ${'a'.repeat(81)}\n`).model).toBeUndefined()
-    expect(card('model: 模型\n').model).toBeUndefined()
+    expect(card(`model: ${'a'.repeat(121)}\n`).model).toBeUndefined()
     // 思考档:认档名(界面叫 Light 的那档存 low),写坏了只丢这个键
     expect(card('thinking: Low\n').thinking).toBe('low')
     expect(card('model: kimi\nthinking_level: light\n')).toMatchObject({ model: 'kimi', thinking: 'low' })

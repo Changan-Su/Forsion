@@ -644,7 +644,7 @@ export const ModelPill: React.FC<{
       }),
     }))
     const pinGroup: PickerGroup[] = pins ? [{ label: '', options: pins.rows.map((r) => ({ value: PIN + r.id, label: modelName(r.modelId), detail: r.note })) }] : []
-    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: pins?.active ? PIN + pins.active : modelId || '', valueLabel: modelName(modelId), groups: [...pinGroup, ...toGroups(groups)] }]
+    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: pins?.active ? PIN + pins.active : modelId || '', valueLabel: modelName(modelId) || emptyLabel, groups: [...pinGroup, ...toGroups(groups)] }]
     if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
@@ -667,7 +667,10 @@ export const ModelPill: React.FC<{
   const applyChanges = (changes: ModelPickerValues): void => {
     const patch: { modelId?: string; thinkingLevel?: Thinking; ultra?: boolean } = {}
     // 唯一的选模型闸(原生选择器、合并菜单都经这里):用不了的不落,改给说明;别的改动照常
-    if ('model' in changes && lockedModel(pinnedModel(changes.model))) { lockedPicked(pinnedModel(changes.model)); changes = { ...changes }; delete changes.model }
+    if ('model' in changes && lockedModel(pinnedModel(changes.model))) {
+      lockedPicked(pinnedModel(changes.model)); changes = { ...changes }; delete changes.model
+      delete changes.thinking // 档位是照那个没换成的模型选的
+    }
     if (changes.model?.startsWith(PIN)) { pins?.onPick(changes.model.slice(PIN.length)); changes = { ...changes }; delete changes.model }
     if ('model' in changes) patch.modelId = changes.model
     if ('thinking' in changes) {
@@ -754,7 +757,8 @@ export const ModelPill: React.FC<{
       const indices = new Map<string, number>()
       const map = new Map(all.map(m => [m.id, m]))
       for (const option of fields[0].groups.flatMap(g => g.options)) {
-        const model = map.get(pinnedModel(option.value))
+        const id = pinnedModel(option.value)
+        const model = map.get(id) || modelsResponse?.models.find(m => m.id === id) // 顶上那两行可能是用户在偏好里藏起来的模型
         const variant = thinkingField(thinkingChoices(model, requested), model?.thinkingMode ?? 'native')
         const key = JSON.stringify(variant)
         if (!indices.has(key)) { indices.set(key, variants.length); variants.push(variant) }
@@ -1051,7 +1055,7 @@ export const ModelPill: React.FC<{
                     {pins.hint && <div className="menu-section cm-foot cm-pin-hint">{pins.hint}</div>}
                     {pins.rows.map((r) => (
                       <button type="button" key={r.id} data-pin={r.id} className={`menu-item${pins.active === r.id ? ' active' : ''}`}
-                        onClick={() => { if (lockedModel(r.modelId)) { setLockTip(r.modelId); return } pins.onPick(r.id); setPillOpen(false) }}>
+                        onClick={() => { if (lockedModel(r.modelId)) { useApp.getState().toast(lockTipText({ name: modelName(r.modelId), multiplier: modelsResponse?.models.find((m) => m.id === r.modelId)?.multiplier }), true); return } pins.onPick(r.id); setPillOpen(false) }}>
                         <span className="grow cm-pin"><ModelNameLabel text={modelName(r.modelId)} /><span className="cm-pin-note">{r.note}</span></span>
                         <span className="mi-check">{pins.active === r.id ? '✓' : ''}</span>
                       </button>
