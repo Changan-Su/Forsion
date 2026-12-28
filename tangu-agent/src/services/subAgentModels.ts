@@ -61,7 +61,8 @@ async function usableModels(profile?: AppProfile): Promise<{ usable: CatalogMode
 const costOf = (m: CatalogModel): string => (typeof m.multiplier === 'number' ? `${m.multiplier.toFixed(2)}x` : m.source === 'direct' ? "user's own account" : '');
 const lineOf = (m: CatalogModel): string => `- ${clean(m.name)}${m.name === m.id ? '' : ` (\`${m.id}\`)`}${costOf(m) ? ` — ${costOf(m)}` : ''}`;
 
-const sameName = (a: string, b: string): boolean => a.toLowerCase().replace(/[\W_]+/g, '') === b.toLowerCase().replace(/[\W_]+/g, '');
+const plain = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const sameName = (a: string, b: string): boolean => plain(a) === plain(b);
 
 /** 菜单顺序;超过 8 个时先保住最便宜的三个(不然只读的活没得挑)。当前模型不占名额,写在开头那句里;
  *  别的渠道上和它同名的也不列:挑它不会更便宜,只会把花费从一个账号挪到另一个。用户点名时照样认得出。 */

@@ -61,6 +61,10 @@ describe('名册', () => {
     expect(s).not.toContain('luna-6-cloud');
     expect(await pickSubAgentModel({ sessionModel: 'codex/luna-6', want: 'luna-6-cloud' })).toEqual({ modelId: 'luna-6-cloud' });
   });
+  it('中文名只差中文部分的不算同名', async () => {
+    h.models = [M('a', 1, { name: '通义 Max' }), M('b', 1, { name: '豆包 Max' })];
+    expect(await subModelsSection('s6', 'a')).toContain('`b`');
+  });
   it('没有别的模型可挑:不写', async () => {
     h.models = [M('main', 1)];
     expect(await subModelsSection('s3', 'main')).toBe('');
