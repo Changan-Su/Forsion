@@ -135,7 +135,7 @@ async function main() {
     await win.keyboard.type('none')
     const free = await win.evaluate(() => ({ value: document.querySelector('.t2c-apv .inquiry-choices .cr-free input')?.value, focus: document.activeElement?.matches('.inquiry-choices .cr-free input'), hint: document.querySelector('.t2c-apv .inquiry-choices .cr-keys')?.textContent }))
     check('在选项上打字 → 跳进输入行、字落进去', free.value === 'none' && free.focus, free)
-    check('键位提示写全:1–4 直接选 · ↑↓ 移动 · ↵ 确认(输入行和跳过也各占一个编号)', /1–4 直接选/.test(free.hint || '') && /移动/.test(free.hint || '') && /确认/.test(free.hint || ''), free.hint)
+    check('键位提示写全:1–3 直接选 · ↑↓ 移动 · ↵ 确认(输入行也占一个编号,跳过不占)', /1–3 直接选/.test(free.hint || '') && /移动/.test(free.hint || '') && /确认/.test(free.hint || ''), free.hint)
     await shot('ask-light')
     await win.keyboard.press('Enter')
     await until(() => stub.seen.inquiries.length >= 2)

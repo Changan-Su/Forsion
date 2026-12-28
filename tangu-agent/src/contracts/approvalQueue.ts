@@ -52,16 +52,18 @@ export const APPROVAL_UPDATE_OPEN = '<approval_update>'
 export const INQUIRY_UPDATE_OPEN = '<inquiry_update>'
 
 /** 用户在提问卡上点「跳过」时回传的整句答复:客户端发出,引擎逐字认出后原样交给模型(不贴「User answered」),两边共用这一份。
- *  不认识它的旧引擎会当成普通回答转给模型,所以句子本身要说得清楚。 */
+ *  旧引擎会当成普通回答转给模型(加「User answered: 」、回灌行标 answered),所以句子本身要说得清楚。
+ *  整句会存进对话历史,改字会让旧记录认不出「已跳过」。 */
 export const INQUIRY_SKIPPED_ANSWER =
   '[Skipped] The user chose to skip this question. This is neither an answer nor permission. Do not ask it again. ' +
-  'Continue with your best judgment and tell the user what you assumed; if a step needs their explicit permission, leave it undone and say so.'
+  'Pick the most sensible option yourself, carry on with the task, and tell the user what you chose. ' +
+  'The exception is anything destructive, irreversible or needing explicit permission: leave that undone and say so.'
 
 /** 按引擎写死的行头 `[answered|no answer] ask_user (call id) — 问题`,其后到收尾那一句之间是交给模型的结果
  *  (`User answered: …` / 系统说明,答案可以有多行)。 */
 export function parseInquiryUpdate(text: string): Array<{ answered: boolean; callId: string; question: string; answer: string }> {
   return [...text.matchAll(/^\[(answered|no answer)\] ask_user \(call ([^)]*)\) — (.*)\n([\s\S]*?)\n(?:That call's result above now holds this\.|\(That call is no longer in your context window\.\))$/gm)]
-    .map((m) => ({ answered: m[1] === 'answered', callId: m[2], question: m[3], answer: m[4].replace(/^User answered: /, '') }))
+    .map((m) => { const answer = m[4].replace(/^User answered: /, ''); return { answered: m[1] === 'answered' && answer !== INQUIRY_SKIPPED_ANSWER, callId: m[2], question: m[3], answer } })
 }
 
 /** 被移交进后台的命令的结局行(引擎 services/steerHandoff.ts 写的 user 行):前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进

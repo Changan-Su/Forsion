@@ -122,6 +122,19 @@ it('自己答了不搬:发打的字、点选项都算;结果事件先于回执�
   expect(draftOf('A')).toBe('')
 })
 
+it('跳过不占数字键;只收固定选项的确认和计划审阅没有跳过', async () => {
+  put('A', ask('n1')); await show('A'); await armed()
+  const key = (k: string) => act(async () => { host.querySelector('.inquiry-choices')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })) })
+  await key('4')
+  expect(onAnswer).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-choice="skip"]')).not.toBeNull()
+  await settle('A', ask('n2', { allowFreeText: false }))
+  expect(host.querySelector('.inquiry-choices')).not.toBeNull()
+  expect(host.querySelector('[data-choice="skip"]')).toBeNull()
+  await settle('A', ask('n3', { kind: 'plan' }))
+  expect(host.querySelector('[data-choice="skip"]')).toBeNull()
+})
+
 it('跳过:发出约定的整句,卡片离开;打了一半的字没发出去,接到草稿末尾', async () => {
   put('A', ask('k1')); await show('A'); await type('half'); await armed()
   await click('[data-choice="skip"]')

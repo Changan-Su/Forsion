@@ -412,7 +412,7 @@ registerMessages({
   'inquiry.answer': { zh: '回答', en: 'Answer' },
   'inquiry.answered': { zh: '已回答：{answer}', en: 'Answered: {answer}' },
   'inquiry.skip': { zh: '跳过', en: 'Skip' },
-  'inquiry.skipHint': { zh: '不回答，让它自己判断', en: 'Let it decide without an answer' },
+  'inquiry.skipHint': { zh: '让它自己判断；要你同意的事先不做', en: 'Let it decide; anything needing your OK stays undone' },
   'inquiry.skipped': { zh: '已跳过', en: 'Skipped' },
   'inquiry.expired': { zh: '已过期（运行已结束）', en: 'Expired (run has ended)' },
   'inquiry.planProposal': { zh: '计划提案', en: 'Plan proposal' },

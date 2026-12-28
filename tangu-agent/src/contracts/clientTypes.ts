@@ -1210,6 +1210,8 @@ export interface InquiryRequest {
   answer?: string
   /** 'plan'=计划审阅(渲染专属计划卡:批准 / 编辑后批准 / 打回);缺省=通用问答卡。 */
   kind?: 'plan'
+  /** false = 引擎自己要的确认,只认选项,不能跳过;缺省 = 模型的提问。 */
+  allowFreeText?: false
   // P1-K3
   /** 谁答的(inquiry_result.by)。 */
   answeredBy?: AnswerBy

@@ -391,7 +391,7 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
                 <PlanDecision key={cur.id} plan={cur.plan} req={cur.req} busy={busy} onAnswer={(a) => submit(cur.id, planReceipt(a, t as Tr), () => onAnswer(cur.messageId, cur.id, a))} />
               ) : (
                 <InquiryCard key={cur.id} req={cur.req} sessionId={sessionId} onAnswer={(a) => a === INQUIRY_SKIPPED_ANSWER
-                  // 跳过不经 sendInquiryAnswer:输入行里打了一半的字没有发出去,提问结束后照旧接到草稿末尾
+                  // 不经 sendInquiryAnswer:输入行里打了一半的字没有发出去,提问结束后要接到草稿末尾
                   ? submit(cur.id, t('inquiry.skipped'), () => onAnswer(cur.messageId, cur.id, a))
                   : submit(cur.id, `${t('deck.receipt.answered')} · ${oneLine(a)}`, () => sendInquiryAnswer(cur.id, a, () => onAnswer(cur.messageId, cur.id, a)))} />
               )}

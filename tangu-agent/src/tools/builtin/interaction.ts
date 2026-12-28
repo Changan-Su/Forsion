@@ -53,7 +53,7 @@ export const INQUIRY_RUN_STOPPED_NOTE =
  */
 export const INQUIRY_CHANNEL_STOPPED_ANSWER =
   '[No answer] The chat channel was stopped or disconnected before the user answered this question. This is a system note, not the user\'s reply: do not assume an answer; continue without it or wait for the user to reach out again.';
-/** 全部系统代答(逐字)。新增一种兜底答复要加进来,否则会被当成用户的答复贴标签。 */
+/** 全部系统代答,加上用户点的「跳过」(逐字):都不算用户的回答。新增一种兜底答复要加进来,否则会被当成用户的答复贴标签。 */
 const SYSTEM_ANSWERS: ReadonlySet<string> = new Set([INQUIRY_RUN_STOPPED_NOTE, INQUIRY_CHANNEL_STOPPED_ANSWER, INQUIRY_UNATTENDED_ANSWER, INQUIRY_CHILD_ANSWER, INQUIRY_SKIPPED_ANSWER]);
 
 /**

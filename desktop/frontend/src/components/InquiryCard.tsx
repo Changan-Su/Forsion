@@ -45,11 +45,12 @@ export const InquiryCard: React.FC<{
   const typed = useInquiryText(req.inquiryId)
   const deck = useContext(ChoiceDeck)
   const pending = req.status === 'pending'
-  // 审批与选择卡观感 A(12-19):选项是同宽的编号行,接着是自由输入(同一个编号,回车发出),最后一行是「跳过」。
+  // 审批与选择卡观感 A(12-19):选项是同宽的编号行,接着是自由输入(同一个编号,回车发出)。
   // 借 Comma 的键盘作答照旧:按数字直接选,在选项上直接打字 = 跳进输入行;键位提示常显(触屏不显示)。
   const choices: Choice[] = req.options.map((opt, i) => ({ id: `o${i}`, label: opt, onPick: () => onAnswer(opt) }))
   choices.push({ id: 'free', input: { placeholder: req.options.length ? t('inquiry.placeholderOrFree') : t('inquiry.placeholderAnswer'), onSubmit: (text) => onAnswer(text), ...(sessionId ? { text: typed, onText: (text: string) => setInquiryText(sessionId, req, text) } : {}) } })
-  choices.push({ id: 'skip', label: t('inquiry.skip'), hint: t('inquiry.skipHint'), onPick: () => onAnswer(INQUIRY_SKIPPED_ANSWER) })
+  // 「跳过」不占数字键:在卡上直接打数字作答时不能误触。计划审阅和只收固定选项的确认(在线库的删除 / 写回)没有这一行。
+  if (req.kind !== 'plan' && req.allowFreeText !== false) choices.push({ id: 'skip', noKey: true, label: t('inquiry.skip'), hint: t('inquiry.skipHint'), onPick: () => onAnswer(INQUIRY_SKIPPED_ANSWER) })
   return (
     <div className={`inquiry-card${pending ? '' : ' resolved'}`}>
       {pending && !deck.inDeck && <CardTop kind={t('deck.kind.inquiry')} />}

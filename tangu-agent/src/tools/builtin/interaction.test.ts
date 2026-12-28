@@ -167,7 +167,9 @@ describe('ask_user 的工具结果(给模型,英文)', () => {
     expect(isSystemAnswer(INQUIRY_RUN_STOPPED_NOTE)).toBe(true);
   });
 
-  it('用户点「跳过」:整句原样交给模型,不贴「User answered」;回灌行里归到没回答', () => {
+  it('用户点「跳过」:整句原样交给模型,不贴「User answered」;回灌行归到没回答,旧引擎写的那种也认', () => {
+    expect(parseInquiryUpdate(`[answered] ask_user (call c) — Q?\nUser answered: ${INQUIRY_SKIPPED_ANSWER}\nThat call's result above now holds this.`)[0])
+      .toMatchObject({ answered: false, answer: INQUIRY_SKIPPED_ANSWER });
     expect(formatInquiryResult(INQUIRY_SKIPPED_ANSWER)).toBe(INQUIRY_SKIPPED_ANSWER);
     expect(parseInquiryUpdate(`[no answer] ask_user (call c) — Q?\n${INQUIRY_SKIPPED_ANSWER}\nThat call's result above now holds this.`))
       .toEqual([{ answered: false, callId: 'c', question: 'Q?', answer: INQUIRY_SKIPPED_ANSWER }]);
