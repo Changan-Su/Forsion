@@ -472,10 +472,13 @@ router.get('/agent/sessions/:id/background', authMiddleware, async (req: AuthReq
         `SELECT id, status FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`,
         [s.id],
       );
-      let agentSlug: string | null = null;
-      try { const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null; } catch { /* 畸形配置按无归属 */ }
+      let agentSlug: string | null = null, model: string | null = s.model_id || null;
+      try {
+        const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null;
+        model = c?.engineId ? null : c?.delegateModel || model; // 外部 CLI 用它自己的模型,会话行里那个是父会话的
+      } catch { /* 畸形配置按无归属 */ }
       background.push({
-        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug, model: s.model_id || null,
+        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug, model,
         runId: r[0]?.id || null, runStatus: isDelegateActive(s.id) ? 'running' : r[0]?.status || null,
       });
     }

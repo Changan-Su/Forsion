@@ -535,7 +535,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       subAgentGrants: [...grants],
       // 续用时据此重建同一个子代理:上面的 agentSlug 混了父代理身份,分不清是不是具名委派。
       delegateAgentSlug: p.agentSlug, delegateInstructions: p.instructions,
-      delegateModel: effModelId, thinkingLevel: thinking,
+      delegateModel: effModelId, delegateThinking: thinking, thinkingLevel: thinking,
     });
   if (runId) {
     // 向父 run 流宣告一个「子聊天」(子代理),前端据此在子聊天区建一个可切换条目。
@@ -546,6 +546,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   }
 
   let finalContent = '';
+  let served: string | null = null; // 定下的模型已停用时服务端改用的那个
   let lastTool: { name: string; isError: boolean; preview: string } | null = null;
   let pendingCall: string | null = null;
   let hitCap = false;
@@ -611,6 +612,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       // 流式回灌子聊天区(tag subId);主聊天不渲染 `subagent` 事件,故不会串进主气泡。
       onToken: (d) => { emitted = true; slot.opened(); transcript.token(d); if (runId) void publish(runId, 'subagent', { phase: 'token', subId, delta: d }); },
       onReasoning: (d) => { emitted = true; slot.opened(); transcript.reasoning(d); if (runId) void publish(runId, 'subagent', { phase: 'reasoning', subId, delta: d }); },
+      onNotice: (n) => { if (n.kind === 'model_fallback' && n.to) served = n.to; },
       onToolCallDelta: (info) => {
         emitted = true;
         slot.opened();
@@ -783,7 +785,8 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   await transcript.finish(finalContent || result);
   if (runId) void publish(runId, 'subagent', { phase: 'done', subId, resultChars: result.length });
   // id 接在截断之后,长报告也丢不掉。只有自有子 loop 带它:外部引擎续不了,带了只会招来一次注定失败的 resume。
-  return `${result}\n\n${delegateRanOnLine({ model: effModelId, thinking: thinking as ThinkingLevel })}${modelNote ? ` ${modelNote}` : ''}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
+  const notes = [modelNote, served ? `${effModelId} has been turned off, so the server used ${served}.` : ''].filter(Boolean).map((n) => ` ${n}`).join('');
+  return `${result}\n\n${delegateRanOnLine({ model: served ?? effModelId, thinking: thinking as ThinkingLevel })}${notes}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
   } catch (error) {
     await transcript.finish().catch(() => {});
     if (runId) void publish(runId, 'subagent', { phase: 'done', subId, error: String(error), resultChars: 0 });

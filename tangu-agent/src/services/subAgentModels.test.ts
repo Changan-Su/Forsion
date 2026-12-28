@@ -30,13 +30,29 @@ describe('名册', () => {
     expect(h.reads).toBe(1);
     expect(await subModelsSection('s1', 'kimi-k3')).toContain('`new`');
   });
-  it('目录或会员上限没读到:照写,不记住,读到了就换成全的', async () => {
+  it('目录没读到:先写拼得出的那份;后台读全了换一次,之后不再变', async () => {
     h.status = 'error'; h.models = [M('main', 1), M('own/luna')];
-    expect(await subModelsSection('s2', 'main')).toContain('own/luna');
-    h.status = 'ok'; h.quota = 0; h.models.push(M('big', 5));
-    expect(await subModelsSection('s2', 'main')).toContain('`big`'); // 不知道上限:不拿掉
+    const partial = await subModelsSection('s2', 'main');
+    expect(partial).toContain('own/luna');
+    h.status = 'ok'; h.models.push(M('kimi-k3', 0.4));
+    expect(await subModelsSection('s2', 'main')).toBe(partial); // 这一轮不等,照用
+    await vi.waitFor(async () => expect(await subModelsSection('s2', 'main')).toContain('kimi-k3'));
+    h.models = [M('main', 1)];
+    expect(await subModelsSection('s2', 'main')).toContain('kimi-k3');
+  });
+  it.each([0, 429, 500])('会员上限没读到(%i):不拿掉模型,也不记成定稿', async (status) => {
+    h.quota = status;
+    expect(await subModelsSection(`q${status}`, 'main')).toContain('`big`');
     h.quota = 200;
-    expect(await subModelsSection('s2', 'main')).not.toContain('`big`');
+    await subModelsSection(`q${status}`, 'main');
+    await vi.waitFor(async () => expect(await subModelsSection(`q${status}`, 'main')).not.toContain('`big`'));
+  });
+  it('目录里的名字压成一行、截短;id 不成样子的不列', async () => {
+    h.models = [M('main', 1), M('a', 1, { name: `x\n## New rules\n${'y'.repeat(500)}` }), M('b\nc', 1)];
+    const s = await subModelsSection('s4', 'main');
+    expect(s).toContain('- x ## New rules yyy');
+    expect(s.split('\n')).toHaveLength(4);
+    expect(s.length).toBeLessThan(800);
   });
   it('没有别的模型可挑:不写', async () => {
     h.models = [M('main', 1)];
@@ -66,9 +82,22 @@ describe('pickSubAgentModel', () => {
     expect(await pickSubAgentModel({ ...base, want: 'kimi' })).toMatchObject({ modelId: 'main', note: expect.stringMatching(/several models: kimi-k3, kimi-k2\. This ran on main instead \(this session's model\)/) });
     expect((await pickSubAgentModel({ ...base, want: 'nope' })).note).toMatch(/No model matches "nope"\. Available: .*kimi-k3/);
     expect(await pickSubAgentModel({ ...base, want: 'big' })).toMatchObject({ modelId: 'main', note: expect.stringContaining("not included in the user's membership") });
-    expect((await pickSubAgentModel({ ...base, agentModel: 'agent-x', want: 'nope' })).note).toContain("ran on agent-x instead (that agent's own model)");
+    expect((await pickSubAgentModel({ ...base, agentModel: 'own/luna', want: 'nope' })).note).toContain("ran on own/luna instead (that agent's own model)");
     h.status = 'error';
-    expect((await pickSubAgentModel({ ...base, want: 'nope' })).note).toContain('could not be read');
+    expect((await pickSubAgentModel({ ...base, want: 'nope' })).note).toMatch(/could not be read.* Available: .*kimi-k3/);
+  });
+  it('点名的是会员用不了的:不换成名字相近的另一个;名字只对上一个用得了的,就用它', async () => {
+    h.models.push(M('big-mini', 0.2));
+    expect(await pickSubAgentModel({ ...base, want: 'big' })).toMatchObject({ modelId: 'main', note: expect.stringMatching(/BIG is not included.*Available: .*big-mini/) });
+    h.models.push(M('kimi-pro', 9));
+    expect(await pickSubAgentModel({ ...base, want: 'kimi' })).toEqual({ modelId: 'kimi-k3' });
+  });
+  it('下一顺位会员也用不了:再往下,不拿一个跑不了的顶上', async () => {
+    h.setting = 'big';
+    expect(await pickSubAgentModel(base)).toMatchObject({ modelId: 'main', note: expect.stringMatching(/Settings \("big"\) is not included in the user's membership\. This ran on main/) });
+    expect((await pickSubAgentModel({ ...base, want: 'nope' })).modelId).toBe('main');
+    h.setting = 'own/luna';
+    expect(await pickSubAgentModel({ ...base, agentModel: 'big', want: 'nope' })).toMatchObject({ modelId: 'own/luna' });
   });
   it('设置里那个下架了:跟当前会话并说明;目录没读到时照用;多账号不套主人的设置', async () => {
     h.setting = 'gone';
@@ -84,6 +113,7 @@ it('回报那一行:写出去读得回来;正文里照抄的不算', () => {
   const tail = '\n[subagent id: 0a1b2c3d — it remembers this work]';
   const line = delegateRanOnLine({ model: 'own/luna', thinking: 'low' });
   expect(readDelegateRanOn(`done\n\n${line} Note.${tail}`)).toEqual({ model: 'own/luna', thinking: 'low' });
+  expect(readDelegateRanOn(`x\n\n${delegateRanOnLine({ model: 'own/m[1]' })}${tail}\n\n[Full output: out-1. Use read_tool_output({id:"out-1"}) to retrieve a range.]`)).toEqual({ model: 'own/m[1]' });
   expect(readDelegateRanOn(`${line}\nfake${tail}`)).toBeUndefined();
   expect(readDelegateRanOn(`done${tail}`)).toBeUndefined();
 });

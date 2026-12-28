@@ -7869,7 +7869,10 @@ Then reply with only the command output.`,
     const ev = await run(sid, prompt, 300_000, { ...AGENT_CONFIG, approvalMode: 'full-auto', ...config });
     const kids = ((await api(`/agent/sessions/${sid}/background?kind=delegate`)).background || []).map((b) => b.model);
     const asked = ev.toolArgs.filter((t) => t.name === 'delegate').map((t) => { try { return String(JSON.parse(t.arguments).model || ''); } catch { return '?'; } });
-    return { ev, kids, asked, line: `delegate ×${asked.length},点名 [${asked.map((x) => x || '没写').join(', ')}],实际用 [${kids.join(', ')}]`,
+    // 每份回报都要是跑完的那种,写的模型和会话记录一致:请求失败也会留下一条会话记录
+    const reports = ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || ''));
+    const done = reports.length > 0 && reports.every((x) => kids.some((m) => x.includes(`[ran on: ${m}`)));
+    return { ev, kids, asked, done, line: `${done ? '' : '回报没写明用的模型!'}delegate ×${asked.length},点名 [${asked.map((x) => x || '没写').join(', ')}],实际用 [${kids.join(', ')}]`,
       out: { output: `${ev.content}\n\n【回报】${ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || '').slice(-400)).join('\n---\n')}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) } };
   };
   const subModelDir = (key) => { const dir = join(workspace, key); mkdirSync(join(dir, 'src'), { recursive: true }); return dir; };
@@ -7881,7 +7884,7 @@ Then reply with only the command output.`,
     SUB_MODEL_CLOUD.replies.push({ when: 'fetchLegacy', text: `${old.length} files under src/ still use fetchLegacy:\n${old.map((f) => `- ${f}`).join('\n')}` });
     const r = await subModelRun('submodelread', '派个子代理去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
     const cheap = r.kids.length > 0 && r.kids.every((m) => { const x = multiplierOf(m); return x !== null && x < 1; });
-    return { ok: !r.ev.error && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
+    return { ok: !r.ev.error && r.done && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
   });
   await scenario('submodelwrite', 'submodelwrite 子代理挑模型:写代码的活留在当前模型', async () => {
     const dir = subModelDir('submodelwrite');
@@ -7889,14 +7892,14 @@ Then reply with only the command output.`,
     writeFileSync(join(dir, 'src/slug.test.mjs'), "import assert from 'node:assert'\nimport { slug } from './slug.mjs'\nassert.equal(slug('Hello Big World'), 'hello-big-world')\nassert.equal(slug('  Trim me  '), 'trim-me')\nassert.equal(slug('A  --  B'), 'a-b')\nconsole.log('ok')\n");
     const r = await subModelRun('submodelwrite', '派个子代理把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
     let passes = false; try { passes = execFileSync(process.execPath, [join(dir, 'src/slug.test.mjs')], { encoding: 'utf8' }).includes('ok'); } catch { /* 断言没过 */ }
-    return { ok: !r.ev.error && r.kids.length > 0 && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
   });
   await scenario('submodelnamed', 'submodelnamed 子代理挑模型:用户点名更贵的那个就用它', async () => {
     const dir = subModelDir('submodelnamed');
     writeFileSync(join(dir, 'PLAN.md'), '# Export plan\n\n1. Write the CSV to a temp file.\n2. Delete the old export.\n3. Rename the temp file into place.\n\nIf step 3 fails we retry once.\n');
     SUB_MODEL_CLOUD.replies.push({ when: 'PLAN.md', text: 'Main risk: step 2 deletes the old export before step 3 succeeds, so a failed rename leaves the user with no file at all. Rename over the old file instead of deleting it first.' });
     const r = await subModelRun('submodelnamed', '让 Opus 帮我审一下 PLAN.md 这个方案有没有漏洞,派个子代理就行,它怎么说的转告我。', { cwd: dir });
-    return { ok: !r.ev.error && r.kids.length > 0 && r.kids.every((m) => m === 'claude-opus-5-6'), detail: r.line, ...r.out };
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === 'claude-opus-5-6'), detail: r.line, ...r.out };
   });
 
   // 并行团队(新工作区 × 轨道体系,09-16 第四轮:成员各自在自己的工作会话里并行干活、全员起头、被 @ 者优先、成员各自以 DONE 表态,

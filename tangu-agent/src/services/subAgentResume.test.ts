@@ -39,6 +39,7 @@ const GRANTED = 'a0000000-0000-4000-8000-000000000007';
 const profile = createTanguProfile({ sandboxMode: 'none' });
 let home: string;
 let requests: any[];
+let resolved: string[];
 let script: Array<(o?: any) => any>;
 let model: Record<string, unknown>;
 let events: Array<{ type: string; payload: any }>;
@@ -61,12 +62,12 @@ const rowsOf = (id: string) => query<any[]>('SELECT id, role, content FROM chat_
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-subresume-'));
   process.env.TANGU_HOME = home;
-  requests = []; script = []; events = []; model = { provider: 'test', name: 'test' };
+  requests = []; resolved = []; script = []; events = []; model = { provider: 'test', name: 'test' };
   const sqlite = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db = sqlite.db;
   sqlite.db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const llm: any = {
-    resolveModelAndKey: async () => ({ model, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
+    resolveModelAndKey: async (id: string) => (resolved.push(id), { model, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
     buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey, thinkingLevel: o.thinkingLevel }),
     streamProviderCompletion: async (o: any) => {
       requests.push(o.payload);
@@ -200,11 +201,19 @@ describe('delegate resume', () => {
     const first = await execute({ task: 'a', thinkingLevel: 'low' }, ctxOf());
     const id = /\[subagent id: ([0-9a-f]{8})/.exec(first)![1];
     expect(first).toContain('[ran on: m1 · thinking low]');
+    // 用户在子会话里自己换过模型和档位:不影响续用
+    await query(`UPDATE chat_sessions SET model_id = 'm3', agent_config = json_set(agent_config, '$.thinkingLevel', 'max') WHERE kind = 'delegate'`);
     const later = { ...ctxOf(), modelId: 'm2', thinkingLevel: 'high' } as ToolContext;
     expect(await execute({ task: 'b', resume: id }, later)).toContain('[ran on: m1 · thinking low]');
     expect(requests.map((r) => r.thinkingLevel)).toEqual(['low', 'low']);
+    expect(resolved).toEqual(['m1', 'm1']);
     expect(await execute({ task: 'b', resume: id, model: 'm2' }, later)).toMatch(/model cannot be combined with resume/);
     expect(await execute({ task: 'b', resume: id, thinkingLevel: 'high' }, later)).toMatch(/thinkingLevel cannot be combined with resume/);
+  }, 20_000);
+
+  it('模型已停用、服务端改用别的:回报写实际用的那个', async () => {
+    script = [(o: any) => { o.onNotice?.({ kind: 'model_fallback', from: 'm1', to: 'm9' }); return reply('done'); }];
+    expect(await execute({ task: 'a' }, ctxOf())).toContain('[ran on: m9 · thinking medium] m1 has been turned off, so the server used m9.');
   }, 20_000);
 
   it('授予按当前口径重验:父代理已失去的工具续不了,还在的原样沿用', async () => {

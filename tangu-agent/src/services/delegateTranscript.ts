@@ -37,8 +37,8 @@ export async function findDelegate(handle: string, parent: Pick<ToolContext, 'se
   return {
     id: String(row.id), title: String(row.title || ''), agentSlug: cfg?.delegateAgentSlug, instructions: cfg?.delegateInstructions,
     grants: !isMultiAccount() && Array.isArray(cfg?.subAgentGrants) ? cfg.subAgentGrants : [], engineId: cfg?.engineId,
-    // 没记 delegateModel 的老子会话:模型看会话行;它存的思考档是父会话的,不能当成子代理的
-    modelId: cfg?.delegateModel || row.model_id || undefined, thinkingLevel: cfg?.delegateModel ? cfg.thinkingLevel : undefined,
+    // 第一次的模型和档位单独存:会话行的 model_id 和 agent_config.thinkingLevel 用户在子会话里能改。老子会话没存这两项,模型看会话行,档位跟父会话
+    modelId: cfg?.delegateModel || row.model_id || undefined, thinkingLevel: cfg?.delegateThinking,
   };
 }
 
