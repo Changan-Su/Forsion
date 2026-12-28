@@ -109,7 +109,7 @@ const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
   ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
   : r.status === 'timed_out' ? 'chat.background.update.timedOut'
     : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
-import { ThinkTail, ToolGroup, describeTool, toolVerb } from '../../components/ToolGroup'
+import { ThinkTail, ToolGroup, useLastHeadline, describeTool, toolVerb } from '../../components/ToolGroup'
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
@@ -877,6 +877,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 建议芯片是一次性的:点了就等于用户按了回车,整排随即失效 —— 不然双击会把同一句排两遍。
   const [suggestSent, setSuggestSent] = useState(false)
   const [rewindOpen, setRewindOpen] = useState(false)
+  const headline = useLastHeadline(msg.reasoning || '', msg.status === 'streaming' && msg.reasoningSince != null)
   const [previewQuote, setPreviewQuote] = useState<{ text: string; note?: string } | null>(null)
   const closeBubble = useRef<(() => void) | null>(null)
   useLayoutEffect(() => () => {
@@ -1255,6 +1256,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const first = msg.segments[firstIdx]
             const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce, tableOnce) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
+            // 正在写的最后一块是不是工具:是的话,「在做什么 / 在想什么」都写在那一组的过程行上
+            const lastSeg = msg.segments.reduce((acc, s2, j) => (s2.t === 'tools' ? s2.ids.length > 0 : !!s2.text.trim()) ? j : acc, -1)
+            let tailInGroup = false
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
                 // 安全审核拦下:固定文案在终稿末尾 = 最后一个文本段,摘掉改画灰字(同上面无段那支的 refusedBody)
@@ -1271,10 +1275,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
               const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce, tableOnce)).slice(skip)
+              const isTail = (k: number) => streaming && i === lastSeg && k === parts.length - 1
+              if (parts.length && isTail(parts.length - 1) && parts[parts.length - 1].t === 'tools') tailInGroup = true
               return parts.length ? (
                 <Fragment key={i}>
+                  {/* key 只认第一步:追加步骤时这一行不重挂,展开着的不会被收起 */}
                   {parts.map((part, k) => part.t === 'tools'
-                    ? <ToolGroup evidence={procEvidence} key={`tools-${part.events.map((ev) => ev.id).join('-')}-${k + skip}`} events={part.events} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} />
+                    ? <ToolGroup evidence={procEvidence} key={`tools-${part.events[0].id}`} events={part.events} tail={isTail(k)} headline={isTail(k) ? headline : undefined} thinking={isTail(k) && msg.reasoningSince != null} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} />
                     : part.t === 'marketplace'
                       ? !isStoreOffer(part.event) && <StoreOfferCards key={`market-${part.event.id}`} event={part.event} sessionId={runSid} />
                     : part.t === 'pluginSettings'
@@ -1300,12 +1307,12 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               ) : null
             })
             const noneYet = nodes.every((n) => n == null)
-            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(noneYet)} />
-            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!noneYet} />
+            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} tail={streaming && noneYet} headline={noneYet ? headline : undefined} {...think(noneYet)} />
+            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!noneYet && !tailInGroup} />
             return <>{head}{handoff}{nodes}{thinkTail}</>
           }
           // 老序:插件卡片挪到尾部(trailingCards),不在这一行里再列一遍
-          const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup evidence={procEvidence} key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(!body)} />
+          const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup evidence={procEvidence} key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} tail={streaming && !body} headline={!body ? headline : undefined} {...think(!body)} />
           return (
             <>
               {head}
