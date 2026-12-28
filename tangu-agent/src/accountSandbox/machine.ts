@@ -67,7 +67,8 @@ export interface MachineDeps {
   local: LocalFiles;
   store: StateStore;
   connect?: (machine: Machine) => AccountBox;
-  times?: Partial<Times>;
+  /** Read each time, so changed settings apply without a restart. */
+  times?: () => Partial<Times>;
   now?: () => number;
   log?: (message: string) => void;
   /** The time is used up and the extra minutes are over: stop this account's tasks. */
@@ -101,11 +102,9 @@ export class AccountMachine {
   private changes = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private opening: Promise<void> | null = null;
-  private readonly t: Times;
   private readonly now: () => number;
 
   constructor(private readonly deps: MachineDeps) {
-    this.t = { ...TIMES, ...deps.times };
     this.now = deps.now ?? Date.now;
     this.lastUse = this.now();
     this.memory = deps.store.load();
@@ -116,6 +115,7 @@ export class AccountMachine {
     this.queue = run.catch(() => {});
     return run;
   }
+  private get t(): Times { return { ...TIMES, ...this.deps.times?.() }; }
   private log(text: string): void { this.deps.log?.(`[account-sandbox] ${this.deps.user}: ${text}`); }
   private remember(patch: Partial<SandboxMemory>): void {
     this.memory = { ...this.memory, ...patch };

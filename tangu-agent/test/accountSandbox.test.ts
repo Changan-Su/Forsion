@@ -31,7 +31,7 @@ const clock = { offset: 0 };
 beforeEach(() => { clock.offset = 0; });
 function machine(user: string, over: { times?: Partial<Times>; onLimit?: () => void; connect?: (m: any) => AccountBox } = {}) {
   return new AccountMachine({ user, host: cloud.host, store: fileStateStore(path.join(home(user), 'account-sandbox.json')), now: () => Date.now() + clock.offset,
-    local: localFiles([{ dir: path.join(home(user), 'workspace'), to: '' }, { dir: path.join(home(user), 'uploads'), to: 'uploads' }]), times: { pollMs: 5, waitMs: 500, ...over.times }, onLimit: over.onLimit, connect: over.connect });
+    local: localFiles([{ dir: path.join(home(user), 'workspace'), to: '' }, { dir: path.join(home(user), 'uploads'), to: 'uploads' }]), times: () => ({ pollMs: 5, waitMs: 500, ...over.times }), onLimit: over.onLimit, connect: over.connect });
 }
 const local = (user: string, files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) { const f = path.join(home(user), name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); } };
 const boxRoot = (user: string): string => fake.sandboxes.get(cloud.account(user).box!.id).root;

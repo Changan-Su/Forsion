@@ -20,6 +20,8 @@ export interface RuntimeContext {
   /** Visitor engine only: give the engine a second, host-only credential for per-account backup operations (snapshot,
    *  restore, archive). With it the engine also stops creating accounts on its own: the host admits or restores them. */
   hostControl?: boolean
+  /** Visitor engine only: the relay (this machine only) through which the engine gets some accounts a remote sandbox. */
+  accountSandbox?: { url: string; token: string }
   log(message: string): void
 }
 /** The vault as the cloud host sees it. The lock must come from here: it is module state of the runtime bundle that owns the vault. */

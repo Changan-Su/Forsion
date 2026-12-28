@@ -36,6 +36,7 @@ import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
+import { accountSandboxSettings, createAccountSandboxRelay } from './accountSandboxRelay'
 export { loadPackages } from './packages'
 
 export interface PluginInstallation { path: string; enabled?: boolean; publish?: boolean; config?: Record<string, unknown>; env?: Record<string, string> }
@@ -66,8 +67,10 @@ export interface UnitConfig {
    *  (`{ unitId, unitSecret, gen }`). Set, the Unit gets each visitor a model ticket from the remoteAccount server and the
    *  engine runs plugin scripts isolated from it (see modelTickets.ts). Requires remoteAccount.
    *  backup: back each visitor's account up through the account server's backup service and bring it back when they return
-   *  (visitorBackups.ts: { intervalMinutes?: 15, idleMinutes?: 2, coldAfterDays?: 90 }). Requires deviceCredential. */
-  visitorEngine?: { plugin: string; deviceCredential?: string; backup?: Record<string, unknown> }
+   *  (visitorBackups.ts: { intervalMinutes?: 15, idleMinutes?: 2, coldAfterDays?: 90 }). Requires deviceCredential.
+   *  accountSandbox: {} lets the engine ask the account server for a remote sandbox for the accounts that have one there
+   *  (accountSandboxRelay.ts). Requires deviceCredential. */
+  visitorEngine?: { plugin: string; deviceCredential?: string; backup?: Record<string, unknown>; accountSandbox?: Record<string, unknown> }
 }
 
 /** Same rule as the engine's multi-account mode. No case folding: ids that differ only in case are refused, not merged. */
@@ -131,6 +134,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const backup = config.visitorEngine?.backup === undefined ? undefined : backupSettings(config.visitorEngine.backup)
   if (backup && !deviceCredentialFile) throw new Error('visitorEngine.backup requires visitorEngine.deviceCredential')
   let visitorBackups: VisitorBackups | undefined
+  // Remote sandboxes for the accounts the account server allows one: the engine asks through this relay.
+  const accountSandbox = config.visitorEngine?.accountSandbox === undefined ? undefined : accountSandboxSettings(config.visitorEngine.accountSandbox)
+  if (accountSandbox && (!deviceCredentialFile || !remoteAccountConfig || !modelTickets)) throw new Error('visitorEngine.accountSandbox requires visitorEngine.deviceCredential')
+  const sandboxRelay = accountSandbox ? await createAccountSandboxRelay({ origin: remoteAccountConfig!.origin, credential: () => modelTickets!.credential() }) : undefined
   const workspaceDir = resolve(config.workspace?.path || resolve(dataDir, 'workspace'))
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
@@ -270,7 +277,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         // Scripts run as a separate user that has to reach its account folder below this engine's folder.
         if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
-          ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
+          ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}),
+            ...(sandboxRelay ? { accountSandbox: { url: sandboxRelay.url, token: sandboxRelay.token } } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
         if (!runtime || typeof runtime.close !== 'function') throw new Error('Invalid local runtime')
         if (visitorEngineHost && (!runtime.engine || runtime.vault || runtime.account)) throw new Error('A visitor engine runtime must provide an engine and nothing else')
@@ -530,8 +538,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     ...(modelTickets ? { modelTicket: async (bearer: string, account: string, signal: AbortSignal) =>
       accountProvider()?.account === remoteAccount ? modelTickets.ticketFor(account, bearer, signal) : null } : {}),
     // Before the request reaches the engine: an account that is not there is restored (or admitted when it never had a backup).
-    ...(backup ? { prepare: async (bearer: string, account: string, signal: AbortSignal) => {
+    ...(backup || sandboxRelay ? { prepare: async (bearer: string, account: string, signal: AbortSignal) => {
       if (accountProvider()?.account !== remoteAccount) return { status: 503, code: 'ACCOUNT_UNAVAILABLE', detail: 'Account service unavailable' }
+      sandboxRelay?.seen(account, bearer)
+      if (!backup) return null
       return visitorBackups ? visitorBackups.prepare(account, bearer, signal) : { status: 503, code: 'ENGINE_STARTING', detail: 'Starting; try again in a moment' }
     } } : {}) } : undefined,
     meta: { instanceId: config.instanceId, name: config.name, version: config.version },
@@ -699,6 +709,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       closing = true
       await web.close()
       await visitorBackups?.close().catch(() => {})
+      await sandboxRelay?.close().catch(() => {})
       await Promise.all(mountedEntries.map(({ web }) => web.close()))
       const errors: unknown[] = []
       for (const id of [...ordered].reverse()) { try { await deactivate(id, true) } catch (error) { errors.push(error) } }
