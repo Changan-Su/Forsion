@@ -20,6 +20,7 @@ import { CardTop, ChoiceDeck, type ChoiceDeckState } from '../../components/Choi
 import { motion } from '../../theme/motionTokens'
 import { registerMessages, useI18n } from '../../i18n'
 import type { TrayItem } from './approvalQueue'
+import { INQUIRY_SKIPPED_ANSWER } from '../../../../../tangu-agent/src/contracts/approvalQueue'
 import { sendInquiryAnswer } from './inquiryDrafts'
 import type { PendingCreation, PendingHuman, PendingTask } from './pendingTasks'
 import { useFocusedTicket, type PendingVideo } from './videoTickets'
@@ -389,7 +390,10 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
               ) : cur.kind === 'plan' ? (
                 <PlanDecision key={cur.id} plan={cur.plan} req={cur.req} busy={busy} onAnswer={(a) => submit(cur.id, planReceipt(a, t as Tr), () => onAnswer(cur.messageId, cur.id, a))} />
               ) : (
-                <InquiryCard key={cur.id} req={cur.req} sessionId={sessionId} onAnswer={(a) => submit(cur.id, `${t('deck.receipt.answered')} · ${oneLine(a)}`, () => sendInquiryAnswer(cur.id, a, () => onAnswer(cur.messageId, cur.id, a)))} />
+                <InquiryCard key={cur.id} req={cur.req} sessionId={sessionId} onAnswer={(a) => a === INQUIRY_SKIPPED_ANSWER
+                  // 不经 sendInquiryAnswer:输入行里打了一半的字没有发出去,提问结束后要接到草稿末尾
+                  ? submit(cur.id, t('inquiry.skipped'), () => onAnswer(cur.messageId, cur.id, a))
+                  : submit(cur.id, `${t('deck.receipt.answered')} · ${oneLine(a)}`, () => sendInquiryAnswer(cur.id, a, () => onAnswer(cur.messageId, cur.id, a)))} />
               )}
             </div>
           </SwapClip>
