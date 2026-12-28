@@ -3,6 +3,7 @@
  * The table tools in the real window: real Electron × the managed engine of this checkout (tangu-agent/dist) × a scripted
  * local model × an isolated home and vault. The table stays open on the left, the chat is on the right.
  *   Q  query: the answer comes from the engine's totals, a live table card shows the same total, no change card
+ *   F  a form: the card opens on it folded, unfolds in place while the chat is at its bottom, an answer lands on disk
  *   A  add two rows: they show up in the open table, the change card lists them, Undo takes them out
  *   E  edit four cells, one of them is retyped by hand in the table, Undo restores three and leaves that one
  *   D  delete five rows: the approval card lists them and has no "always allow"; approve; Undo puts them back in place
@@ -16,7 +17,7 @@
  *
  *   npm run build   (here and in ../tangu-agent)
  *   node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="table tools" --eta=5 -- node scripts/agent-tables.e2e.cjs
- *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme.
+ *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme; --only=form stops after F.
  */
 const fs = require('fs')
 const os = require('os')
@@ -54,10 +55,17 @@ const seed = () => ({
   views: [{ id: 'v1', name: '全部', type: 'table' }],
 })
 
+const SURVEY = '读者问卷'
+const survey = () => {
+  const columns = [{ id: 'q1', name: '怎么称呼你', type: 'text' }, ...Array.from({ length: 13 }, (_, i) => ({ id: `q${i + 2}`, name: `第 ${i + 2} 题`, type: 'select', options: ['经常', '偶尔', '从不'] }))]
+  return { version: 2, name: SURVEY, tableId: 'tbl-e2e-survey', columns, rows: [], views: [{ id: 's1', name: '表格', type: 'table' }, { id: 's2', name: '表单', type: 'form', form: { fields: columns.map((c) => c.id), required: ['q1'] } }] }
+}
+
 // ── The scripted model: the last user line picks the calls, one per request, then the closing words ───────────────
 const T = `${NAME}.db`
 const SCRIPT = {
   'E2E-QUERY': [['amadeus_query_table', { table: T, filters: [{ column: '分类', op: 'eq', value: '餐饮' }], stats: [{ column: '金额', stat: 'sum' }] }], '查好了。'],
+  'E2E-FORM': [['amadeus_query_table', { table: `${SURVEY}.db`, view: '表单' }], '问卷建好了，可以直接在上面填。'],
   'E2E-CHART': [['amadeus_query_table', { table: T, filters: [{ column: '日期', op: 'gte', value: `${Y}-12-01` }], group_by: '日期', stats: [{ column: '金额', stat: 'sum' }], show_as: 'chart' }], '每天的花销都在图里。'],
   'E2E-ADD': [['amadeus_add_rows', { table: T, rows: [{ 项目: '午饭', 分类: '餐饮', 日期: `${Y}-12-25`, 金额: 38 }, { 项目: '打车', 分类: '交通', 日期: `${Y}-12-25`, 金额: 26 }] }], '记好了。'],
   'E2E-EDIT': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 分类: '咖啡' } }] }], '改好了，四笔都归到咖啡。'],
@@ -112,6 +120,8 @@ async function main() {
   const file = path.join(vault, T)
   fs.writeFileSync(file, `${JSON.stringify(seed(), null, 2)}\n`)
   fs.writeFileSync(path.join(vault, 'Start.md'), `# Start\n\n![[${T}]]\n`)
+  const surveyFile = path.join(vault, `${SURVEY}.db`)
+  fs.writeFileSync(surveyFile, `${JSON.stringify(survey(), null, 2)}\n`)
   const db = () => JSON.parse(fs.readFileSync(file, 'utf8'))
   const cells = (id) => db().rows.find((r) => r.id === id)?.cells
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -175,6 +185,31 @@ async function main() {
     const under = (await chart.locator('.dbc-foot').innerText()).replace(/,/g, '')
     check('Q the chart adds up to the month', under.includes(`¥${month}`), under)
     await win.waitForTimeout(500); await shot('q-chart')
+
+    await send(`E2E-FORM ${EN ? 'Make me a reader survey.' : '帮我做一份读者问卷。'}`)
+    const form = chat.locator('[data-dbcard="ok"]').filter({ has: win.locator('.dbc-form') }).last()
+    check('F the card opens on the form, folded', await until(async () => (await form.locator('[data-act="dbcard-fold"]').getAttribute('aria-expanded')) === 'false' && (await form.locator('.dbc-form').evaluate((n) => n.offsetHeight)) === 174, 30_000))
+    await win.waitForTimeout(1200) // the reply has ended and the chat sits at its bottom
+    await shot('f-folded')
+    const gap = () => form.evaluate((n) => { let e = n; while (e && !(/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight)) e = e.parentElement; return e ? Math.round(e.scrollHeight - e.scrollTop - e.clientHeight) : null })
+    const top = () => form.evaluate((n) => Math.round(n.getBoundingClientRect().top))
+    const rest = [await gap(), await top()]
+    await form.locator('.dbc-form').click({ position: { x: 60, y: 60 } })
+    await win.waitForTimeout(900)
+    const open = [await gap(), await top(), await form.locator('.dbc-form').evaluate((n) => n.offsetHeight)]
+    check('F unfolded at the bottom of the chat: it grows downwards, the chat does not run to the end', open[2] > 600 && rest[0] < 40 && Math.abs(open[1] - rest[1]) < 3 && open[0] > 300, { rest, open })
+    await shot('f-open')
+    await form.locator('[data-col="q1"] .amx-db-form-cell').click(); await win.keyboard.type('小夏'); await win.keyboard.press('Tab')
+    await form.locator('[data-col="q2"] .fq-tile').first().click(); await win.waitForTimeout(400)
+    check('F filling it in does not move it', Math.abs((await top()) - rest[1]) < 3, await top())
+    await form.locator('.amx-db-form-submit').click()
+    const answers = () => JSON.parse(fs.readFileSync(surveyFile, 'utf8')).rows.map((x) => x.cells)
+    check('F the answer is on disk, once', await until(() => answers().length === 1 && answers()[0].q1 === '小夏' && answers()[0].q2 === '经常'), answers())
+    await win.waitForTimeout(500); await shot('f-sent')
+    await form.locator('[data-act="dbcard-fold"]').click(); await win.waitForTimeout(700)
+    const fold = await form.evaluate((n) => { const r = n.getBoundingClientRect(); return { top: Math.round(r.top), h: innerHeight } })
+    check('F folded again, the card is still in view', fold.top >= 0 && fold.top < fold.h - 100, fold)
+    if (process.argv.includes('--only=form')) { check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return }
 
     const before = db()
     await send(`E2E-ADD ${EN ? 'Log lunch 38 and a cab 26.' : '帮我记两笔：午饭 38，打车 26。'}`)
