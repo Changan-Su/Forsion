@@ -28,6 +28,17 @@ describe('主进程这边', () => {
     await c.wait(never)
     expect(told).not.toHaveBeenCalled()
   })
+  it('露过面以后重新载入:不再撤开屏图', async () => {
+    const c = createArrivalContent()
+    const waited = c.wait(never)
+    c.ready()
+    await waited
+    c.seen()
+    const told = vi.fn()
+    void c.handedOver().then(told)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(told).not.toHaveBeenCalled()
+  })
   it('内容一直不好:到时限就放行', async () => {
     await createArrivalContent().wait(Promise.resolve())
   })

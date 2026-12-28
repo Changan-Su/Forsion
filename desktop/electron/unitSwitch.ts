@@ -88,6 +88,9 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   /** 正在进行的这次切换的凭证;null = 没在切。 */
   let current: string | null = null
   let cancelled = false
+  /** 反悔时凭证是这边撤掉的:对方接不了手了。 */
+  let tornHere = false
+  let wake = (): void => {}
   let arriving = 0
   /** 等回执的时候对方先切了过来:这边留下。 */
   let crossed = false
@@ -127,7 +130,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     const r = readJson(requestFile)
     if (!r || r.schema !== 1 || r.to !== d.self || typeof r.nonce !== 'string' || !isRef(r.from) || typeof r.at !== 'number') return null
     try { rmSync(requestFile, { force: true }) } catch { return null } // 删不掉就会反复收到:当没有
-    if (Math.abs(now() - r.at) > REQUEST_TTL_MS) return null
+    if (Math.abs(now() - r.at) > REQUEST_TTL_MS || r.ticket === true && !waiting(r.nonce)) return null // 过期,或者对方已经反悔
     return { nonce: r.nonce, from: r.from, to: d.self, place: parseUnitWindowPlace(r.place), look: parseUnitLook(r.look), ticket: r.ticket === true }
   }
   const stay = (): void => { if (peer) clearInterval(peer); peer = null; away = false }
@@ -191,6 +194,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
       switching = true
       crossed = false
       cancelled = false
+      tornHere = false
       let nonce = ''
       let end: { reason: 'cancelled' | 'timeout'; by: number } | null = null
       try {
@@ -199,18 +203,21 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
         let spawned = false
         let exit: { code: number | null } | null = null
         for (;;) {
+          if (tornHere) return { ok: false, reason: 'cancelled' }
           if (crossed) return { ok: true }
           const reply = readJson(replyFile)
           if (reply?.nonce === nonce && typeof reply.pid === 'number') {
             const pid = reply.pid
             rmSync(replyFile, { force: true })
             if (reply.shown !== true) return { ok: false, reason: 'refused' }
+            if (!alive(pid)) return { ok: false, reason: 'refused' } // 露过面又没了:这边还看得见,留下
             // 收起的当口对方又切了回来也照样盯着:那次要是没露成,窗口还得放回来(露成了 arrive 会停掉)
             await inTurn(async () => {
               await d.hide()
               stay()
               handed = false
               away = true
+              if (!alive(pid)) { stay(); d.reappear(); return } // 收起的当口对方没了
               if (d.watchPeer?.() !== false) peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
               peer?.unref?.()
             })
@@ -220,7 +227,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
           if (!end && (cancelled || waited > SHOW_TIMEOUT_MS)) {
             const reason = cancelled ? 'cancelled' : 'timeout'
             if (tear(nonce)) return { ok: false, reason }
-            end = { reason, by: Date.now() + TAKEN_MS } // 对方已经接手:等它露完再收起,不留两个窗口
+            if (!waiting(nonce)) end = { reason, by: Date.now() + TAKEN_MS } // 对方已经接手:等它露完再收起,不留两个窗口
+            else if (waited > SHOW_TIMEOUT_MS + TAKEN_MS) return { ok: false, reason } // 凭证一直删不掉
           }
           if (end && Date.now() > end.by) return { ok: false, reason: end.reason }
           if (!spawned && waiting(nonce) && (d.stopped(to) || waited > NUDGE_MS)) {
@@ -229,7 +237,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
           }
           // 非 0 = 它拒绝启动(自己会弹框说原因)或崩了;0 = 参数交给了已在跑的那份
           if (exit && (exit as { code: number | null }).code !== 0) return { ok: false, reason: 'refused' }
-          await new Promise((r) => setTimeout(r, POLL_MS))
+          await new Promise<void>((r) => { wake = r; setTimeout(r, POLL_MS) })
         }
       } catch (e) {
         d.log(`[unit-switch] failed: ${(e as Error)?.message || e}`)
@@ -241,10 +249,17 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
         if (nonce && readJson(requestFile)?.nonce === nonce) try { rmSync(requestFile, { force: true }) } catch { /* 过期后自然作废 */ }
       }
     },
-    /** 不去了。对方还没接手就一定留在这里;已经在露面的收不回来。 */
-    cancel(): void { if (switching) cancelled = true },
+    /** 不去了。当场撤凭证:撤成了,对方不会再露面;对方已经接手(正在露面)就收不回来,照常切过去。 */
+    cancel(): void {
+      if (!switching) return
+      cancelled = true
+      if (current && tear(current)) tornHere = true
+      wake()
+    },
     /** 还在等对方(没在切、或者对方已经接手 = false)。 */
     waiting: (): boolean => !!current && !cancelled && waiting(current),
+    /** 正在准备露面。 */
+    arriving: (): boolean => arriving > 0,
     handed: (): boolean => handed,
     away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */

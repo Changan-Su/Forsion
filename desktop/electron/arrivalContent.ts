@@ -1,12 +1,13 @@
 /**
  * 从「个人」或组织那边切过来、窗口还从没露过面:开屏图让位,工作区画出来了才显示窗口。
  * 等的人在另一个窗口里看着「正在打开」,不用再看一遍开屏图。平常自己打开的那次不经过这里,开屏图照旧。
+ * 等到时限(main.ts 给)还没画好也显示,那时开屏图还在,画好了再撤。
  *
  *   主进程 createArrivalContent:每个主窗一份。wait() = 有人要切过来,等页面说内容好了。
  *   preload  revealContent:收到以后等工作区画好、撤掉开屏图、回报。
  */
 export interface ArrivalContent {
-  /** preload 每次载入页面来问一次:有人要切过来才兑现。 */
+  /** preload 每次载入页面来问一次:有人要切过来才兑现。窗口露过面以后再载入,开屏图照平常放。 */
   handedOver(): Promise<void>
   /** 页面回报:开屏图撤了,内容画好了。 */
   ready(): void
@@ -22,7 +23,7 @@ export function createArrivalContent(): ArrivalContent {
   const content = new Promise<void>((r) => { done = r })
   let shown = false
   return {
-    handedOver: () => asked,
+    handedOver: () => (shown ? new Promise(() => {}) : asked),
     ready: () => done(),
     seen: () => { shown = true },
     async wait(limit) {

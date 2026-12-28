@@ -6,10 +6,10 @@ import { OrgMark, stayInUnit, useUnitOpening } from './localUnits'
 
 export function UnitOpening(): React.ReactElement | null {
   const opening = useUnitOpening((s) => s.opening)
-  return opening && createPortal(<Notice name={opening.name} />, document.body)
+  return opening && createPortal(<Notice name={opening.name} personal={opening.id === 'default'} />, document.body)
 }
 
-function Notice({ name }: { name: string }): React.ReactElement {
+function Notice({ name, personal }: { name: string; personal: boolean }): React.ReactElement {
   const { t } = useI18n()
   const stay = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -33,7 +33,7 @@ function Notice({ name }: { name: string }): React.ReactElement {
   return (
     <div className="am-app tangu-lovable" style={{ display: 'contents' }}>
       <div className="unit-opening" role="dialog" aria-modal="true" aria-label={t('unit.org.opening', { name })} data-unit-opening="">
-        <OrgMark name={name} className="org-mark--opening" />
+        <OrgMark name={name} className={`org-mark--opening${personal ? ' org-mark--person' : ''}`} />
         <div role="status">{t('unit.org.opening', { name })}</div>
         <button ref={stay} type="button" className="dialog-btn" onClick={stayInUnit}>{t('unit.org.stay')}</button>
       </div>

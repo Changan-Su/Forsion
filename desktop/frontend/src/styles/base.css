@@ -5014,6 +5014,8 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .org-mark { border-radius: var(--radius-xs, 4px); }
 .org-mark.org-mark--account { width: 30px; height: 30px; border-radius: var(--radius-md); font-size: var(--ui-font-body, 13px); }
 .org-mark.org-mark--opening { width: 40px; height: 40px; border-radius: var(--radius-lg); font-size: var(--ui-font-title, 16px); }
+/* 圆的是人,方的是组织 */
+.org-mark.org-mark--person { border-radius: var(--radius-pill); }
 /* 盖满窗口,收起时不留退场:换过去的窗口下次露出来,第一帧就该是工作区 */
 .unit-opening {
   position: fixed; inset: 0; z-index: var(--z-palette);

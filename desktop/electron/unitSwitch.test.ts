@@ -250,6 +250,44 @@ describe('反悔', () => {
     await vi.waitFor(() => expect(me.w.seen).toBe(true), 3000)
   })
 
+  it('说了不去,对方同一刻才准备好:已经接不了手', async () => {
+    let ready = () => {}
+    const org = real(ORG, false, () => new Promise<void>((r) => { ready = r }))
+    const me = real('default', true, async () => {})
+    org.u.listen()
+    const going = me.u.switchTo(ORG, null)
+    await soon(() => expect(org.d.show).toHaveBeenCalled())
+    me.u.cancel(); ready()
+    expect(await going).toEqual({ ok: false, reason: 'cancelled' })
+    await soon(() => expect(org.d.keptHidden).toHaveBeenCalled())
+    expect([me.w.seen, org.w.seen]).toEqual([true, false])
+  })
+
+  it('反悔以后对方才来取:当没人要切,自己打开的那次照常显示', async () => {
+    const me = real('default', true, async () => {}, { stopped: () => true, spawn: () => true })
+    const going = me.u.switchTo(ORG, null)
+    const request = readFileSync(join(dir, 'unit-switch.json'), 'utf8')
+    me.u.cancel()
+    await going
+    writeFileSync(join(dir, 'unit-switch.json'), request)
+    expect(side(ORG).u.receive()).toBe(false)
+  })
+
+  it('对方回执之后没了:还没收起就留下,收起的当口就放回来', async () => {
+    for (const diesWhileHiding of [false, true]) {
+      let up = true
+      const org = real(ORG, false, async () => {})
+      const me = real('default', true, async () => {}, { alive: () => up })
+      me.d.hide.mockImplementation(async () => { me.w.seen = false; up = false })
+      org.u.listen()
+      up = diesWhileHiding
+      const r = await me.u.switchTo(ORG, null)
+      expect([r.ok, me.w.seen]).toEqual([diesWhileHiding, true])
+      expect(me.d.hide).toHaveBeenCalledTimes(diesWhileHiding ? 1 : 0)
+      org.u.dispose(); me.u.dispose()
+    }
+  })
+
   it('等满一分钟:原窗口留着,对方晚来也不露面', async () => {
     let ready = () => {}
     const org = real(ORG, false, () => new Promise<void>((r) => { ready = r }))

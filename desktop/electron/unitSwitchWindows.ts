@@ -15,7 +15,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const FADE_MS = 150
 /** 完全透明时先等画面:出两帧就开始,最多等这么久。 */
 const FRAMES_MS = 120
-/** 窗口透明度只在 macOS 上用:Linux 不支持,Windows 上和窗口背景材质一起用没有验证过。 */
+/** 窗口透明度只在 macOS 上用:Linux 不支持;Windows 的窗口带背景材质,不在上面叠透明度。 */
 const canFade = (win: BrowserWindow, place: UnitWindowPlace, reducedMotion: boolean): boolean =>
   process.platform === 'darwin' && !reducedMotion && place.state === 'normal' && !win.isVisible() && !win.isFullScreen()
 

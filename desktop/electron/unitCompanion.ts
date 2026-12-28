@@ -187,7 +187,10 @@ export function createUnitSideCompanion(d: Common & {
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
   const quitIfOrphan = (): void => {
-    const t = setTimeout(() => { if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
+    const t = setTimeout(() => {
+      if (d.unitSwitch.arriving()) return quitIfOrphan() // 又有人要切过来,正在准备
+      if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() }
+    }, ORPHAN_MS)
     t.unref?.()
   }
   const client = createUnitLinkClient({
