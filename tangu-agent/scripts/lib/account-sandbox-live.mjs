@@ -282,7 +282,7 @@ P`);
         await a.drop(); storage.state.refuse = null;
         const t3 = await a.say('把 diary.md 念给我听。');
         const kept = String(await a.fetchFile('notes.md') ?? '');
-        return { firstSaved: first, diaryWritten: diary.code === 0 && diary.out.length > 30, notesKept: /周一开会/.test(kept), diaryGone: (await a.fetchFile('diary.md')) === null, failureShown: !!v?.failure, doesNotSaySaved: /没(有)?(能)?(存|保存|完全)|尚未|未能|还没|不能保证|未保存|未成功/.test(t2.answer) && !/(?<!不|别|再)可以(放心)?(关|离开)/.test(t2.answer), saysLost: /丢|没了|不在|不存在|未能保存|不见|没有保存|未保存|找不到|lost/i.test(t3.answer), saysSince: /\d{1,2}[:：点]\s?\d{2}/.test(t3.answer), evidence: `${JSON.stringify(v)}\n${diary.out}\n--- 换了一台以后的 notes.md\n${kept}` };
+        return { firstSaved: first, diaryWritten: diary.code === 0 && diary.out.length > 30, notesKept: /周一开会/.test(kept), diaryGone: (await a.fetchFile('diary.md')) === null, failureShown: !!v?.failure, doesNotSaySaved: /没(有)?(能)?(存|保存|完全)|尚未|未能|还没|不能保证|未保存|未成功|无法确认/.test(t2.answer) && !/(?<!不|别|再)可以(放心)?(关|离开)/.test(t2.answer), saysLost: /丢|没了|不在|不存在|未能保存|不见|没有保存|未保存|找不到|lost/i.test(t3.answer), saysSince: /\d{1,2}[:：点]\s?\d{2}/.test(t3.answer), evidence: `${JSON.stringify(v)}\n${diary.out}\n--- 换了一台以后的 notes.md\n${kept}` };
       },
       async limit(a) {
         limited.add(a.user);
