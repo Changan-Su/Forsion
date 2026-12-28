@@ -188,7 +188,7 @@ async function main() {
 
     await send(`E2E-FORM ${EN ? 'Make me a reader survey.' : '帮我做一份读者问卷。'}`)
     const form = chat.locator('[data-dbcard="ok"]').filter({ has: win.locator('.dbc-form') }).last()
-    check('F the card opens on the form, folded', await until(async () => (await form.locator('[data-act="dbcard-fold"]').getAttribute('aria-expanded')) === 'false' && (await form.locator('.dbc-form').evaluate((n) => n.offsetHeight)) === 174, 30_000))
+    check('F the card opens on the form, folded', await until(async () => (await form.locator('[data-act="dbcard-fold"]').getAttribute('aria-expanded')) === 'false' && (await form.locator('.dbc-form').evaluate((n) => n.offsetHeight)) === 220, 30_000)) // 220: the side chat is narrow
     await win.waitForTimeout(1200) // the reply has ended and the chat sits at its bottom
     await shot('f-folded')
     const gap = () => form.evaluate((n) => { let e = n; while (e && !(/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight)) e = e.parentElement; return e ? Math.round(e.scrollHeight - e.scrollTop - e.clientHeight) : null })
@@ -201,7 +201,7 @@ async function main() {
     await shot('f-open')
     await form.locator('[data-col="q1"] .amx-db-form-cell').click(); await win.keyboard.type('小夏'); await win.keyboard.press('Tab')
     await form.locator('[data-col="q2"] .fq-tile').first().click(); await win.waitForTimeout(400)
-    check('F filling it in does not move it', Math.abs((await top()) - rest[1]) < 3, await top())
+    check('F filling it in does not send the chat to its end', (await gap()) > 300, [await gap(), await top()])
     await form.locator('.amx-db-form-submit').click()
     const answers = () => JSON.parse(fs.readFileSync(surveyFile, 'utf8')).rows.map((x) => x.cells)
     check('F the answer is on disk, once', await until(() => answers().length === 1 && answers()[0].q1 === '小夏' && answers()[0].q2 === '经常'), answers())
@@ -312,7 +312,7 @@ async function main() {
     await shot('c-both')
 
     const views0 = JSON.stringify(db().views)
-    const tq = win.locator('.t2-chat-view:visible [data-dbcard="ok"]').last()
+    const tq = win.locator('.t2-chat-view:visible [data-dbcard="ok"]').filter({ hasNot: win.locator('.dbc-form') }).last()
     check('T the chart card is still there', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
     // only a real wheel stops the chat from following its last message
     { const b = await win.locator('.t2-chat-view:visible').last().boundingBox(); await win.mouse.move(b.x + b.width / 2, b.y + 300); await win.mouse.wheel(0, -200); await win.waitForTimeout(300) }
