@@ -87,6 +87,7 @@ async function main() {
       globalThis.__miniProbeArea = area
       const displays = [primary, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, y], i) => ({ ...primary, id: primary.id + i + 100, bounds: { ...area, x: area.x + x * area.width, y: area.y + y * area.height }, workArea: { ...area, x: area.x + x * area.width, y: area.y + y * area.height } }))]
       screen.getAllDisplays = () => displays
+      if (process.platform === 'win32') screen.emit('display-added', {}, displays[1])
       screen.getDisplayMatching = (b) => displays.reduce((best, d) => {
         const overlap = (a) => Math.max(0, Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x)) * Math.max(0, Math.min(b.y + b.height, a.y + a.height) - Math.max(b.y, a.y))
         return overlap(d.workArea) > overlap(best.workArea) ? d : best

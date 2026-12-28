@@ -5,6 +5,7 @@
  * 麦克风用 Chromium 假设备(通话那扇一挂载就拨号,真设备会弹系统授权)。 */
 const fs = require('fs'), os = require('os'), path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { readMiniWindows } = require('./lib/mini-geometry.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const { writeWav, RATE, fakeMicSwitches } = require('./lib/voice-fixture.cjs')
@@ -48,9 +49,7 @@ async function main() {
     for (const w of minis()) seen.add(w)
     const watch = () => { for (const w of minis()) if (!seen.has(w)) { seen.add(w); w.on('pageerror', (e) => errors.push(`mini ${w.url()}: ${e.message}`)) } }
     /** 等到有 n 扇 Mini(主进程那边的真窗口数,渲染层页数会晚一点)。 */
-    const native = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
-      .filter((w) => !w.isDestroyed() && w.webContents.getURL().includes('window=mini'))
-      .map((w) => ({ id: w.id, pid: w.webContents.getOSProcessId(), visible: w.isVisible(), title: w.getTitle(), ...w.getBounds() })))
+    const native = () => readMiniWindows(app)
     const waitCount = async (n) => { let list = []; for (let i = 0; i < 200; i++) { list = await native(); if (list.length === n) break; await pause(50) } watch(); return list }
     /** 找显示着某个选择器的那扇 Mini 页面。 */
     const findMini = async (selector, timeout = 30000, except = []) => {

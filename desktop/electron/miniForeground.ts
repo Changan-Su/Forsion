@@ -43,7 +43,7 @@ const inside = (p: Point, b: Bounds): boolean => p.x >= b.x && p.x < b.x + b.wid
  * except under the pointer, so the user can still grab and drag it out of the way.
  * ponytail: a CU hover (moveMouse) that rests on the card makes the card hittable for a click at
  * that same spot; upgrade to per-call pass-through from tool events if agents hit it. */
-export function startMiniPassThrough(win: PassThroughWindow, deps: { active(): boolean; cursor(): Point }): () => void {
+export function startMiniPassThrough(win: PassThroughWindow, deps: { active(): boolean; cursor(): Point; bounds?(): Bounds }): () => void {
   let ignoring: boolean | null = null
   const apply = (next: boolean): void => {
     if (next === ignoring || win.isDestroyed()) return
@@ -51,7 +51,7 @@ export function startMiniPassThrough(win: PassThroughWindow, deps: { active(): b
     win.setIgnoreMouseEvents(next)
   }
   const tick = (): void => {
-    if (!win.isDestroyed()) apply(deps.active() && !inside(deps.cursor(), win.getBounds()))
+    if (!win.isDestroyed()) apply(deps.active() && !inside(deps.cursor(), deps.bounds?.() ?? win.getBounds()))
   }
   // 50ms: a pointer that just entered the card must be able to press within a human reaction time.
   const timer = setInterval(tick, 50)

@@ -17,6 +17,21 @@ describe('Mini during foreground Computer Use', () => {
     expect(topRightPosition({ width: 320, height: 420 }, { x: 0, y: 25, width: 1440, height: 875 })).toEqual({ x: 1096, y: 49 })
     expect(topRightPosition({ width: 320, height: 420 }, { x: -1440, y: 0, width: 1440, height: 900 })).toEqual({ x: -344, y: 24 })
   })
+  it('keeps the backing outside the visible card click-through as the card moves', () => {
+    vi.useFakeTimers()
+    const win = { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 1440, height: 900 }), setIgnoreMouseEvents: vi.fn() }
+    let card = { x: 1096, y: 49, width: 320, height: 420 }
+    const stop = startMiniPassThrough(win, { active: () => true, cursor: () => ({ x: 900, y: 100 }), bounds: () => card })
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true)
+    card = { ...card, x: 840 }
+    vi.advanceTimersByTime(60)
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false)
+    card = { ...card, y: 101 }
+    vi.advanceTimersByTime(60)
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true)
+    stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it('passes clicks through except under the pointer and restores hit testing on stop', () => {
     vi.useFakeTimers()
     let active = true, cursor = { x: 900, y: 600 }
