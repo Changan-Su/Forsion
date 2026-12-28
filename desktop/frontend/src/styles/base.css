@@ -2523,6 +2523,10 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .composer-menu--portal .cm-sub.stacked { top: var(--cm-sub-top, 0px); bottom: auto; }
 .cm-sub .menu-item { white-space: nowrap; }
 .cm-sub .menu-item .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 任务卡药丸:列表顶上带来历的两行(名字 + 灰字「Tangu 选的 / 跟当前会话」),上面可有一句为什么换了模型 */
+.cm-sub .menu-item .cm-pin { display: flex; align-items: baseline; gap: 6px; }
+.cm-pin-note { flex: none; color: var(--text-faint, var(--text-muted)); }
+.cm-pin-hint { margin: 0 0 4px; border-top: 0; }
 
 /* ── 触屏按压反馈(2026-10-02 真机录屏打回:「点哪儿都有蓝色遮罩」)。
    蓝块 = Android WebView 缺省的点按高亮(一个直角矩形,不跟圆角,约 0.2s 淡出),整份样式从没关过它。

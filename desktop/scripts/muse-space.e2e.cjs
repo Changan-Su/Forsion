@@ -3,7 +3,7 @@
  *
  * 钉住:
  *  ① 助手消息里的 forsion-task 围栏渲染成卡片(标题/摘要/四个落点),围栏原文不进正文;track:true 的卡主按钮是「交给 Muse 追踪」;
- *  ② 「新会话执行」把任务书原样当首条消息发出(POST /agent/runs.message === prompt);
+ *  ② 「新会话」把任务书原样当首条消息发出(POST /agent/runs.message === prompt);
  *  ③ 「交给 Muse 追踪」写一条 muse 日程(repeat 1d / auto / name=标题)+ 一条 [feedback] 行;
  *  ④ Muse Space 可进:主视图列出 Library/Journal 文件并渲染内容,右栏待批清单能「批准并执行」(POST …/approve)。
  * 截图:/tmp/forsion-muse-taskcard.png(聊天)/ /tmp/forsion-muse-space.png(Space)。
@@ -155,10 +155,10 @@ async function main() {
       title: c.querySelector('.t2-taskcard-head b')?.textContent,
       tldr: c.querySelector('.t2-taskcard-tldr')?.textContent,
       tag: c.querySelector('.t2-taskcard-tag')?.textContent,
-      buttons: [...c.querySelectorAll('.t2-taskcard-choices .cr-row')].map((b, i) => ({ text: (b.querySelector('.cr-label')?.textContent || '').trim(), primary: i === 0 })), // 12-19 起是编号行,主次靠排第一
+      buttons: [...c.querySelectorAll('.t2-taskcard-choices .cr-row')].map((b) => ({ text: (b.querySelector('.cr-label')?.textContent || '').trim(), primary: b.classList.contains('is-primary') })),
     })))
-    check('卡一:标题/摘要/四个落点,主按钮=在此执行', probe[0]?.title === '修生图 slug 被当聊天模型' && probe[0]?.tldr?.includes('grok-imagine') && probe[0]?.buttons?.length === 4 && probe[0]?.buttons?.[0]?.primary && probe[0]?.buttons?.[0]?.text.includes('在此执行'), JSON.stringify(probe[0]))
-    check('卡二:track 标签 + 主按钮=交给 Muse 追踪', probe[1]?.tag === '追踪' && probe[1]?.buttons?.[0]?.primary && probe[1]?.buttons?.[0]?.text.includes('Muse'), JSON.stringify(probe[1]))
+    check('卡一:标题/摘要/三颗按钮,实心=开始', probe[0]?.title === '修生图 slug 被当聊天模型' && probe[0]?.tldr?.includes('grok-imagine') && JSON.stringify(probe[0]?.buttons) === JSON.stringify([{ text: '开始', primary: true }, { text: '在这里做', primary: false }, { text: '交给 Muse', primary: false }]), JSON.stringify(probe[0]))
+    check('卡二:track 标签 + 实心=交给 Muse', probe[1]?.tag === '追踪' && probe[1]?.buttons?.[0]?.primary && probe[1]?.buttons?.[0]?.text.includes('Muse'), JSON.stringify(probe[1]))
     if (!NEGATIVE_CONTROL) await win.locator('.t2-chat-view').first().screenshot({ path: SHOT_CHAT })
     if (NEGATIVE_CONTROL) {
       // 负对照只证一件事:围栏名不对就不该长出卡片。上面三条已经该红了;后面的落点步骤没有卡可点,直接结算。

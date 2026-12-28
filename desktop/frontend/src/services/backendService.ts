@@ -5,7 +5,7 @@ import type { TableUndoResult } from '../../../../tangu-agent/src/contracts/tabl
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, MessageMakeRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, MarketAutomationDraftResult, AutomationExportResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, MessageMakeRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ResolvedModelName, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, MarketAutomationDraftResult, AutomationExportResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -405,9 +405,10 @@ export const getBackgroundSessions = (t: EngineTarget, sessionId: string, kind?:
   ).then((r) => r.background)
 
 /** 任务卡「开个子会话」:在这个会话下开一个可见子会话,任务书当第一条消息(做完送回主会话)。 */
-/** model(11-08):子会话用的模型(id 或名字的一部分,引擎按模型目录认);不给 = 跟开它的会话一样。 */
-export const startChildSession = (t: EngineTarget, parentId: string, body: { title: string; message: string; agent?: string; model?: string }) =>
-  request<{ sessionId: string; runId: string; title: string }>(t, `/agent/sessions/${encodeURIComponent(parentId)}/children`, { method: 'POST', body: JSON.stringify(body) })
+/** model:子会话用的模型(id 或名字的一部分,引擎按模型目录认);不给 = 跟开它的会话一样。thinking_level 同理,老引擎不认。
+ *  回包的 model = 实际用的那个(老引擎不回)。 */
+export const startChildSession = (t: EngineTarget, parentId: string, body: { title: string; message: string; agent?: string; model?: string; thinking_level?: string }) =>
+  request<{ sessionId: string; runId: string; title: string; model?: string | null }>(t, `/agent/sessions/${encodeURIComponent(parentId)}/children`, { method: 'POST', body: JSON.stringify(body) })
 
 /** 子会话失败后父会话里那一行的「重试」:引擎以主会话的名义给它再发一轮(走 fromParent,做完照常回报)。11-23 起;旧引擎 404。 */
 export const retryChildSession = (t: EngineTarget, parentId: string, childId: string) =>
@@ -703,6 +704,10 @@ export const compactSession = (t: EngineTarget, sessionId: string, modelId?: str
 // 列表/默认模型与 run 的记账 app 对不上(见 tangu-agent routes/models.ts)。
 export const listModels = (t: EngineTarget, opts?: { timeoutMs?: number }) =>
   request<ModelsResponse>(t, `/agent/models?app_id=${encodeURIComponent(AGENT_APP_ID)}`, undefined, opts)
+
+/** 随手写的模型名(任务卡的 `model:`)→ 引擎认出的那个。老引擎不认 resolve 参数、照旧回整份目录 → null(没确认成,不等于没有)。 */
+export const resolveModelName = (t: EngineTarget, name: string): Promise<ResolvedModelName | null> =>
+  request<{ resolved?: ResolvedModelName }>(t, `/agent/models?app_id=${encodeURIComponent(AGENT_APP_ID)}&resolve=${encodeURIComponent(name)}`, undefined, { timeoutMs: 15_000 }).then((r) => r.resolved ?? null)
 
 /** 直连模型所属来源的额度 / 余额(输入框上下文环弹层);来源查不到时 quota 为 null。 */
 export const getModelQuota = (t: EngineTarget, modelId: string) =>
