@@ -18,12 +18,12 @@ const draftBase = (vaultRoot: string | null | undefined, path: string): string =
 const draftKey = (vaultRoot: string | null | undefined, path: string, slot?: string | null): string =>
   draftBase(vaultRoot, path) + (slot ? `\u0000${slot}` : '')
 
-/** 只在写入成功时交回基线和时间，供同一实例退出时连同正文一起核对。 */
-export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null): Pick<UnsavedDraft, 'base' | 'at'> | null {
+/** 只有写入成功才取得这份记录的归属。 */
+export function stashDraft(vaultRoot: string | null | undefined, path: string, text: string, baseText: string, slot?: string | null): UnsavedDraft | null {
   try {
-    const version = { base: textFingerprint(baseText), at: Date.now() }
-    localStorage.setItem(draftKey(vaultRoot, path, slot), JSON.stringify({ text, ...version }))
-    return version
+    const draft = { text, base: textFingerprint(baseText), at: Date.now() }
+    localStorage.setItem(draftKey(vaultRoot, path, slot), JSON.stringify(draft))
+    return draft
   } catch { return null }
 }
 
@@ -98,14 +98,16 @@ function readDraftAt(vaultRoot: string | null | undefined, path: string, slot: s
   }
 }
 
-/** 传正文时按正文清理兼容键。传完整记录时只删本槽中完全相同的那份，不碰旧路径下的同文草稿。 */
-export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string | UnsavedDraft, slot?: string | null): void {
+/** 完整记录只核对本槽。确认已删除或已替换才返回 true，失败时调用方保留原记录供下次核对。 */
+export function clearDraft(vaultRoot: string | null | undefined, path: string, onlyIfText?: string | UnsavedDraft, slot?: string | null): boolean {
   try {
     if (typeof onlyIfText === 'object') {
       const key = draftKey(vaultRoot, path, slot)
       const raw = localStorage.getItem(key)
-      if (raw != null && matchesDraft(raw, onlyIfText)) localStorage.removeItem(key)
-      return
+      if (raw == null) return true
+      if (!matchesDraft(raw, onlyIfText)) return parseDraft(raw, slot ?? null) != null
+      localStorage.removeItem(key)
+      return true
     }
     // 老版本 Windows 那种写法的键也删:readDraft 读到时挪不动(配额满)就还在那里。
     for (const p of [path, legacyWinRel(path, vaultRoot)]) {
@@ -117,7 +119,8 @@ export function clearDraft(vaultRoot: string | null | undefined, path: string, o
       }
       localStorage.removeItem(key)
     }
-  } catch { /* 同 stashDraft */ }
+    return true
+  } catch { return false }
 }
 
 /** Copy matching paths and slots, preserving the source as a recovery copy. */

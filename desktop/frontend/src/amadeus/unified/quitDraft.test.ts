@@ -6,13 +6,15 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import * as drafts from './draftStorage'
 import { routeNote } from './router'
+import { TYPING_DRAFT_MS } from './typingDraft'
 
 const disk = 'Draft\n'
 const latest = 'Draft LASTEDIT\n'
 const path = 'Work.md'
 const vault = 'Notes'
+const key = 'amadeus.unsavedDraft:' + vault + ':' + path
 const write = vi.fn()
-const read = vi.fn<(path: string) => Promise<string>>()
+const read = vi.fn<(path: string) => Promise<string | null>>()
 const rename = vi.fn<(path: string, next: string) => Promise<string>>()
 vi.mock('../api', () => ({ amadeus: {
   get writeTextFile() { return write },
@@ -42,6 +44,8 @@ const { registerQuitSave, saveOpenMdEditors } = await import('../../views/openMd
 const { reloadWindow } = await import('../../reloadWindow')
 let host: HTMLElement
 let root: Root
+const peers: Root[] = []
+const checks: (() => () => void)[] = []
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -59,43 +63,60 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks()
-  await act(async () => { root.unmount() })
+  checks.length = 0
+  await act(async () => {
+    for (const peer of peers.splice(0)) peer.unmount()
+    root.unmount()
+  })
   host.remove()
   localStorage.clear()
   vi.useRealTimers()
 })
 
-async function mount(readOnly = false, raw = disk) {
-  const route = routeNote(path, raw, true, '2026-01-01T00:00:00.000Z')
+async function ask() {
+  const verify = checks.map(snapshot => snapshot())
+  const writes = write.mock.calls.length
+  const all = vi.spyOn(lifecycle, 'flushUnifiedScopes').mockClear()
+  await quit()
+  expect(all).not.toHaveBeenCalled()
+  expect(write).toHaveBeenCalledTimes(writes)
+  for (const check of verify) check()
+}
+
+async function mount(readOnly = false, raw = disk, scope?: string | null, note = path) {
+  const route = routeNote(note, raw, true, '2026-01-01T00:00:00.000Z')
   if (route.editor !== 'unified') throw Error('Expected a unified note')
   read.mockResolvedValue(raw)
   const registered = vi.spyOn(lifecycle, 'registerUnifiedPipe')
   const probe = {} as { view(): EditorView; scheduleState(): { pending: boolean; lastSaved: string } }
+  const target = scope === undefined ? root : createRoot(host.appendChild(document.createElement('div')))
+  if (target !== root) peers.push(target)
   await act(async () => {
-    root.render(createElement(UnifiedPage, { path, initial: route.initial, diskRaw: route.diskRaw, compact: true, readOnly, probe }))
+    const page = createElement(UnifiedPage, { path: note, initial: route.initial, diskRaw: route.diskRaw, compact: true, readOnly, probe })
+    target.render(scope ? createElement(pageStore.PageScopeCtx.Provider, { value: scope }, page) : page)
   })
   const handle = registered.mock.calls.at(-1)![0]
   const pipe = handle.owner as { timer: unknown; chain: Promise<void>; retryTimer: unknown; retryN: number; failed: boolean; moveHandoff?: unknown }
   const flush = vi.spyOn(handle, 'flush')
   const view = probe.view()
   const original = view.state.doc
-  const edit = () => act(async () => { view.dispatch(view.state.tr.insertText(' LASTEDIT', view.state.doc.content.size - 1)) })
+  const edit = (text = ' LASTEDIT') => act(async () => { view.dispatch(view.state.tr.insertText(text, view.state.doc.content.size - 1)) })
   const undo = () => act(async () => { view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, original.content)) })
-  const ask = async () => {
+  checks.push(() => {
     const chain = pipe.chain
+    const enqueue = vi.spyOn(chain, 'then').mockClear()
     const timer = pipe.timer
     const state = probe.scheduleState()
-    const writes = write.mock.calls.length
-    const all = vi.spyOn(lifecycle, 'flushUnifiedScopes')
-    await quit()
-    expect(all).not.toHaveBeenCalled()
-    expect(flush).not.toHaveBeenCalled()
-    expect(write).toHaveBeenCalledTimes(writes)
-    expect(probe.scheduleState()).toEqual(state)
-    expect(pipe.timer).toBe(timer)
-    // writeNow 即使没发出文件写入，也会把任务排到串行链尾。
-    expect(pipe.chain).toBe(chain)
-  }
+    flush.mockClear()
+    return () => {
+      expect(flush).not.toHaveBeenCalled()
+      expect(probe.scheduleState()).toEqual(state)
+      expect(pipe.timer).toBe(timer)
+      // writeNow 即使没发出文件写入，也会把任务排到串行链尾。
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(pipe.chain).toBe(chain)
+    }
+  })
   return { probe, pipe, ask, edit, undo }
 }
 
@@ -148,16 +169,41 @@ it.each([
   const snapshot = drafts.readDraft(vault, path)
   expect(snapshot?.text).toBe(latest)
   await act(async () => { finish(raw) })
-  expect(probe.scheduleState()).toEqual({ pending: false, lastSaved: raw })
+  expect(probe.view().state.doc.textContent).toBe(latest.trimEnd())
   expect(drafts.readDraft(vault, path)).toEqual(keep ? snapshot : null)
   expect(write).not.toHaveBeenCalled()
+  if (keep) {
+    await edit(' NEXT')
+    await ask()
+    const next = 'Draft LASTEDIT NEXT\n'
+    expect(drafts.readDraft(vault, path)).toMatchObject({ text: next, base: textFingerprint(disk) })
+    expect(write).not.toHaveBeenCalled()
+    // 取消退出后，正常保存必须仍以原盘面为基线，拒写时先保全外部版本。
+    write.mockResolvedValueOnce({ ok: false, current: raw })
+    read.mockResolvedValueOnce(null)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    expect(write.mock.calls).toEqual([
+      [path, next, { base: textFingerprint(disk) }],
+      [expect.any(String), raw, { create: true }],
+      [path, next, { base: textFingerprint(raw) }],
+    ])
+    expect(write.mock.calls[1][0]).not.toBe(path)
+    expect(drafts.readDraft(vault, path)).toBeNull()
+  } else {
+    expect(probe.scheduleState()).toEqual({ pending: false, lastSaved: latest })
+    await ask()
+    expect(drafts.readDraft(vault, path)).toBeNull()
+    expect(write).not.toHaveBeenCalled()
+  }
 })
 
-it('标题改名尚未返回时不往原路径存，改名失败后还能正常存', async () => {
-  let fail!: () => void
-  rename.mockReturnValueOnce(new Promise<string>((_, reject) => { fail = () => reject(Error('Name taken')) }))
+async function startRename() {
+  let fail!: () => void, finish!: () => void
+  rename.mockReturnValueOnce(new Promise<string>((resolve, reject) => {
+    fail = () => reject(Error('Name taken'))
+    finish = () => resolve('Moved.md')
+  }))
   vi.spyOn(pageStore, 'flushAllScopes').mockResolvedValue()
-  const { edit, ask } = await mount()
   const title = host.querySelector<HTMLTextAreaElement>('.amx-title-input')!
   await act(async () => {
     title.focus()
@@ -166,6 +212,12 @@ it('标题改名尚未返回时不往原路径存，改名失败后还能正常�
   })
   await act(async () => { title.blur() })
   expect(rename).toHaveBeenCalledExactlyOnceWith(path, 'Moved')
+  return { fail, finish }
+}
+
+it('标题改名尚未返回时不往原路径存，改名失败后还能正常存', async () => {
+  const { edit, ask } = await mount()
+  const { fail } = await startRename()
   await edit()
   const stash = vi.spyOn(drafts, 'stashDraft')
   await ask()
@@ -174,6 +226,51 @@ it('标题改名尚未返回时不往原路径存，改名失败后还能正常�
   await ask()
   expect(drafts.readDraft(vault, path)?.text).toBe(latest)
   expect(write).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('同篇标题改名期间所有标签都跳过旧路径，失败后恢复处理，撤回为 %s', async revert => {
+  const first = await mount()
+  const second = await mount(false, disk, 'second')
+  const other = await mount(false, disk, 'other', 'Other.md')
+  if (revert) {
+    await second.edit()
+    await ask()
+    expect(drafts.readDraft(vault, path, 'second')?.text).toBe(latest)
+  }
+  const { fail } = await startRename()
+  await first.edit()
+  await (revert ? second.undo() : second.edit())
+  await other.edit()
+  const stash = vi.spyOn(drafts, 'stashDraft')
+  const clear = vi.spyOn(drafts, 'clearDraft')
+  await ask()
+  expect(stash.mock.calls.map(c => c[1])).toEqual(['Other.md'])
+  expect(clear).not.toHaveBeenCalled()
+  expect(drafts.readDraft(vault, path, 'second')?.text).toBe(revert ? latest : undefined)
+  await act(async () => { fail() })
+  await ask()
+  expect(drafts.readDraft(vault, path)?.text).toBe(latest)
+  expect(drafts.readDraft(vault, path, 'second')?.text).toBe(revert ? undefined : latest)
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('改名已返回但新路径补写尚未完成，其他标签仍不能向旧路径存稿', async () => {
+  const first = await mount()
+  const second = await mount(false, disk, 'second')
+  const { finish } = await startRename()
+  await first.edit()
+  await second.edit()
+  let written!: () => void
+  write.mockReturnValueOnce(new Promise<void>(resolve => { written = resolve }))
+  await act(async () => { finish() })
+  expect(write).toHaveBeenCalledExactlyOnceWith('Moved.md', latest, { base: textFingerprint(disk) })
+  const stash = vi.spyOn(drafts, 'stashDraft')
+  try {
+    await ask()
+    expect(stash).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { written() })
+  }
 })
 
 it('写失败后撤回，退出只清本实例的草稿，取消退出仍保留失败提示和重试计时', async () => {
@@ -236,7 +333,7 @@ it('取消退出后继续输入，下次退出能更新自己的草稿，撤回�
   await ask()
   await edit()
   await ask()
-  const raw = localStorage.getItem('amadeus.unsavedDraft:' + vault + ':' + path)
+  const raw = localStorage.getItem(key)
   expect(JSON.parse(raw!)).toEqual({ text: 'Draft LASTEDIT LASTEDIT\n', base: textFingerprint(disk), at: expect.any(Number) })
   await undo()
   await ask()
@@ -247,7 +344,6 @@ it('取消退出后继续输入，下次退出能更新自己的草稿，撤回�
 it.each(['occupied', 'unreadable', 'malformed'])('草稿格 %s 时不盖也不删', async state => {
   const { edit, ask } = await mount()
   await edit()
-  const key = 'amadeus.unsavedDraft:' + vault + ':' + path
   drafts.stashDraft(vault, path, 'Other', disk)
   if (state === 'malformed') localStorage.setItem(key, '{')
   const original = localStorage.getItem(key)
@@ -284,6 +380,96 @@ it.each([
   expect(set).not.toHaveBeenCalled()
   expect(remove).not.toHaveBeenCalled()
   expect(drafts.readDraft(vault, path)).toEqual(theirs)
+  expect(write).not.toHaveBeenCalled()
+})
+
+it.each([
+  { change: '基线', tick: false },
+  { change: '时间', tick: false },
+  { change: '基线', tick: true },
+  { change: '时间', tick: true },
+])('取消退出后另一实例替换了同文草稿的$change，定时存稿 $tick 和正常保存都保留原字节', async ({ change, tick }) => {
+  const { edit } = await mount()
+  await edit()
+  await ask()
+  expect(drafts.readDraft(vault, path)?.text).toBe(latest)
+  if (change === '时间') vi.setSystemTime(Date.now() + 1)
+  drafts.stashDraft(vault, path, latest, change === '基线' ? 'External\n' : disk)
+  const theirs = localStorage.getItem(key)
+  const get = vi.spyOn(localStorage, 'getItem')
+  const set = vi.spyOn(localStorage, 'setItem')
+  const remove = vi.spyOn(localStorage, 'removeItem')
+  await edit(' NEXT')
+  if (tick) {
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    // 连续输入使草稿节拍早于正常保存到达。
+    for (let elapsed = 0; elapsed < TYPING_DRAFT_MS; elapsed += 100) {
+      await edit('x')
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    }
+    expect(get).toHaveBeenCalledWith(key)
+    expect(write).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(theirs)
+  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+  const text = 'Draft LASTEDIT NEXT' + (tick ? 'x'.repeat(TYPING_DRAFT_MS / 100) : '') + '\n'
+  expect(write).toHaveBeenCalledExactlyOnceWith(path, text, { base: textFingerprint(disk) })
+  expect(set.mock.calls.filter(([k]) => k === key)).toHaveLength(0)
+  expect(remove).not.toHaveBeenCalledWith(key)
+  expect(localStorage.getItem(key)).toBe(theirs)
+})
+
+it.each([
+  { method: 'getItem', replace: false },
+  { method: 'removeItem', replace: false },
+  { method: 'getItem', replace: true },
+  { method: 'removeItem', replace: true },
+] as const)('撤回清稿时 $method 失败，下次退出重新核对归属，期间换稿为 $replace', async ({ method, replace }) => {
+  const { edit, undo } = await mount()
+  await edit()
+  await ask()
+  const saved = localStorage.getItem(key)
+  expect(saved).not.toBeNull()
+  await undo()
+  const failed = vi.spyOn(localStorage, method).mockImplementationOnce(() => { throw Error('Storage unavailable') })
+  await ask()
+  expect(failed).toHaveBeenCalledWith(key)
+  failed.mockRestore()
+  expect(localStorage.getItem(key)).toBe(saved)
+  if (replace) drafts.stashDraft(vault, path, latest, 'External\n')
+  const previous = localStorage.getItem(key)
+  await edit(' NEXT')
+  await ask()
+  if (replace) expect(localStorage.getItem(key)).toBe(previous)
+  else expect(drafts.readDraft(vault, path)?.text).toBe('Draft NEXT\n')
+  expect(write).not.toHaveBeenCalled()
+})
+
+it.each(['getItem', 'removeItem'] as const)('正常保存后清稿遇到 %s 失败，继续编辑仍可更新本实例草稿', async method => {
+  const { edit } = await mount()
+  await edit()
+  await ask()
+  const saved = localStorage.getItem(key)
+  const failed = vi.spyOn(localStorage, method).mockImplementationOnce(() => { throw Error('Storage unavailable') })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+  expect(failed).toHaveBeenCalledWith(key)
+  failed.mockRestore()
+  expect(write).toHaveBeenCalledExactlyOnceWith(path, latest, { base: textFingerprint(disk) })
+  expect(localStorage.getItem(key)).toBe(saved)
+  await edit(' NEXT')
+  await ask()
+  expect(drafts.readDraft(vault, path)).toMatchObject({ text: 'Draft LASTEDIT NEXT\n', base: textFingerprint(latest) })
+})
+
+it('同窗两个实例顺序访问同一空格，第二个读到首份草稿后跳过并回执', async () => {
+  const first = await mount()
+  const second = await mount(false, disk, null)
+  await first.edit()
+  await second.edit(' OTHER')
+  const set = vi.spyOn(localStorage, 'setItem')
+  await ask()
+  expect(set.mock.calls.filter(([k]) => k === key)).toHaveLength(1)
+  expect(drafts.readDraft(vault, path)?.text).toBe(latest)
   expect(write).not.toHaveBeenCalled()
 })
 
@@ -350,7 +536,7 @@ it('同窗一个实例抛错，另一个仍存一次并回执，其他参与者�
     const { edit } = await mount()
     await edit()
     const stash = vi.spyOn(drafts, 'stashDraft')
-    await expect(quit()).resolves.toBeUndefined()
+    await expect(ask()).resolves.toBeUndefined()
     expect(fail).toHaveBeenCalledTimes(1)
     expect(save).toHaveBeenCalledTimes(3)
     expect(stash).toHaveBeenCalledTimes(1)

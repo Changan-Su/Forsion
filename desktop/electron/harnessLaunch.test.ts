@@ -25,15 +25,58 @@ describe('Electron 台架启动入口', () => {
     const code = source.slice(source.indexOf('const files ='), source.indexOf('function fixture('))
     const plan = (...args: string[]) => runInNewContext(code + '\nplan()', {
       parseArgs: (options: ParseArgsConfig) => parseArgs({ ...options, args }),
-    }) as { trials: { mode: string; delay: number; untouched?: boolean }[]; jobs: number }
+    }) as { trials: { mode: string; delay: number; untouched?: boolean; race?: boolean }[]; jobs: number }
     const { trials, jobs } = plan('--kind=note')
     expect(jobs).toBe(1)
-    expect(trials.map(t => [t.mode, t.untouched ? 'untouched' : t.delay])).toEqual([
-      ['exit', 0], ['exit', 300], ['exit', 1500], ['quit', 0], ['close', 0], ['reload', 0], ['exit', 'untouched'],
+    expect(trials.map(t => [t.mode, t.race ? 'race' : t.untouched ? 'untouched' : t.delay])).toEqual([
+      ['exit', 0], ['exit', 300], ['exit', 1500], ['quit', 0], ['close', 0], ['reload', 0], ['exit', 'untouched'], ['exit', 'race'],
     ])
+    expect(plan('--kind=note', '--case=race').trials).toHaveLength(1)
+    expect(plan('--kind=note', '--case=edit').trials).toHaveLength(6)
+    expect(plan('--kind=board,db').trials).toHaveLength(10)
     expect(() => plan('--kind=note', '--mode=exit', '--delay=0,1000')).toThrow(/--delay/)
     expect(plan('--kind=note', '--mode=reload', '--delay=1000').trials).toHaveLength(1)
     expect(plan('--kind=board', '--mode=exit', '--case=edit', '--delay=100').trials).toHaveLength(1)
+  })
+
+  it('笔记立即 quit 也要核对文件原字节，重开并恢复，关窗和重载仍核对已保存正文', async () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    const start = source.indexOf("    if (kind === 'note') {", source.indexOf('async function trial('))
+    const code = source.slice(start, source.indexOf("\n    if (mode === 'exit' || mode === 'quit')", start))
+    const launch = vi.fn(async () => 'window')
+    const checkReopenedNote = vi.fn()
+    const verify = (mode: string, text: string, delay = 0) => runInNewContext(`(async () => { ${code} })()`, {
+      kind: 'note', mode, delay, untouched: false, file: 'Work.md', noteText: 'Draft', noteLatest: 'Draft LASTEDIT',
+      fs: { readFileSync: () => Buffer.from(text + '\n') }, Buffer, assert: require('node:assert/strict'), launch, checkReopenedNote,
+    })
+    await verify('quit', 'Draft')
+    expect(launch).toHaveBeenCalledExactlyOnceWith(true)
+    expect(checkReopenedNote).toHaveBeenCalledExactlyOnceWith('window', 'Draft', true)
+    await expect(verify('quit', 'Draft LASTEDIT')).rejects.toThrow(/文件内容/)
+    for (const mode of ['close', 'reload', 'quit']) {
+      await verify(mode, 'Draft LASTEDIT', mode === 'quit' ? 1500 : 0)
+      await expect(verify(mode, 'Draft', mode === 'quit' ? 1500 : 0)).rejects.toThrow(/文件内容/)
+    }
+    expect(launch).toHaveBeenCalledOnce()
+  })
+
+  it('双窗记录必须同键、各问答一次，拒绝后写覆盖和提前回执', () => {
+    const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
+    const code = source.slice(source.indexOf('function checkNoteRace('), source.indexOf('async function withTimeout('))
+    const check = runInNewContext(code + '\n(json, editors) => checkNoteRace(JSON.parse(json), editors)', {
+      assert: require('node:assert/strict'), console: { log: vi.fn() },
+    })
+    const editors = [{ id: 1, text: 'First' }, { id: 2, text: 'Second' }]
+    const key = 'Notes'
+    const raw = JSON.stringify({ text: 'First', base: 'base', at: 1 })
+    const verify = (second: unknown[][]) => check(JSON.stringify({
+      asks: [[1, 'request'], [2, 'request']], replies: [[1, 'request'], [2, 'request']], beforeUnload: [],
+      trace: [[1, 'ask'], [2, 'ask'], [1, 'getItem', key, null], [1, 'setItem', key, raw], [1, 'reply'], ...second],
+    }), editors)
+    expect(verify([[2, 'getItem', key, raw], [2, 'reply']])).toEqual({ key, raw })
+    expect(() => verify([[2, 'getItem', key, null], [2, 'setItem', key, '{"text":"Second"}'], [2, 'reply']])).toThrow(/只能写入/)
+    expect(() => verify([[2, 'getItem', 'Other', null], [2, 'reply']])).toThrow(/不同的草稿键/)
+    expect(() => verify([[2, 'reply'], [2, 'getItem', key, raw]])).toThrow()
   })
 
   it('scripts/ 里除入口外没有直接用 playwright 的 _electron', () => {

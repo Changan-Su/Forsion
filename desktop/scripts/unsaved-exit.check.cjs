@@ -2,8 +2,9 @@
  * 真 Electron，每例独立库。主窗编辑普通笔记，独立窗画白板、写笔记本图片页或改一格多维表。
  * 编辑后 exit 和 quit 都要求目标窗口一问一答。exit 用 app.exit 模拟托管引擎退出，跳过卸载事件。
  * quit 不启动内置引擎，要求目标窗口触发 beforeunload，应用触发 will-quit。
- * close 只关独立窗（笔记也在独立窗打开），reload 由主进程重载目标窗口。和 quit 一样，离开后读盘核对最后内容。
- * note 的 exit 等进程结束后先验文件，再用同一用户数据目录重开。0、300ms 要求文件不变，点恢复后正文与退出前一致。
+ * close 只关独立窗（笔记也在独立窗打开），reload 由主进程重载目标窗口。两者离开后读盘核对最后内容。
+ * note 的 exit 和 0ms quit 等进程结束后先验文件，再用同一用户数据目录重开。0、300ms exit 和 0ms quit 要求文件不变，点恢复后正文与退出前一致。
+ * 其余 quit 用例核对文件已保存。note 的双窗用例用两个独立窗同时退出，核对同一草稿格的读写、回执顺序和重开后留存的记录。
  * 未编辑对照要求文件字节不变，1500ms 要求文件已保存，两者重开都不提示。笔记和上下滚动的画布即使没改也会被问一次。
  * 干净的白板和表格问询 0 次，未编辑对照从启动稳定后取基线。
  * 不覆盖崩溃、强杀、远端并发写或真实引擎停机。
@@ -12,7 +13,7 @@
  * node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="白板、笔记本和多维表退出保存" --eta=1.5 -- npm run check:unsaved-exit
  * 选子集可在命令后加 -- --kind=board,db,strip --mode=exit,close --delay=0,300 --repeat=2 --jobs=4
  * 只验笔记加 -- --kind=note。默认串行，避免其他窗口抢焦点触发失焦保存。笔记编辑后 exit 只接受 0、300、1500ms，默认全跑。其余模式默认跑 0ms。
- * --case=edit 或 --case=untouched 只测其中一类。未编辑对照只随 exit 跑,不按延时重复。
+ * --case=edit 或 --case=untouched 只测其中一类。--kind=note --case=race 只测双窗。未编辑和双窗只随 exit 跑，不按延时重复。
  * 白板、笔记本和多维表的 exit 和 quit 要在防抖期内测，自动保存后问询次数会变。
  */
 const assert = require('node:assert/strict')
@@ -53,7 +54,7 @@ function plan() {
   const { values } = parseArgs({ options: {
     kind: { type: 'string', default: 'strip,board,db' },
     mode: { type: 'string', default: 'exit,quit,close,reload' },
-    case: { type: 'string', default: 'edit,untouched' },
+    case: { type: 'string', default: 'edit,untouched,race' },
     delay: { type: 'string' },
     repeat: { type: 'string', default: '1' },
     jobs: { type: 'string' },
@@ -68,7 +69,7 @@ function plan() {
   }
   const kinds = select('kind', Object.keys(files))
   const modes = select('mode', ['exit', 'quit', 'close', 'reload'])
-  const cases = select('case', ['edit', 'untouched'])
+  const cases = select('case', ['edit', 'untouched', 'race'])
   const delays = (values.delay ?? '0').split(',').map(s => number(s, 0))
   const repeat = number(values.repeat, 1)
   const trials = []
@@ -86,9 +87,12 @@ function plan() {
       if (cases.includes('untouched') && modes.includes('exit')) {
         trials.push({ kind, mode: 'exit', untouched: true, delay: 0, run })
       }
+      if (kind === 'note' && cases.includes('race') && modes.includes('exit')) {
+        trials.push({ kind, mode: 'exit', race: true, delay: 0, run })
+      }
     }
   }
-  if (!trials.length) throw new Error('未编辑对照需要 --mode=exit')
+  if (!trials.length) throw new Error('未编辑对照需要 --mode=exit，双窗需要 --kind=note --mode=exit')
   return { trials, jobs: number(values.jobs ?? (kinds.includes('note') ? '1' : '4'), 1) }
 }
 
@@ -139,13 +143,15 @@ async function openDetached(app, main, kind) {
 async function watchExit(app, log, mode, note) {
   await app.evaluate(({ app: a, BrowserWindow, ipcMain }, { file, mode, note }) => {
     const fs = process.getBuiltinModule('fs')
-    const events = { asks: [], replies: [], beforeUnload: [], willQuit: false }
+    const events = { asks: [], replies: [], beforeUnload: [], willQuit: false, trace: [] }
     const record = () => fs.writeFileSync(file, JSON.stringify(events))
     record()
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents
       if (mode === 'quit' || note) {
         wc.on('console-message', ({ message }) => {
+          const prefix = 'unsaved-exit:draft:'
+          if (message.startsWith(prefix)) events.trace.push([wc.id, ...JSON.parse(message.slice(prefix.length))])
           if (message !== 'unsaved-exit:beforeunload') return
           events.beforeUnload.push(wc.id)
           record()
@@ -154,6 +160,7 @@ async function watchExit(app, log, mode, note) {
       const send = wc.send.bind(wc)
       wc.send = (channel, ...args) => {
         if (channel === 'wsfile:quit-save') {
+          events.trace.push([wc.id, 'ask'])
           events.asks.push([wc.id, args[0]?.requestId])
           record()
         }
@@ -161,6 +168,7 @@ async function watchExit(app, log, mode, note) {
       }
     }
     ipcMain.on('wsfile:quit-saved', (event, requestId) => {
+      events.trace.push([event.sender.id, 'reply'])
       events.replies.push([event.sender.id, requestId])
       record()
     })
@@ -284,6 +292,62 @@ async function checkReopenedNote(win, expected, recover) {
   assert.equal(await editor.textContent(), noteLatest, '恢复后的正文和退出前不同')
 }
 
+async function prepareNoteRace(app, windows) {
+  await Promise.all(windows.map(win => prepare(win, 'note', true)))
+  return Promise.all(windows.map(async (win, i) => {
+    const id = await (await app.browserWindow(win)).evaluate(w => w.webContents.id)
+    const input = i ? ' SECOND' : ' FIRST'
+    const editor = win.locator(noteBody)
+    await editor.evaluate((node, { input, file }) => {
+      for (const method of ['getItem', 'setItem', 'removeItem']) {
+        const original = Storage.prototype[method]
+        Storage.prototype[method] = function (key, ...args) {
+          const result = original.call(this, key, ...args)
+          if (this === localStorage && key.startsWith('amadeus.unsavedDraft:') && key.split('\0')[0].endsWith(':' + file)) {
+            console.info('unsaved-exit:draft:' + JSON.stringify([method, key, method === 'getItem' ? result : args[0]]))
+          }
+          return result
+        }
+      }
+      window.addEventListener('beforeunload', () => console.info('unsaved-exit:beforeunload'), { once: true })
+      // 让两个编辑器各自接收正文变化。切换窗口焦点会提前触发失焦保存。
+      const paragraph = node.querySelector('p')
+      paragraph.firstChild.appendData(input)
+      paragraph.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: input }))
+    }, { input, file: files.note })
+    assert.equal(await editor.textContent(), noteText + input)
+    return { id, text: noteText + input + '\n' }
+  }))
+}
+
+function checkNoteRace({ asks, replies, trace, beforeUnload }, editors) {
+  console.log('note exit', trace.map(([id, op, , raw]) => id + '/' + op + (op === 'getItem' ? raw == null ? '(空)' : '(占用)' : '')).join(' → '))
+  const reads = trace.filter(([, op]) => op === 'getItem')
+  const writes = trace.filter(([, op]) => op === 'setItem')
+  assert.equal(asks.length, 2)
+  assert.equal(replies.length, 2)
+  assert.ok(asks[0][1] && asks[0][1] === asks[1][1])
+  assert.equal(reads.length, 2, '两个窗口都应读取草稿')
+  const key = reads[0][2]
+  assert.ok(key && reads[1][2] === key, '两个窗口使用了不同的草稿键')
+  assert.equal(writes.length, 1, '同一空格只能写入一份草稿')
+  const [writer, , writtenKey, raw] = writes[0]
+  assert.equal(writtenKey, key)
+  for (const { id, text } of editors) {
+    assert.ok(!beforeUnload.includes(id))
+    assert.ok(asks.some(([sender]) => sender === id))
+    assert.ok(replies.some(([sender, request]) => sender === id && request === asks[0][1]))
+    const ops = trace.filter(([sender]) => sender === id).map(([, op]) => op)
+    assert.deepEqual(ops, id === writer ? ['ask', 'getItem', 'setItem', 'reply'] : ['ask', 'getItem', 'reply'])
+    const read = reads.find(([sender]) => sender === id)[3]
+    if (id === writer) {
+      assert.equal(read, null)
+      assert.equal(JSON.parse(raw).text, text)
+    } else if (read != null) assert.equal(read, raw)
+  }
+  return { key, raw }
+}
+
 async function withTimeout(work, ms, label) {
   let timer
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}超时`)), ms) })
@@ -313,13 +377,13 @@ function checkFiles(file, pages, kind, baseline) {
   }
 }
 
-async function trial({ kind, mode, delay, untouched }) {
+async function trial({ kind, mode, delay, untouched, race }) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-exit-'))
   let app, child, exited
   try {
     const { file, pages, userData } = fixture(temp, kind)
     const log = path.join(temp, 'quit.json')
-    const mainNote = kind === 'note' && mode !== 'close'
+    const mainNote = kind === 'note' && mode !== 'close' && !race
     const launch = async (reopen = false) => {
       app = await electron.launch({
         args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK, ...(mainNote ? [file] : [])], cwd: DESK,
@@ -337,9 +401,11 @@ async function trial({ kind, mode, delay, untouched }) {
     }
     const main = await launch()
     const win = mainNote ? main : await openDetached(app, main, kind)
+    const peer = race && await openDetached(app, main, kind)
     const target = await (await app.browserWindow(win)).evaluate(w => ({ id: w.id, sender: w.webContents.id }))
-    if (mode === 'exit' || mode === 'quit') await watchExit(app, log, mode, mainNote)
-    await prepare(win, kind, untouched, pages[0] ?? file)
+    if (mode === 'exit' || mode === 'quit') await watchExit(app, log, mode, mainNote || race)
+    const editors = race && await prepareNoteRace(app, [win, peer])
+    if (!race) await prepare(win, kind, untouched, pages[0] ?? file)
     if (mode === 'quit' || (mainNote && mode === 'exit')) {
       await win.evaluate(() => {
         window.addEventListener('beforeunload', event => {
@@ -366,11 +432,18 @@ async function trial({ kind, mode, delay, untouched }) {
       ])
       await sleep(3500) // 主进程仍在运行,等它处理关窗时已经发出的写入。
     }
+    if (race) {
+      const { key, raw } = checkNoteRace(JSON.parse(fs.readFileSync(log, 'utf8')), editors)
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(noteText + '\n'), '双窗退出时笔记文件变了')
+      const reopened = await launch(true)
+      assert.equal(await reopened.evaluate(k => localStorage.getItem(k), key), raw, '重开后首份草稿未保留')
+      return
+    }
     if (kind === 'note') {
-      const recover = mode === 'exit' && !untouched && (delay === 0 || delay === 300)
+      const recover = !untouched && ((mode === 'exit' && (delay === 0 || delay === 300)) || (mode === 'quit' && delay === 0))
       const expected = untouched || recover ? noteText : noteLatest
       assert.deepEqual(fs.readFileSync(file), Buffer.from(expected + '\n'), '离开后笔记文件内容不符')
-      if (mode === 'exit') await checkReopenedNote(await launch(true), expected, recover)
+      if (mode === 'exit' || recover) await checkReopenedNote(await launch(true), expected, recover)
     }
     if (mode === 'exit' || mode === 'quit') {
       const { asks, replies, beforeUnload, willQuit } = JSON.parse(fs.readFileSync(log, 'utf8'))
@@ -412,7 +485,7 @@ async function main() {
   let failures = 0
   async function worker() {
     for (const item of queue) {
-      const label = `${item.kind} ${item.mode} ${item.untouched ? 'untouched' : item.delay + 'ms'} #${item.run}`
+      const label = `${item.kind} ${item.mode} ${item.race ? 'race' : item.untouched ? 'untouched' : item.delay + 'ms'} #${item.run}`
       try {
         await trial(item)
         console.log('PASS', label)

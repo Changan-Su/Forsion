@@ -165,7 +165,7 @@ function mountPage(disk: string, slot: string | null = null) {
   const editor = { body: disk }
   const pipe = {
     readOnly: false, retired: false, dead: false, writing: 0, fm: '', body: disk, lastSaved: disk,
-    stashed: null as string | null, slot, failed: false, retryTimer: null as unknown, retryN: 0, pending: false,
+    stashed: null as UnsavedDraft | null, slot, failed: false, retryTimer: null as unknown, retryN: 0, pending: false,
   }
   const setSaveFailed = vi.fn()
   const focus = { value: true }
@@ -245,7 +245,7 @@ describe('typing drafts wired into the unified page', () => {
     h.editor.body = DISK + 'more'
     h.typingStash()
     expect(h.pipe.pending).toBe(false)
-    expect(h.pipe.stashed).toBe(DISK + 'more')
+    expect(h.pipe.stashed?.text).toBe(DISK + 'more')
   })
 
   it('read-only / retired instances never store a draft', () => {
@@ -273,7 +273,7 @@ describe('typing drafts never overwrite a draft this instance did not store', ()
     a.editor.body = DISK + 'A1A2A3'
     a.typingStash()
     expect(readDraft(VAULT, PATH)?.text).toBe(DISK + 'B newer')
-    expect(a.pipe.stashed).toBe(DISK + 'A1A2')
+    expect(a.pipe.stashed?.text).toBe(DISK + 'A1A2')
     // 那个窗口写盘成功、收掉了自己的草稿:格子空了,节拍照常接手
     clearDraft(VAULT, PATH, DISK + 'B newer')
     a.typingStash()
