@@ -2,6 +2,7 @@
 
 ## Unreleased (2026-12-27)
 
+- **See what the agent is doing** — While the agent works, the live line no longer jumps back to “Edited N files · Ran N commands” after every step. What the current step is for stays up longer, and quick reads and writes no longer push it off. The totals are back once it finishes, and you can open the line to see every step.
 - **See how long a video has been filming** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
 - **A database file that can’t be read is no longer overwritten** — If the file can’t be read for a moment just before saving, Forsion no longer writes over it. Your edits are kept and retried, then saved together with changes made elsewhere once the file can be read. If they still aren’t saved after 3 seconds, a notice above the table says so, with a Retry button.
 - **Database edits in an online vault survive an expired sign-in** — Edits that were not saved stay on this device, and Forsion tells you how many databases are waiting. Sign in again and reopen the same online vault to finish saving, even after you quit Forsion. If the same cell was also changed elsewhere, or the original database is gone, your whole version is saved as a copy. Signing in with another account never touches your vault or theirs.
