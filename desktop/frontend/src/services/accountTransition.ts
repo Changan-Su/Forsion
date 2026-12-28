@@ -28,7 +28,8 @@ export function installAccountTransition(): () => void {
       if (request !== version || disposed || !window.amadeus) return
       const { flushAllScopes, usePageStore } = await import('../amadeus/store/pageStore')
       const previous = usePageStore.getState()
-      await flushAllScopes(true)
+      if (vaultKindOf(previous) === 'online') await flushAllScopes(true, { retainOnlineDb: true })
+      else await flushAllScopes(true)
       if (request !== version || disposed) return
       const current = usePageStore.getState()
       if (current.vaultRoot !== previous.vaultRoot || current.onlineVault !== previous.onlineVault) throw new Error('vault-scope-changed')

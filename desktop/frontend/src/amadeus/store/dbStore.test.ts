@@ -518,6 +518,12 @@ describe('保存还没确认时外部重读(追加类改动只能应用一次)',
 it('parks expired-account database edits and replays them only for the same account and root', async () => {
   const { usePageStore } = await import('./pageStore')
   const ref: OnlineVaultRef = { kind: 'online', account: 'A', vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+  const records = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    get length() { return records.size }, key: (i: number) => [...records.keys()][i],
+    getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v),
+    removeItem: (k: string) => records.delete(k),
+  })
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
   try {
     disk = base()
@@ -543,5 +549,6 @@ it('parks expired-account database edits and replays them only for the same acco
   } finally {
     usePageStore.setState({ vaultRoot: null, onlineVault: null })
     warning.mockRestore()
+    vi.unstubAllGlobals()
   }
 })
