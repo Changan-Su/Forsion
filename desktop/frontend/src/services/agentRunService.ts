@@ -157,6 +157,33 @@ export async function checkRunReceipt(t: EngineTarget, sessionId: string, reques
   } catch { return null }
 }
 
+// The same deadline covers authentication, response headers and reading the body.
+async function voiceRequest<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException('Voice request timed out', 'TimeoutError')
+      reject(error)
+      ac.abort(error)
+    }, 10_000)
+  })
+  try { return await Promise.race([send(ac.signal), timeout]) }
+  finally { clearTimeout(timer) }
+}
+
+export function abortVoiceStart(t: EngineTarget, sessionId: string, requestId: string): Promise<boolean> {
+  return voiceRequest(async signal => {
+    const r = await engineRequest(t, '/agent/runs/voice-start/abort', {
+      method: 'POST', keepalive: true, signal,
+      body: JSON.stringify({ session_id: sessionId, client_request_id: requestId }),
+    })
+    if (!r.ok) return false
+    const result = await r.json()
+    return result.settled === true && result.status === 'aborted'
+  })
+}
+
 export async function startRun(
   t: EngineTarget,
   params: {
@@ -172,10 +199,13 @@ export async function startRun(
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
     ephemeralHint?: string
+    voiceCall?: boolean
     /** 输入框参数行(图片 / 视频)发出时的设置;只有声明了 composer.make 的模式才有。 */
     make?: ComposerMake
   },
+  signal?: AbortSignal,
 ): Promise<StartRunResult> {
+  if (params.voiceCall && !signal) return voiceRequest(s => startRun(t, params, s))
   const platform = currentPlatform()
   // Never delay submission for discovery. A late capability applies to the next run.
   const cached = useTodoAddSupport.getState()
@@ -185,6 +215,7 @@ export async function startRun(
   // 手机指令由原生领取,原生只够得着本机引擎和云端;run 在别的电脑上时报了能力也没人能领,工具只会超时。
   const capabilities = collectClientCapabilities().filter((c) => !c.startsWith('phone.') || t.via === 'phone' || t.via === 'cloud')
   const r = await engineRequest(t, '/agent/runs', {
+    ...(signal && { signal }),
     method: 'POST',
     body: JSON.stringify({
       session_id: params.sessionId,
@@ -210,6 +241,7 @@ export async function startRun(
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
+      ...(params.voiceCall && { voice_call: true }),
       ...(params.ephemeralHint ? { ephemeral_hint: params.ephemeralHint } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
       ...(params.make ? { make: params.make } : {}),
@@ -282,25 +314,33 @@ export async function abortRunAndWait(t: EngineTarget, runId: string, sessionId:
 export async function steerRun(
   t: EngineTarget,
   runId: string,
-  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake },
+  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake; voiceCall?: boolean; readerId?: string; utteranceId?: string },
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; reason?: string; userMessageId?: string; delivered?: 'tool'; receiptUnknown?: boolean }> {
+  if (params.voiceCall && !signal) return voiceRequest(s => steerRun(t, runId, params, s))
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
-    method: 'POST',
-    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
+    method: 'POST', ...(signal && { signal }),
+    body: JSON.stringify({ ...(params.voiceCall && { voice_call: true, readerId: params.readerId, utteranceId: params.utteranceId }), message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
   })
-  if (r.status === 409) return { ok: false, reason: 'not_active' }
+  if (r.status === 409) {
+    if (params.voiceCall && (await r.json().catch(() => null))?.reason !== 'not_active') throw new Error('Steering refused')
+    return { ok: false, reason: 'not_active' }
+  }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
   const j = await r.json().catch(() => null)
   // A successful POST must not be resent if its receipt was unreadable.
-  if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: true, receiptUnknown: true }
+  if (!j || typeof j !== 'object' || Array.isArray(j) ||
+      (params.voiceCall && (j.ok !== true || typeof j.userMessageId !== 'string' || !j.userMessageId))) {
+    return { ok: true, receiptUnknown: true }
+  }
   return { ok: true, userMessageId: j.userMessageId, ...(j.delivered === 'tool' ? { delivered: 'tool' as const } : {}) }
 }
 
-/** Only an explicit refusal pauses dictation. Transport failures leave availability unknown. */
-export async function sendRunPartial(t: EngineTarget, runId: string, text: string, seq: number): Promise<boolean | undefined> {
+export interface DraftAddress { readerId: string; utteranceId: string; withdraw?: boolean }
+export async function sendRunPartial(t: EngineTarget, runId: string, text: string, seq: number, address: DraftAddress): Promise<boolean | undefined> {
   try {
     const response = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/partial`, {
-      method: 'POST', body: JSON.stringify({ text, seq }), signal: AbortSignal.timeout(5000),
+      method: 'POST', body: JSON.stringify({ text, seq, ...address }), ...(address.withdraw && { keepalive: true }), signal: AbortSignal.timeout(5000),
     })
     if (!response.ok) return
     const result = await response.json()
@@ -342,11 +382,12 @@ export async function cancelSteer(
 export async function listActiveRuns(
   t: EngineTarget,
   sessionId: string,
-): Promise<Array<{ id: string; status: string; session_id?: string; sessionId?: string; assistant_message_id: string | null }>> {
+  voice = false,
+): Promise<Array<{ id: string; status: string; lastSeq?: number; readerId?: string; session_id?: string; sessionId?: string; assistant_message_id: string | null }>> {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(new DOMException('Run status request timed out', 'TimeoutError')), 5000)
   try {
-    const r = await engineRequest(t, `/agent/runs?session_id=${encodeURIComponent(sessionId)}`, {
+    const r = await engineRequest(t, `/agent/runs?session_id=${encodeURIComponent(sessionId)}${voice ? '&voice=1' : ''}`, {
       signal: ac.signal,
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
@@ -529,9 +570,10 @@ export async function subscribeRunEvents(
   onReplay?: () => void,
   /** Notify live-only effects before a retry can deliver buffered events. */
   onReconnect?: () => void,
+  fromSeq = 0,
 ): Promise<void> {
   const unit = t.via === 'unit'
-  let lastSeq = 0, gaps = 0
+  let lastSeq = fromSeq, gaps = 0
   let firstConnection = true
   let failures = 0
   const MAX = 6

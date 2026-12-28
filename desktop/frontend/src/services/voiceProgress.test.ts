@@ -1,3 +1,4 @@
+import { translateFor } from '../i18n'
 import { describe, expect, it } from 'vitest'
 import { createProgressGate, voiceProgressKey, VOICE_PROGRESS_KEYS } from './voiceProgress'
 
@@ -42,4 +43,13 @@ describe('progress gate', () => {
     expect(g.shouldSpeak('livecall.progress.click', 2000, 20_000, 0)).toBe(false)
     expect(g.shouldSpeak('livecall.progress.type', 2000, 14_000, 0)).toBe(true)
   })
+})
+
+
+it('37 names deletion, moves and copies separately in both languages', () => {
+  for (const [verb, zh, en] of [['delete', '删除', 'Deleting'], ['move', '移动', 'Moving'], ['copy', '复制', 'Copying']]) {
+    const key = voiceProgressKey(verb + '_path')
+    expect(translateFor('zh', key)).toContain(zh)
+    expect(translateFor('en', key)).toContain(en)
+  }
 })

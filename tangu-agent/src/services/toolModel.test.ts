@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureTangu } from '../seams/runtime.js';
 import { executeTool } from '../tools/registry.js';
@@ -102,4 +103,28 @@ describe('askModel', () => {
       await expect(seen.ask_yes.ask!({ instructions: '', text: 'T' })).rejects.toThrow('has ended'); expect(stream).not.toHaveBeenCalled();
     } finally { unregisterToolProvider('ask-model-test'); }
   });
+});
+
+it.each([{ finishReason: 'refusal' }, { finishReason: 'content_filter' }, { finishReason: 'length' }, { streamEndedEarly: true }])('27 charges but rejects incomplete or refused replies %j', async status => {
+  stream.mockImplementationOnce(async ({ onToken }) => {
+    onToken('click');
+    return { ...status, content: 'click', usage: { prompt_tokens: 4, completion_tokens: 3 } };
+  });
+  await expect(makeAskModel(run())({ instructions: '', text: 'T' })).rejects.toThrow();
+  expect(charged).toEqual([7]);
+  expect(log.mock.calls[0][6]).toBe(false);
+});
+
+it('28 reserves costs across concurrent tools and releases the estimate after settlement', async () => {
+  const shared = run({ costExceeded: (reserved = 0) => reserved > 1500 });
+  const request = { text: 'T', instructions: '' };
+  const outcomes = await Promise.allSettled([makeAskModel(shared)(request), makeAskModel(shared)(request)]);
+  expect(outcomes.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+  expect(stream).toHaveBeenCalledOnce();
+  await expect(makeAskModel(shared)(request)).resolves.toBeDefined();
+});
+
+it('29 keeps prompt text out of the provider debug label', () => {
+  const label = readFileSync('src/adapters/standalone/multiBrain.ts', 'utf8').split('llmDebug.set(payload,')[1].split('\n')[0];
+  expect(label).not.toMatch(/system=|messages|\bsys\b/);
 });

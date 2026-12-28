@@ -236,6 +236,10 @@ interface SteerMsg {
   newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake;
   /** Position of an already stored and published live final. */
   liveStored?: number;
+  voice?: boolean;
+  consumed?: boolean;
+  readerId?: string;
+  utteranceId?: string;
 }
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
@@ -323,11 +327,16 @@ export const DM_STEER_NOTE_TASKS = '<while_working>The user sent the message abo
   + 'Unless it cancels or changes the earlier message, anything from that one that was not run because they wrote still has to be run in this turn, start_session included. '
   + 'Background tasks you already started keep going on their own: do not start them again and do not do their work here.</while_working>';
 
-export function offerPartial(runId: string, text: string, seq: number): boolean {
+export function activeReaderId(runId: string): string | undefined {
+  const ac = abortControllers.get(runId);
+  return ac && userTurnScopes.get(ac)?.live?.run.readerId;
+}
+
+export function offerPartial(runId: string, text: string, seq: number, readerId: string, utteranceId: string): boolean {
   if (foreignRun(runId) || steerClosed.has(runId)) return false;
   const ac = abortControllers.get(runId);
   if (!ac || ac.signal.aborted) return false;
-  return userTurnScopes.get(ac)?.live?.run.partial(text, seq) ?? false;
+  return userTurnScopes.get(ac)?.live?.run.partial(text, seq, readerId, utteranceId) ?? false;
 }
 
 /** Synchronous callers keep the queue receipt. HTTP waits for the durable live receipt. */
@@ -335,38 +344,36 @@ export function enqueueSteer(runId: string, msg: SteerMsg, onLive?: (commit: Pro
   if (foreignRun(runId)) return false;
   const ac = abortControllers.get(runId);
   if (!ac || ac.signal.aborted || steerClosed.has(runId)) return false;
-  const live = userTurnScopes.get(ac)?.live;
-  if (live?.run.active && msg.images?.length) msg = { ...msg, attachments: [...(msg.attachments ?? []), ...msg.images] };
-  if (live?.run.active && !msg.machine && !msg.attachments?.length && !live.run.hasUploads(!!msg.viaRemote)) {
+  const scope = userTurnScope(ac);
+  const live = scope.live;
+  if (msg.machine) return queueSteer(runId, { id: msg.id, content: msg.content, machine: true });
+  if (live && msg.images?.length) msg = { ...msg, attachments: [...(msg.attachments ?? []), ...msg.images] };
+  const direct = live?.run.active && !msg.newTopic && !msg.make && !msg.attachments?.length && !live.run.hasUploads(!!msg.viaRemote);
+  if (!direct) live?.run.endReader();
+  scope.lifetime.abort();
+  // Preserve a decision arriving in this same turn of the event loop.
+  const obsolete = scope.approvals;
+  queueMicrotask(() => obsolete.abort());
+  scope.approvals = new AbortController();
+  scope.lifetime = new AbortController();
+  const receivedTurn = scope.id = uuidv4();
+  scope.pending.add(receivedTurn);
+  msg = { ...msg, receivedTurn };
+  if (live && direct) {
     const row = { ...msg, liveStored: ++live.position };
     const commit = live.run.offer(msg.content, () => live.persist(row),
-      () => live.history.push(row),
-      () => queueSteer(runId, ac, row));
+      () => { live.run.voice = !!row.voice; live.history.push({ ...row, consumed: true }); },
+      () => queueSteer(runId, row), row.id, row.readerId === live.run.readerId ? row.utteranceId : undefined);
     if (commit) {
-      if (onLive) onLive(commit);
-      else void commit.catch(() => queueSteer(runId, ac, msg));
+      if (onLive) onLive(commit.catch(error => { scope.pending.delete(receivedTurn); throw error; }));
+      else void commit.catch(() => queueSteer(runId, msg));
       return true;
     }
   }
-  return queueSteer(runId, ac, msg);
+  return queueSteer(runId, msg);
 }
 
-function queueSteer(runId: string, ac: AbortController, msg: SteerMsg): boolean {
-  if (!msg.machine) {
-    const scope = userTurnScope(ac);
-    scope.lifetime.abort();
-    // Preserve a decision arriving in this same turn of the event loop. Unanswered
-    // cards must not keep either blocking clients or the tray finish gate waiting.
-    const obsolete = scope.approvals;
-    queueMicrotask(() => obsolete.abort());
-    scope.approvals = new AbortController();
-    scope.lifetime = new AbortController();
-    scope.id = uuidv4();
-    scope.pending.add(scope.id);
-    msg = { ...msg, receivedTurn: scope.id };
-  } else {
-    msg = { id: msg.id, content: msg.content, machine: true };
-  }
+function queueSteer(runId: string, msg: SteerMsg): boolean {
   const q = steerQueue.get(runId);
   if (q) q.push(msg);
   else steerQueue.set(runId, [msg]);
@@ -4057,14 +4064,21 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 运行时转向的「回合切分」:把当前累积的助手段 A 落库 → 持久化注入的用户消息 U(们) → 清空累加器、
     // 铸新 assistantId(段 B)→ 发 turn_boundary 让前端关闭 A、插入 U 气泡、开 B 流。在迭代边界调用,
     // 即「一个 loop 结束即注入」。A 无正文且无工具调用(刚开跑就转向)则不落库,空段交前端丢弃。
+    // Buffered follow-ups can change shape before publication. Skip speech when
+    // the original provider text contained placeholders that were restored.
+    const publishBufferedText = (delta: string, restored?: boolean) => {
+      void publish(runId, 'token', { delta, ...(restored && { speechDelta: '' }) });
+    };
     const scope = userTurnScope(ac);
     const activeUserTurn = () => scope.pending.size ? undefined : scope.id;
     let liveAssistantId: string | undefined;
     const liveHistory: SteerMsg[] = [];
     const liveRun = new LiveInputRun(
-      (callId, text) => publish(runId, 'tool_say', { callId, text }),
+      (callId, text, userMessageId) => publish(runId, 'tool_say', { callId, text, ...(userMessageId && { userMessageId }) }),
       viaRemote => hasWorkspaceUploads(sessionId, viaRemote || !!effectiveRemote({ remote, runId })),
-      !!input.ephemeralHint,
+      input.voiceCall === true,
+      readerId => { void publish(runId, 'status', { phase: 'live_input', readerId }); },
+      () => !!steerQueue.get(runId)?.some(m => !m.machine && !m.liveStored),
     );
     const userRow = (m: SteerMsg) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) });
     scope.live = {
@@ -4080,6 +4094,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         liveAssistantId = uuidv4();
         await publish(runId, 'turn_boundary', {
           finalizedAssistantId, finalizedContent, userMessages: [userRow(m)], newAssistantId: liveAssistantId,
+          ...(m.voice && { voice: true }),
         });
       },
     };
@@ -4106,6 +4121,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (accepted.length) await persistSteers(accepted, 0);
     };
     const applySteering = async (msgs: SteerMsg[]): Promise<void> => {
+      // Unread finals can return to the queue after a later message. Restore order before tracking intent.
+      if (liveAssistantId) msgs = [...liveHistory.splice(0), ...msgs].sort(
+        (a, b) => (a.liveStored ?? Infinity) - (b.liveStored ?? Infinity),
+      );
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
@@ -4161,16 +4180,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       // Tools called from here on answer the newest of these messages, with the settings it was sent with.
+      if (humanSteers.length) liveRun.voice = !!humanSteers.at(-1)!.voice;
       if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);
-      // A reader can close with unread finals and reopen before the batch ends.
-      const ordered = liveAssistantId ? [...liveHistory.splice(0), ...msgs].sort(
-        (a, b) => (a.liveStored ?? Infinity) - (b.liveStored ?? Infinity),
-      ) : msgs;
       // The batch has already left the steer queue. Save every message before a
       // photo decoder can reject one, so later accepted messages remain recoverable.
-      for (const m of ordered) {
-        if (m.liveStored && !m.receivedTurn) {
+      for (const m of msgs) {
+        if (m.consumed) {
           const pushed: ChatMessage = { role: 'user', content: m.content };
           workingMessages.push(pushed);
           const ts = await messageTimestamp(m.id);
@@ -4224,6 +4240,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalizedAssistantId: publishedId ?? finalizedId,
         finalizedContent: publishedId ? '' : finalizedContent,
         userMessages: pendingUsers.map(userRow),
+        ...(pendingUsers.every(m => m.machine) && { machine: true }),
         newAssistantId: currentAssistantId,
       });
     };
@@ -4307,12 +4324,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       chargeRunCost: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
       runCostExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
       toolModel: {
-        modelId, userId: run.user_id, sessionId, runId, appId, client: clientTag, thinkingLevel: () => thinkingLevel,
+        get modelId() { return callModelId; }, userId: run.user_id, sessionId, runId, appId, client: clientTag, thinkingLevel: () => thinkingLevel,
         fast: agentConfig.fast === 'ultra' ? 'ultra' : agentConfig.fast === true,
         visionMode: agentConfig.visionMode as string | undefined,
         onMasked: (hits, action) => { void publish(runId, 'status', { phase: 'masked', action, n: hits.length, kinds: [...new Set(hits.map((h) => h.kind))] }); },
         charge: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
-        costExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
+        costExceeded: (reserved = 0) => isOverRunCost(costTotal + delegatedCost + reserved, runCostLimit),
       },
       sayToTeam: isTeamMember ? async (text, requestReply) => {
         ac.signal.throwIfAborted();
@@ -5478,7 +5495,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => {
+            onToken: (d, speechDelta) => {
               if (sampling.signal.aborted) return;
               if (d && !firstTextAt) { firstTextAt = Date.now(); if (!creationFollowUp) markSend('first_text'); }
               emitted = turnStarted = true;
@@ -5486,7 +5503,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               partialText += d;
               if (creationFollowUp) return;
               inflightText += d;
-              void publish(runId, 'token', { delta: d });
+              void publish(runId, 'token', { delta: d, ...(speechDelta !== undefined && { speechDelta }) });
             },
             onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
@@ -5840,7 +5857,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       if (creationFollowUpNow && res.toolCalls?.length) {
         const pre = String(res.content || '').trim();
-        if (pre) void publish(runId, 'token', { delta: finalContent.trim() ? `\n\n${pre}` : pre });
+        if (pre) publishBufferedText(finalContent.trim() ? `\n\n${pre}` : pre, res.restoredText);
         void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, tools: true });
       }
       // 被模型的安全审核拦下(借鉴 chat-demo ④,contracts/safetyStop.ts):这一发流出的正文 / 思考丢掉、工具调用不执行,
@@ -5979,7 +5996,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 重做那发又泄漏、自己没留下散文:垫上作废那发的散文(再跟停止说明),两发不拼在一起。只进终稿 ——
         // finalTurnText / 自动化草稿 / 发布判断仍按这一发算,没收好尾的散文不往外发。
         appendFinal(ownFinalText.trim() || !(leakedText || droppedCalls) ? ownFinalText : redoFallbackProse);
-        if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) void publish(runId, 'token', { delta: finalContent.slice(finalBefore.length) });
+        if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) publishBufferedText(finalContent.slice(finalBefore.length), res.restoredText);
         finalReasoning = res.reasoning || finalReasoning;
         // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——
         // 只有思考项、没有正文的 assistant 轮,有的上游不收(下面各道续跑闸原本见 outputItems 就推一轮)。

@@ -72,6 +72,8 @@ export interface BuildPayloadOpts {
 
 export interface StreamResult {
   content: string;
+  /** The display text includes private values restored from the provider's placeholders. */
+  restoredText?: true;
   reasoning: string;
   toolCalls: ToolCall[];
   /** cached_tokens/cache_write_tokens:prompt 缓存命中/写入量(provider 上报,brain 归一化;未上报为 0/缺省)。
@@ -93,7 +95,8 @@ export interface StreamOpts {
   apiKey: string;
   baseUrl: string;
   payload: any;
-  onToken?: (delta: string) => void;
+  /** speechDelta preserves placeholders when the display delta contains restored values. */
+  onToken?: (delta: string, speechDelta?: string) => void;
   /** 一段正文写完。Responses 的一次回复可以有好几段,段间没有换行,onToken 看不出边界。目前只有直连 Responses 会报。 */
   onTextPart?: () => void;
   onReasoning?: (delta: string) => void;

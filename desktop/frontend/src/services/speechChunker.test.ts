@@ -120,3 +120,17 @@ describe('stream boundaries', () => {
     expect(c.push('2026 年的计划是先做语音。接着', 0)).toEqual(['2026 年的计划是先做语音。'])
   })
 })
+
+
+it('11 drops complete URLs across pauses, size cuts and list boundaries', () => {
+  const url = 'https://example.org/reset?token=' + 'private'.repeat(20)
+  for (const prefix of ['See ', 'See the link ', 'See '.repeat(14), '- See ']) {
+    for (const split of [1, 5, 6, 7, 8, 32, 63]) {
+      const c = createSpeechChunker()
+      const spoken = [...c.push(prefix + url.slice(0, split), 0), ...c.tick(700),
+        ...c.push(url.slice(split) + ' Done!', 800), ...c.flush()].join(' ')
+      expect(spoken).not.toMatch(/http|example|token|priv|ivat|vate/)
+      expect(spoken).toContain('Done!')
+    }
+  }
+})

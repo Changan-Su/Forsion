@@ -13,6 +13,7 @@ import { thinkingLabel } from '../components/thinkingLabel'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { homeTarget } from '../services/engine/targets'
 import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type StartCallOptions, type CallMode, REALTIME_CFG_BUMP_KEY } from '../services/realtimeCall'
+import { voiceStartClient } from '../services/voiceStart'
 import { startCascadeCall } from '../services/cascadeCall'
 import { chatCallReady, type ChatCallParams } from '../services/realtimeModel'
 import { agentName } from '../agentName'
@@ -115,7 +116,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
       connectedAt: previous?.connectedAt, muted: previous?.muted,
     }
     if (next === 'chat') {
-      if (chatReady) void startCascadeCall({ ...common, tts: chat.tts })
+      if (chatReady) void startCascadeCall({ ...common, startVoice: voiceStartClient(params.voiceOwner), tts: chat.tts })
     } else if (realtimeReady && typeof params.model === 'string') {
       void startCall({
         ...common, model: params.model, voice: typeof params.voice === 'string' ? params.voice : undefined,
@@ -162,10 +163,10 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     if (bar) return
     return onCallEvent((e) => {
       if (e.kind !== 'run' || e.sessionId !== sessionId) return
-      runRef.current = e.run
+      runRef.current = { ...e.run, agent_config: { ...runRef.current?.agent_config, ...e.run.agent_config } }
       setModelName(e.modelName)
       setLevel((e.run.agent_config as AgentConfig).thinkingLevel || '')
-      updateCallRun(e.run)
+      updateCallRun(runRef.current)
     })
   }, [bar, sessionId])
 

@@ -24,14 +24,19 @@ const SENTENCE_END = /[。！？；!?;]|\.(?=\s|$)/g
 const COMMA = /[，,、：:]/g
 
 const URL_SPAN = /(?:https?:\/\/|www\.)\S*/gi
-const URL_PREFIX_TAIL = /(?:^|[\s(（：:，,])(h(?:t(?:t(?:ps?)?)?)?(?::\/{0,2})?|w{1,3})$/i
+const URL_PREFIX_TAIL = /(?:h(?:t(?:t(?:ps?)?)?)?(?::\/{0,2})?|w{1,3}\.?)$/i
 
 const AMBIGUOUS_OPEN = /^\s*(?:`{1,3}|\||[-*+](?:\s|$)|\d+(?:[.)](?:\s|$)|[.)]?$)|#|>|\/|~|\.{1,2}\/|[A-Za-z]:\\|https?:|h(?:t(?:t(?:ps?)?)?)?$|[\w.@-]+\/\S*$)/
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/
 const TABLE = /^\s*\|/
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const URL_INLINE = /\b(?:https?:\/\/|www\.)\S+/gi
+// A timer or length cut cannot decide where a URL ends. Keep its entire
+// unfinished suffix until whitespace or a real end of input arrives.
+function urlTail(s: string): number {
+  const open = /(?:https?:\/\/|www\.)\S*$/i.exec(s) ?? URL_PREFIX_TAIL.exec(s)
+  return open?.index ?? s.length
+}
 
 export function isUnspeakableLine(line: string): boolean {
   const s = line.replace(/`/g, '').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').trim()
@@ -53,7 +58,7 @@ export function cleanSentence(s: string): string {
     .replace(/^#{1,6}\s+/, '')
     .replace(/^\s*>\s?/, '')
     .replace(/(\*\*|__|~~|`)/g, '')
-    .replace(URL_INLINE, '')
+    .replace(URL_SPAN, '')
     .replace(/\s+/g, ' ')
     .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
     .trim()
@@ -90,19 +95,13 @@ export function createSpeechChunker(): SpeechChunker {
   const drain = (): string[] => out.splice(0, out.length)
 
   const cutPara = (final: boolean): void => {
+    para = para.replace(URL_SPAN, (url, index) => final || index + url.length < para.length ? ' ' : url)
     for (;;) {
       if (!para) return
-      const spans = [...para.matchAll(URL_SPAN)].map((m) => [m.index!, m.index! + m[0].length] as const)
-      const inUrl = (i: number): boolean => spans.some(([a, b]) => i >= a && i < b)
-
-      const open = !final ? spans.find(([, b]) => b === para.length) : undefined
-
-      const prefix = !final && !open ? URL_PREFIX_TAIL.exec(para) : null
-      const limit = open ? open[0] : prefix ? prefix.index + prefix[0].length - prefix[1].length : para.length
+      const limit = final ? para.length : urlTail(para)
       let cut = -1
       for (const m of para.matchAll(SENTENCE_END)) {
         if (m.index! >= limit) break
-        if (inUrl(m.index!)) continue
         const end = m.index! + m[0].length
 
         if (!final && m[0] === '.' && end === para.length) return
@@ -114,7 +113,7 @@ export function createSpeechChunker(): SpeechChunker {
         for (const c of para.matchAll(COMMA)) {
           if (cut > 0 && c.index! >= cut) break
           if (c.index! >= limit) break
-          if (inUrl(c.index!) || visibleLength(para.slice(0, c.index!)) < FIRST_MIN_CHARS) continue
+          if (visibleLength(para.slice(0, c.index!)) < FIRST_MIN_CHARS) continue
           cut = c.index! + 1
           break
         }
@@ -211,8 +210,10 @@ export function createSpeechChunker(): SpeechChunker {
       if (fence || list) return []
 
       if (!line.trim() || (!lineMid && AMBIGUOUS_OPEN.test(line))) return []
-      para = line.trim()
-      line = ''
+      const safe = urlTail(line)
+      if (!safe) return []
+      para = line.slice(0, safe).trim()
+      line = line.slice(safe)
       lineMid = true
       cutPara(true)
       return drain()

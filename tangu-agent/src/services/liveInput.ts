@@ -1,13 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { maskSpans } from '../llm/outboundMask.js';
 
 interface Input { text: string; final: boolean; seq: number }
 export interface LiveInput {
-  /** The user speaks and hears the replies. False: they type. */
+  /** Whether the initial request or the last final read came from a chat-model call. */
   voice: boolean;
   open(): { next(signal?: AbortSignal): Promise<Input>; close(): void };
 }
 
 interface Final {
+  messageId?: string;
   input: Input;
   taken(): void;
   unread(): void;
@@ -19,27 +21,39 @@ const closed = () => new Error('Live input is closed.');
 class Reader {
   private finals: Final[] = [];
   private draft?: Input;
+  readonly id = randomUUID();
+  private draftId?: string;
+  private finished = new Set<string>();
   private lastDraft = -1;
   private finalSeq = 0;
   private writing = 0;
   private waiting?: { resolve(value: Input): void; reject(reason: unknown): void };
   private ended = false;
 
-  constructor(private onFinal: () => void) {}
+  constructor(private onFinal: (messageId?: string) => void) {}
 
-  partial(text: string, seq: number): boolean {
-    if (this.ended || seq <= this.lastDraft) return false;
+  withdraw(id: string): void {
+    this.finished.add(id);
+    if (this.draftId === id) this.draft = undefined;
+  }
+
+  partial(text: string, seq: number, id: string): boolean {
+    if (this.ended || this.finished.has(id)) return false;
+    if (this.draftId === id && seq <= this.lastDraft) return false;
+    if (this.draftId && this.draftId !== id) this.withdraw(this.draftId);
     this.lastDraft = seq;
+    this.draftId = id;
     this.draft = { text, final: false, seq };
     this.wake();
     return true;
   }
 
-  reserve(text: string, taken: () => void, unread: () => void): Final {
-    this.draft = undefined;
+  reserve(text: string, taken: () => void, unread: () => void, messageId?: string, utteranceId?: string): Final {
+    const id = utteranceId ?? this.draftId;
+    if (id) this.withdraw(id);
     this.writing++;
     this.finalSeq = Math.max(this.finalSeq + 1, this.lastDraft + 1);
-    return { input: { text, final: true, seq: this.finalSeq }, taken, unread };
+    return { input: { text, final: true, seq: this.finalSeq }, taken, unread, messageId };
   }
 
   finish(row?: Final): void {
@@ -55,7 +69,7 @@ class Reader {
     if (!this.waiting) return;
     const row = this.finals.shift();
     if (row) {
-      this.onFinal();
+      this.onFinal(row.messageId);
       row.taken();
       this.waiting.resolve(row.input);
     } else if (!this.writing && this.draft) {
@@ -93,38 +107,54 @@ class Reader {
 
 export class LiveInputRun {
   private reader?: Reader;
+  private closeReader?: () => void;
   private writes = Promise.resolve();
 
   constructor(
-    readonly emit: (callId: string, text: string) => Promise<unknown>,
+    readonly emit: (callId: string, text: string, userMessageId?: string) => Promise<unknown>,
     readonly hasUploads: (remote: boolean) => boolean,
-    readonly voice = false,
+    public voice = false,
+    private readonly readerChanged?: (readerId: string | null) => void,
+    private readonly superseded?: () => boolean,
   ) {}
 
   get active(): boolean { return !!this.reader; }
 
-  open(signal: AbortSignal, onFinal: () => void) {
+  get readerId(): string | undefined { return this.reader?.id; }
+
+  endReader(): void { this.closeReader?.(); }
+
+  open(signal: AbortSignal, onFinal: (messageId?: string) => void, onClose?: () => void) {
+    if (this.superseded?.()) throw closed();
     signal.throwIfAborted();
     if (this.reader) throw new Error('A live input is already open for this run.');
     const reader = this.reader = new Reader(onFinal);
     const close = () => {
       if (this.reader !== reader) return;
       this.reader = undefined;
+      this.closeReader = undefined;
+      this.readerChanged?.(null);
+      onClose?.();
       signal.removeEventListener('abort', close);
       reader.close(signal.reason ?? closed());
     };
+    this.closeReader = close;
+    this.readerChanged?.(reader.id);
     signal.addEventListener('abort', close, { once: true });
     return { next: (s?: AbortSignal) => reader.next(s), close };
   }
 
-  partial(text: string, seq: number): boolean {
-    return this.reader?.partial(text, seq) ?? false;
+  partial(text: string, seq: number, readerId: string, utteranceId: string): boolean {
+    const reader = this.reader;
+    if (!reader || reader.id !== readerId) return false;
+    if (!text) { reader.withdraw(utteranceId); return true; }
+    return reader.partial(text, seq, utteranceId);
   }
 
-  offer(text: string, persist: () => Promise<void>, taken: () => void, unread: () => void): Promise<void> | undefined {
+  offer(text: string, persist: () => Promise<void>, taken: () => void, unread: () => void, messageId?: string, utteranceId?: string): Promise<void> | undefined {
     const reader = this.reader;
     if (!reader) return;
-    const row = reader.reserve(text, taken, unread);
+    const row = reader.reserve(text, taken, unread, messageId, utteranceId);
     const commit = this.writes.then(persist).then(
       () => reader.finish(row),
       error => { reader.finish(); throw error; },
@@ -136,37 +166,51 @@ export class LiveInputRun {
   settled(): Promise<void> { return this.writes; }
 }
 
-export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSignal) {
+export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSignal, turnSignal?: AbortSignal, privateResult = false): {
+  liveInput: LiveInput;
+  say(text: string): void;
+  userTurnSignal?: AbortSignal;
+  modelTurn(): number | undefined;
+  suffix(): string;
+  settle(): Promise<void>;
+} {
   const speech: string[] = [];
+  let lines = 0;
   const pending: Promise<unknown>[] = [];
   let turn = 0;
+  let userMessageId: string | undefined;
   let current: ReturnType<LiveInputRun['open']> | undefined;
+  // Only the tool holding the reader keeps its turn while taking corrections.
+  const permission = new AbortController();
+  const revoke = () => { if (!current) permission.abort(); };
+  if (turnSignal?.aborted) revoke();
+  else turnSignal?.addEventListener('abort', revoke, { once: true });
+  signal.addEventListener('abort', () => turnSignal?.removeEventListener('abort', revoke), { once: true });
   const liveInput: LiveInput = {
-    voice: run.voice,
+    get voice() { return run.voice; },
     open() {
-      const reader = run.open(signal, () => { turn++; });
+      const reader = run.open(signal, id => { turn++; userMessageId = id; }, () => {
+        current = undefined;
+        if (turnSignal?.aborted) revoke();
+      });
       current = reader;
-      return {
-        next: reader.next,
-        close() {
-          if (current === reader) current = undefined;
-          reader.close();
-        },
-      };
+      return reader;
     },
   };
   const say = (text: string) => {
     signal.throwIfAborted();
     if (typeof text !== 'string' || !text.trim() || text.length > 400) throw new Error('say needs 1 to 400 characters.');
-    if (speech.length >= 60) throw new Error('say allows 60 messages per tool call.');
+    if (lines >= 60) throw new Error('say allows 60 messages per tool call.');
+    lines++;
+    if (privateResult) return;
     for (const span of maskSpans(text).reverse()) {
       if (!span.warn) text = text.slice(0, span.s) + span.ph + text.slice(span.e);
     }
     speech.push(text);
-    pending.push(run.emit(callId, text).catch(() => {}));
+    pending.push(run.emit(callId, text, userMessageId).catch(() => {}));
   };
   return {
-    liveInput, say,
+    liveInput, say, userTurnSignal: turnSignal && permission.signal,
     modelTurn: () => current ? turn : undefined,
     suffix: () => speech.length ? '\n\n' + speech.join('\n') : '',
     settle: async () => { await Promise.all([run.settled(), ...pending]); },

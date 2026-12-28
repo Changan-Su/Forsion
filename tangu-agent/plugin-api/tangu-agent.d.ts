@@ -56,7 +56,7 @@ export interface ToolContext {
   /** 本次 run 的 id(一条用户消息引起的那一整轮)。拿来做「每轮只做一次」;缺省时按 sessionId 兜底。 */
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Ordinary steers revoke this signal. Input delivered directly to the tool does not. */
+  /** User input revokes this signal except for the tool taking the input through its open reader. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
@@ -81,13 +81,16 @@ export interface ToolContext {
   askModel?: (request: ToolModelRequest) => Promise<{ text: string }>;
   /** Requires liveInput. Only one reader can be open per run. Unread finals return to the steer queue. */
   liveInput?: {
+    /** Whether the initial request or the last final read came from a chat-model call. */
+    readonly voice?: boolean;
     open(): {
       /** Rejects on abort, close or tool return. Only the newest partial is kept. */
       next(signal?: AbortSignal): Promise<{ text: string; final: boolean; seq: number }>;
       close(): void;
     };
   };
-  /** Requires liveInput. Publishes tool_say and appends the masked text to the result. Up to 400 characters, 60 times. */
+  /** Requires liveInput. Up to 400 characters, 60 times. Suppressed for persistPlaceholder tools.
+   *  Other tools publish tool_say. Warn mode leaves the text unchanged. */
   say?: (text: string) => void;
 }
 
@@ -156,6 +159,8 @@ export interface ToolCapabilities {
   automationSafe?: boolean;
   /** 本工具要用 `ctx.askModel`(2026-12-27+)。老宿主忽略它。 */
   hostModel?: boolean;
+  /** Store this placeholder for successful results and suppress ctx.say. */
+  persistPlaceholder?: string;
   /** Enable ctx.liveInput and ctx.say during this tool call. */
   liveInput?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */

@@ -3,6 +3,7 @@
  * 工具拿不到密钥、选不了模型;额度预检、扣费、用量记录同主循环,花费并进 run 的费用上限。
  * 上游受理之后才中止或出错的,有上游报的用量按用量结算,没有就按估算的提示词和已流出的字数。没受理的(连不上、被隐私规则拦下)不结算。
  */
+import { isSafetyStop } from '../contracts/safetyStop.js';
 import { deps } from '../seams/runtime.js';
 import type { ChatMessage } from '../core/types.js';
 import { cacheWriteArg, cacheWriteLogTail, cacheWriteOf, type CacheWriteUsage } from '../seams/billing.js';
@@ -46,8 +47,11 @@ export interface ToolModelRun {
   onMasked?: (hits: Array<{ kind: string }>, action: 'mask' | 'warn' | 'block') => void;
   /** 花费并进 run 的累计,供费用上限判断。 */
   charge: (cost: number) => void;
-  costExceeded: () => boolean;
+  costExceeded: (reserved?: number) => boolean;
 }
+
+// Concurrent tools share the same run object. Reservations never reach the billing ledger.
+const reservations = new WeakMap<ToolModelRun, number>();
 
 /** Only a final consumed by this call starts a fresh allowance. */
 export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal, liveTurn?: () => number | undefined): AskModel {
@@ -69,57 +73,76 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal, liveTu
     const signals = [stop.signal, callSignal, request.signal].filter((s): s is AbortSignal => !!s);
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     signal.throwIfAborted();
-    if (run.costExceeded()) throw new Error('run_cost_limit');
-    const noImages = images.length ? await whyNoImages(run.modelId, run.appId, run.visionMode) : '';
+    const { modelId } = run;
+    if (run.costExceeded(reservations.get(run))) throw new Error('run_cost_limit');
+    const noImages = images.length ? await whyNoImages(modelId, run.appId, run.visionMode) : '';
     if (noImages) throw new Error(noImages === 'always-transcribe' ? 'images_always_transcribed' : 'model_has_no_vision');
 
     const { llm } = deps().brain, { billing } = deps();
     const maxTokens = Math.max(16, Math.min(TOOL_MODEL_LIMITS.tokens, Math.floor(Number(request.maxTokens) || 1_024)));
-    const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(run.modelId);
+    const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(modelId);
     const messages = [
       ...(instructions ? [{ role: 'system', content: instructions }] : []),
       { role: 'user', content: images.length ? toImageParts(text, images.map((url) => ({ url }))) : text },
     ] as ChatMessage[];
     const promptEstimate = estimateMessagesTokens([{ role: 'user', content: `${instructions}\n${text}` }] as ChatMessage[]) + images.length * EST_TOKENS_PER_IMAGE;
     const user = (await deps().brain.users.getUserById(run.userId).catch(() => null)) ?? { id: run.userId, username: 'local' };
-    const estimate = await billing.calculateCost(run.modelId, promptEstimate, maxTokens, model);
-    if (!(await billing.canConsumeTokenPoints(user.id, estimate)).ok) throw new Error('token_quota_exceeded');
-    const level = run.thinkingLevel();
-    const payload = await llm.buildProviderPayload({
-      model, apiModelId, messages, projectSource: '', usageSource: run.appId, client: run.client, maxTokens, stream: true, signal,
-      thinkingLevel: request.thinking === 'low' && level !== 'off' && level !== 'minimal' ? 'low' : level,
-      ...(run.fast ? { fast: run.fast } : {}), cacheKey: `${run.sessionId}:tool`, runId: run.runId, reasoningSummary: 'none',
-    } as Parameters<typeof llm.buildProviderPayload>[0]);
-    signal.throwIfAborted();
-    const settle = async (prompt: number, completion: number, cached: number, error?: string, cacheWrite?: CacheWriteUsage): Promise<void> => {
-      const cost = await billing.calculateCost(run.modelId, prompt, completion, model, cached, ...cacheWriteArg(cacheWrite));
-      run.charge(cost);
-      await billing.consumeTokenPoints(user.id, cost).catch(() => {});
-      await (billing.logApiUsage as (...args: unknown[]) => Promise<unknown>)(
-        (user as { username?: string }).username || 'local', run.modelId, (model as { name?: string })?.name, (model as { provider?: string })?.provider,
-        prompt, completion, !error, error, run.appId, cost, cached, run.client, ...cacheWriteLogTail(cacheWrite),
-      ).catch(() => {});
+    const estimate = await billing.calculateCost(modelId, promptEstimate, maxTokens, model);
+    const reserved = (reservations.get(run) ?? 0) + estimate;
+    if (!Number.isFinite(estimate) || estimate < 0 || run.costExceeded(reserved)) throw new Error('run_cost_limit');
+    reservations.set(run, reserved);
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      const remaining = (reservations.get(run) ?? 0) - estimate;
+      if (remaining > 0) reservations.set(run, remaining);
+      else reservations.delete(run);
     };
-    let streamed = '', accepted = false, thrown: unknown;
-    const onToken = (delta: string): void => {
-      if (signal.aborted) return;
-      streamed += delta;
-      try { request.onText?.(delta); } catch (error) { thrown = error; stop.abort(error); }
-    };
-    let result: Awaited<ReturnType<typeof llm.streamProviderCompletion>>;
     try {
-      result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, maskScope: run.sessionId, onMasked: run.onMasked, onResponseStart: () => { accepted = true; }, onToken, onTextPart: () => { if (streamed && !streamed.endsWith('\n')) onToken('\n'); } });
-      if (thrown) throw thrown;
-    } catch (error) {
-      const reason = signal.aborted ? 'aborted' : String((error as Error)?.message || error || 'error').slice(0, 200);
-      const used = (error as LlmError)?.partialUsage;
-      if (accepted || streamed || used) await settle(used?.prompt_tokens || promptEstimate, used?.completion_tokens || estimateTokensRough(streamed), used?.cached_tokens || 0, reason, cacheWriteOf(used)).catch(() => {});
-      throw thrown ?? error;
-    }
-    const usage = result?.usage;
-    const answer = streamed || String(result?.content || '');
-    await settle(Number(usage?.prompt_tokens) || promptEstimate, Number(usage?.completion_tokens) || estimateTokensRough(answer), Number(usage?.cached_tokens) || 0, undefined, cacheWriteOf(usage));
-    signal.throwIfAborted();
-    return { text: answer };
+      if (!(await billing.canConsumeTokenPoints(user.id, estimate)).ok) throw new Error('token_quota_exceeded');
+      const level = run.thinkingLevel();
+      const payload = await llm.buildProviderPayload({
+        model, apiModelId, messages, projectSource: '', usageSource: run.appId, client: run.client, maxTokens, stream: true, signal,
+        thinkingLevel: request.thinking === 'low' && level !== 'off' && level !== 'minimal' ? 'low' : level,
+        ...(run.fast ? { fast: run.fast } : {}), cacheKey: `${run.sessionId}:tool`, runId: run.runId, reasoningSummary: 'none',
+      } as Parameters<typeof llm.buildProviderPayload>[0]);
+      signal.throwIfAborted();
+      const settle = async (prompt: number, completion: number, cached: number, error?: string, cacheWrite?: CacheWriteUsage): Promise<void> => {
+        const cost = await billing.calculateCost(modelId, prompt, completion, model, cached, ...cacheWriteArg(cacheWrite));
+        release();
+        run.charge(cost);
+        await billing.consumeTokenPoints(user.id, cost).catch(() => {});
+        await (billing.logApiUsage as (...args: unknown[]) => Promise<unknown>)(
+          (user as { username?: string }).username || 'local', modelId, (model as { name?: string })?.name, (model as { provider?: string })?.provider,
+          prompt, completion, !error, error, run.appId, cost, cached, run.client, ...cacheWriteLogTail(cacheWrite),
+        ).catch(() => {});
+      };
+      let streamed = '', accepted = false, thrown: unknown;
+      const onToken = (delta: string): void => {
+        if (signal.aborted) return;
+        streamed += delta;
+        try { request.onText?.(delta); } catch (error) { thrown = error; stop.abort(error); }
+      };
+      let result: Awaited<ReturnType<typeof llm.streamProviderCompletion>>;
+      try {
+        result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, maskScope: run.sessionId, onMasked: run.onMasked, onResponseStart: () => { accepted = true; }, onToken, onTextPart: () => { if (streamed && !streamed.endsWith('\n')) onToken('\n'); } });
+        if (thrown) throw thrown;
+        const refused = isSafetyStop(result.finishReason);
+        if (refused || result.streamEndedEarly || ['length', 'max_tokens', 'incomplete'].includes(result.finishReason || '')) {
+          throw Object.assign(new Error(refused ? 'model_refused' : 'model_reply_incomplete'), { partialUsage: result.usage });
+        }
+      } catch (error) {
+        const reason = signal.aborted ? 'aborted' : String((error as Error)?.message || error || 'error').slice(0, 200);
+        const used = (error as LlmError)?.partialUsage;
+        if (accepted || streamed || used) await settle(used?.prompt_tokens || promptEstimate, used?.completion_tokens || estimateTokensRough(streamed), used?.cached_tokens || 0, reason, cacheWriteOf(used)).catch(() => {});
+        throw thrown ?? error;
+      }
+      const usage = result?.usage;
+      const answer = streamed || String(result?.content || '');
+      await settle(Number(usage?.prompt_tokens) || promptEstimate, Number(usage?.completion_tokens) || estimateTokensRough(answer), Number(usage?.cached_tokens) || 0, undefined, cacheWriteOf(usage));
+      signal.throwIfAborted();
+      return { text: answer };
+    } finally { release(); }
   };
 }

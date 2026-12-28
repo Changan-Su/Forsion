@@ -2,6 +2,7 @@ export const VOICE_PROGRESS_KEYS = [
   'livecall.progress.openApp', 'livecall.progress.lookScreen', 'livecall.progress.waitScreen', 'livecall.progress.openPage',
   'livecall.progress.readPage', 'livecall.progress.click', 'livecall.progress.type', 'livecall.progress.key',
   'livecall.progress.scroll', 'livecall.progress.drag', 'livecall.progress.search', 'livecall.progress.readFile',
+  'livecall.progress.deletePath', 'livecall.progress.movePath', 'livecall.progress.copyPath',
   'livecall.progress.writeFile', 'livecall.progress.command', 'livecall.progress.delegate', 'livecall.progress.working',
 ] as const
 export type VoiceProgressKey = typeof VOICE_PROGRESS_KEYS[number]
@@ -9,7 +10,7 @@ export type VoiceProgressKey = typeof VOICE_PROGRESS_KEYS[number]
 const LOOK = new Set(['find_roots', 'observe_ui', 'search_ui', 'expand_ui', 'inspect_ui', 'read_text'])
 const SEARCH = new Set(['web_search', 'web_fetch', 'browser_task', 'recall_memory', 'search_sessions'])
 const READ = new Set(['read_file', 'read_document', 'list_dir', 'list_files', 'grep', 'glob', 'search_files', 'view_image'])
-const WRITE = new Set(['write_file', 'edit_file', 'multi_edit', 'copy_path', 'move_path', 'delete_path', 'save_document_revision'])
+const WRITE = new Set(['write_file', 'edit_file', 'multi_edit', 'save_document_revision'])
 const COMMAND = new Set(['run_bash', 'bash', 'shell', 'run_command'])
 const DELEGATE = new Set(['delegate', 'delegate_task', 'spawn_agent', 'subagent'])
 
@@ -36,6 +37,9 @@ export function voiceProgressKey(name: string, rawArgs?: unknown): VoiceProgress
   }
   if (SEARCH.has(n)) return 'livecall.progress.search'
   if (READ.has(n)) return 'livecall.progress.readFile'
+  if (n === 'delete_path') return 'livecall.progress.deletePath'
+  if (n === 'move_path') return 'livecall.progress.movePath'
+  if (n === 'copy_path') return 'livecall.progress.copyPath'
   if (WRITE.has(n)) return 'livecall.progress.writeFile'
   if (COMMAND.has(n)) return 'livecall.progress.command'
   if (DELEGATE.has(n)) return 'livecall.progress.delegate'

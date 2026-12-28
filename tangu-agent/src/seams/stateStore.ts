@@ -112,7 +112,7 @@ export interface StateStore {
     status: string,
     extra?: { result?: any; error?: string; currentStep?: number; tokensTotal?: number },
   ): Promise<void>;
-  listActiveRunsBySession(sessionId: string, userId: string): Promise<ActiveRunRow[]>;
+  listActiveRunsBySession(sessionId: string, userId: string, runningFirst?: boolean): Promise<ActiveRunRow[]>;
   /** 进程重启自愈（仅持库进程调;worker 关掉）。 */
   listPendingRunsForRecovery(): Promise<PendingRunRow[]>;
   /** keepOwners:这些持有进程还活着,它们的行再旧也不标(TUI 等审批超过 30 分钟时桌面引擎启动,PI-DSH R2 Codex 评审)。 */

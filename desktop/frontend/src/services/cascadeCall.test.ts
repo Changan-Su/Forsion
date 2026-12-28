@@ -47,10 +47,12 @@ describe('TurnRouter', () => {
 
   it('整句停止词 → abort,不经模型;没在跑就什么都不发', async () => {
     const p = port('A')
-    expect(await createTurnRouter(p).final('停！')).toEqual({ kind: 'stopped', runId: 'A', confirmed: true })
-    expect(p.calls).toEqual(['abort:A'])
+    const router = createTurnRouter(p)
+    await router.final('change it')
+    expect(await router.final('停！')).toEqual({ kind: 'stopped', runId: 'A', confirmed: true })
+    expect(p.calls.at(-1)).toBe('abort:A')
     const idle = port(null)
-    expect(await createTurnRouter(idle).final('stop')).toEqual({ kind: 'stopped', runId: null, confirmed: true })
+    expect(await createTurnRouter(idle).final('stop')).toEqual({ kind: 'ignored' })
     expect(idle.calls).toEqual([])
   })
 
@@ -74,7 +76,7 @@ describe('TurnRouter', () => {
     let release!: () => void
     const p = port(null)
     const slowStart = p.start
-    p.start = async (text) => { await new Promise<void>((r) => { release = r }); const id = await slowStart(text); p.active = id; return id }
+    p.start = async (text, requestId) => { await new Promise<void>((r) => { release = r }); const id = await slowStart(text, requestId); p.active = id; return id }
     const r = createTurnRouter(p)
     const a = r.final('第一句')
     const b = r.final('第二句')
@@ -89,6 +91,7 @@ describe('TurnRouter', () => {
     p.steer = () => new Promise(() => {})
     const r = createTurnRouter(p)
     void r.final('改成周四')
+    await Promise.resolve(); await Promise.resolve()
     expect(await r.final('停')).toEqual({ kind: 'stopped', runId: 'A', confirmed: true })
     expect(p.calls).toEqual(['abort:A'])
   })
@@ -102,25 +105,25 @@ describe('TurnRouter', () => {
     const second = r.final('one more')
     await Promise.resolve()
     await Promise.resolve()
-    await r.final('stop')
+    const stopped = r.final('stop')
     release('late')
+    expect(await stopped).toMatchObject({ confirmed: true, runId: 'late' })
     expect(await first).toEqual({ kind: 'ignored' })
     expect(await second).toEqual({ kind: 'ignored' })
     expect(p.calls).toEqual(['abort:late'])
     expect(p.start).toHaveBeenCalledOnce()
   })
 
-  it('补发失败 → 话留着,下次再发', async () => {
+  it('补发结果未知时报告原话，不重复发送', async () => {
     const p = port('A', false)
     const r = createTurnRouter(p)
     await r.final('改成周四')
     p.active = null
     const start = p.start
     p.start = async () => { throw new Error('offline') }
-    await expect(r.runEnded('A')).rejects.toThrow('offline')
+    await expect(r.runEnded('A')).rejects.toMatchObject({ utterance: '改成周四' })
     p.start = start
-    expect(await r.runEnded('A')).toEqual({ kind: 'started', runId: 'r1' })
-    expect(p.calls.at(-1)).toBe('start:改成周四')
+    expect(await r.runEnded('A')).toBeNull()
   })
 
   it('补发时另有一轮在跑 → 插进那一轮', async () => {
@@ -131,4 +134,22 @@ describe('TurnRouter', () => {
     p.steer = async (id, text) => { p.calls.push(`steer:${id}:${text}`); return { ok: true, userMessageId: 'mB' } }
     expect(await r.runEnded('A')).toEqual({ kind: 'steered', runId: 'B', messageId: 'mB' })
   })
+})
+
+
+it('7 never defers to a completed run on a stale status read', async () => {
+  const p = port('A', false)
+  const router = createTurnRouter(p)
+  await router.runEnded('A')
+  await router.final('Use Thursday')
+  expect(p.calls).toEqual(['start:Use Thursday'])
+})
+
+it('13 reports a deferred utterance on lookup failure and never replays it on another end', async () => {
+  const p = port('A', false)
+  const router = createTurnRouter(p)
+  await router.final('Use Thursday')
+  p.activeRun = async () => { throw new Error('unknown') }
+  await expect(router.runEnded('A')).rejects.toMatchObject({ utterance: 'Use Thursday' })
+  expect(await router.runEnded('A')).toBeNull()
 })

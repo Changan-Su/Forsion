@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { translateFor } from '../i18n'
 import { describe, expect, it } from 'vitest'
 import { chatCallReady, dictationStreamable } from './realtimeModel'
 import { patchVoiceCallMode, readVoiceCallMode } from '../../../shared/voiceCallMode'
@@ -38,4 +40,21 @@ describe('voiceCallMode', () => {
     expect(chatCallReady({ asr: true, tts: null, modelName: 'm' })).toBe(false)
     expect(chatCallReady(null)).toBe(false)
   })
+})
+
+
+it('33 explains the realtime prerequisite and distinguishes billing in both languages', () => {
+  expect(translateFor('zh', 'settings.realtime.modeHint')).toMatch(/实时.*模型/)
+  expect(translateFor('en', 'settings.realtime.modeHint')).toMatch(/realtime.*model/i)
+  const settings = readFileSync('frontend/src/components/RealtimeVoiceSettings.tsx', 'utf8')
+  for (const key of ['billing', 'billingCloud']) {
+    const copy = settings.split("'settings.realtime." + key + "':")[1].split('\n')[0]
+    expect(copy).toContain('主模型')
+    expect(copy).toContain('Chat model')
+  }
+})
+
+it('34 reports uncertain delivery without telling the user to resend', () => {
+  expect(translateFor('zh', 'livecall.sendFailedPlain')).toContain('无法确认')
+  expect(translateFor('en', 'livecall.sendFailedPlain')).toMatch(/unconfirmed|could not confirm/i)
 })

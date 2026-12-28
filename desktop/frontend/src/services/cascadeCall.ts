@@ -1,136 +1,209 @@
 import type { EngineTarget } from './engine/target'
-import type { AgentConfig, AgentRunEvent } from '../types'
+import type { AgentRunEvent } from '../types'
 import type { OpenVoiceInput, VoiceInputConnection } from '../../../shared/voiceInputStream'
 import { VOICE_INPUT_RATE } from '../../../shared/voiceInputStream'
-import { abortRun, abortRunAndWait, expediteSteer, listActiveRuns, sendRunPartial, startRun, steerRun, subscribeRunEvents } from './agentRunService'
+import { abortRun, abortRunAndWait, abortVoiceStart, expediteSteer, listActiveRuns, sendRunPartial, steerRun, subscribeRunEvents, type DraftAddress } from './agentRunService'
 import { synthesizeTts } from './backendService'
 import { BARGE_IN_RMS, claimCall, getCall as currentState, onCallEvent, type CallState } from './realtimeCall'
 import { CALL_VOICE_BEAT_MS, CALL_VOICE_TICK_MS, postCallVoice } from './callVoice'
 import { createSpeechChunker, type SpeechChunker } from './speechChunker'
 import { createProgressGate, voiceProgressKey, type VoiceProgressKey } from './voiceProgress'
 import { interruptChars, isFillerUtterance, isStopUtterance } from './voiceStopWords'
-import { CASCADE_VOICE_HINT } from './voiceCascadeHint'
+import type { VoiceStart } from './voiceStart'
 import { translate } from '../i18n'
 
 export interface TurnPort {
   /** Null means idle. A failed read must reject. */
   activeRun(): Promise<string | null>
-  start(text: string): Promise<string>
-  steer(runId: string, text: string): ReturnType<typeof steerRun>
+  start: VoiceStart
+  started?(runId: string): void
+  cancelled?(runId: string): void
+  cancelStart?(requestId: string): Promise<boolean>
+  steer(runId: string, text: string, address?: DraftAddress): ReturnType<typeof steerRun>
   expedite(runId: string): Promise<void>
-  abort(runId: string): Promise<boolean>
+  abort(runId: string, close?: boolean): Promise<boolean>
 }
 
 export type TurnOutcome =
   | { kind: 'ignored' }
   | { kind: 'stopped'; runId: string | null; confirmed: boolean }
   | { kind: 'steered'; runId: string; messageId: string }
-  | { kind: 'tool'; runId: string }
+  | { kind: 'tool'; runId: string; messageId?: string }
   | { kind: 'unconfirmed'; runId: string }
   | { kind: 'started'; runId: string }
   | { kind: 'deferred'; runId: string }
 
 export interface TurnRouter {
-  final(text: string): Promise<TurnOutcome>
+  final(text: string, address?: DraftAddress): Promise<TurnOutcome>
+  close(): void
   runEnded(runId: string): Promise<TurnOutcome | null>
 }
 
 export function createTurnRouter(port: TurnPort): TurnRouter {
   let chain: Promise<unknown> = Promise.resolve()
   let generation = 0
+  let owned: string | undefined
+  let steering: string | undefined
+  let starting: { requestId: string; receipt: Promise<string> } | undefined
+  const uncertain = new Set<string>()
+  const finished = new Set<string>()
   const deferred = new Map<string, string[]>()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = chain.then(fn, fn)
     chain = next.catch(() => {})
     return next
   }
-  const route = async (text: string, ticket: number): Promise<TurnOutcome> => {
+  const route = async (text: string, ticket: number, address?: DraftAddress): Promise<TurnOutcome> => {
     if (ticket !== generation) return { kind: 'ignored' }
+    // The end event can be queued behind this turn. Keep its older messages first.
+    const waiting = deferred.entries().next().value
+    if (waiting) { waiting[1].push(text); return { kind: 'deferred', runId: waiting[0] } }
     const active = await port.activeRun()
     if (ticket !== generation) return { kind: 'ignored' }
-    if (!active) {
-      const runId = await port.start(text)
-      if (ticket !== generation) {
-        await port.abort(runId)
-        return { kind: 'ignored' }
+    if (!active || finished.has(active)) {
+      const requestId = crypto.randomUUID()
+      const receipt = port.start(text, requestId)
+      starting = { requestId, receipt }
+      try {
+        const runId = await receipt
+        if (ticket !== generation) {
+          port.cancelled?.(runId)
+          return { kind: 'ignored' }
+        }
+        if (!finished.has(runId)) {
+          owned = runId
+          port.started?.(runId)
+        }
+        return { kind: 'started', runId }
+      } catch (error) {
+        if (ticket !== generation) return { kind: 'ignored' }
+        uncertain.add(requestId)
+        throw error
+      } finally { starting = undefined }
+    }
+    steering = active
+    try {
+      const reply = await port.steer(active, text, address)
+      if (ticket !== generation) return { kind: 'ignored' }
+      if (reply.ok) {
+        if (!finished.has(active)) owned = active
+        if (reply.receiptUnknown) return { kind: 'unconfirmed', runId: active }
+        if (reply.delivered === 'tool') return { kind: 'tool', runId: active, messageId: reply.userMessageId }
+        void port.expedite(active).catch(() => {})
+        return { kind: 'steered', runId: active, messageId: reply.userMessageId || '' }
       }
-      return { kind: 'started', runId }
+      // Only a definite refusal permits another submission.
+      if (finished.has(active)) return route(text, ticket)
+      deferred.set(active, [text])
+      return { kind: 'deferred', runId: active }
+    } finally { steering = undefined }
+  }
+  let stopping: Promise<TurnOutcome> | undefined
+  const stop = async (close: boolean): Promise<TurnOutcome> => {
+    generation++
+    deferred.clear()
+    const pending = starting
+    const run = steering || owned
+    const ids = [...uncertain]
+    if (pending) ids.push(pending.requestId)
+    if (!ids.length && !run) return { kind: 'ignored' }
+    // The keepalive request survives pagehide. A late receipt can also confirm
+    // the exact run even when cancellation arrived before the engine created it.
+    const cancellations = ids.map(id => port.cancelStart?.(id).catch(() => false) ?? Promise.resolve(false))
+    const abort = (id: string) => port.abort(id, close).catch(() => false)
+    let confirmed = run ? await abort(run) : true
+    if (confirmed && owned === run) owned = undefined
+    let runId = run ?? null
+    if (pending) {
+      const byRequest = cancellations.pop()!
+      const late = await pending.receipt.catch(() => null)
+      if (late) runId = late
+      const stopped = late ? await abort(late) : false
+      confirmed = (stopped || await byRequest) && confirmed
     }
-    const queued = deferred.get(active)
-    if (queued) { queued.push(text); return { kind: 'deferred', runId: active } }
-    const reply = await port.steer(active, text)
-    if (ticket !== generation) return { kind: 'ignored' }
-    if (reply.ok) {
-      if (reply.receiptUnknown) return { kind: 'unconfirmed', runId: active }
-      if (reply.delivered === 'tool') return { kind: 'tool', runId: active }
-      void port.expedite(active).catch(() => {})
-      return { kind: 'steered', runId: active, messageId: reply.userMessageId || '' }
+    for (const [i, result] of cancellations.entries()) {
+      if (await result) uncertain.delete(ids[i])
+      else confirmed = false
     }
-    deferred.set(active, [text])
-    return { kind: 'deferred', runId: active }
+    return { kind: 'stopped', runId, confirmed }
+  }
+  const cancel = (close: boolean) => {
+    if (stopping) return stopping
+    const request = stop(close).finally(() => { if (stopping === request) stopping = undefined })
+    return stopping = request
   }
   return {
-    final: (raw) => {
+    close() { void cancel(true) },
+    final(raw, address) {
       const text = raw.trim()
       if (!text || isFillerUtterance(text)) return Promise.resolve({ kind: 'ignored' })
-      if (isStopUtterance(text)) {
-        // Stop bypasses blocked requests and invalidates queued speech.
-        generation++
-        deferred.clear()
-        return (async (): Promise<TurnOutcome> => {
-          const active = await port.activeRun()
-          return { kind: 'stopped', runId: active, confirmed: active ? await port.abort(active) : true }
-        })()
-      }
+      if (isStopUtterance(text)) return cancel(false)
+      stopping = undefined
       const ticket = generation
-      return serial(() => route(text, ticket))
+      return serial(() => route(text, ticket, address))
     },
-    runEnded: (runId) => serial(async () => {
-      const queued = deferred.get(runId)
-      if (!queued) return null
-      deferred.delete(runId)
-      const ticket = generation
-      try {
-        return await route(queued.join('\n'), ticket)
-      } catch (e) {
-        if (ticket === generation) deferred.set(runId, queued)
-        throw e
-      }
-    }),
+    runEnded(runId) {
+      finished.add(runId)
+      if (owned === runId) owned = undefined
+      if (steering === runId) steering = undefined
+      return serial(async () => {
+        const queued = deferred.get(runId)
+        if (!queued) return null
+        deferred.delete(runId)
+        const utterance = queued.join('\n')
+        try {
+          const result = await route(utterance, generation)
+          if (result.kind === 'unconfirmed') throw new Error('Delivery unconfirmed')
+          return result
+        } catch (cause) {
+          throw Object.assign(new Error('Delivery unconfirmed', { cause }), { utterance })
+        }
+      })
+    },
   }
 }
 
-// Keep only the newest hypothesis. Never send a trailing partial after its final.
-function partialSender(target: EngineTarget, runId: string) {
-  let epoch = 0
+function partialSender(target: EngineTarget, runId: string, readers: Map<string, string>, initialReader?: string) {
+  let readerId = initialReader
   let seq = 0
-  let blocked = false
-  let last = ''
   let lastAt = -Infinity
   let timer: number | undefined
-  const cancel = (): void => {
+  let active: { item: string; address: DraftAddress; last: string } | undefined
+  const finish = (item?: string): DraftAddress | undefined => {
+    if (!active || (item && item !== active.item)) return
     window.clearTimeout(timer)
-    timer = undefined
+    const { address } = active
+    active = undefined
+    // The final may wait behind a different POST. Retire the draft immediately.
+    void sendRunPartial(target, runId, '', ++seq, { ...address, withdraw: true }).catch(() => {})
+    return address
   }
-  const send = (text: string): void => {
-    cancel()
-    if (blocked || currentState()?.muted || text === last || Array.from(text).length < 2) return
+  const send = (item: string, text: string): void => {
+    if (!readerId || (readers.has(item) && readers.get(item) !== readerId)) return
+    window.clearTimeout(timer)
+    if (active && active.item !== item) finish()
+    if (currentState()?.muted || Array.from(text).length < 2) return
+    readers.set(item, readerId)
+    const draft = active ??= { item, address: { readerId, utteranceId: crypto.randomUUID() }, last: '' }
+    if (draft.last === text) return
     const wait = lastAt + 250 - Date.now()
     if (wait > 0) {
-      timer = window.setTimeout(() => send(text), wait)
+      timer = window.setTimeout(() => { if (active === draft) send(item, text) }, wait)
       return
     }
-    last = text
+    draft.last = text
     lastAt = Date.now()
-    const sent = epoch
-    void sendRunPartial(target, runId, text, ++seq).then((accepted) => {
-      // A newer tool event supersedes a late refusal.
-      if (accepted === false && sent === epoch) { blocked = true; cancel() }
-    }).catch(() => {})
+    void sendRunPartial(target, runId, text, ++seq, draft.address).then(accepted => {
+      if (!accepted && draft.last === text) draft.last = ''
+    }).catch(() => { draft.last = '' })
   }
   return {
-    send, cancel,
-    resume() { epoch++; blocked = false },
+    send, finish,
+    reader(id?: string) {
+      if (readerId === id) return
+      finish()
+      readerId = id
+    },
   }
 }
 
@@ -138,6 +211,7 @@ export interface CascadeCallOptions {
   target: EngineTarget
   sessionId: string
   run: { model_id: string; agent_config: object }
+  startVoice: VoiceStart
   micId?: string
   speakerId?: string
   tts: { model: string; voice?: string; speed?: number }
@@ -154,7 +228,7 @@ const ASR_RETRIES = 3
 const ASR_READY_MS = 8000
 const UTTERANCE_MS = 8000
 
-interface Clip { text: string; buffer?: Promise<AudioBuffer | null> }
+interface Clip { text: string; offset?: number; buffer?: Promise<AudioBuffer | null> }
 
 export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const t = (key: string): string => translate(key)
@@ -171,8 +245,9 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     window.clearTimeout(retryTimer)
     offRunEvents()
     window.removeEventListener('pagehide', hangUp)
-    watched?.partials.cancel()
-    if (watched) void abortRun(o.target, watched.runId, true).catch(() => {})
+    watched?.partials.finish()
+    o.startVoice.close?.()
+    router.close()
     subs.forEach((ac) => ac.abort())
     subs.clear()
     synthAbort.abort()
@@ -192,7 +267,6 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     connectedAt: o.connectedAt ?? null,
     mode: 'chat', line: null, acting: false, waiting: false,
   }
-  let run = o.run
 
   let inCtx: AudioContext
   let outCtx: AudioContext
@@ -213,7 +287,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       attachMic()
     },
     speaker: (id) => setSink(id),
-    run: (next) => { run = next },
+    run: () => {},
     text: () => false,
   })
   const own = handle.own
@@ -242,7 +316,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
 
   const synthAbort = new AbortController()
   const queue: Clip[] = []
-  let playing: { clip: Clip; src: AudioBufferSourceNode } | null = null
+  let playing: { clip: Clip; src: AudioBufferSourceNode; started: number } | null = null
   let paused = false
   let generation = 0
   let lastSpokeAt = 0
@@ -275,7 +349,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       src.buffer = buffer
       src.connect(outGain)
       if (userSpeaking) outGain.gain.value = DUCK_GAIN
-      playing = { clip, src }
+      playing = { clip, src, started: outCtx.currentTime }
       src.onended = () => {
         if (playing?.src !== src) return
         playing = null
@@ -283,7 +357,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
         if (!queue.length) settleIdle()
         pump()
       }
-      src.start()
+      src.start(0, clip.offset ?? 0)
       lastSpokeAt = Date.now()
       ensure(queue[0]); ensure(queue[1])
       own({ phase: 'speaking', analyser: outAnalyser, line: clip.text })
@@ -297,7 +371,15 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
 
   function stopPlayback(clear: boolean): void {
     generation++
-    if (playing) { const p = playing; playing = null; try { p.src.onended = null; p.src.stop() } catch {} }
+    if (playing) {
+      const { clip, src, started } = playing
+      playing = null
+      if (!clear) {
+        clip.offset = (clip.offset ?? 0) + Math.max(0, outCtx.currentTime - started || 0)
+        queue.unshift(clip)
+      }
+      try { src.onended = null; src.stop() } catch {}
+    }
     if (clear) queue.length = 0
     outGain.gain.value = 1
   }
@@ -348,45 +430,50 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const hangUp = (): void => finish()
   window.addEventListener('pagehide', hangUp)
 
+  interface PendingSpeech {
+    boundaries: Set<string>
+    sentences: string[]
+    toolLines: Array<{ text: string; userMessageId?: string }>
+  }
   interface Watched {
     runId: string
     chunker: SpeechChunker
-    interrupting: number
     partials: ReturnType<typeof partialSender>
-    pendingSay: string[]
-    consumed: Set<string>
+    pending?: PendingSpeech
     lastSeq: number
-    steers: Set<string>
+    steerId?: string
+    toolMessageId?: string
     dead: boolean
     tools: Map<string, { key: VoiceProgressKey; at: number; spoke?: boolean }>
     approvals: Set<string>
     announced: boolean
     gate: ReturnType<typeof createProgressGate>
   }
-  const speechBlocked = (w: Watched): boolean => w.interrupting > 0 || w.dead || w.steers.size > 0
+  const draftReaders = new Map<string, string>()
+  let turn = 0
+  let starting = false
+  const speechBlocked = (w: Watched): boolean => !!w.pending || w.dead || w.steerId !== undefined
   const subs = new Map<string, AbortController>()
   const seen = new Set<string>()
   let watched: Watched | null = null
   const activeId = (): string | undefined => watched?.runId
 
   const takeSentences = (w: Watched, list: string[]): void => {
-    if (speechBlocked(w) || watched !== w) return
-    for (const s of list) enqueue(s)
+    if (watched !== w || w.dead) return
+    if (w.pending) {
+      if (w.pending.boundaries.size) w.pending.sentences.push(...list)
+    } else if (!speechBlocked(w)) for (const s of list) enqueue(s)
   }
-  const sayToolLine = (w: Watched, text: string): void => {
-    if (w !== watched || w.dead || !text.trim()) return
-    // The event can arrive before the HTTP receipt for the same utterance.
-    if (w.interrupting) { w.pendingSay.push(text); return }
+  const speakLine = (text: string): void => {
     const chunker = createSpeechChunker()
-    takeSentences(w, [...chunker.push(text, Date.now()), ...chunker.flush()])
+    for (const line of [...chunker.push(text, Date.now()), ...chunker.flush()]) enqueue(line)
   }
-  const watch = (runId: string, resume?: Watched): void => {
-    if (ended || subs.has(runId) || (!resume && seen.has(runId))) return
-    watched?.partials.cancel()
+  const watch = (runId: string, lastSeq = 0, readerId?: string, resume?: Watched): void => {
+    if (ended || subs.has(runId) || (!resume && (seen.has(runId) || watched))) return
     seen.add(runId)
     const w: Watched = resume ?? {
-      runId, lastSeq: 0, chunker: createSpeechChunker(), interrupting: 0,
-      partials: partialSender(o.target, runId), pendingSay: [], consumed: new Set(), steers: new Set(), dead: false,
+      runId, lastSeq, chunker: createSpeechChunker(),
+      partials: partialSender(o.target, runId, draftReaders, readerId), dead: false,
       tools: new Map(), approvals: new Set(), announced: false, gate: createProgressGate(),
     }
     watched = w
@@ -400,20 +487,24 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       const p = ev.payload || {}
       if (!w.announced) { w.announced = true; ping(0) }
       switch (ev.type) {
-        case 'token':
-          if (typeof p.delta === 'string') takeSentences(w, w.chunker.push(p.delta, Date.now()))
+        case 'status':
+          if (p.phase === 'live_input') w.partials.reader(typeof p.readerId === 'string' ? p.readerId : undefined)
           break
+        case 'token': {
+          const speech = p.speechDelta ?? p.delta
+          if (!w.dead && typeof speech === 'string') takeSentences(w, w.chunker.push(speech, Date.now()))
+          break
+        }
         case 'tool_say':
-          w.partials.resume()
           if (typeof p.text === 'string' && p.text.trim()) {
             // A speaking tool provides its own progress updates.
             const tool = w.tools.get(String(p.callId))
             if (tool) tool.spoke = true
-            sayToolLine(w, p.text)
+            if (w.pending) w.pending.toolLines.push({ text: p.text, userMessageId: p.userMessageId })
+            else if (!speechBlocked(w) && (!p.userMessageId || !w.toolMessageId || w.toolMessageId === p.userMessageId)) speakLine(p.text)
           }
           break
         case 'tool_call':
-          w.partials.resume()
           if (p.id) w.tools.set(String(p.id), { key: voiceProgressKey(String(p.name || ''), p.arguments), at: Date.now() })
           if (watched === w) own({ acting: true })
           break
@@ -436,13 +527,22 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
           break
         }
         case 'turn_boundary': {
-          if (!speechBlocked(w)) takeSentences(w, w.chunker.flush())
-          w.chunker = createSpeechChunker()
           const users: Array<{ id?: string }> = Array.isArray(p.userMessages) ? p.userMessages : []
-          for (const u of users) {
-            if (w.interrupting && u.id) w.consumed.add(u.id)
-            if (!u.id || !w.steers.delete(u.id)) w.steers.delete('')
-          }
+          if (users.length && !p.machine) {
+            w.toolMessageId = users.at(-1)?.id
+            stopPlayback(true)
+            own({ line: null })
+            if (w.pending) {
+              w.pending.boundaries.clear()
+              w.pending.sentences.length = 0
+              w.pending.toolLines.length = 0
+            }
+            for (const u of users) {
+              if (u.id) w.pending?.boundaries.add(u.id)
+              if (w.steerId === u.id || w.steerId === '') w.steerId = undefined
+            }
+          } else takeSentences(w, w.chunker.flush())
+          w.chunker = createSpeechChunker()
           w.tools.clear()
           if (watched === w) own({ acting: false })
           break
@@ -458,24 +558,24 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
           break
       }
     }
-    void subscribeRunEvents(o.target, runId, onEvent, ac.signal).catch((e) => {
+    void subscribeRunEvents(o.target, runId, onEvent, ac.signal, undefined, undefined, undefined, w.lastSeq).catch((e) => {
       if (!ac.signal.aborted) console.warn('[cascade] run events failed:', e)
     }).finally(() => {
       if (terminal || ended || ac.signal.aborted) return
       subs.delete(runId)
-      w.partials.cancel()
+      w.partials.finish()
       // Losing the event stream does not prove that the run ended.
       const retry = async (): Promise<void> => {
         if (ended || watched !== w) return
         try {
-          const list = await listActiveRuns(o.target, o.sessionId)
+          const list = await listActiveRuns(o.target, o.sessionId, true)
           if (ended || watched !== w) return
           const row = list.find((r) => r.id === runId)
           if (!row || (row.status !== 'running' && row.status !== 'queued')) {
             endRun(w, row?.status || 'done', true)
             return
           }
-          watch(runId, w)
+          watch(runId, w.lastSeq, undefined, w)
         } catch { window.setTimeout(retry, DISCOVER_MS) }
       }
       window.setTimeout(retry, DISCOVER_MS)
@@ -486,7 +586,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     if (!ac && !unsubscribed) return
     subs.delete(w.runId)
     ac?.abort()
-    w.partials.cancel()
+    w.partials.finish()
     if (how === 'aborted' || how === 'interrupted') {
       if (watched === w && !w.dead) stopPlayback(true)
     } else takeSentences(w, w.chunker.flush())
@@ -496,74 +596,97 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       settleIdle()
     }
     ping(300)
-    void router.runEnded(w.runId).catch((e) => sendFailed(e))
+    void router.runEnded(w.runId).catch((e) => sendFailed(e, e.utterance))
+  }
+
+  type RunList = Awaited<ReturnType<typeof listActiveRuns>>
+  const joinRunning = (list: RunList): string | null => {
+    const known = activeId()
+    if (known) return known
+    const row = list.find(r => r.status === 'running' && !seen.has(r.id))
+    if (!row) return null
+    // Without a cursor a replay could contain private history or resolved approvals.
+    if (!Number.isSafeInteger(row.lastSeq) || row.lastSeq! < 0) throw new Error('Run cursor unavailable')
+    watch(row.id, row.lastSeq, row.readerId)
+    return row.id
   }
 
   const router = createTurnRouter({
     activeRun: async () => {
       if (ended) throw new Error('Call ended')
-      const known = activeId()
-      if (known) return known
-      const list = await listActiveRuns(o.target, o.sessionId)
-      const active = list.find((r) => r.status === 'running' || r.status === 'queued')
-      const current = activeId()
-      if (current) return current
-      if (active && !seen.has(active.id)) watch(active.id)
-      return active?.id ?? null
+      return activeId() ?? joinRunning(await listActiveRuns(o.target, o.sessionId, true))
     },
-    start: async (text) => {
+    start: async (text, requestId) => {
       if (ended) throw new Error('Call ended')
-      const r = await startRun(o.target, { sessionId: o.sessionId, message: text, modelId: run.model_id || undefined, agentConfig: run.agent_config as AgentConfig, ephemeralHint: CASCADE_VOICE_HINT })
-      if (ended) void abortRun(o.target, r.runId, true).catch(() => {})
-      else watch(r.runId)
-      return r.runId
+      starting = true
+      try {
+        const runId = await o.startVoice(text, requestId)
+        if (!runId) throw new Error('Voice start unconfirmed')
+        return runId
+      } finally { starting = false }
     },
-    steer: async (runId, text) => {
+    started: runId => watch(runId),
+    cancelled: runId => { seen.add(runId) },
+    cancelStart: requestId => abortVoiceStart(o.target, o.sessionId, requestId),
+    steer: async (runId, text, address) => {
       if (ended) throw new Error('Call ended')
-      return steerRun(o.target, runId, { message: text })
+      return steerRun(o.target, runId, { message: text, voiceCall: true, ...address })
     },
     expedite: async (runId) => { await expediteSteer(o.target, runId) },
-    abort: async (runId) => (await abortRunAndWait(o.target, runId, o.sessionId).catch(() => null)) === 'aborted',
+    abort: async (runId, close) => {
+      if (close) { await abortRun(o.target, runId, true); return false }
+      return (await abortRunAndWait(o.target, runId, o.sessionId).catch(() => null)) === 'aborted'
+    },
   })
 
   const sendFailed = (e: unknown, text?: string): void => {
-    console.warn('[cascade] send failed:', e)
+    console.warn('[cascade] send failed:', e instanceof Error ? e.name : 'unknown')
     if (ended) return
     own({ phase: watched ? 'thinking' : 'listening', line: text ? translate('livecall.sendFailed', { text }) : t('livecall.sendFailedPlain') })
   }
-  const onFinal = (text: string): void => {
-    watched?.partials.cancel()
+  const onFinal = (text: string, item?: string): void => {
+    const real = !!text.trim() && !isFillerUtterance(text)
+    const stop = isStopUtterance(text)
+    const w = watched
+    const address = w?.partials.finish(stop ? undefined : item)
     heardChars = 0
     userSpeaking = false
     window.clearTimeout(utteranceTimer)
-    const real = !!text.trim() && !isFillerUtterance(text)
     if (!real) {
       outGain.gain.value = 1
       if (paused) { paused = false; pump() }
       settleIdle()
       return
     }
+    const ticket = ++turn
     paused = false
     stopPlayback(true)
-    const w = watched
+    const pending: PendingSpeech = { boundaries: new Set(), sentences: [], toolLines: [] }
     if (w) {
-      w.interrupting++
-      w.pendingSay.length = 0
+      w.pending = pending
       w.chunker = createSpeechChunker()
-      if (isStopUtterance(text)) w.dead = true
+      w.steerId = undefined
+      w.dead = stop
     }
     own({ phase: 'thinking', analyser: micAnalyser, line: null })
-    void router.final(text).then((out) => {
+    void router.final(text, address).then((out) => {
       if (ended) return
-      if (w) {
-        w.interrupting--
-        if (out.kind === 'tool' && out.runId === w.runId) w.steers.clear()
-        if (out.kind === 'steered' && out.runId === w.runId && !w.consumed.has(out.messageId)) w.steers.add(out.messageId)
-        if (out.kind === 'stopped' || out.kind === 'deferred') w.dead = true
-        if (!w.interrupting) {
-          w.consumed.clear()
-          const pending = w.pendingSay.splice(0)
-          if (out.kind === 'tool') for (const line of pending) sayToolLine(w, line)
+      if (ticket !== turn) {
+        if (out.kind === 'unconfirmed') own({ line: translate('livecall.sendFailed', { text }) })
+        return
+      }
+      if (w && w.pending === pending) {
+        w.pending = undefined
+        w.dead = out.kind === 'deferred' || (out.kind === 'stopped' && out.confirmed)
+        if (out.kind === 'tool' && out.runId === w.runId) {
+          w.toolMessageId = out.messageId
+          for (const line of pending.toolLines) {
+            if (!line.userMessageId || line.userMessageId === out.messageId) speakLine(line.text)
+          }
+        } else if (out.kind === 'steered' && out.runId === w.runId) {
+          if (pending.boundaries.has(out.messageId)) {
+            for (const sentence of pending.sentences) enqueue(sentence)
+          } else w.steerId = out.messageId
         }
       }
       if (out.kind === 'unconfirmed') {
@@ -573,8 +696,8 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       if (out.kind === 'stopped') speakCached(out.confirmed ? 'livecall.stoppedSpoken' : 'livecall.stopUnconfirmed')
       settleIdle()
     }).catch((e) => {
-      if (w) { w.interrupting--; w.pendingSay.length = 0 }
-      sendFailed(e, text)
+      if (w?.pending === pending) { w.pending = undefined; w.dead = false }
+      if (!ended) sendFailed(e, text)
     })
   }
   let heardChars = 0
@@ -591,8 +714,8 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     }
     own({ phase: 'hearing', analyser: micAnalyser })
   }
-  const onPartial = (text: string): void => {
-    if (watched && !watched.dead) watched.partials.send(text.trim())
+  const onPartial = (text: string, item: string): void => {
+    if (watched && !watched.dead) watched.partials.send(item, text.trim())
     heardChars = interruptChars(text)
     if (heardChars >= 2 && !isFillerUtterance(text) && (playing || queue.length) && !paused) {
       paused = true
@@ -606,7 +729,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   }
 
   const resetHearing = (): void => {
-    watched?.partials.cancel()
+    watched?.partials.finish()
     heardChars = 0
     userSpeaking = false
     window.clearTimeout(utteranceTimer)
@@ -626,6 +749,8 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     if (ended || !open) return
     asrReady = false
     doneItems.clear()
+    draftReaders.clear()
+    let latestItem: string | undefined
     let conn: VoiceInputConnection | null = null
     const lost = (): void => {
       if (ended || asr !== conn) return
@@ -659,15 +784,22 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       else if (m.type === 'conversation.item.input_audio_transcription.text' && typeof m.item_id === 'string') {
         if (doneItems.has(m.item_id)) return
         const text = String(m.text || '') + (typeof m.stash === 'string' ? m.stash : '')
-        onPartial(text)
+        latestItem = m.item_id
+        onPartial(text, m.item_id)
       } else if (m.type === 'conversation.item.input_audio_transcription.completed' && typeof m.item_id === 'string') {
         if (doneItems.has(m.item_id)) return
         doneItems.add(m.item_id)
         asrFails = 0
-        onFinal(String(m.transcript || ''))
+        const text = String(m.transcript || '')
+        if (isStopUtterance(text) && latestItem) doneItems.add(latestItem)
+        onFinal(text, m.item_id)
       } else if (m.type === 'conversation.item.input_audio_transcription.failed') {
-        console.warn('[cascade] dictation failed:', m.error?.message || m.type)
-        onFinal('')
+        const item = typeof m.item_id === 'string' ? m.item_id : latestItem
+        if (item) {
+          if (doneItems.has(item)) return
+          doneItems.add(item)
+        }
+        onFinal('', item)
         own({ line: t('livecall.notHeard') })
       } else if (m.type === 'error') {
         console.warn('[cascade] dictation error:', m.error?.message || m.type)
@@ -694,25 +826,42 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     }
   }, 100)
 
-  const offRunEvents = onCallEvent((e) => {
-    if (e.kind === 'run-started' && e.sessionId === o.sessionId && !seen.has(e.runId) && !ended) watch(e.runId)
-  })
   let discovering = false
-  const discoverTimer = window.setInterval(() => {
-    if (ended || !asrReady || watched || discovering) return
+  const discover = (): void => {
+    if (ended || starting || watched || discovering) return
     discovering = true
-    void listActiveRuns(o.target, o.sessionId).then((list) => {
-      if (watched) return
-      for (const r of list) if ((r.status === 'running' || r.status === 'queued') && !seen.has(r.id)) { watch(r.id); break }
+    void listActiveRuns(o.target, o.sessionId, true).then(list => {
+      if (!ended && !starting && !watched) joinRunning(list)
     }).catch(() => {}).finally(() => { discovering = false })
-  }, DISCOVER_MS)
+  }
+  const offRunEvents = onCallEvent((e) => {
+    if (e.kind === 'run-started' && e.sessionId === o.sessionId && !seen.has(e.runId)) discover()
+    if (e.kind === 'typed' && e.sessionId === o.sessionId) {
+      if (e.failed) {
+        if (watched?.steerId === '') {
+          watched.steerId = undefined
+          watched.chunker = createSpeechChunker()
+        }
+        return
+      }
+      turn++
+      stopPlayback(true)
+      if (watched) {
+        watched.pending = undefined
+        watched.steerId = ''
+        watched.dead = false
+        watched.chunker = createSpeechChunker()
+      }
+      settleIdle()
+    }
+  })
+  const discoverTimer = window.setInterval(() => { if (asrReady) discover() }, DISCOVER_MS)
 
   try {
     if (!open) throw new Error(t('livecall.chatNeedsSetup'))
 
-    const initial = await listActiveRuns(o.target, o.sessionId)
+    const initial = await listActiveRuns(o.target, o.sessionId, true)
     if (ended) return
-    const active = initial.find((r) => r.status === 'running' || r.status === 'queued')
     stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(o.micId) })
     if (ended) { stream.getTracks().forEach((tr) => tr.stop()); return }
     if (o.speakerId) await setSink(o.speakerId)
@@ -733,7 +882,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       else if (asrBuffered.length < 256) asrBuffered.push(pcm.buffer)
     }
     attachMic()
-    if (active && !watched) watch(active.id)
+    joinRunning(initial)
     connectAsr()
     void inCtx.resume().catch(() => {})
     void outCtx.resume().catch(() => {})

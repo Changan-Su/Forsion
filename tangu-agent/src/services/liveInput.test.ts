@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import * as approvals from './approvals.js';
+import * as relay from '../llm/quotaRelay.js';
+import { DeliveryTracker } from './delivery.js';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
@@ -39,7 +42,7 @@ function post(path: string, body: object, remote = false, token = 'fixture') {
     } as any, (err: any) => err ? reject(err) : resolve({ status: 404, body: {} }));
   });
 }
-const partial = (text: string, seq: number, remote = false) => post('partial', { text, seq }, remote);
+const partial = (text: string, seq: number, remote = false) => post('partial', { text, seq, readerId: readerId(), utteranceId: 'item-' + users().length }, remote);
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'live-input-'));
@@ -83,7 +86,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function run(execute: (ctx: ToolContext) => Promise<string>, caps: { liveInput: boolean; defaultTimeoutMs: number; hostModel?: boolean } = { liveInput: true, defaultTimeoutMs: 1_800_000 }, stopped = false) {
+async function run(execute: (ctx: ToolContext) => Promise<string>, caps: { liveInput: boolean; defaultTimeoutMs: number; hostModel?: boolean; persistPlaceholder?: string } = { liveInput: true, defaultTimeoutMs: 1_800_000 }, stopped = false, input: object = {}) {
   let called = false, failure: unknown;
   registerToolProvider({ id: 'test:input', origin: 'plugin', tools: () => [{
     name: 'fixture_input', mode: 'host', capabilities: { sideEffect: 'read', ...caps },
@@ -102,7 +105,7 @@ async function run(execute: (ctx: ToolContext) => Promise<string>, caps: { liveI
     },
   }] });
   await createRun({ id, sessionId: 'S', userId: 'u', appId: 'tangu', modelId: 'm', assistantMessageId: id + '-a',
-    input: { message: 'Start', origin: 'client', userMessageId: id + '-u', attachments: [],
+    input: { message: 'Start', ...input, origin: 'client', userMessageId: id + '-u', attachments: [],
       agentConfig: { cwd: home, execMode: 'host', approvalMode: 'full-auto', visionMode: 'off', compaction: { enabled: false } } } });
   const off = subscribe(id, ev => events.push(ev)), off2 = subscribe(id, ev => second.push(ev));
   try {
@@ -211,7 +214,7 @@ it.each(['steer', 'partial'])('checks authentication, ownership and unknown mode
 it.each(['steer', 'partial'])('taints the run before a remote %s reaches a waiting reader', async path => {
   await run(async ctx => {
     const input = ctx.liveInput!.open();
-    const body = { text: 'received', message: 'received', seq: 1 };
+    const body = { text: 'received', message: 'received', seq: 1, readerId: readerId(), utteranceId: 'first' };
     const waiting = input.next().then(m => [m.text, effectiveRemote({ runId: id })?.via]);
     expect((await post(path, body, true)).status).toBe(200);
     expect(await waiting).toEqual(['received', 'lan']);
@@ -341,7 +344,7 @@ it('releases the reader and requeues in-flight writes in order on timeout', asyn
   await a.settle();
   expect(order).toEqual(['write one', 'queue one', 'write two', 'queue two']);
   expect(() => a.say('late')).toThrow();
-  expect(run.partial('new reader', 1)).toBe(true);
+  expect(run.partial('new reader', 1, run.readerId!, 'other')).toBe(true);
   expect((await other.next()).text).toBe('new reader');
   other.close();
 });
@@ -355,4 +358,197 @@ it('uses the declared tool timeout to interrupt next and preserves speech on fai
     return 'timeout observed';
   }, { liveInput: true, defaultTimeoutMs: 40 });
   expect(toolResult()).toBe('timeout observed\n\nwaiting');
+});
+
+it('1 revokes the approval and turn of sibling actions on direct delivery', async () => {
+  const gate = vi.spyOn(approvals, 'gateToolCall');
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    const [, , context, approval] = gate.mock.calls.find(([, call]) => call.id === 'c1')!;
+    expect(context.approvalTurnIsCurrent?.()).toBe(true);
+    const waiting = reader.next();
+    await post('steer', { message: 'Do not send it' });
+    await waiting;
+    expect(approval?.aborted).toBe(true);
+    expect(context.approvalTurnIsCurrent?.()).toBe(false);
+    expect(ctx.userTurnSignal?.aborted).toBe(false);
+    return 'ok';
+  });
+});
+
+it.each([{ newTopic: true }, { make: { kind: 'picture', picture: { count: 2 } } }])('2 hands structured steering to the model (%j)', async extra => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    const response = await post('steer', { message: 'A new task', ...extra });
+    expect(response.body.delivered).toBeUndefined();
+    expect(ctx.userTurnSignal?.aborted).toBe(true);
+    await expect(reader.next()).rejects.toThrow();
+    return 'ok';
+  });
+  expect(users()[0]).toMatchObject({ content: 'A new task', ...('make' in extra ? extra : {}) });
+  if ('newTopic' in extra) expect(JSON.stringify(requests[1])).toContain('<new_topic>');
+});
+
+it('3 a file releases an unbounded reader without aborting the tool', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    let closed = false;
+    const pending = reader.next(ctx.signal).catch(() => { closed = true; });
+    await post('steer', { message: 'use this', attachments: [{ name: 'note.txt' }] });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(closed).toBe(true);
+    await pending;
+    expect(ctx.signal?.aborted).toBe(false);
+    return 'ok';
+  });
+});
+
+it('25 keeps consumed, unread, attached and subsequent text in user order', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    await post('steer', { message: 'one' });
+    await reader.next();
+    await post('steer', { message: 'two' });
+    await post('steer', { message: 'three', attachments: [{ name: 'note.txt' }] });
+    await post('steer', { message: 'four' });
+    return 'ok';
+  });
+  const ordered = ['one', 'two', 'three', 'four'];
+  expect(users().map(m => m.content)).toEqual(ordered);
+  expect(requests[1].filter(m => m.role === 'user').slice(-4).map(m => m.content)).toEqual(ordered);
+  expect((await rows()).filter(m => m.role === 'user').slice(-4).map(m => m.content)).toEqual(ordered);
+});
+
+it('26 updates delivery intent even when the reader consumed every final', async () => {
+  const request = vi.spyOn(DeliveryTracker.prototype, 'request');
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    await post('steer', { message: 'Forget the image, just answer in text.' });
+    await reader.next();
+    return 'ok';
+  });
+  expect(request.mock.calls.filter(([s]) => s === 'Forget the image, just answer in text.')).toHaveLength(1);
+});
+
+it('9 suppresses private speech in events and stored results', async () => {
+  await run(async ctx => { ctx.say!('personal excerpt'); return 'private'; },
+    { liveInput: true, defaultTimeoutMs: 0, persistPlaceholder: '[private]' });
+  expect(toolResult()).toBe('[private]');
+  expect(JSON.stringify([events, second, await rows(), await query('SELECT * FROM agent_run_events')])).not.toContain('personal excerpt');
+});
+
+it('12 sends the tool request through the active quota fallback', async () => {
+  vi.spyOn(relay, 'relaySettings').mockReturnValue({ fallback: 'backup', ask: false });
+  const resolve = vi.spyOn(deps().brain.llm, 'resolveModelAndKey');
+  await run(async ctx => {
+    resolve.mockClear();
+    await ctx.askModel!({ instructions: '', text: 'look' });
+    expect(resolve.mock.calls[0][0]).toBe('backup');
+    return 'ok';
+  }, { liveInput: true, hostModel: true, defaultTimeoutMs: 0 }, false, { quotaFallbackNow: true });
+});
+
+const readerId = () => events.filter(e => e.payload?.phase === 'live_input').at(-1)?.payload.readerId;
+it('8 rejects a later draft of a finalized utterance, even with a larger sequence', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    await new Promise<void>(r => setImmediate(r));
+    const address = { readerId: readerId(), utteranceId: 'first' };
+    await post('steer', { message: 'finished', ...address });
+    await reader.next();
+    expect((await post('partial', { ...address, text: 'too late', seq: 150 })).body.accepted).toBe(false);
+    return 'ok';
+  });
+});
+
+it('23 a reopened reader cannot receive a draft sent to its predecessor', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    await new Promise<void>(r => setImmediate(r));
+    const first = readerId();
+    reader.close();
+    ctx.liveInput!.open();
+    expect((await post('partial', { readerId: first, utteranceId: 'old', text: 'old', seq: 88 })).body.accepted).toBe(false);
+    return 'ok';
+  });
+});
+
+it('35 publishes the optional voice flag and distinguishes background hints from spoken input', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    expect(ctx.liveInput!.voice).toBe(false);
+    await post('steer', { message: 'spoken', voice_call: true });
+    await reader.next();
+    expect(ctx.liveInput!.voice).toBe(true);
+    return 'ok';
+  }, undefined, false, { ephemeralHint: 'background' });
+  const api = readFileSync('plugin-api/tangu-agent.d.ts', 'utf8');
+  expect(api).toMatch(/liveInput\?: \{[^}]*voice\?: boolean/);
+  for (const path of ['forsion-sample-plugin', 'forsion-sample-bundle/tangu-plugins/sample-bundle-tool']) {
+    expect(readFileSync('skills/forsion-plugin/samples/' + path + '/types/tangu-agent.d.ts', 'utf8')).toBe(api);
+  }
+});
+
+it('36 describes warning mode and private speech in each guide', () => {
+  for (const path of ['skills/forsion-plugin/references/live-input.md', '../docs/customization/plugin-development.en.md', '../docs/customization/plugin-development.md']) {
+    const guide = readFileSync(path, 'utf8').split('`ctx.say(text)`')[1].split('\n')[0];
+    expect(guide).toMatch(/Warn|只提醒/);
+    expect(guide).toContain('persistPlaceholder');
+  }
+  expect(readFileSync('skills/forsion-plugin/SKILL.md', 'utf8').length).toBeLessThan(60_000);
+});
+
+it('21 withdraws a draft without leaving its text for a waiting reader', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    const address = { readerId: readerId(), utteranceId: 'discard' };
+    await post('partial', { ...address, text: 'unfinished', seq: 3 });
+    expect((await post('partial', { ...address, withdraw: true, seq: 4 })).body.accepted).toBe(true);
+    expect((await post('partial', { ...address, text: 'late', seq: 5 })).body.accepted).toBe(false);
+    const pending = reader.next();
+    await post('steer', { message: 'kept' });
+    expect((await pending).text).toBe('kept');
+    return 'ok';
+  });
+});
+
+it('6 cancels only the matching voice start even if the stop reaches the engine first', async () => {
+  const request = (url: string, body: object) => new Promise<any>((resolve, reject) => {
+    runs({ method: 'POST', url, headers: { authorization: 'Bearer fixture' }, body } as any, {
+      status() { return this; }, json: resolve, sendStatus: resolve,
+    } as any, reject);
+  });
+  const body = { session_id: 'S', client_request_id: 'voice-0000000000000001' };
+  expect(await request('/agent/runs/voice-start/abort', body)).toEqual({ settled: false });
+  const start = await request('/agent/runs', { ...body, voice_call: true, model_id: 'm', app_id: 'tangu', message: 'start' });
+  expect(start).toMatchObject({ reason: 'cancelled' });
+  expect(await query('SELECT id FROM agent_runs')).toEqual([]);
+});
+
+it('17 tags tool speech with the specific consumed final', async () => {
+  await run(async ctx => {
+    const reader = ctx.liveInput!.open();
+    const final = await post('steer', { message: 'Thursday' });
+    await reader.next();
+    ctx.say!('Thursday.');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(events.find(e => e.type === 'tool_say')?.payload.userMessageId).toBe(final.body.userMessageId);
+    return 'ok';
+  });
+});
+
+it('5 and 18 keep the running task and its event cursor when five newer tasks are queued', async () => {
+  for (let n = 0; n <= 5; n++) {
+    await createRun({ id: 'task-' + n, sessionId: 'S', userId: 'u', appId: 'tangu', modelId: 'm',
+      assistantMessageId: 'reply-' + n, input: { message: 'test' } });
+  }
+  await query("UPDATE agent_runs SET status = 'running', updated_at = 1 WHERE id = 'task-0'");
+  await deps().state.appendEvent('task-0', 'token', { delta: 'old' });
+  const result = await new Promise<any>((resolve, reject) => {
+    runs({ method: 'GET', url: '/agent/runs?session_id=S&voice=1', query: { session_id: 'S', voice: '1' },
+      headers: { authorization: 'Bearer fixture' } } as any, {
+      status() { return this; }, json: resolve,
+    } as any, reject);
+  });
+  expect(result.runs[0]).toMatchObject({ id: 'task-0', status: 'running', lastSeq: 1 });
 });

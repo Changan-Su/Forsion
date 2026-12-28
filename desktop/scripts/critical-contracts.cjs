@@ -41,7 +41,7 @@ const suites = {
     'src/workspace/gitCopy.test.ts', 'src/workspace/tasks.test.ts', 'src/workspace/toolSurface.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
-    'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
+    'src/llm/outboundMask.marks.test.ts', 'src/llm/outboundMask.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
     'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
@@ -218,7 +218,7 @@ const suites = {
     'frontend/src/components/VoiceSettingsPage.test.ts',
     'frontend/src/services/speechChunker.test.ts', 'frontend/src/services/voiceProgress.test.ts', 'frontend/src/services/voiceStopWords.test.ts',
     'frontend/src/stores/appStore.continue.test.ts', 'frontend/src/stores/appStore.stop.test.ts', 'frontend/src/stores/appStore.queue.test.ts',
-    'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
+    'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/services/agentRunService.stop.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
     'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
     'frontend/src/stores/appStore.clientCmd.test.ts',
     // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,

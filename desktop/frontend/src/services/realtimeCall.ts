@@ -88,10 +88,15 @@ export type CallEvent = { kind: 'activity'; sessionId: string } | { kind: 'effor
   /** Mini → 主窗:引擎用实时模型听到的原话改正了一行语音转写(轮询不刷已显示的消息,得点名替换)。 */
   | { kind: 'transcript'; sessionId: string; messageId: string; text: string }
   | { kind: 'run'; sessionId: string; run: StartCallOptions['run']; modelName?: string }
+  | { kind: 'typed'; sessionId: string; failed?: boolean }
   | { kind: 'run-started'; sessionId: string; runId: string }
 const callEventListeners = new Set<(e: CallEvent) => void>()
 export function postCallEvent(e: CallEvent): void {
-  try { localStorage.setItem(CALL_EVENT_KEY, JSON.stringify({ ...e, n: `${Date.now()}-${Math.random()}` })) } catch { /* ignore */ }
+  // Only the display model and effort belong in a cross-window notification.
+  // The sending window reads the complete configuration when it starts a run.
+  const message = e.kind === 'run' ? { ...e, run: { model_id: e.run.model_id,
+    agent_config: { thinkingLevel: (e.run.agent_config as { thinkingLevel?: string }).thinkingLevel } } } : e
+  try { localStorage.setItem(CALL_EVENT_KEY, JSON.stringify({ ...message, n: `${Date.now()}-${Math.random()}` })) } catch { /* ignore */ }
   // storage 事件到不了发它的那个窗口。手机上通话条与聊天区在同一个页面里,本窗的监听当场直送;
   // 桌面上直送到的是发件窗口自己的监听 —— 它们各按 kind 只认对面发来的那几种,多听到一份自己发的不碍事。
   callEventListeners.forEach((l) => { try { l(e) } catch { /* 一个监听坏了不拖累别的 */ } })

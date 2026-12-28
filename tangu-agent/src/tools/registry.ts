@@ -670,7 +670,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     const timed = toolWait(ctx, caps);
     const ended = new AbortController();
     const callSignal = timed.scopedCtx.signal ? AbortSignal.any([timed.scopedCtx.signal, ended.signal]) : ended.signal;
-    const live = liveRun && caps.liveInput === true ? bindLiveInput(liveRun, call.id, callSignal) : undefined;
+    const live = liveRun && caps.liveInput === true ? bindLiveInput(liveRun, call.id, callSignal, ctx.userTurnSignal, typeof caps.persistPlaceholder === 'string') : undefined;
     const withSpeech = (result: string) => {
       const suffix = live?.suffix();
       return suffix ? { result: result + suffix, speechLength: suffix.length } : { result };
@@ -688,7 +688,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
       ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, callSignal, live?.modelTurn) } : {}),
-      ...(live && { liveInput: live.liveInput, say: live.say }),
+      ...(live && { liveInput: live.liveInput, say: live.say, userTurnSignal: live.userTurnSignal }),
       ...(name === 'multi_edit' && args.note_revision != null ? {
         onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
       } : {}),

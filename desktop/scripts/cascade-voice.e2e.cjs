@@ -105,16 +105,20 @@ async function main() {
     },
     override: async ({ path: p, method, url, body, res }) => {
       if (p === '/agent/runs' && method === 'GET') {
-        return { runs: [...active].map((id) => ({ id, status: 'running', session_id: url.searchParams.get('session_id'), assistant_message_id: `a-${id}` })) }
+        const sessionId = url.searchParams.get('session_id')
+        return { runs: [...active].filter(id => runs.get(id).sessionId === sessionId).map(id => ({
+          id, status: 'running', session_id: sessionId, assistant_message_id: `a-${id}`,
+          ...(url.searchParams.get('voice') === '1' && { lastSeq: runs.get(id).events.length }),
+        })) }
       }
       if (p === '/agent/runs' && method === 'POST') {
         const b = await body()
         const id = `r${runs.size + 1}`
         log.posts.push({ id, at: Date.now(), message: b.message, hint: b.ephemeral_hint, userMessageId: b.user_message_id, model: b.model_id })
-        runs.set(id, { events: [], subs: new Set(), ended: false, assistant: `a-${id}` })
+        runs.set(id, { sessionId: b.session_id, events: [], subs: new Set(), ended: false, assistant: `a-${id}` })
         const ts = Date.now()
-        stub.state.messages.push({ id: `u-${id}`, session_id: 's1', role: 'user', content: b.message, timestamp: ts },
-          { id: `a-${id}`, session_id: 's1', role: 'model', content: '', timestamp: ts + 1 })
+        stub.state.messages.push({ id: `u-${id}`, session_id: b.session_id, role: 'user', content: b.message, timestamp: ts },
+          { id: `a-${id}`, session_id: b.session_id, role: 'model', content: '', timestamp: ts + 1 })
         active.add(id)
         return { runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}` }
       }
@@ -159,9 +163,9 @@ async function main() {
       if (e.type === 'token') { const m = stub.state.messages.find((x) => x.id === r.assistant); if (m) m.content += f.payload.delta }
       if (e.type === 'turn_boundary') {
         const ts = Date.now()
-        for (const u of f.payload.userMessages || []) stub.state.messages.push({ id: u.id, session_id: 's1', role: 'user', content: u.content, timestamp: ts })
+        for (const u of f.payload.userMessages || []) stub.state.messages.push({ id: u.id, session_id: r.sessionId, role: 'user', content: u.content, timestamp: ts })
         r.assistant = f.payload.newAssistantId
-        stub.state.messages.push({ id: r.assistant, session_id: 's1', role: 'model', content: '', timestamp: ts + 1 })
+        stub.state.messages.push({ id: r.assistant, session_id: r.sessionId, role: 'model', content: '', timestamp: ts + 1 })
       }
       r.events.push(f)
       for (const res of r.subs) res.write(`data: ${JSON.stringify(f)}\n\n`)
@@ -217,11 +221,9 @@ async function main() {
       window.addEventListener('storage', (e) => { if (e.key === 'forsion_voice_call_evt' && e.newValue) window.__callEvts.push(JSON.parse(e.newValue)) })
     })
 
-    await win.evaluate(({ RT_MODEL }) => window.tangu.openMini({
-      view: { type: 'voice-call', params: { sessionId: 's1', model: RT_MODEL, title: '语音通话', agentSlug: '', run: { model_id: 'm1', agent_config: {} },
-        mode: 'chat', chat: { asr: true, tts: { model: 'bailian/qwen3-tts-flash', voice: 'Cherry' }, modelName: 'Stub' } } },
-      mainView: { type: 'chat', params: { sessionId: 's1' } }, title: '语音通话',
-    }), { RT_MODEL })
+    // Dial from the composer so the main window handles starts and UI commands.
+    await win.addStyleTag({ content: '.sync-setup-backdrop { display: none !important; }' })
+    await win.locator('.t2c-live-control:visible').first().click({ timeout: 10_000 })
     const mini = await until(async () => {
       for (const ctx of browser.contexts()) for (const pg of ctx.pages()) if (pg.url().includes('window=mini')) return pg
       return null
@@ -302,7 +304,6 @@ async function main() {
     active.delete(p2?.id)
 
     const ta = win.locator('.t2c-ta:visible').first()
-    await win.addStyleTag({ content: '.sync-setup-backdrop { display: none !important; }' }) // first sync card after sign-in
     // The main window may open on its home page.
     if (!await ta.isVisible()) await win.getByText('问 Agent', { exact: true }).first().click({ timeout: 8000 })
     await ta.fill('写个今天的总结')

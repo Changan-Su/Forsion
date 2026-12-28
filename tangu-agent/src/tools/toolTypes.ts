@@ -29,7 +29,7 @@ export interface ToolContext {
   appId: string;
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Ordinary steers revoke this signal. Input delivered directly to the tool does not. */
+  /** User input revokes this signal except for the tool taking the input through its open reader. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
