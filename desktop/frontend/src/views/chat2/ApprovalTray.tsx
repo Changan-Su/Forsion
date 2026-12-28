@@ -284,6 +284,7 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
   }
   // 卡位:刚来的从 0 补到卡高;离开时缩到 .99 + 淡出、卡位收到 0(减少动态效果:直接出现 / 消失)
   const slotRef = useRef<HTMLDivElement>(null)
+  const [corner, setCorner] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const el = slotRef.current
     if (!el || !fresh || reduced()) return
@@ -333,6 +334,7 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
     chosen: chosen.get(cur.id),
     onChosen: (choice) => { chosen.set(cur.id, choice) },
     onLater: items.length > 1 ? () => go(1) : undefined,
+    corner,
   }
   return (
     <div className={`t2c-apv-slot${peek ? ' has-peek' : ''}`} ref={slotRef} data-deck-leaving={leaving || undefined}>
@@ -344,11 +346,15 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
         {receipt && <DeckReceipt key={receipt.id} text={receipt.text} onDone={() => setReceipt((r) => (r?.id === receipt.id ? null : r))} />}
         <div className="t2c-apv-top">
           <CardTop kind={head.kind} why={head.why} whyAttrs={head.whyAttrs} />
-          {items.length > 1 && (
+          {(items.length > 1 || cur.kind === 'task') && (
             <span className="t2c-apv-pager">
+              {items.length > 1 && <>
               <span className="t2c-apv-n">{idx + 1} / {items.length}</span>
               <button type="button" className="t2c-apv-nav" data-dir="prev" title={t('approval.tray.prev')} aria-label={t('approval.tray.prev')} onClick={() => go(-1)}><ChevronLeft size={14} /></button>
               <button type="button" className="t2c-apv-nav" data-dir="next" title={t('approval.tray.next')} aria-label={t('approval.tray.next')} onClick={() => go(1)}><ChevronRight size={14} /></button>
+              </>}
+              {/* 任务卡的 ✕(忽略)画在这里;锁和「处理过没」都在 TaskCards,不在托盘里另写一份 */}
+              <span className="t2c-apv-corner" ref={setCorner} />
             </span>
           )}
         </div>

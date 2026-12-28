@@ -2,10 +2,10 @@
  * 父子会话 + 任务卡(方案 docs/ToBeImproved/子会话与任务卡方案_2026-10-17,左栏 A + 对话里 B)的真 Electron 台架:
  * 桩引擎回一份带 parent_session_id / busy / awaiting_user 的会话名册和一段「开了三个子会话 → 回来了 → 接着做 + 任务卡」的对话。
  * 断言:左栏树(子会话紧跟主会话、最后一个拐弯、个数、收起后状态冒上来)、行尾状态(在跑 / 等你 / 做完了)、对话里子会话块、
- * <child_sessions_update> 系统行、任务卡(有效期、先问卡、撤回、过期)、点「开个子会话」后卡原地变成子会话行、
+ * <child_sessions_update> 系统行、任务卡(有效期、先问卡、撤回、过期)、点「开始」后变成子会话行、
  * 主区被挤窄时子会话面板不消失(720 并排 / 600 顶掉聊天列);子会话发给主会话的 <session_message> 画成系统行 + 正文(10-28)。
  * 11-08 会话互通升级(E / F 段):hand_off_task 挪出去的会话单独一块(不进三个子会话那块)、子会话 / 任务卡上的模型芯片、
- * 任务卡 model: 随「开个子会话」发给引擎、树外会话来信(relation=peer)的头行与说明;运行中发送键右键菜单(插话 / 另起话题)、
+ * 任务卡 model: 随「开始」发给引擎、树外会话来信(relation=peer)的头行与说明;运行中发送键右键菜单(插话 / 另起话题)、
  * ⌘Enter = 另起话题、Enter = 插话 —— 反向断言 steer 请求体里的 newTopic。截图自己看。
  * 量的是 out/ 产物:改了源码先 `npx electron-vite build`。
  *   node ../.claude/hooks/devlock.cjs run --vehicle=e2e --what="父子会话台架" --eta=3 -- node scripts/nested-sessions.e2e.cjs
@@ -84,9 +84,11 @@ async function main() {
   const ctx = await launch({
     tag: 'nested-sessions',
     fixtures: { agents: [], sessions: [] },
-    stubOverride: async ({ path: p, method, body }) => {
+    stubOverride: async ({ path: p, method, url, body }) => {
       if (p === '/agent/sessions' && method === 'GET') return { sessions: sessions(projectDir, withNew) }
-      if (p === '/agent/models') return { models: [{ id: 'm1', name: 'Stub 模型', provider: 'stub', contextWindow: 128_000 }, { id: 'm2', name: 'GPT 6 Luna', provider: 'codex', contextWindow: 400_000 }], defaultModelId: 'm1', directProviders: [] }
+      // 任务卡 model: 由引擎认名字(resolve);childThinking = 开子会话收思考档
+      if (p === '/agent/models' && url?.searchParams?.get('resolve')) return { resolved: url.searchParams.get('resolve') === 'm2' ? { id: 'm2', name: 'GPT 6 Luna' } : { reason: 'unknown' } }
+      if (p === '/agent/models') return { childThinking: true, models: [{ id: 'm1', name: 'Stub 模型', provider: 'stub', contextWindow: 128_000 }, { id: 'm2', name: 'GPT 6 Luna', provider: 'codex', contextWindow: 400_000 }], defaultModelId: 'm1', directProviders: [] }
       if (/^\/agent\/runs\/[^/]+\/steer$/.test(p) && method === 'POST') { steers.push(await body()); return { ok: true, userMessageId: `st${steers.length}` } }
       let m = /^\/agent\/sessions\/([^/]+)\/messages$/.exec(p)
       if (m && method === 'GET') return { messages: m[1] === P ? [...oldMsgs, ...parentMsgs] : m[1] === K[1] ? [{ id: 'k1u', role: 'user', timestamp: T + 70_000, content: '查 Notion 离线模式(简报)' }, { id: 'k1a', role: 'model', timestamp: T + 8 * 60_000, content: '冲突那块官方有两种说法,要我按企业版文档再核一遍吗?' }] : [] }
@@ -163,10 +165,10 @@ async function main() {
         sessMsg: document.querySelector('[data-session-message]')?.textContent || '',
         sessMsgBubble: !!document.querySelector('#tocmsg-sm'),
         sessMsgLeak: (document.querySelector('[data-session-message]')?.parentElement?.textContent || '').includes('session_message'),
-        cards: [...document.querySelectorAll('#tocmsg-a2 .t2-taskcard')].map((e) => e.dataset.taskState),
-        valid: !!document.querySelector('#tocmsg-a2 .t2-taskcard-expire'),
-        askNote: !!document.querySelector('#tocmsg-a2 .t2-taskcard-note'),
-        old: [...document.querySelectorAll('#tocmsg-a0 .t2-taskcard, #tocmsg-a0b .t2-taskcard')].map((e) => e.dataset.taskState + ':' + (e.querySelector('.t2-taskcard-done')?.textContent || '')),
+        // 还在等的卡在卡片堆里(一次一张),回答下面只留一行;撤回 / 过期的各一行结局
+        pendingTrace: document.querySelector('#tocmsg-a2 [data-task-trace="pending"]')?.textContent || '',
+        why: document.querySelector('.t2c-apv-top .cr-top')?.textContent || '',
+        old: [...document.querySelectorAll('#tocmsg-a0 [data-task-trace], #tocmsg-a0b [data-task-trace]')].map((e) => e.dataset.taskTrace + ':' + (e.textContent || '')),
         withdrawFenceHidden: !document.querySelector('#tocmsg-a3 pre') && !(document.querySelector('#tocmsg-a3')?.textContent || '').includes('withdraw:'),
       }
     })
@@ -175,8 +177,8 @@ async function main() {
     r.check('B3 块头写着 1 个在等你', /1/.test(chat.head), chat.head)
     r.check('B4 <child_sessions_update> 画成系统行,不是用户气泡', !!chat.update && !chat.updateBubble, chat.update)
     r.check('B5 <session_message> 画成系统行(谁发的 + 正文),不是用户气泡、不露标签', /查 Logseq 的同步/.test(chat.sessMsg) && /三方合并/.test(chat.sessMsg) && !chat.sessMsgBubble && !chat.sessMsgLeak, chat.sessMsg)
-    r.check('C1 任务卡:普通卡带「7 天内有效」,先问卡带说明', chat.valid && chat.askNote && JSON.stringify(chat.cards) === '["open","ask"]', JSON.stringify(chat.cards))
-    r.check('C2 撤回的卡写「已撤回 · 理由」,过期的卡写「已过期」', /withdrawn:.*你让我在这里做了/.test(chat.old[0] || '') && /^expired:/.test(chat.old[1] || ''), JSON.stringify(chat.old))
+    r.check('C1 两张任务卡都在卡片堆里,回答下面写「2 张任务卡」,顶上那张带「7 天内有效」', /2 张任务卡/.test(chat.pendingTrace) && /7 天内有效/.test(chat.why), `${chat.pendingTrace} | ${chat.why}`)
+    r.check('C2 撤回的卡写「已撤回 · 理由」,过期的卡写「已过期」', /withdrawn:.*你让我在这里做了/.test(chat.old[0] || '') && /expired:.*已过期/.test(chat.old[1] || ''), JSON.stringify(chat.old))
     r.check('C3 撤回围栏本身不出现在正文里', chat.withdrawFenceHidden, '')
     // ── E:挪出去 / 树外来信 / 模型芯片(11-08 会话互通升级)──
     await win.locator('#tocmsg-a4 .t2-handoff').waitFor({ timeout: 10_000 }).catch(() => {})
@@ -196,15 +198,15 @@ async function main() {
         peerNote: sm?.querySelector('.t2-session-msg-note')?.textContent || '',
         peerRel: sm?.dataset.relation || '',
         kidNote: !!kidSm?.querySelector('.t2-session-msg-note'),
-        // 任务卡 10-23 起挪进输入框上方的托盘(一次一张),不在那条回答里 → 整页找
-        cardChip: document.querySelector('.t2-taskcard .t2-model-chip')?.textContent || '',
+        cardPill: document.querySelector('.t2-taskcard-model')?.textContent || '',
+        cardModel: document.querySelector('.t2-taskcard-model')?.dataset.taskModel || '',
       }
     }, { HAND, PEER, K })
     r.check('E1 挪出去的会话在那条回答下面单独一块,不进三个子会话那块', JSON.stringify(e.handRows) === JSON.stringify([HAND]) && e.handElsewhere === 1 && /挪到了这里/.test(e.handHead), `${e.handHead} ${JSON.stringify(e.handRows)} ×${e.handElsewhere}`)
     r.check('E2 挪出去的会话换了模型 → 行上有模型芯片(显示名);跟主会话同模型的子会话没有', e.chipModel === 'm2' && /GPT 6 Luna/.test(e.chip) && e.kidChips === 0, `${e.chip} / kids ${e.kidChips}`)
     r.check('E3 hand_off_task 的过程行有说法', /把手头的活挪到了子会话|挪到子会话/.test(e.tool), '')
     r.check('E4 树外会话来信:头行写「另一个会话「…」」+ 一行说明;同树的来信没有说明', e.peerRel === 'peer' && /另一个会话「发布窗口排期」/.test(e.peerHead) && /不是你说的/.test(e.peerNote) && !e.kidNote, `${e.peerHead} | ${e.peerNote}`)
-    r.check('E5 任务卡写了 model: → 卡上有模型芯片', /GPT 6 Luna/.test(e.cardChip), e.cardChip)
+    r.check('E5 任务卡写了 model: → 药丸写引擎认出的那个', e.cardModel === 'm2' && /GPT 6 Luna/.test(e.cardPill), `${e.cardModel} ${e.cardPill}`)
     await win.locator('#tocmsg-a4').scrollIntoViewIfNeeded()
     await win.screenshot({ path: path.join(dir, 'handoff.png') })
     await win.locator(`[data-session-message="${PEER}"]`).scrollIntoViewIfNeeded()
@@ -216,19 +218,33 @@ async function main() {
     await win.screenshot({ path: path.join(dir, 'chat-block.png') })
     await win.locator(`[data-session-message="${K[2]}"]`).scrollIntoViewIfNeeded()
     await win.screenshot({ path: path.join(dir, 'session-message.png') })
-    await win.locator('#tocmsg-a2 .t2-tasks').scrollIntoViewIfNeeded()
+    await win.locator('.t2c-apv').scrollIntoViewIfNeeded()
     await win.screenshot({ path: path.join(dir, 'cards.png') })
 
-    // 点「开个子会话」→ 卡原地变成子会话行
-    // 点不到也别中断整轮:下面 C4 照样记红,D 段(子会话面板)继续跑
-    // 10-23 起卡在托盘里:回答里那张找不到就点托盘里的(C4/C5 的断言仍按旧位置写,10-28 记过「台架没跟上」)
-    const inMsg = win.locator('#tocmsg-a2 .t2-taskcard[data-task-state="open"] .t2-taskcard-choices .cr-row').first()
-    await ((await inMsg.count()) ? inMsg : win.locator('.t2-taskcard[data-task-state="open"] .t2-taskcard-choices .cr-row').first()).click({ timeout: 10_000 }).catch(() => {})
+    // ── 任务卡 A:药丸换模型 → 开始(发出去的就是药丸上写的);先问卡没有 ✕ ──
+    const card = win.locator('.t2-taskcard[data-task-state="open"]')
+    await card.locator('.model-pill-btn').click()
+    await win.locator('.cm-row[data-pane-trigger="model"]').click()
+    const pins = await win.evaluate(() => ({ rows: [...document.querySelectorAll('.cm-sub [data-pin]')].map((x) => `${x.dataset.pin}:${x.querySelector('.cm-pin')?.textContent}:${x.classList.contains('active')}`), advanced: !!document.querySelector('.cm-advanced-toggle, .cm-manage-models') }))
+    r.check('C7 药丸的菜单:顶上「Tangu 选的 / 跟当前会话」两行,没有「高级」和「管理模型」', pins.rows.length === 2 && /^card:.*Tangu 选的:true$/.test(pins.rows[0]) && /^session:.*跟当前会话:false$/.test(pins.rows[1]) && !pins.advanced, JSON.stringify(pins))
+    await win.screenshot({ path: path.join(dir, 'card-menu.png') })
+    await win.locator('.cm-sub [data-pin="session"]').click()
+    const followed = await win.locator('.t2-taskcard-model').getAttribute('data-task-model')
+    // 翻到先问卡再翻回来:改过的还在,也没带到那一张
+    await win.locator('.t2c-apv-nav[data-dir="next"]').click(); await win.waitForTimeout(500)
+    const ask = await win.evaluate(() => ({ state: document.querySelector('.t2-taskcard')?.dataset.taskState, x: !!document.querySelector('[data-task-landing="ignore"]'), buttons: [...document.querySelectorAll('.t2-taskcard-choices .cr-label')].map((b) => b.textContent), note: !!document.querySelector('.t2-taskcard-note') }))
+    r.check('C8 先问卡:只有「新会话 / 在这里做」,带说明,没有 ✕', JSON.stringify(ask) === JSON.stringify({ state: 'ask', x: false, buttons: ['新会话', '在这里做'], note: true }), JSON.stringify(ask))
+    await win.screenshot({ path: path.join(dir, 'card-ask.png') })
+    await win.locator('.t2c-apv-nav[data-dir="prev"]').click(); await win.waitForTimeout(500)
+    r.check('C9 「跟当前会话」→ 药丸换成当前会话的模型,翻走再回来还在', followed === 'm1' && (await win.locator('.t2-taskcard-model').getAttribute('data-task-model')) === 'm1', followed)
+    await win.locator('.t2-taskcard .model-pill-btn').click(); await win.locator('.cm-row[data-pane-trigger="model"]').click(); await win.locator('.cm-sub [data-pin="card"]').click()
+    // 「开始」→ 回答下面那行原地变成子会话行
+    await win.locator('.t2-taskcard[data-task-state="open"] [data-task-landing="child"]').click({ timeout: 10_000 }).catch(() => {})
     await win.locator(`#tocmsg-a2 .t2-tasks .t2-childs .t2-child-row[data-child-session="${NEWKID}"]`).waitFor({ timeout: 10_000 }).catch(() => {})
-    r.check('C4 点「开个子会话」后卡原地变成子会话行', await win.locator(`#tocmsg-a2 .t2-child-row[data-child-session="${NEWKID}"]`).count() === 1, '')
+    r.check('C4 点「开始」后回答下面出现子会话行', await win.locator(`#tocmsg-a2 .t2-child-row[data-child-session="${NEWKID}"]`).count() === 1, '')
     r.check('C5 新开的子会话进了左栏、挂在主会话下面', await row(NEWKID).evaluate((e) => e.classList.contains('t2s-kid')).catch(() => false), '')
     await win.screenshot({ path: path.join(dir, 'card-started.png') })
-    r.check('C6 任务卡的 model: 随「开个子会话」发给引擎', childPosts.some((b) => b && b.model === 'm2'), JSON.stringify(childPosts.map((b) => b && b.model)))
+    r.check('C6 「开始」发出去的模型 = 药丸上那个', childPosts.length === 1 && childPosts[0].model === 'm2', JSON.stringify(childPosts.map((b) => b && b.model)))
 
     // ── F:运行中发送键 —— 右键 / 长按出「插话 / 另起话题」,⌘Enter = 另起话题,Enter = 插话(11-08)──
     ctx.stub.script([{ type: '__hold' }])

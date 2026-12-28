@@ -129,6 +129,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only nested                     # 父子会话(10-17,方案「子会话与任务卡」):让它分头开子会话查三个模块 → start_session ≥2、子会话各自跑完、
  *                                                              结果以 <child_sessions_update> 送回主会话并自动接着做一轮、汇总点对三个坏文件;再问一句须先问用户的事 → 问句收尾置「等你」、下一句清掉(或走 ask_user,台架照用户原话答)。
  *                                                              改 services/childSessions.ts / tools/builtin/childSessions.ts 的措辞后跑
+ *   npm run live:harness -- --only cardthinking               # 任务卡带思考档:让它把一件小事写成任务卡、说明低档就够 → 卡头有 `thinking: low`;照桌面「开始」的请求开子会话 →
+ *                                                              子会话存值里的档 = low(主会话是 high),子会话跑完。改 automation-suggest 技能的任务卡一节 / chatFences 后跑
  *   npm run live:harness -- --only nestedmsg                  # 会话互通(10-28,对齐 Claude):① 主会话先聊出一个事实 → 开 context fork 的子会话,子会话答得出那个事实;
  *                                                              ② 两个兄弟子会话,一个读口令后 send_to_session 发给另一个,另一个收到 <session_message> 后把口令写进文件。改会话互发 / fork 后跑
  *   npm run live:harness -- --only handoff                    # 挪出去(11-08,方案「会话互通升级」):逐个读 6 个文件写摘要,跑到一半插话 ——
@@ -406,6 +408,7 @@ KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
+KEYS.push('cardthinking');
 KEYS.push('signals');
 KEYS.push('decisiongate');
 KEYS.push('musechat');
@@ -500,6 +503,7 @@ OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
+OPT_IN.add('cardthinking'); // --only cardthinking: 任务卡带思考档,「开始」后子会话真按它跑
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
@@ -10892,6 +10896,42 @@ Then reply with only the command output.`,
       output: `【① 主会话第一轮】${ev1.content}\n\n【回报行】${updates.map((m) => String(m.content).slice(0, 1200)).join('\n---\n')}\n\n【接着做那一轮】${after}\n\n【② 先问】${ev2.content}\n\n【③ 用户回答后】${ev3.content}`,
       toolCalls: [...ev1.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls],
       ttftMs: ttft(ev1), tokens: (tokensOf(ev1) || 0) + (tokensOf(ev2) || 0) + (tokensOf(ev3) || 0) || null,
+    };
+  });
+
+  await scenario('cardthinking', 'cardthinking 任务卡带思考档:AI 写卡时挑了低档 → 「开始」开出的子会话按它跑', async () => {
+    if (!hasCardParser()) throw new Error('cardthinking 场景要 dist/contracts/chatFences.js(先 npm run build)');
+    const { splitSuggestions } = await import(new URL('../dist/contracts/chatFences.js', import.meta.url));
+    const root = join(workspace, 'cardthinking');
+    mkdirSync(root, { recursive: true });
+    for (let i = 1; i <= 7; i++) writeFileSync(join(root, `note-${i}.md`), i % 3 ? `# ${i}\n\nDone.\n` : `# ${i}\n\nTODO: check this.\n`);
+    const high = { ...AGENT_CONFIG, approvalMode: 'full-auto', thinkingLevel: 'high' };
+    // 同桌面:会话先建好、配置落库(子会话从存值里继承工作目录)
+    const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'cardthinking', model_id: MODEL, project_path: workspace, agent_config: high }) })).session.id;
+    const ev = await run(sid, 'cardthinking/ 里有几篇笔记还留着 TODO。这件事现在别做,也别开子会话,先看 automation-suggest 技能里任务卡的写法,在这条回复里给我一张任务卡(不要发到收件箱),我自己决定什么时候开始:数一数哪几篇有 TODO、列出文件名。这活很简单,思考档用低的就够。', 240_000, high);
+    // 桌面把整条回答按段拼起来认围栏;这里直接认整条正文
+    const cards = splitSuggestions(ev.content).tasks.filter((c) => !c.withdraw);
+    const card = cards[0];
+    const early = ev.toolCalls.includes('start_session');
+    let kid = null; let reply = null;
+    if (card) {
+      // 与桌面 taskLanding 的 child 落点同一个请求
+      reply = await api(`/agent/sessions/${sid}/children`, { method: 'POST', body: JSON.stringify({ title: card.title, message: card.prompt, ...(card.thinking ? { thinking_level: card.thinking } : {}) }) });
+      const t0 = Date.now();
+      while (Date.now() - t0 < 240_000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        kid = (await api('/agent/sessions?limit=500')).sessions.find((x) => x.id === reply.sessionId) || null;
+        if (kid && !kid.busy) break;
+      }
+    }
+    const said = kid ? ((await api(`/agent/sessions/${kid.id}/messages?limit=100`)).messages || []).filter((m) => m.role === 'model').map((m) => String(m.content || '')).join('\n') : '';
+    const stored = kid?.agent_config?.thinkingLevel;
+    const right = /note-3/.test(said) && /note-6/.test(said) && !/note-4/.test(said);
+    return {
+      ok: !ev.error && !early && cards.length === 1 && card.thinking === 'low' && stored === 'low' && !!kid && !kid.busy && right,
+      detail: `任务卡 ${cards.length} 张,卡上思考档 ${card?.thinking || '没写'};${early ? '自己开了子会话!' : '没有抢着开始'};子会话存的档 ${stored || '无'}(主会话 high),${kid && !kid.busy ? '跑完' : '没跑完'},结果${right ? '对' : '不对'}`,
+      output: `【写卡那条回答】${ev.content}\n\n【子会话】${said}`,
+      toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev),
     };
   });
 

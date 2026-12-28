@@ -37,7 +37,7 @@ import { deps } from '../seams/runtime.js';
 import { bumpHistoryRevision } from '../services/historyRevision.js';
 import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js';
 import { queuedSessionIds } from '../llm/channelGate.js';
-import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
+import { CHILD_RETRY_MESSAGE, childThinkingLevel, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
 import { lastQuestions, soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
@@ -503,8 +503,11 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const agent = typeof req.body?.agent === 'string' ? await getAgent(req.body.agent).catch(() => null) : null;
     // 任务卡的 `model:`(11-08 会话互通升级):同样是模型写的串,按用户的模型目录解析,认不得跟主会话走
     const picked = typeof req.body?.model === 'string' && req.body.model.trim().length <= 120 ? await resolveChildModel(req.body.model).catch(() => ({} as { id?: string })) : {};
-    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(remote ? { remote } : {}) });
-    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title });
+    // 思考档:认不得的档名跟主会话走
+    const level = typeof req.body?.thinking_level === 'string' ? childThinkingLevel(req.body.thinking_level) : undefined;
+    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(level ? { thinkingLevel: level } : {}), ...(remote ? { remote } : {}) });
+    // model = 实际用的那个:客户端要的没用上(目录这一刻没读到)时能当场说明,不悄悄换掉
+    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title, model: picked.id || s.model_id || null });
   } catch (e: any) {
     res.status(400).json({ detail: e?.message || 'start child session failed' });
   }

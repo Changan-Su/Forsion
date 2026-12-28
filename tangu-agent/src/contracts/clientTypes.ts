@@ -682,6 +682,15 @@ export interface ModelInfo {
   ultrafastTier?: string
 }
 
+/** GET /agent/models?resolve=<名字> 的 resolved:随手写的模型名 → 目录里的一条。有 id = 认出来了;没有 id 时 reason 说明为什么
+ *  (unknown 没有这个模型 / ambiguous 对得上好几个,candidates 列名字 / catalog_error 云端目录这会儿没读到,不等于没有)。 */
+export interface ResolvedModelName {
+  id?: string
+  name?: string
+  reason?: 'unknown' | 'ambiguous' | 'catalog_error'
+  candidates?: string[]
+}
+
 /** GET /agent/models/quota 的 quota:直连来源的额度 / 余额(口径见 llm/providerQuota.ts)。 */
 export interface QuotaWindow {
   /** 窗口长度(秒):18000 = 5 小时,604800 = 每周。客户端据此起名。 */
@@ -734,6 +743,8 @@ export interface ModelsResponse {
   modelOverridesWritable?: boolean
   /** 引擎的 Ultra run 不受缺省上限约束(09-27)。缺省 = 老引擎,Ultra 也封顶:界面别按拉满显示窗口。 */
   ultraUncapped?: boolean
+  /** 开子会话的接口收思考档(thinking_level)。缺省 = 老引擎,会静默丢掉:任务卡的药丸不显示思考档。 */
+  childThinking?: boolean
   /** 云端托管面诊断:empty=可达但 admin 没配模型;error=不可达/未授权/未部署 brain-api。 */
   forsion?: { status: 'ok' | 'empty' | 'error'; detail: string | null }
 }

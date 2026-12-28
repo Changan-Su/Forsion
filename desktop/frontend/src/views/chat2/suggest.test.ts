@@ -370,6 +370,10 @@ describe('任务卡 model 头(11-08)', () => {
     expect(card('model: <script>\n').model).toBeUndefined()
     expect(card(`model: ${'a'.repeat(81)}\n`).model).toBeUndefined()
     expect(card('model: 模型\n').model).toBeUndefined()
+    // 思考档:认档名(界面叫 Light 的那档存 low),写坏了只丢这个键
+    expect(card('thinking: Low\n').thinking).toBe('low')
+    expect(card('model: kimi\nthinking_level: light\n')).toMatchObject({ model: 'kimi', thinking: 'low' })
+    expect(card('thinking: constructor\n').thinking).toBeUndefined()
     expect(card('model:\n')).toEqual({ title: '做个插件', prompt: '做一个转写插件' })
   })
 })

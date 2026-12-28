@@ -1401,7 +1401,21 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   font-size: var(--ui-font-caption, 11px); line-height: 1; padding: 3px 7px; border-radius: var(--radius-pill, 999px);
   background: var(--overlay-light, rgba(127,127,127,.1)); color: var(--text-muted);
 }
-.t2-taskcard-tldr { color: var(--text-muted); overflow-wrap: anywhere; }
+.t2-taskcard-tldr { color: var(--text-muted); line-height: 1.55; overflow-wrap: anywhere; }
+/* 「任务书 ›」跟在摘要末尾,不另起一行;点开在卡里展开 */
+.t2-taskcard-tldr > span + .t2-taskcard-brief { margin-left: 6px; }
+.t2-taskcard-head.cr-q { margin-bottom: -3px; } /* 摘要紧跟标题(卡的 gap 是 6px) */
+.t2-taskcard-brief { display: inline-flex; gap: 1px; color: var(--text-faint, var(--text-muted)); vertical-align: baseline; }
+/* 底行(任务卡 A):左边模型药丸,右边一排按钮;放不下就药丸一行、按钮一行 */
+.t2-taskcard-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; min-width: 0; }
+.t2-taskcard-foot > .cr--bar { flex: 0 1 auto; margin-left: auto; }
+.t2-taskcard-model { display: inline-flex; min-width: 0; margin-left: -2px; transition: opacity var(--duration-fast) var(--ease-calm); }
+.t2-taskcard-model.is-aside { opacity: .4; } /* 指着「在这里做 / 交给 Muse」:那两颗不看这颗药丸 */
+@container (max-width: 520px) { .t2-taskcard-model { flex: 1 0 100%; } } /* 手机 / 窄栏:药丸单独一行,按钮在下一行 */
+.t2-taskcard-model .composer-chip.model-pill-btn { font-size: var(--ui-font-meta, 12px); }
+.cr-top > .t2-taskcard-x { align-self: center; margin-left: auto; }
+.t2c-apv-corner { display: inline-flex; }
+.t2c-apv-corner:not(:first-child):not(:empty) { margin-left: 4px; }
 .t2-rulecard-row { display: grid; grid-template-columns: 2.5em minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .t2-rulecard-row > span:first-child { color: var(--text-muted); }
 .t2-taskcard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }

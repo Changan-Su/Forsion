@@ -10,7 +10,7 @@
  *  R5 审批那条:围栏不进正文,流里一行指向对话最下面;卡片堆最上面是那张审批卡
  *  R6 打开即读过:引擎收到 POST /agent/sessions/<Muse 私聊>/read
  *  R7 卡片堆里点批准 → 审批离开卡片堆,流里那行变成「你在 HH:MM 批准了 · <结果>」;角标降到 1,不再是警示色;
- *     卡片堆顶上换成待办卡,按钮依次「交给 Muse 执行(主)/ 在这里做 / 新会话执行 / 忽略」,没有「开个子会话」
+ *     卡片堆顶上换成待办卡,按钮依次「交给 Muse(实心)/ 在这里做 / 新会话」+ 顶行 ✕,没有「开始」(不开子会话)
  *     R7c 待办卡上「依据 · 3 条」(按 id 读的 evidence,11-20 借鉴 dsh-superagent 第 2 条):缺省收起,点开三行、各带图标;截 dm-evidence.png
  *  R8 点「交给 Muse 执行」→ 引擎收到批准待办,卡片堆清空,流里那行变成「已交给 Muse 执行」
  *  R9 点 Xyra 行 → 角标清零
@@ -163,14 +163,15 @@ async function main() {
     await win.waitForTimeout(800)
     const after = await win.evaluate((DECK) => ({
       top: document.querySelector(`${DECK} .t2c-apv-body`)?.getAttribute('data-tray-kind') || '',
-      buttons: [...document.querySelectorAll(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-choices .cr-row`)].map((b, i) => `${i === 0 ? '*' : ''}${b.querySelector('.cr-label')?.textContent.trim() ?? ''}`), // 主次 = 排第一行
+      buttons: [...document.querySelectorAll(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-choices .cr-row`)].map((b) => `${b.classList.contains('is-primary') ? '*' : ''}${b.querySelector('.cr-label')?.textContent.trim() ?? ''}`),
+      x: !!document.querySelector(`${DECK} .t2c-apv-top [data-task-landing="ignore"]`),
       line: document.querySelector('#tocmsg-p3 [data-muse-approval]')?.textContent || '',
       st: document.querySelector('#tocmsg-p3 [data-muse-approval]')?.getAttribute('data-muse-approval') || '',
     }), DECK)
     const b1 = await badge()
     r.check('R7a 批准后审批离开卡片堆、流里变回执;角标 1 且不再警示色', seen.approve === 1 && after.top === 'task' && after.st === 'approved' && /(你在 \d{1,2}:\d{2} 批准了|You approved at).*Wrote Inbox/.test(after.line) && b1?.n === '1' && !b1.wait, `${JSON.stringify(after)} badge=${JSON.stringify(b1)}`)
-    const want = process.env.LANG_EN ? ['*Let Muse do it', 'Do it here', 'Run in new session', 'Ignore'] : ['*交给 Muse 执行', '在这里做', '新会话执行', '忽略']
-    r.check('R7b 卡片堆顶上换成待办卡:交给 Muse 执行(主)/ 在这里做 / 新会话执行 / 忽略,没有开个子会话', JSON.stringify(after.buttons) === JSON.stringify(want), JSON.stringify(after.buttons))
+    const want = process.env.LANG_EN ? ['*Hand to Muse', 'Do it here', 'New session'] : ['*交给 Muse', '在这里做', '新会话']
+    r.check('R7b 卡片堆顶上换成待办卡:交给 Muse(实心)/ 在这里做 / 新会话 + ✕,没有「开始」', after.x && JSON.stringify(after.buttons) === JSON.stringify(want), JSON.stringify(after.buttons))
     await win.screenshot({ path: path.join(dir, 'dm-approved.png') })
 
     // ── 待办卡上的依据(缺省收起,点开一行一条) ──

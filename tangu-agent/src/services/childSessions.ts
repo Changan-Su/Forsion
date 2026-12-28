@@ -42,6 +42,8 @@ import { clearRunApprovalCap, storedApprovalMode } from './approvals.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { rawConfigIsPluginMode } from './pluginModes.js';
 import type { CapMode } from './remoteOrigin.js';
+import type { AppProfile } from '../seams/appProfile.js';
+import type { ResolvedModelName } from '../contracts/clientTypes.js';
 import { chatModels, listModelCatalog, resolveModelQuery } from './modelCatalog.js';
 import { THINKING_LEVELS, normalizeThinkingLevel } from '../llm/modelCapabilities.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
@@ -191,13 +193,15 @@ export async function startChildSession(p: {
 }
 
 /** 子会话自己的模型(start_session 的 model / 任务卡的 model:):按用户的模型目录解析(认部分名字);认不得 / 有歧义 → 不改,回一句说明。 */
-export async function resolveChildModel(want: string): Promise<{ id?: string; note?: string }> {
+export async function resolveChildModel(want: string, profile?: AppProfile): Promise<{ id?: string; note?: string } & Partial<ResolvedModelName>> {
   const q = String(want || '').trim();
   if (!q) return {};
-  const models = chatModels((await listModelCatalog(deps().profile)).models);
-  const hit = resolveModelQuery(q, models);
-  if (hit.kind === 'hit') return { id: hit.model.id };
-  return { note: hit.kind === 'ambiguous'
+  const catalog = await listModelCatalog(profile ?? deps().profile);
+  const hit = resolveModelQuery(q, chatModels(catalog.models));
+  if (hit.kind === 'hit') return { id: hit.model.id, name: hit.model.name };
+  // 云端目录没读到时不能说「没有这个模型」:读失败 ≠ 空
+  const reason = hit.kind === 'ambiguous' ? 'ambiguous' : catalog.forsion.status === 'error' ? 'catalog_error' : 'unknown';
+  return { reason, ...(hit.kind === 'ambiguous' ? { candidates: hit.candidates.slice(0, 6).map((m) => m.name || m.id) } : {}), note: hit.kind === 'ambiguous'
     ? `"${q}" matches several models (${hit.candidates.slice(0, 6).map((m) => m.id).join(', ')}), so the child uses this session's model.`
     : `No model matches "${q}", so the child uses this session's model.` };
 }

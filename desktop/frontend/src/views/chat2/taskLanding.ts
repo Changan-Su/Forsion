@@ -1,4 +1,5 @@
-/** 任务卡落点(```forsion-task,对标 Claude Code 的 spawn_task)—— 聊天与收件箱共用:
+/** 任务卡落点(```forsion-task,对标 Claude Code 的 spawn_task)—— 聊天与收件箱共用
+ *  (card.model / card.thinking 到这里已经是药丸上那一份:具体模型 id,见 taskModel.ts;只有 child 和 new 用它):
  *   child = 在当前会话下开子会话(任务书当第一条消息,做完送回);here = 任务书当用户消息发进当前会话;
  *   new = 开新会话再发(隐式建会话,沿用当前默认;收件箱没有当前会话时用);
  *   muse = 写一条 Muse 日程(repeat 1d, auto)= Track,到期回灌 Muse 周期,Calendar 可见;ignore = 只留反馈。
@@ -12,6 +13,7 @@
 import { openNewChat } from '../../sessionNav'
 import { approveMuseTodo, patchMuseTodo, postMuseFeedback, saveAgentScheduleEntry, startChildSession } from '../../services/backendService'
 import { useApp } from '../../stores/appStore'
+import { modelNameById } from '../../components/ModelPill'
 import { skillPinReaches } from '../../tangu/store/tanguSlice'
 import type { TaskCard } from './suggest'
 import type { TaskLanding } from './TaskCards'
@@ -79,7 +81,12 @@ export async function runTaskCard(card: TaskCard, landing: TaskLanding, sessionI
   if (landing === 'child') {
     if (!sessionId) return false
     try {
-      const r = await startChildSession(targetForSession(sessionId), sessionId, { title: card.title, message: card.prompt, ...(card.agent ? { agent: card.agent } : {}), ...(card.model ? { model: card.model } : {}) })
+      const r = await startChildSession(targetForSession(sessionId), sessionId, { title: card.title, message: card.prompt, ...(card.agent ? { agent: card.agent } : {}), ...(card.model ? { model: card.model } : {}), ...(card.thinking ? { thinking_level: card.thinking } : {}) })
+      // 引擎没用上卡上那个(比如这一刻云端目录没读到):当场说,不悄悄换掉
+      if (card.model && r.model && r.model !== card.model) {
+        const nameOf = (id: string): string => modelNameById(id, app.modelsResp?.models, app.tr)
+        app.toast(app.tr('chat.task.modelSwapped', { want: nameOf(card.model), got: nameOf(r.model) }), true)
+      }
       await app.refreshSessions(app.cfg).catch(() => [])
       feedback(`${label} accepted: child session`)
       return { childId: r.sessionId }
@@ -92,10 +99,19 @@ export async function runTaskCard(card: TaskCard, landing: TaskLanding, sessionI
     if (card.todo && !(await syncTodo(card.todo, 'injected'))) return false
     let ok = false
     try {
-      if (landing === 'new') openNewChat()
+      if (landing === 'new') {
+        openNewChat()
+        // 只给这一个新会话:发完就从草稿里拿掉,不留给下一个空白新对话
+        if (card.model) app.setNewChatModel(card.model)
+        if (card.thinking) app.setNewChatCfg((c) => ({ ...c, thinkingLevel: card.thinking, ultra: false }))
+      }
       const { text, skillIds } = taskCardMessage(card, hiddenSkillChannel(landing === 'here' ? sessionId : null) ? useApp.getState().skillsList : null)
       ok = !!(await useApp.getState().send(text, [], undefined, skillIds, undefined, landing === 'here' ? sessionId : null))
     } finally {
+      if (landing === 'new') {
+        if (card.model && useApp.getState().newChatModel === card.model) app.setNewChatModel(null)
+        if (card.thinking) app.setNewChatCfg(({ thinkingLevel: _t, ultra: _u, ...c }) => c)
+      }
       if (!ok && card.todo) await revertTodo(card.todo)
     }
     if (ok) feedback(`${label} accepted: ${landing === 'here' ? 'run here' : 'run in a new session'}`)
