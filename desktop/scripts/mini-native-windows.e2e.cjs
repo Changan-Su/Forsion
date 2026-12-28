@@ -17,6 +17,13 @@ async function main() {
   const check=(name,ok,details,continueOnFailure=false)=>{
     checks.push({name,ok:!!ok,details})
     console.log((ok?'PASS ':'FAIL ')+name)
+    if(!ok&&continueOnFailure) {
+      // Preserve the complete trace in the artifact. Show the first and last
+      // failing samples in the job log while the rest of the gestures run.
+      const sample=JSON.stringify(details,(_,v)=>Array.isArray(v)&&v.length>2
+        ? [v[0],{omitted:v.length-2},v.at(-1)] : v)
+      console.log('Mini geometry: '+(sample??'no sample').slice(0,6000))
+    }
     if(!continueOnFailure) assert.ok(ok,name+': '+JSON.stringify(details))
   }
   const native=async(action,args=[])=>run('powershell.exe',['-NoProfile','-NonInteractive','-STA','-File',path.join(__dirname,'lib/mini-native-input.ps1'),'-Action',action,...args],{windowsHide:true,timeout:30000})
@@ -283,7 +290,7 @@ async function main() {
         {before,after},true)
       check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
         backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&stable.every(visuallyWhole),
-        {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+        {samples:frames.length,inspected:originalWindow.length,stable:stable.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
       check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
         stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       const handoffs=handoffFrames(northwest)
