@@ -30,8 +30,9 @@ export async function startObjects() {
 }
 export type Objects = Awaited<ReturnType<typeof startObjects>>;
 
-interface Account { enrolled: boolean; enrollment: number; seq: number; latest: number; restored: number | null; box: { id: string; openedAt: number } | null; revisions: Map<number, Manifest>; saves: Map<string, any>; savedAt: number | null }
-export function memoryHost(fake: any, storage: Objects) {
+interface Account { ended?: string; enrolled: boolean; enrollment: number; seq: number; latest: number; restored: number | null; box: { id: string; openedAt: number } | null; revisions: Map<number, Manifest>; saves: Map<string, any>; savedAt: number | null }
+/** `now` = the clock of the host; it has to go with the one of the engine under test. */
+export function memoryHost(fake: any, storage: Objects, now: () => number = Date.now) {
   const accounts = new Map<string, Account>();
   const budget: Budget = { reached: null, dayLeftSec: 7200, monthLeftSec: 99_999, dailyMinutes: 120 };
   const state = { budget, loseCommitAnswers: 0, down: false, calls: [] as string[], extends: [] as string[] };
@@ -42,7 +43,7 @@ export function memoryHost(fake: any, storage: Objects) {
   const current = (user: string, seq: number): Account => {
     const a = account(user);
     if (a.seq !== seq) throw new HostError('SANDBOX_STALE', 'stale', 409);
-    if (!a.box) throw new HostError('SANDBOX_GONE', 'gone', 410);
+    if (!a.box) throw new HostError('SANDBOX_GONE', 'gone', 410, { ended: a.ended });
     return a;
   };
   const host: AccountSandboxHost = {
@@ -55,16 +56,16 @@ export function memoryHost(fake: any, storage: Objects) {
       if (!reattached) {
         if (state.budget.reached) throw new HostError('SANDBOX_LIMIT', 'limit', 429, { reason: state.budget.reached, dailyMinutes: 120 });
         const made: any = await (await control('POST', '/sandboxes', { templateID: 't', timeout: 1800, network: { allowPublicTraffic: false } })).json();
-        a.box = { id: made.sandboxID, openedAt: Date.now() }; a.restored = null;
+        a.box = { id: made.sandboxID, openedAt: now() }; a.restored = null;
       }
       a.seq++;
       const box = fake.sandboxes.get(a.box!.id);
       return { seq: a.seq, enrollment: a.enrollment, reattached, restoredRevision: a.restored, latestRevision: a.latest, savedAt: a.savedAt ? new Date(a.savedAt).toISOString() : null,
-        openedAt: new Date(a.box!.openedAt).toISOString(), expiresAt: new Date(Date.now() + 1800_000).toISOString(), budget: { ...state.budget },
+        openedAt: new Date(a.box!.openedAt).toISOString(), expiresAt: new Date(now() + 1800_000).toISOString(), budget: { ...state.budget },
         machine: { sandboxId: box.id, domain: fake.domain, accessToken: box.token, trafficToken: box.trafficToken, sandboxUrl: fake.sandboxUrl } };
     },
     async restored(user, seq, revision) { note('restored'); const a = current(user, seq); if (revision !== a.latest) throw new HostError('REVISION_CONFLICT', 'x', 409); a.restored = revision; },
-    async extend(user, seq, purpose) { note('extend'); state.extends.push(purpose); const a = current(user, seq); if (!fake.sandboxes.has(a.box!.id)) { a.box = null; throw new HostError('SANDBOX_GONE', 'gone', 410); } return { expiresAt: new Date(Date.now() + 1800_000).toISOString(), stopAt: null, budget: { ...state.budget } }; },
+    async extend(user, seq, purpose) { note('extend'); state.extends.push(purpose); const a = current(user, seq); if (!fake.sandboxes.has(a.box!.id)) { a.box = null; a.ended = 'missing'; throw new HostError('SANDBOX_GONE', 'gone', 410, { ended: a.ended }); } return { now: new Date(now()).toISOString(), expiresAt: new Date(now() + 1800_000).toISOString(), stopAt: null, budget: { ...state.budget } }; },
     async manifest(user, revision) { note('manifest'); const a = account(user), m = a.revisions.get(revision ?? a.latest)!; return { revision: revision ?? a.latest, entries: m.entries.length, digest: m.digest, manifest: m.text }; },
     async downloads(user, keys) { note('downloads'); return keys.map((key) => ({ key, url: storage.url(objectKey(user, key)) })); },
     async beginSave(user, seq, save: SaveRequest) {
@@ -73,6 +74,7 @@ export function memoryHost(fake: any, storage: Objects) {
       if (a.restored === null) throw new HostError('NOT_RESTORED', 'not restored', 409);
       if (save.base !== a.latest) throw new HostError('REVISION_CONFLICT', 'conflict', 409);
       const m = parseManifest(save.manifest, save);
+      for (const s of a.saves.values()) if (!s.revision) s.seq = -1; // a new save voids those that were never committed
       a.saves.set(save.saveId, { m, seq, base: save.base, report: save.report, reason: save.reason });
       return { missing: [...new Set(m.entries.flatMap((e) => (e.kind === 'f' ? [contentKey(e)] : [])))].filter((k) => !storage.objects.has(objectKey(user, k))) };
     },
@@ -84,12 +86,12 @@ export function memoryHost(fake: any, storage: Objects) {
       if (!s.revision) {
         if (s.base !== a.latest) throw new HostError('REVISION_CONFLICT', 'conflict', 409);
         for (const e of (s.m as Manifest).entries) if (e.kind === 'f' && !storage.objects.has(objectKey(user, contentKey(e)))) throw new HostError('CONTENT_MISSING', 'missing', 409);
-        s.revision = ++a.latest; a.restored = a.latest; a.revisions.set(a.latest, s.m); a.savedAt = Date.now();
+        s.revision = ++a.latest; a.restored = a.latest; a.revisions.set(a.latest, s.m); a.savedAt = now();
       }
       if (state.loseCommitAnswers > 0) { state.loseCommitAnswers--; throw new HostError('UNREACHABLE', 'the answer was lost'); }
       return { revision: s.revision, savedAt: new Date(a.savedAt!).toISOString(), removed: 0 };
     },
-    async close(user, seq, revision) { note('close'); const a = current(user, seq); if (revision !== a.latest) throw new HostError('REVISION_CONFLICT', 'conflict', 409); await control('DELETE', `/sandboxes/${a.box!.id}`); a.box = null; a.restored = null; },
+    async close(user, seq, revision, until) { note('close'); const a = current(user, seq); if (Number.isNaN(Date.parse(until))) throw new HostError('CLOSE_INVALID', 'until is required', 400); if (now() >= Date.parse(until)) throw new HostError('CLOSE_TOO_LATE', 'too late', 409); if (revision !== a.latest) throw new HostError('REVISION_CONFLICT', 'conflict', 409); await control('DELETE', `/sandboxes/${a.box!.id}`); a.box = null; a.restored = null; a.ended = 'closed'; },
   };
   return { host, state, account,
     /** The saved files of an account, straight from the storage. */

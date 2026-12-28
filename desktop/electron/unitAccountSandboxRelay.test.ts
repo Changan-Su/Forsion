@@ -85,6 +85,16 @@ describe('account sandbox relay', () => {
     expect(logs.join('\n')).not.toContain(SECRET)
   })
 
+  it('carries what closing needs in both directions: the time limit in, the clock and how the sandbox ended out', async () => {
+    const until = '2026-01-01T00:02:00.123Z'
+    await ask('close', { user: 'alice', seq: 3, revision: 7, until })
+    expect(calls.at(-1)).toMatchObject({ path: 'close', body: { user: 'alice', seq: 3, revision: 7, until } })
+    answers.extend = { status: 200, body: { ok: true, now: '2026-01-01T00:00:00.123Z', expiresAt: '2026-01-01T00:30:00.000Z' } }
+    expect((await ask('extend', { user: 'alice', seq: 3, purpose: 'save' })).body.now).toBe('2026-01-01T00:00:00.123Z')
+    answers.extend = { status: 410, body: { code: 'SANDBOX_GONE', detail: 'gone', ended: 'closed' } }
+    expect(await ask('extend', { user: 'alice', seq: 3, purpose: 'save' })).toEqual({ status: 410, body: { code: 'SANDBOX_GONE', detail: 'gone', ended: 'closed' } })
+  })
+
   it('takes no settings', () => {
     expect(accountSandboxSettings({})).toBe(true)
     for (const bad of [null, true, [], { idleMinutes: 3 }]) expect(() => accountSandboxSettings(bad)).toThrow()

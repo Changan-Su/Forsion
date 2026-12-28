@@ -20,21 +20,26 @@ export interface AccountSandboxHost {
   status(user: string): Promise<HostStatus>;
   open(user: string): Promise<Opened>;
   restored(user: string, seq: number, revision: number): Promise<void>;
-  extend(user: string, seq: number, purpose: 'use' | 'save'): Promise<{ expiresAt: string; stopAt: string | null; budget: Budget }>;
+  /** `now` = the host's own clock, which the time given to `close` is counted from. */
+  extend(user: string, seq: number, purpose: 'use' | 'save'): Promise<{ now: string; expiresAt: string; stopAt: string | null; budget: Budget }>;
   manifest(user: string, revision?: number): Promise<{ revision: number; entries: number; digest: string; manifest: string }>;
   downloads(user: string, keys: string[]): Promise<Array<{ key: string; url: string }>>;
   beginSave(user: string, seq: number, save: SaveRequest): Promise<{ missing: string[]; revision?: number }>;
   uploads(user: string, seq: number, saveId: string, keys: string[]): Promise<Array<{ key: string; url: string; headers: Record<string, string> }>>;
   /** `remaining` = not everything has been checked yet; ask again. The same id always answers with the same revision. */
   commit(user: string, seq: number, saveId: string): Promise<{ revision: number; savedAt: string; removed: number } | { remaining: number }>;
-  close(user: string, seq: number, revision: number): Promise<void>;
+  /**
+   * `until` = from then on, by the host's clock, the request must not be carried out any more, however long it was on its way.
+   * An engine whose sandbox is gone learns in `ended` how that came about; 'closed' = by a `close` with this very `seq`.
+   */
+  close(user: string, seq: number, revision: number, until: string): Promise<void>;
 }
 
 /** `code` is the host's own; 'UNREACHABLE' = no answer, so what happened there is unknown. */
 export class HostError extends Error {
   constructor(readonly code: string, message: string, readonly status = 0, readonly extra: Record<string, unknown> = {}) { super(message); this.name = 'HostError'; }
-  /** The host looked at the request and turned it down. Anything else may have been carried out all the same. */
-  get refused(): boolean { return (this.status >= 400 && this.status < 500) || this.code === 'SANDBOX_STORAGE_UNAVAILABLE'; }
+  /** This request was turned down. That says nothing about an earlier one like it. Everything else, also being told to slow down, is no answer. */
+  get refused(): boolean { return this.status >= 400 && this.status < 500 && ![408, 429].includes(this.status) && this.code !== 'UNREACHABLE'; }
 }
 
 export const HOST_URL_ENV = 'TANGU_ACCOUNT_SANDBOX_URL';
@@ -81,12 +86,12 @@ export function createHttpHost(base: string, token: string): AccountSandboxHost 
       return whole(r, version(r.seq) && version(r.enrollment) && version(r.latestRevision) && (r.restoredRevision === null || version(r.restoredRevision)) && typeof r.reattached === 'boolean' && date(r.openedAt) && date(r.expiresAt) && !!r.budget && typeof r.machine?.sandboxId === 'string');
     },
     restored: async (user, seq, revision) => { await call('restored', { user, seq, revision }); },
-    extend: async (user, seq, purpose) => { const r = await call<any>('extend', { user, seq, purpose }); return whole(r, date(r.expiresAt) && !!r.budget); },
+    extend: async (user, seq, purpose) => { const r = await call<any>('extend', { user, seq, purpose }); return whole(r, date(r.now) && date(r.expiresAt) && !!r.budget); },
     manifest: (user, revision) => call('manifest', { user, ...(revision === undefined ? {} : { revision }) }, 100_000),
     downloads: async (user, keys) => (await call<{ downloads: Array<{ key: string; url: string }> }>('downloads', { user, keys })).downloads,
     beginSave: async (user, seq, save) => { const r = await call<any>('saves', { ...save, user, seq }, 100_000); return whole(r, Array.isArray(r.missing)); },
     uploads: async (user, seq, saveId, keys) => (await call<{ uploads: Array<{ key: string; url: string; headers: Record<string, string> }> }>(`saves/${encodeURIComponent(saveId)}/uploads`, { user, seq, keys })).uploads,
     commit: async (user, seq, saveId) => { const r = await call<any>(`saves/${encodeURIComponent(saveId)}/commit`, { user, seq }, 100_000); return whole(r, r.remaining > 0 || (version(r.revision) && r.revision > 0 && date(r.savedAt) && version(r.removed))); },
-    close: async (user, seq, revision) => { const r = await call<any>('close', { user, seq, revision }, 60_000); whole(r, typeof r.removed === 'boolean'); },
+    close: async (user, seq, revision, until) => { const r = await call<any>('close', { user, seq, revision, until }, 60_000); whole(r, typeof r.removed === 'boolean'); },
   };
 }

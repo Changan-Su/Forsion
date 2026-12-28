@@ -13,6 +13,8 @@
  *   read keeps its earlier contents in the new revision, is reported by name, and counts as not saved.
  * - A sandbox is removed only after a save that left nothing out that could still be saved, with its other processes
  *   stopped from the copying on, so nothing can be written in between. If that cannot be made sure, it stays.
+ * - A request that got no answer may have been carried out, or may still be. Before anything that depends on it, either the
+ *   host is asked, or enough time passes that it cannot happen any more. Nothing is guessed from an error.
  * - When the host cannot be asked, the answer is "unknown": tools fail, nothing is assumed to be gone or empty.
  * - Leaving the engine never removes a sandbox. The next engine finds it and saves it first.
  */
@@ -43,6 +45,9 @@ export const TIMES = {
   finalPauseSec: 60,
   /** How long they may stay stopped after the last save before the sandbox is removed. */
   holdSec: 10 * 60,
+  /** How long a request to close may still be carried out, and how long the processes stay stopped when one got no answer. */
+  closeWindowSec: 120,
+  closeSettleSec: 125,
 };
 export type Times = typeof TIMES;
 
@@ -83,8 +88,10 @@ export interface MachineDeps {
 interface Live { box: AccountBox; seq: number; openedAt: number; expiresAt: number; extendedAt: number; digest: string | null; ran: boolean;
   /** The latest revision, once it had to be looked at. */
   last: Manifest | null;
-  /** Closing was asked for but not answered, at this count of changes. If it is gone afterwards, nothing was lost. */
-  closeAsked: number | null }
+  /** A request to close got no answer: it may be gone, so the host is asked before a tool goes in. */
+  unsure: boolean;
+  /** How many uses there had been when closing was last asked for. */
+  usesAtClose: number | null }
 
 const iso = (t: number | null): string | null => (t === null ? null : new Date(t).toISOString());
 const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref?.(); });
@@ -93,6 +100,7 @@ const message = (e: unknown): string => String((e as Error)?.message || e).slice
 const PERMANENT = new Set(['too large', 'special', 'name', 'link']);
 const SHOWN = 200;
 
+type Committed = { revision: number; savedAt: string; removed: number };
 interface SaveOptions {
   /** Keep the other processes stopped for so many seconds after the copying. */
   hold?: number;
@@ -101,8 +109,14 @@ interface SaveOptions {
 }
 /** The host says that this engine has no sandbox any more. */
 const ENDED = ['SANDBOX_STALE', 'SANDBOX_GONE', 'SANDBOX_NOT_AVAILABLE'];
-/** Only these answers to a commit say that this save did not become a revision. A refusal for another reason does not: an earlier try may have worked. */
-const NOT_COMMITTED = ['SAVE_NOT_FOUND', 'CONTENT_MISSING', 'REVISION_CONFLICT', 'NOT_RESTORED', 'SANDBOX_STORAGE_UNAVAILABLE'];
+/** Refusals to close that hold for every earlier request with the same time and revision too. */
+const CLOSE_SETTLED = ['REVISION_CONFLICT', 'CLOSE_TOO_LATE'];
+const within = <T>(work: Promise<T>, ms: number): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  work.catch(() => {});
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HostError('UNREACHABLE', 'The host did not answer in time')), Math.max(0, ms)); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+};
 
 export class AccountMachine {
   phase: SandboxView['phase'] = 'closed';
@@ -112,10 +126,15 @@ export class AccountMachine {
   private report: ScanReport | null = null;
   private removed = 0;
   private failure: { since: number; at: number; message: string } | null = null;
+  /** Everything is saved, but the sandbox could not be closed. Saving again does not end it. */
+  private closeFailure: { since: number; at: number; message: string } | null = null;
   private budget: Budget | null = null;
   private limitedAt: number | null = null;
-  /** A save whose commit was never answered: whether it counts has to be asked before anything else is saved. */
-  private unconfirmed: { id: string; digest: string } | null = null;
+  /**
+   * The last save whose commit was sent. Only three things settle it: its revision number, a newer save that the host took,
+   * or opening again. An error does not, whatever it says: an earlier request for the same save may still be at work.
+   */
+  private pending: { id: string; manifest: Manifest } | null = null;
   private users = 0;
   private writers = 0;
   private tasks = 0;
@@ -123,6 +142,7 @@ export class AccountMachine {
   private lastSave = 0;
   /** Goes up with every use that can change files. */
   private changes = 0;
+  private uses = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private opening: Promise<void> | null = null;
   private readonly now: () => number;
@@ -146,12 +166,13 @@ export class AccountMachine {
   }
 
   view(): SandboxView {
+    const failure = this.failure ?? this.closeFailure;
     return { phase: this.phase, revision: this.revision, savedAt: iso(this.memory.savedAt), unsavedSince: iso(this.memory.changedAt), leftOut: (this.report?.unsaved ?? []).slice(0, SHOWN), leftOutCount: this.report?.unsavedCount ?? 0,
-      failure: this.failure ? { since: iso(this.failure.since)!, message: this.failure.message } : null,
+      failure: failure ? { since: iso(failure.since)!, message: failure.message } : null,
       lost: this.memory.lost ? { since: iso(this.memory.lost.since)!, savedAt: iso(this.memory.lost.savedAt) } : null, removed: this.removed, budget: this.budget };
   }
   /** True only when everything is in the saved revision. */
-  get saved(): boolean { return this.memory.changedAt === null && !this.failure && !this.unconfirmed && !this.memory.lost && !this.report?.unsavedCount; }
+  get saved(): boolean { return this.memory.changedAt === null && !this.failure && !this.pending && !this.memory.lost && !this.report?.unsavedCount; }
   get idle(): boolean { return this.phase === 'closed' && !this.opening; }
   /** Files the last save left out that a later one may still get. */
   private get waiting(): number { const r = this.report; return r ? r.unsaved.filter((f) => !PERMANENT.has(f.why)).length + r.unsavedCount - r.unsaved.length : 0; }
@@ -160,9 +181,9 @@ export class AccountMachine {
 
   /** Opens it if needed, then runs `work` with it. `changes` = it may change files. */
   async use<T>(work: (box: AccountBox) => Promise<T>, opts: { changes: boolean }): Promise<T> {
-    do await this.ensureOpen(); while (this.phase !== 'open'); // it may have started closing just now
+    do await this.ensureOpen(); while (this.phase !== 'open' || this.live?.unsure); // it may have started closing just now
     const live = this.live!;
-    this.users++; this.lastUse = this.now(); live.ran = true;
+    this.users++; this.uses++; this.lastUse = this.now(); live.ran = true;
     if (opts.changes) { this.writers++; this.touch(); }
     try { return await work(live.box); }
     catch (e) { if (e instanceof BoxError && e.kind === 'gone') await this.askWhetherItEnded(); throw e; }
@@ -176,6 +197,7 @@ export class AccountMachine {
 
   /** A task is about to start. Refuses when there is no time left, and replaces a sandbox that is close to its end. */
   async beginTask(): Promise<() => Promise<void>> {
+    this.lastUse = this.now();
     if (this.live && !this.tasks && this.now() - this.live.openedAt > this.t.replaceMs) await this.close('replace');
     await this.ensureOpen();
     if (this.budget?.reached) throw new AccountSandboxError('limit', 'The sandbox time is used up', this.budget);
@@ -189,9 +211,18 @@ export class AccountMachine {
   }
 
   ensureOpen(): Promise<void> {
-    if (this.phase === 'open') return Promise.resolve();
+    if (this.phase === 'open' && !this.live?.unsure) return Promise.resolve();
     // Behind whatever is running now: a close that is under way finishes first.
-    return this.opening ??= this.exclusive(async () => { if (this.phase !== 'open') await this.open(); }).finally(() => { this.opening = null; });
+    return this.opening ??= this.exclusive(async () => {
+      if (this.phase === 'open' && this.live?.unsure) await this.askWhetherItIsThere(this.live);
+      if (this.phase !== 'open') await this.open();
+    }).finally(() => { this.opening = null; });
+  }
+
+  /** Sent after the time in which the unanswered request could have been carried out, so a yes settles it. */
+  private async askWhetherItIsThere(live: Live): Promise<void> {
+    try { await this.extend(live); live.unsure = false; }
+    catch (e) { if (this.live === live) throw this.explain(e); }
   }
 
   // ── opening ──
@@ -203,8 +234,8 @@ export class AccountMachine {
         const opened = await this.request();
         const box = (this.deps.connect ?? ((m) => new AccountBox(m)))(opened.machine);
         const now = this.now();
-        this.live = { box, seq: opened.seq, openedAt: Date.parse(opened.openedAt), expiresAt: Date.parse(opened.expiresAt), extendedAt: opened.reattached ? 0 : now, digest: null, ran: false, last: null, closeAsked: null };
-        this.revision = opened.latestRevision; this.budget = opened.budget; this.limitedAt = null; this.unconfirmed = null; this.failure = null; this.report = null; this.removed = 0;
+        this.live = { box, seq: opened.seq, openedAt: Date.parse(opened.openedAt), expiresAt: Date.parse(opened.expiresAt), extendedAt: opened.reattached ? 0 : now, digest: null, ran: false, last: null, unsure: false, usesAtClose: null };
+        this.revision = opened.latestRevision; this.budget = opened.budget; this.limitedAt = null; this.pending = null; this.failure = null; this.closeFailure = null; this.report = null; this.removed = 0;
         // Work was in a sandbox that is not this one: whatever was not saved there is gone.
         if (!opened.reattached && this.memory.changedAt !== null) this.noteLost();
         if (opened.savedAt && this.memory.savedAt === null) this.remember({ savedAt: Date.parse(opened.savedAt) });
@@ -224,7 +255,8 @@ export class AccountMachine {
           // A sandbox that was in use may hold work nobody saved: leave it running, the next attempt finds it again.
           if (opened.reattached && opened.restoredRevision !== null && opened.latestRevision > 0) throw error instanceof AccountSandboxError ? error : new AccountSandboxError('unknown', 'The sandbox is running but could not be reached');
           // Otherwise nothing is only in there: it was never declared filled, or the first copy can be repeated.
-          if (seq !== undefined) await this.deps.host.close(this.deps.user, seq, opened.latestRevision).catch(() => {});
+          // Should this get through late, it finds a newer `seq` and is turned down.
+          if (seq !== undefined) await this.deps.host.extend(this.deps.user, seq, 'save').then((r) => this.deps.host.close(this.deps.user, seq, opened.latestRevision, this.closeUntil(r.now))).catch(() => {});
           if (attempt >= 1) throw new AccountSandboxError('open-failed', 'The sandbox could not be opened. The saved files are untouched.');
         }
       }
@@ -287,7 +319,10 @@ export class AccountMachine {
   }
 
   private async fetchManifest(revision: number): Promise<Manifest> {
-    const m = await this.deps.host.manifest(this.deps.user, revision);
+    const m = await this.deps.host.manifest(this.deps.user, revision).catch((e) => {
+      // Asked without a `seq`, this answer is about the account. It does not say that the sandbox is gone.
+      throw e instanceof HostError && e.code === 'SANDBOX_NOT_AVAILABLE' ? this.explain(e) : e;
+    });
     if (m.revision !== revision) throw new Error('The host sent another revision than the one asked for');
     return parseManifest(m.manifest, m);
   }
@@ -345,7 +380,7 @@ export class AccountMachine {
       this.failure = this.waiting ? { since: this.failure?.since ?? now, at: now, message: `${this.waiting} files could not be read` } : null;
     }
     catch (error) {
-      if (error instanceof HostError && ENDED.includes(error.code)) { this.ended(error.code); throw new AccountSandboxError('lost', 'The sandbox is no longer running'); }
+      if (error instanceof HostError && ENDED.includes(error.code)) { this.ended(error); throw new AccountSandboxError('lost', 'The sandbox is no longer running'); }
       if (error instanceof BoxError && error.kind === 'gone') await this.askWhetherItEnded();
       if (this.live) { const now = this.now(); this.failure = { since: this.failure?.since ?? now, at: now, message: message(error) }; this.log(`saving failed (${reason}): ${message(error)}`); }
       throw error;
@@ -355,46 +390,45 @@ export class AccountMachine {
   private async saveOnce(reason: string, seconds: number, opts: SaveOptions): Promise<void> {
     const { host, user } = this.deps, live = this.live!;
     const seen = this.changes, started = this.now();
-    if (this.unconfirmed) {
-      const { id, digest } = this.unconfirmed;
-      try {
-        const done = await this.commit(live.seq, id);
-        this.still(live);
-        this.revision = done.revision; live.digest = digest; live.last = null;
-        this.remember({ savedAt: Date.parse(done.savedAt) });
-      } catch (e) { if (!(e instanceof HostError) || !NOT_COMMITTED.includes(e.code)) throw e; }
-      this.unconfirmed = null;
-    }
-    for (let round = 0; ; round++) {
-      const scan = await live.box.scan({ seconds, fresh: round > 0, hold: opts.hold });
+    let fresh = false, asked = false;
+    for (;;) {
+      if (this.pending) await this.askAboutPending(live);
+      const scan = await live.box.scan({ seconds, fresh, hold: opts.hold });
       if (!('manifest' in scan)) throw new BoxError(this.marked(scan.mark), 'failed');
       const { report } = scan;
       this.still(live);
       const manifest = await this.withEarlier(live, scan.manifest, report);
       await opts.check?.(manifest, report);
-      if (manifest.digest !== live.digest) {
+      // With a save still open, being equal to the last known revision proves nothing.
+      if (manifest.digest !== live.digest || this.pending) {
         const id = randomUUID();
-        const begun = await host.beginSave(user, live.seq, { saveId: id, base: this.revision!, manifest: manifest.text, entries: manifest.entries.length, digest: manifest.digest, reason,
-          report: { ...report, skipped: report.skipped.slice(0, SHOWN), unsaved: report.unsaved.slice(0, SHOWN) } });
+        let begun;
+        try { begun = await host.beginSave(user, live.seq, { saveId: id, base: this.revision!, manifest: manifest.text, entries: manifest.entries.length, digest: manifest.digest, reason,
+          report: { ...report, skipped: report.skipped.slice(0, SHOWN), unsaved: report.unsaved.slice(0, SHOWN) } }); }
+        catch (e) {
+          // The open save became a revision after all, since it was asked about.
+          if (e instanceof HostError && e.code === 'REVISION_CONFLICT' && !asked && this.pending) { asked = true; if (await this.askAboutPending(live)) continue; }
+          throw e;
+        }
+        this.still(live);
+        this.pending = null;
         let missing = begun.missing;
         for (let tries = 0; missing.length && tries < 2; tries++) {
           const failed: string[] = [];
           for (let at = 0; at < missing.length; at += URL_BATCH) failed.push(...(await live.box.upload(await host.uploads(user, live.seq, id, missing.slice(at, at + URL_BATCH)))).map((f) => f.path));
           missing = failed;
         }
-        let done;
         try {
           if (missing.length) throw new HostError('CONTENT_MISSING', `${missing.length} files could not be sent`, 409);
-          done = await this.commit(live.seq, id);
+          this.pending = { id, manifest };
+          const done = await this.commit(live.seq, id);
+          this.still(live);
+          this.adopt(live, manifest, done);
         } catch (e) {
           // The helper remembered a file as sent that the storage does not have: read everything again, once.
-          if (e instanceof HostError && e.code === 'CONTENT_MISSING' && round === 0) continue;
-          if (e instanceof HostError && !NOT_COMMITTED.includes(e.code)) this.unconfirmed = { id, digest: manifest.digest };
+          if (e instanceof HostError && e.code === 'CONTENT_MISSING' && !fresh) { fresh = true; continue; }
           throw e;
         }
-        this.still(live);
-        this.revision = done.revision; live.digest = manifest.digest; live.last = manifest; this.removed = done.removed;
-        this.remember({ savedAt: Date.parse(done.savedAt) });
         await live.box.clean().catch(() => {});
         this.still(live);
       } else this.remember({ savedAt: started });
@@ -405,6 +439,20 @@ export class AccountMachine {
       this.remember({ changedAt, lost: reason === 'task' ? null : this.memory.lost });
       return;
     }
+  }
+  private adopt(live: Live, manifest: Manifest, done: Committed): void {
+    this.revision = done.revision; live.digest = manifest.digest; live.last = manifest; this.removed = done.removed; this.pending = null;
+    this.remember({ savedAt: Date.parse(done.savedAt) });
+  }
+  /** false = still not known, whatever the answer was. */
+  private async askAboutPending(live: Live): Promise<boolean> {
+    const { id, manifest } = this.pending!;
+    let done;
+    try { done = await this.commit(live.seq, id, 1); }
+    catch (e) { if (!(e instanceof HostError) || ENDED.includes(e.code)) throw e; this.still(live); return false; }
+    this.still(live);
+    this.adopt(live, manifest, done);
+    return true;
   }
   /** Adds what the last revision has of files and folders that are still there but not in this list. */
   private async withEarlier(live: Live, manifest: Manifest, report: ScanReport): Promise<Manifest> {
@@ -418,13 +466,13 @@ export class AccountMachine {
   private marked(mark: Exclude<Mark, 'ok'>): string { return mark === 'missing' ? 'The sandbox lost the record of which folder is saved' : 'The work folder was replaced by another one, so it cannot be saved'; }
 
   /** The answer can get lost after the revision was registered. The id makes asking again safe. */
-  private async commit(seq: number, saveId: string): Promise<{ revision: number; savedAt: string; removed: number }> {
+  private async commit(seq: number, saveId: string, limit = 4): Promise<Committed> {
     for (let tries = 0; ;) {
       try {
         const r = await this.deps.host.commit(this.deps.user, seq, saveId);
         if (!('remaining' in r)) return r;
       } catch (e) {
-        if (!(e instanceof HostError) || e.code !== 'UNREACHABLE' || ++tries >= 4) throw e;
+        if (!(e instanceof HostError) || e.code !== 'UNREACHABLE' || ++tries >= limit) throw e;
         await sleep(this.t.pollMs * tries);
       }
     }
@@ -432,16 +480,16 @@ export class AccountMachine {
 
   // ── closing ──
 
-  /** Saves and removes the sandbox. false = it stays, because something is not saved. */
+  /** Saves and removes the sandbox. false = it stays, because something is not saved or closing was not confirmed. */
   close(reason: string): Promise<boolean> {
     return this.exclusive(async () => {
       if (this.phase !== 'open') return true;
       if (this.users || (reason === 'idle' && this.tasks)) return false;
       this.phase = 'closing';
-      const live = this.live!, started = this.now(), { finalPauseSec, holdSec } = this.t;
+      const live = this.live!, started = this.now(), { finalPauseSec, holdSec, closeSettleSec } = this.t;
       const stay = async (why?: string): Promise<boolean> => {
         if (!this.live) return true;
-        if (why) { const now = this.now(); this.failure = { since: this.failure?.since ?? now, at: now, message: why }; this.log(why); }
+        if (why) { const now = this.now(); this.closeFailure = { since: this.closeFailure?.since ?? now, at: now, message: why }; this.log(why); }
         await live.box.release().catch((e) => this.log(`the processes go on by themselves in a few minutes: ${message(e)}`));
         if (!this.live) return true;
         this.touch(); // from here on they may write again
@@ -450,34 +498,52 @@ export class AccountMachine {
       };
       try { await this.saveNow(reason, finalPauseSec, { hold: holdSec }); } catch { return stay(); }
       if (this.waiting || this.memory.changedAt !== null) return stay();
-      for (let tries = 1; ; tries++) {
-        // Close to the end of the pause it is not asked for any more: a late request would remove what was written since.
-        if (this.now() - started > (holdSec - 120) * 1000) return stay('Saving took too long to close the sandbox afterwards');
-        try { await this.deps.host.close(this.deps.user, live.seq, this.revision!); break; }
-        catch (e) {
+      if (this.givenUp) return stay('Closing keeps failing, the sandbox is left to run out');
+      // What follows takes up to `closeSettleSec` after an answer, and must be over well before the processes go on by themselves.
+      if (this.now() - started > (holdSec - 240) * 1000) return stay('Saving took too long to close the sandbox afterwards');
+      let until: string;
+      try { until = this.closeUntil((await this.extend(live, 'save')).now); }
+      catch (e) { return stay(`The sandbox could not be closed: ${message(e)}`); }
+      const answered = performance.now(), left = (): number => closeSettleSec * 1000 - (performance.now() - answered);
+      let unanswered = false, last: unknown = null;
+      live.usesAtClose = this.uses;
+      for (let tries = 1; tries <= 3 && left() > 0; tries++) {
+        if (tries > 1) await sleep(Math.min(this.t.pollMs * (tries - 1), left()));
+        try {
+          await within(this.deps.host.close(this.deps.user, live.seq, this.revision!, until), left());
+          if (this.live === live) { this.live = null; this.phase = 'closed'; this.closeFailure = null; }
+          return true;
+        } catch (e) {
           if (!this.live) return true;
-          if (e instanceof HostError && ENDED.includes(e.code)) { this.ended(e.code); return true; }
-          if (!(e instanceof HostError) || !e.refused) live.closeAsked = this.changes + 1; // counts the touch() in stay()
-          if (tries >= 3 || (e instanceof HostError && e.refused)) return stay(`Closing was not confirmed: ${message(e)}`);
-          await sleep(this.t.pollMs * tries);
+          last = e;
+          if (e instanceof HostError && ENDED.includes(e.code)) { this.ended(e); return true; }
+          if (e instanceof HostError && CLOSE_SETTLED.includes(e.code)) { unanswered = false; break; }
+          if (e instanceof HostError && e.refused) break;
+          unanswered = true;
         }
       }
-      if (this.live === live) { this.live = null; this.phase = 'closed'; }
-      return true;
+      if (unanswered) {
+        // One of them may still be carried out. Only when its time is over can nothing written from now on be removed.
+        await sleep(Math.max(0, left()));
+        live.unsure = true;
+      }
+      return stay(`Closing was not confirmed: ${message(last)}`);
     });
   }
+  private closeUntil(now: string): string { return new Date(Date.parse(now) + this.t.closeWindowSec * 1000).toISOString(); }
 
   private noteLost(): void {
     this.remember({ lost: { since: this.memory.changedAt!, savedAt: this.memory.savedAt }, changedAt: null });
   }
   /** The host said so: this sandbox is over for this engine. */
-  private ended(code: string): void {
-    this.log(`the sandbox ended (${code})`);
-    if (code !== 'SANDBOX_STALE' && this.live?.closeAsked === this.changes && !this.writers) this.remember({ changedAt: null });
-    this.live = null; this.failure = null;
+  private ended(answer: HostError): void {
+    this.log(`the sandbox ended (${answer.code}${answer.extra.ended ? `, ${String(answer.extra.ended)}` : ''})`);
+    // Closed by this engine's own request, which is only sent once everything is saved, and nobody went in afterwards.
+    if (answer.extra.ended === 'closed' && this.live?.usesAtClose === this.uses) this.remember({ changedAt: null });
+    this.live = null; this.failure = null; this.closeFailure = null;
     if (this.phase !== 'opening') this.phase = 'closed'; // open() deals with it itself
     // Taken over by a newer engine, the files are there and that engine saves them. Otherwise they are gone.
-    if (code !== 'SANDBOX_STALE' && this.memory.changedAt !== null) this.noteLost();
+    if (answer.code !== 'SANDBOX_STALE' && this.memory.changedAt !== null) this.noteLost();
   }
   private async askWhetherItEnded(): Promise<void> {
     const live = this.live;
@@ -485,15 +551,15 @@ export class AccountMachine {
     try { await this.extend(live); } catch { /* unknown: it stays as it is */ }
   }
 
-  private async extend(live: Live): Promise<void> {
-    const purpose = this.failure || (this.memory.changedAt !== null && !this.tasks) ? 'save' : 'use';
+  private async extend(live: Live, purpose: 'use' | 'save' = this.failure || ((this.memory.changedAt !== null || this.closeFailure) && !this.tasks) ? 'save' : 'use'): Promise<{ now: string }> {
     try {
       const r = await this.deps.host.extend(this.deps.user, live.seq, purpose);
-      if (this.live !== live) return;
+      this.still(live);
       live.extendedAt = this.now(); live.expiresAt = Date.parse(r.expiresAt);
       this.budget = r.budget; this.limitedAt = r.budget.reached ? this.limitedAt ?? this.now() : null;
+      return r;
     } catch (e) {
-      if (this.live === live && e instanceof HostError && ['SANDBOX_GONE', 'SANDBOX_STALE'].includes(e.code)) this.ended(e.code);
+      if (this.live === live && e instanceof HostError && ENDED.includes(e.code)) this.ended(e);
       throw e;
     }
   }
@@ -502,9 +568,10 @@ export class AccountMachine {
 
   private ticking = false;
   private extending = false;
-  /** While someone works, unsaved files are no reason to let the sandbox go; the 60 minutes run from the last use. */
+  /** While someone works, neither unsaved files nor a failing close are a reason to let the sandbox go; the 60 minutes run from the last use. */
   private get givenUp(): boolean {
-    return !!this.failure && !this.users && !this.tasks && this.now() - Math.max(this.failure.since, this.lastUse) > this.t.keepUnsavedMs;
+    if (this.users || this.tasks) return false;
+    return [this.failure, this.closeFailure].some((f) => !!f && this.now() - Math.max(f.since, this.lastUse) > this.t.keepUnsavedMs);
   }
   /** Also while it opens, saves or closes: sending many files can take longer than the sandbox has left. */
   private async keepAlive(live: Live): Promise<void> {
@@ -522,14 +589,15 @@ export class AccountMachine {
     if (this.ticking || this.phase !== 'open' || !this.live) return;
     this.ticking = true;
     try {
-      const live = this.live, now = this.now(), givenUp = this.givenUp;
-      if (now > live.expiresAt + 120_000) { if (givenUp) this.ended('SANDBOX_GONE'); else await this.askWhetherItEnded(); }
+      const live = this.live, now = this.now();
+      // The host notes the end about two minutes after the time. One that was given up is asked about later: that must not extend it.
+      if (now > live.expiresAt + (this.givenUp ? 240_000 : 120_000)) await this.askWhetherItEnded();
       if (!this.live) return;
       if (this.limitedAt !== null && now - this.limitedAt >= this.t.limitMs && this.tasks) this.deps.onLimit?.();
       const quiet = !this.users && !this.tasks;
       if (quiet && (this.budget?.reached || now - this.lastUse >= (live.ran ? this.t.idleMs : this.t.idleUnusedMs))) {
-        if (!this.failure || now - this.failure.at >= this.t.retryMs) await this.close('idle');
-      } else if (this.failure ? now - this.failure.at >= this.t.retryMs : this.memory.changedAt !== null && now - Math.max(this.lastSave, this.memory.changedAt) >= this.t.saveMs) {
+        if (now - Math.max(this.failure?.at ?? 0, this.closeFailure?.at ?? 0) >= this.t.retryMs) await this.close('idle');
+      } else if (this.failure ? now - this.failure.at >= this.t.retryMs : this.memory.changedAt !== null && now - Math.max(this.lastSave, this.memory.changedAt) >= (this.closeFailure ? this.t.retryMs : this.t.saveMs)) {
         await this.save('interval').catch(() => {});
       }
     } finally { this.ticking = false; }
