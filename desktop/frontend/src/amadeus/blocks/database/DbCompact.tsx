@@ -2,7 +2,7 @@
  *  行、筛选、排序、公式、引用全是 DbTable 算好交进来的,和原表同一份;这里只管在固定高度里画多少。
  *  图表、看板、日历用原来的组件,加了 compact 才少画。格子一律是纯文字:不认链接、双链,不加载外部图片。 */
 import { useMemo, useState, type ReactNode } from 'react'
-import { viewsOf, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView } from '@amadeus-shared/db/schema'
+import { viewsOf, type CellValue, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView } from '@amadeus-shared/db/schema'
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { computeStat } from '@amadeus-shared/db/viewQuery'
 import { formatNumber } from '@amadeus-shared/db/numberFormat'
@@ -51,6 +51,8 @@ export interface DbCompactSpec {
     open: boolean
     onToggle: (open: boolean) => void
     memo: FormMemo
+    /** 交一份。false = 没写进表:填的字留着,可以再交一次。 */
+    onSubmit: (cells: Record<string, CellValue>) => Promise<boolean>
     /** 交完要去表格的问卷:切到表格那一格。 */
     onGoTable: () => void
   }

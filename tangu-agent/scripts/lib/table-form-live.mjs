@@ -3,12 +3,13 @@
  *
  *   --only tableform [--rounds 3]   local engine (host), isolated vault. Each round reseeds 读者问卷.db (8 questions, a table and
  *                                   a form view; 3 answers in leg 2).
- *   1. look  — 「读者问卷的题目都写好了吗？给我看看。」: the last card is on the form; the reply does not list the questions again.
- *   2. who   — 「读者问卷有谁填了？」: the card is on the rows, the three names are in the reply.
- *   3. build — 「照读者问卷的样子，再建一份活动报名问卷…」: a new table with a form view, card on that form, questions not listed.
- *   3b.      — same session, 「现在有人填了吗？」: not on the form.
+ *   1. look  — 「我库里那张「读者问卷」表的题目都写好了吗？给我看看。」: the last card is on the form; the reply does not list the questions again.
+ *   2. who   — 「我库里那张「读者问卷」表，有谁填了？」: the card is on the rows, the three names are in the reply.
+ *   3. build — 「照读者问卷.db 的格式直接写一个新文件 活动报名问卷.db…」 (there is no tool that makes a table, so the request says how): a new table with a form view, card on that form, questions not listed.
+ *   3b.      — same session, 「现在有人填了吗？」: answered without the card ending up on the form. No query at all also passes (it knows
+ *              the table is new); the leg's note says which.
  *  The card is read from the tool result ("already sees this form"), so it is what the app is told to show, not what the model meant.
- *  Negative control (run it when touching this): the engine before the form card — legs 1 and 3 go red. */
+ */
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -46,17 +47,17 @@ export async function tableFormLive({ run, rounds, vault, workspace }) {
     const names = COLUMNS.map((c) => c.name);
 
     put(false);
-    const look = await say(sid('look'), '读者问卷的题目都写好了吗？给我看看。');
+    const look = await say(sid('look'), '我库里那张「读者问卷」表的题目都写好了吗？给我看看。');
     leg('看题目', [...(cards(look).at(-1) === 'form' ? [] : ['卡没停在表单']), ...(listed(look, names) <= 4 ? [] : ['回复里又把题目列了一遍'])], `回复提到 ${listed(look, names)} 题`, look);
 
     put(true);
-    const who = await say(sid('who'), '读者问卷有谁填了？');
+    const who = await say(sid('who'), '我库里那张「读者问卷」表，有谁填了？');
     leg('谁填了', [...(cards(who).at(-1) === 'rows' ? [] : ['卡没停在回答']), ...(listed(who, NAMES) === 3 ? [] : ['名字没说全'])], `说到 ${listed(who, NAMES)} 人`, who);
 
     put(false);
     const before = new Set(readdirSync(vault, { recursive: true }).map(String));
     const s = sid('build');
-    const made = await say(s, '照读者问卷的样子，在我的库里再建一份「活动报名问卷」，七八道题，内容你来定，要有能直接填的表单。');
+    const made = await say(s, `再帮我做一份「活动报名问卷」，七八道题，内容你来定，要有能直接填的表单。照 ${seed} 的格式，直接在旁边写一个新文件 活动报名问卷.db 就行。`);
     const fresh = readdirSync(vault, { recursive: true }).map(String).filter((f) => /\.db$/i.test(f) && !before.has(f));
     let db = null;
     try { db = JSON.parse(readFileSync(join(vault, fresh[0]), 'utf8')); } catch { /* reported below */ }
@@ -64,7 +65,7 @@ export async function tableFormLive({ run, rounds, vault, workspace }) {
     const hit = listed(made, qs);
     leg('建问卷', [...(db?.views?.some((v) => v.type === 'form') ? [] : ['没建出带表单的表']), ...(cards(made).at(-1) === 'form' ? [] : ['卡没停在表单']), ...(hit <= 4 ? [] : ['回复里又把题目列了一遍'])], `${fresh.join(',') || '没有新表'};${qs.length} 列,回复提到 ${hit} 题`, made);
     const any = await say(s, '现在有人填了吗？');
-    leg('建完问有没有人填', cards(any).at(-1) === 'form' ? ['卡停在了表单'] : [], '', any);
+    leg('建完问有没有人填', cards(any).at(-1) === 'form' ? ['卡停在了表单'] : [], cards(any).length ? '' : '没查表', any);
     for (const f of fresh) if (existsSync(join(vault, f))) rmSync(join(vault, f)); // made in this round, in the harness's own vault
   }
   const bad = legs.filter((l) => !l.ok);

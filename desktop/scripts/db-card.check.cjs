@@ -351,6 +351,7 @@ const CASES = {
     const text = p.locator('.dbc-form [data-col="q1"]')
     await text.locator('.amx-db-form-cell').click(); await p.keyboard.type('小夏'); await p.keyboard.press('Tab')
     await p.locator('.dbc-form [data-col="q6"] .fq-tile', { hasText: /^参加过/ }).click()
+    await p.waitForTimeout(400)
     check('选了才出现的那道题出来了', await p.locator('.dbc-form [data-col="q7"]').isVisible(), null)
     // 收起再展开、切走再切回:字还在
     await fold.scrollIntoViewIfNeeded(); await fold.click(); await p.waitForTimeout(400)
@@ -366,7 +367,7 @@ const CASES = {
     await p.locator('.dbc-form [data-col="q2"] .fq-tile', { hasText: '城西' }).click()
     // 关联题的弹层贴着那一题,不被消息裁掉
     const link = p.locator('.dbc-form [data-col="q11"] button').first()
-    await link.click(); await p.waitForSelector('.amx-db-pop')
+    await link.click(); await p.waitForSelector('.amx-db-pop'); await p.waitForTimeout(300)
     const gap = await p.evaluate(() => { const a = document.querySelector('.dbc-form [data-col="q11"] button').getBoundingClientRect(), b = document.querySelector('.amx-db-pop').getBoundingClientRect(); return { dx: Math.abs(a.left - b.left), dy: Math.min(Math.abs(b.top - a.bottom), Math.abs(a.top - b.bottom)), inBody: !document.querySelector('.dbc').contains(document.querySelector('.amx-db-pop')) } })
     check('关联题的弹层贴着那一题', gap.dx < 12 && gap.dy < 12 && gap.inBody, gap)
     await shot(p, 'form-pop')
@@ -383,6 +384,28 @@ const CASES = {
     check('「打开问卷」停在这份问卷', JSON.stringify(await opened(p)).includes('表单') || JSON.stringify(await opened(p)).includes('s2'), await opened(p))
     check('没有页面报错', !p.errors.length, p.errors)
     await p.context().close()
+  },
+  // 交不成:填的字留着、不说已提交、表里不多行;磁盘好了再交一次只多一行。换了表 / 表没了:一个字也不写
+  async formFails(b) {
+    for (const [name, qs, how] of [['桌面', '', 'disk'], ['网页', '&web', 'disk'], ['桌面', '', 'swap'], ['网页', '&web', 'swap'], ['桌面', '', 'gone'], ['网页', '&web', 'gone']]) {
+      const p = await open(b, `state=formshort${qs}`)
+      await p.locator('.dbc-form .amx-db-form-cell').click(); await p.keyboard.type('阿北'); await p.keyboard.press('Tab')
+      await p.evaluate((x) => { const d = window.__dbcard; if (x === 'disk') d.failWrites = true; else if (x === 'swap') { d.dbs.get('读者问卷.db').tableId = 'tbl-other'; d.bump() } else d.dbs.delete('读者问卷.db') }, how)
+      await p.locator('.dbc-form .amx-db-form-submit').click()
+      const told = await p.locator('.dbc-form [role=alert]').waitFor({ timeout: 9500 }).then(() => true, () => false)
+      const g = await p.evaluate(() => ({ text: document.querySelector('.dbc').innerText, rows: window.__dbcard.dbs.get('读者问卷.db')?.rows.length ?? null, n: window.__dbcard.writes.length }))
+      // 表换了或没了,整张卡会换成「读不到」,那也算说清楚了
+      check(`${name}/${how}:没交成就说清楚,没写表`, g.n === 0 && (g.rows ?? 0) === 0 && !/已提交/.test(g.text) && (told ? /阿北/.test(g.text) : how !== 'disk' && /读不到|不在了/.test(g.text)), { told, ...g })
+      if (how === 'disk') {
+        await p.waitForTimeout(800)
+        await p.evaluate(() => { window.__dbcard.failWrites = false }); await p.waitForTimeout(1500)
+        const later = await p.evaluate(() => window.__dbcard.dbs.get('读者问卷.db').rows.length)
+        await p.locator('.dbc-form .amx-db-form-submit').click(); await p.waitForTimeout(1200)
+        const rows = await p.evaluate(() => window.__dbcard.dbs.get('读者问卷.db').rows.map((r) => r.cells.q1))
+        check(`${name}:没交成的不会过后自己写进去,再交一次只多一行`, later === 0 && rows.join() === '阿北', { later, rows })
+      }
+      await p.context().close()
+    }
   },
   async formKinds(b) {
     const plain = await open(b, 'state=form&plain&answers=3')
@@ -418,7 +441,7 @@ const CASES = {
 
     for (const [name, qs, face] of [['手机', 'ui=mobile', 220], ['窄卡', 'w=330', 220], ['暗色', 'dark', 174]]) {
       const p = await open(b, `state=form&${qs}`)
-      const read = () => p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, over: document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('.dbc-form-in *')].some((n) => n.getBoundingClientRect().right > document.querySelector('.dbc-form').getBoundingClientRect().right + 1), foot: document.querySelector('.dbc-foot').scrollWidth <= document.querySelector('.dbc-foot').clientWidth + 7 }))
+      const read = () => p.evaluate(() => ({ h: document.querySelector('.dbc-form').offsetHeight, over: document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('.dbc-form-in *')].some((n) => n.getBoundingClientRect().right > document.querySelector('.dbc-form').getBoundingClientRect().right + 1), foot: (() => { const f = document.querySelector('.dbc-foot'), k = [...f.children].map((n) => n.getBoundingClientRect()); return k.at(-1).right <= f.getBoundingClientRect().right + 7 && k.every((r, i) => !i || r.left >= k[i - 1].right - 7) })() }))
       const a = await read()
       const before = await height(p)
       await pick(p, '表格')

@@ -706,7 +706,7 @@ interface DbSurfaceProps {
   draftView?: DbView
   /** 给了 = 只列编号在里面的行,而且只能改格子、删行:加行、加列、改列、改选项的入口和写口都关掉(问卷结果点开的表格)。 */
   onlyRows?: ReadonlySet<string>
-  /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。停在问卷时能填能交,只有「加这一行」一个写口。 */
+  /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。停在问卷时能填,交上去由卡自己写表(DbCard),这里的写口一个都不放开。 */
   compact?: DbCompactSpec
   /** 挂上就打开这一行的记录页(换了值再开一次)。 */
   openRowId?: string | null
@@ -1133,12 +1133,6 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   /** 新行,可带初值(看板加卡入组/日历日格加行);笔记视图 = 建笔记后逐键写 frontmatter。 */
   const addRow = (initial?: Record<string, CellValue>): void => {
     if (fixed) return // ⚠️ 同 setCell:要在下面的 act() 之前
-    insertRow(initial, m)
-  }
-  /** 聊天卡里交一份问卷。卡是只读的,m 和 addRow 都关着:只有这里直接写,而且只认编号对得上的这张表。 */
-  const submitCardForm = (cells: Record<string, CellValue>): void =>
-    insertRow(cells, (fn) => useDbStore.getState().mutate(dbRef, (d) => (d.tableId === db.tableId ? keepNewColumnsOut(d, fn(d)) : d)))
-  const insertRow = (initial: Record<string, CellValue> | undefined, write: (fn: (d: DbFile) => DbFile) => void): void => {
     // 活动日志:含 todo 列=任务、日期列=日程,其余=普通行(标题此刻必空,由 setCell 的 task.name 补)
     // created(创建时间)虽算日期列,但一张只有它的表不是日程表 → 不算 event.new
     act(db.columns.some((c) => c.type === 'todo') ? 'task.new' : db.columns.some((c) => isDateish(c) && c.type !== 'created') ? 'event.new' : 'row.new', { db: dbRef })
@@ -1160,7 +1154,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     // 磁盘行,引擎刚加进来的那行也在里面 → 编号不撞;initial(看板分组值/日历日期)压在盖章之后。
     // 盖章压在**最后**(与 dbAggregateStore.createAggEvent 同序):看板/日历给的 initial 只会是分组列或日期列,
     // 与盖章键不重叠时照常保留;若用户把日历锚在 created 列上,点击日不得伪造创建时间(codex 抓的)。
-    write((d) => ({ ...d, rows: [...d.rows, { id: rowId, cells: { ...(initial ?? {}), ...newRowCells(d) } }] }))
+    m((d) => ({ ...d, rows: [...d.rows, { id: rowId, cells: { ...(initial ?? {}), ...newRowCells(d) } }] }))
     if (view.type !== 'form') requestAnimationFrame(() => {
       const cell = tableRef.current?.querySelector<HTMLElement>(`[data-row="${rowId}"] [data-db-cell]`)
       if (cell) focusGridCell(cell, true)
@@ -2044,7 +2038,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           <FormBody db={db} view={kept} ownTitle memo={compact.form.memo} colIcon={(ct) => colMeta(ct).icon}
             renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
             renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={p.onClose} />}
-            onSubmit={submitCardForm} onGoTable={compact.form.onGoTable} />
+            onSubmit={compact.form.onSubmit} onGoTable={compact.form.onGoTable} />
         </DbFormFace>
       </PopHostCtx.Provider>
     }

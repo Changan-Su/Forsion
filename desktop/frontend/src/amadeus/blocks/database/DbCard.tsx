@@ -12,6 +12,7 @@ import { panelToast } from '../../../components/PanelNotice'
 import { ContextMenu, type CtxItem, type CtxMenu } from '../../../components/RightPanel'
 import { PlaceButtons, usePlaces, type PlaceKind } from '../../../components/WidgetHost'
 import { openDbAt } from '../../../amadeusNav'
+import { act } from '../../../activity/log'
 import { amadeus } from '../../api'
 import { useVisualTheme } from '../../../stores/themeStore'
 import { fileReferenceKey } from '../../store/fileIdentity'
@@ -21,6 +22,7 @@ import type { WidgetMountContext } from '../../plugins/types'
 import { DatabaseEmbed, kindOfIn } from './DatabaseEmbed'
 import { totalColumn, useWasText, type DbCompactSpec } from './DbCompact'
 import { DRAFT_VIEW_ID } from './draftViews'
+import { newRowCells } from './propertyTypes'
 import { cardViews, conditionsText, DB_CARD_PLUGIN, DB_CARD_WIDGET, draftOf, draftViewOf, planTabs, sameView, staleCondition, suggestName, type DbCardParams } from './dbCardParams'
 import './dbCard.css'
 
@@ -101,31 +103,47 @@ function useCardSource(p: DbCardParams): Source {
 }
 
 type Table = Extract<Source, { status: 'ok' }>
-/** 把没存的条件存成表里的一个视图,确认落了盘才回 true。没成就不留:表里不多视图,也不会过一会儿自己写进去。
- *  view.id 由调用方定,重试用同一个,上一次其实写成了也不会多出第二份。 */
-async function saveView(src: Table, view: DbView): Promise<boolean> {
+/** 往表里加一样东西(一个视图、一行回答)要的三件事。编号由调用方定,重试用同一个,上一次其实写成了也不会多出第二份。 */
+interface Addition { has: (d: DbFile) => boolean; add: (d: DbFile) => DbFile; drop: (d: DbFile) => DbFile }
+const viewAddition = (view: DbView): Addition => ({
+  has: (d) => viewsOf(d).some((v) => v.id === view.id),
+  add: (d) => ({ ...d, views: [...viewsOf(d), view] }),
+  drop: (d) => (d.views ? { ...d, views: d.views.filter((v) => v.id !== view.id) } : d),
+})
+const rowAddition = (id: string, cells: Record<string, CellValue>): Addition => ({
+  has: (d) => d.rows.some((r) => r.id === id),
+  add: (d) => ({ ...d, rows: [...d.rows, { id, cells: { ...cells, ...newRowCells(d) } }] }), // 盖章按写的那一刻的行算,压在最后
+  drop: (d) => ({ ...d, rows: d.rows.filter((r) => r.id !== id) }),
+})
+/** 加进表里,确认落了盘才回 true。没成就不留:表里不多东西,也不会过一会儿自己写进去。 */
+async function commit(src: Table, what: Addition): Promise<boolean> {
   const table = src.db.tableId
-  const add = (d: DbFile): DbFile => (viewsOf(d).some((v) => v.id === view.id) ? d : { ...d, views: [...viewsOf(d), view] })
+  const add = (d: DbFile): DbFile => (what.has(d) ? d : what.add(d))
   if (table && pinnedWritesSupported()) {
     // 只写给编号对得上、还在原处的那张表:普通写口撞上缺文件会重建,撞上换过的文件会把视图加给别的表
     const r = await writePinnedDb(src.path, (d) => (d.tableId === table ? { table, next: add(d) } : null), Date.now() + 8000)
     if (r.status === 'ok') return true
     if (r.status !== 'unknown') return false
     await useDbStore.getState().reloadByPath(src.path)
-    return landed(src, view.id)
+    return landed(src, what)
   }
-  useDbStore.getState().mutate(src.ref, (d) => (d.tableId === table ? add(d) : d))
-  if (await landed(src, view.id)) return true
-  useDbStore.getState().mutate(src.ref, (d) => (d.views?.some((v) => v.id === view.id) ? { ...d, views: d.views.filter((v) => v.id !== view.id) } : d))
+  // 按不了编号写的地方(网页、手机、没有编号的表):先看一眼还是不是这张表。没有编号就看列还在不在
+  const { gen } = useDbStore.getState()
+  const same = (d: DbFile): boolean => d.tableId === table && (!!table || src.db.columns.every((c) => d.columns.some((x) => x.id === c.id)))
+  const now = await amadeus.readDatabase(src.path, src.path).catch(() => null)
+  if (now?.status !== 'ok' || now.path !== src.path || !same(now.data) || useDbStore.getState().gen !== gen) return false
+  useDbStore.getState().mutate(src.ref, (d) => (same(d) ? add(d) : d))
+  if (await landed(src, what)) return true
+  if (useDbStore.getState().gen === gen) useDbStore.getState().mutate(src.ref, (d) => (what.has(d) ? what.drop(d) : d))
   return false
 }
-/** 这个视图已经在盘上了吗。只看这一张表:别的表有没写完的改动不拦这里。 */
-async function landed(src: Table, viewId: string): Promise<boolean> {
+/** 已经在盘上了吗。只看这一张表:别的表有没写完的改动不拦这里。 */
+async function landed(src: Table, what: Addition): Promise<boolean> {
   const gen = useDbStore.getState().gen
   await useDbStore.getState().flushAll()
   const s = useDbStore.getState()
   const e = s.entries[src.ref]
-  return s.gen === gen && !dbBusy(src.ref) && e?.status === 'ok' && !!e.data && viewsOf(e.data).some((v) => v.id === viewId)
+  return s.gen === gen && !dbBusy(src.ref) && e?.status === 'ok' && !!e.data && what.has(e.data)
 }
 
 /** 这张卡自己记着的:停在哪一格、展开着的问卷、填到一半的字(按视图)。只在内存里。 */
@@ -191,7 +209,7 @@ export function DbCard({ params, surface, state, onGone }: {
     before: async (kind, el) => {
       if (src.status !== 'ok' || !active) return null
       if (!unsaved) {
-        if (await landed(src, active.id)) return pinKey(active.id)
+        if (await landed(src, viewAddition(active))) return pinKey(active.id)
         panelToast(t('dbcard.saveFailed'), true)
         return null
       }
@@ -211,7 +229,7 @@ export function DbCard({ params, surface, state, onGone }: {
     const view = draftViewOf(draftOf(params), name, naming.id)
     // 键按参数算,不等下一次渲染读到新视图:合计列已经写在这份视图里,不用再带 sum。先算好:路径太长拼不出引用时,别往表里留视图
     const key = componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, { v: 1, db: src.path, view: view.id, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}) })
-    if (!key || !(await saveView(src, view))) return false
+    if (!key || !(await commit(src, viewAddition(view)))) return false
     if (waiting.current?.id !== naming.id) return true
     pick(view.id)
     closeNaming(key)
@@ -226,11 +244,22 @@ export function DbCard({ params, surface, state, onGone }: {
     else openDbAt(src.path, { view: selectorForView(viewsOf(src.db), active), row: rowId, table: src.db.tableId })
   }
   const viewId = active?.id ?? ''
+  // 一份回答一个行编号,写成了才换新的:没写成再交一次,不会多出一行
+  const answerId = useRef('')
+  const submit = async (cells: Record<string, CellValue>): Promise<boolean> => {
+    if (src.status !== 'ok') return false
+    answerId.current ||= dbId()
+    if (!(await commit(src, rowAddition(answerId.current, cells)))) return false
+    answerId.current = ''
+    act('row.new', { db: src.ref })
+    return true
+  }
   const isForm = active?.type === 'form'
   const spec: DbCompactSpec = {
     viewId, narrow, sumCol: params.sum, was: active?.id === home ? params.was : undefined, onOpen: open,
     form: {
-      expands: inChat || surface === 'cards', open: opened.includes(viewId),
+      expands: (inChat || surface === 'cards') && !db?.source, // 行是笔记的表:交一份 = 建一篇笔记,去原表里填
+      onSubmit: submit, open: opened.includes(viewId),
       onToggle: (on) => { const next = on ? [...opened, viewId] : opened.filter((x) => x !== viewId); setOpened(next); keep({ open: next }) },
       memo: { get: () => saved().typed?.[viewId], set: (v) => keep({ typed: { ...saved().typed, [viewId]: v } }) },
       onGoTable: () => { const to = tabs.find((v) => v.type === 'table'); if (to) pick(to.id) },
