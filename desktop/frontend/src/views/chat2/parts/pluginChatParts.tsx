@@ -268,7 +268,7 @@ const Item = memo(function Item({ item, time, withDay, joined, names, hits, menu
       <div className="cp-bubble" data-bare={bubble ? undefined : ''} data-faded={m.faded ? '' : undefined}
         style={{ ...(acts.length ? { '--cp-acts': `${acts.length * 32 + 4}px` } : {}), ...(bubbles.length > 1 ? { '--cp-last': bubbles.length } : {}) } as React.CSSProperties}>
         {bubbles.map((b, i) => (
-          <div key={i} className={right ? 't2-user' : 't2-content'} style={i ? { gridRow: i + 1 } : undefined} onContextMenu={onMenu}>
+          <div key={i} className={right ? 't2-user' : 't2-content'} style={i ? { gridRow: i + 1 } : undefined} data-more={i < bubbles.length - 1 ? '' : undefined} onContextMenu={onMenu}>
             {b.before && <Slot el={b.before} />}
             {b.body && <div className="cp-text">{b.body}</div>}
             {b.content && <Slot el={b.content} />}

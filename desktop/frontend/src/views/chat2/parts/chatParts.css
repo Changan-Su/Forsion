@@ -57,6 +57,9 @@ html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
 .cp-bubble > :is(.cp-below, .cp-foot) { grid-column: 1 / -1; }
 .t2-asst-col > .cp-bubble > .t2-content, .t2-asst-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 1; }
 .t2-user-col > .cp-bubble > .t2-user, .t2-user-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 2; }
+/* 前面几个气泡占满整行、不参与分列:操作才贴着最后一个,不贴着最宽的那个 */
+.t2-asst-col > .cp-bubble > .t2-content[data-more] { grid-column: 1 / -1; max-width: min(560px, var(--cp-room)); }
+.t2-user-col > .cp-bubble > .t2-user[data-more] { grid-column: 1 / -1; max-width: min(76%, var(--cp-room)); }
 .cp-bubble[data-faded] > :is(.t2-content, .t2-user), .cp-bubble[data-faded][data-bare] > .cp-below { opacity: .6; }
 .cp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cp-slot { white-space: normal; min-width: 0; }
