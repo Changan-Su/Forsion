@@ -41,7 +41,8 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, pageSlideBack, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, useCommandStore, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, pageSlideBack, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { useWorkspace } from '@lcl/engine/singleColumnStore'
 import { listFirstNarrow } from '@lcl/engine/listFirst'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
