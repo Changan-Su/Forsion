@@ -33,7 +33,7 @@ vi.mock('node:child_process', async (orig) => (await import('./helpers/multiAcco
 vi.mock('child_process', async (orig) => (await import('./helpers/multiAccountSpawnSpy.js')).wrapChildProcess(await orig()));
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 // @ts-expect-error plain JS helper shared with scripts
 import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
@@ -192,7 +192,9 @@ suite('an account whose files are in its sandbox', () => {
       const { createAccountSandboxes } = await import('../src/accountSandbox/sandboxes.js'), gate = await import('../src/accountSandbox/gate.js');
       const running = gate.accountSandboxGate();
       const next = createAccountSandboxes({ host: { ...cloud.host, status: async () => { throw new Error('down'); } }, log: () => {} });
-      try { expect(await E.scope.runWithAccount(user, () => next.enrolled(user))).toBe(false); } finally { next.dispose(); gate.setAccountSandboxGate(running); }
+      try {
+        await E.scope.runWithAccount(user, async () => { expect(await next.enrolled(user)).toBe(false); await gate.inAccountSandbox(async () => { expect(gate.sandboxWhere().kind).toBe('local'); }); });
+      } finally { next.dispose(); gate.setAccountSandboxGate(running); }
     });
     it('never answered: not known', async () => {
       const r = await look(false);
@@ -214,20 +216,39 @@ suite('an account whose files are in its sandbox', () => {
       rmSync(record());
       expect((await look(false)).results[0]).toContain('from here');
     });
-    it('a sandbox was used by this process: not known, and the old answer is gone', async () => {
+    it('a sandbox was used by this process: not known, also without its record and after a clear "no"', async () => {
       await saidNoOnce();
       cloud.account(user).enrolled = true;
       const there = await ask(user, [[{ name: 'write_file', args: { path: 'there.txt', content: 't' } }]]);
       expect(there.results[0]).not.toContain('Error'); expect(existsSync(unlisted())).toBe(false);
-      vi.restoreAllMocks(); const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 200_000);
+      let ahead = 200_000;
+      vi.restoreAllMocks(); const wall = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => wall() + ahead);
+      expect((await look(false)).results[0]).toContain(UNKNOWN);
+      cloud.account(user).enrolled = false; ahead += 61_000;
+      expect((await look(true)).results[0]).toContain('from here'); // closed, this machine counts again
+      expect(existsSync(unlisted())).toBe(true);
+      rmSync(record()); ahead += 61_000;
       expect((await look(false)).results[0]).toContain(UNKNOWN);
     });
-    it('an old answer that cannot be removed: not known, the sandbox is not used with it in place', async () => {
+    it.skipIf(process.getuid?.() === 0)('an old answer that cannot be removed: not known, and it is not believed afterwards', async () => {
       await saidNoOnce();
-      rmSync(unlisted()); mkdirSync(path.join(unlisted(), 'x'), { recursive: true });
+      const folder = path.dirname(unlisted());
       cloud.account(user).enrolled = true;
-      expect((await look(true)).results[0]).toContain(UNKNOWN);
-      rmSync(unlisted(), { recursive: true });
+      chmodSync(folder, 0o500);
+      try {
+        expect((await look(true)).results[0]).toContain(UNKNOWN);
+        expect(JSON.parse(readFileSync(unlisted(), 'utf8')).enrolled).toBe(false); // still there and readable
+        expect((await look(false)).results[0]).toContain(UNKNOWN);
+      } finally { chmodSync(folder, 0o700); }
+      expect((await look(true)).results[0]).toContain('from here'); // copied into the sandbox and read there
+      expect(existsSync(unlisted())).toBe(false);
+    });
+    it('the host answers again: it is asked soon, not after a minute', async () => {
+      await saidNoOnce();
+      expect((await look(false)).results[0]).toContain('from here');
+      cloud.account(user).enrolled = true;
+      vi.restoreAllMocks(); const wall = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => wall() + 61_000 + 6000);
+      expect(toolsOf((await look(true)).sent[0])).toContain('run_bash');
     });
   });
 
@@ -239,6 +260,12 @@ suite('an account whose files are in its sandbox', () => {
       expect(systemOf(r.sent[0])).toContain('## Your Cloud Computer');
       expect(systemOf(r.sent[0])).not.toContain(library);
       expect(systemOf(r.sent[0])).not.toContain('Amadeus Notes');
+      expect(quietly(() => readFileSync(work(user, 'notes.md'), 'utf8'))).toBe('x');
+      cloud.state.down = true;
+      const asker = newUser();
+      const unknown = await ask(asker, [[{ name: 'list_dir', args: {} }]]).finally(() => { cloud.state.down = false; });
+      expect(unknown.results[0]).toContain('it cannot be checked right now');
+      expect(systemOf(unknown.sent[0])).not.toContain(library);
       const other = newUser(); cloud.account(other).enrolled = false;
       expect(systemOf((await ask(other, [[{ name: 'list_dir', args: {} }]])).sent[0])).toContain(library);
     } finally { rmSync(path.join(env.root, 'user-home', 'Forsion'), { recursive: true, force: true }); }

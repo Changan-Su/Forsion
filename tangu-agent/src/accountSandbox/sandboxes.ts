@@ -19,11 +19,14 @@ import { SANDBOX_ONLY_TOOLS, toolFor } from './tools.js';
 
 const STATUS_MS = 60_000;
 const TICK_MS = 5000;
+/** How long the last answer on disk stands in for the host before the host is asked again. */
+const STAND_IN_MS = 5000;
 
 export interface AccountSandboxes {
   /**
    * Asked of the host at most once a minute. When it cannot be asked, this throws: unknown is not "no". The exception is an
-   * account that never had a sandbox here and was not on the list the last time the host answered.
+   * account whose last answer on disk is "not on the list", when this process never opened a sandbox for it and there is no
+   * record of one: then the answer is false.
    */
   enrolled(account: string): Promise<boolean>;
   machine(account: string): AccountMachine;
@@ -39,17 +42,19 @@ export function createAccountSandboxes(opts: { host: AccountSandboxHost; log?: (
   const machines = new Map<string, AccountMachine>();
   const known = new Map<string, { at: number; answer: Promise<HostStatus>; no?: boolean }>();
   const recordFile = (account: string): string => join(accountHome(account), 'account-sandbox.json');
-  /** A sandbox was opened for it here at some time. A record that cannot be looked at counts as one. */
+  /** Accounts this process had a machine for, also after they were taken off the list, and those whose old "no" could not be removed. */
+  const used = new Set<string>();
+  /** A record that cannot be looked at counts as one. */
   const hadOne = (account: string): boolean => {
-    if (machines.has(account)) return true;
+    if (used.has(account)) return true;
     try { lstatSync(recordFile(account)); return true; } catch (e: any) { return e?.code !== 'ENOENT'; }
   };
   const status = (account: string): Promise<HostStatus> => {
     const last = known.get(account);
     if (last && Date.now() - last.at < STATUS_MS) return last.answer;
     const answer = opts.host.status(account).then(
-      (s) => { noteAnswer(account, s.enrolled, log); return s; },
-      (e): HostStatus => { if (!hadOne(account) && saidNo(account)) return { enrolled: false }; throw e; });
+      (s) => { try { noteAnswer(account, s.enrolled, log); } catch (e) { used.add(account); throw e; } return s; },
+      (e): HostStatus => { if (hadOne(account) || !saidNo(account)) throw e; entry.at = Date.now() - STATUS_MS + STAND_IN_MS; return { enrolled: false }; });
     const entry: { at: number; answer: Promise<HostStatus>; no?: boolean } = { at: Date.now(), answer };
     known.set(account, entry);
     answer.then((s) => { entry.no = !s.enrolled; }, () => {});
@@ -65,7 +70,7 @@ export function createAccountSandboxes(opts: { host: AccountSandboxHost; log?: (
         store: fileStateStore(recordFile(account), log),
         local: localFiles([{ dir: accountWorkspaceDir(account), to: '' }, { dir: join(accountHome(account), 'uploads'), to: 'uploads' }]),
         times: () => ({ idleMs: idle(), idleUnusedMs: Math.min(minutesMs(3), idle()) }) });
-      machines.set(account, m);
+      machines.set(account, m); used.add(account);
     }
     return m;
   };
