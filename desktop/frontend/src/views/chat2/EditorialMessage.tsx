@@ -16,7 +16,7 @@ import { ChangeReceipt } from './ChangeReceipt'
  * 用户为暖色带尾气泡。子件(思考/工具/待办/审批/反问)以新 t2 风格内联呈现。
  * 接 UiMessage,故可直接喂真实 store 数据(集成期用);回调可选(预览传空)。
  */
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
 import { Link2, Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
 import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
@@ -115,7 +115,7 @@ import { ThinkTail, ToolGroup, useLastHeadline, describeTool, toolVerb } from '.
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
-import { MessageRow, firstChar, pressable } from './parts/chatParts'
+import { MessageRow, firstChar, pressable, type PartAttrs } from './parts/chatParts'
 import { useModeRender, useModeTerms } from './useModeRender'
 import { useSpeechReveal } from './useSpeechReveal'
 import { playSendFlight } from './sendFlight'
@@ -778,7 +778,7 @@ function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
 /** 资料卡入口:ChatView 按这条消息认出发言人(views/chat2/profileCard.ts),卡贴着 anchor 开。 */
 export type ProfileOpener = (msg: UiMessage, anchor: HTMLElement, from: 'avatar' | 'name') => void
 /** 头像 / 名字条变成可按的入口(鼠标点、Enter / 空格);没有 onProfile 时什么都不加。 */
-function profileHit(onProfile: ProfileOpener | undefined, msg: UiMessage, from: 'avatar' | 'name', open: boolean, label: string): HTMLAttributes<HTMLElement> & Record<string, unknown> {
+function profileHit(onProfile: ProfileOpener | undefined, msg: UiMessage, from: 'avatar' | 'name', open: boolean, label: string): PartAttrs {
   if (!onProfile) return {}
   return {
     ...pressable((anchor) => onProfile(msg, anchor, from), label, open), 'data-profile': '', 'aria-haspopup': 'dialog',

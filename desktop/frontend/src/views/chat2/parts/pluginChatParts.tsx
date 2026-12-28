@@ -250,7 +250,7 @@ const Item = memo(function Item({ item, time, withDay, cont, names, hits, menu, 
 function MessageList({ list, items, api }: { list: PluginMessageList; items: Map<string, PluginChatItem>; api: ListApi }): React.ReactElement {
   const rows = [...items.values()]
   // 和本机私聊同一个算法(dm.ts):隔 5 分钟一行、当天第一行带日子;没给时间的 note / block 不参与
-  const times = dmTimeRows(rows.filter((x) => typeof x.at === 'number' && x.at > 0).map((x) => ({ id: x.id, role: 'assistant' as const, timestamp: x.at })))
+  const times = dmTimeRows(rows.flatMap((x) => (typeof x.at === 'number' && x.at > 0 ? [{ id: x.id, role: 'assistant' as const, timestamp: x.at }] : [])))
   const conts = continuations(rows.map((x) => (x.kind === 'note' || x.kind === 'block'
     ? { id: x.id, left: false }
     : { id: x.id, left: (x as PluginChatMessage).side === 'left', who: (x as PluginChatMessage).author.id })), times)
