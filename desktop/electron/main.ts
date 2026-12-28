@@ -7168,8 +7168,9 @@ app.whenReady().then(async () => {
   // 一张来源卡片(读缓存的目录,不问服务器详情):对话卡片据此知道前置、脚本数与审计。
   ipcMain.handle('marketSources:item', (e, cardId: string, locale?: string) => { trusted(e); if (!isSourceCardId(cardId)) throw new Error('resolve: source-item-removed'); return storeSources!.item(cardId, sourceLocale(locale)) })
 
-  // provider OAuth(xAI 等):动态 import 包 dist 的 providerOAuth(dev=包根 dist,打包=resources/tangu-server/dist),
-  // 与 `tangu login <provider>` 同一实现、同一份 ~/.tangu/provider-auth.json。
+  // 桌面与 tangu login <provider> 共用登录实现。~/.tangu 可能是独立的 CLI 目录，
+  // 因此桌面登录和状态查询都显式使用托管引擎的共享目录。
+  const providerCredentialFile = () => join(forsionHomeDir(), 'provider-auth.json')
   const providerOAuthModule = async (): Promise<any> => {
     // dev 后端从 ~/.forsion-dev/tangu 起，但 Electron 主进程本身不经 BackendManager.spawn，
     // 因此须在动态导入前补同一 TANGU_HOME；否则 OAuth 会静默写到正式 ~/.forsion，dev 引擎永远读不到。
@@ -7188,8 +7189,7 @@ app.whenReady().then(async () => {
       const ids: string[] = Object.keys(m.OAUTH_PROVIDERS || {})
       const logged = new Set<string>()
       try {
-        const credsPath = join(forsionHomeDir(), 'provider-auth.json')
-        const raw = JSON.parse(await readFile(credsPath, 'utf8'))
+        const raw = JSON.parse(await readFile(providerCredentialFile(), 'utf8'))
         for (const k of Object.keys(raw || {})) logged.add(k)
       } catch { /* 未登录过 */ }
       return ids.map((id) => ({ id, loggedIn: logged.has(id) }))
@@ -7204,7 +7204,12 @@ app.whenReady().then(async () => {
     const p = m.OAUTH_PROVIDERS?.[id]
     if (!p) throw new Error(`未知 provider: ${id}`)
     // 匿名遥测:订阅登录成没成(只数次数,哪个渠道、报错原文都不报)
-    await m.providerOAuthLogin(p).catch((err: unknown) => { telemetry.count('providerLoginFail'); throw err }) // loopback+PKCE,自动开浏览器,落盘 provider-auth.json
+    await m.providerOAuthLogin(p, {
+      credentialFile: providerCredentialFile(),
+      locale: mainLocale(),
+      // 浏览器能通过系统代理完成授权时，Codex 换令牌也要走同一网络配置。
+      request: id === 'codex' ? (url: string, init: RequestInit) => net.fetch(url, { ...init, credentials: 'omit' }) : undefined,
+    }).catch((err: unknown) => { telemetry.count('providerLoginFail'); throw err })
     telemetry.count('providerLoginOk')
     const stored = await loadConfig()
     // await(不是 void):provider 只在引擎启动时装载一次,IPC 必须等重启完成才返回,

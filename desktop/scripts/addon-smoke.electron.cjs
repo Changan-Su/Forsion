@@ -2135,15 +2135,17 @@ function judgeRecordsOn(s) {
   const order = (rec) => (rec?.surface?.versions || []).map((x) => x.version)
   const has = (snap, kind, name) => !!snap && Array.isArray(snap[kind]) && snap[kind].includes(name)
   const names = (snap) => snap && { commands: snap.commands, views: snap.views, events: snap.events, logged: snap.logged }
-  const SHAPE = ['commands', 'events', 'first', 'incomplete', 'late', 'logged', 'seen', 'version', 'views']
+  // 桌面默认记录运行时的挂接位置。这组闪卡样例没有注册位置，快照里应当是空数组。
+  const SHAPE = ['commands', 'events', 'first', 'incomplete', 'late', 'logged', 'runtimePoints', 'seen', 'version', 'views']
   const strs = (list) => Array.isArray(list) && list.every((n) => typeof n === 'string' && n.length < 80)
   const namesOnly = (rec) => rec?.surface?.v === 1 && rec.surface.packageId === 'flashcards' && (rec.surface.versions || []).every((x) =>
     JSON.stringify(Object.keys(x).sort()) === JSON.stringify(SHAPE) && ['commands', 'views', 'events', 'logged'].every((k) => strs(x[k]))
+      && Array.isArray(x.runtimePoints) && x.runtimePoints.length === 0
       && strs(x.late?.commands) && strs(x.late?.views) && x.incomplete.length === 0)
   const p0 = s.p0.rec, A = s.A.rec, Ab = s.A.back.rec, B = s.B.rec, G = s.B.again.rec, F = s.B.final.rec
   const b0 = ver(p0, base), aBase = ver(A, base), aCmd = ver(A, cmd), eBase = ver(B, base), eEvent = ver(B, event), gEvent = ver(G, event)
   check(`V15 第 2 期第 1 步:原插件的「拓展面」按版本落盘(只记名字)—— 旧版 ${base} 起来就有一份(命令 flashcards-open / flashcards-from-note、视图 review、声明的活动 review);换到 ${cmd} 后两版都在:新版是 flashcards-generate、没有 flashcards-from-note,旧版那份没被改;退回旧版那一版挪到最新;${event} 那份没有声明 review,做完一轮复习后「这一版记过」里有 review;全程最多 3 个版本(最久没见过的 ${cmd} 被丢掉)`,
-    namesOnly(p0) && namesOnly(A) && namesOnly(F)
+    [p0, A, Ab, B, G, F].every(namesOnly)
       && JSON.stringify(order(p0)) === JSON.stringify([base]) && has(b0, 'commands', 'flashcards-open') && has(b0, 'commands', 'flashcards-from-note') && has(b0, 'views', 'review') && has(b0, 'events', 'review')
       && JSON.stringify(order(A)) === JSON.stringify([base, cmd]) && JSON.stringify(names(aBase)) === JSON.stringify(names(b0))
       && has(aCmd, 'commands', 'flashcards-generate') && has(aCmd, 'commands', 'flashcards-open') && !has(aCmd, 'commands', 'flashcards-from-note') && has(aCmd, 'views', 'review')
