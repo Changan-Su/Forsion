@@ -267,7 +267,7 @@ export interface TableQueryResult {
   /** Columns left out because the table they read from could not be opened. */
   unknown: DbColumn[];
   card: DbCardParams;
-  /** Why the card does not have the look that was asked for. */
+  /** What the card shows instead, and why, when it does not have the look or the saved view that was asked for. A whole sentence. */
   cardNote?: string;
 }
 
@@ -382,12 +382,28 @@ export function queryTable(
   const misread = (shape.as === 'chart' || shape.as === 'line') && shape.by ? chartMisreads(hits, shape.by, stats) : undefined;
   if (misread) shape = { as: 'table', note: misread };
   const statValues = stats.map((s) => ({ ...s, value: stat(hits, s) }));
+  const card = cardOf(db, where, { view, viewFilters, viewMatch, own, match, sorts, total: hits.length, stats: statValues, groupCol, shape });
+  const cardNote = shape.note ? `The card shows a plain table: ${shape.note}.` : view ? viewNote(view, card, own.length > 0) : undefined;
   return {
     total: hits.length, offset, rows: hits.slice(offset, offset + limit), columns, stats: statValues, ...(groups ? { groups } : {}),
     unknown: db.columns.filter((c) => unknown.has(c.id)),
-    card: cardOf(db, where, { view, viewFilters, viewMatch, own, match, sorts, total: hits.length, stats: statValues, groupCol, shape }),
-    ...(shape.note ? { cardNote: shape.note } : {}),
+    card,
+    ...(cardNote ? { cardNote } : {}),
   };
+}
+
+const LOOK_TYPE: Record<string, string> = { chart: 'chart', line: 'chart', calendar: 'calendar', board: 'kanban', table: 'table' };
+/** Why the card is not on the saved view the query named. undefined = it is, or it draws the same kind of view anyway. */
+function viewNote(view: SavedView, card: DbCardParams, narrowed: boolean): string | undefined {
+  if (card.view) return undefined;
+  const form = view.type === 'form';
+  if (card.none) return form ? 'There is no card for this query, so the user does not see the form.' : undefined;
+  if (card.as && (form || LOOK_TYPE[card.as] !== (view.type || 'table'))) {
+    return `The card does not show the saved view: show_as asked for another look. Leave show_as out to show the ${form ? 'form' : 'view'}.`;
+  }
+  if (card.as && card.as !== 'table') return undefined;
+  if (form) return 'The card shows the matching rows as a table, not the form: a form shows its questions, whatever the filters and sorting. Pass only table and view to show the form.';
+  return `The card shows the rows of this query as a table, not the saved view: ${narrowed ? 'filters were added' : 'the sorting was changed'}.`;
 }
 
 const canonFilters = (list: DbViewFilter[], mode: string, sorts: Array<{ colId: string; dir: string }>): string =>
@@ -414,7 +430,7 @@ function cardOf(db: DbFile, where: { db: string; vault?: string }, q: {
   // does not change what this card shows; the card itself finds a saved view that is the same.
   const v = q.view;
   const kinds = kindById(db);
-  const named = v && !v.combined && v.type !== 'form' && (!q.shape.as || (q.shape.as === 'table' && (!v.type || v.type === 'table')))
+  const named = v && !v.combined && (!q.shape.as || (q.shape.as === 'table' && (!v.type || v.type === 'table')))
     && canonFilters((v.filters ?? []).filter((f) => { const k = kinds(f.colId); return !!k && FILTER_OPS[k].includes(f.op); }), v.filterMode === 'or' ? 'or' : 'and', sortsOf(v).filter((s) => kinds(s.colId))) === canonFilters(all, mode, q.sorts);
   if (named) card.view = v.id;
   else {

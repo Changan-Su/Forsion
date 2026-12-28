@@ -6,7 +6,7 @@
  * 都是 DatabaseEmbed 的模块私有,这里经 renderCell / renderOptions 回调拿到,别反向 import 成环。
  * 字段集 / 必填 / 清洗的规则全在 formLogic.ts(纯逻辑,有单测)。
  */
-import { Fragment, useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
 import { coerceForDisplay } from '@amadeus-shared/db/coerce'
 import { formColumns, formLabel, questionOf } from '@amadeus-shared/db/formView'
@@ -34,7 +34,10 @@ export type FormSetCell = (rowId: string, colId: string, v: CellValue | undefine
 /** 草稿行的 id(Cell 的 setCell 契约带 rowId;草稿只有这一行,值不落盘)。 */
 export const FORM_DRAFT_ROW_ID = '__form_draft'
 
-export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmit, onGoTable }: {
+/** 填到一半的内容放在外面:这份问卷卸载了再挂上来,写的字还在。 */
+export interface FormMemo { get(): Record<string, CellValue> | undefined; set(v: Record<string, CellValue> | undefined): void }
+
+export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmit, onGoTable, ownTitle, memo }: {
   db: DbFile
   view: DbView
   /** 渲染一格(DatabaseEmbed 里包一层 <Cell>)。 */
@@ -46,6 +49,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   onSubmit: (draft: Record<string, CellValue>) => void
   /** after='table' 时跳到本库第一个表格视图。 */
   onGoTable: () => void
+  /** 只写问卷自己起的标题;没起就不写,不拿视图名顶上。 */
+  ownTitle?: boolean
+  memo?: FormMemo
 }) {
   const { t } = useI18n()
   const columns = formColumns(db), fields = formFields(columns, view)
@@ -56,7 +62,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     for (const c of fields) { const q = questionOf(view, c); if (q && q.value === undefined) delete all[c.id] }
     return all
   }
-  const [typed, setDraft] = useState<Record<string, CellValue>>(blank)
+  const [typed, setDraft] = useState<Record<string, CellValue>>(() => memo?.get() ?? blank())
+  const touched = useRef(!!memo?.get())
+  useEffect(() => { memo?.set(touched.current ? typed : undefined) }, [typed]) // eslint-disable-line react-hooks/exhaustive-deps -- 只在填的内容变了时记
   const draft = currentDraft(fields, typed) // 屏幕上、条件里和交上去的,都按题目现在的选项算
   const [errs, setErrs] = useState<Set<string>>(new Set())
   const [done, setDone] = useState(0) // 本次挂载已提交条数(留在表单时给个回执)
@@ -67,6 +75,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 
   // Cell 清空一格给的是 undefined:必须 delete 键,存成 { k: undefined } 会让写盘校验静默拒掉整行。
   const setCell: FormSetCell = (_rowId, colId, v) => {
+    touched.current = true
     setDraft((d) => {
       const n = { ...d }
       if (v === undefined) delete n[colId]
@@ -80,6 +89,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     if (missing.length) { setErrs(new Set(missing)); return }
     onSubmit(cells)
     // 先清草稿再跳:库里没有表格视图时 onGoTable 是空操作,表单仍挂着,留着刚提交的值 = 再点一下就重复建行
+    touched.current = false
     setDraft(blank())
     setErrs(new Set())
     setDone((n) => n + 1)
@@ -91,7 +101,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   const shown = new Set(onScreen(db, view, draft).fields)
   return (
     <div className="amx-db-form" data-view={view.id}>
-      <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>
+      {(cfg.title?.trim() || !ownTitle) && <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>}
       {cfg.intro?.trim() && <div className="amx-db-form-intro">{cfg.intro.trim()}</div>}
       <div className="amx-db-form-fields">{fields.map((col) => {
         const bad = errs.has(col.id)

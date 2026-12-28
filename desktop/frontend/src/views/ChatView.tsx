@@ -746,8 +746,10 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     // A release in another app never reaches this window.
     const away = (): void => { up() }
     const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
+    // A menu the card opened, drawn on body: the user is still working on that card.
+    const inPop = (n: EventTarget | null): boolean => n instanceof Element && !!n.closest('[data-follow-hold="pop"]')
     const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
-    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
+    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget) && !inPop(e.relatedTarget)) { hold.focus = false; follow() } }
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || (e.target as HTMLElement)?.isContentEditable) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) release()

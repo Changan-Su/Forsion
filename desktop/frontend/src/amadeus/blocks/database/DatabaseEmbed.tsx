@@ -116,6 +116,7 @@ import {
 import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
+import { DbFormFace } from './DbFormFace'
 import { FormEditor } from './FormEditor'
 import { FormResults } from './FormResults'
 import { nextColumnName, renameKeepingTitles } from './formEditorLogic'
@@ -123,7 +124,7 @@ import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode
 import { keptOf, useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
-import { keepNewColumnsOut, pinFields, withKeep } from '@amadeus-shared/db/formView'
+import { formColumns, formFields, keepNewColumnsOut, pinFields, withKeep } from '@amadeus-shared/db/formView'
 import { DbCompact, type CalendarCompact, type CompactCell, type DbCompactSpec, type KanbanCompact } from './DbCompact'
 import { cardDay, staleCondition } from './dbCardParams'
 import { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } from './draftViews'
@@ -705,7 +706,7 @@ interface DbSurfaceProps {
   draftView?: DbView
   /** 给了 = 只列编号在里面的行,而且只能改格子、删行:加行、加列、改列、改选项的入口和写口都关掉(问卷结果点开的表格)。 */
   onlyRows?: ReadonlySet<string>
-  /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。 */
+  /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。停在问卷时能填能交,只有「加这一行」一个写口。 */
   compact?: DbCompactSpec
   /** 挂上就打开这一行的记录页(换了值再开一次)。 */
   openRowId?: string | null
@@ -928,10 +929,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
   const view = bound ?? views.find((v) => v.id === (compact ? compact.viewId : viewId)) ?? views[0]
   const formView = view.type === 'form' && !readOnly
+  const cardForm = !!compact && view.type === 'form'
   const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
   /** 结果页自己写着算了几份,页头那个行数的范围不一样,这时不写。 */
   const resultsOn = formView && formMode === 'results' && !localMode && !hideTools && !opts
-  const formPublish = useFormPublish(formView && !viewsLocal ? dbPath : null, view.id, !!view.form?.fields)
+  const formPublish = useFormPublish(cardForm || (formView && !viewsLocal) ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
     || (initialView && !selected && !bound && !draftView)
@@ -1131,6 +1133,12 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   /** 新行,可带初值(看板加卡入组/日历日格加行);笔记视图 = 建笔记后逐键写 frontmatter。 */
   const addRow = (initial?: Record<string, CellValue>): void => {
     if (fixed) return // ⚠️ 同 setCell:要在下面的 act() 之前
+    insertRow(initial, m)
+  }
+  /** 聊天卡里交一份问卷。卡是只读的,m 和 addRow 都关着:只有这里直接写,而且只认编号对得上的这张表。 */
+  const submitCardForm = (cells: Record<string, CellValue>): void =>
+    insertRow(cells, (fn) => useDbStore.getState().mutate(dbRef, (d) => (d.tableId === db.tableId ? keepNewColumnsOut(d, fn(d)) : d)))
+  const insertRow = (initial: Record<string, CellValue> | undefined, write: (fn: (d: DbFile) => DbFile) => void): void => {
     // 活动日志:含 todo 列=任务、日期列=日程,其余=普通行(标题此刻必空,由 setCell 的 task.name 补)
     // created(创建时间)虽算日期列,但一张只有它的表不是日程表 → 不算 event.new
     act(db.columns.some((c) => c.type === 'todo') ? 'task.new' : db.columns.some((c) => isDateish(c) && c.type !== 'created') ? 'event.new' : 'row.new', { db: dbRef })
@@ -1152,7 +1160,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     // 磁盘行,引擎刚加进来的那行也在里面 → 编号不撞;initial(看板分组值/日历日期)压在盖章之后。
     // 盖章压在**最后**(与 dbAggregateStore.createAggEvent 同序):看板/日历给的 initial 只会是分组列或日期列,
     // 与盖章键不重叠时照常保留;若用户把日历锚在 created 列上,点击日不得伪造创建时间(codex 抓的)。
-    m((d) => ({ ...d, rows: [...d.rows, { id: rowId, cells: { ...(initial ?? {}), ...newRowCells(d) } }] }))
+    write((d) => ({ ...d, rows: [...d.rows, { id: rowId, cells: { ...(initial ?? {}), ...newRowCells(d) } }] }))
     if (view.type !== 'form') requestAnimationFrame(() => {
       const cell = tableRef.current?.querySelector<HTMLElement>(`[data-row="${rowId}"] [data-db-cell]`)
       if (cell) focusGridCell(cell, true)
@@ -1345,11 +1353,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   // eslint-disable-next-line react-hooks/exhaustive-deps -- targetOf 闭包依赖 refPaths/refDbs/db.columns(已在列)
   const cellEnv = useMemo<CellEnv>(() => ({
     dbPath,
-    readOnly,
+    readOnly: readOnly && !cardForm, // 问卷里传附件只动草稿行
     targetOf,
     backLinkEdit: editBackLink,
     projectionIssue: (c) => projectionIssue(c, refDbByPath, [dbPath, dbRef])?.detail ?? null,
-  }), [dbPath, readOnly, refDbs, refPaths, db.columns])
+  }), [dbPath, readOnly, cardForm, refDbs, refPaths, db.columns])
   const allFiles = usePageStore((s) => s.files)
   const dbFiles = useMemo(() => allFiles.filter((f) => /\.db$/i.test(f) && f !== dbPath), [allFiles, dbPath])
   /** 目标表列清单(lookup 配置用;目标库没加载完给空)。 */
@@ -2029,6 +2037,17 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   if (compact) {
     if (isNoteView && !nvProps) return <div className="dbc-face" aria-busy="true" />
     if (noteViewFailed) return <div className="dbc-face"><div className="dbc-mid" role="status">{t('dbembed.notesUnread')}</div></div>
+    if (cardForm) {
+      const kept = withKeep(view, keptOf(formPublish))
+      return <PopHostCtx.Provider value={popHost ?? null}>
+        <DbFormFace key={view.id} spec={compact} questions={formFields(formColumns(db), kept).length} answers={baseRows.length}>
+          <FormBody db={db} view={kept} ownTitle memo={compact.form.memo} colIcon={(ct) => colMeta(ct).icon}
+            renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
+            renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={p.onClose} />}
+            onSubmit={submitCardForm} onGoTable={compact.form.onGoTable} />
+        </DbFormFace>
+      </PopHostCtx.Provider>
+    }
     const cellOf = (row: DbRow, col: DbColumn): CompactCell => {
       const raw = row.cells[col.id]
       const base = resolveBaseType(col.type)
@@ -2048,7 +2067,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     }
     const open = (rowId: string): void => compact.onOpen(rowId)
     const shared = { db, rows, view, addRow: () => {}, openRow: (_e: ReactMouseEvent, id: string) => open(id), rowTitle, readOnly: true }
-    return <DbCompact key={view.id} spec={compact} db={db} rows={displayRows} view={view} visCols={visCols} kindOf={kindOf} rowTitle={rowTitle} cellOf={cellOf} openRow={open}
+    return <DbCompact key={view.id} spec={compact} db={db} rows={displayRows} allRows={baseRows.length} view={view} visCols={visCols} kindOf={kindOf} rowTitle={rowTitle} cellOf={cellOf} openRow={open}
       dateCol={db.columns.find((c) => c.id === view.dateCol && isDateish(c)) ?? firstDateish(db.columns)}
       settled={refPaths.every((_, i) => refDbs[i])}
       coverOf={(r) => { // 封面在外网的不画:聊天里翻到这张卡,不该替用户去请求外面的地址

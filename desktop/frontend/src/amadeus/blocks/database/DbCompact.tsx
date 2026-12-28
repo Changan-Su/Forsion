@@ -2,7 +2,7 @@
  *  行、筛选、排序、公式、引用全是 DbTable 算好交进来的,和原表同一份;这里只管在固定高度里画多少。
  *  图表、看板、日历用原来的组件,加了 compact 才少画。格子一律是纯文字:不认链接、双链,不加载外部图片。 */
 import { useMemo, useState, type ReactNode } from 'react'
-import type { ColumnType, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
+import { viewsOf, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView } from '@amadeus-shared/db/schema'
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { computeStat } from '@amadeus-shared/db/viewQuery'
 import { formatNumber } from '@amadeus-shared/db/numberFormat'
@@ -12,6 +12,7 @@ import { addDays, startOfWeek, useWeekStart } from '../../../views/calendar/date
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { CARD_COLS, cardSpan, queryColumns } from './dbCardParams'
 import { DRAFT_VIEW_ID } from './draftViews'
+import type { FormMemo } from './FormBody'
 import './dbCard.css'
 
 registerMessages({
@@ -26,6 +27,8 @@ registerMessages({
   'dbcard.was': { zh: '回答时是 {v}', en: 'Was {v} when answered' },
   'dbcard.open': { zh: '打开原表', en: 'Open table' },
   'dbcard.none': { zh: '没有符合条件的记录', en: 'No matching records' },
+  'dbcard.noAnswers': { zh: '还没有人填', en: 'No answers yet' },
+  'dbcard.noRecords': { zh: '还没有记录', en: 'No records yet' },
   'dbcard.needDate': { zh: '这张表没有日期列，画不成日历', en: 'No date column to show on a calendar' },
   'dbcard.needSelect': { zh: '这张表没有单选列，画不成看板', en: 'No select column to group into a board' },
   'dbcard.earlier': { zh: '往前两周', en: 'Two weeks earlier' },
@@ -41,6 +44,16 @@ export interface DbCompactSpec {
   was?: { n: number; sum?: number }
   /** 打开原表;给了行 id 就停在那条记录。 */
   onOpen: (rowId?: string) => void
+  /** 停在问卷时用(DbFormFace)。 */
+  form: {
+    /** 这里能原地展开。不能的地方(仪表盘、主页,格子高度固定)点一下去完整问卷。 */
+    expands: boolean
+    open: boolean
+    onToggle: (open: boolean) => void
+    memo: FormMemo
+    /** 交完要去表格的问卷:切到表格那一格。 */
+    onGoTable: () => void
+  }
 }
 
 export interface CompactCell { text: string; chips?: { label: string; className: string }[] }
@@ -78,10 +91,12 @@ export function calendarStart(days: { s: string; e: string }[], today: Date): Da
 export interface KanbanCompact { lanes: number; cards: number; more: (n: number) => string }
 export interface CalendarCompact { start: Date; perDay: number }
 
-export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kindOf, rowTitle, cellOf, openRow, coverOf, renderKanban, renderCalendar }: {
+export function DbCompact({ spec, db, rows, allRows, view, visCols, dateCol, settled, kindOf, rowTitle, cellOf, openRow, coverOf, renderKanban, renderCalendar }: {
   spec: DbCompactSpec
   db: DbFile
   rows: DbRow[]
+  /** 不管条件,表里一共几行。 */
+  allRows: number
   view: DbView
   visCols: DbColumn[]
   dateCol?: DbColumn
@@ -131,7 +146,7 @@ export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kin
 
   let face: ReactNode
   let left: ReactNode = null
-  if (!rows.length) face = <div className="dbc-mid">{t('dbcard.none')}</div>
+  if (!rows.length) face = <div className="dbc-mid">{t(allRows || view.filters?.length ? 'dbcard.none' : viewsOf(db).some((v) => v.type === 'form') ? 'dbcard.noAnswers' : 'dbcard.noRecords')}</div>
   else if (type === 'chart') face = <ChartViewBody db={db} rows={rows} view={view} kindOf={kindOf} compact />
   else if (type === 'kanban') {
     face = kanbanCol
