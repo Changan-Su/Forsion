@@ -118,7 +118,7 @@ async function main() {
     }
     /** 抽屉 → 设置首页。每次 reload 后都要重走一遍。 */
     const openSettingsHome = async () => {
-      await tap(page.locator('.mb-topbar [aria-label="left panel"]'), '左抽屉')
+      await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'), '左抽屉')
       await page.waitForTimeout(500)
       await tap(page.locator('.mb-drawer--left.open .mb-foot-row .mb-icon-btn[aria-label="settings"]'), '设置钮')
       await page.waitForTimeout(700)

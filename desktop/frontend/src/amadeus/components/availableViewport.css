@@ -12,6 +12,9 @@
   overflow-wrap: anywhere;
 }
 .am-app .dialog-overlay[data-viewport-layer] > .dialog > * { min-width: 0; flex-shrink: 0; }
+/* Only the collection list or form scrolls while the title and actions stay visible. */
+.am-app .dialog-overlay[data-viewport-layer] > .mk-coll-confirm > .mk-coll-confirm-list,
+.am-app .dialog-overlay[data-viewport-layer] > .mk-coll-editor > .mk-coll-form-scroll { flex-shrink: 1; }
 .am-app .dialog-overlay[data-viewport-layer] > .dialog > .amx-hist-body { flex: 1 0 160px; }
 .am-app .dialog-overlay[data-viewport-layer] :is(.dialog-actions, .amx-hist-foot, .git-clone-tabs) { flex-wrap: wrap; }
 .am-app .dialog-overlay[data-viewport-layer] :is(.dialog-btn, .dialog-input, .un-pill) { min-width: 0; max-width: 100%; white-space: normal; }
