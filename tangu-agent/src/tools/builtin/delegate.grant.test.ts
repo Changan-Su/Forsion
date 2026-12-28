@@ -62,13 +62,13 @@ const lastGrants = (): string[] | undefined | null => {
 };
 
 describe('delegate 工具定义的前缀纪律', () => {
-  it('resume 紧跟 grantTools、engine 仍在最后;定义不随会话状态变化', () => {
+  it('grantTools → resume → model → thinkingLevel,engine 仍在最后;定义不随会话状态变化', () => {
     configureTangu({ host: stub, brain: stub, billing: stub, profile, engines: { list: () => [{ id: 'codex', name: 'Codex', available: true }] } } as any);
     const keysWith = Object.keys((delegateProvider.tools()[0] as any).definition.function.parameters.properties);
-    expect(keysWith.slice(-3)).toEqual(['grantTools', 'resume', 'engine']);
+    expect(keysWith.slice(-5)).toEqual(['grantTools', 'resume', 'model', 'thinkingLevel', 'engine']);
     configureTangu({ host: stub, brain: stub, billing: stub, profile });
     const tool = delegateProvider.tools()[0] as any;
-    expect(Object.keys(tool.definition.function.parameters.properties).slice(-2)).toEqual(['grantTools', 'resume']);
+    expect(Object.keys(tool.definition.function.parameters.properties).slice(-4)).toEqual(['grantTools', 'resume', 'model', 'thinkingLevel']);
     expect(tool.definition.function.parameters.required).toEqual(['task']);
     expect(JSON.stringify(tool.definition)).toBe(JSON.stringify((delegateProvider.tools()[0] as any).definition));
   });

@@ -23,6 +23,7 @@ import { isSelfWriteReceipt } from '../services/selfUpdates'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { kickToolOwners, useEngineTools, useToolLabelOf, type HostToolLabel, type ToolLabelPhase } from '../amadeus/plugins/toolResultCards'
 import { useAppIcon } from './appRefs'
+import { DelegateModel, delegateTarget } from './DelegateModel'
 import { inflightOf, inflightTextKey } from '../tangu/inflightTool'
 import { extractStreamingString } from '../stores/deskPlan'
 import { useCalmLine, type LineCandidate } from '../tangu/calmLine'
@@ -69,6 +70,7 @@ registerMessages({
   // 「N 个工具」读着像「一共只用了 N 个工具」;这里数的是调用次数(和英文 calls 同一口径)
   'tool.sumN': { zh: '{n} 步', en: '{n} tool calls' },
   'tool.verb.session': { zh: '子会话', en: 'Sub-session' },
+  'tool.verb.delegate': { zh: '子代理', en: 'Subagent' },
   'tool.sum.sessions': { zh: '开了 {n} 个子会话', en: 'Started {n} sub-session(s)' },
   // hand_off_task(11-08「另起话题」):把手头没做完的活挪进一个新会话接着做。摘要就是这一句(一轮里只会挪一次,不报个数)
   'tool.verb.handoff': { zh: '挪到子会话', en: 'Moved to a new session' },
@@ -323,6 +325,8 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'search', verbKey: 'tool.verb.searched', target: String(a.pattern ?? a.query ?? ''), isFile: false }
     case 'start_session':
       return { kind: 'session', verbKey: 'tool.verb.session', target: String(a.title ?? ''), isFile: false }
+    case 'delegate':
+      return { kind: 'other', verbKey: 'tool.verb.delegate', target: delegateTarget(a), isFile: false }
     case 'hand_off_task':
       return { kind: 'handoff', verbKey: 'tool.verb.handoff', target: String(a.title ?? ''), isFile: false }
     case 'web_search': case 'image_search':
@@ -451,6 +455,7 @@ const ToolRow: React.FC<{ ev: ToolEvent; desc: Desc; running: boolean; waiting: 
             {!desc.sentence && <span className={`tool-row-target${desc.isFile ? ' file' : ''}`}><MaskedText text={desc.target} masked={masked} /></span>}
           </span>
         </span>
+        {ev.name === 'delegate' && <DelegateModel ev={ev} />}
         {/* 断在半截的一步不报 +N 行:写没写成都不知道 */}
         {!inflight && <Stat d={desc} />}
         <span className="tool-row-status">

@@ -115,6 +115,10 @@ export interface SubChat {
   /** 由 /background 并进来的行:引擎给的后台会话 kind(historian / discussion …);实时 subagent 行没有。
    *  右栏按它(而不是标题)认出 Historian 的旧 run —— 普通子会话也可能叫「Historian」。 */
   bgKind?: string
+  /** subagent 用的模型 / 思考档,和派它的那次工具调用(start 事件带来;老引擎没有)。 */
+  model?: string
+  thinking?: ThinkingLevel
+  toolCallId?: string
   streaming: boolean
   segs: SubChatSeg[]         // subagent 内容随主流累积;discussion 由面板二开 SSE 现拉,segs 保持空
 }
@@ -1447,6 +1451,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   translateModelId?: string
   /** 辅助模型 · 补全:插件 ctx.tangu.fim(行内补全)用;只能选补全(FIM)模型;空 = 目录里第一个补全模型。 */
   fimModelId?: string
+  /** 派出去的子代理默认用的模型(config.json models.subagent);空 = 跟当前会话。引擎 services/subAgentModels.ts 读。 */
+  subagentModelId?: string
   /** 额度用完时改用的模型(config.json models.quotaFallback);空 = 停下报错。 */
   quotaFallbackModelId?: string
   /** 换之前先问我(models.quotaFallbackAsk)。 */
