@@ -40,6 +40,13 @@ afterEach(async () => {
   await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true })))
 })
 
+async function addDigestLink(link: string, file?: string): Promise<void> {
+  if (file && process.platform !== 'win32') return symlink(file, link, 'file')
+  const target = await mkdtemp(join(tmpdir(), 'rebase-link-'))
+  tmp.push(target)
+  await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir')
+}
+
 type Hook = { kind: string; base: string; target: string; selector?: string; optional?: boolean; status?: string }
 const BASE = { id: 'flashcards', version: '2.0.0' }
 const REVIEW_V1 = 'flashcards:review'
@@ -143,7 +150,7 @@ describe('start', () => {
     expect(await s.rb.start({ ...s.req, version: '0.9.0' })).toMatchObject({ ok: false, code: 'source' })
     expect(await s.rb.start({ ...s.req, bases: [{ id: 'other', version: '1.0.0' }] })).toMatchObject({ ok: false, code: 'source' })
     expect(await s.rb.start({ ...s.req, bases: [{ id: BASE.id, version: '1.0.0' }] })).toMatchObject({ ok: false, code: 'base' })
-    await symlink('/etc/hosts', join(s.dir, 'link'))
+    await addDigestLink(join(s.dir, 'link'), join(s.dir, 'main.js'))
     expect(await s.rb.start(s.req)).toMatchObject({ ok: false, code: 'digest' })
     expect(await readdir(join(s.home, 'addon-rebase')).catch(() => [])).toEqual([])
   })
@@ -427,7 +434,7 @@ describe('swap / restore', () => {
     const info = (await s.rb.swapped())[folder]
     expect(info).toMatchObject({ kind: 'market', adapted: true, storeOrigin: { version: '1.0.0', digest: original } })
     // 算不出来(多了一个链接)→ 留着
-    await symlink('/etc/hosts', join(s.dir, 'link'))
+    await addDigestLink(join(s.dir, 'link'), join(s.dir, 'main.js'))
     expect((await s.rb.swapped())[folder].adapted).toBe(true)
     await rm(join(s.dir, 'link'))
     // 商店新版盖上来 → 没了,也不再能「退回适配前」(不会盖掉新版)
@@ -877,7 +884,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
       async (dir) => { await put(dir, { 'main.js': 'no manifest' }) },
     ]
     for (const extract of bad) await expect(s.rb.storeReinstall(req({ extract }))).rejects.toThrow()
-    await symlink('/tmp', join(s.dir, 'link'))
+    await addDigestLink(join(s.dir, 'link'))
     await expect(s.rb.storeReinstall(req())).rejects.toThrow(/fingerprinted/)
     await rm(join(s.dir, 'link'))
     // 留底槽写不进去(作业目录建不了):报 slot(不是 untouched:商店那边「不知道」时也不回落原地装),目录原样
@@ -1048,8 +1055,8 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const raw = JSON.parse(await readFile(file, 'utf8'))
     raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'dismissed'; delete raw.swap
     await writeFile(file, JSON.stringify(raw))
-    await symlink(tmpdir(), join(s.dir, 'odd-link'))
-    await symlink(tmpdir(), join(jobRoot, 'backup', 'odd-link'))
+    await addDigestLink(join(s.dir, 'odd-link'))
+    await addDigestLink(join(jobRoot, 'backup', 'odd-link'))
     const later = (days: number) => createAddonRebase({ ...s.deps, now: () => Date.now() + days * 24 * 3600_000 })
     const first = (await later(8).list()).find((x) => x.id === r.jobId)
     expect({ txn: !!first?.txn, phase: first?.phase }).toEqual({ txn: true, phase: 'dismissed' })
@@ -1074,7 +1081,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const raw = JSON.parse(await readFile(file, 'utf8'))
     raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'ready'; delete raw.swap
     await writeFile(file, JSON.stringify(raw))
-    await symlink(tmpdir(), join(s.dir, 'odd-link'))
+    await addDigestLink(join(s.dir, 'odd-link'))
     const second = (await createAddonRebase(s.deps).list()).find((x) => x.id === v.id)!
     expect({ txn: !!second.txn, phase: second.phase, copyDigest: second.verify?.copyDigest }).toEqual({ txn: true, phase: 'ready', copyDigest: v.verify!.copyDigest })
     await rm(join(s.dir, 'odd-link'))
@@ -1196,7 +1203,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const raw = JSON.parse(await readFile(file, 'utf8'))
     raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'dismissed'; delete raw.swap
     await writeFile(file, JSON.stringify(raw))
-    await symlink(tmpdir(), join(s.dir, 'odd-link'))
+    await addDigestLink(join(s.dir, 'odd-link'))
     return { ...s, jobId: r.jobId, jobRoot, file }
   }
   it('⑥ txn 因摘要算不出而留着:list 标 stuck;releaseStuck 仍算不出 → released(txn 清掉、dismissed,留底在),7 天清扫期限照旧:第 6 天还在、第 8 天没了', async () => {
@@ -1230,7 +1237,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const s = await stuckReinstall()
     await rm(join(s.dir, 'odd-link'))
     await rename(s.dir, `${s.dir}-gone`)
-    await symlink(tmpdir(), join(s.jobRoot, 'backup', 'odd-link'))
+    await addDigestLink(join(s.jobRoot, 'backup', 'odd-link'))
     const rb = createAddonRebase(s.deps)
     const listed = (await rb.list()).find((x) => x.id === s.jobId)!
     expect({ stuck: listed.stuck, txn: !!listed.txn }).toEqual({ stuck: undefined, txn: true })

@@ -20,7 +20,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { DbFile, DbRow } from '@amadeus-shared/db/schema'
 import type { DbCellMeta } from './DatabaseEmbed'
 
-vi.mock('../../api', () => ({ amadeus: {} }))
+const bridge = vi.hoisted(() => ({ readDatabase: vi.fn(), writeDatabaseCas: vi.fn() }))
+vi.mock('../../api', () => ({ amadeus: bridge }))
 await import('./DatabaseEmbed') // 收集阶段先转译整张模块图(~350 个):放进用例体里,首次转译的耗时算进 5s 用例超时,机器一忙(本机多会话负载 40+)就假红;CI 上一直是绿的
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
@@ -85,6 +86,41 @@ afterEach(async () => {
   document.body.innerHTML = ''
   const { useDbStore } = await import('../../store/dbStore')
   useDbStore.setState({ entries: {} })
+})
+
+describe('多维表读取和保存提示', () => {
+  const ready = () => ({ status: 'ok', path: REF, data: memDb(), version: 'v1' })
+
+  it('初次读不到不报缺失，点重试可加载原表', async () => {
+    bridge.readDatabase.mockResolvedValueOnce({ status: 'missing', reason: 'unknown' }).mockResolvedValueOnce(ready())
+    await mount({ target: REF, pagePath: REF })
+    expect(host().textContent).toContain('暂时读不到')
+    expect(host().textContent).not.toContain('缺失')
+    await click(host().querySelector('button')!)
+    expect(dataRows()).toHaveLength(3)
+  })
+
+  it.each([true, false])('readOnly=%s 的嵌入显示同一张表的保存提示，可立即重试', async readOnly => {
+    const { useDbStore } = await import('../../store/dbStore')
+    bridge.readDatabase.mockResolvedValue(ready())
+    bridge.writeDatabaseCas.mockRejectedValue(new Error('write failed'))
+    await mount({ target: REF, pagePath: REF, readOnly })
+    const table = host().querySelector('.amx-db')
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        useDbStore.getState().mutate(REF, d => ({ ...d, name: '待存' }))
+        await vi.advanceTimersByTimeAsync(3500)
+      })
+      const bar = host().querySelector('.mk-notice.is-error[role="alert"]')
+      expect(bar?.textContent).toContain('「待存」的改动还没存上')
+      expect(host().querySelector('.amx-db')).toBe(table)
+      bridge.writeDatabaseCas.mockResolvedValue({ ok: true, version: 'v2' })
+      await click(bar!.querySelector('button')!)
+      expect(useDbStore.getState().entries[REF].version).toBe('v2')
+      expect(host().querySelector('[role="alert"]')).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
 })
 
 describe('内存源 / 只读 / 开行接缝', () => {

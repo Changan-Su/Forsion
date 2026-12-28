@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const service = vi.hoisted(() => ({ upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
+const service = vi.hoisted(() => ({ ack: vi.fn(), upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
-  checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
+  sendUiAck: service.ack, checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
 }))
 vi.mock('../services/backendService', async (original) => ({
   ...await original<typeof import('../services/backendService')>(),
   uploadWorkspaceFiles:service.upload, branchSession: service.branch, compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
 }))
+vi.mock('../agentCommands', async original => ({
+  ...await original<typeof import('../agentCommands')>(),
+  runAgentCommand: async () => ({ ok: true }),
+  readUiValues: () => ({}),
+}))
+import { bindVoiceStart, voiceStartClient } from '../services/voiceStart'
+import { useChildChat } from './childChatStore'
+import { CASCADE_VOICE_HINT } from '../services/voiceCascadeHint'
 import { useApp } from './appStore'
 import * as targets from '../services/engine/targets'
 import '../tangu/store/standalone' // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
@@ -367,4 +375,60 @@ it.each([true,false])('retains input when workspace save fails (running=%s)',asy
   service.upload.mockResolvedValueOnce({success:true,saved:1,total:1,errors:[]})
   expect(await send()).toBe(true)
   expect(running?service.steer:service.start).toHaveBeenCalledTimes(1)
+})
+
+
+it('31 delivers a voice start receipt through the sending window and subscribes it as owner', async () => {
+  useApp.setState({ runningBySession: {} })
+  vi.useRealTimers()
+  const owner = bindVoiceStart('s', async (text, requestId) => {
+    let receipt = ''
+    await useApp.getState().send(text, [], undefined, undefined, undefined, 's', false, false,
+      { requestId, voiceStarted: id => { receipt = id } })
+    return receipt
+  })
+  expect(await voiceStartClient(owner)('hello', 'voice-request-0001')).toBe('next')
+  expect(service.start.mock.calls[0][1]).toMatchObject({ ephemeralHint: CASCADE_VOICE_HINT, voiceCall: true })
+  expect(useApp.getState().subscribeRun).toHaveBeenCalledWith('s', 'next', 'next-a', true)
+  useApp.getState().reduceEvent('s', 'next', { current: 'next-a' }, {
+    seq: 1, type: 'ui_cmd', payload: { id: 'show-settings', ackId: 'voice-ack' },
+  })
+  await vi.waitFor(() => expect(service.ack).toHaveBeenCalledWith(expect.anything(), 'next', 'voice-ack', expect.objectContaining({ ok: true })))
+})
+
+it('32 uses current child model, media defaults and vision policy in chat calls', async () => {
+  const previous = useChildChat.getState()
+  useChildChat.setState({ sessions: { s: { model_id: 'child' } as any } })
+  try {
+    const cfg = { ...initial.cfg, modelId: 'global', imageModelId: 'image', visionModelId: 'vision', visionMode: 'always' as const }
+    useApp.setState({ runningBySession: {}, cfg, desktopConfig: { ...initial.desktopConfig, videoModelId: 'video' } as any })
+    const voice = useApp.getState().voiceRunParams('s', true)
+    expect(voice).toMatchObject({ modelId: 'child', agentConfig: {
+      imageModelId: 'image', videoModelId: 'video', visionModelId: 'vision', visionMode: 'always',
+    } })
+    useChildChat.setState({ sessions: {} })
+    useApp.setState({ cfg: { ...cfg, modelId: 'changed' } })
+    expect(useApp.getState().voiceRunParams('s', true).modelId).toBe('changed')
+  } finally { useChildChat.setState(previous, true) }
+})
+
+it('6 the opener cancels a pending receipt after Mini closes', async () => {
+  vi.useRealTimers()
+  let finish!: (id: string) => void
+  const pending = new Promise<string>(resolve => { finish = resolve })
+  const abort = vi.fn()
+  const channel = bindVoiceStart('late-session', () => pending, abort)
+  const observer = new BroadcastChannel(channel)
+  const closed = new Promise<void>(resolve => {
+    observer.onmessage = ({ data }) => { if (data.closed) resolve() }
+  })
+  try {
+    const start = voiceStartClient(channel)
+    const receipt = start('do this', 'voice-request-0002')
+    start.close?.()
+    await closed
+    finish('late')
+    await receipt
+    expect(abort).toHaveBeenCalledWith('late')
+  } finally { observer.close() }
 })

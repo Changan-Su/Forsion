@@ -3916,7 +3916,8 @@ async function rebaseScenario(root) {
         raw.txn = { op: 'restore', at: Date.now() }; raw.phase = 'swapped'
         fs.writeFileSync(file, JSON.stringify(raw, null, 2))
         const link = path.join(addonDir, 'gm-odd-link')
-        fs.symlinkSync(os.tmpdir(), link)
+        const linkTarget = fs.mkdtempSync(path.join(home, 'gm-link-target-'))
+        fs.symlinkSync(linkTarget, link, process.platform === 'win32' ? 'junction' : 'dir')
         const g = { jobId: target.id }
         try {
           const { win: w5 } = await start()
@@ -3935,7 +3936,11 @@ async function rebaseScenario(root) {
           g.casChanged = await call(w5, () => window.tangu.addonDataAccess.set('market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a', { flashcards: null }, { flashcards: true }))
           g.casUntouched = (fs.existsSync(dataFile) ? fs.readFileSync(dataFile, 'utf8') : null) === dataBefore
           await stop()
-        } finally { fs.rmSync(link, { force: true }); out.gmain = g }
+        } finally {
+          fs.rmSync(link, { force: true })
+          fs.rmdirSync(linkTarget)
+          out.gmain = g
+        }
       }
     } catch (e) { out.gmain = { ...(out.gmain || {}), error: e && e.stack ? e.stack.slice(0, 600) : String(e) }; await stop() }
     // 开关关着:同一份 home 再起一次 —— 没有按钮、主窗不碰作业(作业目录不新增)

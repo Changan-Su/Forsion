@@ -52,6 +52,16 @@ ctx.listCapabilities?.includes('tree' | 'items' | 'rename')
 
 引擎插件的工具用 `capabilities.approval` 声明动手前要不要问用户。不写 = 只读,不问;`'edit'`(2026-11-26 起)= 与改文件同一档,只在「询问我批准」时问,「替我批准」和完全放行直接做,给只改插件自己那份数据、参数里不带路径的写工具用(存稿、出图这类),旧引擎不认得,当不写处理(不问),所以先判 `ctx.toolCapabilities?.approvalEdit`,没有就声明 `'command'`,免得在旧引擎的「询问我批准」下不问就写;`'command'` = 与跑命令同一档,「询问我批准」和「替我批准」时每次问,用户点过「总允许」或开了完全放行就不再问;`'always'` = 每次调用都由用户本人在卡上确认 —— 完全通行、「总允许」、用户写的放行规则都跳不过,聊天会话与云端会话照样弹卡,自动化、Muse 后台和远程会话里直接被拒。花掉用户的东西、替用户对外发出内容这类动作用 `'always'`;读和写拆成两个工具名,只给写的那个声明。卡上显示的是这次调用的参数,所以一次调用只做一件事。
 
+工具要让模型看图、认字或做判断时，用 `ctx.askModel`（2026-12-27 起）：在工具上声明 `capabilities.hostModel: true`，执行时就能用当前对话的模型做一次补全，`await ctx.askModel({ instructions, text, images, thinking: 'low', maxTokens, onText, signal })` 返回 `{ text }`，`onText` 边写边收。插件不用自己配模型和密钥，也拿不到它们；费用算在这次对话里，受同一个额度和费用上限管。对话历史和 Agent 的提示词不会带进去（思考档和快速模式沿用这次对话的），要用的都写在 `instructions` 和 `text` 里，`text` 不能为空；图片是 JPEG、PNG 或 WebP 的 base64 data URL，一次最多 4 张。默认每次工具调用最多问 60 次，工具返回或被停止时没答完的请求一起中止，之后不能再用。会抛 `model_has_no_vision`（带了图而模型看不了图）、`images_always_transcribed`（用户把图像识别设成「总是」，原图不发给对话模型）、`token_quota_exceeded`、`run_cost_limit`，其余为上游错误。流式文字仅供预览，拒答或回复中断时请求会抛错。并发请求在发出前预留预计费用，结束时按实际用量结算。旧引擎没有它，先判 `ctx.askModel` 再用。图片会发给对话正在用的那家模型，在设置说明里告诉用户。
+
+工具执行期间要接收用户输入，在工具上声明 `capabilities.liveInput: true`。兼容旧引擎时，先检查 `ctx.liveInput` 和 `ctx.say` 是否存在。用 `const input = ctx.liveInput.open()` 开始接收，逐条调用 `await input.next(ctx.signal)`，在 `finally` 中调用 `input.close()`。同一次运行只能打开一个接收器。关闭接收器、工具返回、超时或用户停止运行时，正在等待的读取会立即抛错。需要等待 30 分钟时，声明 `capabilities.defaultTimeoutMs: 1_800_000`。
+
+每次读取返回 `{ text, final, seq }`。半句（`final: false`）只用来提前准备。客户端向 `POST /agent/runs/:id/partial` 发送 `{ readerId, utteranceId, text, seq }`，每次最多 2,000 个字符。使用 `live_input` 状态事件中的当前接收器 ID，每句话用独立的 ID，序号用递增的非负整数。整句发到 `/steer` 时带上这两个 ID。要撤回半句，向 `/partial` 发送两个 ID、序号和 `withdraw: true`。引擎只在内存保留最新半句，拒绝过期或缺少 ID 的半句。
+
+直接交给工具的整句在工具读取前写入会话并通知订阅端，回执含 `delivered: "tool"` 和 `userMessageId`。关闭时没读的整句回到普通队列。另起话题、带图片或视频生成设置、带附件的消息会关闭接收器，走普通队列。每次更正都会取消待审批操作并撤销其他工具的 `userTurnSignal`。可选的 `ctx.liveInput.voice` 表示最初的请求或最近读到的整句是否来自主模型通话，不能据此判断用户是否听到了回复。可选的 `ctx.liveInput.said` 按先后列出用户在本轮发来的原话。工具参数是模型的转述，要判断用户有没有要求发送这类操作，看 `said`。
+
+`ctx.say(text)` 在声明了 `persistPlaceholder` 的工具中不发事件，也不附加文字。其他工具发出含 `{ callId, text }` 的 `tool_say` 事件，文字附在工具结果末尾。「只提醒」模式会保留原文，遮罩只能覆盖识别出的值。请勿朗读隐私内容。客户端决定是否朗读。空白内容、单次超过 400 个字符或一次工具调用中超过 60 次都会抛错。同时声明 `hostModel` 后，接收器打开期间，每读到一个整句，模型请求次数重新从 60 次算起。半句和重新打开接收器都不增加次数。一次工具调用累计最多请求 600 次。
+
 在工具的 `execute(args, ctx)` 里，把 `ctx.signal` 传给文件读取、网络请求等可取消的操作。用户按下停止后，引擎立即停止等待 `capabilities.sideEffect` 为 `'read'` 或 `'none'` 的工具。其他工具（包括未声明副作用的工具）最多还有约 3 秒清理资源并返回结果。只有 `capabilities.defaultTimeoutMs` 到期时，所有工具都有这段宽限时间。引擎停止等待后会丢弃迟到的结果，但工具代码仍可能继续执行，已持有的写锁也要等它真正结束才会释放。
 
 只给官方插件的四样(2026-10-27 起):`ctx.cloud`(以用户的 Forsion 账号请求云端,只放商店「我的条目」、提交更新与首次上架提交(`POST /api/market/submit`,可带 `?dryRun=1`)三个接口,其余回 403 `path_not_allowed`;首次上架那个可以改用 `multipart: { fields, file? }` 上传安装包,与 `body` 二选一,上限 50 MB)、工具的 `capabilities.approvalPreview`(插件自己写审批卡上的文案)、工具的 `capabilities.preflight`(弹卡前先检查参数,返回非空字符串就不弹卡,这串字直接作为错误结果回给模型;抛错或返回非字符串照常弹卡)、以及进聊天(Chat)会话的工具面。官方 = 插件在 Forsion 签名的捆绑包里(包根 `SIGNATURE` 用引擎内置的公钥验过,插件的清单和入口都签在里面)。第三方插件拿到的 `ctx.cloud` 是 `undefined`,写了 `approvalPreview` / `preflight` 也被忽略(卡上照旧是这次调用的参数,照常弹卡),工具也不进聊天会话。
@@ -2351,6 +2361,16 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 - 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有；桌面打开在线智库时 `readVersioned` 回 `reason: 'unsupported'`，其余 reject。这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。符号链接不写。
 - 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘，以及这个路径上文件的出现和消失（回调里重读，`missing` 就是没了）。不比内容，你自己提交的那次至少来一次，可能早于 `commitBytes` 返回；用 `readVersioned` 的 `version` 和你提交的比，相同就不用重载。
 - 宿主挡不住不拿这把锁的程序（Word、脚本、另一个同时开着这个库的 Forsion）恰好在比对和写入之间存盘；写前的第二次比对、`open-elsewhere` 和外部改动通知是对策。
+
+### 按版本修改多维表
+
+桌面、手机本机库和云端库都支持用 `ctx.app.mutateDb(path, fn)` 修改已有的 `.db`。传入库内相对路径。宿主在版本冲突后先重读再调用 `fn`，最多重试三次，连首次最多调用四次。请用纯函数，返回 `null` 可跳过写入。
+
+操作中检测到切库或在线账号变化，宿主会停止并返回 `{ ok: false, error }`。如果首次读取时有 `tableId`，重读时标识改变或消失也会返回 `ok: false`，不再调用 `fn`。首次没有标识的旧表仍按路径重试。
+
+写入抛错时也会返回 `{ ok: false, error }`。写入可能已经生效，宿主不会自动重试。请先重读核对，避免重复追加。遇到 `ok: false` 时不要用 `writeFile` 覆盖原表。
+
+要包含界面里尚未保存的编辑，可用 `ctx.databases.mutate(path, fn)`。插件须在清单的 `capabilities` 中声明 `databases`，目标必须是已载入且可写的经典表。返回 `true` 只表示修改已进入保存队列，保存可能尚未完成。
 
 ### 个人日历（Desktop 2.13.6+）
 

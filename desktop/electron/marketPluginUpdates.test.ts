@@ -122,7 +122,7 @@ it('core packages, uninstalled items, non-plugin content and linked dev roots ca
   await expect(f.updater.setAutoUpdate(f.item.id, true)).rejects.toThrow('protected')
   f.options.protectedIds = () => new Set(); f.item.type = 'skill'
   await expect(f.updater.setAutoUpdate(f.item.id, true)).rejects.toThrow('not a market plugin')
-  f.item.type = 'amadeus-plugin'; await rename(f.target, `${f.target}-dev`); await symlink(`${f.target}-dev`, f.target)
+  f.item.type = 'amadeus-plugin'; await rename(f.target, `${f.target}-dev`); await symlink(`${f.target}-dev`, f.target, process.platform === 'win32' ? 'junction' : 'dir')
   await expect(f.updater.setAutoUpdate(f.item.id, true)).rejects.toThrow('protected')
 })
 it('version comparison rejects unknown versions and respects prerelease order', () => {
@@ -432,7 +432,7 @@ it('hand-copied plugins keep each version they show and can roll back; linked de
   const dir = await installed(f.home, 'amadeus-plugin', 'hand-made', { id: 'hand-made', version: '1.0.0' }, 'v1')
   await installed(f.home, 'amadeus-plugin', 'core-pkg', { id: 'core-pkg', version: '1.0.0' })
   await mkdir(join(f.home, 'dev-src'), { recursive: true }); await writeFile(join(f.home, 'dev-src', 'manifest.json'), '{"id":"dev","version":"1.0.0"}'); await writeFile(join(f.home, 'dev-src', 'main.js'), 'x')
-  await symlink(join(f.home, 'dev-src'), marketItemDir(f.home, 'amadeus-plugin', 'dev')!)
+  await symlink(join(f.home, 'dev-src'), marketItemDir(f.home, 'amadeus-plugin', 'dev')!, process.platform === 'win32' ? 'junction' : 'dir')
   const u = createMarketPluginUpdater({ ...f.options, protectedIds: () => new Set(['core-pkg']) }); await u.init()
   await u.exclusive(() => u.keepLocalVersions())
   await installed(f.home, 'amadeus-plugin', 'hand-made', { id: 'hand-made', version: '1.1.0' }, 'v2')
@@ -624,12 +624,12 @@ it('stagedPlugin reads only the package staged for that store item: sanitized ma
   expect(noLog).toMatchObject({ version: '1.1.0', gate: null }); if (blocked) expect(noLog?.changelog).toBeUndefined()
   expect(await f.updater.stagedPlugin('../test-plugin')).toBeNull()
   // the staged folder replaced by a link (or a version that no longer matches the state): unknown, nothing read through it
-  const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir)
+  const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir, process.platform === 'win32' ? 'junction' : 'dir')
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
   await rm(dir); await rename(real, dir)
   // …or the type folder above it
   const typeDir = join(f.home, '.market-updates', 'amadeus-plugin'), realType = join(f.home, 'elsewhere-type')
-  await rename(typeDir, realType); await symlink(realType, typeDir)
+  await rename(typeDir, realType); await symlink(realType, typeDir, process.platform === 'win32' ? 'junction' : 'dir')
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
   await rm(typeDir); await rename(realType, typeDir)
   expect(await f.updater.stagedPlugin(f.item.id)).not.toBeNull()

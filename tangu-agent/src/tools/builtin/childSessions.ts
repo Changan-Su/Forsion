@@ -14,6 +14,7 @@ import { effectiveRemote } from '../../services/remoteOrigin.js';
 import { publish } from '../../services/eventBus.js';
 import { THINKING_LEVELS } from '../../llm/modelCapabilities.js';
 import { runApprovalCap } from '../../services/approvals.js';
+import { MODEL_CHOICE_GUIDE } from '../../services/subAgentModels.js';
 import { childThinkingLevel, handOffTask, listLinkedSessions, resolveChildModel, sendSessionMessage, startChildSession } from '../../services/childSessions.js';
 
 /** 这一轮被会话互发钳过的审批上限(approvals.runApprovalCap):开子会话 / 挪出去 / 再转发都带下去,不经派生放大(Codex 11-08)。 */
@@ -37,7 +38,7 @@ const START_SESSION: Tool = {
       + '"fork" — the child also gets this conversation so far as background (the brief still says what to do). '
       + 'If your brief relies on anything said or read here ("the conversation above", "what we discussed", a file you just read) and does not spell it out, you must use "fork" — a fresh child sees none of it and will guess. '
       + 'The child can message you back with send_to_session. '
-      + 'Optionally pick a cheaper model for read-only work (research, counting, searching) with model; leave it out to use this session\'s model, and keep this session\'s model for writing code. '
+      + `You can set model. ${MODEL_CHOICE_GUIDE} `
       + 'This is for pieces of the user\'s request that you split off yourself. Outside direct chats, when the user names a separate job that does not belong in this conversation, do not start it on your own: '
       + 'offer it with an ask card and let them choose — ```forsion-task\ntitle: <short title>\nask: true\n---\n<complete brief>\n``` (buttons "New session" / "Do it here"; nothing starts until they pick).',
     parameters: {

@@ -18,9 +18,13 @@ import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, 
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
   Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+import { abortRun } from '../../services/agentRunService'
+import { bindVoiceStart } from '../../services/voiceStart'
+import { useChildChat } from '../../stores/childChatStore'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
-import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
-import { resolveRealtimeCall } from '../../services/realtimeModel'
+import { CALL_TEXT_MAX, sessionCallMode, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { effectiveTtsConfig } from '../../services/ttsService'
+import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
 
@@ -845,9 +849,10 @@ export const Composer2: React.FC<{
   const [callStarting, setCallStarting] = useState(false)
   const [callError, setCallError] = useState('')
   const phoneCall = !!window.tangu?.mobile // 手机:通话走云网关,通话卡是页面顶上的一条(mini/VoiceCallView 的 VoiceCallBar)
-  // 这个会话正在 Mini 里通话 → 纯文字送进电话(见 sendMessage)
-  const callSessionId = useSyncExternalStore(subscribeCallPresence, getCallPresence)
-  const inCall = !!activeSessionId && callSessionId === activeSessionId
+  const callPresenceMode = useSyncExternalStore(subscribeCallPresence, () => sessionCallMode(activeSessionId))
+  const hasCall = callPresenceMode !== null
+  const inCall = callPresenceMode === 'realtime'
+  const chatCallId = liveOwnerResolved && !phoneCall && callPresenceMode === 'chat' ? activeSessionId : null
   // 输入建议(promptSuggest.ts,默认开):一轮结束后猜的下一句,空输入框里显示,Tab 填入。
   // 只认明确给了 sessionId 的输入框(聊天视图)。和占位文字一样常驻:只有新一轮起跑才作废(appStore subscribeRun),
   // 打字 / Tab 采用都只是因为输入框不空而藏起来,删空了还在。
@@ -878,6 +883,25 @@ export const Composer2: React.FC<{
         [e.sessionId]: { ...st.configBySession[e.sessionId], thinkingLevel: e.level as AgentConfig['thinkingLevel'], ...(e.level !== 'max' ? { ultra: undefined } : {}) } } } : {})
     })
   }, [liveOwnerResolved])
+  // Mini has a separate store. Only publish updates for the connected chat call.
+  const callSessionModel = useApp((s) => chatCallId ? s.sessions.find((x) => x.id === chatCallId)?.model_id : undefined)
+  const callChildModel = useChildChat(s => chatCallId ? s.sessions[chatCallId]?.model_id : undefined)
+  const callDefaults = useApp(s => chatCallId ? s.cfg : undefined)
+  const callCatalog = useApp(s => chatCallId ? s.modelsResp : undefined)
+  const callVideo = useApp(s => chatCallId ? s.desktopConfig?.videoModelId : undefined)
+  const callAgent = useApp(s => chatCallId ? s.defaultAgentSlug : undefined)
+  const callSessionCfg = useApp((s) => chatCallId ? s.configBySession[chatCallId] : undefined)
+  const activeRunId = useApp((s) => chatCallId ? s.runningBySession[chatCallId] : undefined)
+  useEffect(() => {
+    if (!chatCallId) return
+    const st = useApp.getState()
+    const { modelId, agentConfig } = st.voiceRunParams(chatCallId, true)
+    const modelName = st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop()
+    postCallEvent({ kind: 'run', sessionId: chatCallId, run: { model_id: modelId, agent_config: agentConfig }, modelName })
+  }, [chatCallId, callSessionModel, callChildModel, callSessionCfg, callDefaults, callCatalog, callVideo, callAgent])
+  useEffect(() => {
+    if (chatCallId && activeRunId) postCallEvent({ kind: 'run-started', sessionId: chatCallId, runId: activeRunId })
+  }, [chatCallId, activeRunId])
   const startVoiceCall = async () => {
     if (callStarting) return
     track('chat.voiceCall') // 打过一通 = 通话键首次提示「会了」(宿主 amadeus/plugins/hostTips.ts)
@@ -895,9 +919,29 @@ export const Composer2: React.FC<{
       const target = targetForSession(sid)
       // 通话只走本端的引擎(桌面 = 本机引擎,只收回环;手机 = 云网关);绑在别的电脑上的会话没有 WebSocket 转发,别带着令牌白连一趟
       if (target.key !== 'home') { setCallError(t(phoneCall ? 'livecall.cloudOnly' : 'livecall.localOnly')); return }
-      const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid)
-      const view = { type: 'voice-call', params: { sessionId: sid, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
-        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig } } }
+      const cfg = phoneCall ? null : await window.tangu?.getConfig?.().catch(() => null)
+      if (!phoneCall && (!cfg || cfg.voiceCallMode === null)) { setCallError(t('livecall.configFailed')); return }
+      const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid, cfg?.voiceCallMode === 'chat')
+      const localAsrReady = cfg?.asrBackend === 'local' ? !!(await window.tangu?.asrLocalStatus?.().catch(() => null))?.ready : false
+      const st = useApp.getState()
+      const ttsCfg = cfg ? effectiveTtsConfig(cfg, st.modelsResp, forsionSignedIn) : null
+      const chat: ChatCallParams | undefined = cfg ? {
+        tts: ttsCfg?.ttsModelId?.trim() ? { model: ttsCfg.ttsModelId.trim(), ...(ttsCfg.ttsVoice ? { voice: ttsCfg.ttsVoice } : {}), ...(ttsCfg.ttsSpeed && ttsCfg.ttsSpeed !== 1 ? { speed: ttsCfg.ttsSpeed } : {}) } : null,
+        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, localReady: localAsrReady, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
+        modelName: st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop() || '',
+      } : undefined
+      const sessionId = sid
+      const voiceOwner = chat?.asr && chat.tts && window.tangu?.openMini && typeof BroadcastChannel !== 'undefined'
+        ? bindVoiceStart(sessionId, async (text, requestId) => {
+          if (targetForSession(sessionId).key !== 'home') throw new Error('Voice target changed')
+          let receipt = ''
+          await useApp.getState().send(text, [], undefined, undefined, undefined, sessionId, false, false,
+            { requestId, voiceStarted: id => { receipt = id } })
+          return receipt
+        }, runId => { void abortRun(target, runId, true).catch(() => {}) }) : undefined
+      const view = { type: 'voice-call', params: { sessionId: sid, voiceOwner, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
+        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig },
+        ...(chat ? { chat, mode: cfg?.voiceCallMode === 'chat' ? 'chat' : 'realtime' } : {}) } }
       // 同一会话再按一次 = 把(可能被 ⌘⇧M 藏起来的)通话卡叫回来:Mini 只更新同一 leaf 的参数,不重挂、不重拨(e2e R14)。
       // 手机没有 Mini 窗:同一组参数交给页面顶上的通话条(正在打时再按同样不重拨;上一通已经收线则拨新的,见 openCallLayer)。
       if (window.tangu?.openMini) window.tangu.openMini({ view, mainView: { type: 'chat', params: { sessionId: sid } }, title: t('livecall.title') })
@@ -990,7 +1034,7 @@ export const Composer2: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[data-keep-menus]')) return
       const surface = openMenu === 'mode' ? modeFix.ref.current : openMenu === 'ctx' ? ctxPopFix.ref.current : null
-      if (!cardRef.current?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
+      if (!cardRef.current?.closest('.t2c-inner')?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
       const trigger = openMenu === 'ctx' && layout.tight ? addAnchorRef.current?.querySelector('button') : cardRef.current?.querySelector<HTMLElement>('.t2c-row button[aria-expanded="true"]')
       capsule.dismiss(); trigger?.focus({ preventScroll: true })
     }
@@ -1665,6 +1709,15 @@ export const Composer2: React.FC<{
     }
     const newTopic = running && opts?.newTopic ? { newTopic: true } : undefined
     const sendOpts = mk ? { ...newTopic, make: mk.make } : newTopic
+    const sendTyped: typeof onSend = (...args) => {
+      if (!chatCallId) return onSend(...args)
+      postCallEvent({ kind: 'typed', sessionId: chatCallId })
+      const failed = () => postCallEvent({ kind: 'typed', sessionId: chatCallId, failed: true })
+      return onSend(...args).then(accepted => {
+        if (!accepted) failed()
+        return accepted
+      }, error => { failed(); throw error })
+    }
     // 用户自定义命令:服务端展开($ARGUMENTS/$1..$9)后当普通消息发出去。
     const customMatch = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(cmd)
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
@@ -1673,7 +1726,7 @@ export const Composer2: React.FC<{
       if (activityReply && (disabled || uploadGate)) return
       if (!activityReply) setDraft('')
       return expandCustomCommand(homeTarget(), name, args)
-        .then((expanded) => onSend(expanded, [], [], undefined, undefined, sendOpts))
+        .then((expanded) => sendTyped(expanded, [], [], undefined, undefined, sendOpts))
         .then(accepted => {
           if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
           return accepted
@@ -1747,7 +1800,7 @@ export const Composer2: React.FC<{
       heldKey = id
       moveDraftSend(sentKey, id)
     }) : undefined
-    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, sendOpts).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
+    return sendTyped(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, sendOpts).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
       if (accepted) release([...shownAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1966,7 +2019,7 @@ export const Composer2: React.FC<{
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- addRefChips 的写入口是稳定的(useDraftField 按当前草稿键写)
 
   // 内置浏览器点选的元素(elementPick.ts):浏览器视图找到落点输入卡,把元素送到这里挂成磁贴。截图超过附件上限就只留文字。
-  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。
+  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。听整个输入区:卡上方的图片 / 视频参数也算在用这张。
   useEffect(() => {
     const card = cardRef.current
     if (!card) return
@@ -1980,9 +2033,10 @@ export const Composer2: React.FC<{
       markComposerUsed(card)
       requestAnimationFrame(() => taRef.current?.focus())
     }
-    card.addEventListener('focusin', onUse)
+    const area = card.closest<HTMLElement>('.t2c-inner') ?? card
+    area.addEventListener('focusin', onUse)
     card.addEventListener(ELEMENT_EVENT, onPick)
-    return () => { card.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
+    return () => { area.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
   }, [])
 
   const addContentReference = (ref: AddContentReference): void => {
@@ -2167,12 +2221,12 @@ export const Composer2: React.FC<{
     <ChatBoxSubmit
       className="t2c-live-control"
       // 通话键首次提示的锚点(宿主 amadeus/plugins/hostTips.ts 登记;billing 决定文案说扣额度还是服务商收费):只在它真是「开始通话」时挂,通话中按它是叫回 Mini,不提示
-      data-guide-anchor={inCall ? undefined : 'chat-call'}
+      data-guide-anchor={hasCall ? undefined : 'chat-call'}
       data-call-billing={realtimeModel && realtimeModel === cloudCallModel?.id ? 'cloud' : 'direct'}
       onClick={() => { void startVoiceCall() }}
       disabled={!!disabled || callStarting}
-      title={t(inCall ? 'livecall.return' : 'livecall.start')}
-      aria-label={t(inCall ? 'livecall.return' : 'livecall.start')}
+      title={t(hasCall ? 'livecall.return' : 'livecall.start')}
+      aria-label={t(hasCall ? 'livecall.return' : 'livecall.start')}
     >
       {callStarting ? <Loader2 size={16} className="spin" /> : <AudioLines size={16} />}
     </ChatBoxSubmit>
@@ -2250,6 +2304,8 @@ export const Composer2: React.FC<{
             )}
           </div>
         )}
+        {/* 图片 / 视频参数在输入卡上方、卡的外面;参考图和首尾帧是附件,在卡里 */}
+        {mk && <MakeRow {...mk.row} off={!!disabled || carding} perched={!!perch} />}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {perch}
           {advisory}
@@ -2537,7 +2593,6 @@ export const Composer2: React.FC<{
             </div>
           )}
 
-          {mk && <MakeRow {...mk.row} off={!!disabled || carding} />}
           <ChatBoxToolbar data-compact={layout.compact || undefined} data-tight={layout.tight || undefined}>
             <AddContentMenu
               triggerRef={addAnchorRef}

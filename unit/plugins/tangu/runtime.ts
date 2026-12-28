@@ -10,7 +10,8 @@ export async function createRuntime(context: RuntimeContext): Promise<LocalRunti
     multiAccount: context.multiAccount === true,
     ...(context.multiAccount === true && context.cloudUrl ? { cloudUrl: context.cloudUrl } : {}),
     ...(context.multiAccount === true && context.scriptIsolation === 'required' ? { scriptIsolation: 'required' as const } : {}),
-    ...(context.multiAccount === true && context.hostControl === true ? { hostControl: true } : {}) })
+    ...(context.multiAccount === true && context.hostControl === true ? { hostControl: true } : {}),
+    ...(context.multiAccount === true && context.accountSandbox ? { accountSandbox: context.accountSandbox } : {}) })
   // Package discovery runs once after all providers have activated, and on every change.
   // A multi-account engine has no owner configuration to publish.
   if (context.multiAccount) return { engine, setPackages: (roots) => engine.setPackages(roots), close: () => engine.stop() }

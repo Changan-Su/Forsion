@@ -137,6 +137,7 @@ async function query(args: Record<string, any>, ctx: ToolContext): Promise<strin
   const label = (c: DbColumn): string => (twice.get(c.name) === 1 && c.name ? c.name : `${c.name} (${c.id})`);
   const clip = (v: unknown): unknown => (typeof v === 'string' && v.length > CELL_CHARS ? `${v.slice(0, CELL_CHARS)}… (${v.length} characters)` : v);
   const last = r.offset + r.rows.length;
+  const onForm = !!r.card.view && savedViews(db).find((v) => v.id === r.card.view)?.type === 'form';
   const meta = {
     matchingRows: r.total,
     ...(r.rows.length ? { shownRows: `${r.offset + 1}-${last}`, ...(last < r.total ? { next: `pass offset: ${last} for more` } : {}) } : {}),
@@ -145,7 +146,8 @@ async function query(args: Record<string, any>, ctx: ToolContext): Promise<strin
     ...(r.groups ? { groupedBy: plainId(r.groups.col.id) ? r.groups.col.id : '?', ...(r.groups.unit ? { groupUnit: r.groups.unit } : {}), groups: r.groups.total, ...(kindOf(r.groups.col) === 'multiselect' ? { note: 'A row with several values counts in each group, so the groups can add up to more than the total.' } : {}) } : {}),
     ...(ids.length ? { rowIds: ids.filter(plainId) } : {}),
     ...(r.card.as && r.card.as !== 'table' && !ctx.remote ? { card: `The user already sees this result as a ${{ chart: 'bar chart', line: 'line chart', calendar: 'calendar', board: 'board' }[r.card.as]} in the chat. Do not draw it again; just answer.` } : {}),
-    ...(r.cardNote && !ctx.remote ? { cardNote: `The card shows a plain table: ${r.cardNote}.` } : {}),
+    ...(onForm && !ctx.remote ? { card: 'The user already sees this form in the chat, with all its questions. Do not list the questions again; just answer. If the user asked about the answers instead, query again without view.' } : {}),
+    ...(r.cardNote && !ctx.remote ? { cardNote: r.cardNote } : {}),
     ...(r.unknown.length ? { warning: 'Some computed columns are left out: the table they read from could not be opened. Say so if the user asks about them.' } : {}),
   };
   const body = {
@@ -372,10 +374,11 @@ export const tablesProvider: ToolProvider = {
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. After creating or changing a form (a table with a form view), query it with that view: the user then sees the form itself.",
       {
         table: TABLE,
-        view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further." },
+        view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further. It is also the view the card in the chat opens on, as long as filters, sort and show_as are left out. " +
+          'Pass the form view (type form) only to show the questions: right after creating or changing a form, and when the user asks about its questions. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
         filters: {
           type: 'array', description: 'Optional conditions.',
           items: {

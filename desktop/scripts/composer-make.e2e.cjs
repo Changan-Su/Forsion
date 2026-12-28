@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 输入框里的图片 / 视频参数行,整条链:真 Electron × 真托管引擎 × 签过名的测试插件(fixtures/composer-make)× 假对话模型 × 假生图 × 假视频云端 × 隔离 home。
+ * 输入卡上方的图片 / 视频参数行,整条链:真 Electron × 真托管引擎 × 签过名的测试插件(fixtures/composer-make)× 假对话模型 × 假生图 × 假视频云端 × 隔离 home。
  *
  * 量的是:只有点名 composer.make 的模式出这一行;切类型字和图都在;选择记住、下一条对话接着用;窄了折行不裁字;
  * 设置随消息补给画图和拍视频的工具;插话、排队、没发出去的重发都用发出那一刻的;描述照原文只建单、建不成字还在;全程没有开拍。
@@ -150,6 +150,19 @@ async function main() {
     await enter('创作台架')
     check('点名的模式里有,停在第一个', !!await until(async () => await kind() === 'picture', 10_000))
     check('图片这一行:模型、画幅、清晰度、张数', !!await until(async () => (await chips()).length === 4, 8_000) && (await chips()).slice(1).join('|') === '16:9|清晰度自动|1 张', (await chips()).join('|'))
+    const above = () => row().evaluate((el) => {
+      const r = el.getBoundingClientRect(), c = document.querySelector('.t2c-inner:has([data-composer-make]) .t2c-card').getBoundingClientRect(), man = document.querySelector('.t2-xyra-snowman')?.getBoundingClientRect()
+      const parts = [...el.querySelectorAll('button, .mk-verbatim')].map((b) => b.getBoundingClientRect())
+      return { inside: !!el.closest('.t2c-card'), gap: Math.round(c.top - r.bottom), left: Math.round(r.left - c.left), man: !!man, hit: !!man && parts.some((p) => p.right > man.left && p.left < man.right && p.bottom > man.top && p.top < man.bottom) }
+    })
+    const at = await above()
+    check('这一行在输入卡外面、紧贴上沿、左边对齐,不压到卡沿上的小人', !at.inside && at.gap >= 4 && at.gap <= 12 && at.left === 0 && !at.hit, JSON.stringify(at))
+    const used = await row().evaluate((el) => {
+      const card = el.parentElement.querySelector('[data-element-target]')
+      card.removeAttribute('data-element-used-at'); el.querySelector('[data-video-param="ratio"]').focus()
+      const at = !!card.getAttribute('data-element-used-at'); document.activeElement.blur(); return at
+    })
+    check('焦点在参数上也算在用这张输入框', used)
     await sleep(300); await shot('1-picture')
 
     // ② 切换与记住
@@ -264,7 +277,7 @@ async function main() {
     await win.click('.dv-edge-toggle:not(.dv-edge-right)').catch(() => {})
     await size(390, 780); await sleep(1000)
     const fit = await row().evaluate((el) => {
-      const box = el.closest('.t2c-card').getBoundingClientRect()
+      const box = document.querySelector('.t2c-inner:has([data-composer-make]) .t2c-card').getBoundingClientRect()
       const parts = [...el.querySelectorAll('button, .mk-verbatim')].map((b) => { const r = b.getBoundingClientRect(), s = b.querySelector('span'); return { t: b.innerText, out: r.left < box.left || r.right > box.right + 0.5, cut: !!b.dataset.videoParam && !!s && s.scrollWidth > s.clientWidth + 1 } })
       return { height: el.getBoundingClientRect().height, bad: parts.filter((p) => p.out || p.cut), over: el.scrollWidth - el.clientWidth }
     })

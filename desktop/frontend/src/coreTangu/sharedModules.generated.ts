@@ -115,54 +115,56 @@ import * as m109 from '@/services/runOnDevice'
 import * as m110 from '@/services/selfUpdates'
 import * as m111 from '@/services/ttsService'
 import * as m112 from '@/services/uploads'
-import * as m113 from '@/services/widgetClient'
-import * as m114 from '@/services/widgetPlaces'
-import * as m115 from '@/sessionNav'
-import * as m116 from '@/sessionTitle'
-import * as m117 from '@/stores/appStore'
-import * as m118 from '@/stores/attentionStore'
-import * as m119 from '@/stores/automationStore'
-import * as m120 from '@/stores/channelsStore'
-import * as m121 from '@/stores/childChatStore'
-import * as m122 from '@/stores/codeStudioStore'
-import * as m123 from '@/stores/deskPlan'
-import * as m124 from '@/stores/deviceSessionsStore'
-import * as m125 from '@/stores/inboxStore'
-import * as m126 from '@/stores/notificationStore'
-import * as m127 from '@/stores/notificationWiring'
-import * as m128 from '@/stores/projectSettings'
-import * as m129 from '@/stores/runLocationStore'
-import * as m130 from '@/stores/runStats'
-import * as m131 from '@/stores/summaryHost'
+import * as m113 from '@/services/voiceCascadeHint'
+import * as m114 from '@/services/voiceStart'
+import * as m115 from '@/services/widgetClient'
+import * as m116 from '@/services/widgetPlaces'
+import * as m117 from '@/sessionNav'
+import * as m118 from '@/sessionTitle'
+import * as m119 from '@/stores/appStore'
+import * as m120 from '@/stores/attentionStore'
+import * as m121 from '@/stores/automationStore'
+import * as m122 from '@/stores/channelsStore'
+import * as m123 from '@/stores/childChatStore'
+import * as m124 from '@/stores/codeStudioStore'
+import * as m125 from '@/stores/deskPlan'
+import * as m126 from '@/stores/deviceSessionsStore'
+import * as m127 from '@/stores/inboxStore'
+import * as m128 from '@/stores/notificationStore'
+import * as m129 from '@/stores/notificationWiring'
+import * as m130 from '@/stores/projectSettings'
+import * as m131 from '@/stores/runLocationStore'
+import * as m132 from '@/stores/runStats'
+import * as m133 from '@/stores/summaryHost'
 import '@/styles/sidebar2.css'
-import * as m133 from '@/theme/motionTokens'
-import * as m134 from '@/touch'
-import * as m135 from '@/types'
-import * as m136 from '@/views/ProjectGitRemotes'
-import * as m137 from '@/views/WsFileView'
+import * as m135 from '@/theme/motionTokens'
+import * as m136 from '@/touch'
+import * as m137 from '@/types'
+import * as m138 from '@/views/ProjectGitRemotes'
+import * as m139 from '@/views/WsFileView'
 import '@/views/agentProfile.css'
-import * as m139 from '@/views/agentProfileMessages'
-import * as m140 from '@/views/agentProfileNav'
-import * as m141 from '@/views/automation/lib'
-import * as m142 from '@/views/chatModes'
-import * as m143 from '@/views/coding/studioMessages'
-import * as m144 from '@/views/coding/studioModel'
-import * as m145 from '@/views/inbox/InboxBody'
-import * as m146 from '@/views/itemSelect'
-import * as m147 from '@/views/streamingWrite'
-import * as m148 from '@/views/tanguPageNav'
-import * as m149 from '@/views/wsFileNav'
-import * as m150 from '@/windowKind'
-import * as m151 from '@amadeus-shared/db/numberFormat'
-import * as m152 from '@amadeus-shared/excalidraw/format'
-import * as m153 from '../../../shared/appRefs'
-import * as m154 from '@lcl/components/index'
-import * as m155 from '@lcl/engine/index'
-import * as m156 from 'react'
-import * as m157 from 'react-dom'
-import * as m158 from 'react/jsx-runtime'
-import * as m159 from 'zustand'
-import * as m160 from 'zustand/react/shallow'
+import * as m141 from '@/views/agentProfileMessages'
+import * as m142 from '@/views/agentProfileNav'
+import * as m143 from '@/views/automation/lib'
+import * as m144 from '@/views/chatModes'
+import * as m145 from '@/views/coding/studioMessages'
+import * as m146 from '@/views/coding/studioModel'
+import * as m147 from '@/views/inbox/InboxBody'
+import * as m148 from '@/views/itemSelect'
+import * as m149 from '@/views/streamingWrite'
+import * as m150 from '@/views/tanguPageNav'
+import * as m151 from '@/views/wsFileNav'
+import * as m152 from '@/windowKind'
+import * as m153 from '@amadeus-shared/db/numberFormat'
+import * as m154 from '@amadeus-shared/excalidraw/format'
+import * as m155 from '../../../shared/appRefs'
+import * as m156 from '@lcl/components/index'
+import * as m157 from '@lcl/engine/index'
+import * as m158 from 'react'
+import * as m159 from 'react-dom'
+import * as m160 from 'react/jsx-runtime'
+import * as m161 from 'zustand'
+import * as m162 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -278,52 +280,54 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/services/selfUpdates.ts': m110,
   'host:desktop/frontend/src/services/ttsService.ts': m111,
   'host:desktop/frontend/src/services/uploads.ts': m112,
-  'host:desktop/frontend/src/services/widgetClient.ts': m113,
-  'host:desktop/frontend/src/services/widgetPlaces.ts': m114,
-  'host:desktop/frontend/src/sessionNav.ts': m115,
-  'host:desktop/frontend/src/sessionTitle.ts': m116,
-  'host:desktop/frontend/src/stores/appStore.ts': m117,
-  'host:desktop/frontend/src/stores/attentionStore.ts': m118,
-  'host:desktop/frontend/src/stores/automationStore.ts': m119,
-  'host:desktop/frontend/src/stores/channelsStore.ts': m120,
-  'host:desktop/frontend/src/stores/childChatStore.ts': m121,
-  'host:desktop/frontend/src/stores/codeStudioStore.ts': m122,
-  'host:desktop/frontend/src/stores/deskPlan.ts': m123,
-  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m124,
-  'host:desktop/frontend/src/stores/inboxStore.ts': m125,
-  'host:desktop/frontend/src/stores/notificationStore.ts': m126,
-  'host:desktop/frontend/src/stores/notificationWiring.ts': m127,
-  'host:desktop/frontend/src/stores/projectSettings.ts': m128,
-  'host:desktop/frontend/src/stores/runLocationStore.ts': m129,
-  'host:desktop/frontend/src/stores/runStats.ts': m130,
-  'host:desktop/frontend/src/stores/summaryHost.ts': m131,
+  'host:desktop/frontend/src/services/voiceCascadeHint.ts': m113,
+  'host:desktop/frontend/src/services/voiceStart.ts': m114,
+  'host:desktop/frontend/src/services/widgetClient.ts': m115,
+  'host:desktop/frontend/src/services/widgetPlaces.ts': m116,
+  'host:desktop/frontend/src/sessionNav.ts': m117,
+  'host:desktop/frontend/src/sessionTitle.ts': m118,
+  'host:desktop/frontend/src/stores/appStore.ts': m119,
+  'host:desktop/frontend/src/stores/attentionStore.ts': m120,
+  'host:desktop/frontend/src/stores/automationStore.ts': m121,
+  'host:desktop/frontend/src/stores/channelsStore.ts': m122,
+  'host:desktop/frontend/src/stores/childChatStore.ts': m123,
+  'host:desktop/frontend/src/stores/codeStudioStore.ts': m124,
+  'host:desktop/frontend/src/stores/deskPlan.ts': m125,
+  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m126,
+  'host:desktop/frontend/src/stores/inboxStore.ts': m127,
+  'host:desktop/frontend/src/stores/notificationStore.ts': m128,
+  'host:desktop/frontend/src/stores/notificationWiring.ts': m129,
+  'host:desktop/frontend/src/stores/projectSettings.ts': m130,
+  'host:desktop/frontend/src/stores/runLocationStore.ts': m131,
+  'host:desktop/frontend/src/stores/runStats.ts': m132,
+  'host:desktop/frontend/src/stores/summaryHost.ts': m133,
   'host:desktop/frontend/src/styles/sidebar2.css': {},
-  'host:desktop/frontend/src/theme/motionTokens.ts': m133,
-  'host:desktop/frontend/src/touch.ts': m134,
-  'host:desktop/frontend/src/types.ts': m135,
-  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m136,
-  'host:desktop/frontend/src/views/WsFileView.tsx': m137,
+  'host:desktop/frontend/src/theme/motionTokens.ts': m135,
+  'host:desktop/frontend/src/touch.ts': m136,
+  'host:desktop/frontend/src/types.ts': m137,
+  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m138,
+  'host:desktop/frontend/src/views/WsFileView.tsx': m139,
   'host:desktop/frontend/src/views/agentProfile.css': {},
-  'host:desktop/frontend/src/views/agentProfileMessages.ts': m139,
-  'host:desktop/frontend/src/views/agentProfileNav.ts': m140,
-  'host:desktop/frontend/src/views/automation/lib.ts': m141,
-  'host:desktop/frontend/src/views/chatModes.ts': m142,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m143,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m144,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m145,
-  'host:desktop/frontend/src/views/itemSelect.ts': m146,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m147,
-  'host:desktop/frontend/src/views/tanguPageNav.ts': m148,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m149,
-  'host:desktop/frontend/src/windowKind.ts': m150,
-  'host:desktop/shared/amadeus/db/numberFormat.ts': m151,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m152,
-  'host:desktop/shared/appRefs.ts': m153,
-  'host:lcl/components/index.ts': m154,
-  'host:lcl/engine/index.ts': m155,
-  'react': m156,
-  'react-dom': m157,
-  'react/jsx-runtime': m158,
-  'zustand': m159,
-  'zustand/react/shallow': m160,
+  'host:desktop/frontend/src/views/agentProfileMessages.ts': m141,
+  'host:desktop/frontend/src/views/agentProfileNav.ts': m142,
+  'host:desktop/frontend/src/views/automation/lib.ts': m143,
+  'host:desktop/frontend/src/views/chatModes.ts': m144,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m145,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m146,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m147,
+  'host:desktop/frontend/src/views/itemSelect.ts': m148,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m149,
+  'host:desktop/frontend/src/views/tanguPageNav.ts': m150,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m151,
+  'host:desktop/frontend/src/windowKind.ts': m152,
+  'host:desktop/shared/amadeus/db/numberFormat.ts': m153,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m154,
+  'host:desktop/shared/appRefs.ts': m155,
+  'host:lcl/components/index.ts': m156,
+  'host:lcl/engine/index.ts': m157,
+  'react': m158,
+  'react-dom': m159,
+  'react/jsx-runtime': m160,
+  'zustand': m161,
+  'zustand/react/shallow': m162,
 }

@@ -25,7 +25,7 @@ const requests = [
   SYNC_RECORDS_IPC.list,
 ]
 const channels = new Set([
-  ...requests, 'activity:append', 'window:closeSelf', 'window:detachedReady', 'fs:writeFileSync',
+  ...requests, 'activity:append', 'window:closeSelf', 'window:detachedReady', 'window:canClaimDraft', 'fs:writeFileSync',
   'pluginSandbox:childAction', 'pluginSandbox:saveRecording', ...Object.values(grantWrites).map(g => g.channel),
 ])
 const delegated = ['registerAmadeusIpc', 'registerPlatformAccountsIpc', 'registerRemoteSync', 'registerSyncTargetsIpc', 'registerDeepTrialData']
@@ -197,6 +197,29 @@ it('checks the window before loading installation sources', async () => {
   expect(installs).not.toHaveBeenCalled()
   await expect(call('market:installed', market)).resolves.toMatchObject({ skill: [{ slug: 'sample', version: '2' }] })
   expect(installs).toHaveBeenCalledOnce()
+})
+
+it('allows only the main editor to claim a closed, non-restoring window', async () => {
+  const ask = async (source: Message, id: unknown, loaded = true, kind = 'detached') => {
+    const { call } = register({ detachedStateLoaded: loaded, persistedDetached: [{ id: 'opening' }], draftSessionStart: 100,
+      miniSessionRestored: loaded, miniSessionFile: { readable: () => loaded }, miniWindows: () => [],
+      liveMinis: () => [{ draftId: 'active' }] })
+    const event = { ...source, returnValue: undefined }
+    await call('window:canClaimDraft', event, kind === 'legacy' ? { kind, at: id } : { kind, id })
+    return event.returnValue
+  }
+  expect(await ask(main, 'closed')).toBe(true)
+  expect(await ask(main, 'closed', false)).toBe(false)
+  expect(await ask(main, 'closed', true, 'mini')).toBe(true)
+  expect(await ask(main, 'active', true, 'mini')).toBe(false)
+  expect(await ask(main, 'closed', false, 'mini')).toBe(false)
+  expect(await ask(main, 'settings', true, 'floating')).toBe(false)
+  expect(await ask(main, 'closed', true, 'floating')).toBe(true)
+  expect(await ask(detached, 99, true, 'legacy')).toBe(true)
+  expect(await ask(detached, 100, true, 'legacy')).toBe(false)
+  expect(await ask(settings, 99, true, 'legacy')).toBe(false)
+  for (const id of ['opening', 'work', null, '', 'bad\0id', 'x'.repeat(257)]) expect(await ask(main, id)).toBe(false)
+  for (const source of [...denied, detached, mini, settings, market]) expect(await ask(source, 'closed')).toBe(false)
 })
 
 it('reserves the initial views for the matching detached window', async () => {

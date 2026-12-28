@@ -300,13 +300,14 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  restore. Restore = `readVersion` then `commitBytes` with the current version. */
   listVersions?(path: string): Promise<import('@amadeus-shared/ipc').DocVersionEntry[]>
   readVersion?(path: string, versionId: string): Promise<Uint8Array | null>
-  /** 读-改-写一张多维表(2026-09-02+):**比对交换**,不是整文件覆盖。`fn` 拿到宿主校验过的 DbFile,
-   *  返回新对象即写、返回 `null` 不写(幂等升级「已是最新」就该返 null);写入撞上别人的新版本会重读再套一次
-   *  fn(≤3 次),所以 fn 必须是纯函数。宿主认为 corrupt 的文件**不进 fn**(`{ ok:false, corrupt:true }`)。
-   *  ⚠️改活表(升级列属性、补视图)一律走这条 —— `readFile` + `writeFile` 整文件覆盖会盖掉读写之间
-   *  自动化/用户刚写进去的行,而且零报错。
-   *  ⚠️需要活动库且需要桌面桥的 CAS 写口:没有活动库 → `{ ok:false, error }`(不抛);云端/移动端桥没有
-   *  CAS → 同样 `{ ok:false, error }`,插件自己决定回落还是放弃。旧宿主没有这个方法:`ctx.app.mutateDb?.(…)`。 */
+  /** 按版本修改一张多维表（2026-09-02+）。桌面、手机本机库和云端库都支持。
+   *  纯函数 `fn` 接收宿主校验过的 DbFile 副本，返回新对象即写，返回 `null` 跳过写入。
+   *  冲突后最多重试三次，每次重读再调用 `fn`，连首次最多调用四次。损坏的文件不传给 `fn`，返回 `{ ok:false, corrupt:true }`。
+   *  修改库内表时，没有活动库、缺少 CAS 写口或版本票据、切库或切换在线账号都会返回 `{ ok:false, error }`。
+   *  首次读到的 `tableId` 在重读时改变或消失也返回 `ok:false`。首次读取没有标识的旧表仍按路径重试。
+   *  库内表写入抛错时返回 `{ ok:false, error }`，写入结果未知，不自动重试。用 `writeFile` 覆盖可能丢掉并发新增的行。
+   *  要包含界面尚未保存的编辑，声明 `databases` 后对已载入且可写的经典表用 `ctx.databases.mutate`。
+   *  兼容缺少此方法的旧宿主时用 `ctx.app.mutateDb?.(…)`。 */
   mutateDb?(path: string, fn: (db: import('../../../../shared/amadeus/db/schema').DbFile) => import('../../../../shared/amadeus/db/schema').DbFile | null): Promise<{ ok: boolean; conflict?: boolean; corrupt?: boolean; error?: string }>
   /** 订阅某个 vault 文件的**外部**内容改动(2026-08-15+),返回退订。用途:插件把配置/片段库写成
    *  库里的一个文件,用户拿别的编辑器改完要能热重载。
@@ -3736,7 +3737,7 @@ export interface PluginContext {
      *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
      *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
      *  shows one, and has them at its end again when the view is closed or hidden), `composer.make` (an array of `'picture'` and/or `'video'`:
-     *  the host draws a settings row in the input box for them, the first one being the default; what the user picks is sent with each
+     *  the host draws a settings row above the input box for them, the first one being the default; what the user picks is sent with each
      *  message and fills the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`, for the kinds whose
      *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
@@ -4051,7 +4052,8 @@ export interface PluginContext {
    *    一律带上它,别盖掉用户刚在编辑器里打的字。打开着的 `mountRecord` 正文编辑器会换成新内容。
    *  · `mutate(path, fn)`(2026-11-04+):**和表格界面同一个写口** —— 用户在表格里能做的(改列名 / 类型 / 选项、删列、
    *    挪行挪列、建视图、改筛选排序分组……)插件都能做,不用再等宿主一项一项开。`fn` 拿到这张表的 DbFile 拷贝
-   *    (格式同 `ctx.app.mutateDb`),返回新的 DbFile 即写、返回 `null` 不写;返回是否写了。只改可写的经典表。
+   *    (格式同 `ctx.app.mutateDb`)，返回新 DbFile 提交修改，返回 `null` 不写。只改已载入且可写的经典表。
+   *    `true` 只表示修改已进入保存队列，落盘可能尚未完成。
    *    ⚠️`fn` 必须是**纯函数**:写盘前撞上别人的新版本时,宿主会重读再把它重放一遍;新行 / 新列的 id 在 `fn`
    *    **外面**先生成好(否则每次重放 id 都不同)。宿主不收的结果(抛错、结构不对、换掉首列、id 重复、把经典表
    *    改成笔记视图)当场回 false;盖章列(编号 / 创建时间 / 修改时间)的值由宿主定,插件写了也不算。

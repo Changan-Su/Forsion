@@ -284,15 +284,54 @@ it('④ 自带 Key:不写预计,没有报价 id 也能开拍', async () => {
   expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 1, null, `permit:${ID}:1:null`])
 })
 
+it('刚在这里等过的:接着等待的画面(还是那张首帧),第一帧到了才显影;直接打开拍好的那张没有这一下', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined) // 没有它就当看得见,直接取字节
+  api.videoTicketFile.mockResolvedValue(new Blob(['x'], { type: 'video/mp4' }))
+  vi.stubGlobal('Image', function () { // happy-dom 不解码图片
+    const img = Object.defineProperties(document.createElement('img'), { naturalWidth: { value: 90 }, naturalHeight: { value: 160 } })
+    setTimeout(() => img.onload?.(new Event('load')), 0)
+    return img
+  })
+  const ready = { state: 'done', clips: [{ index: 0, state: 'ready', file: { name: 'v.mp4', path: '/x/v.mp4', bytes: 1 } }] } as Partial<VideoTicket>
+  const shooting = (rev: number) => ticket({ rev, state: 'shooting', frames: { first: { name: 'f.png', version: 'f1' } }, clips: [{ index: 0, state: 'running', startedAt: new Date().toISOString() }] })
+  const player = () => q('[data-video-player]'), phase = () => player()?.getAttribute('data-reveal')
+  const finish = async (rev: number) => { now = { ...shooting(rev), ...ready }; await act(async () => { await V.refreshVideoTickets(S) }); await settle() }
+  await open(ticket(ready)); await settle()
+  expect([phase(), q('.t2v-filming')]).toEqual([null, null])
+
+  V.resetVideoTickets(); await open(shooting(4)); await settle()
+  const frame = q('.t2v-frame > img')
+  expect(frame?.getAttribute('src')).toMatch(/^blob:/)
+  expect(q('.t2v-wait')?.style.aspectRatio).toContain(String(90 / 160))
+  await finish(5)
+  expect([phase(), q('.t2v-filming')?.getAttribute('data-stage'), q('[data-video-play]')]).toEqual(['wait', 'saving', null])
+  expect(q('.t2v-frame > img'), '挪的是同一个元素').toBe(frame)
+  expect(q('.t2v-wait')?.style.aspectRatio).toContain(String(90 / 160))
+  await act(async () => { player()!.dispatchEvent(new Event('loadeddata')) })
+  expect([phase(), q('[data-video-play]')]).toEqual(['play', null])
+  await act(async () => { player()!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+  expect([phase(), q('.t2v-filming'), !!q('[data-video-play]')]).toEqual([null, null, true])
+
+  // 第一帧的事件一直没来:过一会儿也露出来
+  V.resetVideoTickets(); await open(shooting(6)); await settle(); await finish(7)
+  expect([phase(), q('[data-video-play]')]).toEqual(['wait', null])
+  await settle(4100)
+  expect([phase(), q('.t2v-filming'), !!q('[data-video-play]')]).toEqual([null, null, true])
+}, 10_000)
+
 it('⑤ 没拍成写原因和「没有扣」;排队中能取消;放了 7 天的不进卡片堆,点一下放回来', async () => {
   await open(ticket({ state: 'failed', clips: [{ index: 0, state: 'failed', error: { code: 'content_rejected', message: 'DataInspectionFailed' } }] }))
   expect(q('.t2v-fail')?.textContent).toBe('没拍成：内容没有通过模型厂商的审核。（DataInspectionFailed）没有扣。')
   V.resetVideoTickets(); await open(ticket({ rev: 4, state: 'shooting', clips: [{ index: 0, state: 'queued' }] }))
   expect(q('.t2v-wait')?.textContent).toBe('排队中')
+  expect(q('.t2v-filming')?.getAttribute('data-stage')).toBe('queued')
   expect(q('[data-video-cancel]')?.textContent).toBe('取消')
   V.resetVideoTickets(); await open(ticket({ rev: 6, state: 'shooting', clips: [{ index: 0, state: 'running', startedAt: new Date(Date.now() - 80_000).toISOString() }] }))
-  expect(q('.t2v-wait')?.textContent).toBe('正在拍 · 1 分 20 秒')
+  expect([q('.t2v-ring time')?.textContent, q('.t2v-filming [role="status"]')?.textContent]).toEqual(['1:20', '正在拍'])
   expect(q('[data-video-cancel]')?.textContent).toBe('不等了')
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString()
+  V.resetVideoTickets(); await open(ticket({ rev: 7, state: 'shooting', clips: [{ index: 0, state: 'failed', startedAt: ago(130) }, { index: 1, state: 'running', startedAt: ago(60) }] }))
+  expect(q('.t2v-ring time')?.textContent, '先开始的那条完了,时间不往回跳').toBe('2:10')
   V.resetVideoTickets(); await open(ticket({ rev: 8, openedAt: Date.now() - 8 * 86_400_000 }))
   expect(q('[data-video-card]')).toBeNull()
   expect(q('[data-video-state="expired"]')?.textContent).toBe('这张视频卡放了 7 天 · A person walks past the window.重新报价')

@@ -38,6 +38,8 @@ export interface MultiAccountLimits {
   idleCloseMinutes: number;
   /** 同时打开的账号库最多几个(超出时先关最久没用、手上没事的)。 */
   maxOpenAccounts: number;
+  /** 账号自己的远程沙箱(src/accountSandbox/)多久没用就存好并关掉。 */
+  sandboxIdleMinutes: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<MultiAccountLimits> = Object.freeze({
@@ -52,6 +54,7 @@ export const DEFAULT_LIMITS: Readonly<MultiAccountLimits> = Object.freeze({
   totalStorageGB: 10,
   idleCloseMinutes: 10,
   maxOpenAccounts: 64,
+  sandboxIdleMinutes: 10,
 });
 
 /** 平台上限:配置文件只能在这以内调。 */
@@ -67,6 +70,7 @@ const PLATFORM_MAX: Readonly<MultiAccountLimits> = Object.freeze({
   totalStorageGB: 10_240,
   idleCloseMinutes: 1440,
   maxOpenAccounts: 4096,
+  sandboxIdleMinutes: 120,
 });
 
 /** 插件脚本整个引擎同一时间只跑一个(写死,不进配置)。 */

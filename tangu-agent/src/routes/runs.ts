@@ -10,7 +10,7 @@ import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../servic
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { L } from '../tui/i18n.js';
 import { isDeepStrictEqual } from 'node:util';
 import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
@@ -20,9 +20,9 @@ import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js'
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
-import { enqueueRun, abortRun, enqueueSteer, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
+import { enqueueRun, abortRun, enqueueSteer, offerPartial, activeReaderId, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
 import { isInterruptReason } from '../contracts/turnResume.js';
-import { subscribe, type AgentEvent } from '../services/eventBus.js';
+import { currentEventSeq, subscribe, type AgentEvent } from '../services/eventBus.js';
 import { skipRunCompaction } from '../services/runCompaction.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, taintRunRemote, remoteCwdViolation, remoteCwdErrorBody } from '../services/remoteOrigin.js';
 import { normalizeMake } from '../contracts/composerMake.js';
@@ -258,6 +258,31 @@ router.get('/agent/runs/receipt', authMiddleware, async (req: AuthRequest, res) 
   } catch { return res.sendStatus(503); }
 });
 
+// Mini can close before the start receipt arrives. Cancellation uses the same
+// account, session and request ID as the start, even if the POSTs arrive in reverse order.
+const cancelledVoiceStarts = new Set<string>();
+router.post('/agent/runs/voice-start/abort', authMiddleware, async (req: AuthRequest, res) => {
+  const user = req.user!.userId;
+  const { session_id: session, client_request_id: id } = req.body || {};
+  if (parseRemoteOrigin(req.headers) || typeof session !== 'string' || !validRequestId(id)) return res.sendStatus(400);
+  try {
+    if (await deps().state.getSessionOwner(session) !== user) return res.sendStatus(404);
+    const runId = requestRunId(user, session, id);
+    if (!cancelledVoiceStarts.has(runId)) {
+      cancelledVoiceStarts.add(runId);
+      setTimeout(() => cancelledVoiceStarts.delete(runId), 120_000).unref();
+    }
+    const run = await getRunForUser(runId, user);
+    if (!run) return res.json({ settled: false });
+    const input = typeof run.input === 'string' ? JSON.parse(run.input) : run.input;
+    if (run.session_id !== session || input?.voiceCall !== true) return res.sendStatus(404);
+    abortRun(runId, { byUser: true });
+    const settled = await waitForRunSettlement(runId);
+    const status = (await getRunForUser(runId, user))?.status;
+    res.json({ runId, settled, status });
+  } catch { res.sendStatus(503); }
+});
+
 // 起一个 run
 router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
   try {
@@ -415,6 +440,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 客户端原生能力(phone.intents 等):只从本路由进 —— 派生 run(团队 / 讨论 / 子代理)自建 input,不继承。
         ...(clientCapsNorm ? { clientCapabilities: clientCapsNorm } : {}),
         ...(voiceHint ? { ephemeralHint: voiceHint } : {}),
+        ...(!remote && req.body.voice_call === true && { voiceCall: true }),
         // 网关语音委派(复用通话里的消息 ID / 带语音提示):和本机 WebSocket 委派一样标成语音代跑,插件模式的统一准入据此拒
         ...(voiceRow || voiceHint ? { voiceDelegate: true } : {}),
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
@@ -424,12 +450,14 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         ...(make ? { make } : {}),
       },
     };
+    if (run.input.voiceCall && cancelledVoiceStarts.has(runId)) return res.status(409).json({ reason: 'cancelled' });
     const existing = requestId ? await acceptRequest(run) : await createRun(run);
     if (existing) return receipt(existing);
 
     if (!remote) setRunSecretEnv(runId, secretEnv);
     enqueueRun(session_id, runId); // 同会话已有在飞 run 则排队，否则立刻起；均不 await
 
+    if (run.input.voiceCall && cancelledVoiceStarts.has(runId)) abortRun(runId, { byUser: true });
     res.json({ runId, assistantMessageId, userMessageId, ...(uiStateSeen.length ? { uiStateSeen } : {}) });
   } catch (err: any) {
     console.error('[agent-core] POST /agent/runs error:', err);
@@ -443,7 +471,16 @@ router.get('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const userId = req.user!.userId;
     const sessionId = req.query.session_id as string;
     if (!sessionId) return res.status(400).json({ detail: 'session_id is required' });
-    const runs = await listActiveRunsBySession(sessionId, userId);
+    const voice = req.query.voice === '1';
+    const runs = await listActiveRunsBySession(sessionId, userId, voice);
+    if (voice) {
+      const snapshot = await Promise.all(runs.map(async r => {
+        if (r.status !== 'running' && r.status !== 'queued') return r;
+        const lastSeq = await currentEventSeq(r.id);
+        return { ...r, lastSeq, readerId: activeReaderId(r.id) };
+      }));
+      return res.json({ runs: snapshot });
+    }
     res.json({ runs });
   } catch (err: any) {
     res.status(500).json({ detail: err?.message || 'Failed to list runs' });
@@ -596,7 +633,42 @@ router.post('/agent/runs/:id/compaction/skip', authMiddleware, async (req: AuthR
   }
 });
 
-// 运行时转向(steer)：把消息注入仍在跑的 run，下一迭代边界生效；run 已结束/仅排队 → 409，前端回退起新 run。
+async function admitRunInput(req: AuthRequest, res: Response) {
+  const run = await getRunForUser(req.params.id, req.user!.userId);
+  if (!run) {
+    res.status(404).json({ detail: 'Run not found' });
+    return;
+  }
+  const remote = parseRemoteOrigin(req.headers);
+  if (remote) {
+    const stored = await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE);
+    const code = modeEntryDenied(stored, 'steer-remote');
+    if (code) {
+      res.status(409).json({ detail: 'Not available in this mode', code });
+      return;
+    }
+  }
+  return { remote };
+}
+
+router.post('/agent/runs/:id/partial', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { text, seq, attachments, images, readerId, utteranceId, withdraw } = req.body || {};
+    const limit = Math.min(2000, Number(process.env.TANGU_MAX_INPUT_CHARS) || 400_000);
+    if ((withdraw !== true && (typeof text !== 'string' || !text.trim() || text.length > limit)) || !Number.isSafeInteger(seq) || seq < 0 || attachments?.length || images?.length) {
+      return res.status(400).json({ accepted: false });
+    }
+    const admission = await admitRunInput(req, res);
+    if (!admission) return;
+    if (typeof readerId !== 'string' || typeof utteranceId !== 'string' || !utteranceId || utteranceId.length > 100) return res.json({ accepted: false });
+    const accepted = offerPartial(req.params.id, withdraw === true ? '' : text, seq, readerId, utteranceId);
+    if (accepted && admission.remote) taintRunRemote(req.params.id, admission.remote);
+    res.json({ accepted });
+  } catch {
+    res.status(500).json({ accepted: false });
+  }
+});
+
 router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -617,30 +689,34 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     if (message.length > MAX_INPUT_CHARS) {
       return res.status(400).json({ detail: `消息过长(${message.length.toLocaleString()} 字符,上限 ${MAX_INPUT_CHARS.toLocaleString()})。` });
     }
-    const run = await getRunForUser(req.params.id, userId);
-    if (!run) return res.status(404).json({ detail: 'Run not found' });
+    const admission = await admitRunInput(req, res);
+    if (!admission) return;
+    const { remote } = admission;
     const userMessageId = uuidv4();
     const make = normalizeMake(req.body.make);
-    const remote = parseRemoteOrigin(req.headers);
-    // 插件模式的会话只收本机输入框的话:远端插话不进
-    if (remote) {
-      const steerDenied = modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'steer-remote');
-      if (steerDenied) return res.status(409).json({ detail: 'Not available in this mode', code: steerDenied });
-    }
+    let live: Promise<void> | undefined;
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,
+      voice: !remote && req.body.voice_call === true,
+      ...(typeof req.body.readerId === 'string' && typeof req.body.utteranceId === 'string' && req.body.utteranceId.length <= 100 &&
+        { readerId: req.body.readerId, utteranceId: req.body.utteranceId }),
       attachments: Array.isArray(attachments) ? attachments : [],
+      ...(Array.isArray(req.body.images) && { images: req.body.images }),
       // 远端插话不把本机前台命令挪进后台(染色在入队之后,订阅者在入队时就被叫到,只能看消息自己的标记)
       ...(remote ? { viaRemote: true } : {}),
       // 「另起话题」(输入区 ⌘Enter / 发送键菜单):手头没做完的挪到独立会话,这句在这里答(agentLoop.NEW_TOPIC_NOTE)
       ...(req.body?.newTopic === true ? { newTopic: true } : {}),
       ...(make ? { make } : {}),
-    });
+    }, commit => { live = commit; });
     if (!ok) return res.status(409).json({ detail: 'run not active', reason: 'not_active' });
     // 远端 steer 本机 run:注入的文字从下一迭代起驱动它 → 染色,审批闸 / 路径策略 / 验证命令从此按远程钳制(C3)。
     // 只在入队成功后登记(失败的 steer 不占表);与 enqueueSteer 同一同步段,loop 在迭代边界消费前必已染上。
     if (remote) taintRunRemote(req.params.id, remote);
+    if (live) {
+      await live;
+      return res.json({ ok: true, userMessageId, delivered: 'tool' });
+    }
     res.json({ ok: true, userMessageId });
   } catch (err: any) {
     res.status(500).json({ detail: err?.message || 'Failed to steer run' });

@@ -20,6 +20,9 @@ import { suggestDelegateName } from '../contracts/agentNames.js';
  * 注册表——engines 管理器本来就是「一 run 一进程」的 provider 目录,这里只是把它接到子代理位上。
  */
 import { claimSessionForCurrentAccount, isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { delegateRanOnLine } from '../contracts/delegateReceipt.js';
+import { wireThinkingLevel } from './modelCatalog.js';
+import { pickSubAgentModel } from './subAgentModels.js';
 import { createDelegateTranscript, delegateHandle, openDelegateTurn } from './delegateTranscript.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -166,6 +169,12 @@ export interface SubAgentParams {
   /** 续用:既有 delegate 子会话的全长 id(回报里的 subagent id 是它的前 8 位,delegate 已解析)。归属校验、占位、取回原人设与授予都在 delegate 做完才传进来;
    *  task 即这一轮的追问。只有自有子 loop 能续用:外部 CLI 的上下文在它自己进程里,不在这份子会话里。 */
   resume?: string;
+  /** 这次点名的模型(模型写的原串,在这里认);续用时不给。 */
+  model?: string;
+  /** 这次点名的思考档;续用时 = 第一次那一档。 */
+  thinkingLevel?: string;
+  /** 续用:第一次用的模型 id。 */
+  resumeModel?: string;
 }
 
 /**
@@ -406,8 +415,9 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // memSlug=DEFAULT,技能仍是它自己的。装载失败不阻断委派(与主循环「加载失败不阻断 run」同口径)。
   const skillSlug = def && p.agentSlug ? resolveActiveSlug(String(p.agentSlug)) : '';
   const skills = skillSlug ? await loadSubAgentSkills(skillSlug, parentCtx) : null;
-  const effModelId = def?.model || p.modelId;
-  const thinking = subAgentThinkingLevel(def?.thinkingLevel, parentCtx.thinkingLevel);
+  const { modelId: effModelId, note: modelNote } = p.resume && p.resumeModel ? { modelId: p.resumeModel, note: undefined }
+    : await pickSubAgentModel({ want: p.model, agentModel: def?.model, sessionModel: p.modelId, profile: parentCtx.profile });
+  const thinking = subAgentThinkingLevel(p.thinkingLevel || def?.thinkingLevel, parentCtx.thinkingLevel);
   const memSlug = def ? resolveMemorySlug(def) : ''; // 具名子代理:remember/log_event 落它自己(或共用默认)
 
   // 具名 agent 用它自己的工具集:按 def.tools 白名单重载 custom 工具(空=不限→继承父)。
@@ -499,6 +509,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     .join('\n\n---\n');
 
   const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(effModelId);
+  const shownThinking = wireThinkingLevel(thinking as ThinkingLevel, model, { baseUrl, modelId: apiModelId || effModelId }); // 界面和回报写实际生效的档;存下来续用的仍是请求档
 
   // Lifecycle hook 派发上下文(与 agentLoop 的 hookCtx 同形;host-only 闸在 runHooks 顶部)。
   const hookAgentSlug = skillSlug || parentCtx.agentSlug || currentAgentSlug();
@@ -526,16 +537,18 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       subAgentGrants: [...grants],
       // 续用时据此重建同一个子代理:上面的 agentSlug 混了父代理身份,分不清是不是具名委派。
       delegateAgentSlug: p.agentSlug, delegateInstructions: p.instructions,
+      delegateModel: effModelId, delegateThinking: thinking, thinkingLevel: thinking,
     });
   if (runId) {
     // 向父 run 流宣告一个「子聊天」(子代理),前端据此在子聊天区建一个可切换条目。
     void publish(runId, 'subchat', { kind: 'subagent', id: subId, sessionId: subId, title: label, task: p.task.slice(0, 120) });
     // grants:本次委派授予了哪些管理工具 —— 审计面(UI / live 台架)唯一能看到这件事的地方。
     // userMessageId:续用才带,面板开着时要把这句追问也画出来(首轮那句在打开面板时就从库里读到了)。
-    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
+    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], model: effModelId, thinking: shownThinking, toolCallId: parentCtx.toolCallId, ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
   }
 
   let finalContent = '';
+  let served: string | null = null; // 定下的模型已停用时服务端改用的那个
   let lastTool: { name: string; isError: boolean; preview: string } | null = null;
   let pendingCall: string | null = null;
   let hitCap = false;
@@ -601,6 +614,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       // 流式回灌子聊天区(tag subId);主聊天不渲染 `subagent` 事件,故不会串进主气泡。
       onToken: (d) => { emitted = true; slot.opened(); transcript.token(d); if (runId) void publish(runId, 'subagent', { phase: 'token', subId, delta: d }); },
       onReasoning: (d) => { emitted = true; slot.opened(); transcript.reasoning(d); if (runId) void publish(runId, 'subagent', { phase: 'reasoning', subId, delta: d }); },
+      onNotice: (n) => { if (n.kind === 'model_fallback' && n.to) served = n.to; },
       onToolCallDelta: (info) => {
         emitted = true;
         slot.opened();
@@ -773,7 +787,8 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   await transcript.finish(finalContent || result);
   if (runId) void publish(runId, 'subagent', { phase: 'done', subId, resultChars: result.length });
   // id 接在截断之后,长报告也丢不掉。只有自有子 loop 带它:外部引擎续不了,带了只会招来一次注定失败的 resume。
-  return `${result}\n\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
+  const notes = [modelNote, served ? `${effModelId} has been turned off, so the server used ${served}.` : ''].filter(Boolean).map((n) => ` ${n}`).join('');
+  return `${result}\n\n${delegateRanOnLine({ model: served ?? effModelId, thinking: shownThinking })}${notes}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
   } catch (error) {
     await transcript.finish().catch(() => {});
     if (runId) void publish(runId, 'subagent', { phase: 'done', subId, error: String(error), resultChars: 0 });

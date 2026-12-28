@@ -1,6 +1,7 @@
 /** Mini session restoration through real quit/relaunch, isolated from all user state. Build first. */
 const fs = require('fs'), os = require('os'), path = require('path'), assert = require('node:assert/strict')
 const electron = require('./lib/launch-electron.cjs')
+const { readMiniWindows } = require('./lib/mini-geometry.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.resolve(__dirname, '..'), home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-mini-restart-'))
@@ -67,6 +68,8 @@ async function main() {
     await app.evaluate(({ BrowserWindow, screen }) => {
       const ws = BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().includes('window=mini')).sort((a, b) => a.id - b.id)
       const area = screen.getPrimaryDisplay().workArea
+      // Collapse any retained surface before setting native fixture bounds.
+      if (process.platform === 'win32') { ws[0].hide(); ws[0].showInactive(); ws[1].hide() }
       ws[0].setBounds({ x: area.x, y: area.y + 100, width: 300, height: 350 })
       ws[1].setBounds({ x: area.x + area.width - 310, y: area.y + 140, width: 310, height: 390 }); ws[1].hide()
       ws[2].close()
@@ -84,9 +87,13 @@ async function main() {
     const again = await boot()
     for (let i = 0; i < 100 && await miniCount() !== 4; i++) await again.waitForTimeout(100)
     assert.equal(await miniCount(), 4, 'Only the still-open Minis should reopen')
-    const restored = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().includes('window=mini'))
-      .sort((a, b) => a.id - b.id).map(w => ({ bounds: process.platform === 'win32' ? w.getContentBounds() : w.getBounds(), pinned: w.isAlwaysOnTop(), visible: w.isVisible() })))
-    assert.deepEqual(restored.map(w => w.bounds), saved.map(w => w.bounds))
+    let restored
+    for (let i = 0; i < 100; i++) {
+      restored = (await readMiniWindows(app)).sort((a, b) => a.id - b.id)
+      if (restored.length === 4 && restored.every((w, j) => w.visible === saved[j].visible)) break
+      await again.waitForTimeout(50)
+    }
+    assert.deepEqual(restored.map(({ x, y, width, height }) => ({ x, y, width, height })), saved.map(w => w.bounds))
     assert.deepEqual(restored.map(w => w.pinned), [true, true, false, true])
     assert.deepEqual(restored.map(w => w.visible), saved.map(w => w.visible))
     console.log('PASS Mini quit/relaunch: duplicates, independent bounds, visibility, pin state, and explicitly closed windows')

@@ -33,6 +33,8 @@ export interface OpenMdEditor {
 
 /** All participants share at most three save rounds. Each round waits for every save before rechecking. */
 interface QuitSaveParticipant {
+  /** Host reloads use the normal leave handlers for note editors. */
+  quitOnly?: boolean
   /** On retry, count pending writes and edits, excluding idle ink holders. */
   unsaved(retry?: boolean): boolean
   save(): Promise<void>
@@ -53,7 +55,7 @@ function install(): void {
   window.addEventListener('pagehide', onLeave)
   // Never sets returnValue: in Electron that silently keeps the window from closing.
   window.addEventListener('beforeunload', onLeave)
-  window.tangu?.onQuitSave?.(() => saveOpenMdEditors() ?? Promise.resolve())
+  window.tangu?.onQuitSave?.(() => saveInRounds('quit'))
 }
 
 // The host keeps only the last count from each window.
@@ -84,11 +86,12 @@ export function registerOpenMdEditor(e: OpenMdEditor): () => void {
   }
 }
 
-async function saveInRounds(): Promise<void> {
+async function saveInRounds(reason: 'quit' | 'reload'): Promise<void> {
   const tabs = [...editors].map(async (e) => e.save())
   for (let round = 0; round < 3; round++) {
     const saves: Promise<unknown>[] = []
     for (const p of [...dirty]) {
+      if (reason === 'reload' && p.quitOnly) continue
       try {
         if (p.unsaved(round > 0)) saves.push(p.save())
       } catch (error) { saves.push(Promise.reject(error)) }
@@ -102,6 +105,6 @@ async function saveInRounds(): Promise<void> {
 /** Includes writes still in flight from a recently closed tab. Returns null when callers can proceed
  *  synchronously. A failed save must not prevent another save or the quit acknowledgement. */
 export function saveOpenMdEditors(): Promise<void> | null {
-  if (!editors.size && !pendingWrites.size && !dirty.size) return null
-  return saveInRounds()
+  if (!editors.size && !pendingWrites.size && ![...dirty].some(p => !p.quitOnly)) return null
+  return saveInRounds('reload')
 }

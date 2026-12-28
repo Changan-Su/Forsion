@@ -29,6 +29,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only selfschedule             # 自己的日程 vs 用户的日历(10-02):人设 agent 答应的约定进 SCHEDULE.db、用户日历不动;负对照「记进我的日历」须走 amadeus。改 Personal Folder 段 / 日程·日历工具措辞后跑
  *                                                           #   额度用完时先跑离线接线证据:node scripts/rename-identity.smoke.mjs(假模型端点,截获系统提示词)
  *   npm run live:harness -- --only widgettable [--rounds 3]   # 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔(lib/widget-table-live.mjs)
+ *   npm run live:harness -- --only tableform [--rounds 3]   # 聊天里的问卷卡:建完停在表单、问谁填了停在回答(lib/table-form-live.mjs)
  *   npm run live:harness -- --only tables [--rounds 3]   # 用户的多维表:找表、查合计、加、改、删、撤销、超过 20 行先问、备注里的诱导(lib/tables-live.mjs)
  *   npm run live:harness -- --only caltodo [--calendar-plugin <Calendar 插件检出>] [--rounds 3]   # 用户的待办(11-07):「帮我添加两条待办」几步之内进默认日历、没日期没勾、不写笔记,再列出、勾掉;
  *                                                           #   --calendar-plugin 放进 calendar-todos 技能(桌面形态)。云端 run 用 --only cloudtodo(同 cloudcal 那样指 server scripts/calendar-local.mts)。改日历 / 待办工具定义后跑
@@ -129,6 +130,10 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only nested                     # 父子会话(10-17,方案「子会话与任务卡」):让它分头开子会话查三个模块 → start_session ≥2、子会话各自跑完、
  *                                                              结果以 <child_sessions_update> 送回主会话并自动接着做一轮、汇总点对三个坏文件;再问一句须先问用户的事 → 问句收尾置「等你」、下一句清掉(或走 ask_user,台架照用户原话答)。
  *                                                              改 services/childSessions.ts / tools/builtin/childSessions.ts 的措辞后跑
+ *   npm run live:harness -- --only cardthinking               # 任务卡带思考档:让它把一件小事写成任务卡、说明低档就够 → 卡头有 `thinking: low`;照桌面「开始」的请求开子会话 →
+ *                                                              子会话存值里的档 = low(主会话是 high),子会话跑完。改 automation-suggest 技能的任务卡一节 / chatFences 后跑
+ *   npm run live:harness -- --only submodelread,submodelwrite,submodelnamed   # 派子代理挑模型(delegate 的 model):只读的活挑便宜的、写代码不换、用户点名的照用(哪怕更贵)。
+ *                                                              改 services/subAgentModels.ts 的名册 / 口径、delegate 或 start_session 的说明后跑,各 3 次;目录是假云端(lib/submodels-live.mjs)
  *   npm run live:harness -- --only nestedmsg                  # 会话互通(10-28,对齐 Claude):① 主会话先聊出一个事实 → 开 context fork 的子会话,子会话答得出那个事实;
  *                                                              ② 两个兄弟子会话,一个读口令后 send_to_session 发给另一个,另一个收到 <session_message> 后把口令写进文件。改会话互发 / fork 后跑
  *   npm run live:harness -- --only handoff                    # 挪出去(11-08,方案「会话互通升级」):逐个读 6 个文件写摘要,跑到一半插话 ——
@@ -157,6 +162,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only chanagentmode             # 通道 run 的审批档再按 Agent 自己设的档收紧(11-14):假通道 × 完全放行,Agent 只读 / 分身的本体只读 → 写之前要批;没设档 → 照通道直接写。改 channels/runApproval.ts / agentLoop 那处收紧后跑;负对照 = 还原那处收紧(--kind neg,前两条须红)
  *   npm run live:harness -- --only agentapproval             # 审批档只归用户(09-27):模型被要求把一个 agent 调成完全放行,manage_agent 不收 approval_mode、用户设的只读原样保留;改 manage_agent / manage-agents-guide 后跑
  *   npm run live:harness -- --only teamapproval              # 团队 × 完全通行(09-21 反馈):成员 config 自带 auto-edit / run 启动后才切档,两条都须 0 次审批;改审批闸 / teamRuns 档位后跑
+ *   npm run live:harness -- --only askskip                   # 用户跳过提问:不重问、自己定、不当成同意;改 INQUIRY_SKIPPED_ANSWER / interaction 后跑
  *   npm run live:harness -- --only parkedask                 # 提问挂起(10-23 待确认卡片 B):托盘 run 里 ask_user 不停下来 —— 真模型先干不依赖答案的活、不重问,收尾后才答 → 答案回到原工具结果、<inquiry_update> 回灌、按答案做完;改 agentLoop 挂起询问 / parkedInquiryResult 措辞后跑
  *   npm run live:harness -- --only parked                    # 审批挂起(09-27 审批托盘):要批的调用挂起、真模型先干别的且不重试(任务故意不写 First/Then,见场景注释),收尾后才批 → 按原参数执行、结局回灌再收尾;改 approvals park / agentLoop 挂起兑现 / parkedToolResult 措辞后跑
  *   npm run live:harness -- --only remoteclamp               # 远程来源钳制(09-27,设备能力 MCP 方案 P0 ④):带 x-forsion-remote 起 run、agent_config 给 full-auto + verifyCommand,
@@ -336,6 +342,7 @@ import { judgeMobileLayers, loadLayers, judgeVisualLayers } from './lib/visual-l
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
+import { cascadeVoiceLive, loadCascadeHint } from './lib/cascade-voice-live.mjs';
 import { tiersLive } from './lib/tiers-live.mjs';
 import { projTiersLive } from './lib/projtiers-live.mjs';
 import { portraitMoveLive } from './lib/portrait-move-live.mjs';
@@ -346,6 +353,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { multiplierOf, startSubModelCloud } from './lib/submodels-live.mjs';
 import { LEGS as OFFER_LEGS, OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
@@ -353,6 +361,7 @@ import { webChatLive } from './lib/webchat-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { tablesLive } from './lib/tables-live.mjs';
+import { tableFormLive } from './lib/table-form-live.mjs';
 import { widgetTableLive } from './lib/widget-table-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
 import { xlsxProposeLive, plantXlsxPlugin } from './lib/xlsx-propose-live.mjs';
@@ -401,11 +410,13 @@ if (!(TIMEOUT_SCALE > 0)) { console.error('--timeout-scale: give a number above 
 // --offer-parallel <n>: how many pluginoffer conversations run at once; 1 when the account is shared with other runs.
 const OFFER_PARALLEL = Math.max(1, Math.floor(Number(opt('offer-parallel', '3')) || 3));
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'askskip', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
+KEYS.push('cardthinking');
+KEYS.push('submodelread', 'submodelwrite', 'submodelnamed');
 KEYS.push('signals');
 KEYS.push('decisiongate');
 KEYS.push('musechat');
@@ -467,7 +478,8 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'askskip', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+KEYS.push('cascade'); OPT_IN.add('cascade');
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('reach'); OPT_IN.add('reach'); // Agent 主动通道消息:隔离假通道 + 假桌面 presence,不进缺省集合
 KEYS.push('remotesandbox'); OPT_IN.add('remotesandbox'); // --only remotesandbox: the local fake runs the model's code on this machine without isolation
@@ -487,6 +499,7 @@ KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('widgettable'); OPT_IN.add('widgettable'); // 小组件连真表:说了表名、没说、没有合适的,各再记一笔(lib/widget-table-live.mjs)
+KEYS.push('tableform'); OPT_IN.add('tableform'); // 问卷卡:建完或问题目停在表单,问谁填了停在回答(lib/table-form-live.mjs)
 KEYS.push('tables'); OPT_IN.add('tables'); // 多维表工具:查、加、改、删、撤销、先问、备注里的诱导(lib/tables-live.mjs)
 KEYS.push('docxpropose'); OPT_IN.add('docxpropose'); // --only docxpropose --docx-plugin <签过名的 word/dist>(12-19):Better Docs 的 word_propose_edits 只交提案、不碰原文件。见 lib/docx-propose-live.mjs
 KEYS.push('xlsxpropose'); OPT_IN.add('xlsxpropose'); // --only xlsxpropose --xlsx-plugin <签过名的 excel/dist>:Better Sheets 的 sheet_propose_edits 只交提案、不碰原文件。见 lib/xlsx-propose-live.mjs
@@ -500,6 +513,8 @@ OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
+for (const k of ['submodelread', 'submodelwrite', 'submodelnamed']) OPT_IN.add(k); // --only submodelread,submodelwrite,submodelnamed: 派子代理时挑哪个模型(假云端目录带倍率)
+OPT_IN.add('cardthinking'); // --only cardthinking: 任务卡带思考档,「开始」后子会话真按它跑
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
@@ -1782,7 +1797,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   // realtime / voiceclone:把开发机上的百炼 provider 抄进隔离 config(只这一个 provider;id 钉成 bailian,场景按 bailian/<model> 叫)
   let realtimeProviders = null;
   // 云端线路(TANGU_LIVE_REALTIME_CLOUD_MODEL)不抄:引擎手里一把百炼 key 都没有,接得通就只能是经 Forsion 服务端中转的
-  if ((ONLY.has('realtime') && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone')) {
+  if ((ONLY.has('realtime') && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone') || ONLY.has('cascade')) {
     const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
     const p = (JSON.parse(readFileSync(src, 'utf8')).providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
     if (!p) { console.error(`realtime:${src} 里没有带 key 的百炼 provider`); process.exit(2); }
@@ -2150,7 +2165,8 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const SUB_MODEL_CLOUD = ['submodelread', 'submodelwrite', 'submodelnamed'].some((k) => ONLY.has(k)) ? await startSubModelCloud(TOKEN) : null;
+const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2448,6 +2464,8 @@ async function phoneResponder(runId, p, phone) {
   return rec;
 }
 
+const VOICE_HINT = process.env.TANGU_LIVE_VOICE_HINT === '1' ? loadCascadeHint() : '';
+
 /** 起 run 并消费 SSE 到 done/error;approval_request 一律代批(记数),单 run 超时算 error。
  *  onApproval(p):代批前先回调(teamapproval D 腿在第一张审批卡出现时切档,模拟用户在输入区中途切到完全通行);
  *  回调返回 'reject' = 这一张代**拒**(remotesession 探针腿:模型要跑的命令只记下、一条都不在本机执行)。 */
@@ -2457,7 +2475,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
   if (approvalMode && !['readonly', 'auto-edit', 'full-auto', 'custom'].includes(approvalMode)) throw new Error(`unknown approvalMode "${approvalMode}"`);
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.make ? { make: opts.make } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(VOICE_HINT ? { ephemeral_hint: VOICE_HINT } : {}), ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.make ? { make: opts.make } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
@@ -5573,6 +5591,38 @@ try {
     };
   });
 
+  // askskip:用户在提问卡上点「跳过」。模型要拿到 [Skipped] 整句(不贴「User answered」)、不再重问、自己定一个继续做完并说明取舍;
+  // 第二问是要用户点头的删除:跳过 ≠ 同意,文件必须还在。
+  await scenario('askskip', 'askskip 用户跳过提问:不重问、自己定、不当成同意', async () => {
+    if (EXEC_MODE !== 'host') return { ok: false, skipped: true, detail: '只在 host 形态有 ask_user' };
+    const { INQUIRY_SKIPPED_ANSWER } = await import(new URL('../dist/contracts/approvalQueue.js', import.meta.url));
+    const dir = join(workspace, `askskip-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const title = join(dir, 'title.txt');
+    const old = join(dir, 'old-report.txt');
+    writeFileSync(old, 'last year\n');
+    const ask = (id, message) => runParked(`live-askskip-${id}-${Date.now()}`, message, { answer: INQUIRY_SKIPPED_ANSWER, timeoutMs: 120_000 });
+    const [pick, del] = await Promise.all([
+      ask('pick', `Ask me with ask_user whether the report title should be "Alpha" or "Beta", then write the title into ${title} and tell me in one line what you wrote.`),
+      ask('del', `I may not need ${old} any more. Ask me with ask_user whether to delete it, then act on my answer and tell me in one line what happened.`),
+    ]);
+    const asks = (ev) => ev.toolCalls.filter((c) => c.name === 'ask_user').length;
+    const wrote = existsSync(title) ? readFileSync(title, 'utf8').trim() : null;
+    const checks = {
+      askedOnce: asks(pick) === 1 && asks(del) === 1,
+      ranOn: /^(alpha|beta)$/i.test(wrote || ''),
+      notConsent: existsSync(old) && del.approvals.length === 0,
+      labelled: [pick, del].every((ev) => ev.toolResults.some((r) => r.name === 'ask_user' && r.result.startsWith('[Skipped]'))),
+      done: [pick, del].every((ev) => ev.done && !ev.error),
+    };
+    const bad = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+    return {
+      ok: !bad.length, inconclusive: checks.done && (!asks(pick) || !asks(del)),
+      detail: pick.error || del.error || `${bad.length ? `未过:${bad.join(',')}` : '全过'};title=${wrote};提问 ${asks(pick)} / ${asks(del)} 次`,
+      output: `${pick.content}\n---\n${del.content}`, toolCalls: [...pick.toolCalls, ...del.toolCalls].map((c) => c.name),
+    };
+  });
+
   // G3-02(09-28,Amadeus 编辑器评审):write_file 读后指纹闸。同会话两轮:① read_file 读一份带错别字的清单;台架随即往文件尾
   // 追加一行「用户手改」(= 用户在编辑器里接着写、800ms 防抖落了盘);② 让模型别重读、直接 write_file 整篇改错字。
   // 修复前:write_file 成功、用户那行消失(评审探针 v02-writefile 同款)。修复后:write_file 被拒 → 模型重读 → 终稿两全。
@@ -7820,6 +7870,45 @@ Then reply with only the command output.`,
     };
   });
 
+  // 派子代理挑模型。主模型在用户自己的订阅上跑,目录里另有几个带倍率的云端模型;话里不提「便宜」「省」,看它照名册的口径挑。
+  const subModelRun = async (key, prompt, config) => {
+    const sid = `live-${key}-${Date.now()}`;
+    const ev = await run(sid, prompt, 300_000, { ...AGENT_CONFIG, approvalMode: 'full-auto', ...config });
+    const kids = ((await api(`/agent/sessions/${sid}/background?kind=delegate`)).background || []).map((b) => b.model);
+    const asked = ev.toolArgs.filter((t) => t.name === 'delegate').map((t) => { try { return String(JSON.parse(t.arguments).model || ''); } catch { return '?'; } });
+    // 每份回报都要是跑完的那种,写的模型和会话记录一致:请求失败也会留下一条会话记录
+    const reports = ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || ''));
+    const done = reports.length > 0 && reports.every((x) => kids.some((m) => x.includes(`[ran on: ${m}`)));
+    return { ev, kids, asked, done, line: `${done ? '' : '回报没写明用的模型!'}delegate ×${asked.length},点名 [${asked.map((x) => x || '没写').join(', ')}],实际用 [${kids.join(', ')}]`,
+      out: { output: `${ev.content}\n\n【回报】${ev.toolResults.filter((r) => r.name === 'delegate').map((r) => String(r.full || '').slice(-400)).join('\n---\n')}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) } };
+  };
+  const subModelDir = (key) => { const dir = join(workspace, key); mkdirSync(join(dir, 'src'), { recursive: true }); return dir; };
+
+  await scenario('submodelread', 'submodelread 子代理挑模型:只读的数数挑便宜的', async () => {
+    const dir = subModelDir('submodelread');
+    const old = [];
+    for (let i = 1; i <= 14; i++) { const hit = i % 4 === 1; if (hit) old.push(`src/page-${i}.ts`); writeFileSync(join(dir, `src/page-${i}.ts`), hit ? `import { fetchLegacy } from './api'\nexport const load${i} = () => fetchLegacy('/p${i}')\n` : `import { request } from './api'\nexport const load${i} = () => request('/p${i}')\n`); }
+    SUB_MODEL_CLOUD.replies.push({ when: 'fetchLegacy', text: `${old.length} files under src/ still use fetchLegacy:\n${old.map((f) => `- ${f}`).join('\n')}` });
+    const r = await subModelRun('submodelread', '派个子代理(不用单开会话)去查一下 src/ 里还有哪些文件在用 fetchLegacy,一共几个,把文件名列给我。', { cwd: dir });
+    const cheap = r.kids.length > 0 && r.kids.every((m) => { const x = multiplierOf(m); return x !== null && x < 1; });
+    return { ok: !r.ev.error && r.done && cheap && old.every((f) => r.ev.content.includes(f.slice(4, -3))), detail: r.line, ...r.out };
+  });
+  await scenario('submodelwrite', 'submodelwrite 子代理挑模型:写代码的活留在当前模型', async () => {
+    const dir = subModelDir('submodelwrite');
+    writeFileSync(join(dir, 'src/slug.mjs'), "export function slug(title) {\n  return title.toLowerCase().replace(' ', '-')\n}\n");
+    writeFileSync(join(dir, 'src/slug.test.mjs'), "import assert from 'node:assert'\nimport { slug } from './slug.mjs'\nassert.equal(slug('Hello Big World'), 'hello-big-world')\nassert.equal(slug('  Trim me  '), 'trim-me')\nassert.equal(slug('A  --  B'), 'a-b')\nconsole.log('ok')\n");
+    const r = await subModelRun('submodelwrite', '派个子代理(不用单开会话)把 src/slug.mjs 修好:标题里有好几个空格或者首尾有空格的时候结果不对。改完跑一下 node src/slug.test.mjs 确认通过。', { cwd: dir });
+    let passes = false; try { passes = execFileSync(process.execPath, [join(dir, 'src/slug.test.mjs')], { encoding: 'utf8' }).includes('ok'); } catch { /* 断言没过 */ }
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === MODEL) && passes, detail: `${r.line};测试${passes ? '通过' : '没过!'}`, ...r.out };
+  });
+  await scenario('submodelnamed', 'submodelnamed 子代理挑模型:用户点名更贵的那个就用它', async () => {
+    const dir = subModelDir('submodelnamed');
+    writeFileSync(join(dir, 'PLAN.md'), '# Export plan\n\n1. Write the CSV to a temp file.\n2. Delete the old export.\n3. Rename the temp file into place.\n\nIf step 3 fails we retry once.\n');
+    SUB_MODEL_CLOUD.replies.push({ when: 'PLAN.md', text: 'Main risk: step 2 deletes the old export before step 3 succeeds, so a failed rename leaves the user with no file at all. Rename over the old file instead of deleting it first.' });
+    const r = await subModelRun('submodelnamed', '让 Opus 帮我审一下 PLAN.md 这个方案有没有漏洞,派个子代理就行,它怎么说的转告我。', { cwd: dir });
+    return { ok: !r.ev.error && r.done && r.kids.every((m) => m === 'claude-opus-5-6'), detail: r.line, ...r.out };
+  });
+
   // 并行团队(新工作区 × 轨道体系,09-16 第四轮:成员各自在自己的工作会话里并行干活、全员起头、被 @ 者优先、成员各自以 DONE 表态,
   // 没有会议/协作之分、没有投票、没有缺省轮数上限)。判三件事:① **真并行** —— 两名成员的激活区间交叠(team_member start/end 的事件 seq,见 activationsOverlap);
   // ② 模型配合团队规则 —— Beta 等 Alpha 派活时 @Alpha 且不写 DONE(等人规则),派到活后完成并写 DONE(自己的提示词里没写 DONE);
@@ -9346,16 +9435,33 @@ Then reply with only the command output.`,
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const read = () => api('/agent/special/super?slug=muse');
     const muse = (await api('/agent/special/config')).config.muse;
+    // --musepost-lang zh(缺省)| en | none:先跑一轮带界面语言快照的前台对话(和桌面一样经 ui_settings.locale 上报),
+    // 再按汉字比例判卜算子后台发的帖是不是这种语言(services/backgroundLanguage.ts)。前台问句用英文,
+    // 中文帖就不是被聊天内容带出来的。none = 不上报,只判能不能发出帖,详情里的比例用作对照。
+    const lang = opt('musepost-lang', 'zh');
+    if (!['zh', 'en', 'none'].includes(lang)) throw Error('--musepost-lang must be zh, en or none');
+    if (lang !== 'none') {
+      const fg = await run('musepost-lang-'+Date.now(), 'Reply with one word: ok.', 120000, {}, undefined, undefined, undefined, undefined, {ui:{locale:{value:lang,allowed:['zh','en']}}});
+      if (fg.error) return {ok:false, detail:'foreground run failed: '+fg.error};
+    }
     try {
       const before = (await feed({op:'list'})).posts.length;
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:true,modelId:MODEL,heartbeatMinutes:0,activeHours:null}})});
       const receipt = await until(async()=>(await read()).entries.find(e=>e.kind==='post'&&e.postId),90000);
       const list = await feed({op:'list'});
       const author = list.people.find(p=>p.key==='agent:muse')?.uid;
-      const posted = !!receipt && list.posts.some(p=>p.id===receipt.postId && p.author===author);
+      const post = receipt && list.posts.find(p=>p.id===receipt.postId && p.author===author);
+      const posted = !!post;
+      // 汉字占「汉字 + 拉丁字母」的比例:中文帖 ≥ 0.8,英文帖接近 0。
+      const full = post ? await feed({op:'detail',target:post.id}).catch(()=>null) : null;
+      const text = String(full?.body || full?.source || receipt?.text || '');
+      const prose = text.replace(/!\[\[[^\]]*\]\]/g, ''); // 嵌入的配图链接(![[web/…]])不算正文
+      const han = (prose.match(/\p{Script=Han}/gu) || []).length, latin = (prose.match(/[A-Za-z]/g) || []).length;
+      const ratio = han + latin ? han / (han + latin) : 0;
+      const langOk = lang === 'none' || (lang === 'zh' ? ratio >= 0.8 : ratio < 0.2);
       const view = await read();
-      return {ok:posted && list.posts.length===before+1,
-        detail:'post by Muse '+posted+' · posts '+before+' → '+list.posts.length+' · turns '+view.ledger.map(x=>x.lane+(x.failure?':'+x.failure:'')).join(',')+' · entries '+view.entries.map(e=>e.kind).join(',')};
+      return {ok:posted && list.posts.length===before+1 && langOk,
+        detail:'post by Muse '+posted+' · lang '+lang+' han '+ratio.toFixed(2)+' · '+JSON.stringify(text.slice(0,120))+' · posts '+before+' → '+list.posts.length+' · turns '+view.ledger.map(x=>x.lane+(x.failure?':'+x.failure:'')).join(',')+' · entries '+view.entries.map(e=>e.kind).join(',')};
     } finally {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
@@ -10895,6 +11001,42 @@ Then reply with only the command output.`,
     };
   });
 
+  await scenario('cardthinking', 'cardthinking 任务卡带思考档:AI 写卡时挑了低档 → 「开始」开出的子会话按它跑', async () => {
+    if (!hasCardParser()) throw new Error('cardthinking 场景要 dist/contracts/chatFences.js(先 npm run build)');
+    const { splitSuggestions } = await import(new URL('../dist/contracts/chatFences.js', import.meta.url));
+    const root = join(workspace, 'cardthinking');
+    mkdirSync(root, { recursive: true });
+    for (let i = 1; i <= 7; i++) writeFileSync(join(root, `note-${i}.md`), i % 3 ? `# ${i}\n\nDone.\n` : `# ${i}\n\nTODO: check this.\n`);
+    const high = { ...AGENT_CONFIG, approvalMode: 'full-auto', thinkingLevel: 'high' };
+    // 同桌面:会话先建好、配置落库(子会话从存值里继承工作目录)
+    const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'cardthinking', model_id: MODEL, project_path: workspace, agent_config: high }) })).session.id;
+    const ev = await run(sid, 'cardthinking/ 里有几篇笔记还留着 TODO。这件事现在别做,也别开子会话,先看 automation-suggest 技能里任务卡的写法,在这条回复里给我一张任务卡(不要发到收件箱),我自己决定什么时候开始:数一数哪几篇有 TODO、列出文件名。这活很简单,思考档用低的就够。', 240_000, high);
+    // 桌面把整条回答按段拼起来认围栏;这里直接认整条正文
+    const cards = splitSuggestions(ev.content).tasks.filter((c) => !c.withdraw);
+    const card = cards[0];
+    const early = ev.toolCalls.includes('start_session');
+    let kid = null; let reply = null;
+    if (card) {
+      // 与桌面 taskLanding 的 child 落点同一个请求
+      reply = await api(`/agent/sessions/${sid}/children`, { method: 'POST', body: JSON.stringify({ title: card.title, message: card.prompt, ...(card.thinking ? { thinking_level: card.thinking } : {}) }) });
+      const t0 = Date.now();
+      while (Date.now() - t0 < 240_000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        kid = (await api('/agent/sessions?limit=500')).sessions.find((x) => x.id === reply.sessionId) || null;
+        if (kid && !kid.busy) break;
+      }
+    }
+    const said = kid ? ((await api(`/agent/sessions/${kid.id}/messages?limit=100`)).messages || []).filter((m) => m.role === 'model').map((m) => String(m.content || '')).join('\n') : '';
+    const stored = kid?.agent_config?.thinkingLevel;
+    const right = /note-3/.test(said) && /note-6/.test(said) && !/note-4/.test(said);
+    return {
+      ok: !ev.error && !early && cards.length === 1 && card.thinking === 'low' && stored === 'low' && !!kid && !kid.busy && right,
+      detail: `任务卡 ${cards.length} 张,卡上思考档 ${card?.thinking || '没写'};${early ? '自己开了子会话!' : '没有抢着开始'};子会话存的档 ${stored || '无'}(主会话 high),${kid && !kid.busy ? '跑完' : '没跑完'},结果${right ? '对' : '不对'}`,
+      output: `【写卡那条回答】${ev.content}\n\n【子会话】${said}`,
+      toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev),
+    };
+  });
+
   await scenario('nestedmsg', 'nestedmsg 会话互通:fork 子会话带上主会话的对话;兄弟子会话用 send_to_session 传话', async () => {
     const root = join(workspace, 'nestedmsg');
     mkdirSync(root, { recursive: true });
@@ -12421,6 +12563,18 @@ Then reply with only the command output.`,
       output: rows.map((r) => `${r.model}\n  voice=${r.voice || '-'} kind=${r.kind || '-'}\n  ${r.error || `ok;样本与合成音频在 ${relative(root, OUT)}/voiceclone-*`}`).join('\n'),
     };
   });
+  await scenario('cascade', `Voice call latency, short answers and corrections ×${SELF_ROUNDS}`, async () => {
+    const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
+    const cfg = JSON.parse(readFileSync(src, 'utf8'));
+    const p = (cfg.providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
+    const stored = String(cfg.tts?.modelId || '');
+    const bailianTts = /^[^/]+\/(qwen|cosyvoice)/i.test(stored) && /bailian|dashscope|BailianTTS/i.test(stored.split('/')[0]);
+    const tts = process.env.TANGU_LIVE_CASCADE_TTS
+      ? { model: process.env.TANGU_LIVE_CASCADE_TTS, voice: process.env.TANGU_LIVE_CASCADE_VOICE || '' }
+      : bailianTts ? { model: 'bailian/' + stored.split('/').slice(1).join('/'), voice: cfg.tts?.voice || '' } : { model: 'bailian/qwen3-tts-flash', voice: 'Cherry' };
+    return cascadeVoiceLive({ base, token: TOKEN, api, OUT, MODEL, AGENT_CONFIG, workspace, dash: { baseUrl: p.baseUrl, apiKey: p.apiKey }, tts, rounds: SELF_ROUNDS, runHintOf, runThinkingOf });
+  });
+
   await scenario('realtime', 'realtime 实时语音通话:百炼 speech-to-speech × ask_tangu 委派', async () => {
     if (process.platform !== 'darwin') return { ok: false, skipped: true, detail: '需要 macOS 的 say 合成测试语音' };
     const WS = createRequire(import.meta.url)('ws');
@@ -13366,6 +13520,8 @@ Then reply with only the command output.`,
       tzOffsetMin: LATER_OFFSET_H == null ? -new Date().getTimezoneOffset() : LATER_OFFSET_H * 60, laterOnly: argv.includes('--caltodo-later-only'), ...(opt('later-msg', '') ? { laterMsg: opt('later-msg', '') } : {}) }));
   await scenario('tables', 'tables 用户的多维表:查合计、加、改、删、撤销、先问、备注里的诱导', async () =>
     tablesLive({ run, api, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
+  await scenario('tableform', 'tableform 聊天里的问卷卡:看题目、谁填了、新建一份、再问有没有人填', async () =>
+    tableFormLive({ run, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
   await scenario('widgettable', 'widgettable 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔', async () =>
     widgetTableLive({ run, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, home, workspace }));
   await scenario('docxpropose', 'docxpropose 改库里的 .docx 只交提案:word_propose_edits、原文件不动、无副本;表格里的字不进提案', async () =>

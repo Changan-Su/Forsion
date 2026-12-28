@@ -83,6 +83,8 @@ jobs:
         run: |
           node node_modules/vitest/vitest.mjs run frontend/src/openFileInstall.test.ts frontend/src/amadeusPrefs.test.ts frontend/src/amadeus/lib/slashRel.test.ts frontend/src/views/inbox/inboxListSource.test.ts electron/clipExtension.test.ts electron/systemIcon.test.ts electron/updater.test.ts electron/websiteUpdateProvider.test.ts shared/updateSource.test.ts electron/deepLink.test.ts electron/harnessLaunch.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/vitest/vitest.mjs run electron/pluginNet.test.ts electron/pluginNetDownload.test.ts electron/amadeus/ipc.pluginDownload.test.ts electron/addonRebase.test.ts electron/addonSamples.test.ts electron/marketPluginUpdates.faults.test.ts electron/marketPluginUpdates.test.ts electron/pluginSandbox.test.ts electron/sandboxAddonInstall.test.ts --maxWorkers=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           exit $LASTEXITCODE
       - name: Verify real Windows shell, downloads, files and saved state

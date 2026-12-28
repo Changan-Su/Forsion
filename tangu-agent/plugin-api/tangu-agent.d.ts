@@ -56,7 +56,7 @@ export interface ToolContext {
   /** 本次 run 的 id(一条用户消息引起的那一整轮)。拿来做「每轮只做一次」;缺省时按 sessionId 兜底。 */
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Revoked immediately on incoming user input, including during a running tool call. */
+  /** User input revokes this signal except for the tool taking the input through its open reader. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
@@ -75,6 +75,42 @@ export interface ToolContext {
    *  ⚠️ 若工具声明了 capabilities.defaultTimeoutMs,它必须 ≥ claimMs + execMs —— 否则工具先被判超时,
    *  手机那边却可能在稍后照样执行。 */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
+  /** Requires hostModel. The host manages credentials, quota and charges for the conversation.
+   *  Up to 60 calls. While reading live input, each final read renews the 60 calls, up to 600 in total.
+   *  May throw model_has_no_vision, images_always_transcribed, token_quota_exceeded, run_cost_limit or a provider error. */
+  askModel?: (request: ToolModelRequest) => Promise<{ text: string }>;
+  /** Requires liveInput. Only one reader can be open per run. Unread finals return to the steer queue. */
+  liveInput?: {
+    /** Whether the initial request or the last final read came from a chat-model call. */
+    readonly voice?: boolean;
+    /** What the user sent in this run, oldest first, at most 20 messages. Decide permission from this, not from tool arguments, which are the model's wording. */
+    readonly said?: readonly string[];
+    open(): {
+      /** Rejects on abort, close or tool return. Only the newest partial is kept. */
+      next(signal?: AbortSignal): Promise<{ text: string; final: boolean; seq: number }>;
+      close(): void;
+    };
+  };
+  /** Requires liveInput. Up to 400 characters, 60 times. Suppressed for persistPlaceholder tools.
+   *  Other tools publish tool_say. Warn mode leaves the text unchanged. */
+  say?: (text: string) => void;
+}
+
+export interface ToolModelRequest {
+  /** 系统提示。不会带上对话历史和 Agent 的提示词;思考档和快速模式沿用对话的。 */
+  instructions: string;
+  /** 不能为空。 */
+  text: string;
+  /** JPEG / PNG / WebP 的 base64 data URL,最多 4 张。只会发给当前对话的模型。 */
+  images?: string[];
+  /** 'low' = 这次最多用低思考档;缺省沿用对话的档位。 */
+  thinking?: 'low';
+  /** 缺省 1024,上限 4096。 */
+  maxTokens?: number;
+  /** 正文每来一段回调一次。模型把一次回复拆成几段时,段间补一个换行。 */
+  onText?: (delta: string) => void;
+  /** 中止只停这一次请求;工具返回或被停止时宿主会自动中止,之后不能再用。 */
+  signal?: AbortSignal;
 }
 
 /** 客户端动作。ns 必须命中本 run 已声明的 `<ns>.*` 能力(否则立即 {ok:false, code:'undeclared'});op 由原生 verb 表解释。 */
@@ -123,6 +159,12 @@ export interface ToolCapabilities {
    *  缺省 false——不声明就不进桌面自动化构建器的动作目录。只给参数可完整预填、
    *  无会话交互依赖、副作用可控的工具声明。 */
   automationSafe?: boolean;
+  /** 本工具要用 `ctx.askModel`(2026-12-27+)。老宿主忽略它。 */
+  hostModel?: boolean;
+  /** Store this placeholder for successful results and suppress ctx.say. */
+  persistPlaceholder?: string;
+  /** Enable ctx.liveInput and ctx.say during this tool call. */
+  liveInput?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 审批卡文案(同步,收到本次调用的参数)。**只对官方签名捆绑包里的插件生效**,第三方插件写了也被忽略(卡上照旧是整份参数)。

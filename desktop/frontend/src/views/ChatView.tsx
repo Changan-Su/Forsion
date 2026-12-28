@@ -47,6 +47,7 @@ import { TodoList } from '../components/InquiryCard'
 import { useMusePendingApprovals, useMusePendingTodos } from './chat2/MuseDm'
 import { useMusePendingCards } from './chat2/MuseCards'
 import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, pendingPromptsOf } from './chat2/approvalQueue'
+import { userWordsOf } from './chat2/machineRows'
 import { isContinuationRow, type TurnResumeReason } from '../../../../tangu-agent/src/contracts/turnResume'
 import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
@@ -746,8 +747,12 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     // A release in another app never reaches this window.
     const away = (): void => { up() }
     const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
+    // A menu the card opened, drawn on body: the user is still working on that card.
+    const inPop = (n: EventTarget | null): boolean => n instanceof Element && !!n.closest('[data-follow-hold="pop"]')
     const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
-    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
+    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget) && !inPop(e.relatedTarget)) { hold.focus = false; follow() } }
+    // Leaving a menu on body is heard only here, not on the transcript.
+    const focusElsewhere = (e: FocusEvent): void => { if (hold.focus && !inCard(e.target) && !inPop(e.target)) { hold.focus = false; follow() } }
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || (e.target as HTMLElement)?.isContentEditable) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) release()
@@ -775,6 +780,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     el.addEventListener('keydown', onKey)
     el.addEventListener('focusin', focusIn)
     el.addEventListener('focusout', focusOut)
+    document.addEventListener('focusin', focusElsewhere)
     el.addEventListener(SCROLL_TO_ELEMENT_EVENT, release)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
@@ -785,6 +791,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
       el.removeEventListener('touchstart', onTouchStart); el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('pointerdown', down); el.removeEventListener('keydown', onKey)
       el.removeEventListener('focusin', focusIn); el.removeEventListener('focusout', focusOut)
+      document.removeEventListener('focusin', focusElsewhere)
       hold.pointer = hold.focus = false
       el.removeEventListener(SCROLL_TO_ELEMENT_EVENT, release)
       window.removeEventListener('pointerup', up)
@@ -1366,8 +1373,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
                     <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(f.review ? 'chat.retryReview' : f.uncertain ? 'chat.retryUnknown' : `chat.failed.${f.reason}`)}</span>
                     {f.reason === 'quota' && <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().openSettings('forsion')}>{t('chat.failed.credits')}</button>}
                     <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().discardFailed(activeId!, f.id)}>{t('chat.failed.discard')}</button>
-                    {(f.review || f.uncertain) && <button type="button" className="t2-failed-btn" onClick={() => {
-                      appendReviewDraft(activeId!, f.text)
+                    {(f.review || f.uncertain) && userWordsOf(f.text) && <button type="button" className="t2-failed-btn" onClick={() => {
+                      appendReviewDraft(activeId!, userWordsOf(f.text))
                       setDraftField(activeId!, 'attachments', old => [...old, ...f.attachments])
                       if (f.workspaceFiles?.length) setDraftField(activeId!, 'wsFiles', old => [...old, ...f.workspaceFiles!])
                       useApp.getState().discardFailed(activeId!, f.id)

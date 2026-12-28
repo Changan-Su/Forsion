@@ -130,7 +130,7 @@ describe('样例运行器', () => {
     expect(await r.run({ ...req, version: '0.1.0' })).toMatchObject({ result: 'unrunnable', reason: 'error', detail: expect.stringMatching(/not the version/) })
     expect(await r.run({ ...req, id: 'someone-else' })).toMatchObject({ result: 'unrunnable', reason: 'error' })
     const outside = join(tmp(), 'x'); cpSync(join(home, 'plugins', 'flashcards-next'), outside, { recursive: true })
-    symlinkSync(outside, join(home, 'plugins', 'linked-addon'))
+    symlinkSync(outside, join(home, 'plugins', 'linked-addon'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(await r.run({ ...req, folder: 'linked-addon' })).toMatchObject({ result: 'unrunnable', reason: 'error', detail: expect.stringMatching(/link/) })
     expect(fake.log).toEqual([])
   })
@@ -221,7 +221,7 @@ describe('样例运行器', () => {
     let from = ''
     const fake = fakeSandbox(home)
     await runner(home, fake, { copy: async (src, to) => { from = src.dir; await copy(src, to) } }).r.run(req)
-    expect(from).toBe(join(realpathSync(join(home, 'plugins')), 'flashcards-next'))
+    expect(from).toBe(join(realpathSync.native(join(home, 'plugins')), 'flashcards-next'))
     expect(JSON.parse(readFileSync(join(from, 'manifest.json'), 'utf8')).id).toBe('flashcards-next')
   })
 

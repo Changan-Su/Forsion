@@ -639,6 +639,11 @@ const api = {
     ipcRenderer.sendSync('fs:writeFileSync', filePath, content, expectedMtimeMs, createNew),
   /** Count of open workspace .md tabs plus drawing and database stores with work to save or collect. */
   reportOpenEditors: (count: number): void => ipcRenderer.send('wsfile:open-editors', count),
+  onNoteDraftMoved: (cb: (event: { root: string; from: string; to: string }) => void): (() => void) => {
+    const moved = (_: Electron.IpcRendererEvent, event: { root: string; from: string; to: string }): void => cb(event)
+    ipcRenderer.on('window:noteDraftMoved', moved)
+    return () => { ipcRenderer.removeListener('window:noteDraftMoved', moved) }
+  },
   /** Save workspace tabs and pending store changes on quit. The host waits up to a timeout for
    *  attempts to finish, including failed writes. */
   onQuitSave: (cb: () => Promise<void>): (() => void) => {
@@ -961,6 +966,8 @@ const api = {
     return () => ipcRenderer.removeListener('asr:localProgress', listener)
   },
   // ── 多窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ──
+  canClaimDraftWindow: (owner: { kind: 'detached' | 'mini' | 'floating'; id: string } | { kind: 'legacy'; at: number }): boolean =>
+    ipcRenderer.sendSync('window:canClaimDraft', owner) === true,
   detachedReady: (id: string): Promise<Array<{ type: string; params?: Record<string, unknown> }>> =>
     ipcRenderer.invoke('window:detachedReady', id),
   openDetached: (views: Array<{ type: string; params?: Record<string, unknown> }>, at?: { screenX: number; screenY: number }, opts?: { space?: string }): Promise<{ id: string }> =>

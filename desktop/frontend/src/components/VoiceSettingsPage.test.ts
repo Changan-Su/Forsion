@@ -72,6 +72,33 @@ afterEach(async () => {
 })
 
 describe('语音页(设置卡片)', () => {
+  it('shows the mode only on enabled desktop calls and saves only the chosen mode', async () => {
+    const { setConfig } = installTangu()
+    const mode = () => el.querySelector<HTMLSelectElement>('[data-setting-anchor="voice-call-mode"] select')
+    const on = { realtimeModelId: 'configured' }
+    await render(on)
+    expect(mode()).toBeNull()
+    Object.assign(w.tangu!, { openMini: vi.fn() })
+    await render({ realtimeModelId: '', voiceCallMode: 'chat' })
+    expect(mode()).toBeNull()
+    await render({ ...on, voiceCallMode: null })
+    expect(mode()?.disabled).toBe(true)
+    expect(mode()?.value).toBe('')
+    await render(on)
+    expect(mode()?.value).toBe('realtime')
+    expect(setConfig).not.toHaveBeenCalled()
+    await act(async () => {
+      mode()!.value = 'chat'
+      mode()!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(setConfig).toHaveBeenCalledExactlyOnceWith({ voiceCallMode: 'chat' })
+    await render({ ...on, voiceCallMode: 'chat' })
+    expect(mode()?.value).toBe('chat')
+    Object.assign(w.tangu!, { mobile: true })
+    await render(on)
+    expect(mode()).toBeNull()
+  })
+
   it('三张卡,每行都声明窄屏排法;没选朗读模型时音色照样能看,「去选模型」/「添加连接」交给 onOpen', async () => {
     installTangu()
     const p = await render({ mode: 'external', backendUrl: 'http://127.0.0.1:1' })

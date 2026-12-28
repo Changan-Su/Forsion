@@ -1,4 +1,4 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
+param([ValidateSet('drag','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
   [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
@@ -88,11 +88,20 @@ public static class MiniNativeInput {
     if(GetForegroundWindow()!=h) throw new Exception("Owned main window did not receive foreground");
   }
   public sealed class Frame {
-    public string phase;
+    public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
+    public long hitOwnerReadNs;
+    public GeometryRead beforeCapture,afterCapture;
+    public long coverCenterReadNs,coverCenterHit;
+    public int coverCenterX,coverCenterY;
   }
+  public sealed class GeometryRead {
+    public long clientReadNs,originReadNs,regionReadNs,windowReadNs;
+    public int regionKind,regionLeft,regionTop,regionRight,regionBottom,windowLeft,windowTop,windowRight,windowBottom;
+  }
+  static long TimestampNs() { return (long)(Stopwatch.GetTimestamp() * (1000000000.0 / Stopwatch.Frequency)); }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
   static int LightInset(Bitmap bitmap,int x,int y,int dx,int dy) {
     for(int i=0;i<24;i++) if(Light(bitmap.GetPixel(x+i*dx,y+i*dy))) return i;
@@ -122,12 +131,21 @@ public static class MiniNativeInput {
     }
     return count;
   }
-  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion) {
+  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion,GeometryRead trace) {
     var clientBounds=new Rectangle(origin.x,origin.y,client.r,client.b);
     if(!useRegion) return clientBounds;
     Rect region,windowRect;
-    if(GetWindowRgnBox(window,out region)<2) return clientBounds;
+    var regionKind=GetWindowRgnBox(window,out region);
+    if(trace!=null) {
+      trace.regionReadNs=TimestampNs(); trace.regionKind=regionKind;
+      trace.regionLeft=region.l; trace.regionTop=region.t; trace.regionRight=region.r; trace.regionBottom=region.b;
+    }
+    if(regionKind<2) return clientBounds;
     if(!GetWindowRect(window,out windowRect)) throw new Exception("Cannot measure the owned Mini input region");
+    if(trace!=null) {
+      trace.windowReadNs=TimestampNs();
+      trace.windowLeft=windowRect.l; trace.windowTop=windowRect.t; trace.windowRight=windowRect.r; trace.windowBottom=windowRect.b;
+    }
     var crop=new Rectangle(windowRect.l+region.l,windowRect.t+region.t,region.r-region.l,region.b-region.t);
     // Position, client rect and region are separate Win32 reads. A handoff can
     // interleave with them; mark that sample unstable instead of mixing them.
@@ -139,43 +157,64 @@ public static class MiniNativeInput {
     }
     return IntPtr.Zero;
   }
-  static bool CoversCard(IntPtr cover,Rectangle card) {
-    if(cover==IntPtr.Zero) return false;
+  static Rectangle CoverBounds(IntPtr cover) {
+    if(cover==IntPtr.Zero) return Rectangle.Empty;
     Rect size; Point position=new Point();
-    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return false;
-    return Math.Abs(position.x-card.X)<=2&&Math.Abs(position.y-card.Y)<=2&&
-      Math.Abs(position.x+size.r-card.Right)<=2&&Math.Abs(position.y+size.b-card.Bottom)<=2;
+    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return Rectangle.Empty;
+    return new Rectangle(position.x,position.y,size.r,size.b);
   }
   static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
-    if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    var beforeCapture=verifyHandoff?new GeometryRead():null;
+    if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    if(beforeCapture!=null) beforeCapture.clientReadNs=TimestampNs();
+    if(!GetCursorPos(out pointer)) throw new Exception("Cannot sample the pointer");
     var origin=Resolve(window,0,0);
-    var card=VisibleBounds(hwnd,origin,client,useRegion);
-    var validGeometry=!card.IsEmpty;
-    if(!validGeometry) card=new Rectangle(origin.x,origin.y,client.r,client.b);
+    if(beforeCapture!=null) beforeCapture.originReadNs=TimestampNs();
+    var nativeCard=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
+    var validGeometry=!nativeCard.IsEmpty;
+    if(!validGeometry) nativeCard=new Rectangle(origin.x,origin.y,client.r,client.b);
     var coverBefore=verifyHandoff?VisibleOwnedCoverAbove(hwnd):IntPtr.Zero;
-    bool coverBeforeMatches=CoversCard(coverBefore,card);
+    var coverRect=CoverBounds(coverBefore);
+    var card=coverRect.IsEmpty?nativeCard:coverRect;
     var frame=new Frame{phase=phase,timeMs=time,x=card.X,y=card.Y,width=card.Width,height=card.Height,
-      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y};
+      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y,beforeCapture=beforeCapture};
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
-    var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
+    // The cover shows the complete card even when the owner uses a smaller
+    // region. Inspect the owner's extent too, since a stray frame can escape it.
+    var clip=Rectangle.Intersect(Rectangle.Inflate(Rectangle.Union(card,nativeCard),6,6),backdrop);
     var bitmap=new Bitmap(clip.Width,clip.Height);
     try {
       using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
+      var afterCapture=verifyHandoff?new GeometryRead():null;
       Rect next; var nextOrigin=Resolve(window,0,0);
+      if(afterCapture!=null) afterCapture.originReadNs=TimestampNs();
       var haveNext=GetClientRect(hwnd,out next);
+      if(afterCapture!=null) afterCapture.clientReadNs=TimestampNs();
+      var nextCard=haveNext?VisibleBounds(hwnd,nextOrigin,next,useRegion,afterCapture):Rectangle.Empty;
+      frame.afterCapture=afterCapture;
       frame.nextClientWidth=next.r; frame.nextClientHeight=next.b;
       frame.stableGeometry=validGeometry&&haveNext&&next.r==client.r&&next.b==client.b&&
         nextOrigin.x==origin.x&&nextOrigin.y==origin.y&&
-        VisibleBounds(hwnd,nextOrigin,next,useRegion)==card;
+        nextCard==nativeCard;
       if(verifyHandoff) {
         var coverAfter=VisibleOwnedCoverAbove(hwnd);
         frame.coverHwnd=coverAfter.ToInt64();
-        frame.coverMatchesCard=validGeometry&&coverBefore==coverAfter&&coverBeforeMatches&&CoversCard(coverAfter,card);
+        var expandedCover=Rectangle.Inflate(coverRect,2,2);
+        frame.coverMatchesCard=validGeometry&&!coverRect.IsEmpty&&coverBefore==coverAfter&&CoverBounds(coverAfter)==coverRect&&
+          expandedCover.Contains(nativeCard)&&expandedCover.Contains(nextCard)&&!nextCard.IsEmpty;
         frame.stableGeometry=frame.stableGeometry&&coverBefore==coverAfter;
         frame.foreground=GetForegroundWindow().ToInt64();
         var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
         frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        frame.hitOwnerReadNs=TimestampNs();
+        Rect coverSize; var coverOrigin=new Point();
+        if(coverAfter!=IntPtr.Zero&&GetClientRect(coverAfter,out coverSize)&&ClientToScreen(coverAfter,ref coverOrigin)) {
+          coverOrigin.x+=coverSize.r/2; coverOrigin.y+=coverSize.b/2;
+          frame.coverCenterX=coverOrigin.x; frame.coverCenterY=coverOrigin.y;
+          frame.coverCenterHit=GetAncestor(WindowFromPoint(coverOrigin),2).ToInt64();
+          frame.coverCenterReadNs=TimestampNs();
+        }
       }
       card.Offset(-clip.X,-clip.Y);
       frame.clearBackdrop=true;
@@ -238,6 +277,7 @@ public static class MiniNativeInput {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
           var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
+          sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
           images.Add(image);
@@ -273,12 +313,12 @@ public static class MiniNativeInput {
       RequireMiniAtPointer(window);
       Send(2);
       try {
-        Thread.Sleep(quickResize?30:150);
+        Thread.Sleep(quickResize?5:150);
         if(recorder!=null) recorder.phase="drag";
         int steps=quickResize?5:recorder==null?24:40;
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
-          Thread.Sleep(quickResize?15:25);
+          Thread.Sleep(quickResize?12:25);
           // Keep the fast native moves and give the independent recorder
           // time at several distinct intermediate rects before the next burst.
           if(recorder!=null && !quickResize && i<steps && i%4==0) Thread.Sleep(220);
@@ -303,6 +343,10 @@ public static class MiniNativeInput {
     var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(hoverMs);
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
   }
+  public static void Hover(long window,int x,int y) {
+    var point=Resolve(window,x,y);
+    Move(point.x,point.y);
+  }
   public static bool IsForeground(long window) {return GetForegroundWindow()==new IntPtr(window);}
 }
 '@
@@ -324,6 +368,7 @@ if ($Action -eq 'drag') {
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
+if ($Action -eq 'hover') { [MiniNativeInput]::Hover([long]::Parse($Window),$X,$Y) }
 if ($Action -eq 'foreground') { [MiniNativeInput]::IsForeground([long]::Parse($Window)) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))

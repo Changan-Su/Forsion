@@ -118,7 +118,8 @@ export class VaultManager {
     return { pageRel, base }
   }
 
-  async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
+  /** 解析结果要用作表的写回地址时，只有确认缺失才可继续找同名文件。 */
+  async resolveAttachment(pagePath: string, ref: string, opts?: { strict?: boolean }): Promise<string | null> {
     const root = this.requireRoot()
     // 独立视图和重读把已解析的路径传两遍:这是文件身份,不是引用(桌面 vaultManager 同款)。按原文只认这一个文件,
     // 不去试页相对或全库同名 —— 那会把另一份文件的路径当成写回地址。
@@ -135,19 +136,16 @@ export class VaultManager {
       const pageDirAbs = path.resolve(root, path.dirname(pagePath))
       abs = path.resolve(pageDirAbs, safeDecode(r))
       // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):笔记里也会写完整 vault 相对路径。
-      try {
-        await fs.access(abs)
-      } catch {
+      const exists = async (candidate: string): Promise<boolean> => {
+        if (opts?.strict) return (await this.statEntry(candidate)) !== null
+        try { await fs.access(candidate); return true } catch { return false }
+      }
+      if (!await exists(abs)) {
         const rootAbs = path.resolve(root, safeDecode(r))
-        try {
-          await fs.access(rootAbs)
-          abs = rootAbs
-        } catch {
-          /* 两处都不存在:保留页相对语义,由调用方按 missing 处理 */
-        }
+        if (await exists(rootAbs)) abs = rootAbs
       }
     } else {
-      const found = await this.findByBasename(root, r)
+      const found = await this.findByBasename(root, r, opts?.strict)
       if (!found) return null
       abs = found
     }
@@ -166,11 +164,15 @@ export class VaultManager {
     return `${stem}-${Date.now().toString(36)}${ext}`
   }
 
-  private async findByBasename(root: string, basename: string): Promise<string | null> {
+  private async findByBasename(root: string, basename: string, strict = false): Promise<string | null> {
     const target = basename.toLowerCase()
     const walk = async (dir: string): Promise<string | null> => {
       let entries: Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return null }
+      try { entries = await fs.readdir(dir, { withFileTypes: true }) }
+      catch (err) {
+        if (strict) throw err
+        return null
+      }
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         const abs = path.join(dir, e.name)
