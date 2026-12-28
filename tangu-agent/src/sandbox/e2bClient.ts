@@ -265,7 +265,8 @@ function toInfo(row: any): E2bSandboxInfo {
 export class E2bSandbox {
   private readonly base: string;
 
-  constructor(private readonly connection: E2bConnection, readonly id: string, domain: string, private readonly accessToken?: string) {
+  /** `trafficToken` opens a sandbox whose ports are closed to the public; it goes with every request to it. */
+  constructor(private readonly connection: E2bConnection, readonly id: string, domain: string, private readonly accessToken?: string, private readonly trafficToken?: string) {
     this.base = (connection.sandboxUrl || `https://${this.hostFor(ENVD_PORT, domain)}`).replace(/\/+$/, '');
   }
 
@@ -276,10 +277,11 @@ export class E2bSandbox {
     return {
       'E2b-Sandbox-Id': this.id, 'E2b-Sandbox-Port': String(ENVD_PORT),
       ...(this.accessToken ? { 'X-Access-Token': this.accessToken } : {}),
+      ...(this.trafficToken ? { 'e2b-traffic-access-token': this.trafficToken } : {}),
       Authorization: `Basic ${Buffer.from(`${user}:`).toString('base64')}`,
     };
   }
-  private get secrets(): Array<string | undefined> { return [this.accessToken, this.connection.apiKey]; }
+  private get secrets(): Array<string | undefined> { return [this.accessToken, this.trafficToken, this.connection.apiKey]; }
 
   /** Runs a shell command to completion. Aborting drops the connection only; the process keeps running in the sandbox. */
   async run(command: string, opts: { user?: string; cwd?: string; timeoutMs: number; maxOutputBytes?: number; signal?: AbortSignal }): Promise<E2bCommandResult> {

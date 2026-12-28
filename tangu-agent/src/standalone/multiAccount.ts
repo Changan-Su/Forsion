@@ -50,6 +50,9 @@ import { LlmError } from '../core/types.js';
 import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket, withMemberGrant } from './modelTickets.js';
 import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './accountBackup.js';
 import { announceReady } from './readyLine.js';
+import { hostFromEnv, type AccountSandboxHost } from '../accountSandbox/host.js';
+import { createAccountSandboxes } from '../accountSandbox/sandboxes.js';
+import { registerAccountSandboxRoutes } from '../accountSandbox/routes.js';
 
 export interface MultiAccountAppOptions {
   localToken: string;            // 宿主口令
@@ -59,6 +62,8 @@ export interface MultiAccountAppOptions {
   /** 宿主专用的第二枚口令(TANGU_HOST_CONTROL_TOKEN):开了就有 /_host/*(按账号备份 / 恢复 / 清本机,standalone/accountBackup.ts),
    *  并且引擎不再自己给没见过的账号开户 —— 由宿主先 admit 或恢复。缺省没有,行为照旧。 */
   hostControlToken?: string;
+  /** 宿主能给名单里的账号开远程沙箱(src/accountSandbox/)。没有 = 不装配,接口和工具都和没有这个功能时一样。 */
+  accountSandbox?: AccountSandboxHost | null;
 }
 
 import { ROUTE_ALLOWLIST, type Clamp, type Own, type RouteRule } from '../contracts/accountRoutes.js';
@@ -273,6 +278,8 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     { method: 'DELETE', path: '/agent/inbox/:id', why: 'soft delete own message' },
   ]));
   const allowRouter = express.Router();
+  const sandboxes = opts.accountSandbox ? createAccountSandboxes({ host: opts.accountSandbox }) : null;
+  if (sandboxes) registerAccountSandboxRoutes(allowRouter, sandboxes, NOT_AVAILABLE);
   registerAccountAutomation(allowRouter, storageGuard(true));
   for (const { rule, handlers } of allowed) {
     (allowRouter as any)[rule.method.toLowerCase()](rule.path, ownershipGuard(mh, rule.own), cwdClamp(rule.clamp), storageGuard(rule.quota), ...handlers);
@@ -338,6 +345,11 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     return allowedLayers.some((l) => l.route?.methods?.[method] === true && l.match(req.path));
   };
   app.use((req, res, next) => { if (listed(req)) return next(); res.status(403).json(NOT_AVAILABLE); });
+  // 没有沙箱的账号问沙箱:在开户之前就回和没有这条路由时一样的 403
+  if (sandboxes) app.use('/agent/account-sandbox', (req, res, next) => {
+    sandboxes.enrolled((req as any).accountId).then((yes) => { if (yes) next(); else res.status(403).json(NOT_AVAILABLE); },
+      () => res.status(503).json({ code: 'SANDBOX_UNKNOWN', detail: 'The state of the sandbox could not be checked' }));
+  });
   // ②b 宿主口令开着时:做副本那几秒排队;冷账号 / 没 admit 的账号 409、恢复 / 清本机进行中 503(都在计数和开户之前)
   if (hostBackup) app.use(hostBackup.visitorGate);
   // ②c 在途请求(含 SSE 长连接)计数:淘汰不关正被用着的账号库;做副本等写请求走完、清本机等全部走完
@@ -395,6 +407,7 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     dispose: async () => {
       clearInterval(evictTimer);
       hostBackup?.dispose();
+      sandboxes?.dispose();
       try { mod.dispose(); } catch { /* ignore */ }
       mh.close();
       setMultiAccountBundleDirs(null);
@@ -425,11 +438,13 @@ export async function startMultiAccountServer(opts: {
 }): Promise<void> {
   const { cfg } = opts;
   opts.onPhase?.('multi-account');
+  const accountSandbox = hostFromEnv(); // 取走就从环境里删掉,插件脚本等子进程继承不到
   const { app, dispose } = await createMultiAccountApp({
     localToken: cfg.localToken!,
     brain: opts.brain,
     defaultModelId: cfg.defaultModelId || undefined,
     hostControlToken: process.env[HOST_CONTROL_ENV] || undefined,
+    accountSandbox,
   });
   opts.onPhase?.('listen');
   const server = app.listen(cfg.port, cfg.host, () => {

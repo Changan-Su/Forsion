@@ -26,6 +26,8 @@ export interface LocalEngineOptions {
   /** Multi-account only: a second, host-only credential (TANGU_HOST_CONTROL_TOKEN) for per-account backup operations.
    *  It is never the credential visitors' requests carry. */
   hostControl?: boolean
+  /** Multi-account only: where the engine asks for the remote sandboxes some accounts have, and the token for it. */
+  accountSandbox?: { url: string; token: string }
 }
 
 export interface LocalEngine {
@@ -104,6 +106,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       ...(options.cloudUrl ? { TANGU_CLOUD_URL: options.cloudUrl } : {}),
       ...(options.scriptIsolation === 'required' ? { TANGU_SCRIPT_ISOLATION: 'required' } : {}),
       ...(controlToken ? { TANGU_HOST_CONTROL_TOKEN: controlToken } : {}),
+      ...(options.accountSandbox ? { TANGU_ACCOUNT_SANDBOX_URL: options.accountSandbox.url, TANGU_ACCOUNT_SANDBOX_TOKEN: options.accountSandbox.token } : {}),
     } : {
       TANGU_HOME: join(dataDir, 'tangu'), TANGU_LOCAL_TOKEN: token, TANGU_REMOTE_MARK_SECRET: remoteMark,
       TANGU_DATABASE_URL: '', TANGU_DATA_DIR: join(dataDir, 'tangu/state.db'),
