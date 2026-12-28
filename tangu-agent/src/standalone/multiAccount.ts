@@ -42,7 +42,7 @@ import { deps } from '../seams/runtime.js';
 import { MULTI_ACCOUNT_TOOL_ALLOWLIST } from '../tools/multiAccountTools.js';
 import { createProfileStore } from '../profiles/profileStore.js';
 import { remoteLockGuard } from './remoteLockGuard.js';
-import { accountHasRuns, drainRunsForExit, recoverAccountRuns } from '../services/agentLoop.js';
+import { abortAccountRuns, accountHasRuns, drainRunsForExit, recoverAccountRuns } from '../services/agentLoop.js';
 import { clearAccountScratch } from '../services/pluginScripts.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
 import type { StandaloneConfig } from './config.js';
@@ -52,6 +52,7 @@ import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './acc
 import { announceReady } from './readyLine.js';
 import { hostFromEnv, type AccountSandboxHost } from '../accountSandbox/host.js';
 import { createAccountSandboxes } from '../accountSandbox/sandboxes.js';
+import { SANDBOX_ONLY_TOOLS } from '../accountSandbox/tools.js';
 import { registerAccountSandboxRoutes } from '../accountSandbox/routes.js';
 
 export interface MultiAccountAppOptions {
@@ -111,8 +112,8 @@ function multiAccountBrain(b: CloudBrainServices): CloudBrainServices {
   };
 }
 
-function multiAccountProfile(defaultModelId?: string): AppProfile {
-  const base = createTanguProfile({ sandboxMode: 'none', defaultModelId, toolBuiltins: [...MULTI_ACCOUNT_TOOL_ALLOWLIST] });
+function multiAccountProfile(defaultModelId?: string, extraTools: Iterable<string> = []): AppProfile {
+  const base = createTanguProfile({ sandboxMode: 'none', defaultModelId, toolBuiltins: [...MULTI_ACCOUNT_TOOL_ALLOWLIST, ...extraTools] });
   // 群聊不开:协调 run 拿着这个账号的名额等成员 run,成员 run 又排在同一个账号的名额后面(services/runAdmission.ts)→ 等到超时
   return { ...base, capabilities: { ...base.capabilities, groupChat: false }, features: { ...base.features, sandbox: false, webSearch: false, historian: false, customTools: false } };
 }
@@ -256,7 +257,8 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
 
   setSessionClaimer((sessionId) => mh.claimSession(sessionId)); // enqueueRun 入队前核会话归属(core/accountScope.ts)
 
-  const maProfile = multiAccountProfile(opts.defaultModelId);
+  // The extra names only count for an account whose sandbox answers (tools/multiAccountTools.ts).
+  const maProfile = multiAccountProfile(opts.defaultModelId, opts.accountSandbox ? SANDBOX_ONLY_TOOLS : []);
   const mod = createTanguModule({
     host: mh.host,
     brain: multiAccountBrain(opts.brain),
@@ -278,7 +280,7 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     { method: 'DELETE', path: '/agent/inbox/:id', why: 'soft delete own message' },
   ]));
   const allowRouter = express.Router();
-  const sandboxes = opts.accountSandbox ? createAccountSandboxes({ host: opts.accountSandbox }) : null;
+  const sandboxes = opts.accountSandbox ? createAccountSandboxes({ host: opts.accountSandbox, onLimit: (account) => abortAccountRuns(account, 'sandbox_time_limit') }) : null;
   if (sandboxes) registerAccountSandboxRoutes(allowRouter, sandboxes, NOT_AVAILABLE);
   registerAccountAutomation(allowRouter, storageGuard(true));
   for (const { rule, handlers } of allowed) {

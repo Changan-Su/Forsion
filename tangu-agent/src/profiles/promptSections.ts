@@ -11,6 +11,8 @@ type ScopedPrompt = PromptSectionCtx & { promptTools?: GuidanceTools };
 import type { Preset } from '../core/presetTable.js';
 import { amadeusPromptSection, amadeusCloudPromptSection, amadeusOnlinePromptSection, amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { machineEnvironmentLines, machineFacts } from '../tools/hostEnvironment.js';
+import { sandboxAccess } from '../accountSandbox/gate.js';
+import { sandboxSection } from '../accountSandbox/prompt.js';
 
 /** 工具失败恢复指引(Harness-Bench:工具错误后恢复不了占失败 24.6%,仅次于输出契约)。
  *  ⚠️ 引擎级契约:由 agentLoop 直接注入,**不进** guidance 数组——per-app promptGuidance
@@ -205,6 +207,8 @@ export function memoryLogGuidance(o: MemoryGuidanceOpts = {}): string {
 /** host 模式(本地直连):真实文件系统 + shell 的执行环境说明。
  *  coding 预设下浏览器引导行退场(browser_* 已转 deferred,提示词与工具面必须一致);默认文本逐字节不动。 */
 export function hostEnvSection(cwd?: string, extraRoots?: string[], opts?: { coding?: boolean; machine?: string; tools?: GuidanceTools; amadeusVault?: PromptSectionCtx['amadeusVault'] }): string {
+  const box = sandboxAccess();
+  if (box) return sandboxSection(cwd ?? '/work', box);
   // 额外工作文件夹:用户在「工作范围」里显式加的,已并入可写根(fsPolicy.writableRoots)。
   // 只报路径不预拉清单——列内容会把系统块吹大,让模型自己 list_dir 更省。
   const extra = (extraRoots || []).filter((r) => r && r !== cwd)

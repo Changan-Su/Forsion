@@ -7,6 +7,7 @@
  * AppProfile.toolLoadout.providers 注入(resolve 时排在内置之后,不受 builtins 白名单约束)。
  */
 import { multiAccountToolAllowed } from './multiAccountTools.js';
+import { accountSandboxGate, sandboxWhere } from '../accountSandbox/gate.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
 import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
@@ -73,6 +74,9 @@ export interface ToolDef extends ToolImpl {
   /** 客户端能力(如 'phone.intents'):本工具靠发起端原生层执行(ctx.requestClientAction)。声明了就过
    *  clientCapabilityAllowed 中央闸(default-deny),且工具名必须以 `<ns>_` 开头。契约 tangu-agent/docs/phone-control.md §2。 */
   clientCapability?: string;
+  /** Works in the account's own sandbox instead of on this machine (accountSandbox/tools.ts): the write lock and the
+   *  checkpoints of this machine are not for it. */
+  elsewhere?: boolean;
 }
 
 /** 一组工具的提供者:内置工具按域拆若干 provider,app 自带工具经 AppProfile.toolLoadout.providers 注入。 */
@@ -548,6 +552,9 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     const ownerPlugin = provider.ownerPlugin;
     // 多账号模式(tools/multiAccountTools.ts):工具名白名单,缺省拒绝 —— 放在一切闸之前,defs / 目录 / load_tools / 执行四处同时生效。
     if (!multiAccountToolAllowed(t.name, t.mode)) return;
+    // An account whose files are in its own sandbox gets the version of the tool that works there.
+    const where = sandboxWhere();
+    if (where.kind !== 'local' && isBuiltin && !fromPlugin) t = accountSandboxGate()?.tool(t, where) ?? t;
     // 分身闸(11-09)和子代理硬闸一样放在**最前**:内置只给白名单,插件只给注册这个通道的那个插件的,一处拒 = 四处都没有。
     if (standIn && standInToolDenied(standIn, t.name, { isBuiltin, fromPlugin, ownerPlugin })) return;
     // 子代理硬闸放在**最前**:defs / 目录 / load_tools 的可解锁集 / executeTool 的按名解析
