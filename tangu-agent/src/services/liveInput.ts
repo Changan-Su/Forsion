@@ -1,5 +1,19 @@
 import { maskSpans } from '../llm/outboundMask.js';
 
+// Only extract an app from a direct command with an explicit app boundary.
+// The window planner needs the entire utterance, including every restriction.
+export function spokenAppRequest(first: unknown) {
+  if (typeof first !== 'string' || first.length > 4000 || /[\r\n<>?？]/.test(first)) return;
+  const text = first.trim().replace(/^(?:please\s+|请(?:帮我)?|帮我)\s*/i, '');
+  if (/\b(?:if|unless|or|instead|without|not|never|stop|cancel|don['’]t|should|would|could|can)\b|如果|或者|还是|不要|不许|别|先不|取消|停止|吗|能否|如何|怎么|改成/i.test(text)) return;
+  const app = /^在\s*([a-z][\w-]{1,47})\s*(?:里|中)\s*(?:给.{1,60}?发|发送|打开|播放|搜索|查找|点击|切换到)\S*/i.exec(text)?.[1]
+    ?? /^打开\s*([a-z][\w-]{1,47})\s*的[^，。,.]+[，,]\s*(?:播放|点击|选择|搜索|切换到).+/i.exec(text)?.[1]
+    ?? /^in\s+([a-z][\w-]{1,47}),\s*(?:send|message|tell|play|open|search|find|click|select)\s+\S/i.exec(text)?.[1]
+    ?? /^open\s+([a-z][\w-]{1,47})\s+and\s+(?:play|click|select|search|find)\s+\S/i.exec(text)?.[1];
+  if (!app || /^(?:it|this|that|here|there|the|my|your)$/i.test(app) || maskSpans(first).length) return;
+  return { app, first };
+}
+
 interface Input { text: string; final: boolean; seq: number }
 export interface LiveInput {
   /** The user speaks and hears the replies. False: they type. */

@@ -400,6 +400,8 @@ export interface ToolCapabilities {
   hostModel?: boolean;
   /** Receive text and publish short replies during execution. */
   liveInput?: boolean;
+  /** Accept an explicit spoken app request as the first live_session call. Normal approval still applies. */
+  directVoice?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 结果不落库:本轮模型拿到全文(tool 消息),而 chat_messages.tool_results / agent_steps.tool_results /

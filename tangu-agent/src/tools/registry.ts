@@ -313,6 +313,7 @@ interface ToolBinding {
   /** 自动化授权只认与执行函数同一次解析得到的声明。 */
   automation?: { provider: ToolProvider; capabilities?: ToolDef['capabilities'] };
   guarded: boolean;
+  directVoice?: boolean;
 }
 export interface ToolStep {
   definitions: Tool[];
@@ -332,7 +333,8 @@ const bindingSignature = (definition: Tool, tool?: ToolDef) =>
 export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, ToolBinding>): Tool[] {
   const hasSkills = !!(ctx.enabledSkillIds && ctx.enabledSkillIds.length);
   const sources = bindings && new Map<string, ToolProvider>();
-  const tools = resolveTools(currentProfile(ctx), ctx, undefined, undefined, sources);
+  const owners = bindings && new Map<string, ToolPluginOwner>();
+  const tools = resolveTools(currentProfile(ctx), ctx, undefined, owners, sources);
   // deferred 按需装载(P0-2,借 pi deferred-tools):defer 标记的工具默认不进 defs(系统提示只留
   // 目录一行),load_tools 解锁后**追加在内置 defs 末尾**——immediate 前缀字节不动,缓存只在解锁
   // 那一刻断一次。系统驱动的 run(Muse/自动化)全量可见不吃这套;无 unlockTools 回调的调用方
@@ -408,7 +410,12 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     const source = provider ?? ctx.customTools?.get(name) ?? ctx.mcpTools?.get(name);
     if (!source) continue;
     const caps = mergeCapabilities(name, tool);
+    const owner = owners?.get(name);
+    const directVoice = name === 'live_session' && owner?.registered && !owner.addon && owner.ownerPlugin === 'computer-use'
+      && tool?.mode === 'host' && isComputerUseTool(tool) && caps.directVoice === true && caps.liveInput === true
+      && caps.hostModel === true && caps.approval === 'command' && caps.sideEffect === 'system' && caps.parallel === false;
     bindings.set(name, {
+      ...(directVoice && { directVoice }),
       source, signature: bindingSignature(definition, tool), execute: tool?.execute,
       ...(ctx.automationOrigin && provider && { automation: { provider, capabilities: tool?.capabilities } }),
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),

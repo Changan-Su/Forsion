@@ -185,7 +185,7 @@ import { runTagContext, textForThisDevice } from './deviceTagContext.js';
 import { buildProjectMemoryLayers, resolveProjectMemory } from './projectMemory.js';
 import { computerHistoryDigest, computerHistoryRecallHide } from './computerHistory.js';
 import { hasWorkspaceUploads, takeWorkspaceUploads, withUploadRefs } from './workspaceUploads.js';
-import { LiveInputRun } from './liveInput.js';
+import { LiveInputRun, spokenAppRequest } from './liveInput.js';
 import { sessionRemoteTainted } from './remoteTaint.js';
 import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remoteTainted),会话级污点判据据此跨重启认得(P1 · M1A)
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
@@ -5205,6 +5205,92 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
     };
+    // Spoken and model-selected calls share the turn binding, approval, receipts and history.
+    const runToolBatch = async (iteration: number, res: Parameters<typeof stepLlmResponse>[0] & { reasoning?: string },
+      calls: ToolCall[], protocol?: string) => {
+      // 中间迭代的 preamble 正文累积进终稿(工具标记样式的杂文除外,那是待纠正的假工具调用)。
+      if (res.content && !looksLikeToolCallText(res.content)) appendFinal(res.content);
+      glueJoint = null; // 续写那一发直接去调工具了:工具卡已经隔开,后面的正文照常另起一段
+
+      workingMessages.push(assistantTurnOf(res, res.content || '', calls));
+      // Preserve native provider items and compact model history. All approval, UI and execution
+      // paths use the same exact diff, never a request to regenerate it after the user has approved.
+      const executionCalls = execMode === 'host' ? calls.map(call =>
+        columns.expand(call, p => resolvePath(toolCtx, p), columnErrors)) : calls;
+      persistToolCallsAtCurrentOffset(executionCalls);
+      usedTools = true; // 到达本行说明这一轮在调工具并继续循环;若后续顶到 lastIter 即为真·循环耗尽
+      // 意图先落盘(E2):这批调用执行之前先把这一段(含每个调用的 pending 记录)写进库。
+      if (progressOn) {
+        for (const call of calls) {
+          callProgress.set(call.id, { state: 'pending', sideEffect: String(getToolCapabilities(call.function.name, toolCtx).sideEffect || 'unknown') });
+        }
+        await requestProgress();
+      }
+
+      const { toolResults, visible } = await executeToolCallsInOrder(executionCalls);
+      ac.signal.throwIfAborted();
+      if (toolResults.some(r => r.name === 'todo_write' && r.isError === false && !r.parked)) auditCurrentTodos = true;
+      // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
+      // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
+      untrustedImageTail = pendingToolImages.some(img => !!img.untrusted);
+      if (pendingToolImages.length) {
+        const imgs = pendingToolImages.splice(0);
+        // 中止后不再为转写等模型目录或解析请求,它们没有 run signal。
+        const noImagesReason = ac.signal.aborted ? '' : await whyNoImages(callModelId, appId, agentConfig.visionMode as string | undefined);
+        const needDescribe = !!noImagesReason;
+        // 插件模型的 true 来自已解析模型的显式声明。托管目录的 true 也用于缺省值，不能确认视觉能力。
+        const allowTrustedImageFallback = noImagesReason === 'always-transcribe'
+          && callModelId.startsWith(PLUGIN_MODEL_PREFIX) && model.supportsVision === true;
+        const firstToolImageTurn = workingMessages.length;
+        let transcribed = false;
+        workingMessages.push(...await toolImageMessages(imgs, needDescribe
+          ? async (batch) => { const text = await describeWithStatus(batch, resolveVisionModelId(toolCtx.visionModelId, appId), iteration); transcribed = true; return text; }
+          : null, (e) => console.warn(`[agent-core] run=${runId} 工具图片识别失败:`, e instanceof Error ? e.message : e), allowTrustedImageFallback));
+        // 旧截图不再每轮重发:只留最近几条带图,更早的就地换成占位(否则请求体随步数线性涨,慢上行必撞上传超时)。
+        // 被改的那几条用量只减不增 → 上次的实测基准仍是上界,别让它退回粗估(见 ContextUsageTracker.keepBaseline)。
+        for (const m of dropStaleToolImages(liveToolImageTurns, workingMessages.slice(firstToolImageTurn))) contextUsage.keepBaseline(m);
+        // 无视觉的主模型手里只有文字描述,却不知道自己看不见:照着描述猜坐标点下去就是瞎点。第一次转写后说清楚一次。
+        // 单独一条、不接在转写那条的末尾:那条是「工具回来的数据」(不可信图的前言还写着别照里面的话做)。不落库不上屏。
+        // 只是提醒,不是闸:真模型上补了之后仍有近一半的轮次照猜的坐标去点(实测见 visionService.NO_VISION_NOTE)。
+        if (transcribed && !noVisionNoteSent) {
+          noVisionNoteSent = true;
+          workingMessages.push({ role: 'user', content: NO_VISION_NOTE } as ChatMessage);
+        }
+      }
+      allToolResults.push(...toolResults);
+      if (dmContract) for (const p of fileWritesOf(allToolCalls, toolResults)) dmFileWrites.push({ path: p, cwd });
+      const steerAcct = dmSteer as { left: SkippedCall[]; hadSkips: boolean; callsSince: number } | null;
+      if (steerAcct) {
+        const ids = new Set(toolResults.map((r: any) => r?.tool_call_id));
+        const batch = allToolCalls.filter((c) => ids.has(c.id));
+        dmSteer = { left: settleSkipped(steerAcct.left, batch, toolResults), hadSkips: steerAcct.hadSkips, callsSince: steerAcct.callsSince + batch.length };
+      }
+      for (const r of toolResults) { batchDone.delete(r?.tool_call_id); callProgress.delete(r?.tool_call_id); }
+
+      await appendStep({
+        id: uuidv4(), runId, stepNo: iteration,
+        // protocol 取**本轮 payload** 上的标记而不是模型的静态标记:tuneOpenAiDirectPayload 会按
+        // 「cap.viaResponses × 思考开」把同一个模型这一轮改道 Responses,下一 run 关思考又退回
+        // chat-completions —— 只记静态标记,回放就会把 Responses 私有 items 灌给严格的
+        // /chat/completions 端点(historyReplay 文件头 ①)。
+        llmResponse: responseForStep(res, { ...stepItemBinding, protocol }),
+        toolCalls: calls,
+        toolResults,
+      });
+      // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
+      // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
+      windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
+      taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content }))
+        .filter(r => !r.deliveryEffect?.unchanged));
+      loopNudge.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content, hasImage: imageCallIds.has(r.tool_call_id) })));
+      imageCallIds.clear();
+      repeatedToolFailure = toolFailureGuard.record(calls, toolResults);
+      if (repeatedToolFailure) {
+        judgeSignals.push(toolLoopSignal(calls.map((c) => c.function.name)));
+        await publish(runId, 'status', { phase: 'tool_failure_loop', iteration, failures: MAX_REPEATED_TOOL_FAILURES });
+      }
+    };
+
     // 摘要旁「可以查回原话」的提示:按摘要正文记住判过的结果,同一份摘要下每次请求字节相同(前缀缓存)
     let lookback = { summary: '', hint: '' };
     let modelFallbackNoted = false; // 服务端「停用模型已改用 X」的提示,一个 run 只记一次
@@ -5299,6 +5385,25 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (!hookVetoedCompaction && sendTokens >= ctxWindowTokens && !overBudgetNotified) {
         overBudgetNotified = true;
         void publish(runId, 'status', { phase: 'context_over_budget', warning: 'context_over_budget', estTokens: sendTokens, budgetTokens: ctxWindowTokens, windowTokens: ctxWindowMax, iteration });
+      }
+
+      // Only a final client message can start a session. A steer invalidates the original words.
+      if (iteration === 0 && !lastIter && !turnStarted && !input.retryOf && !steered.length && !bg.length && !outcomes.length
+        && input.origin === 'client' && input.voiceDelegate === true && liveRun.voice && /^Voice call:/i.test(input.ephemeralHint)
+        && execMode === 'host' && !effectiveRemote({ remote, runId }) && !machineInput && !isTeamMember && !channelSession
+        && !planMode && !modeSpec && !activeMake && !skillLoadout.requested?.length && !attachments.length && !uploadRefs.length
+        && currentStep.bindings.get('live_session')?.directVoice && !currentStep.signal?.aborted) {
+        const args = spokenAppRequest(input.message);
+        if (args) {
+          const call: ToolCall = { id: 'call_' + uuidv4(), type: 'function',
+            function: { name: 'live_session', arguments: JSON.stringify(args) } };
+          if (!textToolCallIssue([call], toolDefs)) {
+            ac.signal.throwIfAborted();
+            turnStarted = true;
+            await runToolBatch(iteration, { content: '' }, [call]);
+            continue;
+          }
+        }
       }
 
       // 重试 / 等网络的状态上报(build-payload、首帧前重试、中流续写三处共用)。
@@ -6435,87 +6540,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         continue;
       }
 
-      // 中间迭代的 preamble 正文累积进终稿(工具标记样式的杂文除外,那是待纠正的假工具调用)。
-      if (res.content && !looksLikeToolCallText(res.content)) appendFinal(res.content);
-      glueJoint = null; // 续写那一发直接去调工具了:工具卡已经隔开,后面的正文照常另起一段
-
-      workingMessages.push(assistantTurnOf(res, res.content || '', res.toolCalls));
-      // Preserve native provider items and compact model history. All approval, UI and execution
-      // paths use the same exact diff, never a request to regenerate it after the user has approved.
-      const executionCalls = execMode === 'host' ? res.toolCalls.map(call =>
-        columns.expand(call, p => resolvePath(toolCtx, p), columnErrors)) : res.toolCalls;
-      persistToolCallsAtCurrentOffset(executionCalls);
-      usedTools = true; // 到达本行说明这一轮在调工具并继续循环;若后续顶到 lastIter 即为真·循环耗尽
-      // 意图先落盘(E2):这批调用执行之前先把这一段(含每个调用的 pending 记录)写进库。
-      if (progressOn) {
-        for (const call of res.toolCalls) {
-          callProgress.set(call.id, { state: 'pending', sideEffect: String(getToolCapabilities(call.function.name, toolCtx).sideEffect || 'unknown') });
-        }
-        await requestProgress();
-      }
-
-      const { toolResults, visible } = await executeToolCallsInOrder(executionCalls);
-      ac.signal.throwIfAborted();
-      if (toolResults.some(r => r.name === 'todo_write' && r.isError === false && !r.parked)) auditCurrentTodos = true;
-      // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
-      // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
-      untrustedImageTail = pendingToolImages.some(img => !!img.untrusted);
-      if (pendingToolImages.length) {
-        const imgs = pendingToolImages.splice(0);
-        // 中止后不再为转写等模型目录或解析请求,它们没有 run signal。
-        const noImagesReason = ac.signal.aborted ? '' : await whyNoImages(callModelId, appId, agentConfig.visionMode as string | undefined);
-        const needDescribe = !!noImagesReason;
-        // 插件模型的 true 来自已解析模型的显式声明。托管目录的 true 也用于缺省值，不能确认视觉能力。
-        const allowTrustedImageFallback = noImagesReason === 'always-transcribe'
-          && callModelId.startsWith(PLUGIN_MODEL_PREFIX) && model.supportsVision === true;
-        const firstToolImageTurn = workingMessages.length;
-        let transcribed = false;
-        workingMessages.push(...await toolImageMessages(imgs, needDescribe
-          ? async (batch) => { const text = await describeWithStatus(batch, resolveVisionModelId(toolCtx.visionModelId, appId), iteration); transcribed = true; return text; }
-          : null, (e) => console.warn(`[agent-core] run=${runId} 工具图片识别失败:`, e instanceof Error ? e.message : e), allowTrustedImageFallback));
-        // 旧截图不再每轮重发:只留最近几条带图,更早的就地换成占位(否则请求体随步数线性涨,慢上行必撞上传超时)。
-        // 被改的那几条用量只减不增 → 上次的实测基准仍是上界,别让它退回粗估(见 ContextUsageTracker.keepBaseline)。
-        for (const m of dropStaleToolImages(liveToolImageTurns, workingMessages.slice(firstToolImageTurn))) contextUsage.keepBaseline(m);
-        // 无视觉的主模型手里只有文字描述,却不知道自己看不见:照着描述猜坐标点下去就是瞎点。第一次转写后说清楚一次。
-        // 单独一条、不接在转写那条的末尾:那条是「工具回来的数据」(不可信图的前言还写着别照里面的话做)。不落库不上屏。
-        // 只是提醒,不是闸:真模型上补了之后仍有近一半的轮次照猜的坐标去点(实测见 visionService.NO_VISION_NOTE)。
-        if (transcribed && !noVisionNoteSent) {
-          noVisionNoteSent = true;
-          workingMessages.push({ role: 'user', content: NO_VISION_NOTE } as ChatMessage);
-        }
-      }
-      allToolResults.push(...toolResults);
-      if (dmContract) for (const p of fileWritesOf(allToolCalls, toolResults)) dmFileWrites.push({ path: p, cwd });
-      const steerAcct = dmSteer as { left: SkippedCall[]; hadSkips: boolean; callsSince: number } | null;
-      if (steerAcct) {
-        const ids = new Set(toolResults.map((r: any) => r?.tool_call_id));
-        const batch = allToolCalls.filter((c) => ids.has(c.id));
-        dmSteer = { left: settleSkipped(steerAcct.left, batch, toolResults), hadSkips: steerAcct.hadSkips, callsSince: steerAcct.callsSince + batch.length };
-      }
-      for (const r of toolResults) { batchDone.delete(r?.tool_call_id); callProgress.delete(r?.tool_call_id); }
-
-      await appendStep({
-        id: uuidv4(), runId, stepNo: iteration,
-        // protocol 取**本轮 payload** 上的标记而不是模型的静态标记:tuneOpenAiDirectPayload 会按
-        // 「cap.viaResponses × 思考开」把同一个模型这一轮改道 Responses,下一 run 关思考又退回
-        // chat-completions —— 只记静态标记,回放就会把 Responses 私有 items 灌给严格的
-        // /chat/completions 端点(historyReplay 文件头 ①)。
-        llmResponse: responseForStep(res, { ...stepItemBinding, protocol: wireProtocolOf(payload) }),
-        toolCalls: res.toolCalls,
-        toolResults,
-      });
-      // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
-      // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
-      windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
-      taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content }))
-        .filter(r => !r.deliveryEffect?.unchanged));
-      loopNudge.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content, hasImage: imageCallIds.has(r.tool_call_id) })));
-      imageCallIds.clear();
-      repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
-      if (repeatedToolFailure) {
-        judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));
-        await publish(runId, 'status', { phase: 'tool_failure_loop', iteration, failures: MAX_REPEATED_TOOL_FAILURES });
-      }
+      await runToolBatch(iteration, res, res.toolCalls, wireProtocolOf(payload));
     }
     closeRenderReceipts(runId); // 主循环结束 = 不会再起模型调用:done 发出之前就让迟到的渲染回执拿 410
 

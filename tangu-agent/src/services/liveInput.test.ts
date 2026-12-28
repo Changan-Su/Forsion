@@ -18,7 +18,8 @@ import { subscribe, type AgentEvent } from './eventBus.js';
 import { effectiveRemote } from './remoteOrigin.js';
 import { noteWorkspaceUpload } from './workspaceUploads.js';
 import { markRecoveryHost } from './runProgress.js';
-import { bindLiveInput, LiveInputRun } from './liveInput.js';
+import { bindLiveInput, LiveInputRun, spokenAppRequest } from './liveInput.js';
+import { resolveApproval } from './approvals.js';
 
 let home: string, close: () => void, id: string;
 let events: AgentEvent[], second: AgentEvent[], requests: any[][], modelCalls: number;
@@ -60,7 +61,7 @@ beforeEach(async () => {
         if (!o.onToken) return done;
         if (!o.payload.tools) { modelCalls++; return done; }
         requests.push(o.payload.messages);
-        if (requests.length > 1) return done;
+        if (requests.length > 1 || o.payload.tools.some((t: any) => t.function.name === 'live_session')) return done;
         return { content: '', reasoning: '', usage, finishReason: 'tool_calls',
           toolCalls: [{ id: 'c1', type: 'function', function: { name: 'fixture_input', arguments: '{}' } }] };
       },
@@ -69,7 +70,7 @@ beforeEach(async () => {
     memory: { getMemory: async () => ({ content: '' }) },
     models: { hasDirectModel: () => false },
   };
-  configureTangu({ host, brain, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['fixture_input', 'load_tools'] }),
+  configureTangu({ host, brain, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['fixture_input', 'live_session', 'load_tools'] }),
     billing: { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({}), calculateCost: async () => 0, logApiUsage: async () => {} } as any });
   await runMigration();
   await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S','u','tangu','test','m','user')");
@@ -118,6 +119,70 @@ async function run(execute: (ctx: ToolContext) => Promise<string>, caps: { liveI
     expect(called).toBe(true);
   } finally { off(); off2(); }
 }
+
+it('keeps the final words verbatim and leaves questions, alternatives and sensitive text to normal routing', () => {
+  for (const [first, app] of [
+    ['在 Chatter 里给好友 Sakura 依次发三条消息，到了，在楼下，你慢慢来。', 'Chatter'],
+    ['打开 Melody 的每日推荐，播放第三首歌。', 'Melody'],
+    ['In Chat, send “Hi” to Sam.', 'Chat'], ['Open Music and find Yesterday', 'Music'],
+  ]) expect(spokenAppRequest(first)).toEqual({ app, first });
+  for (const text of ['在 Chat 里怎么给 Sam 发消息', '打开 Music 或者 Chat', '在 Chat 里给 Sam 发消息吗？',
+    'In Chat, do not send it', 'Open Notes.txt and find this', 'In Chat, send this if ready',
+    'In Chat, send ghp_' + 'T'.repeat(32), 'In Chat, send ' + 'a'.repeat(4000), 'Stop']) {
+    expect(spokenAppRequest(text), text).toBeUndefined();
+  }
+});
+
+it.each(['voice', 'typed', 'disabled', 'other owner', 'reject', 'unclear', 'unlisted', 'retry', 'steer'])(
+  'routes only an enabled voice command through normal tool execution (%s)', async mode => {
+    const message = mode === 'unclear' ? 'What is Chat?' : '在 Chat 里给 Sam 发一条消息，到了。';
+    const calls: unknown[] = [];
+    registerToolProvider({ id: 'test:input', origin: 'plugin', ownerPlugin: mode === 'other owner' ? 'other' : 'computer-use',
+      tools: () => [{
+        name: 'live_session', mode: 'host',
+        capabilities: { directVoice: mode !== 'disabled', liveInput: true, hostModel: true, approval: 'command',
+          sideEffect: 'system', concurrencyKey: 'computer-use', parallel: false },
+        definition: { type: 'function', function: { name: 'live_session', description: 'Listen', parameters: {
+          type: 'object', required: ['first'], properties: { app: { type: 'string' }, first: { type: 'string' } } } } },
+        execute: async (args, ctx) => {
+          calls.push([args, requests.length, ctx.liveInput?.voice]);
+          const input = ctx.liveInput!.open();
+          ctx.say!('Ready.');
+          input.close();
+          return 'finished';
+        },
+      }] });
+    await createRun({ id, sessionId: 'S', userId: 'u', appId: 'tangu', modelId: 'm', assistantMessageId: id + '-a',
+      input: { message, origin: 'client', userMessageId: id + '-u', attachments: [],
+        ...(mode === 'retry' && { retryOf: 'prior' }),
+        ...(mode !== 'typed' && { ephemeralHint: 'Voice call: speak briefly.', voiceDelegate: true }),
+        agentConfig: { cwd: home, execMode: 'host', approvalMode: mode === 'reject' ? 'auto-edit' : 'full-auto',
+          toolsStrict: true, toolsMode: 'allow', toolsList: mode === 'unlisted' ? ['load_tools'] : ['live_session', 'load_tools'],
+          visionMode: 'off', compaction: { enabled: false } } } });
+    let steered = false;
+    const off = subscribe(id, e => {
+      events.push(e);
+      if (mode === 'steer' && !steered && e.type === 'status' && e.payload.iteration === 0) {
+        steered = enqueueSteer(id, { id: 'stop', content: 'stop' });
+      }
+      if (e.type === 'approval_request') resolveApproval(e.payload.approvalId, { action: 'reject' });
+    });
+    try {
+      enqueueRun('S', id);
+      expect(await waitForRunSettlement(id, 10_000)).toBe(true);
+      const saved = await getRun(id);
+      expect(saved?.status, saved?.error || undefined).toBe('done');
+      expect(steered).toBe(mode === 'steer');
+      expect(calls).toEqual(mode === 'voice' ? [[{ app: 'Chat', first: message }, 0, true]] : []);
+      expect(events.filter(e => e.type === 'approval_request')).toHaveLength(mode === 'reject' ? 1 : 0);
+      if (mode === 'voice') {
+        expect(events.filter(e => e.type === 'tool_call')).toHaveLength(1);
+        expect(events.filter(e => e.type === 'usage')).toHaveLength(1);
+        expect(requests).toHaveLength(1);
+        expect(requests[0].find(m => m.role === 'tool')?.content).toBe('finished\n\nReady.');
+      } else if (mode !== 'reject') expect(requests[0].some(m => m.role === 'tool')).toBe(false);
+    } finally { off(); abortRun(id); }
+  });
 
 it('persists before delivery, publishes once and places finals after the result in both histories', async () => {
   markRecoveryHost();
