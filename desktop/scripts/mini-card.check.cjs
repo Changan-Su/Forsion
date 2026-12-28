@@ -8,6 +8,38 @@ const ROOT = path.resolve(__dirname, '..'), temp = fs.mkdtempSync(path.join(os.t
 const shots = path.join(temp, 'screenshots'), results = []
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 function check(name, ok, detail = '') { results.push(!!ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`) }
+// Windows can finish closing the target before Playwright receives the click
+// acknowledgement. Require the button's IPC and a clean close of that exact window.
+async function closeMini(app, page) {
+  const target = await app.browserWindow(page)
+  const trace = await target.evaluateHandle((w) => {
+    const state = { requested: false, closed: false, crashed: false }
+    w.webContents.ipc.once('window:closeSelf', () => { state.requested = true })
+    w.webContents.once('render-process-gone', () => { state.crashed = true })
+    w.once('closed', () => { state.closed = true })
+    return state
+  })
+  try {
+    let earlyClose
+    try {
+      await page.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    } catch (e) {
+      if (!e.message.includes('Target page, context or browser has been closed')) throw e
+      earlyClose = e
+    }
+    let state = await trace.jsonValue()
+    for (let i = 0; i < 100 && (!page.isClosed() || !state.closed); i++) {
+      await pause(50)
+      state = await trace.jsonValue()
+    }
+    if (!state.requested || !state.closed || state.crashed || !page.isClosed()) {
+      throw new Error(`Mini did not close cleanly through its button: ${JSON.stringify(state)}`, { cause: earlyClose })
+    }
+  } finally {
+    await trace.dispose()
+    await target.dispose()
+  }
+}
 async function main() {
   const userData = path.join(temp, 'userdata'), vault = path.join(temp, 'vault'), probe = path.join(temp, 'plugins', 'mini-probe')
   for (const dir of [userData, userData + '-dev', vault, shots, path.join(probe, 'spaces', 'mini-probe')]) fs.mkdirSync(dir, { recursive: true })
@@ -57,8 +89,7 @@ async function main() {
     mini.on('pageerror', (e) => errors.push(`mini: ${e.message}`))
     const firstMini = await miniWith('.mini-tangu [data-session-id="mini-first"]')
     check('two sessions open side by side, each in its own Mini', miniPages().length === 2 && firstMini !== mini)
-    await firstMini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && miniPages().length > 1; i++) await pause(50)
+    await closeMini(app, firstMini)
     check('independent of mobile UI', !mini.url().includes('ui=mobile'))
     check('Mini window never mounts the Forsion startup splash', await mini.locator('#tangu-splash').count() === 0)
     await mini.waitForTimeout(500)
@@ -166,8 +197,7 @@ async function main() {
     await direct.waitForFunction(() => document.querySelector('.mini-probe-mini')?.textContent === 'Item: 99')
     check('plugin can open a direct Mini without a Space, in its own window', direct !== mini
       && await direct.locator('.mini-card-space', { hasText: 'Direct Mini' }).count() === 1 && await mini.locator('.mini-probe-mini').textContent() === 'Item: 42')
-    await direct.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && miniPages().length > 1; i++) await pause(50)
+    await closeMini(app, direct)
     await switchTo('ToDo List')
     check('plugin disposal revokes context', await mini.evaluate(() => { try { window.__miniProbe.oldView.setParams({ itemId: 'stale' }); return false } catch { return window.__miniProbe.disposes === 1 } }))
     await switchTo('Mini 探针')
@@ -392,8 +422,7 @@ async function main() {
     // 多开后位置和大小按实体记:关之前切回 ToDo List,下面重开的同一个实体(calendar)才该沿用这个大小
     await switchTo('ToDo List'); await mini.waitForSelector('.mini-todo .amx-todo'); await pause(300)
     const kept = await bounds()
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && app.windows().some((w) => w.url().includes('window=mini')); i++) await pause(50)
+    await closeMini(app, mini)
     await win.evaluate(() => window.tangu.openMini({ spaceId: 'calendar' }))
     for (let i = 0; i < 200; i++) { mini = app.windows().find((w) => w.url().includes('window=mini')); if (mini) break; await pause(50) }
     mini.on('pageerror', (e) => errors.push(`mini: ${e.message}`))
@@ -404,8 +433,7 @@ async function main() {
     check('reopened card keeps the size the user chose', reopened.width === kept.width && reopened.height === kept.height && kept.width > 260 && kept.height > 160, JSON.stringify({ kept, reopened }))
     const reopenCycles = []
     for (let cycle = 0; cycle < 5; cycle++) {
-      await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-      for (let i = 0; i < 100 && app.windows().some(w => w.url().includes('window=mini')); i++) await pause(50)
+      await closeMini(app, mini)
       await win.evaluate(() => window.tangu.openMini({ spaceId: 'calendar' }))
       for (let i = 0; i < 200; i++) { mini = app.windows().find(w => w.url().includes('window=mini')); if (mini) break; await pause(50) }
       await mini.waitForSelector('.mini-todo .amx-todo', { timeout: 30000 })
@@ -413,7 +441,7 @@ async function main() {
     }
     check('five close/open cycles never accumulate fractional-DPI size drift', reopenCycles.every(b => b.width === kept.width && b.height === kept.height), JSON.stringify({ kept, reopenCycles }))
     await mini.screenshot({ path: path.join(shots, 'todo-reopened.png') })
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    await closeMini(app, mini)
 
     const directChat = { type: 'chat', params: { sessionId: 'mini-nav-a', followActive: false, miniSurface: true } }
     await win.evaluate((view) => window.tangu.openMini({ view, mainView: { type: 'chat' } }), directChat)
@@ -436,7 +464,7 @@ async function main() {
       return shell.querySelector('.t2-stream').getBoundingClientRect().top === shell.getBoundingClientRect().top
     }))
     await mini.screenshot({ path: path.join(shots, 'tangu-navigation.png') })
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    await closeMini(app, mini)
     check('no renderer errors', errors.length === 0, JSON.stringify(errors))
     console.log(`SCREENSHOTS ${shots}`)
   } catch (e) {
