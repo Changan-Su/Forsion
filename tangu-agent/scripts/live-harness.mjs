@@ -9346,10 +9346,11 @@ Then reply with only the command output.`,
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const read = () => api('/agent/special/super?slug=muse');
     const muse = (await api('/agent/special/config')).config.muse;
-    // --musepost-lang zh(缺省)| none:先跑一轮带界面语言快照的前台对话(和桌面一样经 ui_settings.locale 上报),
-    // 再看卜算子后台发的帖是不是这种语言。后台轮次没有用户原话,只能靠记下的界面语言(services/backgroundLanguage.ts)。
-    // 前台问句故意用英文:帖子的语言只能来自界面语言,不是来自聊天内容。none = 不上报,只看能不能发出帖。
+    // --musepost-lang zh(缺省)| en | none:先跑一轮带界面语言快照的前台对话(和桌面一样经 ui_settings.locale 上报),
+    // 再按汉字比例判卜算子后台发的帖是不是这种语言(services/backgroundLanguage.ts)。前台问句用英文,
+    // 中文帖就不是被聊天内容带出来的。none = 不上报,只判能不能发出帖,详情里的比例用作对照。
     const lang = opt('musepost-lang', 'zh');
+    if (!['zh', 'en', 'none'].includes(lang)) throw Error('--musepost-lang must be zh, en or none');
     if (lang !== 'none') {
       const fg = await run('musepost-lang-'+Date.now(), 'Reply with one word: ok.', 120000, {}, undefined, undefined, undefined, undefined, {ui:{locale:{value:lang,allowed:['zh','en']}}});
       if (fg.error) return {ok:false, detail:'foreground run failed: '+fg.error};
