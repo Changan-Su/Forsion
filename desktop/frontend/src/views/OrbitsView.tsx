@@ -19,7 +19,7 @@ import { PersonaMigration } from '../tangu/PersonaMigration'
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
-import { Archive, ArrowLeft, Blocks, MoreHorizontal, EyeOff, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
+import { Archive, ArrowLeft, Blocks, EyeOff, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { museAvailable } from '../features/runtime'
 import { useCommandStore, useListFirst, useNativeChromeExtras, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
@@ -37,6 +37,7 @@ import { AvatarStack } from '../components/AvatarStack'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { tipProps, tipT } from '../hoverTip'
 import { formatRelative, formatRowTime } from '../format/time'
+import { ConversationRow } from './chat2/parts/chatParts'
 import { TeamEditor } from '../components/TeamEditor'
 import { AgentUninstallDialog } from '../components/UninstallDialog'
 import { showDetails } from '../stores/detailsSubject'
@@ -477,37 +478,14 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       )
     }
     return (
-      <button
-        key={o.rowKey}
-        type="button"
-        className={`t2o-row${o.gone ? ' t2o-row-gone' : ''}${o.active ? ' active' : ''}${o.preview ? ' t2o-row--dm' : ''}`}
-        data-pinned={pinned ? 'true' : undefined}
-        {...o.tip}
-        onClick={open}
-        onKeyDown={menuKey} onContextMenu={(e) => openRowMenuAtPointer(e, o.kind, o.slug, o.entryKey)}
-      >
-        <span className={`t2o-lead${o.leadClass ? ` ${o.leadClass}` : ''}`}>{o.lead}</span>
-        {o.preview ? (
-          // 私聊像聊天列表:名字下面最后一句话,右边时间和未读数(私聊聊天化方案 A)
-          <span className="t2o-text"><span className="t2o-name">{o.name}</span><span className="t2o-preview">{o.preview}</span></span>
-        ) : <span className="t2o-name">{o.name}</span>}
-        {superBadge}
-        {o.badge && <span className="t2o-badge">{o.badge}</span>}
-        {pinned && <Pin className="t2o-pin-mark" aria-hidden="true" />}
-        {o.preview ? <span className="t2o-meta">{o.at ? <span className="t2o-time">{formatRowTime(o.at)}</span> : null}{mark}</span> : mark}
-        <span
-          className="t2o-tail"
-          role="button"
-          tabIndex={0}
-          aria-label={t('orbits.row.menu')}
-          title={t('orbits.row.menu')}
-          onClick={(e) => openRowMenuAtAnchor(e, o.kind, o.slug, o.entryKey)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' && e.key !== ' ') return
-            openRowMenuAtAnchor(e, o.kind, o.slug, o.entryKey)
-          }}
-        ><MoreHorizontal size={14} /></span>
-      </button>
+      // 私聊像聊天列表:名字下面最后一句话,右边时间和未读数(私聊聊天化方案 A)
+      <ConversationRow
+        key={o.rowKey} active={o.active} gone={o.gone} pinned={pinned}
+        attrs={{ ...o.tip, onKeyDown: menuKey, onContextMenu: (e) => openRowMenuAtPointer(e, o.kind, o.slug, o.entryKey) }}
+        lead={o.lead} leadClass={o.leadClass} name={o.name} preview={o.preview} at={o.at} mark={mark}
+        tags={<>{superBadge}{o.badge && <span className="t2o-badge">{o.badge}</span>}</>}
+        onOpen={open} menuLabel={t('orbits.row.menu')} onMenu={(e) => openRowMenuAtAnchor(e, o.kind, o.slug, o.entryKey)}
+      />
     )
   }
 
