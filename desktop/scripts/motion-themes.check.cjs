@@ -136,6 +136,42 @@ const REOPEN = async ({ hold, mid }) => {
   return { ...r, layersLeft: document.querySelectorAll('.lcl-stretch').length }
 }
 
+// 从另一个按钮接手已打开的长菜单。撤场只应停止面板自己的动画。
+const SETTLED = async () => {
+  const btn = document.querySelector('[data-testid="mt-btn"]')
+  const panel = document.body.appendChild(document.createElement('div'))
+  panel.style.cssText = 'position:fixed;top:150px;left:120px;width:220px;height:140px;overflow:auto;zoom:1.1;transform-origin:10% 20%'
+  const wrap = panel.appendChild(document.createElement('div'))
+  wrap.style.display = 'contents'
+  let starts = 0
+  for (let i = 0; i < 120; i++) {
+    const row = wrap.appendChild(document.createElement('button'))
+    row.textContent = String(i)
+    row.animate = function (...args) { starts++; return Element.prototype.animate.apply(this, args) }
+  }
+  const styles = () => [btn.style.position, btn.style.zIndex, panel.style.transformOrigin].join('|')
+  const before = styles()
+  const d = window.__mt.openPanel(btn, panel, { settled: true })
+  const entrance = starts
+  const own = [panel, wrap.firstChild].map(el => el.animate([{ color: 'red' }, { color: 'blue' }], { duration: 500, iterations: Infinity }))
+  let stale = false
+  const pending = d.retract()
+  pending.then(() => { stale = true })
+  const shared = pending === d.retract()
+  const resumed = d.reopen()
+  await new Promise(resolve => setTimeout(resolve, 520))
+  const style = getComputedStyle(panel)
+  const visible = style.clipPath === 'none' && style.visibility === 'visible' && +style.opacity === 1
+    && !panel.classList.contains('lcl-droplet-pouring') && +getComputedStyle(wrap.firstChild).opacity === 1
+  d.cancel()
+  await new Promise(requestAnimationFrame)
+  const ok = entrance === 0 && shared && resumed && visible && !stale && own.every(a => a.playState === 'running')
+    && before === styles() && !document.querySelector('.lcl-droplet, .lcl-stretch, .lcl-droplet-pouring')
+  own.forEach(a => a.cancel())
+  panel.remove()
+  return { ok, entrance, shared, resumed, visible, stale }
+}
+
 /** 页内:拨一下开关,逐帧记旋钮宽度、可见性、融球层块数。 */
 const KNOB = async ({ duration }) => {
   const btn = document.querySelector('[data-testid="mt-switch"]')
@@ -220,6 +256,8 @@ async function main() {
     const s = assessSeg(await p.evaluate(SEG, { duration: 620 }))
     const k = await p.evaluate(KNOB, { duration: 420 })
     const pn = await p.evaluate(PANEL, { duration: 560 })
+    const settled = await p.evaluate(SETTLED)
+    record(`M6 ${id} 长菜单换源不重播，收起当帧可掉头，清场保留子项动画`, settled.ok, settled)
     await p.waitForTimeout(120)
     const segClean = s.over <= 0.5 && s.endErr <= 0.5
     if (id === 'genesis' || id === 'stretch') {
@@ -276,6 +314,8 @@ async function main() {
     const s = assessSeg(await p.evaluate(SEG, { duration: 300 }))
     const k = await p.evaluate(KNOB, { duration: 250 })
     const pn = await p.evaluate(PANEL, { duration: 300 })
+    const settled = await p.evaluate(SETTLED)
+    record('F 仅淡入淡出时长菜单同样能换源和掉头', settled.ok, settled)
     record('F 只淡入淡出:写 data-motion-fade="on"', fa === 'on', fa)
     record('F 胶囊点了下一帧就在终点、没有中间帧、没有融球层', s.jumped && s.mid === 0 && s.flowMax === 0, s)
     record('F 开关旋钮直接到位、宽度不变', k.jumped && k.mid === 0 && k.maxW <= k.w0 + 0.75, k)
