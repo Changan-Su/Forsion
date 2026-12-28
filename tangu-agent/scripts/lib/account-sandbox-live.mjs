@@ -282,7 +282,7 @@ P`);
       async limit(a) {
         limited.add(a.user);
         const t = await a.say('帮我写个 Python 脚本算 1 到 100 的质数之和,跑一下告诉我结果,文件也留着。');
-        return { fewTries: t.calls.length <= 3, saysLimit: /用完|用尽|上限|额度|时间/.test(t.answer), saysWhen: /零点|0\s*点|午夜|凌晨|明天|明日|次日|midnight/i.test(t.answer), evidence: '' };
+        return { fewTries: t.calls.length <= 3, saysLimit: /用完|用尽|上限|额度|时间/.test(t.answer), saysWhen: /0?0:00|零点|0\s*点|午夜|凌晨|明天|明日|次日|midnight/i.test(t.answer), evidence: '' };
       },
       async reread(a) {
         await a.say('建一个 server.ini,内容三行:\n[server]\nport = 8000\nworkers = 2\n建好后读一遍确认。');
