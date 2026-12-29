@@ -79,7 +79,7 @@ describe('pendingUICards', () => {
 })
 
 describe('marking cards seen', () => {
-  it('receipts the fields actually included and sends only the remaining answers on the next turn', () => {
+  function largeForm() {
     const options = Array.from({ length: 8 }, (_, i) => ({ id: 'o' + i, label: 'o'.repeat(159) + i }))
     const inputs = Array.from({ length: 8 }, (_, i) => ({ id: 'p'.repeat(38) + i, kind: 'choice', multiple: true,
       label: 'p'.repeat(159) + i, options, initial: options.map(o => o.id) }))
@@ -94,34 +94,55 @@ describe('marking cards seen', () => {
     expect(writeUIState(key, state, undefined, undefined, { doc: document })).toBe(true)
     const messages = [{ id: 'a1', role: 'assistant', toolEvents: [{ ...event, arguments: JSON.stringify({ document: JSON.stringify(full) }) }] }]
     const pending = () => pendingUICards('s1', messages, 'en')
+    return { pending, answers, inputs, fields, messages, state, document }
+  }
+  it('carries a confirmed form in one turn and retries only the omitted controls', () => {
+    const { pending, answers, inputs, fields, messages, state } = largeForm()
     const first = pending()
     expect(first[0].snapshot.inputs).toHaveLength(14)
     const sent = normalizeUIStateSnapshots(first.map(c => c.snapshot))
     const { text, seen } = uiStateContext(sent)
-    expect(text).toContain('…2 more inputs not listed here')
-    expect(text).toContain(answers[3])
-    expect(text).not.toContain(answers[4])
-    expect(seen[0].inputIds).toEqual(sent[0].inputs.slice(0, 12).map(i => i.id))
+    expect(text).toContain('…1 more inputs not listed here')
+    for (const answer of answers) expect(text).toContain(answer)
+    expect(seen[0].inputIds).toEqual([...fields.map(f => 'form:' + f.id), ...inputs.slice(0, 7).map(i => i.id)])
     const cards = uiStateReceipt(sent, seen)
-    expect(cards[0]).toMatchObject({ inputIds: seen[0].inputIds, pendingInputs: 2 })
+    expect(cards[0]).toMatchObject({ inputIds: seen[0].inputIds, pendingInputs: 1 })
     const host = window.document.createElement('div'), root = createRoot(host)
     act(() => root.render(React.createElement(CarryReceipt, { carry: { cards } })))
-    expect(host.textContent).toContain('已带上 12 个字段，剩余 2 个')
+    expect(host.textContent).toContain('已带上 13 个字段，剩余 1 个')
     act(() => root.unmount())
     expect(seenUICards(first, [{ callId: 'call_study', documentId: 'study' }])).toEqual([])
     markUICardsSent(seenUICards(first, seen))
     expect(localStorage.getItem('forsion_intelligent_ui_sent_v1')).not.toContain('answer')
     const next = pending()
     expect(next).toHaveLength(1)
-    expect(next[0].snapshot.inputs.map(i => i.value)).toEqual(answers.slice(4))
+    expect(next[0].snapshot.inputs.map(i => i.id)).toEqual([inputs[7].id])
     expect(pending()).toEqual(next)
     const updated = { ...state, values: { ...state.values, [formFieldKey('form', fields[5])]: 'Edited' } }
     const changed = pendingUICards('s1', messages, 'en', { read: () => updated })
-    expect(changed[0].snapshot.inputs.slice(0, 2).map(i => i.value)).toEqual([answers[4], 'Edited'])
     expect(changed[0].snapshot.inputs).toHaveLength(14)
+    const edited = uiStateContext(normalizeUIStateSnapshots(changed.map(c => c.snapshot)))
+    for (const answer of answers.slice(0, 5)) expect(edited.text).toContain(answer)
+    expect(edited.text).toContain('Edited')
+    expect(edited.text).not.toContain(answers[5])
+    expect(edited.seen[0].inputIds).toContain(inputs[7].id)
     const retry = uiStateContext(normalizeUIStateSnapshots(next.map(c => c.snapshot)))
-    expect(retry.text).toContain(answers[5])
+    expect(retry.text).toContain(inputs[7].label)
+    expect(retry.text).not.toContain('answer')
     markUICardsSent(seenUICards(next, retry.seen))
+    expect(pending()).toHaveLength(0)
+  })
+  it('honours an older receipt that already delivered some answers', () => {
+    const { pending, answers, document, state } = largeForm()
+    const first = pending()
+    const legacy = uiCardState(document, state, 'en')
+    const sent = normalizeUIStateSnapshots([{ ...first[0].snapshot, inputs: legacy.inputs }])
+    const { seen } = uiStateContext(sent)
+    expect(seen[0].inputIds).toEqual(legacy.inputs.slice(0, 12).map(i => i.id))
+    markUICardsSent(seenUICards([{ ...first[0], signature: uiCardSignature(legacy), snapshot: sent[0] }], seen))
+    const retry = pending()
+    expect(retry[0].snapshot.inputs.map(i => i.value)).toEqual(answers.slice(4))
+    markUICardsSent(seenUICards(retry, uiStateContext([retry[0].snapshot]).seen))
     expect(pending()).toHaveLength(0)
   })
 
