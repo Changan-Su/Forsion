@@ -574,7 +574,7 @@ export const tableChangesStatus = (t: EngineTarget, sessionId: string, ids: stri
 
 /** 撤销 Agent 对一张多维表的改动:按格还原,之后又改过的格子不动(计入 kept)。 */
 export const undoTableChanges = (t: EngineTarget, sessionId: string, ids: string[]) =>
-  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'unavailable' }>(
+  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable' | 'table_changed' | 'later_changes' }>(
     t, `/agent/sessions/${encodeURIComponent(sessionId)}/table-changes/undo`, { method: 'POST', body: JSON.stringify({ ids }) },
   )
 

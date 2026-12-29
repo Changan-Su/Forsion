@@ -4,7 +4,7 @@
  * structured half of the tool result (`metadata.tableChange`), so they are what was written at that moment.
  */
 import type { ToolEvent } from '../../types'
-import type { TableChange, TableColumnInfo, TableRowEdit, TableRowInfo, TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
+import type { TableChange, TableDesign, TableColumnInfo, TableRowEdit, TableRowInfo, TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
 import { isInflightTool } from '../../tangu/inflightTool'
 
 export interface TableCardSpec extends TableRows {
@@ -15,10 +15,21 @@ export interface TableCardSpec extends TableRows {
   name: string
   /** Change ids in the order they were made: what the undo call takes. */
   ids: string[]
+  /** The same message made this table; `ids` starts with that, so one undo takes both back. */
+  made?: TableDesign
 }
 
 /** The live card after a query: where it looked is in event.dbCard, the rows are read by the card itself. */
-export interface TableQuerySpec { key: string; query: ToolEvent; db: string; vault?: string }
+export interface TableQuerySpec {
+  key: string
+  query: ToolEvent
+  db: string
+  vault?: string
+  /** The message made this table: a line above the card says so and can undo it. */
+  made?: TableDesign
+  /** Only that line, no table card. */
+  lineOnly?: true
+}
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
@@ -91,19 +102,25 @@ export function joinChanges(changes: TableChange[]): TableRows {
   }
 }
 
+const settled = (ev: ToolEvent): boolean => !!ev.done && !ev.isError && !ev.parked && !isInflightTool(ev)
+const keyOf = (x: { db: string; vault?: string }): string => `${x.vault ?? ''}|${x.db}`
+const madeTables = (events: ToolEvent[] | undefined): Map<string, TableDesign> =>
+  new Map((events ?? []).flatMap((ev) => (ev.tableDesign && settled(ev) ? [[keyOf(ev.tableDesign), ev.tableDesign] as const] : [])))
+
 /** Tool call id → the card drawn after it. */
 export function planTableCards(events: ToolEvent[] | undefined): Map<string, TableCardSpec> {
+  const made = madeTables(events)
   const byTable = new Map<string, { last: string; changes: TableChange[] }>()
   for (const ev of events ?? []) {
     const c = ev.tableChange
-    if (!c || !ev.done || ev.isError || ev.parked || isInflightTool(ev)) continue
-    const key = `${c.vault ?? ''}|${c.db}`
+    if (!c || !settled(ev)) continue
+    const key = keyOf(c)
     const cur = byTable.get(key)
     if (cur) { cur.last = ev.id; cur.changes.push(c) } else byTable.set(key, { last: ev.id, changes: [c] })
   }
   return new Map([...byTable].map(([key, { last, changes }]) => {
-    const now = changes[changes.length - 1]
-    return [last, { key, db: now.db, ...(now.vault ? { vault: now.vault } : {}), name: now.name, ids: changes.map((c) => c.changeId), ...joinChanges(changes) }]
+    const now = changes[changes.length - 1], design = made.get(key)
+    return [last, { key, db: now.db, ...(now.vault ? { vault: now.vault } : {}), name: now.name, ids: [...(design?.changeId ? [design.changeId] : []), ...changes.map((c) => c.changeId)], ...(design ? { made: design } : {}), ...joinChanges(changes) }]
   }))
 }
 
@@ -111,13 +128,15 @@ export function planTableCards(events: ToolEvent[] | undefined): Map<string, Tab
  *  no card, and a table the message also changed has its change card instead. */
 export function planTableQueries(events: ToolEvent[] | undefined): Map<string, TableQuerySpec> {
   const changed = new Set([...planTableCards(events).values()].map((c) => c.key))
+  const made = madeTables(events)
   const byTable = new Map<string, TableQuerySpec>()
   for (const ev of events ?? []) {
-    const c = ev.dbCard
-    if (!c || !ev.done || ev.isError || ev.parked || isInflightTool(ev)) continue
-    const key = `${c.vault ?? ''}|${c.db}`
-    if (c.none) byTable.delete(key)
-    else if (!changed.has(key)) byTable.set(key, { key, query: ev, db: c.db, ...(c.vault ? { vault: c.vault } : {}) })
+    const c = ev.dbCard ?? ev.tableDesign
+    if (!c || !settled(ev)) continue
+    const key = keyOf(c), design = made.get(key), none = !ev.dbCard || !!ev.dbCard.none
+    if (changed.has(key)) continue
+    if (none && !design) byTable.delete(key)
+    else byTable.set(key, { key, query: ev, db: c.db, ...(c.vault ? { vault: c.vault } : {}), ...(design ? { made: design } : {}), ...(none ? { lineOnly: true as const } : {}) })
   }
   return new Map([...byTable.values()].map((s) => [s.query.id, s]))
 }
