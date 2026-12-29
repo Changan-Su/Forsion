@@ -245,10 +245,24 @@ async function run(app, main, ids, source) {
   throw Error('Mini window unavailable')
 }
 
-if (!Number.isInteger(reps) || reps < 1 || reps > 25) throw Error('Invalid reps')
-compare(run).then(() => console.log('PASS session switching')).catch(e => {
-  const message = e.message.split('\n')[0]
-  const safe = /^[\w ]{1,90}$/.test(message) ? message : 'probe step failed'
-  console.error('FAIL session switching', e.name, safe)
+function reportFailure(error) {
+  // Playwright prefixes renderer errors and includes paths and page text. Keep only known causes and probe locations.
+  const text = String(error?.message ?? '')
+  const reason = [
+    'Managed engine unavailable', 'Failed to fetch', 'Execution context was destroyed', 'Target page, context or browser has been closed',
+    'database is locked', 'no such table', 'no such column', 'UNIQUE constraint failed', 'NOT NULL constraint failed',
+    'Incomplete fixture', 'Unexpected data directory', 'Unexpected tool history', 'Missing test message', 'Missing imports',
+    'Missing replay conversation', 'Unexpected first page', 'Unexpected refresh', 'Replay workspace not isolated',
+    'No visible focused window', 'Unexpected window configuration', 'Invalid sample', 'Visible message did not match the selected conversation',
+    'History response incomplete', 'Cold open missing page', 'Editor did not accept input', 'Unexpected draft in next conversation',
+    'Draft not restored', 'Reading position changed', 'Mini window unavailable',
+  ].find(msg => text.includes(msg)) ?? text.match(/Local fixture HTTP \d{3}\b/)?.[0]
+  const code = ['ENOENT', 'EACCES', 'EBUSY', 'EPERM', 'EINVAL', 'ERR_SQLITE_ERROR', 'ERR_UNKNOWN_BUILTIN_MODULE'].find(c => c === error?.code)
+  const frames = [...String(error?.stack ?? '').matchAll(/[\\/]((?:session-switch-fixture|local-session-switch\.probe|uiux-electron|fps-sample)\.cjs:\d+):\d+/g)]
+  console.error('FAIL session switching', reason ?? code ?? (error?.name === 'TimeoutError' ? 'timeout' : 'unknown'),
+    [...new Set(frames.map(m => m[1]))].slice(0, 4).join(' '))
   process.exitCode = 1
-})
+}
+
+if (!Number.isInteger(reps) || reps < 1 || reps > 25) throw Error('Invalid reps')
+compare(run).then(() => console.log('PASS session switching')).catch(reportFailure)

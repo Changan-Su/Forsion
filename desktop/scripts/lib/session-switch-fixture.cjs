@@ -87,22 +87,28 @@ async function managed(run) {
     }
     const env = { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: workspace, TANGU_BACKEND_URL: '',
       TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off', FORSION_CLIP_ENTRANCE: '0' }
+    console.log('SESSION step launch')
     app = await electron.launch({ args: ['--user-data-dir=' + userData, '--lang=zh-CN', ROOT], cwd: ROOT, env, timeout: 60_000 })
     const win = await app.firstWindow({ timeout: 60_000 })
+    console.log('SESSION step onboarding')
     await boot(app, win, { space: null })
+    console.log('SESSION step engine')
     await win.waitForFunction(async () => {
       const st = await window.tangu?.backendStatus?.()
       return st?.pid && st?.url
     }, null, { timeout: 60_000 })
+    console.log('SESSION step import')
     const { results } = await localRequest(win, '/agent/sessions/import', {
       app_id: 'tangu', projectless: true, source: 'session-switch', conversations: fixtures,
     })
     const ids = fixtures.map(f => results.find(r => r.external_id === f.external_id)?.session_id)
     if (!ids.every(id => /^[\da-f-]{36}$/i.test(id)) || new Set(ids).size !== fixtures.length) throw Error('Missing imports')
+    console.log('SESSION step history')
     addTools(home, ids[2])
     await run(app, win, ids, 'local')
 
     // Record first pages, unchanged refreshes and cards only after local timings are collected.
+    console.log('SESSION step refresh')
     const sessions = (await localRequest(win, '/agent/sessions?archived=false&app_id=tangu')).sessions.filter(s => ids.includes(s.id))
     if (sessions.length !== ids.length) throw Error('Missing replay conversation')
     const pages = new Map()
@@ -136,6 +142,7 @@ function replay(pages, { path, method, url }) {
 
 async function compare(run) {
   const { sessions, pages, ids } = await managed(run)
+  console.log('SESSION step replay')
   const mock = await launch({ tag: 'session-replay', isolateWorkspace: true, fixtures: { sessions, agents: [] },
     stubOverride: request => replay(pages, request) })
   try {
