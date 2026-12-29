@@ -23,6 +23,7 @@ import * as tableStore from '../src/services/tableStore.js';
 import { findLinkedTable, lastMove, linkWidget, moveRecords, planMove, undoMove, unlinkWidget } from '../src/services/widgetTables.js';
 import { kindOf, shownCell } from '../src/services/tableQuery.js';
 import { manageWidgetProvider, placeOf } from '../src/tools/builtin/manageWidget.js';
+import { columnUsesOutside } from '../src/services/tableSetupFacts.js';
 import { widgetTableGate } from '../src/tools/builtin/widgetTable.js';
 
 const T = 'Money/Bills.db';
@@ -71,6 +72,11 @@ describe('the link', () => {
     expect(link).toMatchObject({ t: 'table-1', db: T, name: 'Bills', vaultName: 'Main', view: 'v1' });
     expect(link!.fields.map((x) => [x.f, x.c]).sort()).toEqual([['Amount', 'c3'], ['Category', 'c2'], ['Day', 'c4']]);
     expect(JSON.stringify(link)).not.toContain(vault); // the file syncs: no path of this computer
+  });
+  it('counts as a use of the columns it reads, for a column that is about to be deleted', async () => {
+    await linked();
+    expect(await columnUsesOutside(src(), T, get(), 'c3')).toEqual({ uses: [{ k: 'widget', name: 'Ledger' }], complete: true });
+    expect(await columnUsesOutside(src(), T, get(), 'c1')).toEqual({ uses: [], complete: true });
   });
   it('gives a table without an id one, and changes nothing else in it', async () => {
     const { tableId: _gone, ...plain } = bills();

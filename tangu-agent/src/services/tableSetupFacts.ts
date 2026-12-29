@@ -9,7 +9,7 @@
 import { deps, isConfigured } from '../seams/runtime.js';
 import type { DbFile } from '../contracts/db/types.js';
 import type { DesignUse } from '../contracts/tableChange.js';
-import { loadTriggersStrict, watchedCols, type ActionSpec } from './museTriggers.js';
+import { loadTriggersStrict, sameVault, watchedCols, type ActionSpec } from './museTriggers.js';
 import { NeedsFacts, planSetup, readsColumn, setupLinkRefs, type ColumnUses, type PublishInfo, type SetupContext, type SetupFacts, type SetupPlan } from './tableSetup.js';
 import { TableInputError } from './tableQuery.js';
 import { listDbFiles, readLinked, readTable, type TableSource } from './tableStore.js';
@@ -61,6 +61,9 @@ export async function columnUsesOutside(src: TableSource, rel: string, db: DbFil
     const here = (p: string): boolean => nfc(p) === nfc(rel);
     for (const t of await loadTriggersStrict()) {
       const c = t.cond as Extract<typeof t.cond, { type: 'db_changed' }>;
+      // A rule belongs to the library it was made in; another library may have a table with the same path.
+      const pinned = (t.cond.type === 'db_changed' && c.vault) || (t.origin && 'vault' in t.origin ? t.origin.vault : undefined);
+      if (pinned && !sameVault(src.root, pinned)) continue;
       const watches = t.cond.type === 'db_changed' && here(c.path) && (watchedCols(c).some(names) || !!c.where?.some((w) => names(w.column)));
       const writes = (a: ActionSpec): boolean => (a.type === 'db_row_add' || a.type === 'db_row_edit') && ((here(a.path) && (Object.keys(a.cells).some(names) || (a.type === 'db_row_edit' && names(a.match?.column)))) ||
         (a.type === 'db_row_edit' && t.cond.type === 'db_changed' && here(c.path) && names(a.rowFrom)));
