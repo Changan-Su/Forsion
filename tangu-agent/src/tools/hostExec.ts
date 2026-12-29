@@ -590,9 +590,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? ''));
       const guard = checkWritePath(ctx, abs);
       if (guard.hardDeny) return `Error: ${guard.reason}`;
-      const table = tableFileRefusal(ctx, abs);
-      if (table) return `Error: ${table}`;
       const content = String(args.content ?? '');
+      const table = tableFileRefusal(ctx, abs, content);
+      if (table) return `Error: ${table}`;
       // G3-02:模型读过这个文件、之后盘上又变了(用户在编辑器里接着写 / 审批卡挂着时继续改 / 别的会话落盘)
       // → 它手里是旧快照,整篇覆盖会静默抹掉那些改动。拒写,让它重读后在现状上改。没读过 = 不设闸;
       // 读后被删 = 新建,放行。检查与写同在写锁里(编辑器写盘不经这把锁,残留的窗口只有这两步之间)。

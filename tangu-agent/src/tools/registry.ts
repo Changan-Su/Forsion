@@ -69,8 +69,8 @@ import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
-import { isTableWrite, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
-import { WIDGET_LINK_TOOLS, type DbCardParams, type TableChange } from '../contracts/tableChange.js';
+import { savesTable, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
+import { WIDGET_LINK_TOOLS, type DbCardParams, type TableChange, type TableDesign } from '../contracts/tableChange.js';
 import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import { readActivityProvider } from './builtin/readActivity.js';
 import { readComputerHistoryProvider } from './builtin/readComputerHistory.js';
@@ -692,7 +692,7 @@ async function executeToolHere(call: ToolCall, ctx: ToolContext, step?: ToolStep
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
-    let tableResult: { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } | undefined;
+    let tableResult: { tableChange?: TableChange; tableDesign?: TableDesign; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
@@ -798,7 +798,7 @@ async function executeToolHere(call: ToolCall, ctx: ToolContext, step?: ToolStep
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
       const isError = shellTimedOut || text.startsWith('Error:');
-      if (!isError && (name === 'amadeus_write_note' || isTableWrite(name))) ctx.amadeusWork?.noteSaved();
+      if (!isError && (name === 'amadeus_write_note' || savesTable(name))) ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }

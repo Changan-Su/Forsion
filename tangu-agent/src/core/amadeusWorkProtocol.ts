@@ -38,6 +38,8 @@ export interface VaultWorkRemote {
   changes(since: number): Promise<{ cursor: number; paths: Set<string>; reset: boolean }>;
   read(path: string, entry?: VaultFile): Promise<VaultFileData | null>;
   write(path: string, bytes: Buffer, base?: VaultFileTicket, guard?: VaultWriteGuard): Promise<VaultFileTicket>;
+  /** This library lets a single file be removed safely (`remove` refuses it otherwise). Absent = unknown, taken as no. */
+  removable?(path: string): boolean;
   remove(path: string, base: VaultFileTicket, confirmed: boolean, guard?: VaultWriteGuard): Promise<void>;
 }
 

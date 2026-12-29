@@ -235,9 +235,9 @@ export const withinApproved = (now: ApprovedChange, yes: ApprovedChange): boolea
 
 /** Columns the app stamps by itself: a new modified time is not an edit. */
 const autoCols = (columns: DbColumn[]) => (id: string): boolean => columns.find((c) => c.id === id)?.type === 'updated';
-/** The row still holds exactly what was written when it was added. */
+/** The row still holds exactly what was written when it was added, and nothing next to it (a page, a field of a newer app). */
 const rowUntouched = (row: DbRow, added: DbRow, auto: (id: string) => boolean): boolean =>
-  !row.body && [...new Set([...Object.keys(row.cells), ...Object.keys(added.cells)])].every((id) => auto(id) || cellSame(row.cells[id], added.cells[id]));
+  !row.body && Object.entries(row).every(([k, v]) => ['id', 'cells', 'body'].includes(k) || v === undefined || JSON.stringify(v) === JSON.stringify((added as unknown as Record<string, unknown>)[k])) && [...new Set([...Object.keys(row.cells), ...Object.keys(added.cells)])].every((id) => auto(id) || cellSame(row.cells[id], added.cells[id]));
 
 /**
  * Take changes back, newest first, in place. Returns false in `changed` when the file needs no write.

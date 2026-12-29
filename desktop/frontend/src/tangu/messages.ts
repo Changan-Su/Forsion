@@ -149,6 +149,7 @@ registerMessages({
   'input.engineModelDefault': { zh: '用引擎默认', en: 'Use engine default' },
   'tool.verb.listedTables': { zh: '找多维表', en: 'Found tables' },
   'tool.verb.queriedTable': { zh: '查多维表', en: 'Queried table' },
+  'tool.verb.createdTable': { zh: '新建多维表', en: 'Created table' },
   'tool.verb.addedRows': { zh: '加行', en: 'Added rows to' },
   'tool.verb.editedRows': { zh: '改行', en: 'Changed rows in' },
   'tool.verb.deletedRows': { zh: '删行', en: 'Deleted rows from' },
