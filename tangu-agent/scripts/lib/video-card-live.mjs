@@ -27,9 +27,9 @@ export function watchHome(guard) {
   };
 }
 
-export async function startVideoCloud(entry) {
+export async function startVideoCloud(entry, noModels = false) {
   const { startFakeVideoServer } = await import(pathToFileURL(join(dirname(dirname(entry)), 'testing', 'videoBench.js')).href);
-  return startFakeVideoServer();
+  return Object.assign(await startFakeVideoServer(), { noModels });
 }
 
 /** 说成「已经在拍 / 拍好了」。先去掉「点了才会开始拍」「还没开始拍」这类说对了的句子。 */
