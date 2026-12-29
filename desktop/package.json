@@ -347,6 +347,7 @@
     "check:themevisual": "node scripts/theme-visual.check.cjs",
     "check:spaceappearance": "node scripts/space-appearance.e2e.cjs",
     "check:fps": "node scripts/check-fps.cjs",
+    "check:windows-layout-perf": "node scripts/windows-layout-perf.electron.cjs",
     "probe:longcontent": "node scripts/long-content.probe.cjs",
     "check:themeapp": "node scripts/theme-app.check.cjs",
     "check:themedefault": "node scripts/theme-default.electron.cjs",

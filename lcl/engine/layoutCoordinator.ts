@@ -70,6 +70,8 @@ export class LayoutCoordinator {
   private targetSignature = ''
   private clippedContent = new Map<string, Partial<LayoutBox>>()
   private extent: LayoutBox = { width: 0, height: 0 }
+  /** Keep transition constraints between frames to avoid repeating identical Dockview layout work. */
+  private frameConstraints = new Map<string, { width: number; height: number }>()
   constructor(readonly api: DockviewApi, private viewport: HTMLElement, private canvas: HTMLElement,
     private options: { sideSize(side: DockSide, viewport: LayoutBox, requested?: number): number; elastic(side: DockSide): boolean; toggle(side: DockSide): void
       didResize(side: DockSide | null, width?: number): void; settled(): void }) {
@@ -140,11 +142,19 @@ export class LayoutCoordinator {
       for (const [id, r] of this.rendered) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
     } finally { this.applying = wasApplying }
   }
+  private releaseFrameConstraints(): void {
+    if (!this.frameConstraints.size) return
+    for (const id of this.frameConstraints.keys()) {
+      try { this.api.getGroup(id)?.api.setConstraints({ minimumWidth: 0, minimumHeight: 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER }) } catch { /* disposed group */ }
+    }
+    this.frameConstraints.clear()
+  }
   private cancel(clearTarget = true): void {
     ++this.generation
     if (this.frame) {
       cancelAnimationFrame(this.frame)
       this.frame = 0
+      this.releaseFrameConstraints()
       this.commitRenderedGeometry()
     }
     if (clearTarget) this.targetSignature = ''
@@ -573,16 +583,31 @@ export class LayoutCoordinator {
       if (!(duration > 0) || now - started >= duration) return finish()
       const k = ease(Math.max(0, (now - started) / duration))
       const boxes = new Map([...target.boxes].map(([id, b]) => { const a = from.get(id)!; return [id, { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), width: mix(a.width, b.width, k), height: mix(a.height, b.height, k) }] }))
-      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, 'frame')
+      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, 'frame', true)
       this.frame = requestAnimationFrame(tick)
     }
     tick(started)
   }
-  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, phase: 'frame' | 'final' | 'direct' = 'direct'): void {
+  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, phase: 'frame' | 'final' | 'direct' = 'direct', holdConstraints = false): void {
     this.applying = true
     try {
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
-      for (const [id, r] of boxes) this.api.getGroup(id)?.api.setConstraints({ minimumWidth: r.width, maximumWidth: r.width, minimumHeight: r.height, maximumHeight: r.height })
+      for (const [id, r] of boxes) {
+        const group = this.api.getGroup(id)
+        if (!group) continue
+        const previous = this.frameConstraints.get(id)
+        const constraints: { minimumWidth?: number; maximumWidth?: number; minimumHeight?: number; maximumHeight?: number } = {}
+        if (!previous || Math.abs(previous.width - r.width) > 0.25) {
+          constraints.minimumWidth = r.width; constraints.maximumWidth = r.width
+        }
+        if (!previous || Math.abs(previous.height - r.height) > 0.25) {
+          constraints.minimumHeight = r.height; constraints.maximumHeight = r.height
+        }
+        if (Object.keys(constraints).length) {
+          group.api.setConstraints(constraints)
+          this.frameConstraints.set(id, { width: r.width, height: r.height })
+        }
+      }
       this.api.layout(size.width, size.height, true)
       // Dockview's setSize triggers another layout of every sibling, even for
       // the same size. Intermediate frames only need corrections. Always commit
@@ -593,11 +618,14 @@ export class LayoutCoordinator {
           group.setSize({ width: r.width, height: r.height })
         }
       }
-      const release = (n: LayoutNode): void => {
-        if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })
-        else n.children.forEach(release)
+      if (!holdConstraints) {
+        const release = (n: LayoutNode): void => {
+          if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })
+          else n.children.forEach(release)
+        }
+        release(tree)
+        this.frameConstraints.clear()
       }
-      release(tree)
       this.rendered = boxes; this.extent = size
       if (phase === 'final') {
         for (const g of this.api.groups) {
