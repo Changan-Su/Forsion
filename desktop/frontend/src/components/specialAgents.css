@@ -101,7 +101,7 @@
 .muse-options button { font:inherit; font-size:var(--ui-font-meta); font-weight:500; padding:5px 10px; background:transparent; color:var(--text-muted); border:0; border-radius:var(--radius-sm); cursor:pointer; }
 .muse-options button[aria-pressed=true] { color:var(--text); background:var(--bg-card); box-shadow:0 0 0 var(--border-width) var(--overlay-medium); }
 .muse-options button:hover { color:var(--text); }
-.muse-options button:focus-visible { outline:2px solid var(--signal); outline-offset:1px; }
+.muse-options button:focus-visible { outline:var(--focus-ring) solid var(--signal); outline-offset:1px; }
 .muse-options button:disabled { cursor:default; opacity:0.65; }
 .muse-group-nav { align-self:flex-start; }
 @container special-settings (max-width:440px) {

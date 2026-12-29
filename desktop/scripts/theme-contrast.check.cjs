@@ -164,7 +164,16 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 <div class="t2c-card--phone"><span class="model-pill-wrap is-plan"><button class="composer-chip model-pill-btn is-max is-ultra"><span class="t2c-plan-dot"></span></button></span></div>
 <div class="plugin-card"><span class="plugin-addon-badge plugin-addon-badge--warn">Warning</span></div>
 <div class="forsion-image-viewer"><div class="imk"><span class="imk-badge">1</span></div></div>
-<div class="surface-bg intelligent-ui"><div class="iui-chart-plot"><svg><polyline points="0,20 40,0" /></svg></div>
+<div class="surface-bg intelligent-ui">
+  <div class="iui-checklist" data-mode="row" data-open>
+    <div class="iui-list-head"><button type="button" class="iui-list-row" aria-expanded="true">Tasks</button></div>
+    <div class="iui-list-body"><div><div class="iui-check-rows">
+      <label><input type="checkbox"><span>Review notes</span></label>
+    </div></div></div>
+  </div>
+  <div class="iui-choice"><label><input type="checkbox">Choice</label></div>
+  <div class="iui-form"><select><option>Option</option></select></div>
+  <div class="iui-chart-plot"><svg><polyline points="0,20 40,0" /></svg></div>
   <div class="iui-chart-track"><span class="iui-chart-bar"></span></div></div>
 <div class="t2o"><div class="t2s-srow active"><i class="t2s-dot running"></i></div></div>
 <div class="surface-sidebar"><span class="t2s-st wait">等你 2</span></div>
@@ -463,6 +472,15 @@ function filesUnder(dir, out = []) {
           const paper = surfaceUnder(plot)
           out.push({ id: 'chart/line', min: 3, ratio: contrast(composite(getComputedStyle(plot).stroke, paper), paper) })
           out.push({ id: 'chart/bar', min: 3, ratio: contrast(surfaceUnder(bar), surfaceUnder(bar.parentElement)) })
+          for (const selector of ['.iui-list-head .iui-list-row', '.iui-check-rows input', '.iui-choice input', '.iui-form select']) {
+            const control = document.querySelector(selector)
+            control.focus({ preventScroll: true })
+            const ring = control.closest('.iui-choice label') || control
+            const style = getComputedStyle(ring)
+            const bg = surfaceUnder(ring.parentElement)
+            out.push({ id: 'card/focus/' + selector, min: 3, ratio: control.matches(':focus-visible') && style.outlineWidth === '1px'
+              ? contrast(composite(style.outlineColor, bg), bg) : 0 })
+          }
           // 设置开关「关」(走查续五 5.1 A):轨道(文字色实底合成到卡面后)对卡面 ≥ 1.6、旋钮对轨道 ≥ 3(非文字 UI,WCAG 1.4.11);
           // 只钉暗色(浅色靠旋钮阴影成形,白旋钮对浅轨道本来到不了 3:1,不在本契约内)
           if (document.documentElement.dataset.mode === 'dark') {

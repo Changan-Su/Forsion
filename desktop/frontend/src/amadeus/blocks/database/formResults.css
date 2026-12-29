@@ -25,7 +25,7 @@
 button.amx-fr-item { cursor: pointer; }
 button.amx-fr-item:disabled { cursor: default; }
 button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
-.amx-fr :focus-visible, .amx-fr-bar :focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.amx-fr :focus-visible, .amx-fr-bar :focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: -2px; }
 .amx-fr-label { overflow-wrap: anywhere; line-height: 1.4; }
 .amx-fr-label em { margin-inline-start: 6px; font-style: normal; font-size: var(--ui-font-caption); color: var(--text-muted); }
 .amx-fr-track { height: 8px; border-radius: var(--radius-pill); background: var(--overlay-light); overflow: hidden; }

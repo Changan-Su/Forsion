@@ -761,7 +761,7 @@ export interface MaEngine {
  * The brain passed in mirrors what the standalone assembly hands over (local per-home memory and skills overlays)
  * with the model replaced by the fake and **without** outbound masking: the entry itself must wrap it.
  */
-export async function bootMultiAccount(o: { bundleDirs?: string[] } = {}): Promise<MaEngine> {
+export async function bootMultiAccount(o: { bundleDirs?: string[]; accountSandbox?: unknown } = {}): Promise<MaEngine> {
   const scope: any = await import('../../src/core/accountScope.js');
   const ma: any = await import('../../src/standalone/multiAccount.js');
   if (typeof ma.createMultiAccountApp !== 'function') throw new Error('src/standalone/multiAccount.ts does not export createMultiAccountApp');
@@ -774,7 +774,7 @@ export async function bootMultiAccount(o: { bundleDirs?: string[] } = {}): Promi
     memory: createLocalMemoryBrain({ deviceId: 'multi-account-test-device', deviceName: null }),
     assets: createLocalAssets(fake.brain.assets as any, false),
   };
-  const created = await ma.createMultiAccountApp({ localToken: LOCAL_TOKEN, brain, defaultModelId: MODEL_ID, bundleDirs: o.bundleDirs ?? [] });
+  const created = await ma.createMultiAccountApp({ localToken: LOCAL_TOKEN, brain, defaultModelId: MODEL_ID, bundleDirs: o.bundleDirs ?? [], ...(o.accountSandbox ? { accountSandbox: o.accountSandbox } : {}) });
   const server = created.app.listen(0, '127.0.0.1') as import('node:http').Server;
   await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

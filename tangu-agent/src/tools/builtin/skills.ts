@@ -9,6 +9,7 @@ import { deps } from '../../seams/runtime.js';
 import { resolvePromptTools, type ToolProvider } from '../toolRegistry.js';
 import { acceptsAdaptNote, userInvokedOnly } from '../../skills/invocation.js';
 
+import { accountSandboxGate, sandboxAccess } from '../../accountSandbox/gate.js';
 import { stageSessionSkill } from '../../sandbox/sessionSandbox.js';
 
 const USE_SKILL_MAX_CHARS = 120_000;
@@ -199,7 +200,10 @@ export const skillsProvider: ToolProvider = {
         const dir = ctx.execMode === 'host' ? String((s as { dir?: string }).dir || '') : '';
         // 商店收录的技能多是写给 Claude Code / Codex 的:适配说明放在正文前面(工具结果超长时保头部)。
         const note = dir && acceptsAdaptNote(s) ? await adaptNote(dir) : '';
-        const head = `# Skill: ${s.name}\n\n` + (dir ? `Skill folder: ${dir}\nRelative paths in this skill (scripts/, references/, assets/ …) resolve against that folder.\n\n` : '')
+        // An account whose commands run in its own sandbox gets a copy of the folder there.
+        const box = dir ? sandboxAccess() : null;
+        const at = box ? await accountSandboxGate()!.skill(box, dir, id, ctx.signal) : dir;
+        const head = `# Skill: ${s.name}\n\n` + (dir ? `Skill folder: ${at}\nRelative paths in this skill (scripts/, references/, assets/ …) resolve against that folder.\n\n` : '')
           + (note ? `## Forsion adaptation\n${note}\n\n` : '');
         return head + body.slice(0, USE_SKILL_MAX_CHARS) + (body.length > USE_SKILL_MAX_CHARS ? '\n\n…(truncated)' : '');
       },
