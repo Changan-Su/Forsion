@@ -26,7 +26,11 @@ fs.writeFileSync(path.join(plugin, 'main.js'), `
 window.__dl = { net: ctx.net, start(key, url, path, max) {
   const run = window.__dl[key] = { events: [], ctl: new AbortController(), result: null }
   ctx.net.download(url, path, { signal: run.ctl.signal, maxBytes: max, onProgress: (p) => run.events.push(p) }).then(
-    (value) => { run.result = { value } }, (e) => { run.result = { name: e.name, code: e.code, status: e.status, message: e.message } })
+    (value) => { run.result = { value } }, (e) => {
+      // Redirect errors can contain signed URLs. Keep only the network code.
+      const network = String(e.message).match(/\\b(?:EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH)\\b/)?.[0]
+      run.result = { name: e.name, code: e.code, status: e.status, network }
+    })
 } }
 `)
 fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault, vaults: [{ root: vault }, { root: other }] }))
@@ -57,7 +61,17 @@ async function main() {
     const start = (key, url, to, max) => win.evaluate((a) => window.__dl.start(...a), [key, url, to, max])
     const run = (key) => win.evaluate((k) => ({ events: window.__dl[k].events, result: window.__dl[k].result }), key)
     const done = (key, ms) => until(`${key} settles`, async () => (await run(key)).result, ms)
-    const flowing = (key) => until(`${key} receives data`, async () => (await run(key)).events.length > 1, 60000)
+    const flowing = async (key) => {
+      const { events, result } = await until(`${key} receives data`, async () => {
+        const state = await run(key)
+        return state.events.length > 1 || state.result ? state : null
+      }, 60000)
+      if (result) {
+        const reason = result.value ? 'already finished' : result.code || result.name || 'failed'
+        const detail = result.status ? `HTTP ${result.status}` : result.network
+        assert.fail(`${key}: ${reason}${detail ? ` (${detail})` : ''} before the in-flight check, ${events.length} progress events`)
+      }
+    }
     const temps = (dir) => files(dir).filter((f) => f.includes('.tmp-'))
     await ready()
 
