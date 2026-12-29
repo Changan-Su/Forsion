@@ -13,7 +13,7 @@ import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
  * 「左栏永远是这个 Space 的那张列表」。Tangu 会话列表有名册这一级,随主区的 Agents 标签进出。条目没带 mode(老的插件配方)才回落旧的自动规则(workspaceMode.ts):
  * 主视图硬规则 → 本 Space 的默认档(SpaceDefinition.autoWorkspaceMode);右栏恒为文件。
  */
-import { Fragment, useMemo, useState, useEffect, useReducer, useRef, type ReactNode } from 'react'
+import { Activity, Fragment, useSyncExternalStore, useMemo, useState, useEffect, useReducer, useRef, type ReactNode } from 'react'
 import { useWorkspace, activeMainPanel, useSpaceStore, getView, useListFirst, useNativeChromeExtras, startOpenDrag, mainOpensBeside, dragGrab, landWhenMoved, releasePoint, type LandPoint } from '@lcl/engine'
 import type { ViewProps } from '@lcl/engine'
 import { tooltipProps } from '@lcl/components'
@@ -859,6 +859,8 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   )
 }
 
+const withoutLayout = () => () => {}
+
 /** 统一「大纲」视图:主视图=chat → 会话目录(DOM 扫描);=编辑器 → 笔记标题大纲(块模型);其他 → 空态。
  *
  *  `params.sourcePath` 在场 = **自带身份**(仪表盘大纲卡):不跟随活动主视图,直接给那篇笔记开大纲。
@@ -867,11 +869,13 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
 export function OutlineView(props: Partial<ViewProps> = {}) {
   const { t } = useI18n()
   const mainType = useActiveMainType()
+  const visible = useSyncExternalStore(props.layout?.subscribe ?? withoutLayout, () => props.layout?.getSnapshot().visible ?? true)
   const src = typeof props.params?.sourcePath === 'string' ? props.params.sourcePath : ''
   if (src && amadeusAvailable()) return <ScopedPageOutline path={src} scope={`${props.leaf?.id ?? 'outline'}::src`} />
   // 对话的会话目录是 Tangu 交出来的(核心插件化 2e-6);没交 → 落到下面的空态
   const ChatOutline = readTanguChatOutline()
-  if (mainType === 'chat' && ChatOutline) return <ChatOutline />
+  // Preserve scroll and local state, but release chat observers while a different tab is showing.
+  if (mainType === 'chat' && ChatOutline) return <Activity mode={visible ? 'visible' : 'hidden'}><ChatOutline /></Activity>
   if (mainType === 'amadeus-editor' && amadeusAvailable()) return <AmadeusOutlineView />
   return <div className="t2sw-empty">{t('outline.empty')}</div>
 }
