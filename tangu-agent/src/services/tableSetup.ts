@@ -12,13 +12,13 @@
  * does this file: nothing is parsed and rebuilt.
  */
 import { deleteColumn, insertColumn, moveColumn, renameKeepingTitles } from '../contracts/db/columnOps.js';
-import { convertColumn, previewConvert, type ConvertTarget } from '../contracts/db/convert.js';
+import { convertColumn, previewConvert, splitLabels, type ConvertTarget } from '../contracts/db/convert.js';
 import { closeFill, mapView, setWhen, settleWhen } from '../contracts/db/formSetup.js';
-import { fillCols, fillsOf, formColumns, formFields, formLabel, isFillable, keepNewColumnsOut, pinFields, publicForm, submitterCols, withFields, withKeep, type FormKeep } from '../contracts/db/formView.js';
+import { fillCols, formColumns, formFields, formLabel, isFillable, keepNewColumnsOut, pinFields, publicForm, submitterCols, whenOf, withFields, withKeep, type FormKeep } from '../contracts/db/formView.js';
 import { addOptions, mergeOption, optionUsage, removeOption, renameOption } from '../contracts/db/options.js';
 import { projectView } from '../contracts/db/publishView.js';
 import { stampUpdatedRows } from '../contracts/db/stamp.js';
-import { patchDbView, sortsOf, viewsOf, type CellValue, type DbColumn, type DbFile, type DbView } from '../contracts/db/types.js';
+import { patchDbView, selectorForView, viewsOf, type CellValue, type DbColumn, type DbFile, type DbView } from '../contracts/db/types.js';
 import { diffDb, type UndoPatch } from '../contracts/db/undo.js';
 import { orderColumns } from '../contracts/db/viewCols.js';
 import type { DesignLine, DesignLoss, DesignUse, TableSetupApproval } from '../contracts/tableChange.js';
@@ -81,7 +81,7 @@ export interface SetupPlan {
   published?: TableSetupApproval['published'];
   /** Rows with a changed cell. */
   rows: number;
-  /** The form that was changed last. */
+  /** Selector of the form that was changed last. */
   form?: string;
   /** What the user would agree to, for `withinApproved`. */
   seen: string[];
@@ -92,7 +92,9 @@ const blank = (v: CellValue | undefined): boolean => v === undefined || v === nu
 const has = (o: Obj, k: string): boolean => Object.hasOwn(o, k) && o[k] !== undefined;
 const uniqueIds = (list: Array<{ id: string }> | undefined): boolean => new Set((list ?? []).map((x) => x.id)).size === (list ?? []).length;
 const target = (type: string): ConvertTarget => ({ type, base: baseType(type) });
-const filled = (db: DbFile, colId: string): number => db.rows.filter((r) => !blank(r.cells[colId])).length;
+/** An unticked box counts as empty only in a checkbox column; anywhere else false is a value. */
+const holds = (c: DbColumn, v: CellValue | undefined): boolean => !blank(v) || (v === false && c.type !== 'checkbox' && c.type !== 'todo');
+const filled = (db: DbFile, col: DbColumn): number => db.rows.filter((r) => holds(col, r.cells[col.id])).length;
 const chipOf = (c: DbColumn, option: string): string | number => c.optionColors?.[option] ?? c.options?.indexOf(option) ?? -1;
 
 export function planSetup(input: DbFile, raw: unknown, ctx: SetupContext): SetupPlan {
@@ -227,6 +229,16 @@ class Planner {
     if (split && (want !== 'multiselect' || col.type !== 'text')) fail(`${this.where}: split is for changing a text column to multiselect.`);
     const to = target(STORED[want] ?? want), look = previewConvert(this.db.rows, col, to, { split }, 0);
     if (look.newOptions.length > MAX_OPTIONS) fail(`${this.where}: that would make ${look.newOptions.length} options out of the text in this column, ${MAX_OPTIONS} at most. It reads more like free text.`, { column: col.name });
+    if (look.newOptions.some(oddOption)) fail(`${this.where}: some text in this column cannot be the name of an option.`, { column: col.name });
+    // Splitting writes the cells anew: a word that is there twice comes out once. 007 is no longer 007 as a number, and of a very
+    // long one the last digits change.
+    const bare = (x: string): string => x.replace(/[,，、\s]/g, '');
+    if (split || want === 'number') for (const r of this.db.rows) {
+      const v = r.cells[col.id];
+      if (typeof v !== 'string' || look.affected.some((x) => x.rowId === r.id)) continue;
+      const out = split ? splitLabels(v) : Number(v), other = Array.isArray(out) ? out.length > 0 && bare(out.join('')) !== bare(v) : /^\s*[-+]?0\d/.test(v) || v.replace(/\D/g, '').length > 15;
+      if (other) look.affected.push({ rowId: r.id, from: v, to: out, fit: 'part' });
+    }
     const line: DesignLine = { k: 'coltype', name: col.name, from: spoken(col.type), to: want, n: look.filled - look.affected.length };
     if (look.affected.length) {
       const byId = new Map(this.db.rows.map((r) => [r.id, r]));
@@ -260,25 +272,25 @@ class Planner {
     if (col.id === title) fail(`${this.where}: the first column is the title of each row; it cannot be moved.`, { column: col.name });
     if (col.id === after.id) fail(`${this.where}: a column cannot follow itself.`, { column: col.name });
     const line: DesignLine = { k: 'colmove', name: col.name, by: after.name };
-    if (absent(o.view)) { this.step({ ...this.db, columns: moveColumn(this.db.columns, col.id, after.id, true) }, line); return; }
+    if (absent(o.view)) { this.see(['move', col.id, after.id]); this.step({ ...this.db, columns: moveColumn(this.db.columns, col.id, after.id, true) }, line); return; }
     const view = this.view(o);
     const own = view.order?.length ? view.order : fail(`${this.where}: this view has no column order of its own; it follows the table. Leave view out.`, { view: view.name });
     // Ids of columns that are not there right now keep their entry.
     const order = [...moveColumn(orderColumns(this.db.columns, own), col.id, after.id, true).map((c) => c.id), ...own.filter((id) => !this.db.columns.some((c) => c.id === id))];
-    this.step(mapView(this.db, view.id, (v) => ({ ...v, order })), line);
+    this.step(mapView(this.db, view.id, (v) => ({ ...v, order })), { ...line, to: view.name });
   }
 
   private deleteColumn(o: Obj): void {
     const col = this.column(o);
     if (col.id === this.db.columns[0]!.id) fail(`${this.where}: the first column is the title of each row; it cannot be deleted.`, { column: col.name });
-    const n = filled(this.db, col.id), known = this.start.columns.some((c) => c.id === col.id);
+    const n = filled(this.db, col), known = this.start.columns.some((c) => c.id === col.id);
     const outside = this.ctx.facts.uses.get(col.id);
     if (known && !outside) throw new NeedsFacts([], [col.id]);
     const uses = [...columnUses(this.db, col, this.ctx.self), ...(outside?.uses ?? [])];
     if (n) {
       this.loss.push({
         k: 'delete', col: col.name, head: this.db.columns[0]!.name, total: n,
-        rows: this.db.rows.filter((r) => !blank(r.cells[col.id])).slice(0, LOSS_ROWS).map((r) => ({ title: rowTitle(this.db, r), before: clip(shownCell(col, r.cells[col.id], this.ctx.links)) })),
+        rows: this.db.rows.filter((r) => holds(col, r.cells[col.id])).slice(0, LOSS_ROWS).map((r) => ({ title: rowTitle(this.db, r), before: clip(shownCell(col, r.cells[col.id], this.ctx.links)) })),
       });
     }
     if (outside && !outside.complete) this.unchecked = true;
@@ -304,6 +316,7 @@ class Planner {
       const from = optionOf(col(), ref, `${this.where}.rename`);
       if (oddOption(to)) fail(`${this.where}: this option cannot be stored. Write it as one line of plain text.`, { column: name, option: to });
       if (taken(to, from)) fail(`${this.where}: there is already an option with that name. To put two options together use merge.`, { column: name, option: to });
+      if (to !== from && rowsWith(to)) fail(`${this.where}: some rows still hold that text, from an option that is gone. They would become one with the renamed one. To put them together add it as an option, then use merge.`, { column: name, option: to });
       this.step(renameOption(this.db, id, from, to), { k: 'optname', name, from, to, n: rowsWith(from), chips: { [from]: chipOf(col(), from) } });
     }
     for (const [ref, ref2] of pairs('merge')) {
@@ -315,7 +328,12 @@ class Planner {
     for (const ref of texts(o.remove, `${this.where}.remove`) ?? []) {
       const option = optionOf(col(), ref, `${this.where}.remove`), n = rowsWith(option), set = optionInViews(this.db, col(), option);
       if (n || set) this.ask('remove_option', ...this.db.rows.filter((r) => { const v = r.cells[id]; return Array.isArray(v) ? v.includes(option) : v === option || (typeof v === 'number' && String(v) === option); }).map((r) => ['option', r.id, id, option]));
-      this.step(removeOption(this.db, id, option), { k: 'opt-', name, values: [option], n, ...(set ? { what: ['settings'] } : {}), chips: { [option]: chipOf(col(), option) } });
+      const next = removeOption(this.db, id, option), open: string[] = [];
+      for (const v of viewsOf(this.db)) for (const q of Object.keys(v.form?.when ?? {})) {
+        const now = next.views?.find((x) => x.id === v.id), c = this.db.columns.find((x) => x.id === q);
+        if (c && now && v.form!.fields?.includes(q) && whenOf(this.db.columns, v, q) && !whenOf(next.columns, now, q)) open.push(formLabel(v, c));
+      }
+      this.step(next, { k: 'opt-', name, values: [option], n, ...(set && next.views !== this.db.views ? { what: ['settings'] } : {}), ...(open.length ? { open } : {}), chips: { [option]: chipOf(col(), option) } });
     }
     const add = texts(o.add, `${this.where}.add`) ?? [];
     if (new Set(add.map(low)).size !== add.length) fail(`${this.where}.add names an option twice.`, { column: name, add });
@@ -349,11 +367,11 @@ class Planner {
     const had = new Set(viewsOf(this.db).map((x) => x.id)), used = new Set(viewsOf(this.db).flatMap((x) => [...fillCols(x)]));
     const next = addDesignedView(this.db, h, {
       newId: () => { for (;;) { const id = newId(); if (!this.db.columns.some((c) => c.id === id)) return id; } }, locale: this.ctx.locale, links: this.ctx.links,
-      taken: new Set(viewsOf(this.db).map((x) => low(String(x.name ?? '')))), listed: formColumns(this.db).filter((c) => !used.has(c.id)),
+      taken: new Set(viewsOf(this.db).map((x) => low(String(x.name ?? '')))), listed: formColumns(this.db).filter((c) => !used.has(c.id) && !this.fresh.has(c.id)),
     });
     const view = next.views!.find((x) => !had.has(x.id))!;
-    this.noSecret(view.form?.fields ?? []);
-    if (h.type === 'form') this.form = view.name;
+    this.noSecret([...(view.form?.fields ?? []), ...fillCols(view)]);
+    if (h.type === 'form') this.form = view.id;
     const by = next.columns.find((c) => c.id === (view.groupBy ?? view.dateCol ?? view.gantt?.startCol))?.name;
     this.step(next, { k: 'view+', name: view.name, type: h.type, ...(by ? { by } : {}), ...(h.type === 'form' ? { n: view.form?.fields?.length ?? 0 } : {}) });
   }
@@ -372,7 +390,7 @@ class Planner {
       const g = now.gantt, cur: Obj = { group_by: now.groupBy, date_column: now.dateCol ?? g?.startCol, end_column: g?.endCol, chart: now.chartKind, sum: now.agg === 'sum' ? now.valueCol : undefined };
       const look = viewLook(this.db, type, { ...cur, ...Object.fromEntries(given.map((k) => [k, v[k]])) }, this.where);
       for (const key of given.flatMap((k) => LOOK_KEYS[k]?.(type) ?? [])) (patch as Obj)[key] = (look as Obj)[key];
-      if (patch.gantt && g) { const { startCol: _s, endCol: _e, ...rest } = g; patch.gantt = { ...rest, ...patch.gantt }; }
+      if ('gantt' in patch && g) { const { startCol: _s, endCol: _e, ...rest } = g, left = { ...rest, ...patch.gantt }; patch.gantt = Object.keys(left).length ? left : undefined; }
       // The order and the hidden groups name values of the old column.
       if ('groupBy' in patch && patch.groupBy !== now.groupBy) Object.assign(patch, { groupOrder: undefined, groupHidden: undefined });
     }
@@ -403,7 +421,7 @@ class Planner {
     const forms = viewsOf(this.db).filter((v) => v.type === 'form');
     const view = absent(o.view) && forms.length === 1 ? forms[0]! : this.view(o);
     if (view.type !== 'form') fail(`${this.where}: that view is not a form.`, { view: view.name, forms: forms.map((v) => v.name) });
-    this.form = view.name;
+    this.form = view.id;
     if (this.pinned.has(view.id) || !this.start.views!.some((v) => v.id === view.id)) return view;
     const info = this.ctx.facts.publish.get(view.id);
     if (!info) throw new NeedsFacts([view.id], []);
@@ -412,7 +430,7 @@ class Planner {
     if (info.state === 'live' && lost && !info.keep) fail('The list of questions of this published form is missing. Nothing was changed. Ask the user to open the form in the app once.', { view: view.name });
     this.pinned.add(view.id);
     // Not a change of the user's request: it has no line, and undo leaves it.
-    if (lost || withKeep(view, info.keep) !== view) this.db = mapView(this.db, view.id, (v) => pinFields(this.db.columns, v, info.keep));
+    if (lost || withKeep(view, info.keep) !== view) this.db = mapView(this.db, view.id, (v) => pinFields(formColumns(this.db), v, info.keep));
     return this.db.views!.find((v) => v.id === view.id)!;
   }
   /** Writing the first condition or follow-up of a form whose own may have been lost would drop the lost ones for good. */
@@ -424,7 +442,8 @@ class Planner {
   /** Place of a question from 1. The list may still name columns that are gone. */
   private at(list: string[], id: string): number { return list.filter((x) => this.db.columns.some((c) => c.id === x)).indexOf(id) + 1; }
   private noSecret(ids: string[]): void {
-    const secret = submitterCols(this.db), hit = ids.find((id) => secret.has(id));
+    // Also the one of a form this call deleted.
+    const secret = new Set([...submitterCols(this.start), ...submitterCols(this.db)]), hit = ids.find((id) => secret.has(id));
     if (hit) fail(`${this.where}: this column takes the name of the person who fills in the form, so it cannot be a question.`, { column: this.db.columns.find((c) => c.id === hit)?.name });
   }
   private question(o: Obj, view: DbView): DbColumn {
@@ -490,6 +509,7 @@ class Planner {
       this.knowsPart(view, 'fills');
       const with_ = this.followUps(o.ask_more, col, next, view.id, newId);
       if (with_ !== next) { what.push('ask_more'); next = with_; }
+      this.noSecret([...fillCols(next.views!.find((v) => v.id === view.id)!)]);
     }
     if (!isNew && !what.length && !moved) return;
     const label = (db: DbFile): string => formLabel(db.views!.find((v) => v.id === view.id)!, col), required = !!next.views!.find((v) => v.id === view.id)!.form?.required?.includes(col.id);
@@ -521,7 +541,8 @@ class Planner {
       if (col.type !== 'select' && col.type !== 'multiselect') fail(`${at}: only a select or multiselect question can ask for more.`, { column: col.name });
       return { at, col, option: optionOf(col, text(m.option, `${at}.option`) ?? fail(`${at} needs option.`), at), name: text(m.column, `${at}.column`) ?? fail(`${at} needs column, the name of the text column for the answer.`) };
     });
-    const now = fillsOf(db.columns, db.views!.find((v) => v.id === viewId)!, col), nameOf = (id: string): string => db.columns.find((c) => c.id === id)?.name ?? '';
+    // As saved: one whose column has another type right now is not shown, and would be back when the type is.
+    const now = Object.entries(db.views!.find((v) => v.id === viewId)!.form?.fills?.[col.id] ?? {}).map(([option, f]) => ({ option, id: f.col })), nameOf = (id: string): string => db.columns.find((c) => c.id === id)?.name ?? '';
     const same = (f: { option: string; id: string }): boolean => list.some((x) => x.option === f.option && low(x.name) === low(nameOf(f.id)));
     let next = db;
     for (const f of now) if (!same(f)) next = closeFill(next, viewId, col.id, f.option);
@@ -532,7 +553,7 @@ class Planner {
   private removeQuestion(o: Obj): void {
     const view = this.formOf(o), col = this.question(o, view), left = view.form!.fields!.filter((x) => x !== col.id);
     if (!left.some((x) => this.at(left, x))) fail(`${this.where}: a form needs at least one question. To take the form away use delete_view.`, { view: view.name });
-    const n = filled(this.db, col.id);
+    const n = filled(this.db, col);
     this.formStep(view, mapView(this.db, view.id, (v) => withFields(this.db.columns, v, left)), (open) => ({ k: 'q-', name: formLabel(view, col), form: view.name, n, ...(open.length ? { open } : {}) }));
   }
 
@@ -553,10 +574,14 @@ class Planner {
     // Nothing about views changed: leave an old file without them as it is.
     const out: DbFile = !input.views?.length && db.views === this.start.views ? { ...db, ...(input.views ? { views: input.views } : {}) } : db;
     if (!input.views && out.views === this.start.views) delete out.views;
+    // Everything the card says is agreed to, but for the counts: fewer rows than shown are fine, other ones are caught cell by cell.
+    const forms = viewsOf(this.db).filter((v) => v.type === 'form').length;
+    for (const l of this.lines) if (l) { this.see(['line', { ...l, n: undefined }]); if (forms > 1 && l.k.startsWith('q')) l.by = l.form; }
+    const shown = viewsOf(out).find((v) => v.id === this.form);
     const rows = new Set(this.steps.flatMap((s) => s.patch.flatMap((x) => (x.t === 'cell' ? [x.row] : []))));
     return {
       db: out, lines: this.lines as DesignLine[], steps: this.steps, asks: [...this.asks], loss: this.loss, uses: this.uses, unchecked: this.unchecked, ...(published ? { published } : {}),
-      rows: rows.size, ...(this.form ? { form: this.form } : {}), seen: [...this.seen],
+      rows: rows.size, ...(shown ? { form: selectorForView(viewsOf(out), shown) } : {}), seen: [...this.seen],
     };
   }
 
@@ -575,6 +600,8 @@ class Planner {
       if (info.state === 'none') continue;
       this.ask('published', ['published', v.id, 'unknown'], ...(info.state === 'live' ? [['published', v.id, 'live']] : []));
       hit.push({ v, state: info.state });
+      // Cells nobody outside could see before: a yes covers these, not what is filled in later.
+      if (now2 && v.type !== 'form') { const was = new Set(cellsOut(before, v, this.ctx.self, now)); for (const x of cellsOut(after, now2, this.ctx.self, now)) if (!was.has(x)) this.see(['out', v.id, x]); }
     }
     if (need.length) throw new NeedsFacts(need, []);
     if (!hit.length) return undefined;
@@ -583,7 +610,7 @@ class Planner {
     const names = submitterCols(after), bare = [...submitterCols(before)].find((id) => !names.has(id) && after.columns.some((c) => c.id === id));
     if (bare && hit.some(({ v }) => v.type !== 'form' && after.views!.some((x) => x.id === v.id))) fail('Deleting this form would show the names of the people who filled it in to visitors of a published view. Delete that column in the same call, or ask the user to stop publishing the view first.', { column: after.columns.find((c) => c.id === bare)?.name });
     const live = hit.filter((x) => x.state === 'live'), told = live.length ? live : hit;
-    return { state: live.length ? 'live' : 'unknown', form: told.every(({ v }) => v.type === 'form'), views: told.map(({ v }) => String(v.name ?? '')) };
+    return { state: live.length ? 'live' : 'unknown', form: told.every(({ v }) => v.type === 'form'), views: told.map(({ v }) => String(v.name ?? '')), ...(live.length && live.length < hit.length ? { maybe: hit.filter((x) => x.state === 'unknown').map(({ v }) => String(v.name ?? '')) } : {}) };
   }
 }
 
@@ -598,10 +625,16 @@ function visitorSees(db: DbFile, view: DbView, self: string, now: Date): string 
   return r.ok ? JSON.stringify([r.db, r.files]) : `closed:${r.reason}`;
 }
 
+/** The cells the public page of a view shows. */
+function cellsOut(db: DbFile, view: DbView, self: string, now: Date): string[] {
+  const r = projectView(db, view, self, now);
+  return r.ok ? r.db.rows.flatMap((row) => Object.entries(row.cells).filter(([k, v]) => v != null && v !== '' && r.db.columns.find((c) => c.id === k)?.type !== 'updated').map(([k, v]) => JSON.stringify([row.id, k, v]))) : [];
+}
+
 const CELL_CHARS = 160;
 function clip(v: CellValue): CellValue {
   const cut = (s: string): string => (s.length > CELL_CHARS ? `${s.slice(0, CELL_CHARS)}…` : s);
-  return typeof v === 'string' ? cut(v) : Array.isArray(v) ? v.slice(0, 12).map(cut) : v;
+  return typeof v === 'string' ? cut(v) : Array.isArray(v) ? [...v.slice(0, 12).map(cut), ...(v.length > 12 ? ['…'] : [])] : v;
 }
 
 /** Tables the new link columns point at, as written. */

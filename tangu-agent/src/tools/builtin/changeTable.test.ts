@@ -512,3 +512,111 @@ describe('the online library', () => {
     expect(journals()).toEqual([]);
   });
 });
+
+describe('nothing is lost or shown without a word', () => {
+  const edit = (f: (d: any) => void): void => { const d = get(); f(d); put(d); };
+  it('a yes to showing a table outside covers the cells that were there, not those filled in since', async () => {
+    links = [{ path: T, viewId: 'v-t' }];
+    const more = [{ op: 'edit_view', view: 'Answers', filters: null }];
+    const { decision } = await decide(more);
+    const before = get(); edit((d) => { d.rows[1].cells.x = 'private'; });
+    const now = readFileSync(file(T), 'utf8');
+    expect(await change(more, { userConfirmedCall: true, approvedChange: decision.approvedChange })).toMatch(/^Error/);
+    expect(readFileSync(file(T), 'utf8')).toBe(now);
+    put(before);
+    expect(await change(more, { userConfirmedCall: true, approvedChange: decision.approvedChange })).toMatch(/^Table change/);
+  });
+  it('a view that is live and one nobody could look up are both named', async () => {
+    edit((d) => { d.views.push({ id: 'v-2', name: 'Second', type: 'table' }); });
+    links = [{ path: T, viewId: 'v-t' }, { path: 'elsewhere/Copy.db', viewId: 'v-2' }];
+    const { request } = await decide([{ op: 'add_column', name: 'Phone', type: 'text' }], 'reject');
+    expect(JSON.stringify(request)).toContain('Second');
+    expect(JSON.stringify(request)).toContain('could not be found out');
+  });
+  it('the settings of a published form are not taken from a file of that name in another folder', async () => {
+    edit((d) => { delete d.views[1].form.fields; });
+    links = [{ path: `Other/${T}`, viewId: 'v-f', keep: { fields: ['n', 'e'] } }];
+    mkdirSync(path.join(vault, 'Mine')); put(get(), `Mine/${T}`);
+    const out = await run('amadeus_change_table', { table: `Mine/${T}`, changes: [{ op: 'edit_form', title: 'Hi' }] }, { userConfirmedCall: true });
+    expect(out).toMatch(/^Error/);
+  });
+  it('a file name that differs only in case is the same file', async () => {
+    links = [{ path: T.toUpperCase().replace('.DB', '.db'), viewId: 'v-f' }];
+    const { request } = await decide([{ op: 'edit_form', title: 'Hi' }], 'reject');
+    expect(JSON.stringify(request)).toContain('published');
+  });
+  it('an option is not renamed to a text rows still hold', async () => {
+    edit((d) => { d.rows[2].cells.e = 'Old'; });
+    expect(await change([{ op: 'edit_options', column: 'Event', rename: { Film: 'Old' } }])).toMatch(/^Error: .*still hold/);
+  });
+  it('splitting text that names one thing twice asks first', async () => {
+    edit((d) => { d.rows[0].cells.r = 'a, a, b'; });
+    expect((await decide([{ op: 'edit_column', column: 'Remark', type: 'multiselect', split: true }], 'reject')).request).toBeTruthy();
+  });
+  it('text with zeros in front, or more digits than a number holds, asks before it becomes a number', async () => {
+    for (const v of ['007', '12345678901234567890']) {
+      edit((d) => { d.rows.forEach((r: any) => delete r.cells.r); d.rows[0].cells.r = v; });
+      expect((await decide([{ op: 'edit_column', column: 'Remark', type: 'number' }], 'reject')).request).toBeTruthy();
+    }
+    edit((d) => { d.rows[0].cells.r = '0.5'; });
+    expect(await gate([{ op: 'edit_column', column: 'Remark', type: 'number' }])).toMatchObject({ action: 'approve' });
+  });
+  it('false in a text column is content, in a checkbox column it is not', async () => {
+    edit((d) => { d.rows[0].cells.x = false; });
+    expect((await decide([{ op: 'delete_column', column: 'Extra' }], 'reject')).request).toBeTruthy();
+    edit((d) => { d.columns[4].type = 'checkbox'; });
+    expect(await gate([{ op: 'delete_column', column: 'Extra' }])).toMatchObject({ action: 'approve' });
+  });
+  it('the column that says who filled a form in never becomes a question, also when its form goes in the same call', async () => {
+    edit((d) => { d.views[1].form.submitterCol = 'x'; d.views.push({ id: 'v-3', name: 'Other form', type: 'form', form: { fields: ['n'] } }); });
+    const before = readFileSync(file(T), 'utf8');
+    expect(await change([{ op: 'delete_view', view: 'Form' }, { op: 'edit_form', view: 'Other form', add_questions: ['Extra'] }], { userConfirmedCall: true })).toMatch(/^Error/);
+    expect(readFileSync(file(T), 'utf8')).toBe(before);
+  });
+  it('a board without a grouping of its own uses the first select column', async () => {
+    edit((d) => { d.rows.forEach((r: any) => delete r.cells.e); d.views = [{ id: 'v-k', name: 'Lanes', type: 'kanban' }]; });
+    const { request } = await decide([{ op: 'delete_column', column: 'Event' }], 'reject');
+    expect(JSON.stringify(request)).toContain('Lanes');
+  });
+});
+
+describe('undo when the user went on working', () => {
+  const edit = (f: (d: any) => void): void => { const d = get(); f(d); put(d); };
+  it('ids that became double in between: nothing at all is changed, and it says so', async () => {
+    await change([{ op: 'add_column', name: 'Phone', type: 'text' }]);
+    edit((d) => { d.rows.push({ ...d.rows[0] }); });
+    const before = readFileSync(file(T), 'utf8');
+    expect(JSON.stringify(await undo())).toContain('"kept":1');
+    expect(readFileSync(file(T), 'utf8')).toBe(before);
+  });
+  it('a formula written since follows the old name of a column', async () => {
+    await change([{ op: 'edit_column', column: 'Guests', name: 'People' }]);
+    edit((d) => { d.columns.push({ id: 'f', name: 'Twice', type: 'formula', formula: '{People} * 2' }); });
+    expect(await undo()).toMatchObject({ result: { restored: 1, kept: 0 } });
+    expect(names()).toContain('Guests'); expect(get().columns.at(-1).formula).toBe('{Guests} * 2');
+  });
+  it('a name somebody took since: a rename stays, a deleted column comes back under another name', async () => {
+    await change([{ op: 'edit_column', column: 'Guests', name: 'People' }]);
+    edit((d) => { d.columns.push({ id: 'z', name: 'Guests', type: 'text' }); });
+    expect(await undo()).toMatchObject({ result: { restored: 0, kept: 1 } });
+    put(signup()); await yes([{ op: 'delete_column', column: 'Remark' }]);
+    edit((d) => { d.columns.push({ id: 'z', name: 'Remark', type: 'text' }); });
+    expect(await undo()).toMatchObject({ ok: true, result: { restored: 1 } });
+    expect(names().filter((n) => n.startsWith('Remark')).sort()).toEqual(['Remark', 'Remark 2']);
+    expect(get().rows[0].cells.r).toBe('late');
+  });
+  it('the order of options goes back also when one was added since', async () => {
+    await change([{ op: 'edit_options', column: 'Event', order: ['Other', 'Film', 'Reading'] }]);
+    edit((d) => { d.columns[1].options.push('Mine'); });
+    expect(await undo()).toMatchObject({ result: { kept: 0 } });
+    expect(get().columns[1].options).toEqual(['Reading', 'Film', 'Other', 'Mine']);
+  });
+  it('a new form with a condition added and taken back in turn goes again', async () => {
+    const before = get();
+    await change([{ op: 'add_view', type: 'form', name: 'Second', form: { questions: [{ column: 'Name' }, { column: 'Event' }, { column: 'Guests' }] } }]);
+    await change([{ op: 'set_question', view: 'Second', column: 'Guests', show_if: { column: 'Event', any_of: ['Film'] } }]);
+    const [a, b] = results.map((r) => r.changeId!);
+    await undo(b!); expect(await undo(a!)).toMatchObject({ result: { kept: 0 } });
+    expect(get()).toEqual(before);
+  });
+});

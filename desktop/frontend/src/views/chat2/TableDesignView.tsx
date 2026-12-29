@@ -97,6 +97,7 @@ registerMessages({
   'tabledesign.n.questions': { zh: '{n} 道题', en: '{n} questions' },
   'tabledesign.n.questionsOne': { zh: '1 道题', en: '1 question' },
   'tabledesign.n.place': { zh: '第 {n} 题', en: 'question {n}' },
+  'tabledesign.where': { zh: '在「{name}」里', en: 'in “{name}”' },
   'tabledesign.by': { zh: '按{name}分', en: 'by {name}' },
   'tabledesign.what.required': { zh: '必填', en: 'required' },
   'tabledesign.what.optional': { zh: '改成选填', en: 'now optional' },
@@ -164,6 +165,10 @@ const known = (t: T, key: string, raw: string): string => { const s = t(key); re
 const typeName = (t: T, x: string | undefined): string => known(t, `tabledesign.type.${x}`, x ?? '')
 
 function noteOf(l: DesignLine, t: T): string {
+  const note = noteBody(l, t), where = l.k.startsWith('q') && l.by ? l.by : l.k === 'colmove' ? l.to : undefined
+  return where ? [note, t('tabledesign.where', { name: name(where) })].filter(Boolean).join(t('tabledesign.dot')) : note
+}
+function noteBody(l: DesignLine, t: T): string {
   const what = (l.what ?? []).filter((w) => w !== 'label').map((w) => known(t, `tabledesign.what.${w}`, w))
   const dot = (...s: string[]): string => s.filter(Boolean).join(t('tabledesign.dot'))
   switch (l.k) {
@@ -288,6 +293,7 @@ export function DesignAsk({ table }: { table: TableSetupApproval }) {
     ...table.uses.map((u, i) => fact(USE_ICON[u.k] ?? CircleHelp, t(`tabledesign.use.${u.k === 'question' && u.n ? 'questionN' : u.k}`, { name: name(u.name), n: u.n ?? 0, col: columns > 1 && u.col ? t('tabledesign.quoted', { name: name(u.col) }) : t('tabledesign.thisCol') }), i)),
     ...(table.unchecked ? [fact(CircleHelp, t('tabledesign.unchecked'), 'unchecked', { 'data-design-unchecked': '' })] : []),
     ...(table.published ? [fact(Globe, t(`tabledesign.${table.published.state}.${table.published.form && table.published.views.length === 1 ? 'form' : 'view'}`, { names: quoted(table.published.views) }), 'published', { 'data-design-published': table.published.state })] : []),
+    ...(table.published?.maybe?.length ? [fact(CircleHelp, t('tabledesign.unknown.view', { names: quoted(table.published.maybe) }), 'maybe')] : []),
   ]
   return (
     <div className="tdl-ask">
@@ -300,8 +306,9 @@ export function DesignAsk({ table }: { table: TableSetupApproval }) {
 
 /** `从「报名问卷」删掉「联系方式」这一列`. */
 export function designQuestion(a: TableSetupApproval, t: T): string {
-  const one = designAlone(a), table = name(a.name).slice(0, 60)
-  if (one?.k === 'delete') return t('approval.table.dropColumn', { name: table, col: name(one.col).slice(0, 60) })
-  if (one) return t('approval.table.convert', { name: table, col: name(one.col).slice(0, 60), from: typeName(t, one.from), to: typeName(t, one.to) })
+  const cut = (x: string): string => { const s = name(x); return s.length > 120 ? `${s.slice(0, 120)}…` : s }
+  const one = designAlone(a), table = cut(a.name)
+  if (one?.k === 'delete') return t('approval.table.dropColumn', { name: table, col: cut(one.col) })
+  if (one) return t('approval.table.convert', { name: table, col: cut(one.col), from: typeName(t, one.from), to: typeName(t, one.to) })
   return a.lines.length === 1 ? t('approval.table.designOne', { name: table }) : t('approval.table.design', { name: table, n: a.lines.length })
 }

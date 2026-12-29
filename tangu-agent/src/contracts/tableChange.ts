@@ -116,7 +116,8 @@ export interface DesignLine {
   /** colname: formulas that changed along. coltype: cells that carry over whole. col-: rows with content. opt-, optname, optmerge: rows
    *  that use the option. q-: answers that stay in the table. q+, qmove: place in the form, from 1. */
   n?: number;
-  /** view+: the column it is grouped by. colmove: the column it now follows. */
+  /** view+: the column it is grouped by. colmove: the column it now follows (`to`: only in this view). Lines about a question: the
+   *  form, when the table has several. */
   by?: string;
   /** Which settings changed. q+: `required`, `show_if`, `ask_more`. */
   what?: string[];
@@ -137,7 +138,7 @@ export interface TableSetupChange {
   name: string;
   tableId?: string;
   lines: DesignLine[];
-  /** The form that was changed: what the open button leads to. */
+  /** Selector of the form that was changed: what the open button leads to. */
   form?: string;
 }
 
@@ -180,8 +181,9 @@ export interface TableSetupApproval {
   uses: DesignUse[];
   /** Some places that may use the column could not be read. */
   unchecked?: true;
-  /** People outside see the change at once (`live`), or that could not be found out (`unknown`). `views`: which ones; `form`: all of them are forms. */
-  published?: { state: 'live' | 'unknown'; form: boolean; views: string[] };
+  /** People outside see the change at once (`live`), or that could not be found out (`unknown`). `views`: which ones; `form`: all of them are forms.
+   *  `maybe`: next to live ones, those it could not be found out for. */
+  published?: { state: 'live' | 'unknown'; form: boolean; views: string[]; maybe?: string[] };
 }
 export type TableCardApproval = TableApproval | TableSetupApproval;
 
@@ -244,7 +246,7 @@ function parseSetupApproval(raw: Record<string, unknown>): TableSetupApproval | 
   const loss = (x: unknown): boolean => isObj(x) && (x.k === 'delete' || x.k === 'convert') && isText(x.col) && isText(x.head) && isNum(x.total) && maybe(x.from, isText) && maybe(x.to, isText) && maybe(x.whole, isNum) &&
     Array.isArray(x.rows) && x.rows.every((r) => isObj(r) && isText(r.title));
   const use = (x: unknown): boolean => isObj(x) && isText(x.k) && isText(x.name) && maybe(x.n, isNum) && maybe(x.col, isText);
-  const pub = (x: unknown): boolean => isObj(x) && (x.state === 'live' || x.state === 'unknown') && texts(x.views);
+  const pub = (x: unknown): boolean => isObj(x) && (x.state === 'live' || x.state === 'unknown') && texts(x.views) && maybe(x.maybe, texts);
   return isText(raw.name) && Array.isArray(raw.lines) && raw.lines.length && raw.lines.every(lineOk) && Array.isArray(raw.loss) && raw.loss.every(loss) &&
     Array.isArray(raw.uses) && raw.uses.every(use) && maybe(raw.published, pub) ? (raw as unknown as TableSetupApproval) : null;
 }

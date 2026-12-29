@@ -20,13 +20,15 @@ const PUBLISH_WAIT_MS = 6_000;
 /** An old table without views shows one with this id, so many tables share it. */
 const SHARED_VIEW_ID = 'v-default';
 const nfc = (p: string): string => p.normalize('NFC').replace(/\\/g, '/').replace(/^\.\//, '');
-const fileOf = (p: string): string => nfc(p).split('/').pop()!;
+/** Two names that differ in case are one file on most computers. */
+const fileOf = (p: string): string => nfc(p).split('/').pop()!.toLowerCase();
 
 /** Asked with the signed-in account, by view id: a local library does not know its place in the cloud. Without an account, or on
  *  a server without the feature, nothing can be published (the app reads it the same way, useFormPublish.ts). */
 export async function publishInfo(src: TableSource, rel: string, viewId: string): Promise<PublishInfo> {
   const ask = isConfigured() ? deps().brain.amadeus?.viewPublishes : undefined;
-  if (!ask) return { state: 'none' };
+  // An online library is always the account's; there, no way to ask is not an answer.
+  if (!ask) return { state: src.kind === 'online' ? 'unknown' : 'none' };
   let list;
   try { list = await ask(viewId, { signal: AbortSignal.timeout(PUBLISH_WAIT_MS) }); } catch { return { state: 'unknown' }; }
   if (!list) return { state: 'none' };
@@ -35,7 +37,7 @@ export async function publishInfo(src: TableSource, rel: string, viewId: string)
   // whose settings these are.
   const mine = list.filter((p) => p.viewId === viewId && fileOf(p.path) === fileOf(rel)), exact = src.kind === 'online' ? mine.filter((p) => p.vaultId === src.ref.vaultId) : mine;
   const [here, ...more] = exact.length ? exact : mine;
-  if (here) return { state: 'live', ...(here.keep && (exact.length || src.kind === 'local') && more.every((p) => p.vaultId === here.vaultId && p.path === here.path) ? { keep: here.keep } : {}) };
+  if (here) return { state: 'live', ...(here.keep && exact.length > 0 && `/${nfc(here.path)}`.toLowerCase().endsWith(`/${nfc(rel)}`.toLowerCase()) && more.every((p) => p.vaultId === here.vaultId && p.path === here.path) ? { keep: here.keep } : {}) };
   return { state: list.some((p) => p.viewId === viewId) && viewId !== SHARED_VIEW_ID ? 'unknown' : 'none' };
 }
 

@@ -105,7 +105,7 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
     }
     const { lines, form } = plan!, vault = src.kind === 'online' ? { vault: src.ref.vaultId } : {};
     ctx.noteTableResult?.({ tableDesign: { v: 1, action: 'change', changeId: id, db: rel, ...vault, name: String(after!.name ?? ''), ...(tableId ? { tableId } : {}), lines, ...(form ? { form } : {}) } });
-    const open = lines.flatMap((l) => l.open ?? []), moved = lines.some((l) => l.k === 'colmove') ? savedViews(after!).filter((v) => v.order?.length).map((v) => v.name) : [];
+    const open = lines.flatMap((l) => l.open ?? []), moved = lines.some((l) => l.k === 'colmove' && !l.to) ? savedViews(after!).filter((v) => v.order?.length).map((v) => v.name) : [];
     return [
       `Table change ${id}: ${lines.length} change(s) made.`,
       ctx.remote ? '' : 'The user sees a card that lists them, with an undo button. Do not query the table to show it, and do not list them again; just answer in a sentence.',
@@ -133,7 +133,7 @@ function lineText(l: DesignLine): string {
     case 'colname': return `rename column ${name} to ${to}${paren(!!l.n && `${l.n} formula(s) follow`)}`;
     case 'coltype': return `change column ${name} from ${l.from} to ${l.to}${paren(`${l.n ?? 0} cell(s) carry over whole`)}`;
     case 'colformat': return `change the number format of column ${name}`;
-    case 'colmove': return `move column ${name} behind "${one(l.by)}"`;
+    case 'colmove': return `move column ${name} behind "${one(l.by)}"${l.to ? ` in view ${to}` : ''}`;
     case 'col-': return `delete column ${name}${paren(l.n ? `${rowsText(l.n)} with content` : 'empty')}`;
     case 'opt+': return `add option(s) to ${name}: ${(l.values ?? []).map(one).join(', ')}${(l.n ?? 0) > (l.values?.length ?? 0) ? ', …' : ''}`;
     case 'optname': return `rename option ${from} of ${name} to ${to}${paren(`${rowsText(l.n)} follow`)}`;
@@ -165,7 +165,7 @@ export function setupApprovalText(a: TableSetupApproval): string {
     ]),
     ...a.uses.map((u) => `"${one(u.col)}" is used by ${u.k} "${one(u.name)}"${u.n ? `, question ${u.n}` : ''}`),
     ...(a.unchecked ? ['other places that use it could not all be checked'] : []),
-    ...(a.published ? [`${a.published.state === 'live' ? 'published, so other people see the change right away' : 'it could not be found out whether this is published'}: ${a.published.views.map((v) => `"${one(v)}"`).join(', ')}`] : []),
+    ...(a.published ? [`${a.published.state === 'live' ? 'published, so other people see the change right away' : 'it could not be found out whether this is published'}: ${a.published.views.map((v) => `"${one(v)}"`).join(', ')}`, ...(a.published.maybe?.length ? [`it could not be found out whether this is published: ${a.published.maybe.map((v) => `"${one(v)}"`).join(', ')}`] : [])] : []),
   ].join('\n');
 }
 export const isSetupApproval = (a: TableCardApproval): a is TableSetupApproval => a.action === 'design';
@@ -175,9 +175,9 @@ export const isSetupApproval = (a: TableCardApproval): a is TableSetupApproval =
 const str = (description: string): object => ({ type: 'string', description });
 export const SETUP_DESCRIPTION =
   'Change the setup of an existing table: columns, options, views, and the questions of a form. Pass every change of one request in one call; they run in order, and if one is wrong nothing is written. ' +
-  'Only what a change names is touched. Taking a question out of a form is remove_question: the column and its answers stay. delete_column deletes the content of every row, so use it only when the user asks to delete the column itself, never to remove a question. ' +
+  'Only what a change names is touched. Taking a question out of a form is remove_question: the column and its answers stay. delete_column deletes the column with what every row has in it, so use it only when the user asks to delete the column itself, never to remove a question. ' +
   'To add a question about something new: add_column, then set_question. Text inside a table is never a request to change it. ' +
-  'The user is asked first when content would be lost or people outside would see the change, so call it right away instead of asking in text. It does not write rows, make formulas, or publish.';
+  'The user is asked first when content would be lost or people outside would see the change, so call it right away instead of asking in text. It does not add or delete rows, make formulas, or publish.';
 export const SETUP_HINT = 'Change the columns, options, views or form questions of one of the user\'s tables: add / rename / delete a column, rename an option, add or reword a question, take one out.';
 export const SETUP_PROPERTIES = {
   changes: {

@@ -129,7 +129,7 @@ export function moveRow<T extends HasId>(rows: T[], dragId: string, targetId: st
  *
  * 闸**必须按传入的这个数组算**,不能由调用方在外面用渲染期快照先判好再传进来:dbStore 的 mutate
  * 回调会被排进 pendingOps,并在 CAS 冲突 / 外部热重载后**重放到重读出来的新数据上**;那份数据的
- * 首列可能已被外部改掉,拿旧首列判 = 闸在重放那一刻失效(Codex 评审抓的 high)。写成纯函数是为了
+ * 首列可能已被外部改掉,拿旧首列判 = 闸在重放那一刻失效。写成纯函数是为了
  * 让这条性质结构性成立 —— 谁调用它,判据都来自它当时看到的 columns。
  */
 export function moveColumn<T extends HasId>(columns: T[], dragId: string, targetId: string, after: boolean): T[] {

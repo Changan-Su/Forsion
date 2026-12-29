@@ -2,7 +2,7 @@
 .tdl, .tdl-ask { container-type: inline-size; min-width: 0; font-size: var(--ui-font-meta, 12px); }
 .tdl-list, .tdl-facts { margin: 0; padding: 0; list-style: none; }
 .tdl-line { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; line-height: 20px; color: var(--text); }
-.tdl-line + .tdl-line { border-top: 1px solid var(--overlay-light, rgba(127, 127, 127, 0.1)); }
+.tdl-line + .tdl-line { border-top: 1px solid var(--overlay-light); }
 .tdl-ic { flex: none; height: 20px; color: var(--text-muted); }
 .tdl-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
 .tdl-text { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
