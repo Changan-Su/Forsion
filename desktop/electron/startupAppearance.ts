@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeImage, shell, systemPreferences } fr
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createSerialQueue, writePrivateJson } from './configWrite'
-import { DEFAULT_APPEARANCE, patchAppearance, readAppearance, type StartupAppearance } from '../shared/startupAppearance'
+import { DEFAULT_APPEARANCE, parseAppearance, patchAppearance, type StartupAppearance } from '../shared/startupAppearance'
 import { roundIconBitmap } from '../shared/iconShape'
 import { keepMacIcon, keepWindowsIcon, windowsProgramsFolders, windowsTaskbarFolders } from './systemIcon'
 import { PRODUCT } from './product'
@@ -17,8 +17,12 @@ app.on('gpu-info-update', () => { gpuReported = true })
 export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<(win: BrowserWindow, icon: Electron.NativeImage) => void> {
   const file = join(app.getPath('userData'), 'startup-appearance.json')
   const defaultIcon = nativeImage.createFromPath(app.isPackaged ? join(process.resourcesPath, 'tray.png') : join(__dirname, '../../build/icon.png'))
+  const load = async () => parseAppearance(JSON.parse(await readFile(file, 'utf8')))
+  // First launch has no file. On other read failures, use defaults for display
+  // and leave the saved preferences and system icon alone.
+  let known = true
   let state: StartupAppearance = { ...DEFAULT_APPEARANCE }
-  try { state = readAppearance(JSON.parse(await readFile(file, 'utf8'))) } catch { /* first launch / damaged preference */ }
+  try { state = await load() } catch (error) { known = (error as NodeJS.ErrnoException)?.code === 'ENOENT' }
   const decode = (value: StartupAppearance): Electron.NativeImage => {
     if (!value.icon) return defaultIcon
     // Bound PNG dimensions before native decoding (a tiny compressed file can be enormous).
@@ -37,7 +41,7 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
     return nativeImage.createFromBitmap(bitmap, { width: size.width, height: size.height, scaleFactor: 1 })
   }
   let activeIcon = defaultIcon
-  try { activeIcon = decode(state) } catch { state = { ...state, icon: null } }
+  try { activeIcon = decode(state) } catch { known = false; state = { ...state, icon: null } }
   const windowIcons = new WeakMap<BrowserWindow, Electron.NativeImage>()
   const applyWindowIcon = (win: BrowserWindow): void => {
     const icon = windowIcons.get(win) ?? activeIcon
@@ -78,7 +82,7 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
     }).catch((error) => console.error('[appearance] System icon not saved', error))
   }
   apply()
-  keep(true)
+  if (known) keep(true)
   // Electron may recreate a legacy Start menu link when initializing notifications.
   if (process.platform === 'win32') await keeping
   app.on('browser-window-created', (_event, win) => {
@@ -113,15 +117,18 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   ipcMain.handle('appearance:update', (event, patch, clearPlugin?: string) => {
     if (!isTrusted(event)) throw new Error('Untrusted appearance request')
     return serialize(async () => {
-      if (clearPlugin && state.icon?.pluginId !== clearPlugin && state.splash?.pluginId !== clearPlugin) return state
+      // Retry inside the queue so a partial edit preserves the recovered preferences.
+      const current = known ? state : await load()
+      if (clearPlugin && current.icon?.pluginId !== clearPlugin && current.splash?.pluginId !== clearPlugin) return current
       const next = clearPlugin ? {
-        ...state,
-        icon: state.icon?.pluginId === clearPlugin ? null : state.icon,
-        splash: state.splash?.pluginId === clearPlugin ? null : state.splash,
-      } : patchAppearance(state, patch)
+        ...current,
+        icon: current.icon?.pluginId === clearPlugin ? null : current.icon,
+        splash: current.splash?.pluginId === clearPlugin ? null : current.splash,
+      } : patchAppearance(current, patch)
       const icon = decode(next)
       await writePrivateJson(file, next)
       state = next
+      known = true
       activeIcon = icon
       apply()
       keep()
