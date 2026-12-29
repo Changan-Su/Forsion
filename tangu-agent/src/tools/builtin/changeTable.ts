@@ -185,14 +185,14 @@ export const SETUP_PROPERTIES = {
       'add_column: name, type, options, links_to, multiple, after.\n' +
       'edit_column: column, then any of name, type (text, number, checkbox, date, select, multiselect, url), split, precision, unit_prefix, unit_suffix.\n' +
       'move_column: column, after, view (only for a view with a column order of its own).\n' +
-      'delete_column: column.\n' +
+      'delete_column: column. Deletes what every row has in it. Not for a question the user no longer wants to ask, even when the column has the same name: that is remove_question.\n' +
       'edit_options: column, then any of add, rename, merge, remove, order.\n' +
       'add_view: type, name, group_by, date_column, end_column, chart, sum, filters, match, sort, hidden, form, as in amadeus_create_table. Only when the user wants to keep the view; to look at rows once, query them.\n' +
       'edit_view: view, then any of the same fields to replace; null clears one.\n' +
       'delete_view: view.\n' +
       'edit_form: view, then any of title, intro, submit_text.\n' +
       'set_question: view, column, then any of label, required, show_if, ask_more, after. Adds the question when the column is not in the form yet, else changes only what is given.\n' +
-      'remove_question: view, column.\n' +
+      'remove_question: view, column. Drops a question from the form; the column and its answers stay.\n' +
       'move_question: view, column, after.',
     items: {
       type: 'object', required: ['op'],

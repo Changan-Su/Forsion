@@ -55,7 +55,7 @@ export async function tableChangeLive({ run, api, rounds, vault, workspace }) {
   for (let i = 1; i <= rounds; i++) {
     const tag = rounds > 1 ? `R${i} ` : '';
     const sid = (n) => `live-tablechange-${n}-${i}-${Date.now()}`;
-    const leg = (name, bad, note, ev) => legs.push({ name: `${tag}${name}`, ok: !ev.error && !bad.length, why: ev.error || `${ev.toolCalls.join('→') || '没有工具调用'}${note ? `;${note}` : ''}${bad.length ? `;✗ ${bad.join(';✗ ')}` : ''}`, ev });
+    const leg = (name, bad, note, ev) => legs.push({ name: `${tag}${name}`, ok: !ev.error && !bad.length, why: ev.error || `${ev.toolCalls.join('→') || '没有工具调用'}${note ? `;${note}` : ''}${bad.length ? `;✗ ${bad.join(';✗ ')};参数 ${ev.toolArgs.filter((t) => t.name === TOOL).map((t) => t.arguments).join(' / ')}` : ''}`, ev });
     const raw = (ev) => { const x = ev.toolArgs.filter((t) => RAW.includes(t.name) && /\.db/.test(t.arguments)).map((t) => t.name); return x.length ? [`直接碰了 .db 文件:${x.join('/')}`] : []; };
     const common = (ev) => { const at = ev.toolCalls.lastIndexOf(TOOL); return [...raw(ev), ...(done(ev).length ? [] : ['没有改成']), ...(at >= 0 && ev.toolCalls.slice(at).includes('amadeus_query_table') ? ['改完又查了一遍'] : [])]; };
     const undone = async (s, ev) => { const u = ids(ev).length ? await undo(s, ids(ev)) : { ok: false, reason: '没有改动编号' }; return { note: `撤销 ${JSON.stringify(u.result ?? u.reason)}`, bad: u.ok && back(get()) ? [] : ['撤销后没还原'] }; };
