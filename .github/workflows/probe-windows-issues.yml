@@ -24,6 +24,8 @@ on:
       - 'desktop/scripts/unsaved-exit.check.cjs'
       - 'desktop/scripts/plugin-download.e2e.cjs'
       - 'desktop/electron/pluginNet*.ts'
+      - 'desktop/electron/pluginFiles*.ts'
+      - 'desktop/electron/windowsDeviceName.ts'
       - 'desktop/electron/amadeus/ipc.pluginDownload.test.ts'
       - 'desktop/electron/amadeus/ipc.ts'
       - 'desktop/electron/amadeus/preload.ts'
@@ -99,7 +101,7 @@ jobs:
           # manual runs and pushes whose full change range is unavailable.
           if [[ -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
              git diff --quiet "$BEFORE" HEAD -- desktop/scripts/plugin-download.e2e.cjs \
-               'desktop/electron/pluginNet*.ts' desktop/electron/amadeus/ipc.pluginDownload.test.ts \
+               'desktop/electron/pluginNet*.ts' desktop/electron/windowsDeviceName.ts desktop/electron/amadeus/ipc.pluginDownload.test.ts \
                desktop/electron/amadeus/{ipc,preload}.ts desktop/frontend/src/amadeus/plugins/pluginStore.ts \
                desktop/shared/amadeus/ipc.ts \
                'desktop/shared/pluginNetwork*.ts'; then
@@ -126,7 +128,7 @@ jobs:
         run: |
           node node_modules/vitest/vitest.mjs run frontend/src/openFileInstall.test.ts frontend/src/amadeusPrefs.test.ts frontend/src/amadeus/lib/slashRel.test.ts frontend/src/views/inbox/inboxListSource.test.ts electron/clipExtension.test.ts electron/systemIcon.test.ts electron/updater.test.ts electron/websiteUpdateProvider.test.ts shared/updateSource.test.ts electron/deepLink.test.ts electron/harnessLaunch.test.ts frontend/src/amadeus/unified/quitDraft.test.ts frontend/src/amadeus/unified/typingDraft.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node node_modules/vitest/vitest.mjs run electron/pluginNet.test.ts electron/pluginNetDownload.test.ts electron/amadeus/ipc.pluginDownload.test.ts electron/addonRebase.test.ts electron/addonSamples.test.ts electron/marketPluginUpdates.faults.test.ts electron/marketPluginUpdates.test.ts electron/pluginSandbox.test.ts electron/sandboxAddonInstall.test.ts --maxWorkers=1
+          node node_modules/vitest/vitest.mjs run electron/pluginFiles.test.ts electron/pluginNet.test.ts electron/pluginNetDownload.test.ts electron/amadeus/ipc.pluginDownload.test.ts electron/addonRebase.test.ts electron/addonSamples.test.ts electron/marketPluginUpdates.faults.test.ts electron/marketPluginUpdates.test.ts electron/pluginSandbox.test.ts electron/sandboxAddonInstall.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           exit $LASTEXITCODE
