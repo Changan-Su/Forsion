@@ -5,6 +5,7 @@
 import { promises as fs, existsSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { WINDOWS_DEVICE } from './windowsDeviceName'
 import { app, ipcMain, nativeImage, type IpcMainInvokeEvent, type NativeImage, type WebContents } from 'electron'
 import { PLUGIN_DRAG_MAX_BYTES, PLUGIN_FILES_CHANNELS, PLUGIN_FILES_MAX, type DragData, type DragPrepared, type DragReply, type HostFileInfo } from '../shared/pluginFiles'
 
@@ -29,21 +30,57 @@ const DRAG_DIR = 'forsion-drag-'
 const DRAG_KEEP_MS = 10 * 60 * 1000
 /** Made by this process and not deleted yet. Another Forsion on this computer keeps its own. */
 const liveDragDirs = new Set<string>()
-const safeName = (raw: unknown): string => {
-  const n = String(raw ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/^[.\s]+/, '').trim().slice(0, 120)
-  return n || 'file'
+
+function dragNameParts(raw: string): { stem: string; ext: string } {
+  const name = raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/[\ud800-\udfff]/gu, '\ufffd')
+    .replace(/^[.\s]+|[.\s]+$/g, '') || 'file'
+  const extension = path.extname(name)
+  const ext = extension.length <= 32 ? extension : ''
+  const prefix = WINDOWS_DEVICE.test(name) ? '_' : ''
+  return { stem: prefix + name.slice(0, name.length - ext.length), ext }
+}
+
+function dragName(stem: string, ext: string, index: number): string {
+  const suffix = (index === 1 ? '' : ' ' + index) + ext
+  // Leave room for the suffix in both UTF-16 and UTF-8. Cutting a surrogate pair can alias two files on disk.
+  let bytes = Buffer.byteLength(suffix)
+  let head = ''
+  for (const ch of stem) {
+    bytes += Buffer.byteLength(ch)
+    if (head.length + ch.length + suffix.length > 120 || bytes > 255) break
+    head += ch
+  }
+  if (head.length < stem.length) head = head.replace(/[.\s]+$/, '')
+  const leaf = head + suffix
+  return WINDOWS_DEVICE.test(leaf) ? '_' + leaf : leaf
 }
 
 export async function writeDragFiles(data: readonly DragData[], root = os.tmpdir()): Promise<{ dir: string; paths: string[] }> {
   const dir = await fs.mkdtemp(path.join(root, DRAG_DIR))
   const paths: string[] = []
-  for (const item of data) {
-    const base = safeName(item.name), ext = path.extname(base), stem = base.slice(0, base.length - ext.length)
-    let name = base
-    for (let i = 2; paths.some((p) => path.basename(p).toLowerCase() === name.toLowerCase()); i++) name = `${stem} ${i}${ext}`
-    const p = path.join(dir, name)
-    await fs.writeFile(p, item.bytes, { mode: 0o600 })
-    paths.push(p)
+  const used = new Set<string>()
+  try {
+    for (const item of data) {
+      const { stem, ext } = dragNameParts(String(item.name ?? ''))
+      for (let index = 1; ; index++) {
+        const name = dragName(stem, ext, index)
+        if (used.has(name.toLowerCase())) continue
+        const p = path.join(dir, name)
+        try {
+          await fs.writeFile(p, item.bytes, { mode: 0o600, flag: 'wx' })
+        } catch (e) {
+          // The filesystem can identify more names as equal than JS does.
+          if ((e as NodeJS.ErrnoException).code === 'EEXIST' && index <= paths.length) continue
+          throw e
+        }
+        used.add(name.toLowerCase())
+        paths.push(p)
+        break
+      }
+    }
+  } catch (e) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+    throw e
   }
   return { dir, paths }
 }

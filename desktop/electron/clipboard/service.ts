@@ -183,6 +183,15 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     return { ok: true }
   }
 
+  // All plugin windows share one clipboard. Reserve it before the manifest lookup and keep it through paste.
+  // A queued click could reach a different window once focus moves.
+  let writing = false
+  async function withClipboard<T>(busy: T, run: () => Promise<T>): Promise<T> {
+    if (writing) return busy
+    writing = true
+    try { return await run() } finally { writing = false }
+  }
+
   async function write(raw: unknown): Promise<ClipboardItem | null> {
     const item = normalizeClipboardItem(raw, path.isAbsolute)
     if (!item) return null
@@ -221,19 +230,21 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     status(pluginId: unknown): ClipboardStatus {
       return { supported, granted: typeof pluginId === 'string' && granted(pluginId), canPaste: supported && d.canPaste() }
     },
-    async write(pluginId: unknown, raw: unknown): Promise<boolean> {
-      return !!(await declares(pluginId, 'clipboard')) && !!(await write(raw))
+    write(pluginId: unknown, raw: unknown): Promise<boolean> {
+      return withClipboard(false, async () => !!(await declares(pluginId, 'clipboard')) && !!(await write(raw)))
     },
     async paste(senderId: number, pluginId: unknown, raw: unknown): Promise<ClipboardPasteReply> {
       if (!supported) return { ok: false, reason: 'unsupported', copied: false }
-      const last = watcher.lastFront() // at the click: writing files can take long enough for the user to move on
-      if (!(await declares(pluginId, 'pasteToApp'))) return { ok: false, reason: 'undeclared', copied: false }
-      if (!(await write(raw))) return { ok: false, reason: 'failed', copied: false }
-      if (!d.canPaste()) return { ok: false, reason: 'no-permission', copied: true }
-      const r = await d.pasteLast(senderId, last).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
-      if (r.outcome === 'pasted') return { ok: true, ...(r.app ? { app: r.app } : {}) }
-      if (r.outcome === 'self') return (await d.pasteIntoOwn(r.window).catch(() => false)) ? { ok: true } : { ok: false, reason: 'no-field', copied: true }
-      return { ok: false, reason: r.outcome === 'paste-failed' ? 'failed' : r.outcome, copied: true }
+      return withClipboard<ClipboardPasteReply>({ ok: false, reason: 'failed', copied: false }, async () => {
+        const last = watcher.lastFront() // at the click: writing files can take long enough for the user to move on
+        if (!(await declares(pluginId, 'pasteToApp'))) return { ok: false, reason: 'undeclared', copied: false }
+        if (!(await write(raw))) return { ok: false, reason: 'failed', copied: false }
+        if (!d.canPaste()) return { ok: false, reason: 'no-permission', copied: true }
+        const r = await d.pasteLast(senderId, last).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
+        if (r.outcome === 'pasted') return { ok: true, ...(r.app ? { app: r.app } : {}) }
+        if (r.outcome === 'self') return (await d.pasteIntoOwn(r.window).catch(() => false)) ? { ok: true } : { ok: false, reason: 'no-field', copied: true }
+        return { ok: false, reason: r.outcome === 'paste-failed' ? 'failed' : r.outcome, copied: true }
+      })
     },
     requestPaste: () => d.requestPaste(),
     /** Forsion puts something on the clipboard for a moment and then puts back what was there (dictation). The copy put

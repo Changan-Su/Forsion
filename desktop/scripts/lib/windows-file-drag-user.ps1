@@ -19,6 +19,7 @@ public static class DragUser {
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flag);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -40,12 +41,12 @@ public static class DragUser {
     if (ms > 20) Thread.Sleep((int)ms - 16);
     while (clock.Elapsed.TotalMilliseconds < ms) Thread.SpinWait(50);
   }
-  // Steps, separated by spaces: m:x,y jump; g:x,y,ms glide; d / u button down / up; w:ms wait; a / A Alt and c / C Ctrl down / up; e Esc.
+  // Steps, separated by spaces: m:x,y jump; g:x,y,ms glide; d / u button down / up; u:hwnd guarded drop; w:ms wait; a / A Alt and c / C Ctrl down / up; e Esc.
   public static void Play(string steps) {
     bool down = false, alt = false, ctrl = false;
     try {
       foreach (var step in steps.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
-        var n = step.Length > 2 ? Array.ConvertAll(step.Substring(2).Split(','), int.Parse) : new int[0];
+        var n = step.Length > 2 && step[0] != 'u' ? Array.ConvertAll(step.Substring(2).Split(','), int.Parse) : new int[0];
         switch (step[0]) {
           case 'm': Move(n[0], n[1]); break;
           case 'g': {
@@ -54,7 +55,17 @@ public static class DragUser {
             break;
           }
           case 'd': Send(2, 0, 0); down = true; break;
-          case 'u': Send(4, 0, 0); down = false; break;
+          case 'u': {
+            if (step != "u") {
+              long expected;
+              Point p;
+              var actual = GetCursorPos(out p) ? GetAncestor(WindowFromPoint(p), 2).ToInt64() : 0;
+              if (!step.StartsWith("u:") || !long.TryParse(step.Substring(2), out expected) || expected == 0 || actual != expected) {
+                throw new Exception("Cancelled file drop at " + p.x + "," + p.y + ". Expected " + step + ", found HWND " + actual);
+              }
+            }
+            Send(4, 0, 0); down = false; break;
+          }
           case 'w': Wait(n[0]); break;
           case 'a': keybd_event(0x12, 0, 0, UIntPtr.Zero); alt = true; break;
           case 'A': keybd_event(0x12, 0, 2, UIntPtr.Zero); alt = false; break;
@@ -65,7 +76,14 @@ public static class DragUser {
         }
       }
     } finally {
-      if (down) Send(4, 0, 0);
+      if (down) {
+        // Abort incomplete guarded drags before releasing, even when a move failed before the target check.
+        if (steps.Contains("u:")) {
+          keybd_event(0x1B, 0, 0, UIntPtr.Zero); keybd_event(0x1B, 0, 2, UIntPtr.Zero);
+          Wait(200);
+        }
+        Send(4, 0, 0);
+      }
       if (alt) keybd_event(0x12, 0, 2, UIntPtr.Zero);
       if (ctrl) keybd_event(0x11, 0, 2, UIntPtr.Zero);
     }
