@@ -5,7 +5,9 @@
  */
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
-import { configureTangu } from '../seams/runtime.js';
+import { chatHistoryPage } from '../services/chatHistoryPage.js';
+import { createSqlStateStore } from '../services/stateStore/sqlStateStore.js';
+import { configureTangu, deps } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
@@ -90,6 +92,38 @@ describe('GET /agent/sessions', () => {
     await route.stack.at(-1)!.handle({ query: { archived: String(archived) }, params: {}, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
     return Object.fromEntries(json.mock.calls[0][0].sessions.map((x: any) => [x.id, x]));
   }
+
+  it('opens a local session through its own runs, including the next usage page', async () => {
+    await query("INSERT INTO chat_sessions (id, user_id) VALUES ('s', 'reader'), ('other', 'reader')");
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES
+      ('u', 's', 'user', 'ask', 1), ('a', 's', 'model', 'reply', 2)`);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, assistant_message_id) VALUES
+      ('r', 's', 'reader', 'done', 'a'), ('elsewhere', 'other', 'reader', 'done', 'b'),
+      ('foreign', 's', 'another-account', 'running', 'c')`);
+    const usage = (id: string, seq: number, payload: object) => query(
+      "INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, ?, 'usage', ?)", [id, seq, JSON.stringify(payload)]);
+    await usage('r', 1, { prompt: 42 });
+    for (let i = 2; i <= 21; i++) await usage('r', i, { phase: 'compaction', prompt: 99 });
+    await usage('elsewhere', 1, { prompt: 100 });
+
+    const calls = vi.spyOn(deps().host, 'query').mock.calls;
+    const runs = await createSqlStateStore().listActiveRunsBySession('s', 'reader');
+    expect(runs.map(row => row.id)).toEqual(['r']);
+    expect((await chatHistoryPage('s', 24, {})).rows.map(row => row.id)).toEqual(['u', 'a']);
+    const route = sessions.stack.find((l: any) => l.route?.path === '/agent/sessions/:id/usage' && l.route.methods.get)!.route!;
+    const json = vi.fn();
+    await route.stack.at(-1)!.handle({ params: { id: 's' }, user: { userId: 'reader' } } as never, { json } as never, vi.fn());
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ contextTokens: 42 }));
+
+    // Inspect the real statements. Tiny fixtures hide the cost of scanning other sessions in timing tests.
+    const reads = calls.filter(([sql]) => /SELECT id, status, assistant_message_id|AS delivery FROM|e\.type = '(turn_boundary|usage)'/.test(sql));
+    expect(reads).toHaveLength(5);
+    for (const [sql, params] of reads) {
+      const plan = await query<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${sql}`, params);
+      expect.soft(plan[0].detail, sql).toMatch(/SEARCH .*\(session_id=\?/);
+      if (sql.includes('agent_run_events')) expect.soft(plan[1].detail, sql).toMatch(/SEARCH .*\(run_id=\? AND type=\?/);
+    }
+  });
 
   it('tags only the requested run’s reply and steers, scoped to the session and account', async () => {
     await query("INSERT INTO chat_sessions (id, user_id) VALUES ('s', 'reader')");
