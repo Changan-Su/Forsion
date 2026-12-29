@@ -49,6 +49,8 @@ export class LayoutCoordinator {
   private queued = false
   private ready = false
   private applying = false
+  private suspension = 0
+  private suspendedRequest = false
   private dragging = false
   private disposed = false
   private observer: ResizeObserver
@@ -74,6 +76,7 @@ export class LayoutCoordinator {
     coordinators.set(api, this)
     this.observer = new ResizeObserver(() => {
       if (this.sideDrag) this.dragTo(this.sideDrag.pos) // A held sidebar keeps its requested size in the new window.
+      else if (this.suspension) this.suspendedRequest = true
       else if (this.ready && !this.applying) this.refresh(false)
       // Dockview 7's shell re-lays the grid at the shell's own (window) size on the next frame. When the requested
       // layout is wider than the window that squeezes every region to its minimum under our content layer. This
@@ -89,9 +92,9 @@ export class LayoutCoordinator {
       if (e.kind === 'clear' || e.kind === 'load') {
         this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear()
       }
-    }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { this.updateOverlays(); this.request() }),
+    }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { if (!this.suspension && !this.applying) this.updateOverlays(); this.request() }),
       // Our own layout pass positions the Views after all groups have their final size.
-      api.onDidLayoutChange(() => { if (!this.applying) this.updateOverlays() }))
+      api.onDidLayoutChange(() => { if (!this.suspension && !this.applying) this.updateOverlays() }))
     const watch = (panel: DockviewApi['panels'][number]) => {
       this.panelSubscriptions.get(panel.id)?.dispose()
       this.panelSubscriptions.set(panel.id, panel.api.onDidParametersChange(() => this.request()))
@@ -107,12 +110,45 @@ export class LayoutCoordinator {
   }
   get busy(): boolean { return this.applying || !!this.frame || this.queued }
   get userResizing(): boolean { return this.dragging }
+  /** Batch a structural Dockview mutation so intermediate clear/load/add events do not each start a layout pass. */
+  suspend(): void {
+    this.suspension++
+    if (this.suspension === 1) {
+      this.cancel()
+      this.suspendedRequest = false
+      this.skipMotion = true
+    }
+  }
+  resume(animate = false): void {
+    if (!this.suspension) return
+    if (--this.suspension) return
+    this.suspendedRequest = false
+    if (this.ready && !this.disposed) this.refresh(animate)
+  }
   visible(side: DockSide): boolean {
     const intended = this.intent.get(side)
     return intended !== false && this.api.groups.some(g => location(g) === side && g.panels.length && (intended === true || g.api.isVisible))
   }
   initialize(): void { this.ready = true; this.refresh(false) }
-  private cancel(): void { ++this.generation; cancelAnimationFrame(this.frame); this.frame = 0; this.targetSignature = '' }
+  /** Commit the last rendered frame before cancelling an interrupted transition. */
+  private commitRenderedGeometry(): void {
+    if (!this.rendered.size || !this.extent.width || !this.extent.height) return
+    const wasApplying = this.applying
+    this.applying = true
+    try {
+      this.api.layout(this.extent.width, this.extent.height, true)
+      for (const [id, r] of this.rendered) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
+    } finally { this.applying = wasApplying }
+  }
+  private cancel(clearTarget = true): void {
+    ++this.generation
+    if (this.frame) {
+      cancelAnimationFrame(this.frame)
+      this.frame = 0
+      this.commitRenderedGeometry()
+    }
+    if (clearTarget) this.targetSignature = ''
+  }
   /** The active view can borrow the right sash. Its width is relative to Main + Right.
    * Switches and cancellations must never save this width as the regular sidebar preference. */
   expandRight(expansion: RightExpansion): () => void {
@@ -403,9 +439,14 @@ export class LayoutCoordinator {
   }
   /** Queue synchronous compound changes once, before the next paint. */
   request(): void {
+    if (this.suspension) { this.suspendedRequest = true; return }
     if (!this.ready || this.applying || this.dragging || this.queued || this.disposed) return
     this.queued = true
-    queueMicrotask(() => { this.queued = false; if (!this.disposed) this.refresh(true) })
+    queueMicrotask(() => {
+      this.queued = false
+      if (this.suspension) { this.suspendedRequest = true; return }
+      if (!this.disposed) this.refresh(true)
+    })
   }
   setVisible(side: DockSide, visible: boolean, done?: () => void): void {
     if (this.sideDrag?.elastic) this.resetDrag()
@@ -477,7 +518,7 @@ export class LayoutCoordinator {
     return tree
   }
   refresh(animate = true, motion?: { duration: number; ease(t: number): number }): void {
-    if (!this.ready || this.disposed || this.dragging || this.applying) return
+    if (!this.ready || this.disposed || this.dragging || this.applying || this.suspension) return
     animate = animate && !this.skipMotion
     const tree = this.readTree()
     this.skipMotion = false
@@ -489,8 +530,7 @@ export class LayoutCoordinator {
     const signature = JSON.stringify([...target.boxes]) + JSON.stringify(target.size)
     if (signature === this.targetSignature && this.rendered.size && !this.completions.size) { this.updateOverlays(); return }
     this.targetSignature = signature
-    const generation = ++this.generation
-    cancelAnimationFrame(this.frame); this.frame = 0
+    this.cancel(false); const generation = this.generation
     const finish = (): void => {
       this.frame = 0
       this.apply(tree, target.boxes, target.size, 'final')
@@ -549,7 +589,7 @@ export class LayoutCoordinator {
       // final proportions on release.
       for (const [id, r] of boxes) {
         const group = this.api.getGroup(id)?.api
-        if (group && (phase !== 'frame' || group.width !== r.width || group.height !== r.height)) {
+        if (group && phase !== 'frame') {
           group.setSize({ width: r.width, height: r.height })
         }
       }
