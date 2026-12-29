@@ -17,7 +17,7 @@ import * as api from '../services/backendService'
 import { Markdown } from './Markdown'
 import { logForReading } from './AgentLogPanel'
 import { ChatToc } from './ChatToc'
-import { OverlayAt, nativeSheetPresenter, openPanel, runNativeSheetMenu, type SheetMenuSection, MenuBranch, moveMenuFocus, useMenuSession, type Droplet } from '@lcl/engine'
+import { OverlayAt, isMacPlatform, nativeSheetPresenter, openPanel, runNativeSheetMenu, type SheetMenuSection, MenuBranch, moveMenuFocus, useMenuSession, type Droplet } from '@lcl/engine'
 import { SubChatsTab } from './SubChatsTab'
 import type { PreviewTarget } from './WorkspaceFilePreview'
 import { fmtSize, b64ToBytes } from '../services/fileKinds'
@@ -437,8 +437,9 @@ const HostFilesTab: React.FC<{
   }
 
   const rowDragStart = (e: React.DragEvent, en: { path: string }) => {
-    // Alt 拖 = 原生拖出到 OS / 其它应用(主进程 startDrag);默认 = 内部移动(拖进文件夹)。
-    if (e.altKey && window.tangu?.startHostDrag) { e.preventDefault(); window.tangu.startHostDrag(en.path); return }
+    // Alt 拖(Windows 和 Linux 上还有 Ctrl 拖)= 原生拖出到 OS / 其它应用(主进程 startDrag);默认 = 内部移动(拖进文件夹)。
+    // On Windows, Alt held over Explorer asks for a shortcut, which this drag cannot give, so nothing lands. Ctrl (= copy) does.
+    if ((e.altKey || (!isMacPlatform() && e.ctrlKey)) && window.tangu?.startHostDrag) { e.preventDefault(); window.tangu.startHostDrag(en.path); return }
     const paths = sel.selected.has(en.path) ? [...sel.selected] : [en.path]
     setDragging(paths)
     e.dataTransfer.setData(DRAG_MIME, JSON.stringify(paths))
