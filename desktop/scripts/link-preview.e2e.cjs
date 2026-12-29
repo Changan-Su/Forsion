@@ -1,10 +1,12 @@
 /** Electron + local test engine + disposable vault. Run after building desktop. */
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const assert = require('node:assert/strict')
+const { PNG } = require('pngjs')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const { tinyPdf } = require('./lib/tiny-pdf.cjs')
+const { dragSelect } = require('./selection-bar.check.cjs')
 const ROOT = path.resolve(__dirname, '..')
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-link-preview-'))
 const data = path.join(home, 'data')
@@ -12,6 +14,33 @@ const vault = path.join(home, 'vault')
 const plugin = path.join(home, 'plugins', 'preview-fixture')
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
 const note = (name, md) => fs.writeFileSync(path.join(vault, name + '.md'), md)
+
+async function checkSelection(win, panel) {
+  assert.equal(await win.evaluate(() => Number(getComputedStyle(document.body).zoom)), 1.1)
+  const passage = '一条经典轨迹给出了运动的直觉。量子力学里，我们要沿每一条可能的路径计算相位，再把振幅相加'
+  const selected = await dragSelect(win, '.lcl-preview .ProseMirror', passage)
+  assert.equal(selected?.text, passage)
+  const owner = await panel.locator('.ProseMirror[data-line-selection]').getAttribute('data-line-selection')
+  const layer = win.locator(`.line-selection-layer[data-owner="${owner}"]`)
+  assert.equal(await layer.evaluate(el => getComputedStyle(el).pointerEvents), 'none')
+  const lines = await win.evaluate(() => Array.from(getSelection().getRangeAt(0).getClientRects(), r => r.toJSON()).filter(r => r.width > 0))
+  assert.ok(lines.length > 0)
+  // Compare the same selection with just its SVG hidden. A layer behind the card changes no pixels.
+  const capture = async () => PNG.sync.read(await win.screenshot({ scale: 'css' }))
+  const painted = await capture()
+  await layer.evaluate(el => { el.style.visibility = 'hidden' })
+  const plain = await capture().finally(() => layer.evaluate(el => el.style.removeProperty('visibility')))
+  for (const { left, right, top, bottom } of lines) {
+    for (const x of [left + 3, (left + right) / 2, right - 3]) {
+      let changed = 0
+      for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+        const i = (y * painted.width + Math.floor(x)) * 4
+        if ([0, 1, 2].some(c => Math.abs(painted.data[i + c] - plain.data[i + c]) > 5)) changed++
+      }
+      assert.ok(changed >= 3, `No visible highlight near (${x}, ${top})`)
+    }
+  }
+}
 
 async function run() {
   console.log('Artifacts', home)
@@ -81,8 +110,12 @@ async function run() {
     await win.mouse.move(9, 140)
     await shot('note')
     assert.match(await panel.locator('.lcl-preview-source').innerText(), /研究日志/)
+    await checkSelection(win, panel)
+    await shot('note-selection')
     await next.click()
     await panel.getByText('远离驻点', { exact: false }).first().waitFor()
+    assert.equal(await win.locator('.line-selection-layer').count(), 0)
+    console.log('PASS preview text selection, visible highlight and cleanup on navigation')
     assert.equal(await panel.count(), 1)
     await panel.locator('header.lcl-preview-head button').first().click()
     await next.waitFor()
