@@ -9,7 +9,7 @@
 import { switchSpace, useSpaceStore } from '@lcl/engine'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { BUSINESS_PACKAGE_ID, businessPlugin, useBusinessPlace } from './businessPlace'
-import { currentUnitLook, switchToUnit, useLocalUnits } from './components/localUnits'
+import { currentUnitLook, localUnitName, switchToUnit, useLocalUnits } from './components/localUnits'
 import { resolvePluginSpace } from './components/unitPanelModel'
 import { registerMessages, translate } from './i18n'
 import { ipcErrorText } from './ipcError'
@@ -37,9 +37,6 @@ registerMessages({
   'orgUnit.business.retry': { zh: '重试', en: 'Try again' },
   'orgUnit.business.review': { zh: '去商店确认', en: 'Review in Store' },
 })
-
-const nameOf = (id: string): string =>
-  (id === 'default' ? translate('unit.org.personal') : useLocalUnits.getState().snapshot?.units.find((u) => u.id === id)?.name ?? '')
 
 const read = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const write = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* 记不住:下次再走一遍,已经装着就什么也不做 */ } }
@@ -84,12 +81,12 @@ async function tellMoved(): Promise<void> {
   const id = businessPlugin()?.id
   if (state !== 'moved' || !aside || !unitIds.length || !id || !usePluginStore.getState().activeIds.includes(id) || read(MOVED_TOLD_KEY)) return
   await useLocalUnits.getState().refresh()
-  const name = nameOf(unitIds[0])
+  const name = localUnitName(unitIds[0])
   if (!name || read(MOVED_TOLD_KEY)) return
   write(MOVED_TOLD_KEY, '1')
   notifyApp({
     text: translate('orgUnit.business.moved', { name }), level: 'info', sticky: true, inAppOnly: true,
-    action: { label: translate('orgUnit.business.go'), run: () => { void switchToUnit(unitIds[0]) } },
+    action: { label: translate('orgUnit.business.go'), run: () => { void switchToUnit(unitIds[0], name) } },
   })
 }
 
@@ -98,8 +95,8 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
   const api = window.tangu?.localUnits
   if (!api?.onHandOver) return
   api.onHandOver((to) => {
-    void switchToUnit(to).then((error) => {
-      if (error) notifyApp({ text: translate('unit.local.openFailed', { name: nameOf(to), error }), level: 'error', inAppOnly: true })
+    void switchToUnit(to, localUnitName(to)).then((error) => {
+      if (error) notifyApp({ text: translate('unit.local.openFailed', { name: localUnitName(to), error }), level: 'error', inAppOnly: true })
     })
   })
   if (window.tangu?.orgUnit !== true) {

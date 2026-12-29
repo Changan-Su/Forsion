@@ -19,8 +19,11 @@ const ORG = '00000000-0000-4000-8000-000000000001'
 const PLACE = { bounds: { x: 40, y: 50, width: 1000, height: 700 }, state: 'normal' as const }
 let dir = ''
 let made: UnitSwitch[] = []
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-switch-')); made = [] })
-afterEach(() => { for (const u of made) u.dispose(); rmSync(dir, { recursive: true, force: true }) })
+const realNow = Date.now
+/** 钟往前拨多少。 */
+let ahead = 0
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-switch-')); made = []; ahead = 0; vi.spyOn(Date, 'now').mockImplementation(() => realNow() + ahead) })
+afterEach(() => { vi.restoreAllMocks(); for (const u of made) u.dispose(); rmSync(dir, { recursive: true, force: true }) })
 
 function side(self: string, over: Partial<UnitSwitchDeps> = {}) {
   const d = {
@@ -31,6 +34,9 @@ function side(self: string, over: Partial<UnitSwitchDeps> = {}) {
   made.push(u)
   return { u, d }
 }
+/** 这一份退出了:之后的请求它不会再来取。 */
+const quit = (u: UnitSwitch) => { u.dispose(); made = made.filter((x) => x !== u) }
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const leftovers = () => readdirSync(dir).filter((f) => f.startsWith('unit-switch'))
 
 describe('原地切换的交接', () => {
@@ -140,6 +146,123 @@ describe('原地切换的交接', () => {
     expect(org.d.show).not.toHaveBeenCalled()
     expect(leftovers()).toEqual([])
   })
+})
+
+describe('等的时候', () => {
+  it('对方马上换好就不用说;在跑着却慢、或者是刚拉起来的才算要等', async () => {
+    let ready = () => {}
+    const org = side(ORG, { show: vi.fn(() => new Promise<void>((r) => { ready = r })) })
+    const me = side('default')
+    org.u.listen()
+    expect(me.u.waiting()).toBe(false)
+    const going = me.u.switchTo(ORG, null)
+    expect(me.u.waiting()).toBe(false)
+    org.u.receive()
+    await tick(450)
+    expect(me.u.waiting()).toBe(true)
+    ready()
+    expect(await going).toEqual({ ok: true })
+    expect(me.u.waiting()).toBe(false)
+    quit(org.u)
+    const cold = side('default', { stopped: () => true, spawn: (_to, onExit) => { setTimeout(() => onExit(3), 60); return true } })
+    const again = cold.u.switchTo(ORG, null)
+    expect(cold.u.waiting()).toBe(true)
+    await again
+  })
+
+  it('准备的时候又启动了一次:算还有人要切过来,不另外露面;露过了就不算', async () => {
+    let ready = () => {}
+    const org = side(ORG, { show: vi.fn(() => new Promise<void>((r) => { ready = r })) })
+    const me = side('default')
+    const going = me.u.switchTo(ORG, null)
+    expect(org.u.receive()).toBe(true)
+    expect(org.u.receive()).toBe(true)
+    await tick(5)
+    ready()
+    expect(await going).toEqual({ ok: true })
+    expect(org.u.receive()).toBe(false)
+    expect(org.d.show).toHaveBeenCalledTimes(1)
+  })
+
+  it('正在接手:从取走请求起,到露面或报失败为止', async () => {
+    let shown = () => {}
+    const org = side(ORG, { show: () => new Promise<void>((r) => { shown = r }) })
+    const me = side('default')
+    expect(org.u.takingOver()).toBe(false)
+    const going = me.u.switchTo(ORG, null)
+    org.u.receive()
+    expect(org.u.takingOver()).toBe(true)
+    await tick(20)
+    shown()
+    expect(await going).toEqual({ ok: true })
+    expect(org.u.takingOver()).toBe(false)
+    expect(me.u.takingOver()).toBe(false)
+  })
+
+  it('拉起来的那份没取请求就正常退出、又没有别的在跑:马上说没切成', async () => {
+    const me = side('default', { stopped: () => true, spawn: (_to, onExit) => { setTimeout(() => onExit(0), 20); return true } })
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: false, reason: 'refused' })
+    expect(leftovers()).toEqual([])
+  })
+})
+
+/** before = 这组用例接到改动之前的 unitSwitch.ts(5c556d66)上跑出来的;要重跑就换上那份文件,带 SWITCH_BASE=1。每格:报什么、这边的窗口、对方的窗口。 */
+describe('和主干对照', () => {
+  interface World { me: ReturnType<typeof side> & { seen: boolean }; org: ReturnType<typeof side>; seen: boolean; crash(): void; leave(): void; start(): void; dud?: boolean; during(at: 'prepare' | 'shown' | 'hide', run: () => void | Promise<unknown>): void }
+  const stuck = () => new Promise<void>(() => {})
+  const minute = (w: World, at: 'prepare' | 'shown') => w.during(at, () => new Promise<void>((r) => { setTimeout(() => { ahead = 61_000 }, 100); setTimeout(r, 500) }))
+  const fail = () => { throw new Error('no') }
+  const cases: Array<{ name: string; cold?: boolean; before: string; now: string; set?(w: World): void; then?(w: World): void | Promise<unknown> }> = [
+    { name: '对方没开着,起不来', cold: true, before: 'io 在 无', now: 'io 在 无', set: (w) => { w.dud = true } },
+    { name: '对方没开着,露面之前崩', cold: true, before: 'refused 在 无', now: 'refused 在 无', set: (w) => w.during('prepare', () => { w.crash(); return stuck() }) },
+    { name: '对方开着,露面之前崩', before: 'timeout 在 在', now: 'refused 在 无', set: (w) => w.during('prepare', () => { w.crash(); return stuck() }) },
+    { name: '对方没开着,露面以后、回执之前崩', cold: true, before: 'refused 在 无', now: 'refused 在 无', set: (w) => w.during('shown', () => { w.crash(); return stuck() }) },
+    { name: '对方开着,露面以后、回执之前崩', before: 'timeout 在 在', now: 'refused 在 无', set: (w) => w.during('shown', () => { w.crash(); return stuck() }) },
+    { name: '对方回执以后、这边收起之前崩', before: 'ok 在 无', now: 'ok 在 无', set: (w) => w.during('shown', () => { setTimeout(w.crash, 5) }) },
+    { name: '这边收起的当口对方崩', before: 'ok 在 无', now: 'ok 在 无', set: (w) => w.during('hide', w.crash) },
+    { name: '收起以后对方崩了或退出', before: 'ok 在 无', now: 'ok 在 无', then: (w) => w.crash() },
+    { name: '对方没开着,没显示出来', cold: true, before: 'refused 在 在', now: 'refused 在 在', set: (w) => w.during('prepare', fail) },
+    { name: '对方开着,没显示出来', before: 'refused 在 无', now: 'refused 在 在', set: (w) => w.during('prepare', fail) },
+    { name: '对方没开着,没显示出来,这边正好退出', cold: true, before: 'refused 无 在', now: 'refused 无 在', set: (w) => w.during('prepare', () => { w.leave(); fail() }) },
+    { name: '对方开着,没显示出来,这边正好退出', before: 'refused 无 无', now: 'refused 无 在', set: (w) => w.during('prepare', () => { w.leave(); fail() }) },
+    { name: '等满一分钟,对方后来才准备好', before: 'timeout 在 在', now: 'timeout 在 在', set: (w) => minute(w, 'prepare') },
+    { name: '对方开始露面以后卡住一分钟', before: 'timeout 在 在', now: 'timeout 在 在', set: (w) => minute(w, 'shown') },
+    { name: '拉起对方以后,对方马上重启', cold: true, before: 'ok 在 在', now: 'ok 在 在', then: async (w) => { w.crash(); await tick(1_100); w.start() } },
+    { name: '一切正常', before: 'ok 无 在', now: 'ok 无 在' },
+    { name: '一切正常,对方没开着', cold: true, before: 'ok 无 在', now: 'ok 无 在' },
+  ]
+  it.each(cases)('$name', async (c) => {
+    let up = !c.cold
+    const hooks: Partial<Record<'prepare' | 'shown' | 'hide', () => void | Promise<unknown>>> = {}
+    const once = async (at: 'prepare' | 'shown' | 'hide') => { const h = hooks[at]; delete hooks[at]; await h?.() }
+    let exited = (_code: number) => {}
+    const w = { seen: false, during: (at, run) => { hooks[at] = run } } as World
+    const makeOrg = () => side(ORG, { reappear: vi.fn(() => { w.seen = true }), show: vi.fn(async () => { await once('prepare'); w.seen = true; await once('shown') }) })
+    // 和 main.ts 启动时一样:有请求按请求露面,露面失败、没有请求都显示主窗
+    w.start = () => {
+      up = true
+      w.org = makeOrg()
+      const r = w.org.u.takeAtLaunch()
+      if (r) void w.org.u.arrive(r).catch(() => { w.seen = true }); else w.seen = true
+      w.org.u.listen()
+    }
+    w.crash = () => { up = false; w.seen = false; quit(w.org.u); exited(1) }
+    w.leave = () => { quit(w.me.u); w.me.seen = false }
+    w.me = { seen: true, ...side('default', {
+      alive: () => up, stopped: () => !up, hide: vi.fn(async () => { w.me.seen = false; await once('hide') }), reappear: vi.fn(() => { w.me.seen = true }),
+      spawn: vi.fn((_to, onExit) => { if (w.dud) return false; setTimeout(() => { if (up) onExit(0); else { exited = onExit; w.start() } }, 20); return true }),
+    }) }
+    if (!c.cold) { w.org = makeOrg(); w.org.u.listen() }
+    c.set?.(w)
+    const jump = setTimeout(() => { ahead = Math.max(ahead, 61_000) }, 3_500) // 真的等满一分钟太慢,钟往前拨
+    const going = w.me.u.switchTo(ORG, null)
+    if (up) w.org.u.receive() // 目录监视偶尔漏一次,这里不靠它
+    const r = await going
+    clearTimeout(jump)
+    await c.then?.(w)
+    await tick(1_300)
+    expect([r.ok ? 'ok' : r.reason, w.me.seen ? '在' : '无', w.seen ? '在' : '无'].join(' ')).toBe(c[process.env.SWITCH_BASE ? 'before' : 'now'])
+  }, 15_000)
 })
 
 describe.runIf(process.platform === 'linux')('X11 window placement', () => {

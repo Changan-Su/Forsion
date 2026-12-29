@@ -155,6 +155,8 @@ export interface LocalUnitsApi {
   open(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
   /** 原地切换:只在「个人」('default')和组织的 Unit 之间。对方的窗口出来之后这边才收起;不成 = 留在原地。 */
   switchTo(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
+  /** 正在切、要等对方准备;没在切、或者对方马上就好 = false。 */
+  switchWaiting(): Promise<boolean>
   /** 组织的 Unit 文件夹没了(state = missing),重新建一份空的。只有默认那台能做。 */
   rebuildOrg(id: string): Promise<LocalUnitsResult>
   /** 切过来的那边带来的外观和语言(这一份正在跑的时候)。 */

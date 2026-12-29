@@ -150,7 +150,7 @@ export function OrgJoinDialog({ onClose, toast }: { onClose: () => void; toast: 
   const go = async (): Promise<void> => {
     if (!unit) return
     onClose()
-    const error = await switchToUnit(unit.id)
+    const error = await switchToUnit(unit.id, unit.name)
     if (error) toast(translate('unit.local.openFailed', { name: unit.name, error }), true)
   }
   const price = (p: Plan): string => {
