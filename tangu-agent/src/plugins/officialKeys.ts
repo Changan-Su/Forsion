@@ -1,7 +1,7 @@
 /**
  * 官方捆绑包的签名公钥,按捆绑包 manifest.json 的 id 钉死在引擎里(见 ./official.ts)。
- * 内置包与 desktop/electron/builtinBundles.json 里同一项的 `desktop.signingKey` 是**同一把**:改一边必须改另一边。
- * 可选健康包的对应公钥在 extensions/health-public.pem。创作包(forsion-media)单独一个仓,从商店装。
+ * 随包公钥必须与 desktop/electron/builtinBundles.json 逐字一致。创作用顶层 signingKey，Extend 用 desktop.signingKey。
+ * 健康插件单独安装，公钥在 extensions/health-public.pem。
  * Extend 的钥匙永不轮换(Forsion-Extend 仓 scripts/sign.mjs 头注释):换了,所有已装机器上的官方插件都不再被认作官方。
  */
 export const OFFICIAL_BUNDLE_KEYS: Readonly<Record<string, string>> = Object.freeze({

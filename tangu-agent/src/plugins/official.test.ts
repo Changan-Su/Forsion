@@ -441,7 +441,7 @@ describe('钉的公钥与桌面同一把', () => {
   const json = path.resolve(__dirname, '../../../desktop/electron/builtinBundles.json');
   it.skipIf(!existsSync(json))('officialKeys.ts 与 desktop/electron/builtinBundles.json 的 signingKey 逐字一致', async () => {
     const { OFFICIAL_BUNDLE_KEYS } = await vi.importActual<typeof import('./officialKeys.js')>('./officialKeys.js');
-    const bundles = JSON.parse(readFileSync(json, 'utf8')) as Array<{ id: string; desktop?: { signingKey?: string } }>;
+    const bundles = JSON.parse(readFileSync(json, 'utf8')) as Array<{ id: string; signingKey?: string; desktop?: { signingKey?: string } }>;
     const health = path.resolve(__dirname, '../../../extensions/forsion-health');
     expect(OFFICIAL_BUNDLE_KEYS['forsion-health']).toBe(readFileSync(path.join(health, '../health-public.pem'), 'utf8'));
     const reader = discovered(health, 'health-reader');
@@ -456,8 +456,11 @@ describe('钉的公钥与桌面同一把', () => {
       writeFileSync(path.join(entry.dir, 'index.mjs'), 'export default {};');
       expect(await isOfficialEnginePlugin(entry, OFFICIAL_BUNDLE_KEYS)).toBe(false);
     }
-    for (const [id, key] of Object.entries(OFFICIAL_BUNDLE_KEYS).filter(([id]) => !['forsion-health', 'forsion-media'].includes(id)) /* 这两个从商店装,不在随包清单里 */) {
-      expect(bundles.find((b) => b.id === id)?.desktop?.signingKey, id).toBe(key);
+    expect(OFFICIAL_BUNDLE_KEYS['forsion-media']).toBeDefined();
+    for (const [id, key] of Object.entries(OFFICIAL_BUNDLE_KEYS)) {
+      if (id === 'forsion-health') continue;
+      const bundle = bundles.find((b) => b.id === id);
+      expect(id === 'forsion-media' ? bundle?.signingKey : bundle?.desktop?.signingKey, id).toBe(key);
     }
   });
 });

@@ -19,7 +19,7 @@ const CU_DESIGNATED = `identifier "${CU_BUNDLE_ID}" and anchor apple generic`
   + ' and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */'
   + ' and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */'
   + ` and certificate leaf[subject.OU] = ${CU_RELEASE_TEAM_ID}`
-// The bundled-plugin list (electron/builtinBundles.json) is the single source: every entry must be pinned, packaged,
+// The bundled-plugin list (electron/builtinBundles.json) is the single source: each included entry must be pinned, packaged,
 // and (for packages with a main-process half) signed with the key pinned in that list. A package missing from
 // extraResources used to ship silently; now it fails here.
 const builtinBundles = require('../electron/builtinBundles.json')
@@ -96,9 +96,73 @@ for (const dir of resources) {
   check(pkg.version === expectedVersion, `App version ${pkg.version} != ${expectedVersion}`)
   check(pkg.forsionBundleExtend === bundleExtend, 'Packaged distribution metadata differs from FORSION_BUNDLE_EXTEND')
   if (!bundleExtend) {
-    check(!fs.existsSync(path.join(dir, 'bundled-plugins', 'extend')), 'NoExtend package contains the Extend bundle')
     check(!asar.listPackage(archive).some((entry) => /(?:^|\/)node_modules\/@forsion\/extend(?:\/|$)/.test(entry.replace(/\\/g, '/'))), 'NoExtend asar contains Extend')
   }
+  const main = readArchive('out/main/main.js')
+  check(main.includes('latest-no-extend') === !bundleExtend, 'Main process updater variant differs from FORSION_BUNDLE_EXTEND; rebuild the shell with the same value used for packaging')
+  const preload = readArchive('out/preload/preload.mjs')
+  for (const channel of ['permissions:status', 'permissions:request', 'permissions:verify', 'permissions:closeGuide']) {
+    check(main.includes(channel) && preload.includes(channel), `Permission IPC missing from main/preload: ${channel}`)
+  }
+  check(main.includes('[builtin-plugins]'), 'Builtin plugin seeding missing from main')
+  check(main.includes('[builtin-updates]'), 'Builtin plugin npm updater missing from main')
+  check(main.includes('[engine-updates]') && /["'`]boot["'`],\s*["'`]launch\.js["'`]/.test(main), 'Engine npm updater / launcher spawn missing from main')
+  check(main.includes('[cloud-host]') && preload.includes('cloud:present'), 'Builtin desktop-entry loader (cloudHost) missing from main/preload')
+  check(preload.includes('desktopPermissionsStatus'), 'Permission status bridge missing')
+
+  // 每个内置包:npm 上钉死的精确正式版(Dependabot 提 PR 升级;范围或本地 file: 依赖都会让安装包内容不可复现;
+  // 刻意不收预发布版:安装包只带正式版。10-25 之前的 cmpVersion 把 0.5.9-rc.1 排在 0.5.9 之上,内置过预发布版,
+  // 老桌面上同号正式版就永远换不上去;现在排序已改对,这条照旧守着),
+  // 随包那份的 id / 版本对得上,带主进程半身的还要过清单里钉的公钥。
+  for (const bundle of builtinBundles) {
+    const bundleDir = path.join(dir, 'bundled-plugins', bundle.pkg.replace(/^@[^/]+\//, ''))
+    if ((bundle.requires && !product[bundle.requires]) ||
+        (bundle.requiresSpace && !product.spaces.includes(bundle.requiresSpace)) ||
+        (!bundleExtend && bundle.id === 'forsion-extend')) {
+      check(!fs.existsSync(bundleDir), `Unexpected ${bundle.pkg} in ${product.id}: ${bundleDir}`)
+      continue
+    }
+    const pinned = pkg.dependencies?.[bundle.pkg] ?? ''
+    check(/^\d+\.\d+\.\d+$/.test(pinned), `${bundle.pkg} dependency must be an exact release version, got "${pinned}"`)
+    // 宿主删掉某块原生实现后要求的最低包版本(builtinBundles.json minVersion):钉着旧版 = 安装包静默少功能
+    if (bundle.minVersion) {
+      const cmp = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0 }
+      check(cmp(pinned, bundle.minVersion) >= 0, `${bundle.pkg} pinned ${pinned} is below the ${bundle.minVersion} this desktop requires`)
+    }
+    const manifest = readJson(path.join(bundleDir, 'manifest.json'))
+    const bundlePkg = readJson(path.join(bundleDir, 'package.json'))
+    check(manifest.id === bundle.id, `Packaged ${bundle.pkg} manifest id "${manifest.id}" != ${bundle.id}`)
+    check(manifest.version === pinned && bundlePkg.version === pinned, `Packaged ${bundle.pkg} ${bundlePkg.version} (manifest ${manifest.version}) differs from the pinned dependency ${pinned}`)
+    check(!fs.existsSync(path.join(bundleDir, 'node_modules')), `Packaged ${bundle.pkg} ships node_modules`)
+    if (bundle.desktop) {
+      check(fs.existsSync(path.join(bundleDir, ...bundle.desktop.entry.split('/'))), `${bundle.pkg} desktop entry ${bundle.desktop.entry} missing`)
+      const reason = verifyBundleSignature(bundleDir, bundle.desktop.signingKey, [bundle.desktop.entry, 'manifest.json'])
+      check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
+    }
+    if (bundle.signingKey) {
+      // 只验签、不载主进程:播种按 manifest.main(缺省 main.js)整包验,打包那份验不过 = 装出去就被播种拒掉、插件静默缺失
+      // 与 builtinPlugins.rendererEntry 同口径:缺省 main.js;非字符串拒;字符串要求已是规范相对路径(运行时会规整的写法这里直接拒,宁严)
+      const main = manifest.main === undefined || manifest.main === null || manifest.main === '' ? 'main.js' : manifest.main
+      const entryOk = typeof main === 'string' && path.posix.normalize(main) === main && !main.startsWith('/') && !main.startsWith('../')
+      check(entryOk, `Packaged ${bundle.pkg} manifest main ${JSON.stringify(manifest.main)} is not a plain relative path`)
+      const reason = entryOk ? verifyBundleSignature(bundleDir, bundle.signingKey, ['manifest.json', main], true) : null
+      check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
+    }
+  }
+  let renderer = ''
+  try {
+    for (const entry of asar.listPackage(archive)) {
+      const normalized = entry.replace(/\\/g, '/').replace(/^\//, '')
+      if (normalized.startsWith('out/renderer/assets/') && normalized.endsWith('.js')) renderer += readArchive(normalized)
+    }
+  } catch { errors.push(`Cannot list ${archive}`) }
+  check(renderer.includes('desktopPermissions.title'), 'Permission UI missing from renderer')
+
+  if (product.agentBackend) verifyBackend(dir, readJson)
+  console.log(`Checked packaged content: ${dir}`)
+}
+
+function verifyBackend(dir, readJson) {
   const engine = readJson(path.join(dir, 'tangu-server', 'package.json'))
   const extensionDir = path.join(dir, 'tangu-server', 'browser-extension')
   check(fs.existsSync(path.join(extensionDir, 'manifest.json')), 'Bundled Chrome extension manifest missing')
@@ -128,62 +192,6 @@ for (const dir of resources) {
     const pem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(fs.readFileSync(path.join(boot, 'signingKey.js'), 'utf8'))
     check(!!pem && crypto.createPublicKey(pem[0]).asymmetricKeyType === 'ed25519', 'Engine update signing key is not an ed25519 public key')
   } catch (e) { errors.push(`Engine update signing key unreadable: ${e.message}`) }
-
-  const main = readArchive('out/main/main.js')
-  check(main.includes('latest-no-extend') === !bundleExtend, 'Main process updater variant differs from FORSION_BUNDLE_EXTEND; rebuild the shell with the same value used for packaging')
-  const preload = readArchive('out/preload/preload.mjs')
-  for (const channel of ['permissions:status', 'permissions:request', 'permissions:verify', 'permissions:closeGuide']) {
-    check(main.includes(channel) && preload.includes(channel), `Permission IPC missing from main/preload: ${channel}`)
-  }
-  check(main.includes('[builtin-plugins]'), 'Builtin plugin seeding missing from main')
-  check(main.includes('[builtin-updates]'), 'Builtin plugin npm updater missing from main')
-  check(main.includes('[engine-updates]') && /["'`]boot["'`],\s*["'`]launch\.js["'`]/.test(main), 'Engine npm updater / launcher spawn missing from main')
-  check(main.includes('[cloud-host]') && preload.includes('cloud:present'), 'Builtin desktop-entry loader (cloudHost) missing from main/preload')
-  check(preload.includes('desktopPermissionsStatus'), 'Permission status bridge missing')
-
-  // 每个内置包:npm 上钉死的精确正式版(Dependabot 提 PR 升级;范围或本地 file: 依赖都会让安装包内容不可复现;
-  // 刻意不收预发布版:安装包只带正式版。10-25 之前的 cmpVersion 把 0.5.9-rc.1 排在 0.5.9 之上,内置过预发布版,
-  // 老桌面上同号正式版就永远换不上去;现在排序已改对,这条照旧守着),
-  // 随包那份的 id / 版本对得上,带主进程半身的还要过清单里钉的公钥。
-  for (const bundle of builtinBundles) {
-    if (bundle.requiresSpace && !product.spaces.includes(bundle.requiresSpace)) continue
-    if (!bundleExtend && bundle.id === 'forsion-extend') continue
-    const pinned = pkg.dependencies?.[bundle.pkg] ?? ''
-    check(/^\d+\.\d+\.\d+$/.test(pinned), `${bundle.pkg} dependency must be an exact release version, got "${pinned}"`)
-    // 宿主删掉某块原生实现后要求的最低包版本(builtinBundles.json minVersion):钉着旧版 = 安装包静默少功能
-    if (bundle.minVersion) {
-      const cmp = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0 }
-      check(cmp(pinned, bundle.minVersion) >= 0, `${bundle.pkg} pinned ${pinned} is below the ${bundle.minVersion} this desktop requires`)
-    }
-    const bundleDir = path.join(dir, 'bundled-plugins', bundle.pkg.replace(/^@[^/]+\//, ''))
-    const manifest = readJson(path.join(bundleDir, 'manifest.json'))
-    const bundlePkg = readJson(path.join(bundleDir, 'package.json'))
-    check(manifest.id === bundle.id, `Packaged ${bundle.pkg} manifest id "${manifest.id}" != ${bundle.id}`)
-    check(manifest.version === pinned && bundlePkg.version === pinned, `Packaged ${bundle.pkg} ${bundlePkg.version} (manifest ${manifest.version}) differs from the pinned dependency ${pinned}`)
-    check(!fs.existsSync(path.join(bundleDir, 'node_modules')), `Packaged ${bundle.pkg} ships node_modules`)
-    if (bundle.desktop) {
-      check(fs.existsSync(path.join(bundleDir, ...bundle.desktop.entry.split('/'))), `${bundle.pkg} desktop entry ${bundle.desktop.entry} missing`)
-      const reason = verifyBundleSignature(bundleDir, bundle.desktop.signingKey, [bundle.desktop.entry, 'manifest.json'])
-      check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
-    }
-    if (bundle.signingKey) {
-      // 只验签、不载主进程:播种按 manifest.main(缺省 main.js)整包验,打包那份验不过 = 装出去就被播种拒掉、插件静默缺失
-      // 与 builtinPlugins.rendererEntry 同口径:缺省 main.js;非字符串拒;字符串要求已是规范相对路径(运行时会规整的写法这里直接拒,宁严)
-      const main = manifest.main === undefined || manifest.main === null || manifest.main === '' ? 'main.js' : manifest.main
-      const entryOk = typeof main === 'string' && path.posix.normalize(main) === main && !main.startsWith('/') && !main.startsWith('../')
-      check(entryOk, `Packaged ${bundle.pkg} manifest main ${JSON.stringify(manifest.main)} is not a plain relative path`)
-      const reason = entryOk ? verifyBundleSignature(bundleDir, bundle.signingKey, ['manifest.json', main], true) : null
-      check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
-    }
-  }
-  let renderer = ''
-  try {
-    for (const entry of asar.listPackage(archive)) {
-      const normalized = entry.replace(/\\/g, '/').replace(/^\//, '')
-      if (normalized.startsWith('out/renderer/assets/') && normalized.endsWith('.js')) renderer += readArchive(normalized)
-    }
-  } catch { errors.push(`Cannot list ${archive}`) }
-  check(renderer.includes('desktopPermissions.title'), 'Permission UI missing from renderer')
 
   const cu = path.join(dir, 'bundled-plugins', 'tangu-computer-use')
   check(fs.existsSync(path.join(cu, 'tangu-plugins', 'computer-use', 'dist', 'index.js')), 'CU engine bundle missing')
@@ -248,10 +256,9 @@ for (const dir of resources) {
       check((fs.statSync(file).mode & 0o111) !== 0, 'Linux native helper is not executable')
     } catch { errors.push(`Missing ${file}`) }
   }
-  console.log(`Checked packaged content: ${dir}`)
 }
 if (errors.length) {
   console.error(errors.map((e) => `✗ ${e}`).join('\n'))
   process.exit(1)
 }
-console.log(`Release content verified (${expectedVersion}, ${bundleExtend ? 'default' : 'NoExtend'}): permission UI/IPC, CU bundle, native helpers, engine version`)
+console.log(`Release content verified (${product.id}, ${expectedVersion}, ${bundleExtend ? 'default' : 'NoExtend'})`)
