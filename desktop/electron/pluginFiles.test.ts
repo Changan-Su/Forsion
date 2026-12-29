@@ -34,6 +34,54 @@ describe('ctx.files', () => {
     expect(paths.map((p) => path.basename(p))).toEqual(['湖边.png', 'a.png', 'A 2.png', 'file'])
     expect(paths.every((p) => path.dirname(p) === made && fs.statSync(p).size === 2)).toBe(true)
   })
+  it('keeps Windows device names and trailing dots from redirecting a drop', async () => {
+    const names = ['note.txt', 'Note.txt. ', 'nUl.txt', 'COM¹ .png', 'conin$', 'Console.md', 'LPT10.txt']
+    const { paths } = await writeDragFiles(names.map((name, i) => ({ name, bytes: Uint8Array.of(i) })), dir)
+    expect(paths.map((p) => path.basename(p))).toEqual(['note.txt', 'Note 2.txt', '_nUl.txt', '_COM¹ .png', '_conin$', 'Console.md', 'LPT10.txt'])
+    expect(paths.map((p) => fs.readFileSync(p)[0])).toEqual(names.map((_, i) => i))
+  })
+  it('keeps both payloads when shortening names across different surrogate pairs', async () => {
+    const prefix = 'a'.repeat(119)
+    const { paths } = await writeDragFiles(['😀', '𠀀'].map((end, i) => ({ name: prefix + end + '.bin', bytes: Uint8Array.of(i) })), dir)
+    expect(paths.map((p) => fs.readFileSync(p)[0])).toEqual([0, 1])
+    expect(paths.map((p) => path.extname(p))).toEqual(['.bin', '.bin'])
+  })
+  it.each(['报告📁'.repeat(50), 'COM1.' + '报'.repeat(82), 'NUL.' + 'a'.repeat(200), 'NUL' + ' '.repeat(200) + 'x'])('keeps the extension and room for a suffix on long names %#', async (stem) => {
+    const name = stem + '.txt'
+    const { paths } = await writeDragFiles([1, 2].map((i) => ({ name, bytes: Uint8Array.of(i) })), dir)
+    for (const p of paths) {
+      const leaf = path.basename(p)
+      expect(Buffer.byteLength(leaf)).toBeLessThanOrEqual(255)
+      expect(leaf.length).toBeLessThanOrEqual(120)
+      expect(leaf).not.toMatch(/[\uD800-\uDFFF]/u)
+      expect(path.extname(p)).toBe('.txt')
+    }
+    expect(paths[1]).toMatch(/ 2\.txt$/)
+    expect(paths.map((p) => fs.readFileSync(p)[0])).toEqual([1, 2])
+  })
+  it('does not overwrite a file when the volume considers two names equal', async () => {
+    const write = fs.promises.writeFile.bind(fs.promises)
+    const spy = vi.spyOn(fs.promises, 'writeFile')
+      .mockImplementationOnce(write)
+      .mockRejectedValueOnce(Object.assign(new Error('same file'), { code: 'EEXIST' }))
+    try {
+      const { paths } = await writeDragFiles(['first.txt', 'second.txt'].map((name, i) => ({ name, bytes: Uint8Array.of(i) })), dir)
+      expect(spy.mock.calls[1][2]).toMatchObject({ flag: 'wx' })
+      expect(path.basename(paths[1])).toBe('second 2.txt')
+      expect(paths.map((p) => fs.readFileSync(p)[0])).toEqual([0, 1])
+    } finally { spy.mockRestore() }
+  })
+  it('removes only the unfinished batch if a write fails', async () => {
+    const item = { name: 'a.txt', bytes: Uint8Array.of(7) }
+    const first = await writeDragFiles([item], dir)
+    const write = fs.promises.writeFile.bind(fs.promises)
+    const spy = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(write).mockRejectedValueOnce(new Error('disk full'))
+    try {
+      await expect(writeDragFiles([item, item], dir)).rejects.toThrow('disk full')
+      expect(fs.readdirSync(dir)).toEqual([path.basename(first.dir)])
+      expect(fs.readFileSync(first.paths[0])[0]).toBe(7)
+    } finally { spy.mockRestore() }
+  })
   it('clears old drag folders only', async () => {
     const { dir: made } = await writeDragFiles([{ name: 'a', bytes: new Uint8Array([1]) }], dir)
     fs.mkdirSync(path.join(dir, 'other'))
