@@ -1,6 +1,6 @@
 /**
  * run_plugin_script —— 多账号模式(core/accountScope.ts)下跑插件包里自带的脚本(比如一个技能的 scripts/transcribe.py)。
- * 这种模式没有 run_bash:引擎不替账号起任意命令,只跑插件包目录里审过的脚本,一次一个、有时长上限(services/pluginScripts.ts)。
+ * 这种模式在本机没有 run_bash(账号有自己的远程沙箱时命令在沙箱里跑):引擎不在本机替账号起任意命令,只跑插件包目录里审过的脚本,一次一个、有时长上限(services/pluginScripts.ts)。
  * 单人模式不出现(那里有 run_bash)。工具说明写给模型,英文。
  */
 import type { ToolProvider } from '../toolRegistry.js';

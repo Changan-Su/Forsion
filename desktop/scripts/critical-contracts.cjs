@@ -121,6 +121,7 @@ const suites = {
     'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'electron/startupTiming.test.ts', 'frontend/src/changelog.test.ts',
+    'electron/startupAppearance.test.ts', 'electron/systemIcon.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
     'electron/luoshu.test.ts',
     'electron/blankWindowDrag.test.ts',
@@ -150,12 +151,14 @@ const suites = {
     // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)
     'frontend/src/stores/summaryBackfill.test.ts',
     'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
+    'frontend/src/views/chat2/messageTap.test.ts',
     // 插件自绘组件:组件引用键、认领 / 一条回复里的排法、带目标打开 Space
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/components/unitRemoteSurface.test.ts', 'frontend/src/services/cloudBridgeRecovery.test.ts', 'frontend/src/unitBridgeCatchup.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
+    'frontend/src/services/cloudBridgeCacheAccount.test.ts',
     'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
     'frontend/src/services/mobileDbVersion.test.ts',
@@ -205,13 +208,14 @@ const suites = {
     'frontend/src/amadeusNav.fileViewRef.test.ts', 'frontend/src/workspaceOpen.test.ts', 'frontend/src/amadeus/plugins/workspaceOpenCtx.test.ts',
     'frontend/src/services/workbookParser.test.ts', 'frontend/src/services/workbookBudget.review.test.ts', 'frontend/src/services/workbookPreview.test.ts',
     // Agent-facing invariants: each failure message states the rule.
-    'frontend/src/dialogFrame.guard.test.ts', '../lcl/engine/menuAnchor.test.ts',
+    'frontend/src/dialogFrame.guard.test.ts', '../lcl/engine/menuAnchor.test.ts', '../lcl/engine/FloatingToc.test.ts',
     'frontend/src/reloadGuard.test.ts', 'frontend/src/scrollbarGuard.test.ts', 'frontend/src/reducedMotionGuard.test.ts',
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'electron/appRefHotkey.test.ts', 'electron/appRefsWin.test.ts', 'electron/appRefsWinHotkey.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'electron/marketInstall.test.ts', 'electron/modeDisclosure.test.ts', 'electron/modeReview.test.ts', 'frontend/src/components/modeProse.test.tsx',
     'frontend/src/components/OnboardingWizard.test.ts',
+    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
     'frontend/src/views/chat2/insertToNote.test.ts',
     'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',
@@ -282,5 +286,6 @@ if (process.argv[2] === '--list-files') {
 } else if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
-  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs']);
+  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs',
+    'scripts/lib/penzor-fixture.test.cjs', 'scripts/lib/addon-adapter-steps.test.cjs', 'scripts/lib/addon-final-table.test.cjs']);
 }

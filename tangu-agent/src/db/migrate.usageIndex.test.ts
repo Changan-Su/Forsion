@@ -8,6 +8,7 @@ import { runMigration } from './migrate.js';
 import { STANDALONE_SCHEMA } from './schemaStandalone.js';
 
 const INDEX_NAME = 'idx_agent_events_type_created';
+const SESSION_INDEX = 'idx_agent_events_session_read';
 
 function usageQuery(windowMinutes: number): string {
   const olderThan = getOlderThanSql('e.created_at', windowMinutes);
@@ -57,7 +58,8 @@ describe('usage event index migration', () => {
       db.exec(toSqliteDDL(STANDALONE_SCHEMA));
       configureTangu({ host, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
       await runMigration();
-      db.exec(`DROP INDEX IF EXISTS ${INDEX_NAME}`);
+      // Both indexes can narrow a usage scan. Start without either to exercise the full-scan control.
+      db.exec(`DROP INDEX IF EXISTS ${INDEX_NAME}; DROP INDEX IF EXISTS ${SESSION_INDEX}`);
       seedEvents(db);
 
       const sql = usageQuery(60);
@@ -80,15 +82,16 @@ describe('usage event index migration', () => {
     }
   });
 
-  it('continues migration and leaves a full-scan fallback when the index cannot be created', async () => {
+  it('continues migration and leaves a full-scan fallback when neither index can be created', async () => {
     const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'test', userId: 'owner' });
-    let indexFailureInjected = false;
+    const failed = new Set<string>();
     const originalQuery = host.query;
     const failingHost = {
       ...host,
       query: async <T = any>(sql: string, params?: any[]): Promise<T> => {
-        if (sql.includes(`CREATE INDEX IF NOT EXISTS ${INDEX_NAME}`)) {
-          indexFailureInjected = true;
+        const name = [INDEX_NAME, SESSION_INDEX].find(index => sql.includes(`CREATE INDEX IF NOT EXISTS ${index}`));
+        if (name) {
+          failed.add(name);
           throw new Error('simulated index creation failure');
         }
         return originalQuery<T>(sql, params);
@@ -98,12 +101,15 @@ describe('usage event index migration', () => {
       db.exec(toSqliteDDL(STANDALONE_SCHEMA));
       configureTangu({ host: failingHost, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
       await expect(runMigration()).resolves.toBeUndefined();
-      expect(indexFailureInjected).toBe(true);
+      expect(failed).toEqual(new Set([INDEX_NAME, SESSION_INDEX]));
       seedEvents(db);
 
       const sql = usageQuery(60);
       expect(planDetails(db, sql)).toContain('SCAN e');
       expect(resultPayloads(db, sql)).toHaveLength(500);
+      const events = await host.query<{ seq: number }[]>(
+        "SELECT seq FROM agent_run_events WHERE run_id = ? AND type = 'usage' ORDER BY seq LIMIT 2", ['user-run']);
+      expect(events.map(e => e.seq)).toEqual([1, 4]);
     } finally {
       db.close();
     }

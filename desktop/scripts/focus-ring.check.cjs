@@ -96,6 +96,7 @@ const CSS = [
   'desktop/frontend/src/amadeus/theme/themes/origin/theme.css',
   'desktop/frontend/src/styles/base.css',
   'desktop/frontend/src/amadeus/styles.css',
+  'desktop/frontend/src/amadeus-host.css',
 ]
   .map((p) => fs.readFileSync(path.join(GENESIS, p), 'utf8'))
   .join('\n')
@@ -107,7 +108,13 @@ const CSS = [
     `<!doctype html><style>${CSS}</style>
      <div class="am-app"><div class="amx-coverpick-search"><input id="q"></div>
      <button class="switch" id="sw"></button>
-     <button class="swatch" data-active id="sk"></button></div>`,
+     <button class="swatch" data-active id="sk"></button>
+     <div class="amx-pages"><div class="amx-pg" data-current>
+       <button class="amx-pg-open" id="current"><span class="amx-pg-paper"></span></button>
+     </div></div>
+     <div class="amx-pages" data-picking><div class="amx-pg" data-picked>
+       <button class="amx-pg-open" id="picked"><span class="amx-pg-paper"></span></button>
+     </div></div></div>`,
   )
   await page.evaluate(() => document.documentElement.setAttribute('data-mode', 'light'))
   await page.focus('#q')
@@ -131,6 +138,20 @@ const CSS = [
   // 选中色块:内圈 1px 留白 + 外圈线,总半径应为 1px + --focus-ring = 2px
   check('B3 选中色块的圈同步减半(外半径 2px:1px 留白 + 1px 线)', /\b2px\b/.test(m.swatch) && !/\b3px\b/.test(m.swatch), m.swatch.slice(0, 120))
 
+  for (const [id, name] of [['current', 'B4 当前页'], ['picked', 'B5 已选页']]) {
+    const button = page.locator('#' + id)
+    const ring = () => button.locator('.amx-pg-paper').evaluate((el) => {
+      const style = getComputedStyle(el)
+      return style.outlineWidth + ' ' + style.outlineStyle
+    })
+    await button.focus()
+    const focused = await ring()
+    const visible = await button.evaluate((el) => el.matches(':focus-visible'))
+    await page.focus('#q')
+    const resting = await ring()
+    check(`${name}缩略图聚焦时显示焦点线，移开后保留选中框`,
+      visible && focused === m.token + ' solid' && resting === '2px solid', `${focused} → ${resting}`)
+  }
   await browser.close()
   const failed = results.filter((r) => !r.ok)
   console.log(`\n${results.length - failed.length}/${results.length} passed`)

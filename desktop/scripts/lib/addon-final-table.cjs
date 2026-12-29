@@ -366,6 +366,26 @@ function runMobile(cwd, outFile) {
   return tests.length ? { tests } : { error: `plugin-host.test.cjs 没有 PASS / FAIL 行(退出码 ${r.status}),见 ${outFile}`, tests }
 }
 
+// The summary alone cannot distinguish failed assertions from skips on a remote runner.
+// Use the file alias and one-based position in this report, never a title or a local path.
+function unitDetails(suite, tests) {
+  const names = new Map()
+  for (const [name, [group, file]] of Object.entries(UNIT_FILES)) {
+    if (group === suite) names.set(file, name)
+  }
+  if (suite === 'mobile') names.set('scripts/plugin-host.test.cjs', 'pluginHost')
+  const ordinals = new Map()
+  const lines = []
+  for (const { file, status } of tests) {
+    const index = (ordinals.get(file) || 0) + 1
+    ordinals.set(file, index)
+    if (status === 'passed') continue
+    const label = ['failed', 'pending', 'skipped', 'todo', 'disabled'].includes(status) ? status : 'unknown'
+    lines.push(`UNIT ${suite}/${names.get(file) || 'unknown'} #${index} ${label}`)
+  }
+  return lines
+}
+
 /** 三处单测各跑一次(只跑对照表用得到的文件)。返回 { desktop, agent, mobile },每处 { tests, error? }。 */
 function runUnits(outDir, genesis = GENESIS) {
   const bySuite = { desktop: new Set(), agent: new Set() }
@@ -378,6 +398,7 @@ function runUnits(outDir, genesis = GENESIS) {
   for (const [k, r] of Object.entries({ desktop, agent, mobile })) {
     const pass = r.tests.filter((x) => x.status === 'passed').length
     console.log(`UNITS ${k}: ${pass}/${r.tests.length} passed${r.error ? '  | ' + r.error : ''}`)
+    for (const line of unitDetails(k, r.tests)) console.log(line)
   }
   console.log(`(单测 ${Math.round((Date.now() - t0) / 1000)} 秒)`)
   return { desktop, agent, mobile }
@@ -678,7 +699,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, ABSORBS_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, ABSORBS_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, unitDetails, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

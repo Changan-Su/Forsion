@@ -139,6 +139,91 @@ describe('keepWindowsIcon', () => {
     expect(links['Mine.lnk'].icon).toBe('C:\\Users\\me\\own.ico')
     expect(refreshShortcuts).toHaveBeenLastCalledWith([join(folder, 'Forsion.lnk')])
   })
+  it('keeps icons still used by protected shortcuts when a taskbar pin changes', async () => {
+    const data = join(dir, 'data'), folder = join(dir, 'shortcuts')
+    await mkdir(folder)
+    const names = ['Public.lnk', 'Locked.lnk', 'Pin.lnk', 'Other.lnk', 'Space.lnk', 'Broken.lnk']
+    const icons: string[] = []
+    const links = new Map<string, Electron.ShortcutDetails>()
+    const refreshShortcuts = vi.fn(async (_links: string[]) => {})
+    const shell = {
+      readShortcutLink: (path: string) => {
+        const link = links.get(path)
+        if (!link) throw new Error('Broken shortcut')
+        return { ...link }
+      },
+      writeShortcutLink: vi.fn((path: string, _op: 'update', options: Electron.ShortcutDetails) => {
+        if (path.endsWith('Public.lnk')) return false
+        if (path.endsWith('Locked.lnk')) throw new Error('Access is denied')
+        Object.assign(links.get(path)!, options)
+        return true
+      }),
+    }
+    const target = { shell, folders: [folder], exe, dir: data, appId: 'Forsion', refreshShortcuts }
+    const change = (key: string) => keepWindowsIcon(target, key, () => PNG, 256)
+    for (let i = 0; i < 8; i++) {
+      await change(String(i))
+      const file = (await readdir(data)).map(name => join(data, name)).find(file => !icons.includes(file))!
+      await utimes(file, i + 1, i + 1)
+      icons.push(file)
+    }
+    await change('0')
+    const paths = names.map(name => join(folder, name))
+    for (const path of paths) await writeFile(path, '')
+    links.set(paths[0], { target: exe, icon: icons[0].toUpperCase(), iconIndex: 0 })
+    links.set(paths[1], { target: exe, icon: icons[1] })
+    links.set(paths[2], { target: exe, icon: icons[0] })
+    links.set(paths[3], { target: 'Other.exe', icon: icons[2] })
+    links.set(paths[4], { target: exe, appUserModelId: 'Space', icon: icons[3] })
+    await change('new')
+    expect(refreshShortcuts).toHaveBeenCalledExactlyOnceWith([paths[2]])
+    expect(shell.writeShortcutLink).toHaveBeenCalledTimes(3)
+    expect(links.get(paths[2])!.icon).not.toBe(icons[0])
+    expect(icons.map(file => existsSync(file))).toEqual([true, true, true, true, false, true, true, true])
+    expect(await readdir(data)).toHaveLength(8)
+  })
+  it('keeps every referenced file but trims unused copies, including on reset', async () => {
+    const data = join(dir, 'data'), folder = join(dir, 'desktop')
+    await mkdir(data)
+    await mkdir(folder)
+    const links = new Map<string, Electron.ShortcutDetails>()
+    for (let i = 0; i < 10; i++) {
+      const file = join(data, `app-icon-${String(i).padStart(16, '0')}.ico`)
+      await writeFile(file, PNG)
+      if (i === 9) break
+      const path = join(folder, `${i}.lnk`)
+      await writeFile(path, '')
+      links.set(path, { target: exe, icon: file, iconIndex: 3 })
+    }
+    const shell = { readShortcutLink: (path: string) => links.get(path)!, writeShortcutLink: vi.fn(() => false) }
+    const reset = () => keepWindowsIcon({ shell, exe, dir: data, folders: [folder] }, null, () => PNG, 256)
+    await reset()
+    expect(shell.writeShortcutLink).not.toHaveBeenCalled()
+    expect(await readdir(data)).toHaveLength(9)
+    for (const link of links.values()) expect(existsSync(link.icon!)).toBe(true)
+    for (const link of links.values()) link.icon = exe
+    await reset()
+    expect(await readdir(data)).toHaveLength(8)
+  })
+  it('only takes back a generated local icon at its original index', async () => {
+    const data = join(dir, 'data'), folder = join(dir, 'desktop')
+    await mkdir(data)
+    await mkdir(folder)
+    const name = 'app-icon-0123456789abcdef.ico'
+    const manual = join(data, 'app-icon-cafe.ico')
+    await writeFile(manual, PNG)
+    const icons = [join(data, name).toUpperCase(), manual, join(dir, name), name]
+    const links = new Map(icons.map((icon, i) => [join(folder, `${i}.lnk`), { target: exe, icon, iconIndex: 0 }]))
+    for (const path of links.keys()) await writeFile(path, '')
+    const shell = {
+      readShortcutLink: (path: string) => links.get(path)!,
+      writeShortcutLink: vi.fn(() => true),
+    }
+    const refreshShortcuts = vi.fn(async () => {})
+    await keepWindowsIcon({ shell, exe, dir: data, folders: [folder], refreshShortcuts }, null, () => PNG, 256)
+    expect(shell.writeShortcutLink).toHaveBeenCalledExactlyOnceWith(join(folder, '0.lnk'), 'update', { target: exe, icon: exe, iconIndex: 0 })
+    expect(existsSync(manual)).toBe(true)
+  })
   it('finds the explicit pin directory and the groups of implicit taskbar shortcuts', async () => {
     const pinned = join(dir, 'Microsoft/Internet Explorer/Quick Launch/User Pinned')
     const group = join(pinned, 'ImplicitAppShortcuts', 'shell-group')

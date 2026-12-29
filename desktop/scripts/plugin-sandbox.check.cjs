@@ -106,7 +106,16 @@ ctx.registerCommand({ id: 'fixture-corner', title: 'Fixture corner', run() {
 } })
 ctx.registerCommand({ id: 'fixture-ping', title: 'Fixture ping', run(a) { console.log('FIXTURE_PING ' + JSON.stringify(a || {})) } })
 ctx.registerCommand({ id: 'fixture-report', title: 'Fixture report', run() { window.tangu.sandbox.action('report', 'FIXTURE_NOTE_FROM_SANDBOX') } })
-ctx.registerCommand({ id: 'fixture-install', title: 'Fixture install', run(a) { window.tangu.sandbox.action('install', a && a.force ? 'force' : undefined) } })
+ctx.registerCommand({ id: 'fixture-install', title: 'Fixture install', run(a) {
+  // The command returns before the host has confirmed or replaced the plugin.
+  const off = window.tangu.sandbox.onInstallResult(r => {
+    if (r.origin !== 'sandbox') return
+    off()
+    const io = /^(EPERM|EBUSY|EACCES|ENOENT|ENOTEMPTY):/.exec(r.error || '')?.[1]
+    console.log('SBX_RECEIPT ' + JSON.stringify({ ok: r.ok === true, code: r.code, io, state: r.installed?.state }))
+  })
+  window.tangu.sandbox.action('install', a && a.force ? 'force' : undefined)
+} })
 return () => {}
 `
 function writePlugin(source) {
@@ -303,6 +312,8 @@ async function main() {
   fs.writeFileSync(path.join(VAULT, 'mine.md'), '# my note\n')
   fs.mkdirSync(`${UD}-dev`, { recursive: true })
   fs.writeFileSync(path.join(`${UD}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ localVault: VAULT, lastVault: VAULT }))
+  // 15b、15h 要验证宿主关闭拓展时，拓展沙箱仍能独立运行。新建的宿主默认开启。
+  fs.writeFileSync(path.join(`${UD}-dev`, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', pluginAddonsEnabled: false }))
   const vaultBefore = listFiles(VAULT)
 
   // 引擎这头:client_cmd 的 claim / result 走 /inquiries/cc_*(契约 phone-control.md §3.2),这里记下来对答案
@@ -516,18 +527,19 @@ async function main() {
       waiting.ok && !waiting.error && JSON.parse(waiting.text).command?.pending === true && waitMs < 6000, JSON.stringify({ ms: waitMs, error: waiting.error, command: waiting.text && JSON.parse(waiting.text).command }))
     const picked2 = await act('click', { target: 'Pick Dune' })
     check('14d2 接着在它弹的框里点 → 命令跑完', picked2.a?.newLogs?.some((l) => l.text === 'PICKED_FROM_DIALOG'), JSON.stringify(picked2.r.error || picked2.a))
-    await exec('command', { command: 'fixture-toast' })
-    await until(async () => (await status())?.notices?.some((n) => n.text.includes('Covering toast')), 5000)
-    const underToast = await act('click', { target: 'Under toast' })
-    check('14e 目标被通知盖住 → 先关掉通知再点,点到的是目标,回执说了关过通知',
-      underToast.a?.newLogs?.some((l) => l.text === 'UNDER_TOAST_CLICKED') && /notification was covering it/.test(underToast.a?.did || '') && /Covering toast/.test(underToast.a?.target || ''),
-      JSON.stringify(underToast.r.error || underToast.a))
+    // 通知和首次说明可能盖住同一个位置。先验一次性的说明卡，再弹通知，避免点通知下面的按钮时把说明也收起。
     await exec('command', { command: 'fixture-corner' })
     const covered = await until(async () => (await status())?.logs?.find((l) => l.text.startsWith('CORNER_COVERED'))?.text, 5000)
     const cornerClick = await act('click', { target: 'Corner action' })
     check('14e2 被测插件的按钮压在「这是沙箱」说明卡(胶囊下面)底下 → 说明卡先收起,点到的是插件的按钮(11-23;11-28 挪到胶囊下)',
       /^CORNER_COVERED true/.test(covered || '') && cornerClick.a?.newLogs?.some((l) => l.text === 'CORNER_CLICKED') && !/on top of it/.test(cornerClick.a?.target || ''),
       JSON.stringify({ covered, click: cornerClick.r.error || cornerClick.a }))
+    await exec('command', { command: 'fixture-toast' })
+    await until(async () => (await status())?.notices?.some((n) => n.text.includes('Covering toast')), 5000)
+    const underToast = await act('click', { target: 'Under toast' })
+    check('14e 目标被通知盖住 → 先关掉通知再点,点到的是目标,回执说了关过通知',
+      underToast.a?.newLogs?.some((l) => l.text === 'UNDER_TOAST_CLICKED') && /notification was covering it/.test(underToast.a?.did || '') && /Covering toast/.test(underToast.a?.target || ''),
+      JSON.stringify(underToast.r.error || underToast.a))
     const noSettings = await act('read', { window: 'settings' })
     const opened = await act('settings', {})
     const settingsText = opened.a?.outline || ''
@@ -594,11 +606,18 @@ async function main() {
     fs.utimesSync(installedMain, mark, mark)
     const mtime0 = fs.statSync(installedMain).mtimeMs
     const childInstall = await exec('command', { command: 'fixture-install', args: { force: true } })
+    // Wait for the child receipt before inspecting files. The installer renames the directory twice.
+    const receipt = await until(async () => {
+      const entry = (await status())?.logs?.find(l => l.text.startsWith('SBX_RECEIPT '))
+      return entry && JSON.parse(entry.text.slice('SBX_RECEIPT '.length))
+    }, 10_000)
     const reinstalled = await until(() => {
       const state = fs.statSync(installedMain, { throwIfNoEntry: false })
       return !!state && state.mtimeMs !== mtime0 && fs.readFileSync(installedMain).equals(fs.readFileSync(path.join(PLUGIN, 'main.js')))
     }, 10_000)
-    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上', reinstalled && await hostBoxes() === 1, JSON.stringify({ reinstalled, boxes: await hostBoxes(), childInstall }))
+    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上',
+      childInstall.ok && receipt?.ok && receipt.state === 'same' && reinstalled && await hostBoxes() === 1,
+      JSON.stringify({ command: childInstall.ok, receipt, reinstalled, boxes: await hostBoxes() }))
     if (SHOT_DIR) { await win.waitForTimeout(600); const sh = await exec('screenshot'); saveShot('sandbox-install-receipt.jpg', sh.image) }
     writePlugin(mainJs('SBX_MARK_FOUR'))
     const older7 = await until(async () => { const l = await live7(); return l?.installed?.state === 'older' && l }, 25_000)
@@ -706,11 +725,16 @@ return () => {}
     // 台架的拓展项目不在造物里 → 没有「在 Forsion 中加载」,写一行要从造物项目里加载;用户那份开关是关的 → 多一行去哪打开
     const addonRail = await until(async () => { const tx = await win.locator(railSel).first().textContent().catch(() => ''); return /叠在 sbx-base 1\.2\.0 上/.test(tx) && /要从造物项目里加载/.test(tx) && tx }, 10_000)
     console.log('ADDON_RAIL_CARD ' + (addonRail || await win.locator(railSel).first().textContent().catch(() => 'no card')))
+    const switchNote = win.locator(railSel).first().locator('[data-sandbox-addon="switch"]')
     check('15h 拓展的右栏卡:说叠在原插件上、没有「N 个视图」和「安装到我的 Forsion」;不是造物项目 → 不给加载按钮、写一行说明;用户那份开关关着 → 说去哪打开',
-      !!addonRail && !/安装到我的 Forsion|更新到我的 Forsion|个视图/.test(addonRail) && /测试性功能/.test(addonRail)
+      !!addonRail && !/安装到我的 Forsion|更新到我的 Forsion|个视图/.test(addonRail)
+      && await switchNote.isVisible() && /没开「插件拓展」.*设置 › 插件 › 已安装插件.*重启/.test(await switchNote.innerText())
       && await win.locator(`${railSel} button`, { hasText: '在 Forsion 中加载' }).count() === 0,
       String(addonRail || await win.locator(railSel).first().textContent().catch(() => 'no card')))
-    if (SHOT_DIR && addonRail) await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-addon-rail-card.png') }).catch(() => {})
+    if (SHOT_DIR && addonRail) {
+      if (await switchNote.isVisible()) await switchNote.scrollIntoViewIfNeeded()
+      await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-addon-rail-card.png') }).catch(() => {})
+    }
     const landedBase = await until(async () => { const s = await status(); return s && s.spaces.length === 0 && s.activeSpace === 'base-shelf' && s }, 20_000)
     check('15d 拓展自己没有 Space → 落在原插件的 Space 上', !!landedBase, JSON.stringify({ spaces: (await status())?.spaces, active: (await status())?.activeSpace }))
     const addonRead = await until(async () => { const r = await exec('read', {}); const t = r.ok ? JSON.parse(r.text).action?.outline || '' : ''; return /Base shelf view/.test(t) && /\] button "Badge on"/.test(t) && t }, 20_000)

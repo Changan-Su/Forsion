@@ -98,6 +98,22 @@ export interface ReplyAnchor {
 }
 
 const handles = new Set<UnifiedPipeHandle>()
+// An editor can unmount with a final write queued behind one already in progress.
+// Keep the whole chain visible to a new reader of the same note until it settles.
+const closingSaves = new Set<{ root: string | null; path: string; saved: Promise<void> }>()
+
+export function trackClosingSave(root: string | null, path: string, saved: Promise<void>): void {
+  const entry = { root, path, saved }
+  closingSaves.add(entry)
+  const remove = (): void => { closingSaves.delete(entry) }
+  void saved.then(remove, remove)
+}
+
+export function closingSavesFor(root: string | null, path: string) {
+  const pending = [...closingSaves].filter(s => s.root === root && s.path === path)
+  return pending.length ? Promise.allSettled(pending.map(s => s.saved)) : null
+}
+
 let stopDraftMoves: (() => void) | undefined
 
 // 实例集合的版本号:只读面板(大纲/字数)靠它知道「实例挂上来了/走了」。登记发生在 effect 里,

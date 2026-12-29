@@ -42,17 +42,33 @@ const logicalArgs = (s: string): string[] => [...s.matchAll(/:(?:is|where)\(/g)]
   for (; j < s.length && depth; j++) { if (s[j] === '(') depth++; else if (s[j] === ')') depth-- }
   return s.slice(from, j - 1)
 })
-const outsideParens = (s: string): string => { let out = '', depth = 0; for (const c of s) { if (c === '(') depth++; else if (c === ')') depth--; else if (depth === 0) out += c } return out }
+// Collapse nested pseudo-classes from the inside out. A list narrows the target only
+// when every branch ends in a class, ID or attribute. A negation never qualifies.
+function keyedTarget(compound: string): boolean {
+  const pseudo = /:([\w-]+)\(([^()]*)\)/g
+  let tail = compound
+  while (tail.includes('(')) {
+    const next = tail.replace(pseudo, (_, name: string, args: string) => {
+      if (name !== 'is' && name !== 'where') return '*'
+      return splitTop(args, c => c === ',').every(branch => {
+        const target = splitTop(branch.trim(), c => /[\s>+~]/.test(c)).at(-1) ?? ''
+        return /[.#[]/.test(target)
+      }) ? '.keyed' : '*'
+    })
+    if (next === tail) break
+    tail = next
+  }
+  return /[.#[]/.test(tail)
+}
 
-/** 一条选择器(不含逗号):`:has(` 出现在最后一段之前,且最后一段没有类 / id / 属性 / 标签可认。 */
+// Even a bare tag after :has() costs every match on the page. A widget's button rule
+// invalidated unrelated chat and ribbon buttons with the widget library closed.
 export function broadAfterHas(selector: string): boolean {
   const sel = selector.replace(/::[\w-]+(\([^)]*\))?/g, '').trim()
   if (logicalArgs(sel).some((arg) => arg.includes(':has(') && splitTop(arg, (c) => c === ',').some(broadAfterHas))) return true
   const compounds = splitTop(sel.replace(/\s*([>+~])\s*/g, ' $1 '), (c) => c === ' ').map((x) => x.trim()).filter((x) => x && !/^[>+~]$/.test(x))
   if (compounds.length < 2 || !compounds.slice(0, -1).some((c) => c.includes(':has('))) return false
-  // :is(.a, .b) / :where(.a) 认它的参数;:not(…) 什么也认不了
-  const keyed = outsideParens(compounds[compounds.length - 1].replace(/:(?:is|where)\(([^()]*)\)/g, ' $1 '))
-  return !/(^|[\s,])[a-zA-Z.#[]/.test(keyed)
+  return !keyedTarget(compounds[compounds.length - 1])
 }
 
 /** 文件里所有这种选择器:`行号  选择器`。 */
@@ -81,6 +97,17 @@ describe(':has() 后面不许接没有类名可认的结尾', () => {
   it('判法本身:三条实翻的写法抓得到,改过的写法与无关的 :has 不误报', () => {
     expect(broadAfterHas('.t2-stream-inner:has(> .t2-asst, > .t2-userwrap) > :first-child')).toBe(true)
     expect(broadAfterHas('.wb-extend-owner:has(> .wb-extend-inline) > :not(.wb-extend-inline)')).toBe(true)
+    expect(broadAfterHas('.wl-config:has(.wl-source) .wl-pills button')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > label:hover')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > :is(button, .action)')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > :where(.action, label)')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > :is(.toolbar button, .action)')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > :not(:is(.action, .label))')).toBe(true)
+    expect(broadAfterHas('.a:has(.b) > :is(button.action, label[for])')).toBe(false)
+    expect(broadAfterHas('.a:has(.b) > .named:is(button, .x)')).toBe(false)
+    expect(broadAfterHas('.a:has(.b) > :is(:where(.a, .b), button.c)')).toBe(false)
+    expect(broadAfterHas('.a:has(.b) button.action')).toBe(false)
+    expect(broadAfterHas('.a:has(.b) button[data-confirm]')).toBe(false)
     expect(broadAfterHas('.a:has(.b) *')).toBe(true)
     expect(broadAfterHas('.xkri23q.xkri23q:where(.x1tspnpo:has(:focus-visible) *):not(#\\#)')).toBe(true) // StyleX when.ancestor
     expect(broadAfterHas(':is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead > :has(~ .t2s-lead-chev)')).toBe(false)

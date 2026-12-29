@@ -424,6 +424,17 @@ it.each([
   expect(localStorage.getItem(key)).toBe(theirs)
 })
 
+// 自动保存前也可能读取笔记视图。只有操作这份草稿时才触发一次故障。
+function failDraftOnce(method: 'getItem' | 'removeItem') {
+  const original = localStorage[method].bind(localStorage)
+  let pending = true
+  return vi.spyOn(localStorage, method).mockImplementation(name => {
+    if (name !== key || !pending) return original(name)
+    pending = false
+    throw Error('Storage unavailable')
+  })
+}
+
 it.each([
   { method: 'getItem', replace: false },
   { method: 'removeItem', replace: false },
@@ -436,7 +447,7 @@ it.each([
   const saved = localStorage.getItem(key)
   expect(saved).not.toBeNull()
   await undo()
-  const failed = vi.spyOn(localStorage, method).mockImplementationOnce(() => { throw Error('Storage unavailable') })
+  const failed = failDraftOnce(method)
   await ask()
   expect(failed).toHaveBeenCalledWith(key)
   failed.mockRestore()
@@ -455,7 +466,8 @@ it.each(['getItem', 'removeItem'] as const)('正常保存后清稿遇到 %s 失�
   await edit()
   await ask()
   const saved = localStorage.getItem(key)
-  const failed = vi.spyOn(localStorage, method).mockImplementationOnce(() => { throw Error('Storage unavailable') })
+  expect(saved).not.toBeNull()
+  const failed = failDraftOnce(method)
   await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
   expect(failed).toHaveBeenCalledWith(key)
   failed.mockRestore()

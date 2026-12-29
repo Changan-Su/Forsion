@@ -5,10 +5,12 @@ type Row = { id: string; timestamp: number; content: string }
 let rows: Row[] = []
 let fail: (page: number) => 'error' | 'hang' | null = () => null
 const befores: number[] = []
+const recoveries: Array<string | null> = []
 vi.mock('./http', () => ({
   authFetch: async (url: string) => {
     const before = Number(new URL(url).searchParams.get('before')) || 0
     befores.push(before)
+    recoveries.push(new URL(url).searchParams.get('recovery_run'))
     const mode = fail(befores.length - 1)
     if (mode === 'hang') return new Promise<Response>(() => {})
     if (mode === 'error') return new Response('{}', { status: 502 })
@@ -22,13 +24,19 @@ const T = await import('./engine/targets')
 const make = (n: number, size = 1): Row[] => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, timestamp: 1000 + i, content: 'x'.repeat(size) }))
 
 beforeEach(() => {
-  rows = []; fail = () => null; befores.length = 0
+  rows = []; fail = () => null; befores.length = 0; recoveries.length = 0
   vi.stubGlobal('window', { tangu: {} })
   T.installEngineHost({ cfg: () => ({ backendUrl: 'https://api.forsion.test/api', token: 't', modelId: '' }), desktopConfig: () => ({}) })
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('listAllMessages', () => {
+  it('only requests run membership for recovery and keeps it on every page', async () => {
+    rows = make(501)
+    await api.listMessages(T.homeTarget(), 's1')
+    await api.listAllMessages(T.homeTarget(), 's1', { recoveryRun: 'target' })
+    expect(recoveries).toEqual([null, 'target', 'target'])
+  })
   it('pages backward past the 500-message page and returns the whole conversation in order', async () => {
     rows = make(1203)
     const r = await api.listAllMessages(T.homeTarget(), 's1')

@@ -102,7 +102,8 @@ async function main() {
     fs.mkdirSync(path.join(home, dir), { recursive: true })
     fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
   }
-  let app
+  let app, rendererExit
+  let requestedSize = 'initial'
   try {
     app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', APP_ROOT], cwd: ROOT,
       env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_CLOUD_URL: stub.url,
@@ -132,10 +133,30 @@ async function main() {
     })
     const errors = []
     win.on('pageerror', (e) => errors.push(e.message))
+    const host = await app.browserWindow(win)
+    rendererExit = await host.evaluateHandle(w => {
+      const status = {}
+      w.webContents.once('render-process-gone', (_, { reason, exitCode }) => Object.assign(status, { reason, exitCode }))
+      return status
+    })
     async function size(width, height) {
-      await app.evaluate(({ BrowserWindow }, dimensions) => { const w = BrowserWindow.getAllWindows().find((w) => w.isVisible()); w.setMinimumSize(360, 400); w.setContentSize(...dimensions) }, [width, height])
+      requestedSize = `${width}x${height}`
+      const factor = await host.evaluate((w, dimensions) => {
+        w.setMinimumSize(360, 400)
+        w.setContentSize(...dimensions)
+        return w.webContents.getZoomFactor()
+      }, [width, height])
+      // 主进程改完尺寸时，引导页可能还在画上一帧。等页面按新尺寸画完再重载或测量。
+      await win.waitForFunction(async ([width, height]) => {
+        const fits = () => innerWidth === width && innerHeight === height
+        if (!fits()) return false
+        await new Promise(requestAnimationFrame)
+        if (!fits()) return false
+        await new Promise(requestAnimationFrame)
+        return fits()
+      }, [Math.round(width / factor), Math.round(height / factor)])
     }
-    const zoom = (factor) => app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).webContents.setZoomFactor(f), factor)
+    const zoom = (factor) => host.evaluate((w, f) => w.webContents.setZoomFactor(f), factor)
     /** 量这一屏:底栏在窗口里、没有横向溢出;mustFit = 这一屏在这个尺寸下不许要滚。 */
     async function geometry(name, { mustFit = false, screenshot = true } = {}) {
       await win.waitForTimeout(300)
@@ -602,6 +623,10 @@ async function main() {
     console.log('PASS settings → models → default models: the background slot tags the same model')
     const scrolled = results.filter((r) => r.scrolls).map((r) => r.name)
     console.log(`PASS finish + persistence + no renderer errors; ${results.length} layout cases${scrolled.length ? `; scroll inside the screen: ${scrolled.join(', ')}` : ''}`)
+  } catch (error) {
+    const exit = await rendererExit?.jsonValue().catch(() => null)
+    if (exit?.reason) console.error(`Onboarding renderer exited at ${requestedSize} (${exit.reason}, code ${exit.exitCode})`)
+    throw error
   } finally {
     fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2))
     if (app) await app.close().catch(() => {})

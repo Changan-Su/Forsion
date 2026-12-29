@@ -11,6 +11,8 @@ type ScopedPrompt = PromptSectionCtx & { promptTools?: GuidanceTools };
 import type { Preset } from '../core/presetTable.js';
 import { amadeusPromptSection, amadeusCloudPromptSection, amadeusOnlinePromptSection, amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { machineEnvironmentLines, machineFacts } from '../tools/hostEnvironment.js';
+import { sandboxAccess, sandboxWhere } from '../accountSandbox/gate.js';
+import { sandboxSection } from '../accountSandbox/prompt.js';
 
 /** 工具失败恢复指引(Harness-Bench:工具错误后恢复不了占失败 24.6%,仅次于输出契约)。
  *  ⚠️ 引擎级契约:由 agentLoop 直接注入,**不进** guidance 数组——per-app promptGuidance
@@ -205,6 +207,8 @@ export function memoryLogGuidance(o: MemoryGuidanceOpts = {}): string {
 /** host 模式(本地直连):真实文件系统 + shell 的执行环境说明。
  *  coding 预设下浏览器引导行退场(browser_* 已转 deferred,提示词与工具面必须一致);默认文本逐字节不动。 */
 export function hostEnvSection(cwd?: string, extraRoots?: string[], opts?: { coding?: boolean; machine?: string; tools?: GuidanceTools; amadeusVault?: PromptSectionCtx['amadeusVault'] }): string {
+  const box = sandboxAccess();
+  if (box) return sandboxSection(cwd ?? '/work', box);
   // 额外工作文件夹:用户在「工作范围」里显式加的,已并入可写根(fsPolicy.writableRoots)。
   // 只报路径不预拉清单——列内容会把系统块吹大,让模型自己 list_dir 更省。
   const extra = (extraRoots || []).filter((r) => r && r !== cwd)
@@ -215,7 +219,7 @@ export function hostEnvSection(cwd?: string, extraRoots?: string[], opts?: { cod
       + extra.map((r) => `  - \`${r}\``).join('\n') + '\n'
     : ''
   // 这台机器的事实(系统 / run_bash 的 shell / 家目录 / 笔记库 / 设备名 / PATH 上的工具):整个进程内不变,不打穿前缀缓存。
-  const root = opts?.machine === undefined ? amadeusVaultPath(opts) : null;
+  const root = opts?.machine === undefined && sandboxWhere().kind === 'local' ? amadeusVaultPath(opts) : null;
   const machine = opts?.machine ?? machineEnvironmentLines(machineFacts(root && existsSync(root) ? root : null))
   return (
     '## Local Execution Environment (important)\n' +
@@ -310,8 +314,8 @@ export function defaultPromptSections(ctx: ScopedPrompt): PromptSections {
     guidance: [memoryLogGuidance(ctx)],
     environment:
       ctx.execMode === 'host'
-        ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引
-          [hostEnvSection(cwd, ctx.extraRoots, { ...ctx, tools }), online ?? amadeusPromptSection(ctx)].filter((s): s is string => !!s)
+        ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引。文件在远程沙箱里、或不知道在哪的账号够不到本机的 vault,不提
+          [hostEnvSection(cwd, ctx.extraRoots, { ...ctx, tools }), online ?? (sandboxWhere().kind === 'local' ? amadeusPromptSection(ctx) : null)].filter((s): s is string => !!s)
         : // 非 host:沙箱段 + (若云端 amadeus facet 已装配,如 thin worker)云笔记库指引
           [sandboxOutputSection(pyExec, { tools }), efficiencySection(pyExec), online ?? (ctx.amadeusVault?.managed ? null : amadeusCloudPromptSection())].filter(
             (s): s is string => !!s,

@@ -24,7 +24,7 @@ import { useApp } from './stores/appStore'
 import { useVisualTheme as useTheme } from './stores/themeStore'
 import { requestLink } from '@amadeus/lib/linkRequest'
 import { flushNoteForReplace, isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
-import { retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
+import { closingSavesFor, retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
 import { treeRefBlocks } from '@amadeus/unified/treeRefDrop'
 import { appendPageRow } from '@amadeus/unified/turnPageLinks'
 import { ReadingModeButton, type ReadingModeControl } from '@amadeus/unified/ReadingSurface'
@@ -62,7 +62,7 @@ import type { TrashEntry } from '@amadeus-shared/ipc'
 import { TRASH_DAY_CHOICES, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import { SelectField } from './components/SelectField'
 import type { AmadeusSyncStatus } from './types'
-import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, createNotebook, openSearch } from './amadeusNav'
+import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, createNotebook, openSearch, trackWebNoteRead } from './amadeusNav'
 import { openTutorial } from './amadeusTutorial'
 import { canUploadToNote } from './amadeusNoteBar'
 import { printClone } from '@amadeus/lib/printClone'
@@ -2891,13 +2891,32 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     const switchTiming = leaf.preview ? undefined : beginNoteSwitchTiming(notePath)
     const request = new AbortController()
     setOpenProgress(null)
-    if (cloudPreview) setRoute((previous) => previous?.unreadable ? null : previous)
+    const webNote = cloudPreview && currentPlatform() === 'web' && !leaf.preview
+    const finishRead = webNote ? trackWebNoteRead(leaf.id, notePath) : undefined
+    if (webNote) {
+      // If the user returns before the next read finishes, reopen the saved text.
+      // The previous route still holds the version from before the last edit.
+      routedFor.current = null
+      setRoute(null)
+    } else if (cloudPreview) setRoute((previous) => previous?.unreadable ? null : previous)
     let alive = true
     void (async () => {
+      const saving = webNote && closingSavesFor(vaultRoot, notePath)
+      if (saving) {
+        setOpenProgress('saving')
+        await saving
+        if (!alive) return
+      }
       // 读出错(网络 / 限流 / 超时)与「读回 null = 没有这个文件」分开记:出错一律不判 missing(见 readVerdict)。
       let failed = false
       const read = (): Promise<string | null> => amadeus.readTextFile(notePath, cloudPreview ? {
         signal: request.signal,
+        rememberOpened: webNote ? () => {
+          const ws = useWorkspace.getState()
+          const active = ws.api ? activeMainPanel(ws.api) : ws.getActiveLeaf()
+          const current = ws.leafById(leaf.id)
+          return alive && active?.id === leaf.id && current?.type === 'amadeus-editor' && current.params.notePath === notePath
+        } : undefined,
         onProgress: (received, total) => { if (alive) setOpenProgress(downloadPercent(received, total)) },
       } : undefined).then(
         (r) => { failed = false; return r },
@@ -2939,8 +2958,8 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         routedFor.current = { path: notePath, root: myPs().vaultRoot }
       }
       setRoute({ forPath: notePath, decision, root: myPs().vaultRoot, switchTiming })
-    })()
-    return () => { alive = false; request.abort() }
+    })().finally(finishRead)
+    return () => { alive = false; request.abort(); finishRead?.() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notePath, vaultRoot, noteKnown, retryTick, ownership, cloudPreview])
   const routed = ownership === 'note' && route && route.forPath === notePath ? route.decision : null

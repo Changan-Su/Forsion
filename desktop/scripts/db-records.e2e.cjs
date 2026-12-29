@@ -194,15 +194,22 @@ async function visualReview() {
     const report = await table.locator('.amx-db-viewbar').evaluate((bar) => {
       const db = bar.closest('.amx-db').getBoundingClientRect()
       const nodes = [...bar.querySelectorAll('.amx-db-viewtools > button, .amx-db-viewtools > input')]
+      const expected = [
+        '.amx-db-filterbtn:not(.amx-db-sortbtn)', '.amx-db-sortbtn', 'input.amx-db-search',
+        '[aria-label="open as page"]', '[aria-label="export csv"]', '[aria-label="view settings"]', '.amx-db-newbtn',
+      ]
+      // This fixture embeds an editable table in an owned local vault.
+      if (window.amadeusCollab) expected.push('[data-db-share]')
+      const missing = expected.filter((selector) => !nodes.some((node) => node.matches(selector)))
       const items = nodes.map((node) => {
         const r = node.getBoundingClientRect(), cs = getComputedStyle(node)
         return { name: node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent.trim(),
           visible: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0,
           left: r.left, right: r.right, top: r.top, bottom: r.bottom }
       })
-      return { items, left: db.left, right: Math.min(db.right, innerWidth), bottom: innerHeight, width: db.width }
+      return { items, missing, expected: expected.length, left: db.left, right: Math.min(db.right, innerWidth), bottom: innerHeight, width: db.width }
     })
-    verify(`${label}: toolbar controls remain visible`, report.items.length === 7 && report.items.every((item) =>
+    verify(`${label}: toolbar controls remain visible`, !report.missing.length && report.items.length === report.expected && report.items.every((item) =>
       item.visible && item.left >= report.left - 1 && item.right <= report.right + 1 && item.top >= 0 && item.bottom <= report.bottom + 1), report)
   }
   const checkMenu = async (label) => {

@@ -193,6 +193,10 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-go]')!.textContent).toBe('Install "Tally", then subscribe')
     await click(q('[data-addon-confirm-go="with-bases"]'))
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['p-tally', 'a1'])
+    expect(store.install.mock.calls.map((c) => c.at(2))).toEqual(['base', 'addon'])
+    const hosts = store.install.mock.calls.map((call) => call.at(1))
+    expect(hosts[0]).toBeInstanceOf(HTMLElement)
+    expect(hosts[1]).toBe(hosts[0])
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(1)
   })
 
@@ -202,6 +206,7 @@ describe('the subscribe button', () => {
     await mountOne(addon('a1'))
     await click(q('[data-addon-subscribe="off"]'))
     await click(q('[data-addon-confirm-go]'))
+    expect(store.install.mock.calls[0].at(1)).toBe(dialog()!.querySelector('.mk-addon-review'))
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
     expect(dialog()).toBeTruthy()
   })

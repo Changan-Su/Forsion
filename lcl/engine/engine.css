@@ -1163,7 +1163,8 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   border-bottom-right-radius: calc(var(--radius-lg, 16px) * (1 - var(--lcl-join)));
 }
 .dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] {
-  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px)) 0;
+  /* 收至零宽时，右侧留白也要跟着收完，否则内边距会撑住最后几像素。 */
+  padding: 0 min(var(--lcl-card-inset, 8px), var(--lcl-panel-w)) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px)) 0;
 }
 .dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] > .dv-react-part {
   box-sizing: border-box; overflow: hidden; background: var(--bg);

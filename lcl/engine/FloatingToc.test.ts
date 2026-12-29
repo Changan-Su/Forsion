@@ -1,0 +1,96 @@
+// @vitest-environment happy-dom
+import React, { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, it, vi } from 'vitest'
+import { FloatingToc } from './FloatingToc'
+
+it('dims the rail after a scroll even if another batch of headings arrives before idle', async () => {
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const scroll = document.body.appendChild(document.createElement('div'))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const render = (scanTrigger: number) => act(async () => root.render(createElement(FloatingToc, {
+    scrollContainer: scroll, selector: 'h2', hideBelow: 0, scanTrigger,
+  })))
+  try {
+    Object.defineProperty(scroll, 'clientHeight', { value: 500 })
+    scroll.innerHTML = '<h2>First</h2><h2>Second</h2>'
+    await render(1)
+    await act(async () => { scroll.dispatchEvent(new Event('scroll')) })
+    expect(host.querySelector('.lcl-ftoc.awake')).toBeTruthy()
+    const third = scroll.appendChild(document.createElement('h2'))
+    third.textContent = 'Third'
+    third.getBoundingClientRect = () => new DOMRect(0, 300, 120, 24)
+    await render(2)
+    expect(host.querySelectorAll('.lcl-ftoc-tick')).toHaveLength(3)
+    expect(host.querySelector('.lcl-ftoc.awake')).toBeTruthy()
+    await act(async () => { vi.advanceTimersByTime(1600) })
+    expect(host.querySelector('.lcl-ftoc')?.classList.contains('awake')).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    scroll.remove()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+// A detached rail still fades out, but asking for its animations during the
+// conversation switch forces layout of the incoming conversation as well.
+it.each(['finish', 'cancel', 'no animation', 'hide', 'hide during animation', 'detach'] as const)(
+  'waits for a frame before inspecting the old rail and cleans up on %s', async (outcome) => {
+    vi.stubGlobal('React', React)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const scroll = document.body.appendChild(document.createElement('div'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    let unmounted = false
+    try {
+      Object.defineProperty(scroll, 'clientHeight', { value: 500 })
+      scroll.innerHTML = '<h2>First</h2><h2>Second</h2>'
+      await act(async () => root.render(createElement(FloatingToc, {
+        scrollContainer: scroll, selector: 'h2', hideBelow: 0,
+      })))
+      const rail = host.querySelector<HTMLElement>('.lcl-ftoc-rail')!
+      const clone = rail.cloneNode(true) as HTMLElement
+      let finish!: () => void, cancel!: () => void
+      const finished = new Promise<void>((resolve, reject) => { finish = resolve; cancel = reject })
+      const read = vi.fn(() => outcome === 'no animation' ? [] : [{ finished }])
+      Object.defineProperty(clone, 'getAnimations', { value: read })
+      vi.spyOn(rail, 'cloneNode').mockReturnValue(clone)
+      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+      await act(async () => root.unmount())
+      unmounted = true
+      expect(read).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-lcl-exit]')).toBe(clone)
+      expect(clone.getAttribute('aria-hidden')).toBe('true')
+      expect(clone.inert).toBe(true)
+      expect(clone.style.pointerEvents).toBe('none')
+      if (outcome === 'hide') document.dispatchEvent(new Event('visibilitychange'))
+      if (outcome === 'detach') host.remove()
+      vi.advanceTimersToNextFrame()
+      if (outcome === 'hide' || outcome === 'detach') {
+        expect(read).not.toHaveBeenCalled()
+      } else {
+        expect(read).toHaveBeenCalledTimes(1)
+        if (outcome !== 'no animation') {
+          expect(clone.isConnected).toBe(true)
+          if (outcome === 'hide during animation') document.dispatchEvent(new Event('visibilitychange'))
+          else if (outcome === 'finish') finish()
+          else cancel()
+          await act(async () => {})
+        }
+      }
+      expect(host.childElementCount).toBe(0)
+    } finally {
+      if (!unmounted) await act(async () => root.unmount())
+      host.remove()
+      scroll.remove()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
+  },
+)
