@@ -126,6 +126,33 @@ describe('LCL real Dockview coordination', () => {
     }
   })
 
+  it('skips the stable overlay when a new sidebar takes a scroll snapshot', () => {
+    const { a, viewport } = host()
+    const dock = viewport.firstElementChild!
+    dock.classList.add('wb-dockview')
+    const article = a.view.content.element.appendChild(document.createElement('div'))
+    const other = dock.appendChild(document.createElement('div'))
+    const stable = vi.spyOn(article, 'scrollTop', 'get')
+    const ordinary = vi.spyOn(other, 'scrollTop', 'get')
+    useWorkspace.getState().openView('other', {}, 'right')
+    expect(ordinary).toHaveBeenCalled()
+    expect(stable).not.toHaveBeenCalled()
+    expect(article.isConnected).toBe(true)
+  })
+
+  it('positions active overlays before the first microtask on a restored grid', async () => {
+    host()
+    const snapshot = api.toJSON()
+    const overlays = vi.spyOn(c, 'updateOverlays')
+    api.fromJSON(snapshot)
+    expect(overlays).toHaveBeenCalled()
+    await Promise.resolve()
+    for (const p of api.panels) {
+      const view = p.view.content.element.closest<HTMLElement>('.dv-render-overlay')!
+      expect(view.dataset.lclVisible).toBe(String(p.api.isVisible))
+    }
+  })
+
   it('lays out moving groups without recommitting every split until the final frame', () => {
     const { a, b, l, viewport } = host()
     let frame: FrameRequestCallback
@@ -149,6 +176,42 @@ describe('LCL real Dockview coordination', () => {
     api.layout(1500, 800, true)
     expect(l.group.api.isVisible).toBe(false)
     expect(a.group.api.width + b.group.api.width).toBeCloseTo(1500, 0)
+  })
+  it('keeps the bottom content at its settled height while the divider moves and reverses', () => {
+    host()
+    const panel = api.addPanel({ id: 'bottom', component: 'probe', params: { __loc: 'bottom', __type: 'probe' }, position: { direction: 'below' } })
+    c.refresh(false)
+    const content = panel.view.content.element
+    const overlay = content.closest<HTMLElement>('.dv-render-overlay')!
+    const header = panel.group.element.querySelector<HTMLElement>('.dv-tabs-and-actions-container')!
+    const reference = panel.group.element.querySelector<HTMLElement>('.dv-content-container')!
+    let headerHeight = 32
+    Object.defineProperty(header, 'offsetHeight', { get: () => headerHeight })
+    Object.defineProperty(reference, 'clientHeight', { get: () => Math.max(0, Math.round(panel.group.api.height - headerHeight)) })
+    overlay.style.paddingBottom = '22px'
+    let frame: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frame = fn; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const move = (visible: boolean) => {
+      c.setVisible('bottom', visible)
+      c.refresh(true, { duration: 200, ease: x => x })
+    }
+    move(false)
+    for (const t of [50.25, 130.75, 190]) {
+      frame!(1000 + t)
+      expect(content.style.minHeight).toBe('146px')
+    }
+    move(true)
+    frame!(1050)
+    expect(content.style.minHeight).toBe('146px')
+    headerHeight = 64
+    overlay.style.paddingBottom = '4px'
+    frame!(1100)
+    expect(content.style.minHeight).toBe('132px')
+    frame!(1220)
+    expect(content.style.minHeight).toBe('')
+    expect(panel.group.api.height).toBe(200)
   })
   it('finishes a cancelled transition after clicking a sash without saving its intermediate size', () => {
     const { l, viewport } = host()
@@ -298,11 +361,13 @@ it('89c644cd3 • coalesces non-elastic divider moves per paint, flushing the he
     sash.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, pointerId, clientY: origin - (h - start) }))
   let start = 0
   const layouts = vi.spyOn(api, 'layout')
+  const commit = vi.spyOn(bottom.group.api, 'setSize')
   fc.assert(fc.property(fc.array(fc.integer({ min: 160, max: 300 }), { minLength: 2, maxLength: 15 }), fc.boolean(), fc.constantFrom('pointerup', 'pointercancel', 'lostpointercapture'), (moves, releaseEarly, end) => {
     const before = start = height()
     pointer('pointerdown', before)
     expect(sash.hasAttribute('data-lcl-dragging')).toBe(true)
     layouts.mockClear()
+    commit.mockClear()
     moves.forEach(x => pointer('pointermove', x))
     pointer('pointermove', 400, 6)
     pointer('pointerup', 400, 6)
@@ -311,6 +376,7 @@ it('89c644cd3 • coalesces non-elastic divider moves per paint, flushing the he
     if (!releaseEarly) {
       paint()
       expect(layouts).toHaveBeenCalledTimes(1)
+      expect(commit).not.toHaveBeenCalled()
       expect(height()).toBeCloseTo(last, 0)
     }
     pointer(end, end === 'pointerup' ? last : 0)
@@ -383,6 +449,18 @@ describe('desktop side divider gestures', () => {
     }
     return { sash, width, saved, start, min, pointer, resize, panel }
   }
+  it.each([true, false])('keeps page-wide drag styles only without pointer capture (captured=%s)', captured => {
+    const { sash, start, pointer } = fixture('left')
+    Object.defineProperty(sash, 'setPointerCapture', { value: () => {} })
+    Object.defineProperty(sash, 'hasPointerCapture', { value: () => captured })
+    pointer('pointerdown', start)
+    const data = document.documentElement.dataset
+    expect(data.lclSashDrag).toBe('col')
+    expect(data.lclSashFallback).toBe(captured ? undefined : 'col')
+    pointer('pointercancel', start)
+    expect(data.lclSashDrag).toBeUndefined()
+    expect(data.lclSashFallback).toBeUndefined()
+  })
   it('borrows the right sash at a fraction of Main + Right and restores the original preference', () => {
     const { width, saved, pointer, sash, resize } = fixture('right')
     const commit = vi.fn()

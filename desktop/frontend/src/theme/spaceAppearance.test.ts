@@ -36,6 +36,56 @@ describe('Space appearance inheritance', () => {
 
 describe('persistent global settings versus rendered Space settings', () => {
   beforeEach(() => { vi.resetModules(); localStorage.clear() })
+  it('applies the first Space and changed colors but only moves the marker for identical appearances', async () => {
+    localStorage.setItem('forsion_space_appearance.notes', JSON.stringify({ skin: 'custom', seed: '#ff2200' }))
+    const { useVisualTheme } = await import('../stores/themeStore')
+    const { useSpaceStore } = await import('@lcl/engine/spaceRegistry')
+    const apply = vi.spyOn(await import('./loader'), 'applyTheme')
+    const changed = vi.fn()
+    const unsubscribe = useVisualTheme.subscribe(changed)
+    try {
+      delete document.documentElement.dataset.spaceAppearance
+      useSpaceStore.setState({ activeSpaceId: 'calendar' })
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(document.documentElement.dataset.spaceAppearance).toBe('calendar')
+      changed.mockClear()
+      useSpaceStore.setState({ activeSpaceId: 'tangu' })
+      expect(document.documentElement.dataset.spaceAppearance).toBe('tangu')
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(changed).not.toHaveBeenCalled()
+      useSpaceStore.setState({ activeSpaceId: 'notes' })
+      expect(apply).toHaveBeenCalledTimes(2)
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(useVisualTheme.getState().seed).toBe('#ff2200')
+      expect(document.documentElement.dataset.skin).toBe('custom')
+    } finally {
+      unsubscribe()
+      apply.mockRestore()
+    }
+  }, 15000)
+  it('keeps following the system when a Space initially matches the global light mode', async () => {
+    const query = '(prefers-color-scheme: dark)'
+    const match = window.matchMedia.bind(window)
+    const media = match(query)
+    const dark = vi.spyOn(media, 'matches', 'get').mockReturnValue(false)
+    const lookup = vi.spyOn(window, 'matchMedia').mockImplementation(q => q === query ? media : match(q))
+    try {
+      const { useTheme, useVisualTheme } = await import('../stores/themeStore')
+      const { useSpaceStore } = await import('@lcl/engine/spaceRegistry')
+      const { setSpaceAppearance } = await import('../stores/spaceAppearanceStore')
+      useTheme.getState().setTheme('genesis-2', 'teal', 'cream', 'light')
+      setSpaceAppearance('calendar', { modePref: 'system' })
+      useSpaceStore.setState({ activeSpaceId: 'calendar' })
+      expect(useVisualTheme.getState()).toMatchObject({ modePref: 'system', mode: 'light' })
+      dark.mockReturnValue(true)
+      media.dispatchEvent(new Event('change'))
+      expect(document.documentElement.dataset.mode).toBe('dark')
+      expect(useTheme.getState().mode).toBe('light')
+    } finally {
+      lookup.mockRestore()
+      dark.mockRestore()
+    }
+  })
   it('switches Space / replays settings without overwriting global preferences', async () => {
     const { useTheme, useVisualTheme } = await import('../stores/themeStore')
     const { useSpaceStore } = await import('@lcl/engine/spaceRegistry')

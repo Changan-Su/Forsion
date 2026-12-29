@@ -32,7 +32,7 @@ import { AttentionDot, StatusMark } from './AttentionDot'
 import { ProjectRelinkDialog, onProjectRelinked, swapKey, useMissingProjects } from './ProjectRelink'
 import { SessionBgMark } from './BackgroundProcs'
 import { EXPAND_STEPS, WS_EXPAND_EVENT, expandStepOf, expandedExtra, setExpandStep, setExpandedExtra } from './wsExpand'
-import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, rowStatus, type RowStatus, type TreeNode } from './sessionTree'
+import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, sessionRow, rowStatus, type RowStatus, type TreeNode } from './sessionTree'
 import { homeTarget } from '../../services/engine/targets'
 import { confirmDeleteSessions } from './sessionDelete'
 import { toggleArchived, useArchivedFloatOpen } from './ArchivedView'
@@ -75,6 +75,11 @@ registerMessages({
   'sidebar.ws.expandStep': { zh: '每次展开 {n} 条', en: 'Show {n} more per click' },
   'sidebar.projects': { zh: '项目', en: 'Projects' },
 })
+
+const branchIcon = <GitBranch className="t2s-lead-icon t2s-dim" />
+const messageIcon = <MessageSquare className="t2s-lead-icon t2s-dim" />
+const moreIcon = <MoreHorizontal size={14} />
+const BackgroundMark = React.memo(SessionBgMark)
 
 const COLLAPSE_KEY = 'forsion_tangu_collapsed_projects'
 /** 收起了子会话的主会话 id(缺省全展开)。 */
@@ -199,6 +204,14 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   usePullToSearch(scrollRef, p.timeline ? p.onSearch : undefined)
   const allSessions = p.allSessions ?? p.sessions
   const allArchived = p.allArchived ?? p.archivedSessions
+  // 来源可跨项目或指向归档会话。只有需要显示来源或展开父级时才给这两份列表建一次索引。
+  const ancestorsOf = useMemo(() => {
+    let byId: Map<string, SessionRecord> | undefined
+    return (s: SessionRecord) => {
+      byId ??= new Map([...allSessions, ...allArchived].map((row) => [row.id, row]))
+      return sessionAncestors(s, byId)
+    }
+  }, [allSessions, allArchived])
   // 会话行的多选(判据与文件树/笔记树同源,见 views/itemSelect)。范围选按 DOM 顺序,作用域 = 整个 aside。
   const sel = useItemSelect(rootRef)
   // 对话里点会话链接 / 后退换了当前会话:点开上一个时留下的单选跟过去(同笔记树,见 itemSelect.useSelectionFollowsActive)。
@@ -232,8 +245,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   })
   const [phoneBranch, setPhoneBranch] = useState<string | null>(null)
   // A pinned phone child stays in the pinned section, with its real source path.
-  const visibleTree = useMemo(() => nestSessions(p.sessions, p.timeline
-    ? new Set(p.sessions.filter((s) => isOrbitPinned(p.pinnedEntries || {}, `ses:${s.id}`)).map((s) => s.id)) : undefined), [p.sessions, p.timeline, p.pinnedEntries])
+  const visibleTree = useMemo(() => p.timeline ? nestSessions(p.sessions,
+    new Set(p.sessions.filter((s) => isOrbitPinned(p.pinnedEntries || {}, `ses:${s.id}`)).map((s) => s.id))) : [], [p.sessions, p.timeline, p.pinnedEntries])
   const treeById = useMemo(() => {
     const out = new Map<string, TreeNode<SessionRecord>>()
     const pending = [...visibleTree]
@@ -269,16 +282,26 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     return m
   }, [channelStatuses])
 
+  const workspaceOf = useMemo(() => {
+    // 与 sessionWorkspaceKey 的 find 顺序一致，别名也能先于同名项目命中。
+    const keys = new Map<string, string>()
+    for (const ws of p.workspaces) {
+      for (const key of [ws.key, ...(ws.sessionKeys ?? [])]) if (!keys.has(key)) keys.set(key, ws.key)
+    }
+    return (s: SessionRecord) => {
+      const key = sessionWorkspaceKey(s)
+      return keys.get(key) ?? key
+    }
+  }, [p.workspaces])
   const grouped = useMemo(() => {
     const byKey = new Map<string, SessionRecord[]>()
-    for (const ws of p.workspaces) byKey.set(ws.key, [])
     for (const s of p.sessions) {
-      const key = sessionWorkspaceKey(s, p.workspaces)
+      const key = workspaceOf(s)
       if (!byKey.has(key)) byKey.set(key, [])
       byKey.get(key)!.push(s)
     }
     return byKey
-  }, [p.workspaces, p.sessions])
+  }, [workspaceOf, p.sessions])
 
   const orderedWorkspaces = useMemo(() => {
     const byKey = new Map(p.workspaces.map((w) => [w.key, w] as const))
@@ -302,7 +325,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     }
     const wsEntries: Entry[] = orderedWorkspaces.map((ws) => ({
       key: `ws:${ws.key}`, ws,
-      at: (grouped.get(ws.key) || []).reduce((m, s) => Math.max(m, sessionActivityAt(s.updated_at)), 0),
+      at: p.orderBy === 'activity' ? (grouped.get(ws.key) || []).reduce((m, s) => Math.max(m, sessionActivityAt(s.updated_at)), 0) : 0,
     }))
     if (p.orderBy !== 'activity') return wsEntries
     const extra: Entry[] = (p.extraRows || []).map((r) => ({ key: `row:${r.key}`, at: r.at, node: r.node }))
@@ -368,15 +391,13 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.activeWorkspaceKey])
 
-  const lastTreeActive = useRef(p.activeId)
-  const seenSessions = useRef(new Set(allSessions.map((s) => s.id)))
+  const active = sessionRow(allSessions, p.activeId)
+  const lastTreeActive = useRef(active?.id)
   useEffect(() => {
-    const active = allSessions.find((s) => s.id === p.activeId)
-    const changed = lastTreeActive.current !== p.activeId || (!!active && !seenSessions.current.has(active.id))
-    lastTreeActive.current = p.activeId
-    seenSessions.current = new Set(allSessions.map((s) => s.id))
-    if (!active || !changed || !active.parent_session_id) return
-    const { ancestors } = sessionAncestors(active, [...allSessions, ...allArchived])
+    const changed = lastTreeActive.current !== active?.id
+    lastTreeActive.current = active?.id
+    if (!changed || !active?.parent_session_id) return
+    const { ancestors } = ancestorsOf(active)
     setKidsCollapsed((prev) => {
       const next = new Set(prev)
       for (const a of ancestors) next.delete(a.id)
@@ -384,7 +405,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
       try { localStorage.setItem(KIDS_COLLAPSE_KEY, JSON.stringify([...next])) } catch { /* ignore */ }
       return next
     })
-    const key = sessionWorkspaceKey(active, p.workspaces)
+    const key = workspaceOf(active)
     openGroup(key)
     const roots = nestSessions(grouped.get(key) || [])
     const rootIds = new Set([active.id, ...ancestors.map((a) => a.id)])
@@ -393,7 +414,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     if (p.timeline) setPhoneBranch(ancestors.length > 2 ? ancestors.at(-1)!.id : null)
     const timer = window.setTimeout(() => rootRef.current?.querySelector<HTMLElement>(`[data-sel-id="${CSS.escape(active.id)}"]`)?.scrollIntoView({ block: 'nearest' }), 180)
     return () => window.clearTimeout(timer)
-  }, [p.activeId, allSessions, allArchived, grouped, p.workspaces, p.timeline, sessionLimit])
+  }, [active, ancestorsOf, grouped, workspaceOf, p.timeline, sessionLimit])
 
   useEffect(() => { if (renaming) renameRef.current?.select() }, [renaming])
   useEffect(() => { if (wsRenaming) wsRenameRef.current?.select() }, [wsRenaming])
@@ -566,7 +587,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   }
   /** 时间线第二行的项目名:无项目 / 常驻系统工作区(默认云 Project 等)不写,免得每行都挂着同一个词。 */
   const projectTag = (s: SessionRecord): string => {
-    const key = sessionWorkspaceKey(s, p.workspaces)
+    const key = workspaceOf(s)
     const ws = p.workspaces.find((w) => w.key === key)
     return ws && ws.kind !== 'rootless' && !ws.system ? workspaceGroupLabel(ws, t) : ''
   }
@@ -582,10 +603,10 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     const depth = (p.flat || p.timeline ? 0 : 1) + Math.min(3, treeDepth)
     const pad = rowPadLeft(Math.max(0, depth - 1))
     const treeStyle = { ['--kid-pad' as string]: `${pad}px` }
-    const origin = sessionAncestors(s, [...allSessions, ...allArchived])
-    const source = (treeDepth === 0 && !!s.parent_session_id) || treeDepth > 3
-    const sourceLabel = origin.cyclic ? t('sidebar.branchCycle') : origin.missing ? t('sidebar.branchMissing')
-      : t('sidebar.branchSource', { path: origin.ancestors.map((a) => displaySessionTitle(a.title, t)).join(' › ') })
+    const source = ((treeDepth === 0 && s.parent_session_id) || treeDepth > 3) ? ancestorsOf(s) : null
+    const sourceLabel = !source ? '' : source.cyclic ? t('sidebar.branchCycle') : source.missing ? t('sidebar.branchMissing')
+      : t('sidebar.branchSource', { path: source.ancestors.map((a) => displaySessionTitle(a.title, t)).join(' › ') })
+    const project = p.timeline ? projectTag(s) : ''
     const toggleBranch = (): void => {
       if (p.timeline && treeDepth >= 2 && kids.length) setPhoneBranch(s.id)
       else toggleKids(s.id)
@@ -605,7 +626,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
       // 前导槽:与笔记/插件源 view 同构 → 三模式切换时图标不跳。有子会话的行 hover 时图标换成开合箭头(同笔记树)。
       // 状态 10-17 起在行尾(StatusMark),不再贴在图标角上。
       lead={<>
-        <SessionIcon emoji={s.emoji} fallback={s.fork_message_id ? <GitBranch className="t2s-lead-icon t2s-dim" /> : p.rowIcon?.(s) ?? <MessageSquare className="t2s-lead-icon t2s-dim" />} />
+        <SessionIcon emoji={s.emoji} fallback={s.fork_message_id ? branchIcon : p.rowIcon?.(s) ?? messageIcon} />
         {kids.length > 0 && (
           <span className={`t2s-chev t2s-lead-chev${kidsHidden ? '' : ' open'}`} onClick={(e) => { e.stopPropagation(); toggleBranch() }}><ChevronRight size={12} /></span>
         )}
@@ -617,17 +638,17 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
             <MessagesSquare />{kids.length}
           </span>
         )}
-        <SessionBgMark sessionId={s.id} />
-        {att && st === 'wait' && !kidsHidden ? <AttentionDot n={att.n} localOnly={att.localOnly} /> : <StatusMark status={st} />}
+        <BackgroundMark sessionId={s.id} />
+        {att && st === 'wait' && !kidsHidden ? <AttentionDot n={att.n} localOnly={att.localOnly} /> : st && <StatusMark status={st} />}
         <span className="t2s-srow-time">{formatRowTime(s.updated_at)}</span>
-        <span className="t2s-srow-menu" onClick={(e) => openMenu(e as React.MouseEvent, s)}><MoreHorizontal size={14} /></span>
+        <span className="t2s-srow-menu" onClick={(e) => openMenu(e as React.MouseEvent, s)}>{moreIcon}</span>
       </>}
       // 统一点击语义(见 views/itemSelect):裸击开、⌘ 开新标签、shift/option 只动选中态。
       onClick={(e) => {
         const act = sel.click(s.id, e)
         if (act.open === 'none') return
         p.onSelect(s.id, act.open === 'new' ? { newTab: true } : undefined)
-        const workspaceKey = p.sessionWorkspaceKeyOf ? p.sessionWorkspaceKeyOf(s) : sessionWorkspaceKey(s, p.workspaces)
+        const workspaceKey = p.sessionWorkspaceKeyOf ? p.sessionWorkspaceKeyOf(s) : workspaceOf(s)
         if (workspaceKey) {
           p.onActivateEntry?.(`ws:${workspaceKey}`)
           enterGroup(workspaceKey)
@@ -665,8 +686,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         <span className="t2s-srow-text">
           <span className="t2s-srow-title">{displaySessionTitle(s.title, t)}</span>
           {source && <span className="t2s-branch-source" title={sourceLabel}>{sourceLabel}</span>}
-          {p.timeline && (projectTag(s) || s.summary) && (
-            <span className="t2s-srow-sub">{projectTag(s) && <span className="t2s-srow-tag">{projectTag(s)}</span>}{projectTag(s) && s.summary ? ' · ' : ''}{s.summary}</span>
+          {p.timeline && (project || s.summary) && (
+            <span className="t2s-srow-sub">{project && <span className="t2s-srow-tag">{project}</span>}{project && s.summary ? ' · ' : ''}{s.summary}</span>
           )}
         </span>
       ) : (
@@ -685,7 +706,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     </React.Fragment>
   )
   const sourceLink = (s: SessionRecord) => {
-    const origin = sessionAncestors(s, [...allSessions, ...allArchived])
+    const origin = ancestorsOf(s)
     if (!origin.ancestors.length) return null
     return <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
       {origin.ancestors.map((a) => <button key={a.id} onClick={() => p.onSelect(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
@@ -856,7 +877,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
                       </button>
                     )}
                     {/* 行尾顺序:… 在左、+ 在右(同笔记树)。每组都有「在主区打开」与每次展开数,系统组也给菜单钮。 */}
-                    <button type="button" className="t2s-group-add" title={t('sidebar.ws.menu')} onClick={(e) => openWsMenu(e, ws)}><MoreHorizontal size={14} /></button>
+                    <button type="button" className="t2s-group-add" title={t('sidebar.ws.menu')} onClick={(e) => openWsMenu(e, ws)}>{moreIcon}</button>
                     <button type="button" className="t2s-group-add" title={t('sidebar.newChatIn', { name: workspaceGroupLabel(ws, t) })} onClick={() => p.onNewInWorkspace(ws)}><Plus size={14} /></button>
                   </div>
                   <AnimatedCollapse open={!isCollapsed}>

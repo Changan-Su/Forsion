@@ -248,9 +248,12 @@ export class LayoutCoordinator {
       const origin = axis === 'width' ? e.clientX : e.clientY
       this.sideDrag = { side: this.dragSide, axis, sign, origin, pos: origin, elastic, interrupted: !!elastic && interrupted,
         start: node.size[axis], min: elastic ? floor : minimum(node)[axis], zoom: (this.viewport.offsetWidth && rect.width / this.viewport.offsetWidth) || 1, tree, branch, sash, pointerId: e.pointerId }
-      try { sash.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      let captured = false
+      try { sash.setPointerCapture(e.pointerId); captured = sash.hasPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
       sash.dataset.lclDragging = ''
-      document.documentElement.dataset.lclSashDrag = axis === 'width' ? 'col' : 'row'
+      const data = document.documentElement.dataset
+      data.lclSashDrag = axis === 'width' ? 'col' : 'row'
+      if (!captured) data.lclSashFallback = data.lclSashDrag
       window.addEventListener('pointermove', this.sideMove, true)
       sash.addEventListener('lostpointercapture', this.pointerUp)
       return
@@ -317,7 +320,10 @@ export class LayoutCoordinator {
       width = this.options.sideSize(d.side, viewport, requested)
     }
     const target = solveLayout(tree, viewport, this.ratios, { ...others, [d.side]: width })
-    this.apply(tree, target.boxes, target.size)
+    // Keep the full commit when the shell resizes or the elastic preview exceeds its limits.
+    const stable = target.size.width === this.extent.width && target.size.height === this.extent.height
+      && (!elastic || (width >= d.min && width <= max))
+    this.apply(tree, target.boxes, target.size, stable ? 'frame' : 'direct')
   }
   private onBlur = (): void => {
     if (this.sideDrag?.elastic) this.abortSideDrag()
@@ -346,6 +352,7 @@ export class LayoutCoordinator {
     try { if (d.sash.hasPointerCapture(d.pointerId)) d.sash.releasePointerCapture(d.pointerId) } catch { /* already released */ }
     delete d.sash.dataset.lclDragging
     delete document.documentElement.dataset.lclSashDrag
+    delete document.documentElement.dataset.lclSashFallback
   }
   private pointerUp = (e?: Event): void => {
     if (!this.dragging) return
@@ -539,7 +546,7 @@ export class LayoutCoordinator {
       this.api.layout(size.width, size.height, true)
       // Dockview's setSize triggers another layout of every sibling, even for
       // the same size. Intermediate frames only need corrections. Always commit
-      // final proportions (and drag positions) before releasing constraints.
+      // final proportions on release.
       for (const [id, r] of boxes) {
         const group = this.api.getGroup(id)?.api
         if (group && (phase !== 'frame' || group.width !== r.width || group.height !== r.height)) {
@@ -580,9 +587,9 @@ export class LayoutCoordinator {
       if (!overlay) continue
       const group = panel.group, clipped = this.clippedContent.get(group.id)
       const visible = panel.api.isVisible
-      const reference = visible || clipped?.height ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
-      let bounds
-      if (visible && reference && overlay.parentElement) {
+      const reference = visible ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
+      let bounds, minHeight
+      if (reference && overlay.parentElement) {
         const parent = overlay.parentElement
         let root = roots.get(parent)
         if (!root) {
@@ -592,8 +599,13 @@ export class LayoutCoordinator {
         }
         const r = reference.getBoundingClientRect()
         bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
+        if (clipped?.height) {
+          // A fractional group height minus rounded clientHeight makes the terminal refit on every frame.
+          const header = group.element.querySelector<HTMLElement>(':scope > .dv-tabs-and-actions-container:not(.dv-groupview-header-vertical)')
+          const css = getComputedStyle(overlay)
+          minHeight = Math.max(0, clipped.height - (header?.offsetHeight ?? 0) - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0))
+        }
       }
-      const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
       slots.push({ overlay, group, groupEl: group.element, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
     }
     const join = this.paperJoin(slots)

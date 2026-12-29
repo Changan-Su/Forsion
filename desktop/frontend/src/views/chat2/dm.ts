@@ -187,13 +187,13 @@ export function dmTopicsOf(sessionId: string, sessions: SessionRecord[], status:
 }
 
 export function useDmTopics(sessionId: string | null | undefined): DmTopic[] {
-  const sessions = useApp((s) => s.sessions)
-  const running = useApp((s) => s.runningBySession)
-  const unread = useApp((s) => s.unread)
-  const attention = useSessionAttention()
+  const sessions = useApp((s) => sessionId ? s.sessions : null)
+  const running = useApp((s) => sessionId ? s.runningBySession : null)
+  const unread = useApp((s) => sessionId ? s.unread : null)
+  const attention = useSessionAttention(!!sessionId)
   const tags = useDmTags(sessionId)
   return useMemo(() => {
-    if (!sessionId) return []
+    if (!sessionId || !sessions || !running || !unread) return []
     const tasks = dmTopicsOf(sessionId, sessions, (k) => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id)))
     const chat = dmChatTopicsOf(tags, tasks.map((x) => x.title))
     if (!chat.length) return tasks

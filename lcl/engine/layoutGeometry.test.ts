@@ -34,6 +34,16 @@ describe('workspace allocation', () => {
     expect(JSON.stringify(tree)).toBe(before)
     expect(minimum(tree)).toEqual({width:220+320+320+240,height:180})
   })
+  it('applies a sidebar request once across its own split and leaves the rest to Main', () => {
+    const sidebar = branch('width', 'sidebar', [leaf('l1', 'left', 150), leaf('l2', 'left', 150)])
+    const tree = branch('width', 'root', [sidebar, leaf('m')])
+    for (const [width, left, main] of [[1000, 480, 520], [500, 350, 320], [1000, 300, 700]]) {
+      const { boxes, size } = solveLayout(tree, { width, height: 700 }, {}, { left })
+      expect([boxes.get('l1')!.width, boxes.get('l2')!.width]).toEqual([left / 2, left / 2])
+      expect(boxes.get('m')!.width).toBe(main)
+      expect(size.width).toBe(left + main)
+    }
+  })
   it('uses the drawer curve monotonically without overshoot', () => {
     const ease=bezier([0.32,0.72,0,1]);let previous=0
     for(let i=0;i<=100;i++){const value=ease(i/100);expect(value).toBeGreaterThanOrEqual(previous);expect(value).toBeLessThanOrEqual(1);previous=value}

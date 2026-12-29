@@ -266,15 +266,38 @@ export function FloatingToc({
     return list
   }, [contentRoot, itemFromElement, scrollContainer, selector])
 
-  const scan = useCallback(() => {
-    const list = collect()
-    setItems((prev) => (list ? (sameItems(prev, list) ? prev : list) : (prev.length ? [] : prev)))
-  }, [collect])
+  // Measure the source before changing the rail, so its ticks and marker commit together.
+  const scanned = useRef<ResolvedItem[]>([])
+  const sync = useCallback(() => {
+    const root = resolveElement(scrollContainer)
+    const list = scanned.current
+    if (!root || !(list.length >= Math.max(1, minItems))) {
+      setActiveKey(null)
+      return
+    }
+    const line = root.getBoundingClientRect().top + topOffset + (topInset?.(root) ?? 0) + 1
+    let active = list[0]
+    for (const item of list) {
+      if (!item.target.isConnected || !root.contains(item.target)) continue
+      if (measurable(item.target).getBoundingClientRect().top <= line) active = item
+      else break
+    }
+    setActiveKey(active.key)
+  }, [minItems, scrollContainer, topInset, topOffset])
+
+  const lastSync = useRef(sync)
+  const scan = useCallback((list = collect() ?? []) => {
+    if (lastSync.current === sync && sameItems(scanned.current, list)) return
+    lastSync.current = sync
+    scanned.current = list
+    sync()
+    setItems(list)
+  }, [collect, sync])
 
   useEffect(() => {
     if (tooNarrow) {
       // Drop detached headings and skip scanTrigger while narrow. Widening scans the current DOM once.
-      setItems(prev => prev.length ? [] : prev)
+      scan([])
       return
     }
     scan()
@@ -342,31 +365,16 @@ export function FloatingToc({
   // bands still retain the preceding section, and it works for nested positioned editor blocks.
   useEffect(() => {
     const root = resolveElement(scrollContainer)
-    if (!root || !visible) {
-      setActiveKey(null)
-      return
-    }
+    if (!root || !visible) return
     let frame = 0
-    const sync = (): void => {
-      frame = 0
-      const line = root.getBoundingClientRect().top + topOffset + (topInset?.(root) ?? 0) + 1
-      let active = items[0]
-      for (const item of items) {
-        if (!item.target.isConnected || !root.contains(item.target)) continue
-        if (measurable(item.target).getBoundingClientRect().top <= line) active = item
-        else break
-      }
-      setActiveKey(active?.key ?? null)
-    }
     const schedule = (): void => {
-      if (!frame) frame = requestAnimationFrame(sync)
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; sync() })
     }
     const wake = (): void => {
       navRef.current?.classList.add('awake')
       window.clearTimeout(idleTimer.current)
       idleTimer.current = window.setTimeout(() => navRef.current?.classList.remove('awake'), IDLE_AFTER)
     }
-    sync()
     root.addEventListener('scroll', wake, { passive: true })
     root.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
@@ -376,7 +384,7 @@ export function FloatingToc({
       root.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
     }
-  }, [items, scrollContainer, topOffset, topInset, visible])
+  }, [items, scrollContainer, sync, visible])
 
   useEffect(() => () => {
     // A heading rescan renews the scroll listener, but the existing rail still needs to dim.
@@ -388,21 +396,24 @@ export function FloatingToc({
   const jumpTo = useCallback((item: ResolvedItem) => {
     const root = resolveElement(scrollContainer)
     if (!root) return
+    let selected = item
     if (item.onSelect) {
       try { item.onSelect() } catch (error) { console.error('[lcl] FloatingToc navigation failed', error) }
     } else {
       // Rescans are spaced (SCAN_SPACING_MS), so an editor may have redrawn this heading since: take the
       // current node at the same position (or with the same text and level) instead of the detached one.
-      let target: HTMLElement | undefined = item.target
-      if (!target.isConnected) {
+      if (!item.target.isConnected) {
         const fresh = collect() ?? []
         const at = fresh[items.indexOf(item)]
-        target = (at?.text === item.text ? at : fresh.find((x) => x.text === item.text && x.level === item.level))?.target
-        scan()
+        scan(fresh)
+        const match = at?.text === item.text ? at : fresh.find((x) => x.text === item.text && x.level === item.level)
+        if (!match) return
+        selected = match
       }
-      if (target && root.contains(target)) scrollToElement(root, target, topOffset + (topInset?.(root) ?? 0))
+      if (!root.contains(selected.target)) return
+      scrollToElement(root, selected.target, topOffset + (topInset?.(root) ?? 0))
     }
-    setActiveKey(item.key)
+    setActiveKey(selected.key)
   }, [collect, items, scan, scrollContainer, topOffset, topInset])
 
   const clearHoverTimer = (): void => {

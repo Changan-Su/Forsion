@@ -1,9 +1,9 @@
 /** One dedicated Space surface; no desktop layout, tabs, ribbon or mobile chrome. */
-import { Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Check, ChevronDown, CopyPlus, ExternalLink, Plus, Search, X } from 'lucide-react'
 import { getActiveSpace, setActiveSpace, setActiveSpaceCold, useSpaceStore } from './spaceRegistry'
 import { getView, subscribeViews } from './viewRegistry'
-import { label } from './types'
+import { label, type Leaf, type ViewDefinition } from './types'
 import { useWorkspace } from './singleColumnStore'
 import { supportsMiniPanel, showInMainPanel } from './miniPanel'
 import { ViewErrorBoundary } from './Skeleton'
@@ -17,6 +17,9 @@ import { useNav } from './navStore'
 import { ViewNavigation } from './viewNavigation'
 
 interface DirectMiniViewTarget { type: string; params?: Record<string, unknown> }
+
+// 胶囊开合、选项和提示变化都只更新外壳。正文内部的订阅继续独立刷新。
+const MiniBody = memo(({ leaf, view }: { leaf: Leaf; view: ViewDefinition }) => view.factory({ leaf, params: leaf.params }))
 
 /** 自绘缩放边:四条边 + 四个角。宿主窗口是透明无边框的,系统不给缩放边(Windows)。 */
 const EDGES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -56,7 +59,7 @@ export const MiniColumnHost: React.FC<{
 }> = ({ buildDefault, direct, resizable, onSearch, onDuplicate, notice, nudge, onTitle }) => {
   const registered = useSpaceStore((s) => s.spaces)
   const activeId = useSpaceStore((s) => s.activeSpaceId)
-  const [, refreshViews] = useReducer((n) => n + 1, 0)
+  const [revision, refreshViews] = useReducer((n) => n + 1, 0)
   useEffect(() => subscribeViews(refreshViews), [])
   const spaces = registered.filter(supportsMiniPanel)
   const space = spaces.find((s) => s.id === activeId)
@@ -140,7 +143,10 @@ export const MiniColumnHost: React.FC<{
     return () => window.removeEventListener('keydown', escape)
   }, [])
 
-  const leaf = active && (direct ? active.type === direct.view.type : space && active.type === space.mini!.view.type) ? useWorkspace.getState().getActiveLeaf() : null
+  // 改标题也会替换 active。正文只跟随视图、参数和插件注册变化，标题由胶囊单独刷新。
+  const target = direct?.view.type ?? space?.mini?.view.type
+  const leaf = useMemo(() => target && active?.type === target ? useWorkspace.getState().getActiveLeaf() : null,
+    [active?.id, active?.type, active?.loc, active?.params, target, activeId, space, revision])
   const view = leaf ? getView(leaf.type) : null
   const navigationId = hasHistory ? leaf?.id : undefined
   const showMain = (): void => {
@@ -186,7 +192,7 @@ export const MiniColumnHost: React.FC<{
       </header>
       <main className="mini-card-main">
         {leaf && view ? <div className="mini-panel-view" data-view={leaf.type} key={`${leaf.id}:${leaf.type}`}>
-          <ViewErrorBoundary><Suspense fallback={null}>{view.factory({ leaf, params: leaf.params })}</Suspense></ViewErrorBoundary>
+          <ViewErrorBoundary><Suspense fallback={null}><MiniBody leaf={leaf} view={view} /></Suspense></ViewErrorBoundary>
         </div> : <div className="mini-panel-empty">{t('lcl.mini.empty')}</div>}
       </main>
       {openMenu && <>

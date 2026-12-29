@@ -305,11 +305,22 @@ export function localAttentionSignature(s: { messagesBySession: Record<string, U
   return parts.sort().join('|')
 }
 
+// 同一次通知里，侧栏、会话和概览读到同一份快照。下一次通知须重新核对待批状态。
+const signatures = new WeakMap<Parameters<typeof localAttentionSignature>[0], string>()
+function signature(state: Parameters<typeof localAttentionSignature>[0]): string {
+  const previous = signatures.get(state)
+  if (previous !== undefined) return previous
+  const value = localAttentionSignature(state)
+  signatures.set(state, value)
+  return value
+}
+
 /** 会话列表用:会话 id → { n, localOnly }(索引 × 本地派生,见 mergeAttention)。只在计数真变了时才给新 Map。 */
-export function useSessionAttention(): Map<string, { n: number; localOnly: boolean }> {
-  const byTarget = useAttention((s) => s.byTarget)
-  const sig = useApp(localAttentionSignature)
+export function useSessionAttention(enabled = true): Map<string, { n: number; localOnly: boolean }> {
+  const byTarget = useAttention((s) => enabled ? s.byTarget : null)
+  const sig = useApp((s) => enabled ? signature(s) : '')
   return useMemo(() => {
+    if (!byTarget) return new Map()
     const st = useApp.getState()
     return mergeAttention(attentionIndex(byTarget), st.messagesBySession, st.runningBySession)
     // sig 是本地那半的变化信号(读的是 getState 的现值)
@@ -343,8 +354,8 @@ const soloOf = (c: { soloAgentSlug?: string; soloEngineId?: string } | null | un
  * enabled=false 时选择器直接回空串,不为每颗 Space 按钮扫一遍会话。
  */
 export function useSoloStatus(enabled = true): Map<string, RowStatus> {
-  const dm = useAttention((s) => s.dm)
-  const attention = useSessionAttention()
+  const dm = useAttention((s) => enabled ? s.dm : null)
+  const attention = useSessionAttention(enabled)
   const sig = useApp((s) => {
     if (!enabled) return ''
     const parts: string[] = []
@@ -359,7 +370,7 @@ export function useSoloStatus(enabled = true): Map<string, RowStatus> {
   })
   return useMemo(() => {
     const out = new Map<string, RowStatus>()
-    if (!sig) return out
+    if (!sig || !dm) return out
     const st = useApp.getState()
     const tasks = dmTaskParents(st.sessions, st.configBySession)
     const fromTasks = new Map<string, RowStatus>()

@@ -1182,6 +1182,37 @@ describe('独立轨道会话与项目活动隔离', () => {
     })
   })
 
+  it('同组回切只通知一次，手动收起后再进入仍展开', () => {
+    useApp.setState({ sessions: [rootless, session('other')], loadSessionHistory: async () => {} })
+    const { setActiveId, toggleOpenWorkspace } = useApp.getState()
+    setActiveId('rootless')
+    setActiveId('other')
+    const changed = vi.fn()
+    const stop = useApp.subscribe(changed)
+    try {
+      setActiveId('rootless')
+      expect(changed).toHaveBeenCalledTimes(1)
+      toggleOpenWorkspace(ROOTLESS_WORKSPACE_KEY, false)
+      expect(useApp.getState().openWorkspaceKeys).toEqual(['kept-project'])
+      setActiveId('other')
+      expect(useApp.getState().openWorkspaceKeys).toEqual(['kept-project', ROOTLESS_WORKSPACE_KEY])
+    } finally { stop() }
+  })
+
+  it('定位私聊任务时只查它的父会话，父会话归档后回到普通分组', () => {
+    const child = session('child', { parent_session_id: 'solo' })
+    const unrelated = session('other')
+    const lookup = vi.fn(() => null)
+    Object.defineProperty(unrelated, 'parent_session_id', { get: lookup })
+    useApp.setState({ sessions: [solo, child, unrelated], loadSessionHistory: async () => {} })
+    useApp.getState().setActiveId(child.id)
+    expect(useApp.getState().activeWorkspaceKey).toBe('kept-project')
+    expect(lookup).not.toHaveBeenCalled()
+    useApp.setState({ sessions: [child], archivedSessions: [{ ...solo, archived: true }] })
+    useApp.getState().setActiveId(child.id)
+    expect(useApp.getState().activeWorkspaceKey).toBe(ROOTLESS_WORKSPACE_KEY)
+  })
+
   it('点独立 Agent / TEAM 不映射成「不在项目中」,普通无根会话仍会', () => {
     useApp.getState().setActiveId('solo') // 刻意只靠列表行 agent_config,覆盖冷启动 config map 尚未预填
     expect(useApp.getState().activeWorkspaceKey).toBe('kept-project')
