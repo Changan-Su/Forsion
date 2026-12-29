@@ -1,8 +1,9 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
-import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
+import { createTablePreview, isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
 import { widgetTableGate } from '../tools/builtin/widgetTable.js';
+import { setupGate } from '../tools/builtin/changeTable.js';
 import type { WidgetPlace } from './widgetStore.js';
-import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
+import { TABLE_CREATE_TOOL, TABLE_FREE_ROWS, TABLE_SETUP_TOOL, type TableCardApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
 const passThrough = <T>(_runId: string, p: Promise<T>): Promise<T> => p;
@@ -665,7 +666,7 @@ interface ApprovalRequestOptions {
   /** 要执行的那件工具来自哪个拓展(审批卡写来路;只作展示)。 */
   addon?: ToolAddonAttribution;
   /** 改多维表的调用:要动哪几行(contracts/tableChange.ts;桌面卡画成表)。 */
-  table?: TableApproval;
+  table?: TableCardApproval;
 }
 // 审批托盘客户端起的 run(POST /agent/runs 带 approval_tray,agentLoop 登记):桌面把待批卡攒在输入框上方、
 // 按 approvalId 各自兑现,不怕互相顶掉 → 同 run 的审批一起发出去,不再排队。TUI / 通道 / 其它入口照旧串行。
@@ -1145,6 +1146,8 @@ export interface GateCtx {
   approvalTurnIsCurrent?: () => boolean;
   /** 无人值守 run(Muse ask/agent 档):需要人决定时不 await 订阅者,改走 pendingApprovals(排队 / 代批)。 */
   approvalDeferral?: 'queue' | 'agent'; userId?: string; agentSlug?: string;
+  /** Language of the app: a preview shows the names the tool will give (ToolContext.uiLocale). */
+  uiLocale?: string;
   /** 本次调用**此刻真正的执行身份**(具名子代理的展示 slug),与 agentSlug(run 的归属 agent)不同时才给。
    *  两个用处:① PermissionRequest hook 的 agent_slug 用它(hook 按执行身份裁决);
    *  ② pendingApprovals:ALS 作用域的工具不能排队等事后重放,否则会写到 agentSlug 那个 agent 头上。 */
@@ -1168,8 +1171,8 @@ export interface GateCtx {
 }
 
 /** 没人能当面点头时,改多维表的调用为什么没做(给模型看;它据此在回答里写明)。 */
-const tableRefusal = (why: string, overLimit: boolean): string =>
-  `Not run: ${overLimit ? `changing more than ${TABLE_FREE_ROWS} rows in one reply` : 'deleting rows'} needs the user to confirm it on the computer where this conversation runs. `
+const tableRefusal = (why: string, { overLimit, mustAsk }: { overLimit: boolean; mustAsk?: string }): string =>
+  `Not run: ${mustAsk ?? (overLimit ? `changing more than ${TABLE_FREE_ROWS} rows in one reply` : 'deleting rows')} needs the user to confirm it on the computer where this conversation runs. `
   + `${why}. Tell the user what was not done and that they can ask for it again there.`;
 
 /** 审批卡上「用户自己的浏览器」那一栏(approval_request 的 browser 字段;旧客户端忽略)。 */
@@ -1328,16 +1331,18 @@ export async function gateToolCall(
   // 多维表:一条回复里加 / 改累计超过 TABLE_FREE_ROWS 行,从那一次起和删行同一档(contracts/tableChange.ts)。
   const tableCall = ctx.execMode !== 'host' ? null
     : isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId })
+    // 改列、选项、视图、题目:先读表试算,才知道会不会丢内容、有没有发布着(tools/builtin/changeTable.ts)。
+    : name === TABLE_SETUP_TOOL ? await setupGate(parseCallArgs(call), { sessionId: ctx.sessionId, runId, uiLocale: ctx.uiLocale, projectPath: ctx.projectPath })
     // 连着多维表的小组件,记一笔 / 删一条就是改那张表:同一套先问(tools/builtin/widgetTable.ts)。没连的回 null,照旧。
     : name === 'manage_widget' ? await widgetTableGate(parseCallArgs(call), { ...ctx, runId }) : null;
   if (tableCall && 'error' in tableCall) return { action: 'reject', rejectReason: tableCall.error, invalidArgs: true };
-  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit || !!tableCall?.deletes;
+  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit || !!tableCall?.deletes || !!tableCall?.mustAsk;
   if (alwaysAsk && (ctx.unattended || ctx.approvalDeferral)) {
-    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This run has nobody who can confirm it', tableCall.overLimit)
+    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This run has nobody who can confirm it', tableCall)
       : 'This action needs the user to confirm it in the conversation, so it cannot run unattended.' };
   }
   if (alwaysAsk && remote) {
-    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This is a remote session', tableCall.overLimit)
+    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This is a remote session', tableCall)
       : 'This action needs the user to confirm it on the device where this conversation runs; it is not available from a remote session.' };
   }
   if (nonHost && !name.startsWith('mcp__') && !nonHostControl && !alwaysAsk) return { action: 'approve' };
@@ -1453,13 +1458,20 @@ export async function gateToolCall(
 
   // 多维表的卡列出要动的行:先对着表现在的样子试算一遍。参数不对、行已经没了、表读不出来 → 直接回模型,不拿一张空卡问用户。
   // 没人当场看卡的 run(排队 / 代批)不读表:表里的字可能是别人写的,不交给代批的模型。
-  let table: TableApproval | undefined;
+  let table: TableCardApproval | undefined;
   let approvedChange: ApprovalDecision['approvedChange'];
   if (tableCall && !ctx.unattended && !ctx.approvalDeferral) {
     const dry = await tableCall.preview();
     if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
     table = dry.approval;
     approvedChange = dry.approved;
+  }
+  // 新建多维表跟随档位(和新建一篇笔记一样)。要问之前先整份校验:参数不对直接回模型,不拿建不成的表问用户。
+  let newTable: string | undefined;
+  if (name === TABLE_CREATE_TOOL && ctx.execMode === 'host' && !ctx.unattended && !ctx.approvalDeferral) {
+    const dry = await createTablePreview(parseCallArgs(call), { uiLocale: ctx.uiLocale });
+    if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
+    newTable = dry.text;
   }
 
   // In the account's sandbox a card shows the whole command, or nobody is asked.
@@ -1471,12 +1483,13 @@ export async function gateToolCall(
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   // 多维表里每次都要问的(删行、超过行数):改过的参数动的是另外几行,卡上没列过,重新问。
-  if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
+  if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit && !tableCall?.mustAsk) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
 
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
     : table ? previewText(tableApprovalText(table))
+    : newTable ? previewText(newTable)
     : name === 'git_commit' || name === 'git_push' || name === 'git_pull' || name === 'git_publish' ? await gitPreview(call, ctx.projectPath, ctx.profile, ctx.extraRoots)
     : approvalPreview(call, { profile: ctx.profile });
   const preview = protectedAsk

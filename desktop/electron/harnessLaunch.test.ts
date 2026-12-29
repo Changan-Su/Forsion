@@ -19,6 +19,58 @@ const ALLOWED = new Set([
 ])
 
 describe('Electron 台架启动入口', () => {
+  it('导入会话先核对进程和地址，只在启动时重读配置，不重发写入', async () => {
+    const { localRequest } = require('../scripts/lib/session-switch-fixture.cjs')
+    const current = { pid: 12, state: 'ready', url: 'http://127.0.0.1:9910' }
+    const config = { mode: 'managed', backendState: current, backendUrl: current.url, token: 'fixture' }
+    const getConfig = vi.fn().mockResolvedValue(config)
+    const backendStatus = vi.fn().mockResolvedValue(current)
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: () => 'imported' })
+    const page = {
+      evaluate: (fn: (arg: unknown) => unknown, arg: unknown) => runInNewContext('(' + fn.toString() + ')(arg)', {
+        arg, fetch, window: { tangu: { getConfig, backendStatus } }, Date, setTimeout, clearTimeout,
+      }),
+    }
+    const send = (ms = 1000) => localRequest(page, '/agent/sessions/import', { conversations: [] }, Date.now() + ms)
+    const stale = { ...config, backendState: { ...current, pid: 11 } }
+    vi.useFakeTimers()
+    try {
+      getConfig.mockResolvedValueOnce(stale)
+      const imported = send()
+      await vi.advanceTimersByTimeAsync(150)
+      await expect(imported).resolves.toBe('imported')
+      expect(getConfig).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(current.url + '/agent/sessions/import', expect.objectContaining({ method: 'POST' }))
+
+      fetch.mockClear()
+      const expires = async () => {
+        const failure = expect(send(60)).rejects.toThrow('Managed engine unavailable')
+        await vi.advanceTimersByTimeAsync(60)
+        expect(vi.getTimerCount()).toBe(0)
+        await failure
+      }
+      getConfig.mockClear().mockResolvedValueOnce(stale)
+      await expires()
+      expect(getConfig).toHaveBeenCalledTimes(1)
+      backendStatus.mockClear()
+      getConfig.mockReturnValueOnce(new Promise(() => {}))
+      await expires()
+      expect(backendStatus).not.toHaveBeenCalled()
+      backendStatus.mockReturnValueOnce(new Promise(() => {}))
+      await expires()
+      getConfig.mockResolvedValueOnce({ ...config, mode: 'external' })
+      await expect(send()).rejects.toThrow('Unexpected engine mode')
+      expect(fetch).not.toHaveBeenCalled()
+
+      fetch.mockRejectedValueOnce(new Error('interrupted'))
+      await expect(send()).rejects.toThrow('interrupted')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('笔记退出只测明确的延时，其他离开方式仍可指定延时', () => {
     const source = readFileSync(join(SCRIPTS, 'unsaved-exit.check.cjs'), 'utf8')
     // 只求值参数解析，避免加载脚本入口启动 Electron。

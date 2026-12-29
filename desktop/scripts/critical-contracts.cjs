@@ -148,6 +148,7 @@ const suites = {
     // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)
     'frontend/src/stores/summaryBackfill.test.ts',
     'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
+    'frontend/src/views/chat2/messageTap.test.ts',
     // 插件自绘组件:组件引用键、认领 / 一条回复里的排法、带目标打开 Space
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
@@ -204,7 +205,7 @@ const suites = {
     'frontend/src/amadeusNav.fileViewRef.test.ts', 'frontend/src/workspaceOpen.test.ts', 'frontend/src/amadeus/plugins/workspaceOpenCtx.test.ts',
     'frontend/src/services/workbookParser.test.ts', 'frontend/src/services/workbookBudget.review.test.ts', 'frontend/src/services/workbookPreview.test.ts',
     // Agent-facing invariants: each failure message states the rule.
-    'frontend/src/dialogFrame.guard.test.ts', '../lcl/engine/menuAnchor.test.ts',
+    'frontend/src/dialogFrame.guard.test.ts', '../lcl/engine/menuAnchor.test.ts', '../lcl/engine/FloatingToc.test.ts',
     'frontend/src/reloadGuard.test.ts', 'frontend/src/scrollbarGuard.test.ts', 'frontend/src/reducedMotionGuard.test.ts',
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'electron/appRefHotkey.test.ts', 'electron/appRefsWin.test.ts', 'electron/appRefsWinHotkey.test.ts',
@@ -282,5 +283,5 @@ if (process.argv[2] === '--list-files') {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
   run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs',
-    'scripts/lib/penzor-fixture.test.cjs']);
+    'scripts/lib/penzor-fixture.test.cjs', 'scripts/lib/addon-adapter-steps.test.cjs', 'scripts/lib/addon-final-table.test.cjs']);
 }

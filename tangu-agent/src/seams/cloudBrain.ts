@@ -571,7 +571,13 @@ export interface AmadeusNotes {
   }>;
 }
 
+/** One published view of a table, as the server lists it (only the fields used here). `keep`: the settings of a form it holds. */
+export interface AmadeusViewPublish { path: string; viewId: string; vaultId?: string; keep?: import('../contracts/db/formView.js').FormKeep }
+
 export interface AmadeusBrain extends AmadeusNotes {
+  /** Links under which this view is open to other people, in every library of the account. null = nobody is signed in, or the
+   *  server has no such feature. Any other failure throws: not known is not "none". */
+  viewPublishes?(viewId: string, opts?: { signal?: AbortSignal }): Promise<AmadeusViewPublish[] | null>;
   /** Legacy host integration only. Providing work for recovery never mounts a library in a new turn. */
   readonly mountOnlineWorkspace?: true;
   /** Account namespace for the credential used by this adapter. */

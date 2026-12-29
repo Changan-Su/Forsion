@@ -30,7 +30,7 @@ import { hostTargetFor } from '../wsFileNav'
 import { refForSession, sameRef, targetKeyOf, targetForSession, useComposerRef } from '../../services/engine/targets'
 import { capsForRef } from '../../services/engine/targetCaps'
 import { tipProps, fsTipLines } from '../../hoverTip'
-import { startOpenDrag } from '@lcl/engine'
+import { isMacPlatform, startOpenDrag } from '@lcl/engine'
 import { folderPadLeft, nameLeft, rowPadLeft } from '@amadeus/lib/treeIndent'
 import { useItemSelect, type ClickAct } from '../itemSelect'
 import { PATHS_MIME as DRAG_MIME, REF_MIME } from '../../components/chatDragRef' // 行拖载荷的单源(RightPanel 同值)
@@ -623,9 +623,10 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
     setMenu({ ...menuPos(ev, items.length), items })
   }
 
-  // ── 拖拽:行拖(内部移动 / Alt=原生拖出);文件夹与工作区头是投放目标;OS 文件拖入=复制 ──
+  // ── 拖拽:行拖(内部移动 / Alt、Windows 和 Linux 上还有 Ctrl = 原生拖出);文件夹与工作区头是投放目标;OS 文件拖入=复制 ──
   const rowDragStart = (ev: React.DragEvent, e: Entry): void => {
-    if (ev.altKey && window.tangu?.startHostDrag) { ev.preventDefault(); window.tangu.startHostDrag(e.path); return }
+    // On Windows, Alt held over Explorer asks for a shortcut, which this drag cannot give, so nothing lands. Ctrl (= copy) does.
+    if ((ev.altKey || (!isMacPlatform() && ev.ctrlKey)) && window.tangu?.startHostDrag) { ev.preventDefault(); window.tangu.startHostDrag(e.path); return }
     const paths = sel.batch(e.path) // 拖已选中的项 = 整批搬走
     draggingRef.current = paths
     ev.dataTransfer.setData(DRAG_MIME, JSON.stringify(paths))

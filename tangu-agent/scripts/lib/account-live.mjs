@@ -75,6 +75,7 @@ export async function startFakeCloud(token, { connect, market = MARKET } = {}) {
       }
       const del = /^DELETE \/api\/connect\/apps\/([a-z0-9-]+)$/.exec(key);
       if (del) return apps.delete(del[1]) ? send(200, { ok: true }) : send(404, { detail: '应用不存在或不属于你' });
+      if (key === 'GET /api/amadeus/view-publishes') return send(200, { publishes: [] }); // nothing of this account is published
       return send(404, { error: 'not_found' });
     });
   });

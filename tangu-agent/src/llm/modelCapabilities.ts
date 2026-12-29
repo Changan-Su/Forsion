@@ -387,6 +387,18 @@ const RULES: Rule[] = [
     model: /^deepseek-(v4|flash)/i,
     cap: { format: 'openai-effort', levels: { ...DEEPSEEK_EFFORT, off: 'none' }, maxTokensField: 'max_tokens' },
   },
+  {
+    // TokenPlus routes on the model suffix. Keep it intact when sending the request.
+    id: 'tokenplus-kimi-k32-flash',
+    host: /^api\.tokenplus\.(cn|ai)$/,
+    protocol: /^(openai(-responses)?)?$/,
+    model: /^moonshot-ai\/kimi-k3\.2-flash(?:[?#]|$)/i,
+    cap: {
+      ...KIMI_K3_CAP,
+      levels: { ...EFFORT_FULL_MAX, off: null, minimal: null },
+      maxTokensField: 'max_completion_tokens',
+    },
+  },
   // ── 订阅登录(协议已定,不看 host)────────────────────────────────────────
   {
     // 6.1 Sol 与 Astra 同为强制思考;不能复用旧 Sol 的 none 档(10-01 后端 400 实测)。6.1 Terra 反而认 none,走 codex-gpt6。

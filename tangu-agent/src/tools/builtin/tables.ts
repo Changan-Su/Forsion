@@ -1,6 +1,7 @@
 /**
  * The user's tables (Amadeus `.db` files) for the agent: find, query, add, edit and delete rows. Loaded on demand as one
- * group, like the calendar tools; the default calendar itself stays with those.
+ * group, like the calendar tools; the default calendar itself stays with those. New tables: services/tableDesign.ts; changing
+ * the setup of one: changeTable.ts.
  *
  * Reading: services/tableQuery.ts. Writing and undo: services/tableChanges.ts + services/tableStore.ts.
  *  - Names, options and cells may have been typed by someone else (forms feed tables), so everything from a table goes
@@ -10,19 +11,23 @@
  *    two calls may have passed the gate side by side.
  *  - Cards are drawn from result metadata (contracts/tableChange.ts), never from the text for the model.
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { AppProfile } from '../../seams/appProfile.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
-import { TABLE_CALL_MAX_ROWS, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
-import { approvedChange, applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps, withinApproved, type ApprovedChange } from '../../services/tableChanges.js';
+import { TABLE_CALL_MAX_ROWS, TABLE_CREATE_TOOL, TABLE_FREE_ROWS, TABLE_SETUP_TOOL, type TableApproval, type TableCardApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
+import { approvedChange, applyTableAction, changeLanded, checkAction, describeOps, emptyOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps, withinApproved, type ApprovedChange } from '../../services/tableChanges.js';
+import { DESIGN_COLUMN_TYPES, DESIGN_MAX_COLUMNS, DESIGN_VIEW_TYPES, designName, designTable, describeTable, linkRefs, record, text as textArg, unwrapJson as unwrap } from '../../services/tableDesign.js';
+import { needsClientIntake } from '../../contracts/db/formView.js';
 import { CARD_LOOKS, isComputedCol, kindOf, queryTable, QUERY_ROW_LIMIT, savedViews, shownCell, TableInputError, type TableQueryInput } from '../../services/tableQuery.js';
-import { changeTable, dropJournal, listDbFiles, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
+import { canRemoveTable, changeTable, createTableFile, dropJournal, folderExists, listDbFiles, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
 import type { ToolCapabilities, ToolContext } from '../toolTypes.js';
 import { fenceWebText } from '../webFence.js';
 import { isHumanMirror, selectedVault } from './amadeus.js';
+import { changeSetup, isSetupApproval, setupApprovalText, SETUP_DESCRIPTION, SETUP_HINT, SETUP_PROPERTIES } from './changeTable.js';
 
 const READ_CAPS: ToolCapabilities = { sideEffect: 'read', parallel: true, defaultTimeoutMs: 30_000 };
 const WRITE_CAPS: ToolCapabilities = { sideEffect: 'write', parallel: false, defaultTimeoutMs: 30_000, approval: 'edit' };
@@ -31,13 +36,16 @@ const DELETE_CAPS: ToolCapabilities = { ...WRITE_CAPS, approval: 'always' };
 /** Tools that change a table → what they do. */
 const WRITES: Record<string, TableAction['action']> = { amadeus_add_rows: 'add', amadeus_edit_rows: 'edit', amadeus_delete_rows: 'delete' };
 /** Only these get `ctx.noteTableResult` (registry.executeTool). */
-export const TABLE_CARD_TOOLS: ReadonlySet<string> = new Set(['amadeus_query_table', ...Object.keys(WRITES)]);
+export const TABLE_CARD_TOOLS: ReadonlySet<string> = new Set(['amadeus_query_table', TABLE_CREATE_TOOL, TABLE_SETUP_TOOL, ...Object.keys(WRITES)]);
+/** Changes rows: goes through tableGate and the count per reply. */
 export const isTableWrite = (name: string): boolean => Object.hasOwn(WRITES, name);
+/** Saves something in a table file: rows, its setup, or a whole new table. */
+export const savesTable = (name: string): boolean => isTableWrite(name) || name === TABLE_CREATE_TOOL || name === TABLE_SETUP_TOOL;
 
 export const fence = (data: Record<string, unknown>): string => fenceWebText(JSON.stringify(data, null, 1), { source: "content of the user's table" });
 export const failText = (e: unknown): string => {
   if (e instanceof TableInputError) return `Error: ${e.message}${e.data ? `\n${fence(e.data)}` : ''}`;
-  if (e instanceof TableGoneError) return 'Error: There is no table at that path. Use amadeus_list_tables to find it.';
+  if (e instanceof TableGoneError) return 'Error: There is no table at that path. Use amadeus_list_tables to find it, or amadeus_create_table if the user wants a new one.';
   throw e;
 };
 /** Ids come from the file: only plain ones are printed outside the fence. */
@@ -74,7 +82,7 @@ export async function resolveTable(src: TableSource, raw: unknown): Promise<stri
   const named = await Promise.all(paths.map(async (p) => ({ p, name: await readTable(src, p).then((t) => String(t.db.name ?? '').trim().toLowerCase(), () => '') })));
   const hits = named.filter((x) => x.name === low || base(x.p) === low).map((x) => x.p);
   if (hits.length === 1) return refuseCalendar(hits[0]);
-  throw new TableInputError(hits.length ? 'Several tables have that name; pass the path.' : 'There is no table with that name. Use amadeus_list_tables to find it.', { asked, ...(hits.length ? { paths: hits } : {}) });
+  throw new TableInputError(hits.length ? 'Several tables have that name; pass the path.' : 'There is no table with that name. Use amadeus_list_tables to find it, or amadeus_create_table if the user wants a new one.', { asked, ...(hits.length ? { paths: hits } : {}) });
 }
 
 const columnBrief = (c: DbColumn, options: boolean): Record<string, unknown> => ({
@@ -87,6 +95,7 @@ const columnBrief = (c: DbColumn, options: boolean): Record<string, unknown> => 
 const LIST_LIMIT = 40;
 async function listTables(args: Record<string, any>, ctx: ToolContext): Promise<string> {
   const src = sourceFor(ctx);
+  if (String(args.table ?? '').trim()) return tableStructure(src, args.table);
   const { paths, unreadable } = await listDbFiles(src);
   const q = String(args.query ?? '').trim().toLowerCase();
   const tables: Array<{ path: string; db: DbFile }> = [];
@@ -116,6 +125,99 @@ async function listTables(args: Record<string, any>, ctx: ToolContext): Promise<
     })),
     ...(unreadable.length ? { unreadable: unreadable.slice(0, 40) } : {}),
   })}`;
+}
+
+async function tableStructure(src: TableSource, asked: unknown): Promise<string> {
+  const rel = await resolveTable(src, asked);
+  const { db } = await readTable(src, rel);
+  let setup: Record<string, unknown>;
+  // A part the app would skip can stop the description; the reason may quote the table, so it is not passed on.
+  try { setup = describeTable(db); } catch { throw new Error('The setup of this table cannot be read: part of it is damaged. Its rows can still be queried.'); }
+  return `The full setup of this table: columns, views, and the questions of its forms. For another table like it, pass columns and views to amadeus_create_table without id, readOnly, moreOptions and settings; formula and lookup columns and other column or view types that tool does not list have to be made in the app.\n${fence({
+    path: rel, name: db.name, ...(db.source ? { rowsAreNotes: true, notesFolder: db.source.folder } : { rows: db.rows.length }), ...setup,
+  })}`;
+}
+
+// ── A new table ────────────────────────────────────────────────────────────
+
+const shortId = (): string => randomUUID().replace(/-/g, '').slice(0, 8);
+
+/** Everything about the new table is checked here, before anything is written or the user is asked. */
+async function newTableFile(src: TableSource, raw: Record<string, any>, locale?: string): Promise<{ rel: string; db: DbFile; links: Awaited<ReturnType<typeof readLinked>> }> {
+  const args = record(raw, 'The call', ['name', 'folder', 'columns', 'views']);
+  const name = designName(args.name, 'name');
+  const folder = (textArg(args.folder, 'folder', 1000) ?? '').replace(/\\/g, '/').replace(/^\.?\/+|\/+$/g, '');
+  const rel = tablePath(folder ? `${folder}/${name}.db` : `${name}.db`);
+  if (rel.split('/').some((s) => s.startsWith('.') || s === 'node_modules')) throw new TableInputError('That folder is not one for tables.', { folder });
+  if (folder && !await folderExists(src, folder)) throw new TableInputError('There is no such folder in the library. Leave folder out to put the table at the top level.', { folder });
+  if (await isDefaultCalendarCopy(src, rel)) throw new TableInputError('That name belongs to the default calendar; choose another.', { path: rel });
+  const there = await readTable(src, rel).then(() => true, (e) => { if (e instanceof TableGoneError) return false; throw e; });
+  if (there) throw new TableInputError('There is already a table with that name. Choose another name, or use that table.', { path: rel });
+  const linked = new Map<string, { rel: string; db: DbFile }>();
+  for (const ref of new Set(linkRefs(args.columns))) {
+    const to = await resolveTable(src, ref);
+    const target = (await readTable(src, to)).db;
+    if (target.source) throw new TableInputError('A link column cannot point at a table whose rows are notes.', { links_to: ref });
+    linked.set(ref, { rel: to, db: target });
+  }
+  const db = designTable({ name, columns: args.columns, views: args.views }, { newId: shortId, tableId: randomUUID(), locale, linked });
+  return { rel, db, links: new Map([...linked.values()].map((t) => [t.rel, t.db])) };
+}
+
+/** What the approval card says about a new table: everything that will be set up, except ids. */
+export async function createTablePreview(args: Record<string, any>, ctx: Pick<ToolContext, 'amadeusVault' | 'uiLocale'>): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  try {
+    const { rel, db } = await newTableFile(sourceFor(ctx), args, ctx.uiLocale);
+    type Question = { column: string; label?: string; required?: boolean; show_if?: { column: string; any_of: string[] }; ask_more?: Array<{ option: string; column: string }> };
+    type View = { id: string; name: string; type: string; form?: { title?: string; intro?: string; submit_text?: string; questions: Question[] }; filters?: Array<{ column: string; op: string; value?: unknown }>; match?: string; sort?: Array<{ column: string; dir: string }>; hidden?: string[] };
+    const { columns, views } = describeTable(db) as { columns: Array<{ name: string; type: string; options?: string[]; links_to?: string }>; views: View[] };
+    const line = (s: string): string => s.replace(/\s*\n\s*/g, ' ');
+    const shown = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v) ?? '');
+    const look = ({ id: _id, name: _name, type: _type, form: _form, filters: _filters, match: _match, sort: _sort, hidden: _hidden, ...rest }: View): string[] => Object.entries(rest).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${shown(v)}`);
+    return { ok: true, text: [
+      `create table ${rel}`,
+      ...columns.map((c) => `  │ ${c.name} · ${c.type}${c.options?.length ? `: ${c.options.join(', ')}` : ''}${c.links_to ? ` → ${c.links_to}` : ''}`),
+      ...views.flatMap((v) => [
+        [`view "${v.name}" · ${v.type}`, ...look(v),
+          ...(v.filters ? [`only rows where ${v.filters.map((f) => `${f.column} ${f.op}${f.value === undefined ? '' : ` ${shown(f.value)}`}`).join(v.match === 'or' ? ' or ' : ' and ')}`] : []),
+          ...(v.sort ? [`sorted by ${v.sort.map((s) => `${s.column} ${s.dir}`).join(', ')}`] : []), ...(v.hidden ? [`hidden: ${v.hidden.join(', ')}`] : []),
+          ...(v.form ? [[v.form.title, v.form.intro, v.form.submit_text].filter(Boolean).join(' / ')].filter(Boolean) : [])].join(' · '),
+        ...(v.form?.questions ?? []).map((q, i) => `  ${i + 1}. ${q.label ?? q.column}${q.label ? ` → ${q.column}` : ''}${q.required ? ' (required)' : ''}` +
+          `${q.show_if ? ` (only if ${q.show_if.column}: ${q.show_if.any_of.join(' / ')})` : ''}${(q.ask_more ?? []).map((m) => ` (${m.option}: fill in ${m.column})`).join('')}`),
+      ]),
+    ].map(line).join('\n') };
+  } catch (e) {
+    try { return { ok: false, error: failText(e) }; } catch { return { ok: false, error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
+  }
+}
+
+async function createTable(args: Record<string, any>, ctx: ToolContext): Promise<string> {
+  const src = sourceFor(ctx), { sessionId } = ctx, runId = ctx.runId || 'no-run';
+  return oneAtATime(`${sessionId}\n${runId}`, async () => {
+    const { rel, db, links } = await newTableFile(src, args, ctx.uiLocale);
+    const views = savedViews(db), vault = src.kind === 'online' ? { vault: src.ref.vaultId } : {};
+    const id = canRemoveTable(src, rel) ? newChangeId() : undefined;
+    ctx.signal?.throwIfAborted();
+    if (id) await saveJournal(sessionId, { v: 2, id, at: Date.now(), runId, source: storedSource(src), db: rel, tableId: db.tableId, rows: 0, ops: emptyOps(), created: db });
+    try { await createTableFile(src, rel, db, ctx.runId); } catch (e) {
+      if (id && !(e instanceof UnconfirmedWriteError)) await dropJournal(sessionId, runId, id).catch(() => {});
+      throw e;
+    }
+    const open = views.find((v) => v.type === 'form') ?? views[0]!;
+    const { card } = queryTable(db, { view: open.id, limit: 0 }, links, { db: rel, ...vault });
+    const drawn = !ctx.remote && !!card && !card.none;
+    ctx.noteTableResult?.({
+      tableDesign: { v: 1, action: 'create', ...(id ? { changeId: id } : {}), db: rel, ...vault, name: db.name, columns: db.columns.length, views: views.length },
+      dbCard: card,
+    });
+    return [
+      `Created the table: ${db.columns.length} column(s), ${views.length} view(s), no rows yet.`,
+      !drawn ? '' : open.type === 'form' ? 'The user already sees this form in the chat, with all its questions. Do not query the table to show it, and do not list the questions again; just answer.'
+        : 'The user already sees the new table in the chat. Do not query it to show it, and do not list its columns again; just answer.',
+      open.type === 'form' && needsClientIntake(db) ? 'If this form is shared by link, answers from other people appear in the table once the user opens the app, not right away. Tell the user in one short sentence.' : '',
+      fence({ path: rel, name: db.name, columns: db.columns.map((c) => c.name), views: views.map((v) => v.name) }),
+    ].filter(Boolean).join('\n');
+  });
 }
 
 const CELL_CHARS = 600;
@@ -161,11 +263,7 @@ async function query(args: Record<string, any>, ctx: ToolContext): Promise<strin
 }
 
 // ── Arguments ──────────────────────────────────────────────────────────────
-// Models sometimes pass a nested array or object as a JSON string; anything else of the wrong shape is an error.
-function unwrap(v: unknown): unknown {
-  if (typeof v !== 'string' || !/^\s*[[{]/.test(v)) return v;
-  try { return JSON.parse(v); } catch { return v; }
-}
+// Anything of the wrong shape is an error; a nested value given as a JSON string is unwrapped.
 function list(v: unknown, what: string): any[] | undefined {
   const x = unwrap(v);
   if (x === undefined || x === null) return undefined;
@@ -208,8 +306,10 @@ export interface TableGate {
   overLimit: boolean;
   /** This call deletes a row, whatever its tool is called: ask every time. */
   deletes?: boolean;
+  /** Another reason to ask every time, in words for the model. */
+  mustAsk?: string;
   /** Dry run against the table as it is now: what the approval card lists. */
-  preview(): Promise<{ ok: true; approval: TableApproval; approved: ApprovedChange } | { ok: false; error: string }>;
+  preview(): Promise<{ ok: true; approval: TableCardApproval; approved: ApprovedChange } | { ok: false; error: string }>;
 }
 
 export async function tableGate(name: string, args: Record<string, any>, ctx: { sessionId: string; runId: string }): Promise<TableGate | { error: string }> {
@@ -244,7 +344,8 @@ const newOptionsOf = (db: DbFile, ops: TableOps): Pick<TableRows, 'newOptions'> 
   (ops.options.length ? { newOptions: ops.options.map((o) => ({ ...o, name: db.columns.find((c) => c.id === o.col)?.name ?? '' })) } : {});
 
 /** The approval card as text, for the terminal, chat channels and older clients. */
-export function tableApprovalText(a: TableApproval): string {
+export function tableApprovalText(a: TableCardApproval): string {
+  if (isSetupApproval(a)) return setupApprovalText(a);
   const n = a.counts.added + a.counts.edited + a.counts.deleted;
   const what = a.action === 'add' ? `add ${n} row(s) to` : a.action === 'edit' ? `edit ${n} row(s) in` : `delete ${n} row(s) from`;
   const one = (s: unknown): string => (Array.isArray(s) ? s.join(', ') : s === null || s === undefined || s === '' ? '(blank)' : String(s)).replace(/\s*\n\s*/g, ' ');
@@ -259,7 +360,7 @@ export function tableApprovalText(a: TableApproval): string {
 }
 const rowsOf = (r: TableRows): Array<TableRowInfo & Partial<TableRowEdit>> => [...r.added, ...r.edited, ...r.deleted];
 /** The same call without any text from the table: what the model is told about a card that is still waiting. */
-export const tableCallBrief = (name: string): string => `${WRITES[name] ?? 'change'} rows in a table`;
+export const tableCallBrief = (name: string): string => (name === TABLE_SETUP_TOOL ? 'change the setup of a table' : `${WRITES[name] ?? 'change'} rows in a table`);
 
 // ── Writing ────────────────────────────────────────────────────────────────
 
@@ -368,17 +469,18 @@ export const tablesProvider: ToolProvider = {
   tools: (): ToolDef[] => [
     tool('amadeus_list_tables',
       "Find the user's tables (multi-dimensional tables, .db files in their library): path, name, columns with their options, saved views and row count. " +
-        'Start here: the other table tools need the path and the column names. A table with a calendarDate column is also a calendar.',
+        'Start here: the other table tools need the path and the column names. Pass table for the full setup of one table, to make another like it. A table with a calendarDate column is also a calendar.',
       "Find the user's tables: columns, options, views, row counts (start here; loads the whole table set).",
-      { query: { type: 'string', description: 'Optional; only tables whose path, name or column names contain this text.' } },
+      { query: { type: 'string', description: 'Optional; only tables whose path, name or column names contain this text.' },
+        table: { type: 'string', description: 'Optional; path or name of one table: returns all its column settings, view conditions and form setup instead of the list. Look here before changing a form or a view. For your own use: to show the user a form, query it with its form view.' } },
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. After creating or changing a form (a table with a form view), query it with that view: the user then sees the form itself.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. To show the user a form and its questions (a table with a form view), query it with that view: the user then sees the form itself, so the reply does not list the questions.",
       {
         table: TABLE,
         view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further. It is also the view the card in the chat opens on, as long as filters, sort and show_as are left out. " +
-          'Pass the form view (type form) only to show the questions: right after creating or changing a form, and when the user asks about its questions. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
+          'Pass the form view (type form) only to show the questions: when the user asks about them or wants to see them. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
         filters: {
           type: 'array', description: 'Optional conditions.',
           items: {
@@ -401,6 +503,70 @@ export const tablesProvider: ToolProvider = {
         offset: { type: 'number', description: 'Rows to skip, for the next page.' },
       },
       ['table'], READ_CAPS, query),
+    tool(TABLE_CREATE_TOOL,
+      'Create a new table in the user\'s library in one call: its columns, its views and, with a form view, a questionnaire or sign-up form people can fill in. ' +
+        'Never write a .db file yourself. If anything in the call is wrong, nothing is created. It makes no rows: add them afterwards with amadeus_add_rows. ' +
+        'The user sees the new table in the chat right away.',
+      'Create a new table (expenses, a tracker, a list…) or a form / questionnaire / sign-up sheet in the user\'s library: columns, views and questions in one call.',
+      {
+        name: { type: 'string', description: 'Table name; it is also the file name. An existing table is never replaced.' },
+        folder: { type: 'string', description: 'Optional; an existing folder of the library. Leave it out for the top level, unless the user named a folder.' },
+        columns: {
+          type: 'array', description: `1 to ${DESIGN_MAX_COLUMNS} columns. The first one is the title of each row.`,
+          items: {
+            type: 'object', required: ['name', 'type'],
+            properties: {
+              name: { type: 'string' },
+              type: { type: 'string', enum: [...DESIGN_COLUMN_TYPES], description: 'select = one option, multiselect = several. link = rows of another table. autonumber, created and updated are filled in by the app.' },
+              options: { type: 'array', items: { type: 'string' }, description: 'For select and multiselect.' },
+              links_to: { type: 'string', description: 'For link: path of the table it links to.' },
+              multiple: { type: 'boolean', description: 'For link: may hold several rows.' },
+            },
+          },
+        },
+        views: {
+          type: 'array', description: 'Optional; without it the table gets one table view. For a questionnaire give a table view, where the answers are read, and a form view.',
+          items: {
+            type: 'object', required: ['type'],
+            properties: {
+              name: { type: 'string', description: 'Optional.' },
+              type: { type: 'string', enum: [...DESIGN_VIEW_TYPES] },
+              group_by: { type: 'string', description: 'table, board (a select column), chart (required there): column to group by.' },
+              date_column: { type: 'string', description: 'calendar, gantt: the date column (gantt: the start).' },
+              end_column: { type: 'string', description: 'gantt: the end date column.' },
+              chart: { type: 'string', enum: ['bar', 'line', 'donut'], description: 'chart: the kind; default bar.' },
+              sum: { type: 'string', description: 'chart: number column to add up; without it rows are counted.' },
+              filters: { type: 'array', items: { type: 'object', required: ['column', 'op'], properties: { column: { type: 'string' }, op: { type: 'string' }, value: {} } }, description: 'Same conditions as in amadeus_query_table. Not for form.' },
+              match: { type: 'string', enum: ['and', 'or'] },
+              sort: { type: 'array', items: { type: 'object', required: ['column'], properties: { column: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } } } },
+              hidden: { type: 'array', items: { type: 'string' }, description: 'Columns this view does not show. Not for form.' },
+              form: {
+                type: 'object', description: 'form: the questionnaire.',
+                properties: {
+                  title: { type: 'string', description: 'Optional; without it the view name.' },
+                  intro: { type: 'string', description: 'Optional text under the title.' },
+                  submit_text: { type: 'string', description: 'Optional label of the submit button.' },
+                  questions: {
+                    type: 'array', description: 'In order. Without it, every column a person can fill in is a question.',
+                    items: {
+                      type: 'object', required: ['column'],
+                      properties: {
+                        column: { type: 'string', description: 'The column the answer goes to.' },
+                        label: { type: 'string', description: 'Optional wording of the question; without it the column name.' },
+                        required: { type: 'boolean' },
+                        show_if: { type: 'object', required: ['column', 'any_of'], properties: { column: { type: 'string' }, any_of: { type: 'array', items: { type: 'string' } } }, description: 'Only ask when an earlier select or multiselect question has one of these options.' },
+                        ask_more: { type: 'array', items: { type: 'object', required: ['option', 'column'], properties: { option: { type: 'string' }, column: { type: 'string' } } }, description: 'A blank to fill in when this option is picked, e.g. for "Other". column names the text column for it; it is made for you when it is not in columns.' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      ['name', 'columns'], WRITE_CAPS, createTable),
+    tool(TABLE_SETUP_TOOL, SETUP_DESCRIPTION, SETUP_HINT, { table: TABLE, ...SETUP_PROPERTIES }, ['table', 'changes'], WRITE_CAPS, changeSetup),
     tool('amadeus_add_rows',
       `Add rows to one of the user's tables. Pass all rows in one call (up to ${TABLE_CALL_MAX_ROWS}). If any value is wrong, nothing is written. ${VALUES}`,
       "Add rows to one of the user's tables.",

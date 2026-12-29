@@ -22,7 +22,7 @@ import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
-import { getDbType, messageTimeOrder, query } from '../core/db.js';
+import { getDbType, messageTimeOrder, query, sqliteLikely } from '../core/db.js';
 import { dbTimeMs, liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
@@ -850,7 +850,7 @@ export async function findMainLoopUsage(
 function lastMainLoopUsage(sessionId: string): Promise<any> {
   return findMainLoopUsage(async (cursor) => query<any[]>(
     `SELECT e.id, e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id
-     WHERE r.session_id = ? AND e.type = 'usage'${cursor === null ? '' : ' AND e.id < ?'}
+     WHERE r.session_id = ? AND ${sqliteLikely("e.type = 'usage'")}${cursor === null ? '' : ' AND e.id < ?'}
      ORDER BY e.id DESC LIMIT 20`,
     cursor === null ? [sessionId] : [sessionId, cursor],
   ));
@@ -1410,14 +1410,14 @@ router.post('/agent/sessions/:id/checkpoints/restore', authMiddleware, async (re
 // 改多维表的撤销(services/tableStore.ts):一张改动卡 = 一条回复对一张表的若干次改动。记录只在做改动的那台设备上,
 // 别的设备问到的是 known:false,卡上不给撤销。
 const tableChangeIds = (v: unknown): string[] | null =>
-  Array.isArray(v) && v.length > 0 && v.length <= 100 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x)) ? v as string[] : null;
+  Array.isArray(v) && v.length > 0 && v.length <= 200 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x)) ? v as string[] : null;
 
 router.get('/agent/sessions/:id/table-changes', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const s = await getOwnSession(req.params.id, req.user!.userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
     const ids = tableChangeIds(String(req.query.ids ?? '').split(',').filter(Boolean));
-    if (!ids) return res.status(400).json({ detail: 'ids must be 1-100 change ids' });
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-200 change ids' });
     res.json(await changesStatus(req.params.id, ids));
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'read table changes failed' });
@@ -1429,7 +1429,7 @@ router.post('/agent/sessions/:id/table-changes/undo', authMiddleware, async (req
     const s = await getOwnSession(req.params.id, req.user!.userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
     const ids = tableChangeIds(req.body?.ids);
-    if (!ids) return res.status(400).json({ detail: 'ids must be 1-100 change ids' });
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-200 change ids' });
     // 不等这一轮跑完:按格比对 + 写锁,和还在改这张表的 Agent 不会互相盖掉。
     res.json(await undoChanges(req.params.id, ids, libraryOpener(deps().brain.amadeus)));
   } catch (e: any) {

@@ -18,6 +18,11 @@ export const hostTransaction = (): (<T>(fn: (q: TxQuery) => Promise<T>) => Promi
 export const getDbType = (): string => deps().host.getDbType();
 export const getNowSql = (): string => deps().host.getNowSql();
 
+/** Within one session, prefer its runs over all runs for an account or all events of a given type.
+ * SQLite's likely() hints at selectivity without changing the filter. Pass only static SQL. */
+export const sqliteLikely = (predicate: string): string =>
+  getDbType() === 'sqlite' ? `likely(${predicate})` : predicate;
+
 /** chat_messages 按时间排的 ORDER BY 片段。timestamp 只到毫秒,同一毫秒落两行并不少见(中止时的半截回答 + 打断标记:
  *  本机文件库实测 20 次中止 11 次同毫秒);只按 timestamp 排时并列的先后没有保证 —— 现在的表结构(只有 session_id 索引)下
  *  SQLite 实测把同毫秒里最早落库的那条排在 DESC 的最前面,换个索引 / 查询计划又会变。

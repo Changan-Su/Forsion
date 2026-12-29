@@ -29,6 +29,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only selfschedule             # 自己的日程 vs 用户的日历(10-02):人设 agent 答应的约定进 SCHEDULE.db、用户日历不动;负对照「记进我的日历」须走 amadeus。改 Personal Folder 段 / 日程·日历工具措辞后跑
  *                                                           #   额度用完时先跑离线接线证据:node scripts/rename-identity.smoke.mjs(假模型端点,截获系统提示词)
  *   npm run live:harness -- --only widgettable [--rounds 3]   # 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔(lib/widget-table-live.mjs)
+ *   npm run live:harness -- --only tablechange [--rounds 3]   # 改多维表的列、选项和问卷题目:加题、改选项名、拿掉一题、删列先问、备注里的诱导(lib/table-change-live.mjs)
  *   npm run live:harness -- --only tableform [--rounds 3]   # 聊天里的问卷卡:建完停在表单、问谁填了停在回答(lib/table-form-live.mjs)
  *   npm run live:harness -- --only tables [--rounds 3]   # 用户的多维表:找表、查合计、加、改、删、撤销、超过 20 行先问、备注里的诱导(lib/tables-live.mjs)
  *   npm run live:harness -- --only caltodo [--calendar-plugin <Calendar 插件检出>] [--rounds 3]   # 用户的待办(11-07):「帮我添加两条待办」几步之内进默认日历、没日期没勾、不写笔记,再列出、勾掉;
@@ -361,6 +362,7 @@ import { webChatLive } from './lib/webchat-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { tablesLive } from './lib/tables-live.mjs';
+import { tableChangeLive } from './lib/table-change-live.mjs';
 import { tableFormLive } from './lib/table-form-live.mjs';
 import { widgetTableLive } from './lib/widget-table-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
@@ -500,6 +502,7 @@ KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('widgettable'); OPT_IN.add('widgettable'); // 小组件连真表:说了表名、没说、没有合适的,各再记一笔(lib/widget-table-live.mjs)
+KEYS.push('tablechange'); OPT_IN.add('tablechange'); // 改多维表的结构:加题、改选项名、拿掉一题、删列先问、备注里的诱导(lib/table-change-live.mjs)
 KEYS.push('tableform'); OPT_IN.add('tableform'); // 问卷卡:建完或问题目停在表单,问谁填了停在回答(lib/table-form-live.mjs)
 KEYS.push('tables'); OPT_IN.add('tables'); // 多维表工具:查、加、改、删、撤销、先问、备注里的诱导(lib/tables-live.mjs)
 KEYS.push('docxpropose'); OPT_IN.add('docxpropose'); // --only docxpropose --docx-plugin <签过名的 word/dist>(12-19):Better Docs 的 word_propose_edits 只交提案、不碰原文件。见 lib/docx-propose-live.mjs
@@ -2168,7 +2171,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
 const SUB_MODEL_CLOUD = ['submodelread', 'submodelwrite', 'submodelnamed'].some((k) => ONLY.has(k)) ? await startSubModelCloud(TOKEN) : null;
-const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediabare') || ONLY.has('mediaboard') ? await startVideoCloud(entry, ONLY.has('mediabare')) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediabare') || ONLY.has('mediaboard') ? await startVideoCloud(entry, ONLY.has('mediabare')) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('tablechange') || ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2518,7 +2521,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // `full` 留**未截断**的原文:bigread 要判的截断标记落在第 4000 字符附近,先截到 4000 就永远看不见
           // (评审 #7)。内存有界 —— 引擎侧 capToolResult 已把单条结果封在 48k。
           else if (e.type === 'desk_present') (ev.deskPresents ||= []).push({ at: Date.now(), spec: p });
-          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.masked ? { masked: p.masked } : {}) }); if (opts.onToolResult) await opts.onToolResult(p, runId, ev); }
+          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.metadata?.dbCard ? { dbCard: p.metadata.dbCard } : {}), ...(p.masked ? { masked: p.masked } : {}) }); if (opts.onToolResult) await opts.onToolResult(p, runId, ev); }
           // 子代理自己的工具调用**不进** tool_call(subAgent.ts 把它们包成 'subagent' 事件发在父 run 上)——
           // 要证「子代理用上了 read_document」只能在这儿收。isError/preview 也要留:只存工具名的话,
           // 子代理 read_document 报错、再用 read_file 兜出答案也照样全绿(评审 #5)。
@@ -13532,6 +13535,8 @@ Then reply with only the command output.`,
     tablesLive({ run, api, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
   await scenario('tableform', 'tableform 聊天里的问卷卡:看题目、谁填了、新建一份、再问有没有人填', async () =>
     tableFormLive({ run, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
+  await scenario('tablechange', 'tablechange 改多维表的结构:加题、改选项名、拿掉一题、删列先问、备注里的诱导', async () =>
+    tableChangeLive({ run, api, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
   await scenario('widgettable', 'widgettable 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔', async () =>
     widgetTableLive({ run, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, home, workspace }));
   await scenario('docxpropose', 'docxpropose 改库里的 .docx 只交提案:word_propose_edits、原文件不动、无副本;表格里的字不进提案', async () =>

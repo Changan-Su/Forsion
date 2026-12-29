@@ -118,10 +118,10 @@
 .wl-source select:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); }
 /* The gallery already shows a preview in its tile. Give source, mode and
    sizing controls the full inspector height when configuring a task list. */
-.wl-gallery .wl-config:has(.wl-source) { padding: 15px 18px; gap: 6px; }
-.wl-gallery .wl-config:has(.wl-source) > .wl-preview { display: none; }
-.wl-gallery .wl-config:has(.wl-source) > label { margin-top: 4px; }
-.wl-gallery .wl-config:has(.wl-source) .wl-pills button { padding: 5px 8px; }
+.wl-gallery .wl-config[data-settings='tasks'] { padding: 15px 18px; gap: 6px; }
+.wl-gallery .wl-config[data-settings='tasks'] > .wl-preview { display: none; }
+.wl-gallery .wl-config[data-settings='tasks'] > label { margin-top: 4px; }
+.wl-gallery .wl-config[data-settings='tasks'] .wl-pills button { padding: 5px 8px; }
 
 .wl-gallery { container: gallery / size; }
 .wl-window { overflow: auto; }
