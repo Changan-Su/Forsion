@@ -410,10 +410,15 @@ function judgeOff(s) {
 }
 
 function compareBaseline(base, cur) {
-  // 本分支多带的两个字段(extends / blockedReason)只有拓展包上有,主线没有:比之前去掉
+  // B1 compares id, directory, version, blocked state and code presence in list order.
   const strip = (list) => list.map(({ extends: _e, blockedReason: _r, ...rest }) => rest)
-  check('B1 关着:插件列表(id / 目录 / 版本 / 挡没挡 / 有没有代码)和基线逐项相同', JSON.stringify(strip(base.list)) === JSON.stringify(strip(cur.list)),
-    JSON.stringify({ base: strip(base.list), cur: strip(cur.list) }).slice(0, 600))
+  const baseline = strip(base.list), current = strip(cur.list)
+  // The log truncates details at 300 characters. Show the first difference, not the common prefix.
+  let index = 0
+  while (index < baseline.length && JSON.stringify(baseline[index]) === JSON.stringify(current[index])) index++
+  const same = index === baseline.length && index === current.length
+  check('B1 关着:插件列表(id / 目录 / 版本 / 挡没挡 / 有没有代码)和基线逐项相同', same,
+    same ? `${index} plugins` : JSON.stringify({ index, base: baseline[index] ?? null, cur: current[index] ?? null }))
   check('B2 关着:设置页插件卡(id / 挡没挡 / 开关 / 文字)和基线逐项相同', JSON.stringify(base.cards) === JSON.stringify(cur.cards),
     JSON.stringify({ base: base.cards, cur: cur.cards }).slice(0, 600))
   check('B3 关着:主窗口各插件 setup 次数、菜单 / 写文件结果和基线相同',
