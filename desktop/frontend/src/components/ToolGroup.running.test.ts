@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolEvent } from '../types'
 import { ToolGroup } from './ToolGroup'
 
@@ -33,6 +33,15 @@ describe('ToolGroup running visuals', () => {
   }
   // 过程行换态时旧行留着放 100ms 退场(RollLine);happy-dom 不放动画,这里替它把退场放完
   const endRolls = () => act(async () => { host.querySelectorAll('.tool-roll-item.is-out').forEach((el) => el.dispatchEvent(new Event('animationend', { bubbles: true }))) })
+
+  it('reuses the completed command description when checking plugin ownership', async () => {
+    const command = { ...pendingCommand, done: true, arguments: JSON.stringify({ command: 'echo ownership-check' }) }
+    const parse = vi.spyOn(JSON, 'parse')
+    try {
+      await act(async () => root.render(React.createElement(ToolGroup, { events: [command], running: false })))
+      expect(parse.mock.calls.filter(([text]) => text === command.arguments)).toHaveLength(1)
+    } finally { parse.mockRestore() }
+  })
 
   it('removes every running shimmer and busy state when the parent run is stopped', async () => {
     await render(true)

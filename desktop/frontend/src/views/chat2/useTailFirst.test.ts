@@ -21,7 +21,7 @@ describe('useTailFirst', () => {
     })
     return null
   }
-  const render = (items: number[], sessionId: string, enabled: boolean) => act(async () => root.render(createElement(Probe, { items, sessionId, enabled, deferFirstBatch: true })))
+  const render = (items: number[], sessionId: string, enabled: boolean, deferFirstBatch = true) => act(async () => root.render(createElement(Probe, { items, sessionId, enabled, deferFirstBatch })))
   const idle = () => act(async () => { vi.advanceTimersByTime(40) })
 
   beforeEach(() => {
@@ -70,6 +70,20 @@ describe('useTailFirst', () => {
     await render([], 'a', true)
     await render(msgs(60), 'a', true)
     expect(seen).toHaveLength(TAIL_FIRST)
+  })
+
+  it.each([true, false])('回到长会话时重新分批，首次让路 %s', async (defer) => {
+    const long = msgs(TAIL_FIRST * 2)
+    await render(long, 'a', true, defer)
+    for (const n of [8, 60]) {
+      await idle()
+      expect(seen).toEqual(long)
+      await render(msgs(n), 'b', true, defer)
+      commits.length = 0
+      await render(long, 'a', true, defer)
+      expect(commits[0]).toEqual(defer ? [] : long.slice(-TAIL_FIRST))
+      expect(seen).toEqual(long.slice(-TAIL_FIRST))
+    }
   })
 
   it('同步打开长会话时让路给导航提交，下一次提交才挂新会话首批', async () => {

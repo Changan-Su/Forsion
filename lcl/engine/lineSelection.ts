@@ -124,6 +124,7 @@ class Entry {
   private frame = 0
   private disposed = false
   private blurred = false
+  private trackGeometry = true
   private observers: Array<{ disconnect: () => void }> = []
   private removers: Array<() => void> = []
   constructor(readonly root: HTMLElement) {
@@ -131,9 +132,12 @@ class Entry {
     const listen = (target: EventTarget, name: string, fn: EventListener, capture = false): void => {
       target.addEventListener(name, fn, capture); this.removers.push(() => target.removeEventListener(name, fn, capture))
     }
+    // Even isCollapsed can force layout. After an empty selection, wait for
+    // selectionchange or an explicit refresh before measuring on scroll again.
+    const moved = (): void => { if (this.trackGeometry) this.refresh() }
     listen(doc, 'selectionchange', this.refresh)
-    listen(doc, 'scroll', this.refresh, true)
-    listen(win, 'resize', this.refresh)
+    listen(doc, 'scroll', moved, true)
+    listen(win, 'resize', moved)
     listen(win.matchMedia('(pointer: coarse)'), 'change', this.refresh)
     if (doc.fonts) listen(doc.fonts, 'loadingdone', this.refresh)
     listen(win, 'blur', () => { this.blurred = true; this.clear() })
@@ -141,9 +145,9 @@ class Entry {
     listen(root, 'selbar:viewport-moved', this.refresh)
     listen(root, 'compositionstart', this.refresh)
     listen(root, 'compositionend', this.refresh)
-    const ro = new ResizeObserver(this.refresh); ro.observe(root); this.observers.push(ro)
-    const mo = new MutationObserver(this.refresh); mo.observe(root, { childList: true, characterData: true, subtree: true }); this.observers.push(mo)
-    const appearance = new MutationObserver(this.refresh)
+    const ro = new ResizeObserver(moved); ro.observe(root); this.observers.push(ro)
+    const mo = new MutationObserver(moved); mo.observe(root, { childList: true, characterData: true, subtree: true }); this.observers.push(mo)
+    const appearance = new MutationObserver(moved)
     for (let el: HTMLElement | null = root; el; el = el.parentElement) appearance.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'data-mode', 'data-skin', 'data-bg'] })
     this.observers.push(appearance)
   }
@@ -154,10 +158,13 @@ class Entry {
   private clear(): void { this.root.removeAttribute('data-line-selection'); this.root.removeAttribute('data-line-selection-retained'); this.layer?.remove(); this.layer = null }
   private paint(): void {
     const root = this.root, doc = root.ownerDocument, win = doc.defaultView!
+    this.trackGeometry = true
     if (!root.isConnected || this.blurred || win.matchMedia('(pointer: coarse)').matches || Array.from(this.options).some((o) => o.suspended?.())) { this.clear(); return }
     const selection = doc.getSelection()
     let retainedPaint = false
     let range: Range | null = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null
+    // An offscreen range or an editor's retained selection can reappear without a selectionchange.
+    this.trackGeometry = !!range || Array.from(this.options).some(o => o.retained)
     if (range && (!root.contains(range.commonAncestorContainer) || Array.from(entries.keys()).some((other) => other !== root && root.contains(other) && other.contains(range!.commonAncestorContainer)))) range = null
     if (!range) for (const o of this.options) {
       try { const retained = o.retained?.(); if (retained && !retained.collapsed) { range = retained; retainedPaint = true; break } } catch { /* stale editor target: native fallback */ }

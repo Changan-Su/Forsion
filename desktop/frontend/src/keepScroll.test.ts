@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { keepScroll } from '@lcl/engine/keepScroll'
 
 /** happy-dom 没有布局:scrollHeight / clientHeight 恒 0,这里给个尺寸;scrollTop 本身是可读写的。 */
@@ -73,6 +73,45 @@ describe('keepScroll', () => {
     await new Promise((r) => requestAnimationFrame(() => r(null)))
     expect(el.scrollTop).toBe(700)
     keeper.dispose()
+  })
+
+  it.each([true, false])('换会话后跳过旧消息，重新挂载的面板仍记得位置 (WeakRef=%s)', (weak) => {
+    const root = document.body.appendChild(document.createElement('div'))
+    const gone = scroller(root), kept = scroller(root)
+    const expired = vi.fn(() => undefined)
+    // happy-dom 自身也用 WeakRef，只在创建 keeper 时切换环境。
+    const keeper = (() => {
+      try {
+        vi.stubGlobal('WeakRef', weak ? class {
+          constructor(private readonly target: Element) {}
+          deref() { return this.target === gone && !gone.isConnected ? expired() : this.target }
+        } : undefined)
+        return keepScroll(root)
+      } finally { vi.unstubAllGlobals() }
+    })()
+    const scan = vi.spyOn(root, 'querySelectorAll')
+    try {
+      scrollTo(gone, 300)
+      scrollTo(kept, 700)
+      gone.remove()
+      gone.scrollTop = 0
+      expect(scan).not.toHaveBeenCalled()
+      for (const top of [700, 120]) {
+        if (kept.scrollTop !== top) scrollTo(kept, top)
+        root.remove()
+        kept.scrollTop = 0
+        document.body.appendChild(root)
+        keeper.restore()
+        expect([gone.scrollTop, kept.scrollTop]).toEqual([0, top])
+      }
+      expect(expired).toHaveBeenCalledTimes(weak ? 1 : 0)
+      if (weak) expect(scan).not.toHaveBeenCalled()
+      else expect(scan).toHaveBeenCalledWith('*')
+    } finally {
+      scan.mockRestore()
+      keeper.dispose()
+      root.remove()
+    }
   })
 
   it('已经不在面板里的容器不再碰;dispose 之后不再记', () => {

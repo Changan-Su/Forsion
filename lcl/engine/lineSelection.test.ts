@@ -1,7 +1,47 @@
-import { describe, it, expect } from 'vitest'
-import { selectionLineRects, type SelectionFragment } from './lineSelection'
+// @vitest-environment happy-dom
+import { describe, it, expect, vi } from 'vitest'
+import { mountLineSelection, selectionLineRects, type SelectionFragment } from './lineSelection'
 
 const clip = { left: 0, top: 0, right: 1000, bottom: 1000 }
+
+it('skips empty-selection layout reads, but still refreshes a selection without a visible layer', () => {
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  const surface = document.body.appendChild(document.createElement('article'))
+  const read = vi.spyOn(document, 'getSelection')
+  const handle = mountLineSelection(surface)
+  const scroll = () => { document.dispatchEvent(new Event('scroll')); vi.advanceTimersToNextFrame() }
+  try {
+    vi.advanceTimersToNextFrame()
+    read.mockClear()
+    scroll()
+    expect(read).not.toHaveBeenCalled()
+    surface.textContent = 'selected'
+    const range = document.createRange()
+    range.selectNodeContents(surface)
+    const selection = document.getSelection()!
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+    vi.advanceTimersToNextFrame()
+    read.mockClear()
+    scroll()
+    expect(read).toHaveBeenCalledOnce()
+    selection.removeAllRanges()
+    const retained = vi.fn(() => null)
+    const editor = mountLineSelection(surface, { retained })
+    try {
+      vi.advanceTimersToNextFrame()
+      retained.mockClear()
+      scroll()
+      expect(retained).toHaveBeenCalledOnce()
+    } finally { editor.dispose() }
+  } finally {
+    handle.dispose()
+    surface.remove()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
+})
+
 const f = (left: number, top: number, right: number, bottom: number, extra: Partial<SelectionFragment> = {}): SelectionFragment => ({ left, top, right, bottom, group: 'paragraph', lineHeight: 30, clip, ...extra })
 describe('continuous selection line geometry', () => {
   it('fractions and superscripts join the text baseline, with one height and no internal holes', () => {

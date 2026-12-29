@@ -5,7 +5,7 @@ export { copyOfView, viewCopyable } from './viewCopy'
  * 从 panel props 造 Leaf 再调 def.factory)。onReady 恢复上次布局,否则调 buildDefault;
  * 布局变更持久化。主题叠 dockview-theme-light|dark + .dockview-theme-lcl(--dv-* → LCL token)。
  */
-import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   DockviewReact,
   type DockviewApi,
@@ -29,6 +29,7 @@ import { allViews, getView, subscribeViews } from './viewRegistry'
 import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, setPanelTitle, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
+import { isPinned } from './pinnedViews'
 import type { SheetMenuItem } from './nativeSheetMenu'
 import { MenuSurface } from './objectMenu'
 import { useEdgeAccessory } from './edgeAccessory'
@@ -192,29 +193,23 @@ function makeFrameHost(cache: Map<string, React.FC<IDockviewPanelProps>>): React
   }
 }
 
-/** Surface tab = 图标 + 名称;Obsidian 层级,平整无圆角。无内联 × 关闭钮 —— 关闭走右键菜单(更干净)。
- *  侧栏(left/right)tab 仅图标(名入 tooltip,免文字 tab 溢出,贴合 Obsidian);主区 tab 图标 + 名称。 */
-const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
-  // 自定义 tab 直接读可变的 api.title,React 不会因其变化重渲 → 须订阅标题变更手动触发。
-  // 否则视图挂载后 effect 里的 setTitle(会话/笔记名等)刷不到 tab:引擎无 onDidTitleChange 监听,
-  // onDidActivePanelChange 只在切换活动 tab 时才 refreshTabs(就地 navigateLeaf 后当前 tab 未变 → 标题停在视图名)。
-  const [, bumpTitle] = useState(0)
-  useEffect(() => {
-    const d = api.onDidTitleChange(() => bumpTitle((n) => n + 1))
-    // ⚠️订阅**之前**可能已经有人 setTitle 过:内容视图在自己的 mount effect 里改标题(空面板占位按所在区
-    // 改称呼、编辑器认领笔记名…),而两个 portal(tab / 内容)的 effect 谁先跑没有保证。内容先跑时这次
-    // onDidTitleChange 没人听见,tab 就永远停在首帧那个旧标题(实测:panel.title 已是新的,DOM 还是旧的)。
-    // 订阅完补一次重渲即可把当前 api.title 读进来 —— 多一次挂载期渲染,换掉一整类「标题不刷新」。
-    bumpTitle((n) => n + 1)
-    return () => d.dispose()
+/** 侧栏标签只显示图标，名称放在提示里。主区标签同时显示图标和名称。 */
+const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params, tabLocation }) => {
+  // 标题可能在标签订阅前由内容视图改写，订阅后需核对快照。
+  const subscribeTitle = useCallback((notify: () => void) => {
+    const sub = api.onDidTitleChange(notify)
+    return () => sub.dispose()
   }, [api])
-  const type = ((params as { __type?: string } | undefined)?.__type) || (api as { component?: string }).component || ''
+  const title = useSyncExternalStore(subscribeTitle, () => api.title)
+  const type = tabTypeOf({ params, api })
   const def = getView(type)
   const Icon = type === '__extend' ? AppWindow : def?.icon
   const TabIcon = def?.TabIcon // 有就压过静态 icon(如笔记 tab 显示用户设的 emoji);回退归它自己
-  // 固定 View(区内最后一个)同样不可关:× 与右键菜单(关闭 / 移到新窗口)一并消失。订阅 store:多开一个同类标签后它又能关了。
-  const closable = useWorkspace((s) => !s.isPinnedLeaf(api.id)) && def?.closable !== false
   const loc = (params as { __loc?: string } | undefined)?.__loc
+  // Dockview 按 id 查找会遍历所有面板。溢出菜单不跟随参数更新，始终查实时面板。
+  const closable = useWorkspace((s) => def?.closable !== false && (
+    (tabLocation === 'header' && !isPinned(s.pinned, loc ?? 'main', type)) || !s.isPinnedLeaf(api.id)
+  ))
   const iconOnly = loc === 'left' || loc === 'right'
   const [menu, setMenu] = useState<{ x: number; y: number; closeAll: string[]; others: string[]; right: string[]; copy: Record<string, unknown> | null; extra: TabMenuItem[] } | null>(null)
   const { t } = useEngineI18n()
@@ -273,7 +268,7 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
       ref={tabRef}
       tabIndex={-1}
       className={`wb-tab${iconOnly ? ' wb-tab--icon' : ''}${loc === 'left' ? ' wb-tab--left' : ''}${type === 'sidebar-empty' || type === 'home' ? ' wb-tab--empty' : ''}`}
-      title={api.title}
+      title={title}
       data-view-type={type} // 台架按类型认标签(标题会被视图自己改成会话名 / 笔记名)
       data-transient={type === '__extend' ? 'true' : undefined}
       draggable={type !== '__extend'}
@@ -282,7 +277,7 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
       {TabIcon
         ? <TabIcon params={(params ?? {}) as Record<string, unknown>} size={iconOnly ? 15 : 13} />
         : Icon && <Icon size={iconOnly ? 15 : 13} className="wb-tab-ic" />}
-      {!iconOnly && <span className="wb-tab-name">{api.title}</span>}
+      {!iconOnly && <span className="wb-tab-name">{title}</span>}
       {/* 命名(主区)tab 加浏览器式 × 关闭钮;图标(侧栏)tab 仍走右键关闭。
        *  mousedown 阻断冒泡,避免被 Dockview 当成 tab 激活/拖拽起点。 */}
       {!iconOnly && closable && (
@@ -648,6 +643,8 @@ export const WorkspaceHost: React.FC<{
           .sort((a, b) => b.rect.left - a.rect.left)
         const side = top[0]?.el, main = top[1]?.el
         const nativeCaption = document.documentElement.hasAttribute('data-tab-titlebar')
+        // 只有系统按钮或宿主附件占位时，标签头的第二行样式才生效。
+        const canStack = nativeCaption || !!edge.querySelector(':scope > .dv-edge-accessory')
         // Measure the unchanged group boundaries, never the extended header.
         let borrow = 0
         let compact = false
@@ -684,7 +681,7 @@ export const WorkspaceHost: React.FC<{
             }
           }
         }
-        headers.forEach((el) => {
+        for (const el of headers) {
           const extend = borrow && el === side ? borrow : 0
           const reserve = borrow && el === main ? borrow + 10 : 0
           el.classList.toggle('dv-edge-extended', !!extend)
@@ -698,45 +695,55 @@ export const WorkspaceHost: React.FC<{
             watchedActions.add(actions)
             mo.observe(actions, { childList: true })
           }
+        }
+        // 先应用相邻组之间的借位，再一起量标签头，避免逐个写入留白后强制布局。
+        const placements = headers.map(el => {
           const r = el.getBoundingClientRect()
           const under = r.width > 0 && r.top < er.bottom && r.bottom > er.top && r.right > er.left && r.left < er.right
+          const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
+            && r.right > leftRect.left && r.left < leftRect.right
+          // 26px 开关与首个 28px 侧栏标签留 3px，加上标签自己的 2px 内缩，图标中心距同为 32px。
+          const leftInset = underLeft ? `${(leftRect.right - r.left) / zoomOf(el) + 3}px` : ''
+          // 首次加 dv-under-edge 会改内边距，需要等类名生效后再量宽度。
+          const width = under && el.classList.contains('dv-under-edge') ? el.offsetWidth : undefined
+          return { el, r, under, width, leftInset }
+        })
+        for (const { el, r, under, width, leftInset } of placements) {
           el.classList.toggle('dv-under-edge', under)
           // 浮钮组左边剩下的宽度放不下这条标签头的内容(Windows 上浮钮组还带着系统按钮的让位,窄右栏只剩几十 px)
           // → 让标签落到第二行。留在一行时只让出被压住的尾部，两条标签头都有可能被同一个浮钮组压住。
           const wasStacked = el.classList.contains('dv-edge-stacked')
           let stacked = false
-          const previousInset = el.style.getPropertyValue('--dv-edge-actions-w')
+          const previousInset = el.style.getPropertyValue('--dv-header-edge-inset')
           if (under) {
-            const width = el.offsetWidth
-            const zoom = width > 0 ? r.width / width : 1
+            const extend = borrow && el === side
+            const measuredWidth = width ?? el.offsetWidth
+            const zoom = measuredWidth > 0 ? r.width / measuredWidth : 1
             // The compact menu has its own padding. Keep its hit target clear of the resize sash.
             const gap = el === side && el.querySelector('.wb-tab--icon') ? (compact ? 8 : 20) : 4
             const dropdown = el.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
             // A transient overflow button must not keep the fully extended strip clipped.
             const overflowCredit = nativeCaption && extend && !compact ? dropdown?.offsetWidth ?? 0 : 0
             const rightInset = `${(r.right - er.left) / zoom + gap - overflowCredit}px`
-            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
-            const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
-              + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
-            const available = (er.left - r.left) / zoom
-            stacked = !extend && available < need + gap + 4
-            if (!stacked && !extend) {
+            if (previousInset !== rightInset) el.style.setProperty('--dv-header-edge-inset', rightInset)
+            if (canStack && !extend) {
+              const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
+                + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
+              const available = (er.left - r.left) / zoom
               const forcedAt = Number(el.dataset.edgeForcedAt)
-              const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
-              const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
               // 一张标签都露不出来才强制换行。下拉随后消失时保留换行，直至多出 40px，避免两行来回跳。
-              if (Number.isFinite(forcedAt) && available < forcedAt + 40) stacked = true
-              else if (!wasStacked && dropdown && tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
-                stacked = true
-                el.dataset.edgeForcedAt = String(available)
+              stacked = available < need + gap + 4 || (Number.isFinite(forcedAt) && available < forcedAt + 40)
+              if (!stacked && !wasStacked && dropdown) {
+                const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
+                const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
+                if (tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
+                  stacked = true
+                  el.dataset.edgeForcedAt = String(available)
+                }
               }
             }
-          } else if (previousInset) el.style.removeProperty('--dv-edge-actions-w')
+          } else if (previousInset) el.style.removeProperty('--dv-header-edge-inset')
           if (!stacked) delete el.dataset.edgeForcedAt
-          const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
-            && r.right > leftRect.left && r.left < leftRect.right
-          // 26px 开关与首个 28px 侧栏标签留 3px，加上标签自己的 2px 内缩，图标中心距同为 32px。
-          const leftInset = underLeft ? `${(leftRect.right - r.left) / zoomOf(el) + 3}px` : ''
           if (el.style.getPropertyValue('--dv-left-edge-inset') !== leftInset) {
             if (leftInset) el.style.setProperty('--dv-left-edge-inset', leftInset)
             else el.style.removeProperty('--dv-left-edge-inset')
@@ -749,7 +756,7 @@ export const WorkspaceHost: React.FC<{
           // 不按「左栏开没开」猜:没有左栏组的 Space(主页)主区标签头就在最左,而 leftVisible 照样是 true。
           // 70×28 = 交通灯占的原生区域,不随界面缩放;getBoundingClientRect 也是缩放后的读数,两边同一把尺。
           el.classList.toggle('dv-under-lights', r.width > 0 && r.left < 70 && r.top < 28)
-        })
+        }
         // CSS can change a header's height without resizing the Dockview grid.
         // Move the stable content layer before it paints over the second row.
         if (stackingChanged) coordinatorRef.current?.updateOverlays()
@@ -762,6 +769,7 @@ export const WorkspaceHost: React.FC<{
     mark()
     ro.observe(host)
     ro.observe(edge)
+    mo.observe(edge, { childList: true })
     if (leftEdge) ro.observe(leftEdge)
     viewport?.addEventListener('scroll', mark, { passive: true })
     const off = useWorkspace.subscribe(mark) // 组增删 / 侧栏开合 / 标签变化
@@ -783,6 +791,8 @@ export const WorkspaceHost: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version])
   const suffixActions = useMemo(() => makeSuffixActions(), [])
+  // Dockview compares themes by reference and lays out the entire grid on a change.
+  const theme = useMemo(() => lclTheme(dark, soft), [dark, soft])
 
   // 受控拖放全局监听(捕获阶段,仅当 draggingId 存在 = 是我们发起的视图拖拽,故不干扰聊天框的文件拖入):
   //  dragover → computeDropTarget 算落点 + 画提示 + preventDefault 放行;drop → 同一结果 dropView 程序化落子;dragend → 收尾。
@@ -965,7 +975,7 @@ export const WorkspaceHost: React.FC<{
           disableAutoResizing
           defaultRenderer="always"
           className={`wb-dockview${soft ? ' wb-soft' : ''}`}
-          theme={lclTheme(dark, soft)}
+          theme={theme}
           defaultTabComponent={WbTab}
           prefixHeaderActionsComponent={PrefixActions}
           rightHeaderActionsComponent={suffixActions}

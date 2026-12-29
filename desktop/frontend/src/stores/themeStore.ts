@@ -6,6 +6,7 @@
  * 磁盘主题(~/.tangu/themes)经 initThemes/reloadThemes 异步合并进 registry,themesVersion 触发 UI 重渲染。
  */
 import { create } from 'zustand'
+import { shallow } from 'zustand/vanilla/shallow'
 import { track } from '../achievements/store'
 import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../theme/loader'
 import {
@@ -464,26 +465,34 @@ try { document.documentElement.dataset.ambient = useTheme.getState().ambient ? '
 
 export const useVisualTheme = create<ThemeState>(() => useTheme.getState())
 
-function refreshVisualTheme(): void {
+function refreshVisualTheme(previousSpace?: string): void {
   const global = useTheme.getState()
   const kind = typeof location === 'undefined' ? '' : new URLSearchParams(location.search).get('window')
   // Settings / independent View windows have no Space; they retain global appearance.
   const spaceId = !kind || kind === 'mini' ? useSpaceStore.getState().activeSpaceId : ''
   const local = useSpaceAppearance.getState().byId[spaceId]
   const effective = resolveSpaceAppearance(global, local)
+  const visual = { ...global, ...effective }
   if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    // 同一套外观跨 Space 只换设置归属。首帧、主题重载和系统变化仍完整应用。
+    if (previousSpace !== undefined && root.dataset.spaceAppearance === previousSpace && shallow(visual, useVisualTheme.getState())) {
+      root.dataset.spaceAppearance = spaceId
+      return
+    }
     applyTheme(effective.lang, effective.skin, effective.bg, effective.mode, {
       customColor: effective.seed, customBg: effective.bgSeed, signal: global.signal, persist: false,
     })
-    document.documentElement.dataset.spaceAppearance = spaceId
+    root.dataset.spaceAppearance = spaceId
   }
-  useVisualTheme.setState({ ...global, ...effective })
+  useVisualTheme.setState(visual)
 }
 
-useTheme.subscribe(refreshVisualTheme)
-useSpaceAppearance.subscribe(refreshVisualTheme)
-useSpaceStore.subscribe((next, prev) => { if (next.activeSpaceId !== prev.activeSpaceId) refreshVisualTheme() })
-try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshVisualTheme) } catch { /* old WebKit */ }
+const refresh = () => refreshVisualTheme()
+useTheme.subscribe(refresh)
+useSpaceAppearance.subscribe(refresh)
+useSpaceStore.subscribe((next, prev) => { if (next.activeSpaceId !== prev.activeSpaceId) refreshVisualTheme(prev.activeSpaceId) })
+try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refresh) } catch { /* old WebKit */ }
 
 /** Ribbon shortcut changes a locally selected mode in that Space; inherited modes
  * keep following the global toggle. Agent/global settings still use useTheme. */

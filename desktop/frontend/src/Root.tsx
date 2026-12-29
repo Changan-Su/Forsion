@@ -72,6 +72,12 @@ function MobilePreviewFrame({ children }: { children: ReactNode }) {
   )
 }
 
+// 取色需要随每次切换重选内容区，工作台本身只需跟随实际生效的外观。
+function SpaceAmbient() {
+  useSpaceAmbient()
+  return null
+}
+
 export function Root() {
   useEffect(()=>{
     if (!window.tangu?.platform || !window.tangu.backendStatus) return
@@ -147,11 +153,11 @@ export function Root() {
   }), [])
   const theme = useTheme()
   const visualTheme = useVisualTheme()
-  useSpaceAmbient()
   const a = useApp(useShallow((s) => ({
-    sessions: s.sessions,
-    archivedSessions: s.archivedSessions,
-    activeId: s.activeId,
+    // 只有设置和反馈要显示当前会话。面板关闭时，切会话无需重绘整个工作台。
+    activeSession: s.settingsOpen || s.feedbackOpen
+      ? s.sessions.find(row => row.id === s.activeId) ?? s.archivedSessions.find(row => row.id === s.activeId) ?? null
+      : null,
     settingsOpen: s.settingsOpen,
     settingsTab: s.settingsTab,
     settingsSkillKey: s.settingsSkillKey,
@@ -171,7 +177,6 @@ export function Root() {
     setOnboarding: s.setOnboarding,
     closeFeedback: s.closeFeedback,
   })))
-  const activeSession = a.sessions.find((s) => s.id === a.activeId) || a.archivedSessions.find((s) => s.id === a.activeId) || null
   const pluginFloating = useSyncExternalStore(subscribeWebFloatingPanel, getWebFloatingPanel, getWebFloatingPanel)
 
   // 引导结束 → 主界面入场动画(一次性):onboarding true→false 时给外壳挂 .main-enter,放完即移除。
@@ -223,7 +228,7 @@ export function Root() {
             initialTab={a.settingsTab ?? undefined}
             initialSkillKey={a.settingsSkillKey ?? undefined}
             cfg={a.cfg}
-            activeSession={activeSession}
+            activeSession={a.activeSession}
             themeLang={theme.lang}
             themeSkin={theme.skin}
             themeMode={theme.mode}
@@ -311,7 +316,7 @@ export function Root() {
 
       <AnimatePresence>
         {a.feedbackOpen && <FloatingPanelFrame key="feedback" compact title={a.tr('feedback.title')} onClose={requestFeedbackClose}>
-          <FeedbackModal surface="panel" cfg={a.cfg} activeSession={activeSession} onClose={() => a.closeFeedback()} />
+          <FeedbackModal surface="panel" cfg={a.cfg} activeSession={a.activeSession} onClose={() => a.closeFeedback()} />
         </FloatingPanelFrame>}
       </AnimatePresence>
 
@@ -346,6 +351,7 @@ export function Root() {
           web 只有一个渲染进程,不存在与别的窗口重复;面板自己的操作结果照旧走面板提示条(panelToast)。 */}
       {!a.onboarding && <NotificationHost />}
       {window.tangu?.sandbox && !window.tangu.sandbox.self.stage && <SandboxChrome />}
+      <SpaceAmbient />
     </MobilePreviewFrame>
   )
 }

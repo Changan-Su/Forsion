@@ -110,14 +110,14 @@ function sourceOf(ev: ToolEvent, cwd?: string): TaskSource | null {
 
 /** 一次工具调用写出的文件路径(可能多个:apply_patch 一次改几份)。 */
 function writesOf(ev: ToolEvent, cwd?: string): string[] {
-  if (!counts(ev)) return []
+  const write = WRITE_TOOLS.has(ev.name)
+  if ((!write && ev.name !== 'apply_patch') || !counts(ev)) return []
   const a = argsOf(ev)
   if (!a) return []
-  if (WRITE_TOOLS.has(ev.name)) {
+  if (write) {
     const p = typeof a.path === 'string' ? a.path.trim() : ''
     return p ? [absolutize(p, cwd)] : []
   }
-  if (ev.name !== 'apply_patch') return []
   const patch = typeof a.patch === 'string' ? a.patch : typeof a.input === 'string' ? a.input : ''
   return [...patch.matchAll(PATCH_PATH_RE)].map((m) => absolutize(m[1].trim(), cwd)).filter(Boolean)
 }

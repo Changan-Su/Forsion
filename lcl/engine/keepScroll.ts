@@ -40,23 +40,47 @@ function holdAnchoring(el: Element): void {
 }
 
 export function keepScroll(root: HTMLElement): ScrollKeeper {
-  const seen = new Map<Element, Pos>()
+  // 对话换页会卸载整棵消息树，滚动记录只需跟着仍在用的节点。
+  const Ref = typeof WeakRef === 'function' ? WeakRef : null
+  const refs = new Set<WeakRef<Element>>()
+  let seen = new WeakMap<Element, Pos>()
   const onScroll = (e: Event): void => {
     const el = e.target
     // 面板摘下期间不记:那时读到的位置恒为 0,而视图自己会派发合成的 scroll(PDF 阅读器装载完那一下),记了就把位置抹掉。
     if (!(el instanceof Element) || !root.isConnected) return
+    if (Ref && !seen.has(el)) {
+      if (refs.size >= 64) for (const ref of refs) if (!ref.deref()) refs.delete(ref)
+      refs.add(new Ref(el))
+    }
     const top = el.scrollTop
     seen.set(el, { top, left: el.scrollLeft, end: top > 0 && el.scrollHeight - el.clientHeight - top < 2 })
-    // 一直显示着的面板(侧栏对话)等不到 restore 来清:滚过又被删掉的容器(代码块之类)攒多了就清一遍。
-    if (seen.size > 64) for (const k of seen.keys()) if (!k.isConnected) seen.delete(k)
   }
   root.addEventListener('scroll', onScroll, { capture: true, passive: true })
 
-  /** 写回一批;返回没落位的(内容还没铺好 → 被夹回去了)及它此刻停在哪。已经不在面板里的容器顺手清掉。 */
+  const snapshot = (): Array<[Element, Pos]> => {
+    const targets: Array<[Element, Pos]> = []
+    const collect = (el: Element): void => {
+      const pos = seen.get(el)
+      if (pos) targets.push([el, pos])
+    }
+    if (!Ref) {
+      // 旧内核只在恢复面板时遍历现有节点，避免用闭包留住已卸载的消息。
+      collect(root)
+      root.querySelectorAll('*').forEach(collect)
+    } else for (const ref of refs) {
+      const el = ref.deref()
+      if (!el || !root.contains(el)) {
+        refs.delete(ref)
+        if (el) seen.delete(el)
+      } else collect(el)
+    }
+    return targets
+  }
+
+  /** 返回内容还没撑开、未落位的容器及它此刻停在哪。 */
   const write = (targets: Array<[Element, Pos]>): Array<[Element, Pos, number]> => {
     const missed: Array<[Element, Pos, number]> = []
     for (const [el, p] of targets) {
-      if (!root.contains(el)) { seen.delete(el); continue }
       const top = p.end ? el.scrollHeight - el.clientHeight : p.top
       if (top > 0) holdAnchoring(el)
       if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top
@@ -70,20 +94,22 @@ export function keepScroll(root: HTMLElement): ScrollKeeper {
   return {
     restore: () => {
       // 目标取这一刻的快照:被夹住的那次写回自己也会发 scroll,把半截位置记进 seen(还可能被认成「停在末尾」)。
-      const missed = write([...seen])
+      const missed = write(snapshot())
       if (typeof requestAnimationFrame !== 'function') return
       cancelAnimationFrame(raf)
       // 只补没落位的,而且它得还停在被夹住的那个位置上:落了位的不再碰、这一帧里被别人滚走的(视图自己跳页、
       // 定位到标题,或者用户动了)也不碰,不拿旧位置抢回去。
       raf = requestAnimationFrame(() => {
-        write(missed.filter(([el, , stuck]) => Math.abs(el.scrollTop - stuck) <= 1).map(([el, p]) => [el, p]))
+        write(missed.filter(([el, , stuck]) => root.contains(el) && Math.abs(el.scrollTop - stuck) <= 1)
+          .map(([el, p]) => [el, p]))
         settleReplayedAnimations(root)
       })
     },
     dispose: () => {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
       root.removeEventListener('scroll', onScroll, { capture: true })
-      seen.clear()
+      refs.clear()
+      seen = new WeakMap()
     },
   }
 }
