@@ -18,7 +18,7 @@
 .intelligent-ui .wtable-add { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px); cursor: pointer; }
 .intelligent-ui .wtable-add:hover { background: var(--overlay-light); }
 .wtable-add:disabled { opacity: .5; cursor: default; }
-:is(.wtable-act, .wtable-add, .wtable-chip, .wtable-map select):focus-visible { outline: 2px solid var(--accent-line); outline-offset: -1px; }
+:is(.wtable-act, .wtable-add, .wtable-chip, .wtable-map select):focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: -1px; }
 
 /* 搬记录、选列:浮层里和对话卡里是同一块 */
 .wtable-pop { width: 380px; max-width: calc(100vw - 16px); max-height: min(70vh, 560px); box-sizing: border-box; overflow: auto; padding: 14px; z-index: var(--z-menu); font-size: var(--ui-font-body, 13px); }
