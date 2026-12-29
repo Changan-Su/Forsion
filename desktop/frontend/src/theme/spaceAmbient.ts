@@ -44,8 +44,13 @@ function domPalette(paper: HTMLElement, rect: AmbientRect): AmbientPalette | nul
   return paletteFromRgba(ctx.getImageData(0, 0, 6, 9).data, 6, 9)
 }
 
+// Writing each sample to <html> triggers style recalculation throughout the document.
+const paletteHost = () => document.querySelector<HTMLElement>('.shell-host > .shell, .shell-host > .mb-shell')
+const bands = ['--space-ambient-top', '--space-ambient-middle', '--space-ambient-bottom']
+
 function clearPalette(): void {
-  for (const band of ['top', 'middle', 'bottom']) document.documentElement.style.removeProperty(`--space-ambient-${band}`)
+  const host = paletteHost()
+  if (host) for (const band of bands) host.style.removeProperty(band)
 }
 
 export function useSpaceAmbient(): void {
@@ -59,7 +64,6 @@ export function useSpaceAmbient(): void {
   useEffect(() => () => clearPalette(), [])
   useEffect(() => {
     if (lang !== 'genesis-2' || !glass || !ambient) { clearPalette(); return }
-    const root = document.documentElement
     // Retain the last palette until the new Space's first capture arrives.
     // Clearing it here would flash neutral chrome on every Space switch.
     return watchAmbient(async (force, stale) => {
@@ -71,7 +75,9 @@ export function useSpaceAmbient(): void {
       try {
         const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect, force) : domPalette(paper, rect)
         if (stale() || !paper.isConnected || !palette) return false
-        palette.forEach((color, i) => root.style.setProperty(`--space-ambient-${['top', 'middle', 'bottom'][i]}`, color))
+        const host = paletteHost()
+        if (!host) return false
+        palette.forEach((color, i) => host.style.setProperty(bands[i], color))
         return true
       } catch { return false /* host unavailable; keep last palette */ }
     }, visiblePaper, window.tangu?.onWindowFocused)

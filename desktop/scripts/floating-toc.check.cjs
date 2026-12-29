@@ -215,11 +215,24 @@ async function checkPluginApi() {
     await page.evaluate(() => { window.__ftocProbe.scroll.style.width = '480px' })
     await page.waitForFunction(() => !document.querySelector('.lcl-ftoc'))
     check('插件 API：窄滚动面自动隐藏', await page.locator('.lcl-ftoc').count() === 0)
+    await page.evaluate(() => {
+      const { scroll, toc } = window.__ftocProbe
+      const heading = document.createElement('h2')
+      heading.textContent = 'While hidden'
+      window.__ftocProbe.reads = 0
+      Object.defineProperty(heading, 'textContent', { get() { window.__ftocProbe.reads++; return 'While hidden' } })
+      scroll.append(heading)
+      toc.refresh()
+    })
+    await page.waitForTimeout(600)
+    check('插件 API：窄列不扫描新增标题', await page.evaluate(() => window.__ftocProbe.reads === 0))
     await page.evaluate(() => { window.__ftocProbe.scroll.style.width = '100%' })
     await page.waitForSelector('.lcl-ftoc')
 
     await page.evaluate(() => window.__pv.setMode('dark'))
     await openToc()
+    check('插件 API：拉宽后补齐隐藏期间的改动', await page.locator('.lcl-ftoc-item[title="While hidden"]').count() === 1
+      && await page.evaluate(() => window.__ftocProbe.reads > 0))
     await page.screenshot({ path: path.join(SHOTS, 'plugin-dark.png') })
     check('插件 API：暗色主题仍使用同一宿主组件', await page.locator('.am-app[data-mode="dark"] .lcl-ftoc.open').count() === 1)
 
@@ -449,7 +462,9 @@ async function checkNoteSurface(browser, base) {
 async function checkChat() {
   const answer = (i) => [`## 小节 ${i}`, '正文第一段,足够长,让它在聊天列里折成两行。'.repeat(3), `### 细节 ${i}`, '第二段。'].join('\n\n')
   const messages = Array.from({ length: 24 }, (_, i) => ({ id: `m${i}`, role: i % 2 ? 'model' : 'user', content: i % 2 ? answer(i) : `问题 ${i}`, timestamp: i + 1 }))
-  const { app, win, close } = await U.launch({ tag: 'ftoc', messages })
+  const next = messages.map(m => ({ ...m, id: 'next-' + m.id, content: m.content.replace('小节', '另一会话') }))
+  const { app, win, close } = await U.launch({ tag: 'ftoc', messages, stubOverride: ({ method, path }) =>
+    method === 'GET' && path === '/agent/sessions/fx-p2/messages' ? { messages: next } : undefined })
   try {
     await U.boot(app, win, { space: 'tangu', width: 1440, height: 900 })
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session one' }).first().click({ timeout: 10_000 })
@@ -459,14 +474,19 @@ async function checkChat() {
       const stream = document.querySelector('.t2-stream'), box = stream.getBoundingClientRect()
       const inner = document.querySelector('.t2-stream-inner'), r = inner.getBoundingClientRect()
       const ticks = [...document.querySelectorAll('.lcl-ftoc-tick')].map((t) => t.getBoundingClientRect().right - box.left)
-      return { stream: Math.round(box.width), text: r.left + parseFloat(getComputedStyle(inner).paddingLeft) - box.left, rail: ticks.length ? Math.max(...ticks) : null, room: stream.hasAttribute('data-lcl-ftoc') }
+      return { stream: box.width, text: r.left + parseFloat(getComputedStyle(inner).paddingLeft) - box.left, rail: ticks.length ? Math.max(...ticks) : null, room: stream.hasAttribute('data-lcl-ftoc') }
     })
+    const widths = new Set()
     for (const width of [1440, 1200, 1040, 900]) {
       await win.setViewportSize({ width, height: 900 })
       await win.waitForTimeout(300)
       const g = await geometry()
-      check(`Chat：窗口 ${width} 宽时正文不压刻度`, g.room && g.rail <= 36 && g.text >= 36 - 0.5, JSON.stringify(g))
+      const narrow = g.stream <= 520
+      widths.add(narrow)
+      if (narrow) check(`Chat：窄列 ${width} 不显示刻度也不占沟`, !g.room && g.rail === null && g.text < 36, JSON.stringify(g))
+      else check(`Chat：窗口 ${width} 宽时正文不压刻度`, g.room && g.rail !== null && g.rail <= 36 && g.text >= 36 - 0.5, JSON.stringify(g))
     }
+    check('Chat：覆盖宽列和窄列', widths.size === 2)
     await win.screenshot({ path: path.join(SHOTS, 'chat-900.png') })
     await win.setViewportSize({ width: 1440, height: 760 })
     await win.waitForTimeout(300)
@@ -484,6 +504,36 @@ async function checkChat() {
     await win.mouse.move(900, 40)
     await win.waitForTimeout(600)
     check('Chat：收起干净', await win.locator('.lcl-droplet, .lcl-ftoc-panel').count() === 0)
+
+    // A background tab must not build a second copy of the chat outline.
+    const tab = (type) => win.locator(`.wb-tab--icon:not(.wb-tab--left)[data-view-type="${type}"]`).first()
+    const outline = win.locator('.toc-list')
+    const items = outline.locator('.toc-item')
+    check('Chat：隐藏大纲不生成列表', await tab('outline').isVisible() && await items.count() === 0)
+    await tab('outline').click()
+    await outline.waitFor({ state: 'visible' })
+    check('Chat：打开右侧大纲后显示提问和标题', await items.count() === 36, String(await items.count()))
+    await tab('tangu-summary').click()
+    await outline.waitFor({ state: 'hidden' })
+    await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session two' }).first().click()
+    const heading = '另一会话 11'
+    await win.waitForFunction(label => [...document.querySelectorAll('.t2-stream [data-toc-level]')].some(el => el.textContent === label), heading)
+    await win.waitForTimeout(350)
+    check('Chat：后台大纲暂停扫描', !(await outline.allTextContents()).join('').includes(heading))
+    await tab('outline').click()
+    const updated = outline.getByText(heading, { exact: true })
+    await updated.waitFor({ state: 'visible' })
+    check('Chat：恢复大纲只显示当前会话', await items.count() === 36 && !(await outline.textContent()).includes('小节'))
+    await updated.click()
+    await win.waitForFunction(label => {
+      const root = document.querySelector('.t2-stream')
+      const target = [...root.querySelectorAll('[data-toc-level]')].find(el => el.textContent === label)
+      return target && Math.abs(target.getBoundingClientRect().top - root.getBoundingClientRect().top - 16) < 3
+    }, heading, { timeout: 5000 })
+    await win.waitForTimeout(350)
+    check('Chat：点击大纲后停在新会话的对应标题', await outline.locator('.toc-item.active').textContent() === heading
+      && await win.locator('.t2-stream [data-toc-level]').filter({ hasText: heading }).evaluate(el =>
+        Math.abs(el.getBoundingClientRect().top - el.closest('.t2-stream').getBoundingClientRect().top - 16) < 3))
   } finally {
     await close()
   }
