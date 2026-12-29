@@ -106,7 +106,16 @@ ctx.registerCommand({ id: 'fixture-corner', title: 'Fixture corner', run() {
 } })
 ctx.registerCommand({ id: 'fixture-ping', title: 'Fixture ping', run(a) { console.log('FIXTURE_PING ' + JSON.stringify(a || {})) } })
 ctx.registerCommand({ id: 'fixture-report', title: 'Fixture report', run() { window.tangu.sandbox.action('report', 'FIXTURE_NOTE_FROM_SANDBOX') } })
-ctx.registerCommand({ id: 'fixture-install', title: 'Fixture install', run(a) { window.tangu.sandbox.action('install', a && a.force ? 'force' : undefined) } })
+ctx.registerCommand({ id: 'fixture-install', title: 'Fixture install', run(a) {
+  // The command returns before the host has confirmed or replaced the plugin.
+  const off = window.tangu.sandbox.onInstallResult(r => {
+    if (r.origin !== 'sandbox') return
+    off()
+    const io = /^(EPERM|EBUSY|EACCES|ENOENT|ENOTEMPTY):/.exec(r.error || '')?.[1]
+    console.log('SBX_RECEIPT ' + JSON.stringify({ ok: r.ok === true, code: r.code, io, state: r.installed?.state }))
+  })
+  window.tangu.sandbox.action('install', a && a.force ? 'force' : undefined)
+} })
 return () => {}
 `
 function writePlugin(source) {
@@ -597,11 +606,18 @@ async function main() {
     fs.utimesSync(installedMain, mark, mark)
     const mtime0 = fs.statSync(installedMain).mtimeMs
     const childInstall = await exec('command', { command: 'fixture-install', args: { force: true } })
+    // Wait for the child receipt before inspecting files. The installer renames the directory twice.
+    const receipt = await until(async () => {
+      const entry = (await status())?.logs?.find(l => l.text.startsWith('SBX_RECEIPT '))
+      return entry && JSON.parse(entry.text.slice('SBX_RECEIPT '.length))
+    }, 10_000)
     const reinstalled = await until(() => {
       const state = fs.statSync(installedMain, { throwIfNoEntry: false })
       return !!state && state.mtimeMs !== mtime0 && fs.readFileSync(installedMain).equals(fs.readFileSync(path.join(PLUGIN, 'main.js')))
     }, 10_000)
-    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上', reinstalled && await hostBoxes() === 1, JSON.stringify({ reinstalled, boxes: await hostBoxes(), childInstall }))
+    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上',
+      childInstall.ok && receipt?.ok && receipt.state === 'same' && reinstalled && await hostBoxes() === 1,
+      JSON.stringify({ command: childInstall.ok, receipt, reinstalled, boxes: await hostBoxes() }))
     if (SHOT_DIR) { await win.waitForTimeout(600); const sh = await exec('screenshot'); saveShot('sandbox-install-receipt.jpg', sh.image) }
     writePlugin(mainJs('SBX_MARK_FOUR'))
     const older7 = await until(async () => { const l = await live7(); return l?.installed?.state === 'older' && l }, 25_000)
