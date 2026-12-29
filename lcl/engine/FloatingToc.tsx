@@ -425,7 +425,8 @@ export function FloatingToc({
   }, [])
 
   // Only the ticks fade out as a ghost: a clone of the panel would lose its running clip and show whole.
-  useExitGhost(railRef, visible)
+  // Reading animations while switching conversations would lay out the new messages immediately.
+  useExitGhost(railRef, visible, 'next-frame')
 
   useEffect(() => {
     if (visible) return

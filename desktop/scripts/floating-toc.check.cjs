@@ -18,6 +18,7 @@ const path = require('path')
 const { spawn } = require('child_process')
 const { chromium } = require('playwright-core')
 const electron = require('./lib/launch-electron.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const U = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
@@ -473,8 +474,10 @@ async function checkChat() {
     const geometry = () => win.evaluate(() => {
       const stream = document.querySelector('.t2-stream'), box = stream.getBoundingClientRect()
       const inner = document.querySelector('.t2-stream-inner'), r = inner.getBoundingClientRect()
-      const ticks = [...document.querySelectorAll('.lcl-ftoc-tick')].map((t) => t.getBoundingClientRect().right - box.left)
-      return { stream: box.width, text: r.left + parseFloat(getComputedStyle(inner).paddingLeft) - box.left, rail: ticks.length ? Math.max(...ticks) : null, room: stream.hasAttribute('data-lcl-ftoc') }
+      const ticks = [...document.querySelectorAll('.lcl-ftoc-tick')]
+      const exiting = ticks.length > 0 && ticks.every(t => t.closest('.lcl-ftoc-rail[data-lcl-exit][inert][aria-hidden="true"]'))
+      const rail = ticks.length ? Math.max(...ticks.map(t => t.getBoundingClientRect().right - box.left)) : null
+      return { stream: box.width, text: r.left + parseFloat(getComputedStyle(inner).paddingLeft) - box.left, rail, exiting, room: stream.hasAttribute('data-lcl-ftoc') }
     })
     const widths = new Set()
     for (const width of [1440, 1200, 1040, 900]) {
@@ -483,8 +486,25 @@ async function checkChat() {
       const g = await geometry()
       const narrow = g.stream <= 520
       widths.add(narrow)
-      if (narrow) check(`Chat：窄列 ${width} 不显示刻度也不占沟`, !g.room && g.rail === null && g.text < 36, JSON.stringify(g))
-      else check(`Chat：窗口 ${width} 宽时正文不压刻度`, g.room && g.rail !== null && g.rail <= 36 && g.text >= 36 - 0.5, JSON.stringify(g))
+      if (narrow) {
+        // A busy renderer may start the fade late. Bound the fade itself and check the very next frame.
+        if (g.exiting) await win.waitForFunction(async () => {
+          const rails = [...document.querySelectorAll('.lcl-ftoc-rail[data-lcl-exit]')]
+          const finished = rails.map(rail => {
+            const [fade, extra] = rail.getAnimations()
+            if (extra || fade?.animationName !== 'lcl-ftoc-out' || fade.playbackRate !== 1 ||
+                !(fade.effect?.getComputedTiming().endTime <= 150)) throw new Error('Expected only the 150 ms rail fade')
+            return fade.finished
+          })
+          await Promise.allSettled(finished)
+          await new Promise(requestAnimationFrame)
+          if (rails.some(rail => rail.isConnected)) throw new Error('Rail survived the first frame after its fade')
+          return true
+        }, null, { timeout: 3000 })
+        const settled = g.exiting ? await geometry() : g
+        check(`Chat：窄列 ${width} 不显示刻度也不占沟`, !g.room && g.text < 36 &&
+          settled.stream <= 520 && !settled.room && settled.rail === null && settled.text < 36, JSON.stringify({ g, settled }))
+      } else check(`Chat：窗口 ${width} 宽时正文不压刻度`, g.room && g.rail !== null && !g.exiting && g.text >= 36 - 0.5 && g.rail <= 36, JSON.stringify(g))
     }
     check('Chat：覆盖宽列和窄列', widths.size === 2)
     await win.screenshot({ path: path.join(SHOTS, 'chat-900.png') })
@@ -567,11 +587,9 @@ async function checkAmadeus() {
     const win = await app.firstWindow()
     await win.setViewportSize({ width: 1440, height: 900 })
     await win.waitForSelector('#root', { timeout: 40_000 })
-    await win.waitForTimeout(2200)
-    for (const label of ['跳过引导', 'Skip']) {
-      const button = win.getByText(label, { exact: true }).first()
-      if (await button.count().catch(() => 0)) { await button.click().catch(() => {}); break }
-    }
+    const onboarded = await skipOnboarding(win)
+    check('Amadeus：首启引导已关闭且工作区可见', onboarded)
+    if (!onboarded) throw new Error('Workspace hidden behind onboarding')
     await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'amadeus'))
     await win.reload({ waitUntil: 'domcontentloaded' })
