@@ -4,13 +4,15 @@
 
 - **Media is built in, for pictures and video** — Start a chat, choose Media in the mode menu, and say what to draw or film. The model, shape, length and count are above the message box, and finished work and the storyboard are on the right. It comes with the app, so there is nothing to install. Filming needs a video model: add a provider with your own API key under Settings → Models → Models & services. Without one, the message box tells you, and pictures still work. To hide Media, turn it off under Settings → Plugins.
 - **Ask an agent for a table or a form** — Say what you need, and the agent sets up the columns, views and form in one go. The table card appears in the chat. You can undo it. If you have already changed the table, it stays, and Forsion tells you why.
-- **Chats open faster** — With many chats on this computer, opening one for the first time takes less time.
+- **Ask an agent to change a table or a form** — Existing tables can be changed the same way: add columns, edit options, switch views or adjust form questions. Forsion always asks before a change that deletes a column with content or affects a published view. The card lists every change, and you can undo it.
+- **Chats open and switch faster** — With many chats on this computer, opening one for the first time takes less time. Switching long chats, scrolling the outline and pressing buttons respond sooner too.
 - **Smoother sidebars and message box** — Opening sidebars, resizing the message box and switching menus do far less redrawing.
 - **Video cards no longer go missing** — Sometimes the card did not appear after an agent prepared a clip. Now it does.
 - **Forms are sent in one go** — When you fill in many items on a card in the chat, all confirmed answers are sent together. You no longer need to send another message.
 - **Phones pick up where they left off** — If your phone loses its connection during a task, the messages you added and your team's replies return to their place. They no longer go back to the message box or show as stopped.
 - **Switching cloud notes on the web** — Opening another cloud note shows download progress instead of leaving the previous note on screen. A note you have just edited reopens after it is saved.
 - **Subscribing to plugin add-ons** — If an add-on needs its original plugin, you confirm the installation in the same window, where nothing covers it. Cancelling no longer subscribes you first and then undoes it.
+- **Kimi K3.2 Flash** — When you use this model with a TokenPlus key, you can choose from five levels of thinking.
 - **Other fixes** — Long plugin names no longer push switches out of narrow windows. Keyboard focus is easier to see in cards, tables and video controls.
 
 ## 2.15.18 (2026-12-28)
