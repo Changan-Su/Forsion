@@ -105,7 +105,7 @@ const definition: Tool = { type: 'function', function: {
   description:
     'Prepare a video clip. This only puts a card in front of the user with the description, model, length, shape and resolution; the user presses a button on it to film. You can never start filming yourself, even when the user says to just film it or approvals are off, so never say it is being filmed. ' +
     'Use it only when the user wants a video; for a still picture or GIF use generate_image. ' +
-    'First frame: unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" only when the user said to skip the picture or to film directly; not mentioning a picture is not a reason. ' +
+    'If no video model is available, do not draw a first frame. Otherwise, unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" only when the user said to skip the picture or to film directly; not mentioning a picture is not a reason. ' +
     'To change a card that has not been filmed yet (length, shape, description, …), call again with its ticket_id and only the fields that change; do not make a second card. ' +
     'With ticket_id alone it reports the state of that card and the path of finished clips.',
   parameters: { type: 'object', properties: {

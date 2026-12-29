@@ -56,7 +56,7 @@ import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
 import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '../core/types.js';
-import { wireThinkingLevel } from './modelCatalog.js';
+import { isUsableVideoModel, wireThinkingLevel } from './modelCatalog.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
@@ -2044,6 +2044,24 @@ export async function hydrateHistory(
   };
 }
 
+const NO_VIDEO_MODEL_NOTE = '[No video model is available. Tell the user if they ask for a new clip. Do not draw a first frame for a new clip or create a new video card. You can still use generate_video with ticket_id to check existing cards and find finished clips.]';
+
+/** 只在确认目录里没有可用模型时提示。即使服务忽略取消信号，也只等三秒。 */
+async function confirmedNoVideoModel(signal: AbortSignal): Promise<boolean> {
+  const videos = deps().brain.videos;
+  if (!videos) return false;
+  const controller = new AbortController();
+  const request = AbortSignal.any([signal, controller.signal]);
+  try {
+    const catalog = await Promise.race([videos.models(request), sleepOrAbort(3_000, request)]);
+    return !!catalog && !catalog.models.some(isUsableVideoModel);
+  } catch {
+    return false;
+  } finally {
+    controller.abort();
+  }
+}
+
 async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const runStartedAt = Date.now(); // session_status 的「本 run 已用时」从这里起算(库里的 created_at 是建行时间,含排队)
   const run = await getRun(runId);
@@ -2309,6 +2327,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   }
   // 审批上限只往下压:和远程 / 发方上限一起在审批闸里取较严的(approvals.ts gateToolCall)。收尾由 childSessions.onRunSettled 清。
   if (modeSpec) setRunApprovalCap(runId, minCapMode(runApprovalCap(runId), modeSpec.approvalCeiling) || modeSpec.approvalCeiling);
+
+  // 目录与会话、历史和工具的准备并行。排队、重试和续跑都从这里重新读。
+  const modeFace = modeSpec ? modeToolFace(modeSpec) : undefined;
+  const makeTools = modeFace?.host;
+  const checkVideo = () => makeTools?.has('generate_video') ? confirmedNoVideoModel(ac.signal) : undefined;
+  const videoCheck = checkVideo();
 
   // Resolve the stored session identity before hydration. Old clients can omit agentSlug.
   ac.signal.throwIfAborted();
@@ -3578,7 +3602,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         directChat: dmContract ? true : undefined,
         directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat, noNewTask }) ? true : undefined,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
-        modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
+        modeFace,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
@@ -3868,7 +3892,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Append runtime context after the current user message. Keep durable snapshots
     // separate from revocable/transient inputs and leave original chat rows unchanged.
     const runtimeStart = workingMessages.length;
-    const makeTools = modeSpec ? modeToolFace(modeSpec).host : undefined;
     const activeMake = makeForTools(input.make, makeTools);
     let tailUserIndex = -1;
     const appendToLastUserMessage = (text: string): void => {
@@ -4073,6 +4096,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     }
 
+    // 目录提示不进 turnContext，插话时按消息对象撤掉，保留用户的原话和参数。
+    const videoWarning: ChatMessage = { role: 'user', content: NO_VIDEO_MODEL_NOTE };
+    if (videoCheck && await videoCheck) workingMessages.push(videoWarning);
+
     // 运行时转向的「回合切分」:把当前累积的助手段 A 落库 → 持久化注入的用户消息 U(们) → 清空累加器、
     // 铸新 assistantId(段 B)→ 发 turn_boundary 让前端关闭 A、插入 U 气泡、开 B 流。在迭代边界调用,
     // 即「一个 loop 结束即注入」。A 无正文且无工具调用(刚开跑就转向)则不落库,空段交前端丢弃。
@@ -4141,6 +4168,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
+      const steerVideoCheck = firstUser >= 0 ? checkVideo() : undefined;
       if (firstUser >= 0) uncheckedNamedOnly = true;
       // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
       const dmWorking = !!dmContract && allToolCalls.length > 0;
@@ -4232,6 +4260,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (ts) tagMessageSource(pushed, { id: m.id, ts });
         if (m.machine) tagMessageEvidence(pushed, { producer: m.content.startsWith(APPROVAL_UPDATE_OPEN) ? 'approval'
           : m.content.startsWith(INQUIRY_UPDATE_OPEN) ? 'inquiry' : 'background', sourceMessageId: m.id });
+      }
+      if (steerVideoCheck) {
+        dropWorking(videoWarning);
+        if (await steerVideoCheck) workingMessages.push(videoWarning);
       }
       if (steer?.signal) workingMessages.push({ role: 'user', content: steer.signal.section });
       finalContent = '';

@@ -48,7 +48,7 @@ const listable = (m: CatalogModel): boolean => m.id.length <= 120 && !/[\p{C}\s`
 
 /** complete:云端目录和会员上限都有答复。没登录的机器目录永远读不到:照样列自己接的模型,只是不记住。 */
 async function usableModels(profile?: AppProfile): Promise<{ usable: CatalogModel[]; locked: CatalogModel[]; complete: boolean; catalogError: boolean }> {
-  const [catalog, member] = await Promise.all([listModelCatalog(profile ?? deps().profile), membership()]);
+  const [catalog, member] = await Promise.all([listModelCatalog(profile ?? deps().profile, { includeVideo: false }), membership()]);
   const usable: CatalogModel[] = [], locked: CatalogModel[] = [];
   for (const m of chatModels(catalog.models)) {
     const over = m.source === 'forsion' && member.cap !== null && typeof m.multiplier === 'number' && m.multiplier > member.cap && !member.trials.has(m.id);
