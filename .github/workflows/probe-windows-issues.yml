@@ -10,6 +10,7 @@ on:
         options:
           - standard
           - addons
+          - sandbox
           - quit-timing
   push:
     branches: [main]
@@ -198,7 +199,7 @@ jobs:
             throw 'Inconclusive timing: the stop branch did not run for the observed recorder'
           }
   addons:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'addons'
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'addons' || inputs.suite == 'sandbox')
     runs-on: windows-2022
     # The three builds and smoke comparison took 108 minutes on Windows before the engine and sandbox checks.
     timeout-minutes: 180
@@ -208,23 +209,27 @@ jobs:
           path: current
           persist-credentials: false
       - uses: actions/checkout@v7
+        if: inputs.suite == 'addons'
         with:
           # A separate main checkout with the same bundled Extend 0.10.37. B1 compares exact plugin versions.
           ref: a48960b965ca7a4d708d75ca454fa912e60f6151
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@v7
+        if: inputs.suite == 'addons'
         with:
           ref: 55223a705825828540efec56375d3cd2808e9fd0
           path: old
           persist-credentials: false
       - uses: actions/checkout@v7
+        if: inputs.suite == 'addons'
         with:
           repository: Changan-Su/forsion-plugin-flashcards
           ref: aedda2be45284153e157a7a958eec8a81f9d17f9
           path: flashcards
           persist-credentials: false
       - uses: actions/checkout@v7
+        if: inputs.suite == 'addons'
         with:
           repository: Changan-Su/forsion-plugin-local-backup
           ref: 1f233db9dfb9f1d7b057699486593011b2d72208
@@ -233,10 +238,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Build three independent desktops and the current engine
+      - name: Build the current engine and selected desktops
         id: build
+        env:
+          SUITE: ${{ inputs.suite }}
         run: |
-          foreach ($root in @('current', 'baseline', 'old')) {
+          $roots = if ($env:SUITE -eq 'addons') { @('current', 'baseline', 'old') } else { @('current') }
+          foreach ($root in $roots) {
             git -C $root rev-parse HEAD
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             foreach ($package in @('tangu-agent', 'desktop', 'mobile')) {
@@ -251,6 +259,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Compare the baseline and pre-add-on host with the current desktop
+        if: inputs.suite == 'addons'
         working-directory: current/desktop
         env:
           FLASHCARDS_PLUGIN: ${{ github.workspace }}/flashcards
@@ -258,7 +267,7 @@ jobs:
         run: npm run check:addons -- --baseline ../../baseline/desktop --old ../../old/desktop
       # --baseline selects only the smoke stage. Run the other stages separately.
       - name: Verify the real engine, mock store and each feature flag configuration
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.suite == 'addons' }}
         working-directory: current/desktop
         run: |
           $failed = @()
