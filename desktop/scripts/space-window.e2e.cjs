@@ -20,10 +20,12 @@
  * 需先 npm run build。用法:npm run e2e:spacewindow   (SPACEWIN_SHOTS=<目录> 顺手留截图)
  */
 const fs = require('fs')
+const assert = require('node:assert/strict')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const SHOTS = process.env.SPACEWIN_SHOTS || ''
@@ -72,11 +74,7 @@ async function main() {
     const win = await app.firstWindow()
     win.on('pageerror', (e) => console.log('[pageerror main]', e.message))
     await win.waitForSelector('#root', { timeout: 30000 })
-    await win.waitForTimeout(2000)
-    for (const label of ['跳过引导', 'Skip']) {
-      const b = win.locator(`text=${label}`).first()
-      if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
-    }
+    assert.ok(await skipOnboarding(win), 'The main window must leave onboarding')
     await win.waitForSelector('.dv-groupview', { timeout: 30000 })
     await win.waitForTimeout(2500) // 等用户 Space 的配方装载完
 
