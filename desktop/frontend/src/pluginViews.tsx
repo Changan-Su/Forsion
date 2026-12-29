@@ -35,6 +35,13 @@ registerMessages({
   'pluginview.retry': { zh: '重试', en: 'Retry' },
 })
 
+/** Let Chromium skip paint/layout for off-screen Calendar day bodies without changing the scroll track. */
+function installCalendarGridWindow(host: HTMLElement): () => void {
+  const className = 'forsion-calendar-grid-window'
+  host.classList.add(className)
+  return () => { host.classList.remove(className) }
+}
+
 /** 单列壳只画当前那个标签:切走时视图卸载、标签还在,名字留着给标签列表看,切回来重新挂载时再定。Dockview 切标签不卸载视图。 */
 const tabInBackground = (id: string): boolean => {
   const ws = useWorkspace.getState() as { api?: unknown; activeMainId?: string | null; leftActiveId?: string | null; rightActiveId?: string | null; leafById(id: string): unknown }
@@ -106,6 +113,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     const el = ref.current
     if (!el) return
     let cleanup: (() => void) | void
+    let disposeCalendarGridWindow: (() => void) | null = null
     let alive = true
     // 单列壳把标题一起存盘,还原出来的可能是上次改过的名字:先回到注册名,要改由这次挂载自己改
     const ws = useWorkspace.getState()
@@ -165,6 +173,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     }
     const detachAddons = addonViewMounted(pluginId, def.id, el) // 插件拓展的界面锚点:插件画之前接上,重画后重新挂(addons/,关着空操作)
     try {
+      if (pluginId === 'forsion-calendar' && def.id === 'calendar') disposeCalendarGridWindow = installCalendarGridWindow(el)
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
@@ -217,6 +226,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       unmarkSurface?.()
       detachAddons()
       const disposeParts = partsInside(el)
+      disposeCalendarGridWindow?.(); disposeCalendarGridWindow = null
       if (typeof cleanup === 'function') runCleanup(cleanup)
       disposeParts()
       dropTitle()
