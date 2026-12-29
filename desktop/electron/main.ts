@@ -6495,6 +6495,7 @@ app.whenReady().then(async () => {
     },
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
     prepare: process.platform === 'darwin' ? prepareInstall : undefined,
+    saveEditors: process.platform === 'win32' ? () => editorQuitSave.beforeInstall() : undefined,
     // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
     flush: async () => (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended(),
     resetFlush: () => contentFlush.reset(),
