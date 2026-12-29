@@ -16,18 +16,52 @@ const fixtures = [['short', 8], ['long', 400], ['tools', 160], ['start', 4]].map
   })),
 }))
 
-async function localRequest(win, route, body) {
-  return win.evaluate(async ({ route, body }) => {
-    const cfg = await window.tangu.getConfig()
-    const status = await window.tangu.backendStatus()
-    if (!status?.pid || status.url !== cfg.backendUrl || cfg.mode !== 'managed' || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(cfg.backendUrl) || !cfg.token) throw Error('Managed engine unavailable')
+async function localRequest(win, route, body, deadline) {
+  return win.evaluate(async ({ route, body, deadline }) => {
+    // The engine can restart between the first ready notification and the config read.
+    // Retry only these reads, within the original startup budget. Never repeat a POST.
+    const remaining = () => {
+      const ms = (deadline ?? 0) - Date.now()
+      if (ms <= 0) throw Error('Managed engine unavailable')
+      return ms
+    }
+    const read = async task => {
+      if (deadline == null) return task()
+      const ms = remaining()
+      let timer
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Managed engine unavailable')), ms)
+        })
+        const value = await Promise.race([task(), timeout])
+        remaining()
+        return value
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    let cfg
+    for (;;) {
+      cfg = await read(() => window.tangu.getConfig())
+      const snapshot = cfg.backendState
+      const live = await read(() => window.tangu.backendStatus())
+      if (snapshot?.state === 'ready' && snapshot.pid && live?.state === 'ready' &&
+          live.pid === snapshot.pid && live.url === snapshot.url) {
+        if (cfg.mode !== 'managed') throw Error('Unexpected engine mode')
+        if (cfg.backendUrl !== live.url || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(live.url)) throw Error('Unexpected engine address')
+        if (!cfg.token) throw Error('Missing local authorization')
+        break
+      }
+      const delay = Math.min(150, remaining())
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
     const response = await fetch(cfg.backendUrl + route, {
       headers: { Authorization: 'Bearer ' + cfg.token, 'Content-Type': 'application/json' },
       redirect: 'error', ...(body && { method: 'POST', body: JSON.stringify(body) }),
     })
     if (!response.ok) throw Error('Local fixture HTTP ' + response.status)
     return response.json()
-  }, { route, body })
+  }, { route, body, deadline })
 }
 
 function addBackgroundRuns(db, id) {
@@ -93,6 +127,7 @@ async function managed(run) {
     console.log('SESSION step onboarding')
     await boot(app, win, { space: null })
     console.log('SESSION step engine')
+    const deadline = Date.now() + 60_000
     await win.waitForFunction(async () => {
       const st = await window.tangu?.backendStatus?.()
       return st?.pid && st?.url
@@ -100,7 +135,7 @@ async function managed(run) {
     console.log('SESSION step import')
     const { results } = await localRequest(win, '/agent/sessions/import', {
       app_id: 'tangu', projectless: true, source: 'session-switch', conversations: fixtures,
-    })
+    }, deadline)
     const ids = fixtures.map(f => results.find(r => r.external_id === f.external_id)?.session_id)
     if (!ids.every(id => /^[\da-f-]{36}$/i.test(id)) || new Set(ids).size !== fixtures.length) throw Error('Missing imports')
     console.log('SESSION step history')
@@ -153,4 +188,4 @@ async function compare(run) {
   } finally { await mock.close() }
 }
 
-module.exports = { compare, fixtures }
+module.exports = { compare, fixtures, localRequest }
