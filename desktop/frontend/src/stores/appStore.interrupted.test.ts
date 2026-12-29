@@ -242,6 +242,23 @@ describe('after the engine restarts', () => {
   })
 })
 
+describe('cards history request sharing', () => {
+  it('shares an in-flight cards page between split leaves', async () => {
+    const sid = 'cards-page-sharing'
+    const page = { ids: [], versions: {}, older: false, newer: false, missing: false }
+    let release!: (value: unknown) => void
+    service.history.mockReturnValue(new Promise(resolve => { release = resolve }))
+    const first = useApp.getState().readTranscriptPage(sid, { cards: true })
+    const second = useApp.getState().readTranscriptPage(sid, { cards: true })
+    expect(service.history).toHaveBeenCalledTimes(1)
+    release({ messages: [], failedRuns: [], page })
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { messages: [], page },
+      { messages: [], page },
+    ])
+  })
+})
+
 describe('reopening a conversation', () => {
   it('an interrupted run is not painted as a failure', () => {
     const ui: UiMessage[] = [{ id: 'u', role: 'user', content: 'hi', status: 'done', timestamp: 1 }, { id: 'a', role: 'assistant', content: 'half', status: 'done', timestamp: 2 }]

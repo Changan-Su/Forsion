@@ -527,11 +527,14 @@ function forgetHistory(sid: string): void {
   legacyHistory.delete(sid)
   tailPages.delete(sid)
   historyInflight.delete(sid)
+  cardsPageInflight.delete(sid)
 }
 const pollingHistory = new Set<string>()
 const loadedHistory = new Set<string>()
 /** 在途的历史加载:重复调用等同一份(建了分支马上发的,要等配置到了再发,不然拿空配置把继承来的 Agent 冲成缺省) */
 const historyInflight = new Map<string, Promise<void>>()
+/** 同一会话的分屏共享后台 cards 读取,避免每个 leaf 都扫描同一段旧历史。 */
+const cardsPageInflight = new Map<string, { generation: number; targetKey: string; cursorKey: string; promise: Promise<TranscriptPage> }>()
 const yieldToRenderer = (): Promise<void> => {
   if (typeof requestAnimationFrame !== 'function') return Promise.resolve()
   // rAF runs just before paint. Continue in the following task so the merged
@@ -2723,9 +2726,19 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   readTranscriptPage: async (sid, cursor) => {
     const generation = host.authGen()
     const target = targetForSession(sid)
-    const reply = await api.listHistory(target, sid, api.CHAT_PAGE_SIZE, undefined, cursor)
-    if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sid))) throw new Error('Session changed')
-    return { page: reply.page, messages: reconcileHistory(historyRows(reply, get()), reply, get(), sid) }
+    const cursorKey = cursor.cards ? JSON.stringify(cursor) : ''
+    const existing = cursor.cards ? cardsPageInflight.get(sid) : undefined
+    if (existing?.generation === generation && existing.targetKey === target.key && existing.cursorKey === cursorKey) return existing.promise
+    const request = (async (): Promise<TranscriptPage> => {
+      const reply = await api.listHistory(target, sid, api.CHAT_PAGE_SIZE, undefined, cursor)
+      if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sid))) throw new Error('Session changed')
+      return { page: reply.page, messages: reconcileHistory(historyRows(reply, get()), reply, get(), sid) }
+    })()
+    if (!cursor.cards) return request
+    cardsPageInflight.set(sid, { generation, targetKey: target.key, cursorKey, promise: request })
+    const clear = () => { if (cardsPageInflight.get(sid)?.promise === request) cardsPageInflight.delete(sid) }
+    void request.then(clear, clear)
+    return request
   },
 
   ensureHistoryDepth: async (sid, messageId, needPrompt) => {
