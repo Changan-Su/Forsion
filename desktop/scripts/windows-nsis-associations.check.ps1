@@ -53,6 +53,31 @@ function Install([string]$Scope='currentuser') {
   while (!(Test-Path $env:FORSION_NSIS_ARGS) -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 100 }
   Check ((Test-Path $env:FORSION_NSIS_ARGS) -and [IO.File]::ReadAllText($env:FORSION_NSIS_ARGS) -eq $file) 'real ShellExecute delivers one complete Unicode file argument through the quoted source registration'
 }
+function Check-UpdateRelaunch {
+  $exe=Join-Path $taskInstall 'ForsionRegistryProbe.exe'
+  $uninstallKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\forsion-compile-fixture'
+  $old=Join-Path $taskRoot 'payload-1.0.0\ForsionRegistryProbe.exe'
+  $new=Join-Path $taskRoot 'payload-1.0.1\ForsionRegistryProbe.exe'
+  $note=[IO.File]::ReadAllText($env:FORSION_NSIS_ARGS)
+  $noteHash=(Get-FileHash -LiteralPath $note).Hash
+  Check ((Get-ItemProperty $uninstallKey).DisplayVersion -eq '1.0.0' -and (Get-FileHash $exe).Hash -eq (Get-FileHash $old).Hash) 'per-user update starts with the original 1.0.0 executable'
+  Check (!(Test-Path "$taskInstall\relaunch-*.txt")) 'no relaunch receipt exists before the update'
+  # Match electron-updater. Supplying /S, /currentuser or /D would hide prompts or a lost installation path.
+  $proc=Start-Process -FilePath (Join-Path $taskRoot 'update-fixture.exe') -ArgumentList '--updated --force-run' -PassThru
+  $null=$proc.Handle
+  if (!$proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id; throw 'Source update did not complete unattended' }
+  Check ($proc.ExitCode -eq 0) 'source NSIS update exits without input'
+  Check ((Get-ItemProperty $uninstallKey).DisplayVersion -eq '1.0.1' -and (Get-FileHash $exe).Hash -eq (Get-FileHash $new).Hash) 'per-user update installs the new 1.0.1 executable in the same directory'
+  $end=[DateTime]::UtcNow.AddSeconds(15)
+  while (!(Test-Path "$taskInstall\relaunch-*.txt") -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Seconds 1
+  $receipts=@(Get-ChildItem -LiteralPath $taskInstall -Filter 'relaunch-*.txt' -File)
+  Check ($receipts.Count -eq 1) 'one relaunch observed through one second after the first receipt'
+  $receipt=[IO.File]::ReadAllLines($receipts[0].FullName)
+  Check ($receipt.Count -eq 3 -and $receipt[0] -eq $exe -and $receipt[1] -eq '1.0.1' -and $receipt[2] -ceq '--updated') 'the installed 1.0.1 app starts with only --updated'
+  Check ((Get-FileHash -LiteralPath $note).Hash -eq $noteHash) 'the Markdown fixture opened through the shell is unchanged after the update'
+  Copy-Item -LiteralPath $receipts[0].FullName -Destination (Join-Path $taskOutput 'source-update-relaunch.txt')
+}
 function Uninstall {
   Invoke-OwnedNsisUninstall $taskInstall (Join-Path $taskRoot 'source-uninstall-worker.exe') $taskScope
   Check (!(Test-Path $taskInstall)) 'source uninstall removes complete payload directory'
@@ -109,6 +134,8 @@ try {
     Check ((Get-Item "HKCU:\Software\Classes\.$ext\OpenWithProgids").GetValueNames() -contains 'Forsion.other.document') "uninstall preserves another product's $ext OpenWith"
   }
   Check (Test-Path 'HKCU:\Software\Classes\Forsion.other.document') 'uninstall preserves the other product ProgID'
+  Install
+  try { Check-UpdateRelaunch } finally { Uninstall }
 } finally {
   @{checks=$taskChecks; pdfUserChoicePresent=($taskChoice -ne 'absent'); root=$taskRoot} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $taskOutput 'source-nsis-results.json') -Encoding utf8
 }

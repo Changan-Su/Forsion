@@ -1,8 +1,7 @@
-/** 编译当前 electron-builder 的真实 NSIS 模板 + 本项目钩子(无需 Windows/Wine)。
- * 小夹具代替 payload;只验证编译兼容性,不声称覆盖 Windows 安装运行时。
- * node scripts/installer-compile.check.cjs
+/** 默认只编译 electron-builder 的 NSIS 模板和本项目钩子，无需 Windows 或 Wine。
+ * --runtime-fixture 在一次性 Windows 环境中生成供安装、升级和卸载检查用的参数记录器。
  */
-const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -10,6 +9,31 @@ const { NsisScriptGenerator } = require('app-builder-lib/out/targets/nsis/nsisSc
 const { LangConfigurator, createAddLangsMacro, addCustomMessageFileInclude } = require('app-builder-lib/out/targets/nsis/nsisLang.js');
 const { getMakeNsisPath, getNsisPluginsPath } = require('app-builder-lib/out/toolsets/windows.js');
 const { createNsisInclude, fileAssociationsFor } = require('../build/file-associations.cjs');
+
+function buildRecorder(exe, version) {
+  // StartApp can run through Explorer without inheriting the installer's environment.
+  // Each launch leaves its own receipt so a second launch cannot overwrite the first.
+  const source = `
+    using System;
+    using System.IO;
+    using System.Reflection;
+    [assembly: AssemblyVersion("${version}.0")]
+    public class Probe {
+      public static void Main(string[] args) {
+        var arg = args.Length == 1 ? args[0] : "BAD_ARG_COUNT";
+        var app = Assembly.GetExecutingAssembly();
+        var version = app.GetName().Version.ToString(3);
+        if (version == "1.0.0") {
+          File.WriteAllText(Environment.GetEnvironmentVariable("FORSION_NSIS_ARGS"), arg);
+          return;
+        }
+        var path = Path.Combine(Path.GetDirectoryName(app.Location), "relaunch-" + Guid.NewGuid() + ".txt");
+        File.WriteAllLines(path, new[] { app.Location, version, arg });
+      }
+    }`;
+  const ps = `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition '${source}' -OutputAssembly '${exe.replaceAll("'", "''")}' -OutputType ConsoleApplication`;
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, timeout: 60000 });
+}
 
 async function main() {
   const runtime = process.argv.includes('--runtime-fixture');
@@ -20,22 +44,18 @@ async function main() {
   if (runtime && !resolve(dir).toLowerCase().startsWith(resolve(process.env.RUNNER_TEMP).toLowerCase() + require('node:path').sep)) throw new Error('Fixture escaped RUNNER_TEMP');
   const templates = resolve(require.resolve('app-builder-lib/package.json'), '..', 'templates/nsis');
   const [compiler, plugins] = await Promise.all([getMakeNsisPath(), getNsisPluginsPath()]);
-  const payload = join(dir, 'payload');
-  mkdirSync(payload);
   const name = runtime ? 'ForsionRegistryProbe' : 'Forsion';
-  writeFileSync(join(payload, name + '.exe'), 'inert fixture; never launched');
-  if (runtime) {
-    const exe = join(payload, name + '.exe');
-    require('node:fs').unlinkSync(exe);
-    // A real, UI-free argument recorder makes ShellExecute exercise Windows'
-    // command parsing in an installation directory containing spaces.
-    const source = 'using System; using System.IO; public class Probe { public static void Main(string[] args) { File.WriteAllText(Environment.GetEnvironmentVariable("FORSION_NSIS_ARGS"), args.Length == 1 ? args[0] : "BAD_ARG_COUNT"); } }';
-    const ps = `Add-Type -TypeDefinition '${source}' -OutputAssembly '${exe.replaceAll("'", "''")}' -OutputType ConsoleApplication`;
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, timeout: 60000 });
-  }
   const uninstaller = join(dir, 'uninstaller.exe');
   writeFileSync(uninstaller, 'compile fixture only');
-  for (const mode of ['uninstaller', 'installer']) {
+  for (const mode of ['uninstaller', 'installer', 'update']) {
+    const version = mode === 'update' ? '1.0.1' : '1.0.0';
+    const payload = join(dir, 'payload-' + version);
+    if (!existsSync(payload)) {
+      mkdirSync(payload);
+      const exe = join(payload, name + '.exe');
+      if (runtime) buildRecorder(exe, version);
+      else writeFileSync(exe, 'inert fixture; never launched');
+    }
     const generator = new NsisScriptGenerator();
     generator.addIncludeDir(join(templates, 'include'));
     generator.addPluginDir('x86-unicode', join(plugins, 'x86-unicode'));
@@ -53,13 +73,13 @@ async function main() {
     // expansion cursor; the real builder defines these AFTER customHeader.
     generator.include(createNsisInclude('forsion', dir));
     generator.include(join(templates, 'include/FileAssociation.nsh'));
-    if (mode === 'installer') generator.macro('registerFileAssociations', ['DetailPrint "stock registration must be replaced"']);
+    if (mode !== 'uninstaller') generator.macro('registerFileAssociations', ['DetailPrint "stock registration must be replaced"']);
     else generator.macro('unregisterFileAssociations', fileAssociationsFor('forsion').flatMap(item =>
       (Array.isArray(item.ext) ? item.ext : [item.ext]).map(ext => `!insertmacro APP_UNASSOCIATE "${ext}" "${item.name}"`)));
     const defines = {
       APP_ID: 'com.forsion.installer-compile-fixture', APP_GUID: 'forsion-compile-fixture',
       UNINSTALL_APP_KEY: 'forsion-compile-fixture', PRODUCT_NAME: name, PRODUCT_FILENAME: name,
-      APP_FILENAME: name, APP_DESCRIPTION: 'Compile fixture', VERSION: '1.0.0',
+      APP_FILENAME: name, APP_DESCRIPTION: 'Compile fixture', VERSION: version,
       APP_BUILD_DIR: payload, UNINSTALLER_OUT_FILE: uninstaller, SHORTCUT_NAME: name,
       UNINSTALL_DISPLAY_NAME: name, MULTIUSER_INSTALLMODE_ALLOW_ELEVATION: '',
       // Assisted installers define this to support both scopes; it does not
