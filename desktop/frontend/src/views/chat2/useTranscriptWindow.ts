@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { targetForSession } from '../../services/engine/targets'
 import { compareHistoryRows, withInterruptedTurns } from '../../tangu/store/tanguSlice'
 import { useApp } from '../../stores/appStore'
@@ -49,10 +49,21 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
   useEffect(() => {
     if (!sid || !needsCards) { setCards(undefined); return }
     let valid = true
-    void useApp.getState().readTranscriptPage(sid, { cards: true }).then(result => {
-      if (valid) setCards({ scope, rows: result.messages })
-    }).catch(() => {})
-    return () => { valid = false }
+    const load = (): void => { void useApp.getState().readTranscriptPage(sid, { cards: true }).then(result => {
+      if (!valid) return
+      startTransition(() => { if (valid) setCards({ scope, rows: result.messages }) })
+    }).catch(() => {}) }
+    // The tail is enough to paint and accept input. Card-only history feeds the
+    // side tray, so schedule it after the first frame without changing its data.
+    let cancel = (): void => {}
+    if (typeof requestIdleCallback === 'function') {
+      const idle = requestIdleCallback(load, { timeout: 200 })
+      cancel = () => { if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idle) }
+    } else {
+      const timer = window.setTimeout(load, 16)
+      cancel = () => window.clearTimeout(timer)
+    }
+    return () => { valid = false; cancel() }
   }, [sid, scope, needsCards])
   const cardRows = useMemo(() => cards?.scope === scope && cards.rows.length ? joinMessages(cards.rows, live) : live, [scope, cards, live])
   // A canvas/export may have populated a much larger shared cache. Keep each

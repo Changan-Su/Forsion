@@ -1,10 +1,11 @@
 // Isolated Electron renderer against the engine's actual SQLite page reader.
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 const U = require('./lib/uiux-electron.cjs')
 
 async function main() {
-  const load = name => import(path.resolve(__dirname, '../../tangu-agent/dist', name + '.js'))
+  const load = name => import(pathToFileURL(path.resolve(__dirname, '../../tangu-agent/dist', name + '.js')).href)
   const { createSqliteHost } = await load('adapters/standalone/sqliteHost')
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'u' })
   const { configureTangu } = await load('seams/runtime')

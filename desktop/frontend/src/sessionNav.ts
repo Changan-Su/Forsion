@@ -11,6 +11,7 @@ import { useWorkspace, activeMainPanel, useSpaceStore, setActiveSpace, isPinned,
 import { planNewChat, planSessionOpen, type ChatLeaf } from './sessionOpenPlan'
 import { registerMessages, translate } from './i18n'
 import { windowKind } from './windowKind'
+import { beginSessionSwitch } from './services/sessionSwitchPerf'
 
 registerMessages({
   'orbits.rotate.queued': { zh: '已开新会话，正在后台总结上一段的记忆', en: 'New session started; summarizing the previous one in the background' },
@@ -75,6 +76,7 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
     focused ? { type: fp.__type as string | undefined, followActive: fp.followActive as boolean | undefined } : null,
     { sessionId: id, leaves, newTab: opts?.newTab, pinnedChat: isPinned(ws.pinned, 'main', 'chat') ? pinnedChatTarget() : undefined },
   )
+  beginSessionSwitch()
   // 冻结要在 setActiveId 之前:此刻的 activeId 才是老标签正显示的那个会话。
   const stale = plan.act !== 'follow' ? freezeMainPrimary(useApp.getState().activeId, plan.act === 'activate' ? plan.leafId : undefined) : null
   useApp.getState().setActiveId(id) // 侧栏高亮 + 「跟随主聊天」据此切换会话

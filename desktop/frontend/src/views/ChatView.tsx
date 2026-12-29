@@ -79,6 +79,7 @@ import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
 import { homeTarget, useComposerRef } from '../services/engine/targets'
+import { markSessionSwitch } from '../services/sessionSwitchPerf'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 import './chat2/chat2.css'
@@ -556,6 +557,12 @@ export function ChatView({ leaf, params }: ViewProps) {
     controller.restore(historyLoading || transcript.awaiting)
     return () => { controller.dispose(); if (readingPosition.current === controller) readingPosition.current = null }
   }, [activeId, readingKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    if (activeId && !historyLoading) {
+      if (shownMessages.length) markSessionSwitch('visible')
+      if (chatScrollRef.current) markSessionSwitch('usable')
+    }
+  }, [activeId, historyLoading, shownMessages.length])
   useLayoutEffect(() => { readingPosition.current?.restore(historyLoading || transcript.awaiting || shownMessages.length < transcript.rows.length) }, [shownMessages, historyLoading, transcript.awaiting, transcript.rows.length])
   useEffect(() => {
     const el = chatScrollRef.current

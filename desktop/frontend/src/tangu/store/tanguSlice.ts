@@ -53,6 +53,7 @@ import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
 import type { WebSource } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { agentName, agentNames } from '../../agentName'
+import { markSessionSwitch, prepareSessionSwitch } from '../../services/sessionSwitchPerf'
 
 
 // 本文件自带的词条片段(命名空间 `appstore.*`,与其它文件不重叠)。
@@ -531,6 +532,22 @@ const pollingHistory = new Set<string>()
 const loadedHistory = new Set<string>()
 /** 在途的历史加载:重复调用等同一份(建了分支马上发的,要等配置到了再发,不然拿空配置把继承来的 Agent 冲成缺省) */
 const historyInflight = new Map<string, Promise<void>>()
+const yieldToRenderer = (): Promise<void> => {
+  if (typeof requestAnimationFrame !== 'function') return Promise.resolve()
+  // rAF runs just before paint. Continue in the following task so the merged
+  // tail gets one actual frame before lower-priority requests are issued. A
+  // hidden/minimized renderer may pause rAF, so keep a bounded fallback.
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (): void => { if (!settled) { settled = true; resolve() } }
+    const fallback = setTimeout(finish, 100)
+    requestAnimationFrame(() => {
+      if (settled) return
+      clearTimeout(fallback)
+      setTimeout(finish, 0)
+    })
+  })
+}
 
 /** 下一个新会话的模式(**唯一**判定源;空态药丸、send() 隐式建会话、createInWorkspace 三处同源):
  *  ① 项目会话(cloud/local)恒 work —— chat 按定义不带 Project;② 用户在空态显式选过就听他的;
@@ -2757,24 +2774,45 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set({ unread: next })
     }
     if (loadedHistory.has(sessionId)) return historyInflight.get(sessionId)
+    markSessionSwitch('history-request')
     loadedHistory.add(sessionId)
     let landed!: () => void
     const inflight = new Promise<void>((r) => { landed = r })
     historyInflight.set(sessionId, inflight)
     set((s) => ({ historyLoading: { ...s.historyLoading, [sessionId]: true } }))
+    let historyFailed = false
     try {
       const target = targetForSession(sessionId)
-      const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
-      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
-      const reply = await readTail(sessionId)
+      let reply: HistoryReply | undefined
+      let historyError: unknown
+      try {
+        reply = await readTail(sessionId)
+      } catch (e) {
+        // A history read can fail while the session metadata remains healthy.
+        // Keep restoring config, active runs, and usage so a transient tail
+        // failure cannot leave the previous session's state on screen.
+        historyError = e
+      }
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
-      if (reply.page) tailPages.set(sessionId, reply.page)
-      mergeHistory(sessionId, reply)
+      if (reply) {
+        if (reply.page) tailPages.set(sessionId, reply.page)
+        mergeHistory(sessionId, reply)
+      } else {
+        historyFailed = true
+        get().toast(t('app.historyLoadFail', { e: (historyError as any)?.message || historyError }), true)
+      }
       set(s => {
         const historyLoading = { ...s.historyLoading }
         delete historyLoading[sessionId]
         return { historyLoading }
       })
+      markSessionSwitch('history-ready')
+      // Let the tail render before lower-priority config, run recovery, and usage
+      // reads compete with the first visible frame on the local engine.
+      await yieldToRenderer()
+      if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
+      const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
+      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
       const stillOpen = () => generation === host.authGen() && historyInflight.get(sessionId) === inflight
       const applyConfig = configRead.then(config => {
         if (!stillOpen()) return
@@ -2809,6 +2847,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       landed()
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       historyInflight.delete(sessionId)
+      if (historyFailed) loadedHistory.delete(sessionId)
       set((s) => {
         const historyLoading = { ...s.historyLoading }
         delete historyLoading[sessionId]
@@ -2880,7 +2919,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 选/建会话 → 焦点回对话,清掉特殊视图高亮。
     // Space 的被动账本恢复不等于进入任何 Project:清空激活键,但不改 openWorkspaceKeys,
     // 因而用户离开前手工展开/收起的集合原样保留。
+    prepareSessionSwitch()
     set({ activeId: id, activeSpecial: null, ...(opts?.revealWorkspace === false ? { activeWorkspaceKey: null } : {}) })
+    markSessionSwitch('active')
     // 进了某个本地项目的会话 → 顺手预取它的项目默认项(本地 GET,毫秒级),之后在这个项目里「新对话」直接同步读缓存。
     const entered = id ? get().sessions.find((x) => x.id === id) : undefined
     if (entered?.project_path && !entered.projectless) void get().ensureProjectSettings(entered.project_path)

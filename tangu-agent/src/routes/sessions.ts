@@ -17,7 +17,7 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
 import { Router, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
-import { getDbType, messageTimeOrder, query } from '../core/db.js';
+import { getDbType, messageTimeOrder, query, sqliteLikely } from '../core/db.js';
 import { liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
@@ -691,7 +691,7 @@ export async function findMainLoopUsage(
 function lastMainLoopUsage(sessionId: string): Promise<any> {
   return findMainLoopUsage(async (cursor) => query<any[]>(
     `SELECT e.id, e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id
-     WHERE r.session_id = ? AND e.type = 'usage'${cursor === null ? '' : ' AND e.id < ?'}
+     WHERE r.session_id = ? AND ${sqliteLikely("e.type = 'usage'")}${cursor === null ? '' : ' AND e.id < ?'}
      ORDER BY e.id DESC LIMIT 20`,
     cursor === null ? [sessionId] : [sessionId, cursor],
   ));
