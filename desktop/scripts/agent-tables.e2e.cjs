@@ -4,6 +4,7 @@
  * local model × an isolated home and vault. The table stays open on the left, the chat is on the right.
  *   Q  query: the answer comes from the engine's totals, a live table card shows the same total, no change card
  *   F  a form: the card opens on it folded, unfolds in place while the chat is at its bottom, an answer lands on disk
+ *   M  a new table: the line above the card, the card on its form, a change blocks Undo, an untouched one goes to the trash
  *   A  add two rows: they show up in the open table, the change card lists them, Undo takes them out
  *   E  edit four cells, one of them is retyped by hand in the table, Undo restores three and leaves that one
  *   D  delete five rows: the approval card lists them and has no "always allow"; approve; Undo puts them back in place
@@ -17,7 +18,7 @@
  *
  *   npm run build   (here and in ../tangu-agent)
  *   node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="table tools" --eta=5 -- node scripts/agent-tables.e2e.cjs
- *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme; --only=form stops after F.
+ *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme; --only=form stops after F, --only=made runs just M (with rows added in the same reply too).
  */
 const fs = require('fs')
 const os = require('os')
@@ -66,6 +67,8 @@ const T = `${NAME}.db`
 const SCRIPT = {
   'E2E-QUERY': [['amadeus_query_table', { table: T, filters: [{ column: '分类', op: 'eq', value: '餐饮' }], stats: [{ column: '金额', stat: 'sum' }] }], '查好了。'],
   'E2E-FORM': [['amadeus_query_table', { table: `${SURVEY}.db`, view: '表单' }], '问卷建好了，可以直接在上面填。'],
+  'E2E-MAKE': [['amadeus_create_table', { name: '活动报名问卷', columns: [{ name: '怎么称呼你', type: 'text' }, { name: '想参加哪场', type: 'select', options: ['读书会', '放映', '其他'] }], views: [{ type: 'table' }, { type: 'form', form: { questions: [{ column: '怎么称呼你', required: true }, { column: '想参加哪场', ask_more: [{ option: '其他', column: '其他活动' }] }] } }] }], '问卷建好了，可以直接在上面填。'],
+  'E2E-LEDGER': [['amadeus_create_table', { name: '开销', columns: [{ name: '项目', type: 'text' }, { name: '金额', type: 'number' }] }], '建好了。', ['amadeus_add_rows', { table: '开销.db', rows: [{ 项目: '午饭', 金额: 38 }] }]],
   'E2E-CHART': [['amadeus_query_table', { table: T, filters: [{ column: '日期', op: 'gte', value: `${Y}-12-01` }], group_by: '日期', stats: [{ column: '金额', stat: 'sum' }], show_as: 'chart' }], '每天的花销都在图里。'],
   'E2E-ADD': [['amadeus_add_rows', { table: T, rows: [{ 项目: '午饭', 分类: '餐饮', 日期: `${Y}-12-25`, 金额: 38 }, { 项目: '打车', 分类: '交通', 日期: `${Y}-12-25`, 金额: 26 }] }], '记好了。'],
   'E2E-EDIT': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 分类: '咖啡' } }] }], '改好了，四笔都归到咖啡。'],
@@ -96,6 +99,7 @@ const server = http.createServer((req, res) => {
       const declared = body.tools.some((x) => x.function?.name === name)
       if (!declared && !done.includes('load_tools')) call = ['load_tools', { names: [name] }]
       else if (!done.includes(name)) call = [name, args]
+      else if (SCRIPT[key][2] && !done.includes(SCRIPT[key][2][0])) call = SCRIPT[key][2]
       else { text = SCRIPT[key][1]; toolReplies.push({ key, text: textOf(since.findLast((m) => m.role === 'tool')?.content) }) }
     }
     const base = { id: `c${Date.now()}`, created: 1, model: MODEL }
@@ -168,6 +172,32 @@ async function main() {
     const undoLast = async () => { await card().locator('[data-table-undo]').click(); return until(async () => (await card().getAttribute('data-undone')) !== null) }
     const noteCell = (id) => win.locator(`.amx-db [data-row="${id}"] [data-db-cell="note"]`).first()
 
+    const vaultFile = (n) => path.join(path.dirname(surveyFile), n)
+    async function made() {
+      await send(`E2E-MAKE ${EN ? 'Make a sign-up form.' : '帮我做一份活动报名问卷。'}`)
+      const line = chat.locator('.tcc-made').last(), where = vaultFile('活动报名问卷.db')
+      check('M the line says what was made', await until(async () => /3 (列|columns)/.test(await line.locator('.tcc-title').innerText()), 40_000), await line.innerText().catch(() => 'no line'))
+      check('M the card is on the new form', await until(async () => (await line.locator('.dbc-form [data-col]').count()) === 2, 15_000))
+      await win.waitForTimeout(900); await shot('m-made')
+      const was = fs.readFileSync(where, 'utf8')
+      const view = JSON.parse(was); view.views[0].name = '我改的'; fs.writeFileSync(where, JSON.stringify(view, null, 2))
+      await line.locator('[data-table-undo]').click()
+      check('M changed since: not undone, and it says why', await until(async () => (await line.locator('[role="status"]').count()) >= 1) && fs.existsSync(where), await line.innerText())
+      await win.waitForTimeout(300); await shot('m-changed')
+      fs.writeFileSync(where, was); await win.waitForTimeout(1500)
+      await line.locator('[data-table-undo]').click()
+      check('M untouched: the table is in the trash and the card is gone', await until(async () => (await line.getAttribute('data-undone')) !== null) && !fs.existsSync(where) && (await line.locator('.dbc-form').count()) === 0, await line.innerText())
+      await win.waitForTimeout(300); await shot('m-undone')
+    }
+    if (process.argv.includes('--only=made')) {
+      await made()
+      await send(`E2E-LEDGER ${EN ? 'Make a spending table and log lunch 38.' : '建一张开销表，顺便记一笔午饭 38。'}`)
+      check('M with a row: one change card that also says what was made', await newCard(1) && await until(async () => (await card().locator('[data-table-made]').count()) === 1), await card().innerText().catch(() => ''))
+      await shot('m-rows')
+      check('M one undo takes back both', await undoLast() && !fs.existsSync(vaultFile('开销.db')), await card().innerText())
+      await shot('m-rows-undone')
+      check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return
+    }
     await send(`E2E-QUERY ${EN ? 'How much did I spend on food?' : '餐饮一共花了多少？'}`)
     const q = await until(() => toolReplies.find((r) => r.key === 'E2E-QUERY'), 40_000)
     const sum = seed().rows.filter((r) => r.cells.cat === '餐饮').reduce((a, r) => a + r.cells.amount, 0)
@@ -209,6 +239,7 @@ async function main() {
     await form.locator('[data-act="dbcard-fold"]').click(); await win.waitForTimeout(700)
     const fold = await form.evaluate((n) => { const r = n.getBoundingClientRect(); return { top: Math.round(r.top), h: innerHeight } })
     check('F folded again, the card is still in view', fold.top >= 0 && fold.top < fold.h - 100, fold)
+    if (!process.argv.includes('--only=form')) await made()
     if (process.argv.includes('--only=form')) { check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return }
 
     const before = db()

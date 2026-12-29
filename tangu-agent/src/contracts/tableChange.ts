@@ -2,6 +2,7 @@
  * Structured data the table tools (tools/builtin/tables.ts) attach to a tool result as `metadata`. It never reaches the
  * model: clients draw cards from it, on any device that has the message.
  *  - `metadata.tableChange`: what one add / edit / delete call did. The change card is a record of that moment.
+ *  - `metadata.tableDesign`: a table one call made. Kept apart from tableChange: a table with changed rows shows no table card.
  *  - `metadata.dbCard`: where a query looked, ready to be used as the table widget's params.
  * Every name and value here comes from the user's table (possibly typed by someone else): draw it as plain text.
  */
@@ -75,6 +76,22 @@ export interface TableUndoResult {
   reinserted: number;
   /** Cells and rows left alone because they changed after the agent wrote them. */
   kept: number;
+  /** The undo included making the table: it is removed now, it stayed because it had changed since, or it could not be removed
+   *  this time and undo can be tried again. */
+  table?: 'removed' | 'kept' | 'failed';
+}
+
+/** `metadata.tableDesign`: a table the agent made. Next to it comes a `dbCard` that opens the new table. */
+export interface TableDesign {
+  v: 1;
+  action: 'create';
+  /** Journal entry, taken by the same undo call as a row change. Absent: this library cannot take the table back from here. */
+  changeId?: string;
+  db: string;
+  vault?: string;
+  name: string;
+  columns: number;
+  views: number;
 }
 
 /** Params of the table widget (core-database-views). Kept flat: component params allow 1 KB and 4 levels. */
@@ -113,6 +130,12 @@ export function parseTableChange(raw: unknown): TableChange | null {
   return rowsOk(raw) ? (raw as unknown as TableChange) : null;
 }
 
+export function parseTableDesign(raw: unknown): TableDesign | null {
+  if (!isObj(raw) || raw.v !== 1 || raw.action !== 'create' || typeof raw.db !== 'string' || typeof raw.name !== 'string' ||
+    typeof raw.columns !== 'number' || typeof raw.views !== 'number' || !['undefined', 'string'].includes(typeof raw.changeId) || !['undefined', 'string'].includes(typeof raw.vault)) return null;
+  return raw as unknown as TableDesign;
+}
+
 export function parseTableApproval(raw: unknown): TableApproval | null {
   if (!isObj(raw) || raw.v !== 1 || typeof raw.name !== 'string' || !['add', 'edit', 'delete'].includes(String(raw.action))) return null;
   return rowsOk(raw) ? (raw as unknown as TableApproval) : null;
@@ -132,6 +155,7 @@ export const TABLE_WRITE_TOOLS: ReadonlySet<string> = new Set(['amadeus_add_rows
 /** Tools of a widget that can record into a table (contracts/widgetLink.ts). */
 export const WIDGET_LINK_TOOLS: ReadonlySet<string> = new Set(['manage_widget', 'intelligent_ui']);
 export const TABLE_QUERY_TOOL = 'amadeus_query_table';
+export const TABLE_CREATE_TOOL = 'amadeus_create_table';
 
 /** Added to a turn that asks for a visual: figures from the user's own table are drawn by the table card. */
 export const TABLE_CHART_NOTE = 'Exception: a chart, calendar or board of rows in one of the user\'s tables is drawn by `amadeus_query_table` with show_as (load the table tools if needed). That card is the visual that was asked for: do not add another one for the same figures.';
@@ -152,7 +176,7 @@ export function tableChartShown(results: Array<{ name?: string; isError?: boolea
 
 /** What a client keeps of a table tool's result metadata. Only the table tools are read: any other tool (a plugin, an MCP
  *  server) naming its metadata the same way gets nothing. */
-export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } {
+export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; tableDesign?: TableDesign; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } {
   if (!isObj(metadata)) return {};
   if (WIDGET_LINK_TOOLS.has(tool)) {
     const widgetLink = parseWidgetCardLink(metadata.widgetLink), change = tool === 'manage_widget' ? parseTableChange(metadata.tableChange) : null;
@@ -162,7 +186,9 @@ export function tableResultMeta(tool: string, metadata: unknown): { tableChange?
     const tableChange = parseTableChange(metadata.tableChange);
     return tableChange ? { tableChange } : {};
   }
+  if (tool !== TABLE_QUERY_TOOL && tool !== TABLE_CREATE_TOOL) return {};
+  const design = tool === TABLE_CREATE_TOOL ? parseTableDesign(metadata.tableDesign) : null;
   const card = metadata.dbCard;
-  if (tool !== TABLE_QUERY_TOOL || !isObj(card) || card.v !== 1 || typeof card.db !== 'string') return {};
-  return JSON.stringify(card).length <= DB_CARD_MAX_BYTES ? { dbCard: card as unknown as DbCardParams } : {};
+  const fits = isObj(card) && card.v === 1 && typeof card.db === 'string' && JSON.stringify(card).length <= DB_CARD_MAX_BYTES;
+  return { ...(design ? { tableDesign: design } : {}), ...(fits ? { dbCard: card as unknown as DbCardParams } : {}) };
 }
