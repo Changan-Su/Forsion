@@ -11,6 +11,7 @@ import { useBtw } from './btwStore'
 import { ForkBlock, ForkScope } from './ChildSessions'
 import { modeRenderOf, useModeTerms, useSessionModeId } from './useModeRender'
 import { useSessionCwd } from './WebCards'
+import type { SidebarPaneProps } from './SidebarPane'
 
 const initial = useApp.getState()
 const btw = useBtw.getState()
@@ -104,4 +105,46 @@ it('checks pending prompts once for a store update and only redraws relevant bad
   await act(async () => useApp.setState({ runningBySession: {} }))
   expect(host.textContent).toBe('000')
   expect(disabled).toBe(1)
+})
+
+it('shares sidebar lookups while keeping archived sources and the first matching project alias', async () => {
+  const polling = vi.spyOn(await import('./processStore'), 'useProcessPolling').mockImplementation(() => {})
+  try {
+    const { SidebarPane } = await import('./SidebarPane')
+    let reads = 0, aliasReads = 0
+    const archived = (title: string) => [
+      { get id() { reads++; return 'unrelated' } }, { id: 'parent', title },
+    ] as SessionRecord[]
+    const sessions = Array.from({ length: 20 }, (_, i) => ({
+      id: String(i), project_path: 'old', title: String(i), parent_session_id: i < 4 ? 'parent' : null,
+    } as SessionRecord))
+    const props: Partial<SidebarPaneProps> = {
+      flat: true, sessions, runningIds: new Set(), unreadIds: new Set(),
+      allSessions: [...sessions, { id: 'parent', title: 'duplicate' } as SessionRecord],
+      workspaces: [
+        { kind: 'local', key: 'new', name: 'New', path: 'new', system: true, get sessionKeys() { aliasReads++; return ['old'] } },
+        { kind: 'local', key: 'old', name: 'Old', path: 'old', system: true },
+      ],
+      onSelect: vi.fn(), onEnterWorkspace: vi.fn(), archivedSessions: archived('original'),
+    }
+    const show = (activeId: string) => act(async () => root.render(h(SidebarPane, { ...props, activeId } as SidebarPaneProps)))
+    await show('4')
+    expect(host.querySelectorAll('[data-sel-id]')).toHaveLength(20)
+    expect(host.querySelector('.t2s-branch-source')?.textContent).toContain('original')
+    expect(reads).toBe(1)
+    await act(async () => host.querySelector<HTMLElement>('[data-sel-id="6"]')!.click())
+    await show('6')
+    expect(props.onSelect).toHaveBeenCalledWith('6', undefined)
+    expect(props.onEnterWorkspace).toHaveBeenCalledWith('new')
+    expect(host.querySelector('.active')?.getAttribute('data-sel-id')).toBe('6')
+    expect([reads, aliasReads, polling.mock.calls.length]).toEqual([1, 1, 20])
+    props.archivedSessions = archived('renamed')
+    await show('6')
+    expect(host.querySelector('.t2s-branch-path button')?.textContent).toBe('renamed')
+    expect(reads).toBe(2)
+    props.sessions = sessions.slice(4)
+    props.archivedSessions = archived('unused')
+    await show('6')
+    expect(reads).toBe(2)
+  } finally { polling.mockRestore() }
 })

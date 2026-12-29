@@ -177,6 +177,42 @@ describe('LCL real Dockview coordination', () => {
     expect(l.group.api.isVisible).toBe(false)
     expect(a.group.api.width + b.group.api.width).toBeCloseTo(1500, 0)
   })
+  it('keeps the bottom content at its settled height while the divider moves and reverses', () => {
+    host()
+    const panel = api.addPanel({ id: 'bottom', component: 'probe', params: { __loc: 'bottom', __type: 'probe' }, position: { direction: 'below' } })
+    c.refresh(false)
+    const content = panel.view.content.element
+    const overlay = content.closest<HTMLElement>('.dv-render-overlay')!
+    const header = panel.group.element.querySelector<HTMLElement>('.dv-tabs-and-actions-container')!
+    const reference = panel.group.element.querySelector<HTMLElement>('.dv-content-container')!
+    let headerHeight = 32
+    Object.defineProperty(header, 'offsetHeight', { get: () => headerHeight })
+    Object.defineProperty(reference, 'clientHeight', { get: () => Math.max(0, Math.round(panel.group.api.height - headerHeight)) })
+    overlay.style.paddingBottom = '22px'
+    let frame: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frame = fn; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const move = (visible: boolean) => {
+      c.setVisible('bottom', visible)
+      c.refresh(true, { duration: 200, ease: x => x })
+    }
+    move(false)
+    for (const t of [50.25, 130.75, 190]) {
+      frame!(1000 + t)
+      expect(content.style.minHeight).toBe('146px')
+    }
+    move(true)
+    frame!(1050)
+    expect(content.style.minHeight).toBe('146px')
+    headerHeight = 64
+    overlay.style.paddingBottom = '4px'
+    frame!(1100)
+    expect(content.style.minHeight).toBe('132px')
+    frame!(1220)
+    expect(content.style.minHeight).toBe('')
+    expect(panel.group.api.height).toBe(200)
+  })
   it('finishes a cancelled transition after clicking a sash without saving its intermediate size', () => {
     const { l, viewport } = host()
     let frame: FrameRequestCallback | undefined

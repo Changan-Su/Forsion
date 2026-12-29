@@ -1351,13 +1351,23 @@ function restoreReply(saved: UiMessage, local?: UiMessage): UiMessage {
   }
 }
 
-function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage, awaitingRuns = false): void {
+function finishHistory(s: AppState, sid: string) {
+  const historyLoading = { ...s.historyLoading }
+  delete historyLoading[sid]
+  return { historyLoading }
+}
+
+function mergeHistory(sid: string, reply: HistoryReply, { previous, awaitingRuns, firstPage }: {
+  previous?: api.ChatPage; awaitingRuns?: boolean; firstPage?: boolean
+} = {}): void {
   store.set(s => {
+    // The first page settles loading even when it is empty. A concurrent poll must not settle it.
+    const ready = firstPage ? finishHistory(s, sid) : undefined
     const existing = s.messagesBySession[sid] || []
     const removed = new Set(reply.page?.removed)
     const resetPersisted = !!previous?.ids.length && previous.ids.every(id => removed.has(id))
     if (resetPersisted) expandedHistory.delete(sid)
-    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen) && !reply.makes?.some(r => existing.some(m => m.id === r.user_message_id && !m.make))) return s
+    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen) && !reply.makes?.some(r => existing.some(m => m.id === r.user_message_id && !m.make))) return ready ?? s
     const byId = new Map(historyRows(reply, s).map(m => [m.id, m]))
     for (const m of existing) {
       if ((removed.has(m.id) || (resetPersisted && m.historyOrder !== undefined)) && m.status !== 'streaming') continue
@@ -1372,11 +1382,11 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage,
       } else byId.set(m.id, m.historyOrder === undefined && persisted?.historyOrder !== undefined ? { ...m, historyOrder: persisted.historyOrder } : m)
     }
     const merged = reconcileHistory([...byId.values()], reply, s, sid)
-    if (merged.length === existing.length && merged.every((m, i) => existing[i] === m)) return s
+    if (merged.length === existing.length && merged.every((m, i) => existing[i] === m)) return ready ?? s
     // Persisted tool results can precede the run's terminal event. Publish the guard with
     // the new rows, without delaying history or making an unchanged poll unfold old cards.
     const pending = awaitingRuns && !s.runningBySession[sid] && merged.some(m => m.uiCarry?.cards.length)
-    return { messagesBySession: { ...s.messagesBySession, [sid]: merged },
+    return { ...ready, messagesBySession: { ...s.messagesBySession, [sid]: merged },
       ...(pending ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sid]: 'pending' as const } } : {}) }
   })
 }
@@ -3164,12 +3174,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       if (!reply || scope !== historyConnectionKey(targetForSession(sessionId))) { loadedHistory.delete(sessionId); return }
       if (reply.page) tailPages.set(sessionId, reply.page)
-      mergeHistory(sessionId, reply)
-      set(s => {
-        const historyLoading = { ...s.historyLoading }
-        delete historyLoading[sessionId]
-        return { historyLoading }
-      })
+      mergeHistory(sessionId, reply, { firstPage: true })
       const stillOpen = () => generation === host.authGen() && historyInflight.get(sessionId) === inflight
       const applyConfig = configRead.then(config => {
         if (!stillOpen()) return
@@ -3205,11 +3210,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       landed()
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       historyInflight.delete(sessionId)
-      set((s) => {
-        const historyLoading = { ...s.historyLoading }
-        delete historyLoading[sessionId]
-        return { historyLoading }
-      })
+      if (get().historyLoading[sessionId]) set(s => finishHistory(s, sessionId))
     }
   },
 
@@ -3307,10 +3308,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             if (!part.page.newer || next === afterId || part.page.ids.includes(reply.page.ids[0])) break
             afterId = next
           }
-          for (const part of bridge) mergeHistory(sessionId, part, undefined, !runsChecked)
+          for (const part of bridge) mergeHistory(sessionId, part, { awaitingRuns: !runsChecked })
         }
         if (reply.page) tailPages.set(sessionId, reply.page)
-        mergeHistory(sessionId, reply, reply.page ? previous : undefined, !runsChecked)
+        mergeHistory(sessionId, reply, { previous: reply.page ? previous : undefined, awaitingRuns: !runsChecked })
         if (conditional) webHistoryValidator = reply.etag ? { key, etag: reply.etag } : undefined
       }
     } catch { /* retry on the next poll */ } finally {

@@ -4,6 +4,7 @@ import { act, createElement, Profiler, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getView, useCommandStore, useNav, useWorkspace } from '@lcl/engine'
+import { usePageStore } from '../../amadeus/store/pageStore'
 import { installEngine } from '../../bootstrapEngine'
 import { registerTanguCommands, registerTanguViews } from '../../features/tangu'
 import { observeStartupUi } from '../../../../electron/startupTimingPreload'
@@ -51,7 +52,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled' | 'onStop' | 'running'>> = {}, onRender?: () => void) {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'autoRefFromMain' | 'skills' | 'sessionId' | 'onSend' | 'disabled' | 'onStop' | 'running'>> = {}, onRender?: () => void) {
   const tree = createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -80,6 +81,64 @@ function input(field: HTMLTextAreaElement, value: string) {
 }
 
 const nextFrame = () => act(async () => { vi.advanceTimersToNextFrame() })
+
+it('builds skill commands only when the current draft contains a slash', async () => {
+  let reads = 0
+  const skill = { get id() { reads++; return 'summary' }, name: 'Summary', description: '', icon: null, category: null }
+  const field = await render({ skills: [skill] })
+  await act(async () => input(field, 'Notes '))
+  expect(reads).toBe(0)
+  await act(async () => input(field, 'Notes /skill:su'))
+  expect(host.querySelector('.t2c-menu-cmd')?.textContent).toBe('/skill:summary')
+  await act(async () => input(field, 'Notes'))
+  expect(host.querySelector('.t2c-menu')).toBeNull()
+})
+
+it('reads the latest note names and icons only while picking a reference', async () => {
+  const { pages, icons } = usePageStore.getState()
+  const commits = vi.fn()
+  const field = await render({}, commits)
+  const note = () => host.querySelector('.t2c-menu--refs .t2c-menu-cmd')?.textContent
+  try {
+    commits.mockClear()
+    await act(async () => usePageStore.setState({ pages: ['A.md'], icons: { 'A.md': '🌱' } }))
+    expect(commits).not.toHaveBeenCalled()
+    await act(async () => input(field, '[['))
+    expect(note()).toBe('🌱 A')
+    await act(async () => usePageStore.setState({ pages: ['B.md'], icons: { 'B.md': '🍁' } }))
+    expect(note()).toBe('🍁 B')
+  } finally { await act(async () => usePageStore.setState({ pages, icons })) }
+})
+
+it('keeps automatic references tied to the visible file when enabled', async () => {
+  const { mainTabs } = useWorkspace.getState()
+  const { vaultRoot } = usePageStore.getState()
+  const tab = { id: 'note', type: 'amadeus-editor', active: false, front: true, title: '', closable: true, followActive: false, sig: '' }
+  const open = (filePath: string) => act(async () => useWorkspace.setState({ mainTabs: [{ ...tab, filePath }] }))
+  try {
+    usePageStore.setState({ vaultRoot: '/notes' })
+    await open('first.md')
+    await render({ autoRefFromMain: true })
+    expect(host.querySelector('.t2c-refrow')?.textContent).toContain('first.md')
+    await open('second.md')
+    expect(host.querySelector('.t2c-refrow')?.textContent).toContain('second.md')
+    await render({ autoRefFromMain: false })
+    expect(host.querySelector('.t2c-refrow')).toBeNull()
+  } finally {
+    await act(async () => { useWorkspace.setState({ mainTabs }); usePageStore.setState({ vaultRoot }) })
+  }
+})
+
+it('keeps a pinned composer out of unrelated session switches', async () => {
+  const { activeId } = useApp.getState()
+  const commits = vi.fn()
+  await render({ sessionId: 'pinned' }, commits)
+  commits.mockClear()
+  try {
+    await act(async () => useApp.setState({ activeId: 'other' }))
+    expect(commits).not.toHaveBeenCalled()
+  } finally { await act(async () => useApp.setState({ activeId })) }
+})
 
 describe('background agent commands', () => {
   const ws = useWorkspace.getState

@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
-  useApp.setState({ modelsResp: null })
+  useApp.setState({ activeId: null, modelsResp: null })
   list.mockReset()
 })
 afterEach(() => {
@@ -59,6 +59,35 @@ afterEach(() => {
   setLocaleGlobal('zh')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('switches between ordinary sessions without a second pass through the composer', async () => {
+  let renders = 0
+  function Chat() {
+    useComposerMake(useApp(s => s.activeId), undefined, 'task', [])
+    renders++
+    return null
+  }
+  useApp.setState({ activeId: 'a' })
+  await act(async () => root.render(<Chat />))
+  renders = 0
+  await act(async () => useApp.setState({ activeId: 'b' }))
+  expect(renders).toBe(1)
+  expect(list).not.toHaveBeenCalled()
+})
+
+it('clears the video catalog across an image-only session before fetching it again', async () => {
+  let finish!: (catalog: typeof empty) => void
+  list.mockResolvedValueOnce(available).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await show()
+  expect(state.row.catalog).toBe(available)
+  await show('two', false)
+  expect(state.row.catalog).toBeUndefined()
+  await show()
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(state.row.catalog).toBeUndefined()
+  await act(async () => finish(empty))
+  expect(state.row.catalog).toBe(empty)
 })
 
 it('图片页也读取视频目录，空目录下不能直接建单，有绘图模型才提示可以画图', async () => {

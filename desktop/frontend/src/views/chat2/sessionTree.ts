@@ -17,8 +17,8 @@ export interface TreeNode<T> { s: T; kids: Array<TreeNode<T>> }
 type SessionLink = { id: string; parent_session_id?: string | null }
 
 /** Root-first ancestry. Missing / cyclic links terminate safely and remain unchanged on disk. */
-export function sessionAncestors<T extends SessionLink>(item: T, items: readonly T[]): { ancestors: T[]; missing: boolean; cyclic: boolean } {
-  const byId = new Map(items.map((s) => [s.id, s]))
+export function sessionAncestors<T extends SessionLink>(item: T, items: readonly T[] | ReadonlyMap<string, T>): { ancestors: T[]; missing: boolean; cyclic: boolean } {
+  const byId = 'get' in items ? items : new Map(items.map((s) => [s.id, s]))
   const seen = new Set([item.id])
   const ancestors: T[] = []
   let id = item.parent_session_id

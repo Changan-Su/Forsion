@@ -587,9 +587,9 @@ export class LayoutCoordinator {
       if (!overlay) continue
       const group = panel.group, clipped = this.clippedContent.get(group.id)
       const visible = panel.api.isVisible
-      const reference = visible || clipped?.height ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
-      let bounds
-      if (visible && reference && overlay.parentElement) {
+      const reference = visible ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
+      let bounds, minHeight
+      if (reference && overlay.parentElement) {
         const parent = overlay.parentElement
         let root = roots.get(parent)
         if (!root) {
@@ -599,8 +599,13 @@ export class LayoutCoordinator {
         }
         const r = reference.getBoundingClientRect()
         bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
+        if (clipped?.height) {
+          // A fractional group height minus rounded clientHeight makes the terminal refit on every frame.
+          const header = group.element.querySelector<HTMLElement>(':scope > .dv-tabs-and-actions-container:not(.dv-groupview-header-vertical)')
+          const css = getComputedStyle(overlay)
+          minHeight = Math.max(0, clipped.height - (header?.offsetHeight ?? 0) - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0))
+        }
       }
-      const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
       slots.push({ overlay, group, groupEl: group.element, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
     }
     const join = this.paperJoin(slots)

@@ -1,6 +1,6 @@
 import { useAgentVisibility } from '../tangu/agentVisibility'
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
-import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode } from 'react'
+import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, ChevronRight, CircleAlert, Clapperboard, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -217,7 +217,25 @@ const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // 动态里点开的回复卡:不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来。
   // 只在链接预览层里生效:同一组参数落到主区或分屏时按普通会话走。
-  const params = leaf.preview && leafParams.replyCard ? { ...leafParams, miniSurface: true, childSurface: true } : leafParams
+  const params = useMemo<ViewProps['params']>(() => leaf.preview && leafParams.replyCard ? { ...leafParams, miniSurface: true, childSurface: true } : leafParams, [leaf.preview, leafParams])
+  const globalActiveId = useApp(state => state.activeId)
+  const followActive = params.followActive !== false
+  // Saved Coding layouts predate the studio param; the active Space supplies the same scope.
+  const inCodingSpace = useSpaceStore(state => state.activeSpaceId === 'coding')
+  const studioChat = followActive && (!!params.studio || inCodingSpace)
+  const pinnedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
+  const behindCode = useWorkspace(state => state.mainTabs.some(tab => tab.active && tab.type === 'code-studio'))
+  const preceding = useRef(globalActiveId)
+  if (!behindCode || studioChat) preceding.current = globalActiveId
+  const activeId = followActive ? preceding.current : pinnedSessionId
+  // 固定分屏只关心自己是否需要轮询，其余会话之间切换时正文和输入框都不用重画。
+  const watchRuns = !!params.miniSurface || activeId !== globalActiveId
+  return <ChatSession leaf={leaf} params={params} activeId={activeId} studioChat={studioChat} inCodingSpace={inCodingSpace} watchRuns={watchRuns} />
+}
+
+const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioChat, inCodingSpace, watchRuns }: ViewProps & {
+  activeId: string | null; studioChat: boolean; inCodingSpace: boolean; watchRuns: boolean
+}) {
   const { t } = useI18n()
   const showWaitDetails = useChatWaitDetailsEnabled()
   const childSelections = useChildChat((state) => state.selected)
@@ -236,23 +254,13 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const ownerSpace = useRef(useSpaceStore.getState().activeSpaceId).current
   const isActiveSpace = useSpaceStore(state => state.activeSpaceId === ownerSpace)
   const tabInFront = useWorkspace(state => state.mainTabs.find(tab => tab.id === leaf.id)?.front ?? true)
-  const pendingCountRef = useRef(0)
-  const globalActiveId = useApp((state) => state.activeId)
   const activityChat = leaf.type === 'activity-chat'
   // 回复卡和动态页面里的聊天都是「回一句」:发出去之前草稿留着,引用跟着会话走,关掉再开还在。
   // 未读不跟这个走:动态页面里不算读过,开卡算读过(下面的 preserveUnread 只看 activityChat)
-  const activityReply = activityChat || !!(leaf.preview && leafParams.replyCard)
+  const activityReply = activityChat || !!(leaf.preview && params.replyCard)
   const followActive = params.followActive !== false
-  // Saved Coding layouts predate the studio param; the active Space supplies the same scope.
-  const inCodingSpace = useSpaceStore(state => state.activeSpaceId === 'coding')
   const inAmadeusSpace = useSpaceStore(state => state.activeSpaceId === 'amadeus')
-  const studioChat = followActive && (!!params.studio || inCodingSpace)
-  const studioRoot = useCodeStudio(state => state.activeProject)
-  const pinnedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
-  const behindCode = useWorkspace(state=>state.mainTabs.some(tab=>tab.active && tab.type==='code-studio'))
-  const preceding = useRef(globalActiveId)
-  if(!behindCode || studioChat) preceding.current=globalActiveId
-  const activeId = followActive ? preceding.current : pinnedSessionId
+  const studioRoot = useCodeStudio(state => studioChat ? state.activeProject : null)
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
   // P1-K6:输入框对着的那台是「我的电脑」且没连上 → 「等待那台连上」;S4 起按本会话所在的那台(空白新对话 = 焦点)
   const targetPlaceholder = useTargetComposerPlaceholder(activeId)
@@ -266,7 +274,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     activeSession: sessionRow(state.sessions, activeId) ?? sessionRow(state.archivedSessions, activeId) ?? null,
     activeMessages: (activeId && state.messagesBySession[activeId]) || EMPTY_MESSAGES,
     failedSends: (activeId && state.failedBySession[activeId]) || EMPTY_FAILED,
-    running: !!(activeId && state.runningBySession[activeId]),
+    activeRun: activeId ? state.runningBySession[activeId] : undefined,
     runStats: (activeId && state.runStatsBySession[activeId]) || null,
     historianEnabled: state.specialEnabled.historian,
     execConfig: (activeId && state.configBySession[activeId]) || EMPTY_CONFIG,
@@ -309,9 +317,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     defaultAgentSlug: state.defaultAgentSlug,
     skillsList: state.skillsList,
     connState: state.connState,
-    connMessage: state.connMessage,
     filePreview: state.filePreview,
-    openFeedback: state.openFeedback,
     toast: state.toast,
     editUserMessage: state.editUserMessage,
     regenerate: state.regenerate,
@@ -320,17 +326,14 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     decideApproval: state.decideApproval,
     answerInquiry: state.answerInquiry,
     setFilePreview: state.setFilePreview,
-    setSessionEngine: state.setSessionEngine,
     setNewChatCfg: state.setNewChatCfg,
     selectSessionAgent: state.selectSessionAgent,
-    selectNewChatAgent: state.selectNewChatAgent,
     workspaces: state.workspaces,
     setNewChatWs: state.setNewChatWs,
     addLocalWorkspace: state.addLocalWorkspace,
     cloneGitProject: state.cloneGitProject,
     addCloudProject: state.addCloudProject,
     setSessionModel: state.setSessionModel,
-    setNewChatModel: state.setNewChatModel,
     setSessionEngineModel: state.setSessionEngineModel,
     setSessionThinking: state.setSessionThinking,
     setSessionFast: state.setSessionFast,
@@ -427,7 +430,12 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     s.toast(t('chat.bringBack.done', { title: displaySessionTitle(target?.title, t) }))
   }
   const pendingApprovals = useMemo(() => pendingPromptsOf(activeMessages), [activeMessages])
-  const running = s.running
+  const pendingCountRef = useRef(0)
+  const pendingPlans = useMemo(() => {
+    if (!pendingApprovals.some(item => item.kind === 'plan')) return 0
+    return activeMessages.reduce((count, m) => count + (m.planProposal ? m.inquiries?.filter(q => q.status === 'pending' && q.kind === 'plan').length || 0 : 0), 0)
+  }, [pendingApprovals, activeMessages])
+  const running = !!s.activeRun
   // 每轮改了哪些文件(回执 / 改动卡共用):这里拉一次,回执只订阅自己那份,流式时不打扰已经 memo 的消息
   useChangeTrailDriver(activeId, activeMessages, !!running)
   // 对话末尾的卡片堆(10-23 方案「待确认卡片」B):挡着 agent 的在前,还在等你选的任务卡垫底
@@ -456,7 +464,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // 否则 appStore 本身没变化时 React 不会重渲染选择器。
   const amadeusRoot = usePageStore((state) => state.vaultRoot)
   // 会话在别的电脑上(桌面作为调用方):这台电脑的笔记库 / 文件夹都不属于它的工作范围,也不许把本机路径写进那台的会话配置
-  const { hidden } = useAgentVisibility(s.agentDefs, activeId)
+  const { hidden } = useAgentVisibility(raiseTeam ? s.agentDefs : undefined, activeId)
   const sessionRef = useComposerRef(activeId)
   const sessionElsewhere = sessionRef.kind === 'unit'
 
@@ -529,9 +537,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const teamSid = typeof params.teamSessionId === 'string' && params.teamSessionId === mvCfg.teamMember?.teamSessionId ? params.teamSessionId : undefined
   const teamCfg = useApp((state) => (teamSid ? state.configBySession[teamSid] : undefined))
   const mvModelId = activeChatModelId({ ...s, activeId }) // 与建会话落库、startRun、ctx.tangu.activeModel() 同源,勿就地展开回退链
-  const visibleModels = !s.modelsResp?.models
-    ? null
-    : selectableChatModels(s.modelsResp.models)
+  const visibleModels = useMemo(() => s.modelsResp?.models ? selectableChatModels(s.modelsResp.models) : null, [s.modelsResp?.models])
   const curEngineId = activeId ? execConfig.engineId : s.newChatCfg.engineId
   const streamingId = useMemo(() => activeMessages.find((m) => m.status === 'streaming')?.id ?? null, [activeMessages])
   // run 统计(耗时 · tokens · 思考)挂在本 run 最后一条画出来的助手气泡末尾;run 结束后冻结,直到下一个 run 覆盖。
@@ -591,8 +597,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const dmAgentDef = dm ? s.agentDefs.find((a) => a.slug === dmSlug) : undefined // 引擎把私聊的回合钉在 soloAgentSlug 上
   const dmApproval = effectiveApproval(mvCfg.approvalMode, dmAgentDef?.approvalMode)
   const [confirmOver, setConfirmOver, closeConfirm] = useResettableState(false)
-  const dmFocus = useEngineFocus((f) => f.ref)
-  const dmIsCurrent = dm && !!activeId && !(activeSession as { archived?: boolean } | null)?.archived && sameRef(refForSession(activeId), dmFocus)
+  const dmIsCurrent = dm && !!activeId && !(activeSession as { archived?: boolean } | null)?.archived && sameRef(refForSession(activeId), focusNow)
   useEffect(closeConfirm, [activeId, closeConfirm])
   const openDmProfile = useCallback((anchor: HTMLElement, from: 'avatar' | 'name') => {
     setProfile((p) => (p && p.anchor === anchor ? null : { msgId: 'dm-bar', anchor, from, subject: { kind: 'agent', slug: dmSlug } }))
@@ -639,7 +644,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     return () => ro.disconnect()
   }, [])
 
-  useSessionHistory(activeId, activityChat, !!params.miniSurface || activeId !== globalActiveId)
+  useSessionHistory(activeId, activityChat, watchRuns)
 
   const soloAgentSlug = activeSession?.agent_config?.soloAgentSlug
   const soloAgent = soloAgentSlug ? s.agentDefs.find((a) => a.slug === soloAgentSlug) : undefined
@@ -699,15 +704,14 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // Only an upward user gesture releases the anchor; a layout-induced scroll event cannot release it.
   useLayoutEffect(() => {
     const root = chatScrollRef.current
-    pendingCountRef.current = activeMessages.reduce((count, message) => count + (message.planProposal ? message.inquiries?.filter(q => q.status === 'pending' && q.kind === 'plan').length || 0 : 0), 0)
+    pendingCountRef.current = pendingPlans
     if (!root || !activeId) { stickToBottom.current = !s.jumpTarget && !taskJump; return }
     const controller = trackChatReading(readingKey, root, stickToBottom, !!s.jumpTarget || !!taskJump)
     readingPosition.current = controller
     setShowJump(!stickToBottom.current)
-    controller.restore(historyLoading || transcript.awaiting)
     return () => { controller.dispose(); if (readingPosition.current === controller) readingPosition.current = null }
   }, [activeId, readingKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  useLayoutEffect(() => { readingPosition.current?.restore(historyLoading || transcript.awaiting || shownMessages.length < transcript.rows.length) }, [shownMessages, historyLoading, transcript.awaiting, transcript.rows.length])
+  useLayoutEffect(() => { readingPosition.current?.restore(historyLoading || transcript.awaiting || shownMessages.length < transcript.rows.length) }, [readingKey, shownMessages, historyLoading, transcript.awaiting, transcript.rows.length])
   useEffect(() => {
     const el = chatScrollRef.current
     const content = el?.querySelector('.t2-stream-inner')
@@ -819,13 +823,9 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // 新计划待拍板时强制定位到底部:拍板区在输入框上方的托盘里,但计划正文在流里,得让人看得到。
   // 审批与普通提问不算:它们整张在托盘里恒可见,再把人拽到底部正是「打断阅读」的一半。
   useEffect(() => {
-    let pending = 0
-    for (const m of activeMessages) {
-      pending += m.planProposal ? m.inquiries?.filter((q) => q.status === 'pending' && q.kind === 'plan').length || 0 : 0
-    }
-    if (pending > pendingCountRef.current && stickToBottom.current && !followHold.current.pointer && !followHold.current.focus) scrollToBottom(true)
-    pendingCountRef.current = pending
-  }, [activeMessages, scrollToBottom])
+    if (pendingPlans > pendingCountRef.current && stickToBottom.current && !followHold.current.pointer && !followHold.current.focus) scrollToBottom(true)
+    pendingCountRef.current = pendingPlans
+  }, [pendingPlans, scrollToBottom])
 
   const copy = (text: string): void => { try { void navigator.clipboard.writeText(text) } catch { /* ignore */ } }
   // 朗读:配置了 TTS 模型才显示入口;点击播放/合成中的消息 = 停止。
@@ -999,7 +999,6 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // breakpoint changes placement; keep pixel values out of ChatView state.
   const [deskFits, setDeskFits] = useState(true)
   const [creationFits, setCreationFits] = useState(true)
-  const [summaryFits, setSummaryFits] = useState(true) // 对话列不窄于 760:胶囊点了才开右栏(同 toolCardDeskFits 那一档)
   useEffect(() => {
     const el = chatViewRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -1007,7 +1006,6 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
       const width = entry.contentRect.width
       setDeskFits(toolCardDeskFits(width))
       setCreationFits(Math.round(width) >= 940)
-      setSummaryFits(toolCardDeskFits(width))
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -1058,7 +1056,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const dockDesk = nativeRight && occupied
   // 对话里的胶囊点了能不能开右栏:有规则右栏(桌面 / web 宽屏)、概览注册了、对话列不窄于 760;否则照旧向上弹
   // 分离出去的普通窗口(IS_VIEW_WINDOW)只装主区,store 不往它的右栏开东西:胶囊照旧向上弹清单
-  const canRevealSummary = nativeRight && summaryFits
+  const canRevealSummary = nativeRight && deskFits
   const revealSummaryHere = (card?: string): void => {
     if (dockAside && activeId) useChildChat.getState().close(activeId)
     if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id) // 分屏的另一格:先让它成主区当前那格,概览才跟它
@@ -1102,7 +1100,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const summaryCardsVisible = summaryHere && !(dockDesk && deskEnabled)
   const progressOpen = useSummaryOpen((st) => openOf(st.by[activeId ?? ''], 'progress', true))
   const summaryMounted = useSummaryHost((s) => !!s.host) // 宿主没挂上 = SummaryPortal 什么都不画
-  const checkProgress = summaryCardsVisible && summaryMounted && summaryFits && !canvasOn && !showReview && progressOpen
+  const checkProgress = summaryCardsVisible && summaryMounted && deskFits && !canvasOn && !showReview && progressOpen
   const tailInSummary = useMemo(() => {
     if (!tailTodo || !checkProgress) return false
     const facts = summarizeTask(activeMessages, running)
@@ -1120,7 +1118,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const waitingKids = useMemo(() => dmTopicList.filter((x) => x.status === 'wait' && !x.id.startsWith(CHAT_TOPIC_PREFIX)), [dmTopicList])
   const waitingKey = waitingKids.map((x) => x.id).join(',')
   // 连上 / 重连后再接一次(断线时那次读失败了)
-  const connOk = useApp((st) => st.connState === 'ok')
+  const connOk = s.connState === 'ok'
   useEffect(() => { if (connOk) for (const id of waitingKey ? waitingKey.split(',') : []) void useApp.getState().attachSessionRuns(id) }, [waitingKey, connOk]) // eslint-disable-line react-hooks/exhaustive-deps
   // 只订阅等着的那几个子会话的消息(别的会话流式时不重画这一页)
   const kidMessages = useApp(useShallow((st) => (waitingKey ? waitingKey.split(',').map((id) => st.messagesBySession[id]) : NO_KID_MESSAGES)))
@@ -1210,7 +1208,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   }
 
   const [expandedRun, setExpandedRun] = useState<string>()
-  const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
+  const activeRun = s.activeRun
   const toolCardDesk = nativeRight ? (deskTakesFiles && !canvasOn && !showReview ? activeId : null) : inlineDesk
   const canExpand = !!inlineDesk && !deskOpenNow && !humanOpen && !childSelections[inlineDesk] && !showReview
   const operation = useMemo(() => canExpand && activeRun ? {
@@ -1772,7 +1770,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     </WorksContext.Provider>
     </CreationContext.Provider>
   )
-}
+})
 
 /** 本地时刻 → 日程锚点串 `YYYY-MM-DDTHH:mm`(与 agentSchedule 的 calendarDate 编码同款;绝不走 toISOString=UTC)。 */
 
