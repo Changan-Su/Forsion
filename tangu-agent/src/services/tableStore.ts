@@ -21,7 +21,7 @@ import { TABLE_JOURNALS } from './checkpoints.js';
 import { sameTable } from './tableDesign.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
 import { moveToTrash } from './trash.js';
-import { changeLanded, foldInto, touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
+import { changeLanded, foldInto, leftover, touchedRows, undoParts, type SetupPart, type TableOps, type UndoPart } from './tableChanges.js';
 
 export type TableSource =
   | { kind: 'local'; root: string }
@@ -266,8 +266,9 @@ export class UnconfirmedWriteError extends Error {
 // ── Journal ────────────────────────────────────────────────────────────────
 
 export interface TableJournal {
-  /** 2 = the table was made (`created`). An engine that knows only 1 takes the entry as unknown, not as an empty change. */
-  v: 1 | 2;
+  /** 2 = the table was made (`created`). 3 = its setup was changed (`setup`), or something is `carried`. An engine that does not
+   *  know the number takes the entry as unknown, not as an empty change. */
+  v: 1 | 2 | 3;
   id: string;
   at: number;
   runId: string;
@@ -277,6 +278,10 @@ export interface TableJournal {
   /** Rows counted towards the per-reply limit. */
   rows: number;
   ops: TableOps;
+  /** What the call did to columns, options, views and forms, line by line. */
+  setup?: SetupPart[];
+  /** What an older change, taken back since, could not put back because this one sat on top. Tried again after this one is. */
+  carried?: UndoPart[];
   /** The new table as written; undo compares with it. */
   created?: DbFile;
   undone?: TableUndoResult & { at: number };
@@ -307,10 +312,14 @@ export async function dropJournal(sessionId: string, runId: string, id: string):
   await fs.rm(path.join(runDir(sessionId, runId), `${id}.json`), { force: true });
 }
 
+const setupOk = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((x) => !!x && Array.isArray(x.patch)));
+/** Everything an entry stands for, in the order it is taken back. */
+const partsOf = (j: TableJournal, ops: TableOps = j.ops): UndoPart[] => [{ ops, setup: j.setup }, ...(j.carried ?? [])];
+
 function parseJournal(text: string): TableJournal | null {
   try {
     const j = JSON.parse(text) as TableJournal;
-    const ok = (j?.v === 1 ? j.created === undefined : j?.v === 2 && isTable(j.created)) && typeof j.id === 'string' && typeof j.db === 'string' && !!j.ops && Array.isArray(j.ops.added) && Array.isArray(j.ops.cells) &&
+    const ok = (j?.v === 1 ? j.created === undefined && !j.setup && !j.carried : j?.v === 2 ? isTable(j.created) : j?.v === 3 && setupOk(j.setup) && (j.carried === undefined || (Array.isArray(j.carried) && j.carried.every((p) => !!p && setupOk(p.setup))))) && typeof j.id === 'string' && typeof j.db === 'string' && !!j.ops && Array.isArray(j.ops.added) && Array.isArray(j.ops.cells) &&
       Array.isArray(j.ops.deleted) && Array.isArray(j.ops.options) && (j.source?.kind === 'local' ? typeof j.source.root === 'string' : !!parseOnlineVaultRef(j.source?.ref));
     return ok ? j : null;
   } catch { return null; }
@@ -425,17 +434,17 @@ export function undoChanges(
     const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
-    let columns: DbFile['columns'] = [];
+    let undone: DbFile | undefined;
     try {
       if (rows.length) await changeTable(src, at, (db) => {
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
-        columns = db.columns;
-        const { changed, ...counts } = undoTableOps(db, rows.map(opsOf));
+        const { changed, ...counts } = undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j))));
         result = counts;
+        undone = db;
         return changed;
         // A save whose answer was lost went through if nothing is left to take back.
-      }, undefined, undefined, (db) => !undoTableOps(db, rows.map(opsOf)).changed);
+      }, undefined, undefined, (db) => !undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j)))).changed);
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;
@@ -457,8 +466,15 @@ export function undoChanges(
     // A later change of the agent may sit on top of these: it now starts from what was there before them, so taking that
     // one back too leaves nothing of the agent's behind.
     const later = await laterOf();
-    for (const l of later) {
-      const under = rows.filter((j) => j.at <= l.at).map((j) => foldInto(l.ops, j.ops, columns));
+    const structural = (j: TableJournal): boolean => !!j.setup || !!j.carried;
+    for (const l of undone ? later : []) {
+      const under = rows.filter((j) => j.at <= l.at).map((j) => {
+        if (!structural(l) && !structural(j)) return foldInto(l.ops, j.ops, undone!.columns);
+        const rest = partsOf(j).flatMap((p) => leftover(undone!, p) ?? []);
+        if (!rest.length) return false;
+        l.v = 3; l.carried = [...(l.carried ?? []), ...rest];
+        return true;
+      });
       if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.

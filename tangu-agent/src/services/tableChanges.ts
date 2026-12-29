@@ -9,6 +9,7 @@
 import { isLinksProjection } from '../contracts/db/backlink.js';
 import { isRealDate, parseCalDate, splitSide } from '../contracts/db/calDate.js';
 import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
+import { applyUndo, type UndoPatch, type UndoStep } from '../contracts/db/undo.js';
 import { TABLE_CALL_MAX_ROWS, type TableColumnInfo, type TableRowEdit, type TableRowInfo, type TableRows, type TableUndoResult } from '../contracts/tableChange.js';
 import { dbRowId } from './amadeusDb.js';
 import { emptyTouch, stampNewRow, stampUpdatedRow } from './automationDbAction.js';
@@ -243,12 +244,30 @@ const rowUntouched = (row: DbRow, added: DbRow, auto: (id: string) => boolean): 
  * Take changes back, newest first, in place. Returns false in `changed` when the file needs no write.
  * `kept` counts a cell or row once, however many changes touched it.
  */
-export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResult & { changed: boolean } {
+export const undoTableOps = (db: DbFile, newestFirst: TableOps[]): TableUndoResult & { changed: boolean } => undoParts(db, newestFirst.map((ops) => ({ ops })));
+
+/** One stretch of what a change did, for undo: rows (`ops`), or the setup of the table line by line. `again`: left over from an
+ *  older change that was taken back while a newer one sat on top of it; tried once more, and not counted. */
+export interface UndoPart { ops?: TableOps; setup?: SetupPart[]; again?: true }
+export interface SetupPart { line: number; patch: UndoPatch }
+
+/** The same for changes of both kinds, newest first. */
+export function undoParts(db: DbFile, newestFirst: UndoPart[]): TableUndoResult & { changed: boolean } {
   const restored = new Set<string>(), kept = new Set<string>();
-  let removed = 0, reinserted = 0, changed = false;
-  const cols = new Map(db.columns.map((c) => [c.id, c]));
-  const auto = autoCols(db.columns);
-  for (const ops of newestFirst) {
+  let removed = 0, reinserted = 0, changed = false, setupDone = 0, setupKept = 0;
+  for (const part of newestFirst) {
+    if (part.setup) {
+      const r = undoSetup(db, part.setup);
+      changed ||= r.changed;
+      if (!part.again) { setupDone += r.done; setupKept += r.kept; }
+    }
+    if (part.ops) undoRows(part.ops, !part.again);
+  }
+  return { restored: restored.size + setupDone, removed, reinserted, kept: kept.size + setupKept, changed };
+
+  function undoRows(ops: TableOps, count: boolean): void {
+    const cols = new Map(db.columns.map((c) => [c.id, c]));
+    const auto = autoCols(db.columns);
     // Deleted rows first: the links that pointed at them are put back below. A row goes next to a neighbour that is there;
     // one whose neighbours are both missing waits for the others, and only then falls back to its old position.
     let waiting = ops.deleted.filter((d) => !db.rows.some((r) => r.id === d.row.id));
@@ -270,12 +289,12 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
       const key = `${c.row}\n${c.col}`;
       if (row && cols.has(c.col) && cellSame(row.cells[c.col], c.before)) continue; // already as it was
       if (!row || !cols.has(c.col) || !cellSame(row.cells[c.col], c.after)) {
-        if (!c.auto) { kept.add(row ? key : c.row); restored.delete(key); }
+        if (!c.auto && count) { kept.add(row ? key : c.row); restored.delete(key); }
         touchedByUser.add(c.row);
         continue;
       }
       if (c.before === undefined) delete row.cells[c.col]; else row.cells[c.col] = copy(c.before);
-      if (!c.auto) restored.add(key);
+      if (!c.auto && count) restored.add(key);
       changed = true;
     }
     // The modified time goes back only when the whole row did.
@@ -289,9 +308,10 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
       const i = db.rows.findIndex((r) => r.id === a.id);
       if (i < 0) continue;
       const row = db.rows[i];
-      if (!rowUntouched(row, a, auto)) { kept.add(a.id); continue; }
+      if (!rowUntouched(row, a, auto)) { if (count) kept.add(a.id); continue; }
       db.rows.splice(i, 1);
-      removed++; changed = true;
+      if (count) removed++;
+      changed = true;
     }
     // An option this change created goes too, unless something uses it by now.
     for (const o of ops.options) {
@@ -303,8 +323,122 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
       if (left.length !== col.options.length) { col.options = left; changed = true; }
     }
   }
-  return { restored: restored.size, removed, reinserted, kept: kept.size, changed };
 }
+
+// ── Setup of the table ─────────────────────────────────────────────────────
+// The app's own undo (contracts/db/undo.ts) does the work. Options are handled here: it compares the whole list, which would
+// take away one that rows use by now, and leave everything as soon as anybody added another.
+
+const NO_OPTION_TYPES = new Set(['text', 'number', 'checkbox', 'todo', 'date', 'calendarDate', 'url']);
+const OPTION_MAPS = new Set(['optionColors', 'optionLabels', 'optionWas']);
+type ColKey = Extract<UndoStep, { t: 'colKey' }>;
+const isOptions = (s: UndoStep): s is ColKey => s.t === 'colKey' && (s.key === 'options' || OPTION_MAPS.has(s.key));
+const textList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+const inUse = (db: DbFile, col: DbColumn, option: string): boolean => !NO_OPTION_TYPES.has(col.type) &&
+  (JSON.stringify(db.views ?? []).includes(JSON.stringify(option)) || db.rows.some((r) => { const x = r.cells[col.id]; return Array.isArray(x) ? x.includes(option) : x === option; }));
+
+/** The list before the change, with what others did to it since. `stay`: options the change added that are used by now. */
+function optionsBack(cur: string[], was: string[], now: string[], used: (o: string) => boolean): { list: string[]; stay: string[] } {
+  const added = now.filter((o) => !was.includes(o)), stay = added.filter((o) => cur.includes(o) && used(o));
+  if (!stay.length && cellSame(cur, now)) return { list: was, stay };
+  const list = cur.filter((o) => !added.includes(o) || stay.includes(o));
+  was.forEach((o, i) => {
+    if (list.includes(o) || now.includes(o)) return; // there, or taken out by somebody else
+    const prev = was.slice(0, i).reverse().find((x) => list.includes(x));
+    list.splice(prev === undefined ? 0 : list.indexOf(prev) + 1, 0, o);
+  });
+  return { list, stay };
+}
+/** `kept`: an option the change added is in use by now and stays. */
+function undoOptions(db: DbFile, s: ColKey): { changed: boolean; kept: boolean } {
+  const col = db.columns.find((c) => c.id === s.col) as (DbColumn & Record<string, unknown>) | undefined;
+  if (!col) return { changed: false, kept: true };
+  let kept = false;
+  const before = JSON.stringify(col[s.key]);
+  if (s.key === 'options') {
+    const { list, stay } = optionsBack(textList(col.options), textList(s.was), textList(s.now), (o) => inUse(db, col, o));
+    kept = stay.length > 0;
+    if (list.length || s.was !== undefined) col.options = list; else delete col.options;
+  } else {
+    // Entry by entry: a colour picked for another option since stays.
+    const was = (s.was ?? {}) as Record<string, string>, now = (s.now ?? {}) as Record<string, string>, cur = { ...(col[s.key] as Record<string, string> | undefined) };
+    for (const k of new Set([...Object.keys(was), ...Object.keys(now)])) if (was[k] !== now[k] && cur[k] === now[k]) { if (was[k] === undefined) delete cur[k]; else cur[k] = was[k]!; }
+    if (Object.keys(cur).length || s.was !== undefined) col[s.key] = cur; else delete col[s.key];
+  }
+  return { changed: JSON.stringify(col[s.key]) !== before, kept };
+}
+
+/** This place is already as it was before the change. */
+function isBack(db: DbFile, s: UndoStep): boolean {
+  const key = (o: object | undefined, k: string): unknown => (o as Record<string, unknown> | undefined)?.[k];
+  const same = (a: unknown, b: unknown): boolean => sameValue(a, b);
+  switch (s.t) {
+    case 'cell': { const row = db.rows.find((r) => r.id === s.row); return !!row && db.columns.some((c) => c.id === s.col) && cellSame(row.cells[s.col], s.was); }
+    case 'body': return db.rows.find((r) => r.id === s.row)?.body === s.was;
+    case 'row': return db.rows.some((r) => r.id === s.row.id) !== s.on;
+    case 'col': return db.columns.some((c) => c.id === s.column.id) !== s.on;
+    case 'view': return !!db.views?.some((v) => v.id === s.view.id) !== s.on;
+    case 'colKey': { const c = db.columns.find((x) => x.id === s.col); return !!c && same(key(c, s.key), s.was); }
+    case 'viewKey': { const v = db.views?.find((x) => x.id === s.view), inner = s.key.startsWith('form.') ? s.key.slice(5) : null; return !!v && same((inner ? key(v.form, inner) : key(v, s.key)) ?? {}, s.was ?? {}); }
+    case 'order': { const at = new Set(s.was); return same((s.of === 'rows' ? db.rows : db.columns).map((x) => x.id).filter((id) => at.has(id)), s.was); }
+  }
+}
+/** Same content, whatever the order of keys; a key that is undefined counts as absent. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameValue(x[k], y[k]));
+}
+
+/** In place, last line first. A line counts as put back when any of it was, and as kept when any of it had changed since. */
+function undoSetup(db: DbFile, parts: SetupPart[]): { done: number; kept: number; changed: boolean } {
+  const done = new Set<number>(), kept = new Set<number>();
+  let changed = false;
+  for (const { line, patch } of [...parts].reverse()) {
+    const r = applyUndo(db, patch.filter((s) => !isOptions(s)), 'undo');
+    // Copied: a column that was put back is the object of the undo record.
+    if (r.done) { Object.assign(db, r.db, { columns: r.db.columns.map((c) => ({ ...c })) }); changed = true; done.add(line); }
+    for (const s of patch) if (isOptions(s)) {
+      const o = undoOptions(db, s);
+      if (o.changed) { changed = true; done.add(line); }
+      if (o.kept) kept.add(line);
+    }
+    const hit = new Set(r.applied);
+    if (patch.some((s) => !hit.has(s) && !isOptions(s) && !isBack(db, s))) kept.add(line);
+  }
+  return { done: done.size, kept: kept.size, changed };
+}
+
+/** What is left of a change after it was taken back with a newer one of the agent on top (`db`: the table by now). It goes with
+ *  that newer change: once that one is taken back too, this is tried again. Nothing that would put something back in is left:
+ *  whoever took it out since meant it. */
+export function leftover(db: DbFile, part: UndoPart): UndoPart | null {
+  const ops = part.ops && ((): TableOps => {
+    const cols = new Set(db.columns.map((c) => c.id)), rows = new Map(db.rows.map((r) => [r.id, r]));
+    return { added: part.ops!.added, deleted: [], options: part.ops!.options, cells: part.ops!.cells.filter((c) => !(rows.has(c.row) && cols.has(c.col) && cellSame(rows.get(c.row)!.cells[c.col], c.before))) };
+  })();
+  const setup = part.setup?.map(({ line, patch }) => ({ line, patch: patch.flatMap((s): UndoStep[] => {
+    if (s.t === 'order' || ((s.t === 'col' || s.t === 'view' || s.t === 'row') && !s.on)) return [];
+    if (s.t === 'colKey' && s.key === 'options') { const now = textList(s.now), was = textList(s.was), added = now.filter((o) => !was.includes(o)); return added.length ? [{ ...s, was: now.filter((o) => !added.includes(o)), now }] : []; }
+    return (s.t === 'col' || s.t === 'view') || !isBack(db, s) ? [s] : [];
+  }) })).filter((x) => x.patch.length);
+  const some = ops && (ops.added.length || ops.cells.length || ops.options.length);
+  return some || setup?.length ? { ...(some ? { ops } : {}), ...(setup?.length ? { setup } : {}), again: true } : null;
+}
+
+/** Whether a change of the setup is in this content: every place holds what was written, none does, or something in between. */
+export function setupLanded(db: DbFile, parts: SetupPart[]): 'yes' | 'no' | 'unclear' {
+  const steps = parts.flatMap((p) => p.patch);
+  if (steps.every((s) => isBack(db, s))) return 'no';
+  // Later lines may write over earlier ones, so only the last word on each place counts.
+  const last = new Map<string, UndoStep>();
+  for (const s of steps) last.set(s.t === 'cell' ? `c|${s.row}|${s.col}` : s.t === 'colKey' ? `k|${s.col}|${s.key}` : s.t === 'viewKey' ? `v|${s.view}|${s.key}` : s.t === 'col' ? `C|${s.column.id}` : s.t === 'view' ? `V|${s.view.id}` : s.t === 'order' ? `o|${s.of}` : `x|${last.size}`, s);
+  return [...last.values()].every((s) => gone(db, s) || isBack(db, turned(s))) ? 'yes' : 'unclear';
+}
+const turned = (s: UndoStep): UndoStep => (s.t === 'row' || s.t === 'col' || s.t === 'view' ? { ...s, on: !s.on } : { ...s, was: s.now, now: s.was } as UndoStep);
+/** The column or view this step wrote into is not there any more: a later line of the same call deleted it. */
+const gone = (db: DbFile, s: UndoStep): boolean => (s.t === 'cell' || s.t === 'colKey' ? !db.columns.some((c) => c.id === s.col) : s.t === 'viewKey' ? !db.views?.some((v) => v.id === s.view) : false);
 
 /** The change is in this content: added rows are there, deleted ones are not, edited cells hold the new value. */
 export function changeLanded(db: DbFile, ops: TableOps): boolean {

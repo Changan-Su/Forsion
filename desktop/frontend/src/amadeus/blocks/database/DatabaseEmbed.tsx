@@ -54,7 +54,7 @@ import { optionColorClass, optionColorOf, withOptionColor, type OptionColorName 
 import { ListBody } from './ListBody'
 import { CellHint, LeftoverText, isValueType, leftoverOf, noteCellValue, noteRaw } from './LeftoverText'
 import { FrozenColumns } from './FrozenColumns'
-import { copyColumn, insertColumn, renameColumnId } from '@amadeus-shared/db/columnOps'
+import { copyColumn, deleteColumn, insertColumn, renameColumnId } from '@amadeus-shared/db/columnOps'
 import { LongTextInput } from './LongTextInput'
 import { OptionMenu, type OptionTools } from './OptionMenu'
 import { optionRanks } from './optionSort'
@@ -1298,16 +1298,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (fixed) return
     if (isIdentity(colId)) return // 首列(Name)不可删除
     const gone = db.columns.find((c) => c.id === colId)?.name ?? ''
-    withUndoToast(undoRef, t('dbundo.colDeleted', { name: gone }), () => m((d) => ({
-      ...d,
-      columns: detachLookups(d.columns.filter((c) => c.id !== colId), colId), // 删的是关联列 → 沿它取值的 lookup 待重新配置
-      rows: d.rows.map((r) => {
-        if (!(colId in r.cells)) return r
-        const cells = { ...r.cells }
-        delete cells[colId]
-        return { ...r, cells }
-      }),
-    })))
+    withUndoToast(undoRef, t('dbundo.colDeleted', { name: gone }), () => m((d) => deleteColumn(d, colId))) // 删的是关联列 → 沿它取值的 lookup 待重新配置
     keepFocus(tableRef.current)
   }
   const createOption = (colId: string, label: string): void => {

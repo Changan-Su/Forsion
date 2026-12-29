@@ -244,3 +244,32 @@ export const viewsOf = (d: DbFile): DbView[] => (d.views?.length ? d.views : [DE
 /** 读端排序解析:sorts 优先,回落单列 sort(写端保持 sort = sorts[0] 镜像,旧应用仍可读)。 */
 export const sortsOf = (v: DbView): Array<{ colId: string; dir: 'asc' | 'desc' }> =>
   v.sorts?.length ? v.sorts : v.sort ? [v.sort] : []
+
+/** Old named embeds keep their original owner even if another view later reuses the label. */
+export function resolveViewSelector(views: DbView[], selector?: string | null): DbView | undefined {
+  if (!selector) return
+  const named = views.find(v => v.previousNames?.includes(selector)) ?? views.find(v => v.name === selector)
+  if (named) return named
+  const keyed = /^@+view\/(.*)$/.exec(selector)
+  return keyed ? views.find(v => encodeURIComponent(v.id) === keyed[1]) : undefined
+}
+
+export function selectorForView(views: DbView[], view: DbView): string {
+  if (view.name && view.name === view.name.trim() && !/[|\]\r\n]/.test(view.name) && resolveViewSelector(views, view.name)?.id === view.id) return view.name
+  let key = '@view/' + encodeURIComponent(view.id)
+  while (resolveViewSelector(views, key)?.id !== view.id) key = '@' + key
+  return key
+}
+
+export function patchDbView(views: DbView[], id: string, patch: Partial<DbView>): DbView[] {
+  const original = views.find(v => v.id === id)
+  if (!original || !patch.name || patch.name === original.name) return views.map(v => v.id === id ? { ...v, ...patch } : v)
+  const destination = resolveViewSelector(views, patch.name)
+  const former = resolveViewSelector(views, original.name)
+  return views.map(v => {
+    const next = v.id === id ? { ...v, ...patch } : v
+    const reserve = v.id === former?.id && v.id === id ? original.name
+      : v.id === destination?.id && v.id !== id ? patch.name : undefined
+    return reserve ? { ...next, previousNames: [...new Set([...(v.previousNames ?? []), reserve])] } : next
+  })
+}

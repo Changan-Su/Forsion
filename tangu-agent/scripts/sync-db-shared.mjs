@@ -15,7 +15,7 @@ for (const name of ['backlink', 'formula', 'lookup']) {
   }
 }
 // No src/services entry for these: the engine imports contracts/db directly.
-if (existsSync(desktop)) for (const name of ['calDate', 'coerce', 'formView', 'stamp', 'types', 'viewQuery']) {
+if (existsSync(desktop)) for (const name of ['calDate', 'coerce', 'columnOps', 'convert', 'fileCell', 'formSetup', 'formView', 'groupDate', 'groupRows', 'options', 'publishView', 'stamp', 'types', 'undo', 'viewCols', 'viewQuery']) {
   const file = new URL(name + '.ts', desktop)
   assert.equal(readFileSync(file, 'utf8').trim(), "export * from '../../../../tangu-agent/src/contracts/db/" + name + "'", file.pathname)
 }

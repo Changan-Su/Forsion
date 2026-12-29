@@ -147,35 +147,6 @@ export const dbFileSchema = z.object({
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */
 export const dbId = (): string => Math.random().toString(36).slice(2, 10)
 
-/** Old named embeds keep their original owner even if another view later reuses the label. */
-export function resolveViewSelector(views: DbView[], selector?: string | null): DbView | undefined {
-  if (!selector) return
-  const named = views.find(v => v.previousNames?.includes(selector)) ?? views.find(v => v.name === selector)
-  if (named) return named
-  const keyed = /^@+view\/(.*)$/.exec(selector)
-  return keyed ? views.find(v => encodeURIComponent(v.id) === keyed[1]) : undefined
-}
-
-export function selectorForView(views: DbView[], view: DbView): string {
-  if (view.name && view.name === view.name.trim() && !/[|\]\r\n]/.test(view.name) && resolveViewSelector(views, view.name)?.id === view.id) return view.name
-  let key = '@view/' + encodeURIComponent(view.id)
-  while (resolveViewSelector(views, key)?.id !== view.id) key = '@' + key
-  return key
-}
-
-export function patchDbView(views: DbView[], id: string, patch: Partial<DbView>): DbView[] {
-  const original = views.find(v => v.id === id)
-  if (!original || !patch.name || patch.name === original.name) return views.map(v => v.id === id ? { ...v, ...patch } : v)
-  const destination = resolveViewSelector(views, patch.name)
-  const former = resolveViewSelector(views, original.name)
-  return views.map(v => {
-    const next = v.id === id ? { ...v, ...patch } : v
-    const reserve = v.id === former?.id && v.id === id ? original.name
-      : v.id === destination?.id && v.id !== id ? patch.name : undefined
-    return reserve ? { ...next, previousNames: [...new Set([...(v.previousNames ?? []), reserve])] } : next
-  })
-}
-
 /** 新数据库种子:1 个文本列 + 1 个空行(创建即可打字,不是空壳)。 */
 export function emptyDb(name: string): DbFile {
   return {
