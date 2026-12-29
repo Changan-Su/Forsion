@@ -1,6 +1,7 @@
 /** 原地切换的窗口动作:量自己在哪、收起、摆到对方的位置。流程在 unitSwitch.ts。 */
 import { BrowserWindow, screen } from 'electron'
 import type { UnitWindowPlace } from '../shared/unitSwitch'
+import type { ArrivalContent } from './arrivalContent'
 
 /** 等一个窗口事件,最多等 ms(系统没发这个事件时不卡住切换)。 */
 const once = (win: BrowserWindow, event: 'enter-full-screen' | 'leave-full-screen', ms: number): Promise<void> => new Promise((resolve) => {
@@ -13,6 +14,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /** 与界面的 --duration-fast 一样长。 */
 const FADE_MS = 150
+const STEP_MS = 8
 /** 完全透明时先等画面:出两帧就开始,最多等这么久。 */
 const FRAMES_MS = 120
 /** 减少动态效果时也淡入:只变透明度,不移动。窗口透明度只在 macOS 上用:Linux 不支持;Windows 的窗口带背景材质,不在上面叠透明度。 */
@@ -28,10 +30,11 @@ async function fadeIn(win: BrowserWindow, present: (win: BrowserWindow) => void)
       win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))').catch(() => {}),
       sleep(FRAMES_MS),
     ])
-    const start = Date.now()
-    for (let p = 0; p < 1 && !win.isDestroyed(); p = (Date.now() - start) / FADE_MS) {
+    // 不用 Date.now:系统时钟会被往回拨。每步至少也前进一点,钟不走也会结束
+    const start = performance.now()
+    for (let i = 1, p = 0; p < 1 && !win.isDestroyed(); p = Math.max(p, (i++ * STEP_MS) / FADE_MS, (performance.now() - start) / FADE_MS)) {
       win.setOpacity(1 - (1 - p) ** 3)
-      await sleep(8)
+      await sleep(STEP_MS)
     }
   } finally { if (!win.isDestroyed()) win.setOpacity(1) }
 }
@@ -81,4 +84,36 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     await entered
   }
   if (win.isDestroyed() || !win.isVisible() || win.webContents.isCrashed()) throw new Error('the main window did not come up')
+}
+
+export interface TakeOverDeps {
+  /** 这一份锁了或正在锁:不能亮正常窗口。 */
+  blocked(): boolean
+  /** 现在的主窗和它的内容;没有窗口就建一个。 */
+  main(): { win: BrowserWindow; content: ArrivalContent }
+  /** 主窗的渲染层第一次挂好。 */
+  rendererUp: Promise<unknown>
+  /** 马上要露面。 */
+  reveal(): void
+  present(win: BrowserWindow): void
+  limitMs?: number
+}
+/** 对方要切过来:等内容好了,摆到对方的位置显示出来。抛错 = 没显示,对方不收起。 */
+export async function takeOver(place: UnitWindowPlace, d: TakeOverDeps): Promise<void> {
+  const unlocked = (): void => { if (d.blocked()) throw new Error('locked') }
+  unlocked()
+  let late = false
+  const limit = new Promise<void>((r) => setTimeout(() => { late = true; r() }, d.limitMs ?? 15_000)) // 到这时候还没好也显示
+  let at = d.main()
+  for (;;) {
+    const closed = new Promise<void>((r) => at.win.once('closed', () => r()))
+    await Promise.race([d.rendererUp, limit, closed])
+    await Promise.race([at.content.wait(limit), closed])
+    unlocked() // 等的时候可能锁了
+    const was = at.win
+    at = d.main()
+    if (late || at.win === was) break // 换了窗口:等新窗口的内容,时限还是原来那个
+  }
+  d.reveal()
+  await showAt(at.win, place, (w) => { unlocked(); d.present(w) }) // 摆窗时会等退出全屏,露面前再看一次
 }

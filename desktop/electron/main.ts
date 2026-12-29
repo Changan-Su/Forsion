@@ -251,7 +251,7 @@ import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type Not
 import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
 import { unitLinkAddress } from './unitLink'
 import { createBusinessPlace } from './businessPlace'
-import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
+import { hideWindows, takeOver, windowPlace } from './unitSwitchWindows'
 import { createArrivalContent, type ArrivalContent } from './arrivalContent'
 import { markOwnerExited, markOwnerRunning } from './ownerRun'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
@@ -476,24 +476,28 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
   hide: async () => { hiddenForSwitch = await hideWindows(mainWindow); unitCompanion?.windowChanged() },
   show: async (place) => {
-    if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
-    const limit = new Promise((r) => setTimeout(r, 15_000)) // 到这时候还没好也显示
-    await Promise.race([mainRendererReady, limit])
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow()
-      const web = mainWindow!.webContents
-      await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
-    }
-    await arrivalContent?.wait(limit)
-    hideMainOnLaunch = false
-    if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
-    bringBackHidden()
-    arrivalContent?.seen()
-    // 从后台冒出来的 app,macOS 不一定给它键盘焦点,也不一定排到前面:一显示就要,不然淡入会在对方窗口后面走完
-    await showAt(mainWindow!, place, (w) => { present(w); if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) })
+    await takeOver(place, {
+      blocked: () => !!orgLockExit?.blocked(),
+      main: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          if (isQuitting) throw new Error('quitting') // 窗口是退出时关的,别又建一个
+          createWindow()
+        }
+        return { win: mainWindow!, content: arrivalContent! }
+      },
+      rendererUp: mainRendererReady,
+      reveal: () => {
+        hideMainOnLaunch = false
+        if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
+        bringBackHidden()
+        arrivalContent?.seen()
+      },
+      // 从后台冒出来的 app,macOS 不一定给它键盘焦点,也不一定排到前面:一显示就要,不然淡入会在对方窗口后面走完
+      present: (w) => { present(w); if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) },
+    })
     unitCompanion?.windowChanged()
   },
-  reappear: () => showMainWindow(),
+  reappear: () => showMainNow(),
   watchPeer: () => !LOCAL_UNIT || !unitCompanion?.staysInBackground(),
   applyLook: (look) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:look', look) },
   log: (m) => console.log(m),
@@ -2781,7 +2785,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
 
   // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
   // 平常关窗走上面的 close,只是收起;到这里是窗口意外没了。对方已经收起,这一份自己重建
-  mainWindow.on('closed', () => { if (!isQuitting && unitSwitch?.handed()) setImmediate(() => showMainWindow()) })
+  mainWindow.on('closed', () => { if (!isQuitting && unitSwitch?.handed()) setImmediate(showMainNow) })
   if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
   loadRenderer(mainWindow)
 }
@@ -2888,6 +2892,13 @@ function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
   }
   arrivalContent?.seen()
   ;(presentEarly ?? restoreAndPresent)(mainWindow)
+  unitCompanion?.windowChanged()
+}
+
+/** 没接成、对方没了,或者接手的窗口意外没了:这一份必须露面。窗口要重建时不等它载入,载入失败就等不到 ready-to-show。 */
+function showMainNow(): void {
+  if (isQuitting && (!mainWindow || mainWindow.isDestroyed())) return
+  showMainWindow(restoreAndPresent)
   unitCompanion?.windowChanged()
 }
 
@@ -7860,7 +7871,7 @@ app.whenReady().then(async () => {
   hideMainOnLaunch = !!arriving?.place || !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background && !mainRequested || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(arriving?.place ? undefined : startupMainPresentation)
   startupMainPresentation = undefined
-  if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainWindow() })
+  if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainNow() })
   unitSwitch?.listen()
   unitCompanion?.start()
   if (MACHINE_OWNER) restoreMiniWindows()

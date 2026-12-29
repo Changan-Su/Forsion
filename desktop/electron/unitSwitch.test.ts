@@ -175,6 +175,21 @@ describe('等的时候', () => {
     expect(org.d.show).toHaveBeenCalledTimes(1)
   })
 
+  it('正在接手:从取走请求起,到露面或报失败为止', async () => {
+    let shown = () => {}
+    const org = side(ORG, { show: () => new Promise<void>((r) => { shown = r }) })
+    const me = side('default')
+    expect(org.u.takingOver()).toBe(false)
+    const going = me.u.switchTo(ORG, null)
+    org.u.receive()
+    expect(org.u.takingOver()).toBe(true)
+    await tick(20)
+    shown()
+    expect(await going).toEqual({ ok: true })
+    expect(org.u.takingOver()).toBe(false)
+    expect(me.u.takingOver()).toBe(false)
+  })
+
   it('拉起来的那份没取请求就正常退出、又没有别的在跑:马上说没切成', async () => {
     const me = side('default', { stopped: () => true, spawn: (_to, onExit) => { setTimeout(() => onExit(0), 20); return true } })
     expect(await me.u.switchTo(ORG, null)).toEqual({ ok: false, reason: 'refused' })

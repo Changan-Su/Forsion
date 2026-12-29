@@ -209,6 +209,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     },
     /** 要让用户等:对方是刚拉起来的,或者在跑着却没有马上换好。 */
     waiting: (): boolean => switching && (spawned || Date.now() - askedAt > QUICK_MS),
+    /** 取走了请求、还没露面:这时窗口看不见,但有人正等着看。 */
+    takingOver: (): boolean => arriving > 0,
     handed: (): boolean => handed,
     away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */

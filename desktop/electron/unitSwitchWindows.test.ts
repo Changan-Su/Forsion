@@ -6,7 +6,8 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
   screen: { getDisplayMatching: () => ({ id: 1, bounds: { x: 0, y: 0, width: 2000, height: 1200 } }) },
 }))
-const { showAt } = await import('./unitSwitchWindows')
+const { showAt, takeOver } = await import('./unitSwitchWindows')
+const { createArrivalContent } = await import('./arrivalContent')
 const bounds = { x: 10, y: 10, width: 800, height: 600 }
 const realPlatform = process.platform
 const onPlatform = (p: string): void => { Object.defineProperty(process, 'platform', { value: p }) }
@@ -26,8 +27,11 @@ function fakeWindow(over: Record<string, unknown> = {}) {
 const show = (w: ReturnType<typeof fakeWindow>, state = 'normal', present = () => { w.visible = true }) =>
   showAt(w as any, { bounds, state } as any, present)
 
+/** 等 ms 还没好就算卡住。 */
+const within = <T>(p: Promise<T>, ms: number): Promise<T | 'stuck'> => Promise.race([p, new Promise<'stuck'>((r) => setTimeout(() => r('stuck'), ms))])
+
 beforeEach(() => onPlatform('darwin'))
-afterEach(() => onPlatform(realPlatform))
+afterEach(() => { vi.restoreAllMocks(); onPlatform(realPlatform) })
 
 describe('淡入', () => {
   it('从完全透明升到完全不透明,中途不回落', async () => {
@@ -50,6 +54,29 @@ describe('淡入', () => {
     const w = fakeWindow({ webContents: { executeJavaScript: () => new Promise(() => {}), isCrashed: () => false } })
     await show(w)
     expect(w.opacity).toBe(1)
+  })
+  it('淡到一半系统时钟往回拨:照样按时升到不透明', async () => {
+    const w = fakeWindow()
+    const real = Date.now
+    let back = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => real() - back)
+    setTimeout(() => { back = 3_600_000 }, 40)
+    const r = await within(show(w), 1_500)
+    const { opacity } = w
+    w.gone = true // 没结束的循环到此为止
+    expect(r).not.toBe('stuck')
+    expect(opacity).toBe(1)
+    expect(Math.min(...w.steps)).toBeGreaterThanOrEqual(0)
+  })
+  it('计时的钟都不走:走满步数也会结束', async () => {
+    const w = fakeWindow()
+    vi.spyOn(Date, 'now').mockReturnValue(1)
+    vi.spyOn(performance, 'now').mockReturnValue(1)
+    const r = await within(show(w), 1_500)
+    const { opacity } = w
+    w.gone = true
+    expect(r).not.toBe('stuck')
+    expect(opacity).toBe(1)
   })
   it('露出来那一步抛错:报失败,窗口不留半透明', async () => {
     const w = fakeWindow()
@@ -82,5 +109,96 @@ describe('直接切,不碰透明度', () => {
   it('本来就看得见', async () => {
     const w = fakeWindow({ visible: true }); await show(w)
     expect(w.steps).toEqual([])
+  })
+})
+
+describe('接手:等内容,再露面', () => {
+  /** 一个主窗:closed 要等 close() 才来。 */
+  const mainWindow = () => {
+    const closed: Array<() => void> = []
+    const w = fakeWindow({ visible: false, once: (ev: string, f: () => void) => { if (ev === 'closed') closed.push(f); else setTimeout(f, 0) } })
+    return { w, content: createArrivalContent(), close: () => { w.gone = true; for (const f of closed) f() } }
+  }
+  const bench = (limitMs: number, over: Record<string, unknown> = {}) => {
+    const b = { at: mainWindow(), made: 0, locked: false, shown: [] as unknown[], reveal: vi.fn() }
+    const go = () => takeOver({ bounds, state: 'normal' }, {
+      blocked: () => b.locked, rendererUp: Promise.resolve(), reveal: b.reveal, limitMs,
+      main: () => { if (b.at.w.gone) { b.made++; b.at = mainWindow() } return { win: b.at.w as any, content: b.at.content } },
+      present: (w: any) => { w.visible = true; b.shown.push(w) },
+      ...over,
+    })
+    return { b, go }
+  }
+  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  it('内容好了才露面', async () => {
+    const { b, go } = bench(5_000)
+    const going = go()
+    await tick(30)
+    expect(b.shown).toEqual([])
+    b.at.content.ready()
+    await going
+    expect(b.shown).toEqual([b.at.w])
+  })
+  it('等内容的时候被锁:不露面,报失败', async () => {
+    const { b, go } = bench(5_000)
+    const going = go()
+    await tick(10)
+    b.locked = true
+    b.at.content.ready()
+    await expect(going).rejects.toThrow('locked')
+    expect(b.shown).toEqual([])
+    expect(b.reveal).not.toHaveBeenCalled()
+  })
+  it('退出全屏的时候被锁:也不露面', async () => {
+    const { b, go } = bench(5_000)
+    b.at.w.full = true
+    b.at.w.setFullScreen = (on: boolean) => { b.at.w.full = on; b.locked = true }
+    b.at.content.ready()
+    await expect(go()).rejects.toThrow('locked')
+    expect(b.shown).toEqual([])
+  })
+  it('等内容的时候窗口没了:马上重建,等新窗口的内容', async () => {
+    const { b, go } = bench(5_000)
+    const going = go()
+    await tick(10)
+    b.at.close()
+    await tick(30)
+    expect(b.made).toBe(1)
+    expect(b.shown).toEqual([])
+    b.at.content.ready()
+    expect(await within(going, 1_000)).not.toBe('stuck')
+    expect(b.shown).toEqual([b.at.w])
+  })
+  it('窗口被别处重建:旧窗口的内容好了不算数', async () => {
+    const { b, go } = bench(5_000)
+    const old = b.at
+    const going = go()
+    await tick(10)
+    b.at = mainWindow()
+    old.content.ready()
+    old.close()
+    await tick(30)
+    expect(b.shown).toEqual([])
+    b.at.content.ready()
+    await going
+    expect(b.shown).toEqual([b.at.w])
+  })
+  it('重建的窗口一直载入不了:到原来的时限就露面', async () => {
+    const { b, go } = bench(300)
+    const start = performance.now()
+    const going = go()
+    await tick(200)
+    b.at.close()
+    expect(await within(going, 1_000)).not.toBe('stuck')
+    expect(b.shown).toEqual([b.at.w])
+    expect(performance.now() - start).toBeLessThan(300 + 250) // 时限 + 淡入
+  })
+  it('没接成的兜底、接手的窗口意外没了:重建的窗口不等载入就露面', () => {
+    const main = readFileSync(join(__dirname, 'main.ts'), 'utf8')
+    expect(main).toMatch(/reappear: \(\) => showMainNow\(\)/)
+    expect(main).toMatch(/could not take over:', e\); showMainNow\(\)/)
+    expect(main).toMatch(/unitSwitch\?\.handed\(\)\) setImmediate\(showMainNow\)/)
+    expect(main).toMatch(/function showMainNow[^}]*showMainWindow\(restoreAndPresent\)/)
   })
 })
