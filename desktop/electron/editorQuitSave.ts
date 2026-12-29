@@ -32,18 +32,79 @@ export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?:
   const timeoutMs = deps.timeoutMs ?? 5000
   let seq = 0
   const newId = deps.newId ?? (() => `quit-save-${Date.now()}-${++seq}`)
-  const open = new Map<number, QuitSaveRenderer>()
+  const open = new Map<number, { renderer: QuitSaveRenderer; count: number }>()
   let quitDone = false
   let inflight: Promise<void> | null = null
+  let generation = 0
+  const invalidate = new Set<() => void>()
+  function changed(): void {
+    generation++
+    for (const cancel of invalidate) cancel()
+  }
+
+  function ask(targets: QuitSaveRenderer[], install: boolean): Promise<boolean> {
+    const requestId = newId()
+    return new Promise<boolean>(resolve => {
+      const pending = new Set(targets.map(r => r.id))
+      const gone = new Map<QuitSaveRenderer, () => void>()
+      const finish = (answered: boolean): void => {
+        clearTimeout(timer)
+        invalidate.delete(cancel)
+        deps.events.removeListener(QUIT_SAVE_DONE, onDone)
+        for (const [r, l] of gone) r.removeListener('destroyed', l)
+        resolve(answered)
+      }
+      const cancel = (): void => finish(false)
+      const settle = (id: number): void => {
+        if (pending.delete(id) && !pending.size) finish(true)
+      }
+      const onDone: AckListener = (event, received) => { if (received === requestId) settle(event.sender.id) }
+      const timer = setTimeout(() => {
+        deps.log?.(`[quit-save] ${pending.size} window(s) did not answer within ${timeoutMs}ms; ${install ? 'deferring install' : 'quitting anyway'}`)
+        cancel()
+      }, timeoutMs)
+      if (install) invalidate.add(cancel)
+      deps.events.on(QUIT_SAVE_DONE, onDone)
+      for (const r of targets) {
+        const listener = install ? cancel : () => settle(r.id)
+        gone.set(r, listener)
+        r.once('destroyed', listener)
+      }
+      for (const r of targets) {
+        if (install && !invalidate.has(cancel)) break
+        try { r.send(QUIT_SAVE_ASK, { requestId }) } catch {
+          if (install) { cancel(); return }
+          settle(r.id)
+        }
+      }
+    })
+  }
+
   return {
     /** A renderer reported its combined count. */
     report(renderer: QuitSaveRenderer, count: unknown): void {
-      if (typeof count === 'number' && count > 0) open.set(renderer.id, renderer)
-      else open.delete(renderer.id)
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
+      if (!count) { open.delete(renderer.id); return }
+      const prior = open.get(renderer.id)
+      open.set(renderer.id, { renderer, count })
+      if (!prior || prior.renderer !== renderer || count > prior.count) changed()
     },
-    /** The renderer navigated (reload) or went away: its editors went with it. */
+    /** A navigation may reuse the same WebContents id with a different document. */
     forget(id: number): void {
       open.delete(id)
+      changed()
+    },
+    /** NSIS starts before Electron requests quit. Wait for save attempts now without consuming the
+     * ordinary quit request. A reply confirms completion of the attempt, not persistence. */
+    async beforeInstall(): Promise<(() => boolean) | null> {
+      const start = generation
+      const targets = [...open.values()].map(entry => entry.renderer)
+      const current = (): boolean => {
+        try { return generation === start && targets.every(r => !r.isDestroyed()) }
+        catch { return false }
+      }
+      if (!current() || (targets.length && !(await ask(targets, true)))) return null
+      return current() ? current : null
     },
     /** Before quitting: null = nothing to wait for. Otherwise resolves once every window with a positive count
      *  answered, went away, or the cap passed; never rejects (quitting must not get stuck).
@@ -54,38 +115,9 @@ export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?:
     quit(): Promise<void> | null {
       if (quitDone) return inflight
       quitDone = true
-      const targets = [...open.values()].filter((r) => !r.isDestroyed())
+      const targets = [...open.values()].map(entry => entry.renderer).filter(r => !r.isDestroyed())
       if (!targets.length) return null
-      const requestId = newId()
-      const p = new Promise<void>((resolve) => {
-        const pending = new Set(targets.map((r) => r.id))
-        const gone = new Map<QuitSaveRenderer, () => void>()
-        const finish = (): void => {
-          clearTimeout(timer)
-          deps.events.removeListener(QUIT_SAVE_DONE, onDone)
-          for (const [r, l] of gone) r.removeListener('destroyed', l)
-          resolve()
-        }
-        const settle = (id: number): void => {
-          if (!pending.delete(id)) return
-          if (!pending.size) finish()
-        }
-        const onDone: AckListener = (event, received) => { if (received === requestId) settle(event.sender.id) }
-        const timer = setTimeout(() => {
-          deps.log?.(`[quit-save] ${pending.size} window(s) did not answer within ${timeoutMs}ms; quitting anyway`)
-          finish()
-        }, timeoutMs)
-        deps.events.on(QUIT_SAVE_DONE, onDone)
-        for (const r of targets) {
-          const l = (): void => settle(r.id)
-          gone.set(r, l)
-          r.once('destroyed', l)
-        }
-        for (const r of targets) {
-          try { r.send(QUIT_SAVE_ASK, { requestId }) } catch { settle(r.id) }
-        }
-      })
-      const done: Promise<void> = p.finally(() => { if (inflight === done) inflight = null })
+      const done = ask(targets, false).then(() => {}).finally(() => { if (inflight === done) inflight = null })
       inflight = done
       return done
     },
