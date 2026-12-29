@@ -12,7 +12,7 @@
  *   客户端 subscribeRunEvents 必须按 seq 丢掉 seq ≤ 已见的事件(M1B;修前这些重复 token 会在流式过程里一闪而过)。
  *
  * 断言:断流次数 ≥ 7(越过 subscribeRunEvents 的 6 次失败上限 —— 若失败计数在续订成功后不清零,第 7 次就会整条 run 挂掉);
- *   每次重连都带上 fromSeq 且单调前进;最终那条助手消息 = 48 个 token 按序拼接(不丢、不重),过程中的采样都是终稿的前缀(没有一闪而过的重复);
+ *   每次重连都带上 fromSeq 且单调前进;最终那条助手消息 = 缺省 72 个 token 按序拼接(不丢、不重),过程中的采样都是终稿的前缀(没有一闪而过的重复);
  *   消息没被标错;每次重连都带有效 X-Forsion-Caller(票每请求现取);
  *   从 0 回放的那次续订确实给客户端送来了重复帧(ledger.replayDups,场景成立 —— 否则「无重复」是空的)且过程中没有任何重复 token。
  *   每条被掐的流都是**半截断开**(hub destroy 两侧),不是干净收尾 —— 与生产同形。
@@ -45,20 +45,25 @@ const NEGCTL = process.env.NEGCTL || ''
 const REPLAY0 = process.env.STREAMRENEW_REPLAY0 === 'all' ? true : Number(process.env.STREAMRENEW_REPLAY0) || 3
 const SHOT_DIR = process.env.SHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-streamrenew-shots-'))
 const MARK = `SR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
+const QUESTION = `长回答续订测试 ${MARK}`
 const tok = (i) => `[${String(i).padStart(3, '0')}]`
 const EXPECT = Array.from({ length: TOKENS }, (_, i) => tok(i + 1)).join('')
 
 const results = []
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  | ${detail}` : ''}`) }
 const info = (name, detail) => console.log(`INFO  ${name}${detail ? `  | ${detail}` : ''}`)
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function llm(call) {
   const usage = { prompt_tokens: 50, completion_tokens: TOKENS }
   const msgs = call.messages || []
-  const last = msgs[msgs.length - 1] || {}
-  const text = typeof last.content === 'string' ? last.content : Array.isArray(last.content) ? last.content.map((x) => x?.text || '').join('') : ''
-  if (!call.tools.includes('run_bash') || last.role !== 'user' || !text.includes(MARK)) return [{ t: 'token', d: 'ok' }, { t: 'done', content: 'ok', toolCalls: [], usage }]
+  // The engine can append another user-role notice after the actual question.
+  // Match the marked text in this turn only, never a title request or an older turn.
+  const start = msgs.findLastIndex(m => m.role !== 'user') + 1
+  const asked = msgs.slice(start).some(({ content }) => {
+    const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(x => x?.text || '').join('') : ''
+    return text.includes(QUESTION)
+  })
+  if (!call.tools.includes('run_bash') || !asked) return [{ t: 'token', d: 'ok' }, { t: 'done', content: 'ok', toolCalls: [], usage }]
   const frames = []
   for (let i = 1; i <= TOKENS; i++) frames.push({ t: 'token', d: tok(i), delay: i <= STEADY ? 150 : (i - STEADY) % 4 === 1 ? IDLE_MS + 700 : 80 })
   frames.push({ t: 'done', content: EXPECT, toolCalls: [], usage })
@@ -88,19 +93,27 @@ async function main() {
     await pickComputer({ page, tap, unitId: world.DESKTOP_UNIT })
     await page.waitForFunction(() => window.__forsionEngineTargets?.focusRef().kind === 'unit', null, { timeout: 30_000 })
     await closeOverlays(page)
-    await compose(page, `长回答续订测试 ${MARK}`)
+    await compose(page, QUESTION)
+    // Subscribe before sending. A repeated fragment can appear and be corrected
+    // between timer ticks. Observe every change committed to the message store.
+    const trace = await page.evaluateHandle(() => {
+      const samples = []
+      const start = performance.now()
+      const stop = window.__forsionStore.subscribe(state => {
+        const reply = state.messagesBySession[state.activeId]?.findLast(m => m.role === 'assistant')
+        if (!reply) return
+        const c = String(reply.content || '')
+        const last = samples.at(-1)
+        if (last?.c !== c || last.st !== reply.status) {
+          samples.push({ at: Math.round(performance.now() - start), c, st: reply.status })
+        }
+      })
+      return { samples, stop }
+    })
     await page.keyboard.press('Enter')
-
-    // 过程采样:每 250ms 读一次那条助手消息;任何一次都必须是终稿的前缀(一闪而过的重复 / 乱序也算红)
-    const samples = []
-    const t0 = Date.now()
-    let final = null
-    while (Date.now() - t0 < 120_000) {
-      const m = await page.evaluate(() => { const s = window.__forsionStore.getState(); const list = s.messagesBySession[s.activeId] || []; const a = [...list].reverse().find((x) => x.role === 'assistant'); return a ? { st: a.status, c: String(a.content || '') } : null })
-      if (m) samples.push({ at: Date.now() - t0, ...m })
-      if (m && (m.st === 'done' || m.st === 'error')) { final = m; break }
-      await sleep(250)
-    }
+    await page.waitForFunction(t => ['done', 'error'].includes(t.samples.at(-1)?.st), trace, { timeout: 120_000 })
+    const samples = await trace.evaluate(({ samples, stop }) => { stop(); return samples })
+    const final = samples.at(-1)
     const cuts = world.hub.ledger.cuts.filter((c) => /\/events\?/.test(c.path || '') && c.reason !== 'negctl-drop')
     const evGets = world.hub.ledger.proxy.filter((x) => /\/engine\/agent\/runs\/[^/]+\/events\?/.test(x.path))
     const fromSeqs = evGets.map((x) => Number(/fromSeq=(\d+)/.exec(x.path)?.[1] ?? NaN))
@@ -120,11 +133,15 @@ async function main() {
     const missing = Array.from({ length: TOKENS }, (_, i) => tok(i + 1)).filter((x) => !got.includes(x))
     const dups = got.filter((x, i) => got.indexOf(x) !== i)
     check(`终稿 = ${TOKENS} 个 token 按序拼接(不丢、不重)`, content === EXPECT, `缺 ${missing.join('') || '无'};重 ${dups.join('') || '无'};长 ${content.length}/${EXPECT.length}`)
-    const badSample = samples.find((s) => s.c && !EXPECT.startsWith(s.c.replace(/^\s+/, '')))
-    check('过程中每次采样都是终稿的前缀(没有一闪而过的重复 / 乱序)', !badSample, badSample ? `@${badSample.at}ms ${badSample.c.slice(0, 80)}` : `${samples.length} 次采样`)
+    const badSample = samples.find((s, i) => !EXPECT.startsWith(s.c) || (i > 0 && !s.c.startsWith(samples[i - 1].c)))
+    check('每次正文更新都是终稿的前缀，且没有倒退', !badSample && samples.some(s => s.c && s.c !== EXPECT), badSample ? `@${badSample.at}ms ${badSample.c.slice(0, 80)}` : `${samples.length} 次采样`)
     // M1B:hub 把某次续订改成从 0 回放 → 已送达的事件又来一遍;场景须成立(确有重复帧到了客户端),且过程里没有任何重复 token
     const replays = world.hub.ledger.replayDups
-    check(`从 0 回放的续订确实给客户端送来了重复帧(第 ${REPLAY0 === true ? '每' : REPLAY0} 次续订;场景成立)`, replays.length >= 1 && replays.some((r) => r.dupFrames > 0), JSON.stringify(replays.map((r) => ({ fromSeq: r.clientFromSeq, dup: r.dupFrames }))))
+    const expectedCursors = REPLAY0 === true ? fromSeqs.slice(1) : [fromSeqs[REPLAY0]]
+    check('每次指定的重放都从头发回了重复帧',
+      expectedCursors.length > 0 && replays.length === expectedCursors.length &&
+        replays.every((r, i) => r.clientFromSeq === expectedCursors[i] && r.dupFrames > 0),
+      JSON.stringify(replays.map(r => ({ fromSeq: r.clientFromSeq, dup: r.dupFrames }))))
     const dupSample = samples.find((x) => { const g = x.c.match(/\[\d{3}\]/g) || []; return new Set(g).size !== g.length })
     check('客户端按 seq 丢掉了重复事件:过程中没有任何一次采样含重复 token', !dupSample, dupSample ? `@${dupSample.at}ms ${dupSample.c.slice(0, 120)}` : `${samples.length} 次采样`)
     check('页面无未捕获异常', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
@@ -136,7 +153,7 @@ async function main() {
     home.close()
   }
   const failed = results.filter((r) => !r.ok)
-  console.log(`\n${results.length - failed.length}/${results.length} 通过${NEGCTL ? `(负对照 ${NEGCTL}:期望有红)` : ''}`)
+  console.log(`\n${results.length - failed.length}/${results.length} 通过${NEGCTL === 'drop' ? '（含漏帧恢复）' : ''}`)
   process.exit(failed.length ? 1 : 0)
 }
 

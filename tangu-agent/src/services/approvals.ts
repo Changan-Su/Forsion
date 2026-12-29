@@ -32,6 +32,9 @@ import { gitDiscovery, repoGitPrograms, type GitDiscovery } from './gitRepoProgr
 import { hostSandboxBackend } from '../sandbox/hostSandbox.js';
 import { clampApprovalMode, effectiveRemote, minCapMode, remoteApprovalCap, remoteApprovalPayload, remoteManagementDenied, type CapMode, type RemoteInfo } from './remoteOrigin.js';
 import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
+import { sandboxAccess } from '../accountSandbox/gate.js';
+import { sandboxPlace } from '../accountSandbox/paths.js';
+import { MAX_CARD_COMMAND } from '../workspace/taskText.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
@@ -439,7 +442,7 @@ function rawPreview(call: ToolCall, opts: { keptActions?: unknown[] | null; prof
   if (name === 'run_background') return `bg$ ${String(args.command ?? '').trim()}`;
   if (name === 'move_path') return `move ${pathLine(args.from)} → ${pathLine(args.to)}${args.overwrite === true ? ' (overwrite)' : ''}`;
   if (name === 'copy_path') return `copy ${pathLine(args.from)} → ${pathLine(args.to)}${args.overwrite === true ? ' (overwrite)' : ''}`;
-  if (name === 'delete_path') return `${args.permanent === true ? 'delete permanently' : 'move to trash'} ${pathLine(args.path)}`;
+  if (name === 'delete_path') return `${args.permanent === true || sandboxAccess() ? 'delete permanently' : 'move to trash'} ${pathLine(args.path)}`;
   if (name === 'open_path') return `open ${pathLine(args.path)}`;
   if (name === 'muse_space') return widgetWrite(call) ? `save Muse widget ${pathLine(args.name ?? '')}` : `update Muse's Space layout`;
   // 带 widget 的卡:不把整份 HTML 铺到卡上
@@ -1198,8 +1201,9 @@ export function allowRuleCoversWrites(rule: string, call: ToolCall, cwd?: string
   if (!prefix || !path.isAbsolute(prefix)) return false;
   const targets = writeTargetsOf(call);
   if (!targets.length) return false;
-  const root = canonicalFuturePath(prefix);
   const base = cwd || process.cwd();
+  if (sandboxPlace(path.resolve(base, targets[0]))) return targets.every((t) => { const p = sandboxPlace(path.resolve(base, t)); return !!p && 'box' in p && isInsideDir(p.box, path.resolve(prefix)); });
+  const root = canonicalFuturePath(prefix);
   return targets.every((t) => isInsideDir(canonicalFuturePath(path.resolve(base, t)), root));
 }
 
@@ -1377,7 +1381,8 @@ export async function gateToolCall(
   if (allowRule && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, ctx, remote))) && (!escalate || allowRuleCoversWrites(allowRule, call, ctx.cwd))) return { action: 'approve' };
   // known-safe 只读 bash:免审批(碰凭据文件的不算 known-safe,见 isKnownSafeBash)。
   // 分身(11-09)不走免审批捷径(它本来就没有 shell / open_path,这里是同一判定的兜底:只读命令也读得到 human/ 和本体的文件夹)
-  if (!forceAsk && !alwaysAsk && name === 'run_bash' && !standInOf(ctx as { standIn?: StandInDomain }) && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) {
+  // Judged by the files of this machine, so it says nothing about a command that runs in the account's sandbox.
+  if (!forceAsk && !alwaysAsk && name === 'run_bash' && !sandboxAccess() && !standInOf(ctx as { standIn?: StandInDomain }) && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) {
     // known-safe git 读的是仓库里可被改写的配置:没人看过卡,就在写拒绝 profile 里跑(G5 方案 B;其余 known-safe 程序不读仓库配置,不包)。
     return /^git( |$)/.test(bashCommandOf(call).trim()) ? { action: 'approve', writeProtect: true } : { action: 'approve' };
   }
@@ -1466,10 +1471,17 @@ export async function gateToolCall(
     newTable = dry.text;
   }
 
+  // In the account's sandbox a card shows the whole command, or nobody is asked.
+  if (sandboxAccess() && ['run_bash', 'run_background', 'write_process_input'].includes(name)) {
+    const length = approvalPreview(call, { profile: ctx.profile }).length;
+    if (length > MAX_CARD_COMMAND) return { action: 'reject', rejectReason: `The command is too long to be shown in full to the user who decides (${length} characters, at most ${MAX_CARD_COMMAND}), so nobody was asked. Write it into a script file and run that.` };
+  }
+
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   // 多维表里每次都要问的(删行、超过行数):改过的参数动的是另外几行,卡上没列过,重新问。
   if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
+
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1571,7 +1583,7 @@ async function capWouldAsk(
 ): Promise<boolean> {
   if (cap === 'full-auto') return false;
   const name = call.function.name;
-  if (name === 'run_bash' && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) return false;
+  if (name === 'run_bash' && !sandboxAccess() && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) return false;
   if (ctx.execMode === 'host' && writeEscalationNeeded(call, { cwd: ctx.cwd, remote })) return true; // 远程不认额外可写根,也不认 C8 禁用的 cwd
   const userBrowser = USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral && await userBrowserActionGated(ctx.sessionId || '');
   return toolNeedsApproval(name, cap, { userBrowser, widgetWrite: widgetWrite(call), profile: ctx.profile });

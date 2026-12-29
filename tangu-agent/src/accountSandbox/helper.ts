@@ -62,7 +62,8 @@ class Freeze:
     """
     Stops the other processes of the machine for at most a given time. A child process continues them: when this one is
     done, when this one dies, or when the time is up. With hold it keeps them stopped after this one has ended, until
-    release() or until that time is up.
+    release() or until that time is up. That child can be killed too, so what was stopped is written down first: the next
+    release() continues it, and a process that stays stopped is never mistaken for one that needs no stopping.
     """
     def __init__(self, wanted, limit):
         self.pids, self.pipe, self.child = [], None, 0
@@ -82,11 +83,15 @@ class Freeze:
             if not found:
                 self.complete = True
                 break
-            os.write(self.pipe, b''.join(b'%d ' % pid for pid in found))
+            self.pids += found
+            store(HOLD, {'pid': self.child, 'stopped': self.pids})
+            try:
+                os.write(self.pipe, b''.join(b'%d ' % pid for pid in found))
+            except OSError:
+                break  # the child is gone: nothing is stopped any more, end() continues the rest
             for pid in found:
                 try:
                     os.kill(pid, signal.SIGSTOP)
-                    self.pids.append(pid)
                 except OSError:
                     pass
             time.sleep(0.02)
@@ -107,6 +112,7 @@ class Freeze:
             data, _, hold = data.partition(b'hold')
             if hold:
                 def released(*_):
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # asked again while it continues them: it must finish
                     raise Failed('released')
                 signal.signal(signal.SIGTERM, released)
                 time.sleep(float(hold))
@@ -137,17 +143,39 @@ class Freeze:
     def end(self, hold=0):
         if self.pipe is None:
             return
+        held = False
         if hold:
-            store(HOLD, {'pid': self.child})
-            os.write(self.pipe, b'hold%d' % hold)
+            try:
+                os.write(self.pipe, b'hold%d' % hold)
+                held = os.waitpid(self.child, os.WNOHANG)[0] == 0
+            except OSError:
+                pass
         os.close(self.pipe)
         self.pipe = None
-        if not hold and os.waitpid(self.child, 0)[1] != 0:
-            for pid in self.pids:
-                try:
-                    os.kill(pid, signal.SIGCONT)
-                except OSError:
-                    pass
+        if held:
+            return
+        try:
+            os.waitpid(self.child, 0)
+        except OSError:
+            pass
+        go_on(self.pids)
+        drop(HOLD)
+        if hold:
+            raise Failed('the other processes could not be kept stopped')
+
+def go_on(pids):
+    """Harmless for one that already runs, and for a number that belongs to another process by now."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except OSError:
+            pass
+
+def drop(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 def release():
     """Continues what an earlier call left stopped."""
@@ -164,7 +192,8 @@ def release():
             time.sleep(0.05)
     except OSError:
         pass
-    os.unlink(HOLD)
+    go_on(held.get('stopped', []))
+    drop(HOLD)
 
 def info(pid):
     try:
@@ -338,6 +367,23 @@ def marked():
         return 'replaced'
     return 'ok' if stat.S_ISDIR(st.st_mode) and [st.st_dev, st.st_ino] == mark.get('folder') else 'replaced'
 
+def background():
+    """Whether a command started through tools.py is still running. It may write at any time."""
+    folder = os.path.join(STATE, 'tools', 'cmd')
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, name, 'watcher')) as f:
+                pid = int(f.read())
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            if not os.path.isdir('/proc/self') or info(pid)[0] not in 'ZX':
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
 def op_check(_):
     return {'mark': marked()}
 
@@ -353,6 +399,7 @@ def op_scan(options):
     fresh_dir(STAGE)
     scan = Scan(WORK, options)
     scan.deadline = time.monotonic() + options['seconds']
+    running = background()  # asked before the copying: one that ends meanwhile may still have written
     freeze, hold = Freeze(options.get('freeze'), options['seconds'] + 5), 0
     try:
         if options.get('freeze'):
@@ -371,7 +418,7 @@ def op_scan(options):
         release()
         return {'mark': mark}
     out = scan.finish()
-    out.update(mark=mark, stopped=freeze.complete)
+    out.update(mark=mark, stopped=freeze.complete, background=running)
     return out
 
 # -- transfers -----------------------------------------------------------------------------------------------------------
@@ -490,7 +537,12 @@ def op_place(options):
     if out['digest'] != options['digest'] or out['unsavedCount']:
         raise Failed('the restored folder does not match the saved list')
     if os.path.lexists(WORK):
-        os.rename(WORK, old)
+        try:
+            os.rename(WORK, old)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            shutil.rmtree(WORK)  # comes with the image, on a file system that cannot rename such a folder; it goes away in any case
     st = os.lstat(new)
     os.rename(new, WORK)
     store(MARK, {'folder': [st.st_dev, st.st_ino]})  # exactly the folder that was just checked

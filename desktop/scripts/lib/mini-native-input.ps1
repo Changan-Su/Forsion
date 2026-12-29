@@ -88,6 +88,7 @@ public static class MiniNativeInput {
     if(GetForegroundWindow()!=h) throw new Exception("Owned main window did not receive foreground");
   }
   public sealed class Frame {
+    internal Rectangle imageCard;
     public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
@@ -163,7 +164,44 @@ public static class MiniNativeInput {
     if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return Rectangle.Empty;
     return new Rectangle(position.x,position.y,size.r,size.b);
   }
-  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
+  // Keep the screen copy in its native format until the drag is over. CopyFromScreen
+  // on a GDI+ bitmap also transfers the pixels to the CPU between the two geometry
+  // reads. A 25–32 ms readback can span an entire pointer step.
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window,IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc,int w,int h);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int x0,int y0,uint rop);
+  [DllImport("gdi32.dll")] static extern bool GdiFlush();
+
+  sealed class ScreenCopy : SafeHandle {
+    public ScreenCopy() : base(IntPtr.Zero,true) {}
+    public override bool IsInvalid { get { return handle==IntPtr.Zero; } }
+    protected override bool ReleaseHandle() { return DeleteObject(handle); }
+    public void Capture(Rectangle clip) {
+      var screen=GetDC(IntPtr.Zero);
+      if(screen==IntPtr.Zero) throw new Exception("Cannot read the owned backdrop");
+      try {
+        var dest=CreateCompatibleDC(screen);
+        if(dest==IntPtr.Zero) throw new Exception("Cannot create the Mini capture context");
+        try {
+          SetHandle(CreateCompatibleBitmap(screen,clip.Width,clip.Height));
+          var previous=IsInvalid?IntPtr.Zero:SelectObject(dest,handle);
+          if(previous==IntPtr.Zero) throw new Exception("Cannot allocate a Mini frame");
+          try {
+            const uint SRCCOPY=0x00CC0020;
+            if(!BitBlt(dest,0,0,clip.Width,clip.Height,screen,clip.X,clip.Y,SRCCOPY)||!GdiFlush())
+              throw new Exception("Cannot copy the Mini frame");
+          } finally { SelectObject(dest,previous); }
+        } finally { DeleteDC(dest); }
+      } finally { ReleaseDC(IntPtr.Zero,screen); }
+    }
+    public Bitmap Read() { return Image.FromHbitmap(handle); }
+  }
+  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out ScreenCopy image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
     var beforeCapture=verifyHandoff?new GeometryRead():null;
     if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
@@ -183,9 +221,9 @@ public static class MiniNativeInput {
     // The cover shows the complete card even when the owner uses a smaller
     // region. Inspect the owner's extent too, since a stray frame can escape it.
     var clip=Rectangle.Intersect(Rectangle.Inflate(Rectangle.Union(card,nativeCard),6,6),backdrop);
-    var bitmap=new Bitmap(clip.Width,clip.Height);
+    var bitmap=new ScreenCopy();
     try {
-      using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
+      bitmap.Capture(clip);
       var afterCapture=verifyHandoff?new GeometryRead():null;
       Rect next; var nextOrigin=Resolve(window,0,0);
       if(afterCapture!=null) afterCapture.originReadNs=TimestampNs();
@@ -217,6 +255,13 @@ public static class MiniNativeInput {
         }
       }
       card.Offset(-clip.X,-clip.Y);
+      frame.imageCard=card;
+    } catch { bitmap.Dispose(); throw; }
+    image=bitmap;
+    return frame;
+  }
+  static void InspectPixels(Frame frame,Bitmap bitmap) {
+      var card=frame.imageCard;
       frame.clearBackdrop=true;
       for(int y=0;y<bitmap.Height&&frame.clearBackdrop;y++) {
         bool acrossCard=y>=card.Top&&y<card.Bottom;
@@ -240,9 +285,6 @@ public static class MiniNativeInput {
           foreach(int y in new[]{frame.height/4,frame.height/3,frame.height/2,2*frame.height/3,3*frame.height/4})
             if(Light(clientImage.GetPixel(x,y))) frame.lightInterior++;
       }
-    } catch { bitmap.Dispose(); throw; }
-    image=bitmap;
-    return frame;
   }
   sealed class Recorder {
     readonly long window;
@@ -252,7 +294,7 @@ public static class MiniNativeInput {
     readonly bool verifyHandoff;
     readonly Thread thread;
     readonly List<Frame> frames=new List<Frame>();
-    readonly List<Bitmap> images=new List<Bitmap>();
+    readonly List<ScreenCopy> images=new List<ScreenCopy>();
     volatile bool stop;
     public volatile string phase="before";
     Exception failure;
@@ -271,17 +313,26 @@ public static class MiniNativeInput {
     }
     void Capture() {
       var watch=Stopwatch.StartNew();
+      // The slow gesture alone takes 4.33 s including release. Allow six
+      // seconds of frames at the target cadence, bounded even on a stuck drag.
+      const int interval=16, maxFrames=6000/interval;
+      int next=0;
       SetThreadDpiAwarenessContext(new IntPtr(-4));
       try {
-        while(!stop && frames.Count<260) {
+        while(!stop && frames.Count<maxFrames) {
           int start=(int)watch.ElapsedMilliseconds;
-          Bitmap image;
+          ScreenCopy image;
           var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
           sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
           images.Add(image);
-          int delay=16-(int)watch.ElapsedMilliseconds+start;
+          // Schedule from the same clock so timer overshoot does not
+          // accumulate. Drop a missed tick after a longer stall.
+          next+=interval;
+          int now=(int)watch.ElapsedMilliseconds;
+          if(now>next+interval) next=now;
+          int delay=next-now;
           if(delay>0) Thread.Sleep(delay);
         }
       } catch(Exception error) { failure=error; }
@@ -291,7 +342,14 @@ public static class MiniNativeInput {
       if(!thread.Join(2000)) throw new Exception("Mini compositor capture could not stop");
       try {
         if(failure!=null) throw failure;
-        for(int i=0;i<frames.Count;i++) images[i].Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+        // Inspect every original bitmap, including unstable frames. Per-pixel
+        // reads between captures can miss the next native geometry change.
+        for(int i=0;i<frames.Count;i++) {
+          using(var image=images[i].Read()) {
+            InspectPixels(frames[i],image);
+            image.Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+          }
+        }
         return frames.ToArray();
       } finally { foreach(var image in images) image.Dispose(); }
     }

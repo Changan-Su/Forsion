@@ -48,6 +48,7 @@ import { buildProjectMemoryContext } from './projectMemory.js';
 import { loadSkillLoadout, type SkillLoadout } from './skillLoadout.js';
 import { loadCustomTools } from '../tools/customTools.js';
 import { amadeusOnlinePromptSection } from '../tools/builtin/amadeus.js';
+import { sandboxPlace } from '../accountSandbox/paths.js';
 import { AUTONOMY_SECTION, TOOL_FAILURE_SECTION, hostEnvSection } from '../profiles/promptSections.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 import { effectiveRemote } from './remoteOrigin.js';
@@ -402,7 +403,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     : (p.instructions ? String(p.instructions).trim() : '');
   // 项目级指令(AGENTS.md/CLAUDE.md)必须跟着走:子代理拿的是**同一个 cwd 和同一套文件工具**,
   // 主 agent 一句「按项目约定来」不构成传递 —— 不注入的话「禁止改 generated/」这类约束委派后就失效(codex)。
-  const projectDoc = parentCtx.execMode === 'host' ? projectDocSection(parentCtx.cwd) : null;
+  const projectDoc = parentCtx.execMode === 'host' && !sandboxPlace(parentCtx.cwd ?? '') ? projectDocSection(parentCtx.cwd) : null;
   // 引擎级契约跟着走(07-30 Codex 对照轮):此前子代理只有 4 行契约,失败恢复与环境纪律全靠裸奔——
   // 与 Codex「child 继承父的全量 base instructions」对齐,但只带与子任务相关的段(不带人格/记忆/日程)。
   const envSection = parentCtx.execMode === 'host'

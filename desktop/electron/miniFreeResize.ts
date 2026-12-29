@@ -54,6 +54,7 @@ function fitCard(rect: Rect, area: Rect): Rect {
 
 interface FreeResizeSurface {
   readBacking?(): Rect | undefined
+  beginBacking?(): void
   capture?(local: Rect): Promise<unknown>
   setBounds(rect: Rect): Rect | undefined
   setShape(rects: Rect[]): void
@@ -376,6 +377,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         retained = undefined
         current.backing = backing
         setShape(start, backing, radius)
+        surface.beginBacking?.()
         if (current.cover) askToPaint(current, start, backing)
         return
       }
@@ -386,7 +388,15 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         if (current.released && !current.cover) compact(current, false)
         else askToPaint(current, start, start)
       }
-      if (!current.cover && originMoves(start, envelope)) takeCover(current, start, start, prime)
+      if (surface.cover && !current.cover && originMoves(start, envelope)) {
+        const maskedAt = performance.now()
+        takeCover(current, start, start, () => {
+          // A failed capture can return before DWM applies the rounded region.
+          // The first layout also paints a solid page background.
+          if (!current.cover && !current.released && performance.now() - maskedAt < COVER_HOLD_MS) holdPaint(current, prime)
+          else prime()
+        })
+      }
       else prime()
     },
     request(rect: Rect): boolean {
@@ -454,6 +464,9 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         return
       }
       if (!current.backing) {
+        // The first layout was acknowledged. A cancelled snapshot or stale
+        // paint cannot turn a still-rectangular owner opaque.
+        surface.beginBacking?.()
         const actual = current.cover
           ? resizeUnderCover(current.start, current.envelope, current.start, current.radius)
           : surface.setBounds(current.envelope)

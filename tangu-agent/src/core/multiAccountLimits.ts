@@ -40,6 +40,8 @@ export interface MultiAccountLimits {
   maxOpenAccounts: number;
   /** 账号自己的远程沙箱(src/accountSandbox/)多久没用就存好并关掉。 */
   sandboxIdleMinutes: number;
+  /** 一轮最长多久,只管命令和文件在自己沙箱里的账号(装依赖、跑测试比聊天久)。 */
+  sandboxRunMinutes: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<MultiAccountLimits> = Object.freeze({
@@ -55,6 +57,7 @@ export const DEFAULT_LIMITS: Readonly<MultiAccountLimits> = Object.freeze({
   idleCloseMinutes: 10,
   maxOpenAccounts: 64,
   sandboxIdleMinutes: 10,
+  sandboxRunMinutes: 60,
 });
 
 /** 平台上限:配置文件只能在这以内调。 */
@@ -71,6 +74,7 @@ const PLATFORM_MAX: Readonly<MultiAccountLimits> = Object.freeze({
   idleCloseMinutes: 1440,
   maxOpenAccounts: 4096,
   sandboxIdleMinutes: 120,
+  sandboxRunMinutes: 240,
 });
 
 /** 插件脚本整个引擎同一时间只跑一个(写死,不进配置)。 */

@@ -91,6 +91,36 @@ describe('GET /agent/sessions', () => {
     return Object.fromEntries(json.mock.calls[0][0].sessions.map((x: any) => [x.id, x]));
   }
 
+  it('tags only the requested run’s reply and steers, scoped to the session and account', async () => {
+    await query("INSERT INTO chat_sessions (id, user_id) VALUES ('s', 'reader')");
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES
+      ('a', 's', 'model', 'first', 1), ('u', 's', 'user', 'steer', 2),
+      ('b', 's', 'model', 'last', 3), ('c', 's', 'model', 'elsewhere', 4)`);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, assistant_message_id) VALUES
+      ('old', 's', 'reader', 'aborted', 'a'), ('other', 's', 'reader', 'running', 'missing'),
+      ('different', 'another-session', 'reader', 'done', 'c'), ('foreign', 's', 'another-account', 'done', 'c')`);
+    const event = { finalizedAssistantId: 'a', userMessages: [{ id: 'u', content: 'private-event-text' }], newAssistantId: 'b' };
+    await query("INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES ('old', 1, 'turn_boundary', ?)", [JSON.stringify(event)]);
+    await query("INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES ('old', 2, 'token', ?)", [JSON.stringify({ newAssistantId: 'c' })]);
+    const route = sessions.stack.find((l: any) => l.route?.path === '/agent/sessions/:id/messages' && l.route.methods.get)!.route!;
+    async function read(recovery_run?: string) {
+      const req = { params: { id: 's' }, user: { userId: 'reader' }, query: { recovery_run }, get: () => undefined };
+      const res = { set: vi.fn(), type: vi.fn().mockReturnThis(), send: vi.fn() };
+      await route.stack.at(-1)!.handle(req as never, res as never, vi.fn());
+      const body = res.send.mock.calls[0][0];
+      expect(body).not.toContain('private-event-text');
+      return JSON.parse(body).messages.map((m: any) => m.recovery_run_id);
+    }
+    expect(await read()).toEqual([undefined, undefined, undefined, undefined]);
+    expect(await read('old')).toEqual(['old', 'old', 'old', null]);
+    for (const id of ['foreign', 'different', 'other', 'missing']) expect(await read(id)).toEqual([null, null, null, null]);
+    for (const [seq, type, messageId] of [[1, 'team_member', 'a'], [2, 'group_speaker', 'b'], [3, 'group_summary', 'c']]) {
+      await query("INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES ('other', ?, ?, ?)",
+        [seq, type, JSON.stringify({ messageId, text: 'private-event-text', newAssistantId: 'u' })]);
+    }
+    expect(await read('other')).toEqual(['other', null, 'other', 'other']);
+  });
+
   it('同秒按行序只取各自末轮，忙时不带失败，归档只给子会话', async () => {
     for (const id of ['success', 'fixed', 'twice', 'busy', 'child', 'archived', 'archived-child']) {
       await query(`INSERT INTO chat_sessions (id, user_id, parent_session_id, archived) VALUES (?, 'reader', ?, ?)`,

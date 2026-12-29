@@ -49,7 +49,7 @@ import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, casc
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
-import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, pathHit, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
+import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, pathHit, registerUnifiedPipe, retireUnifiedPath, trackClosingSave, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { useNotesSpellcheck } from '../blocks/markdown/spellcheck'
@@ -3485,7 +3485,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     return () => {
       pipe.dead = true
       window.removeEventListener('beforeunload', onUnload)
+      const before = pipe.chain
       flush()
+      if (pipe.chain !== before || pipe.writing) trackClosingSave(vaultRoot, path, pipe.chain)
       // 写过的笔记离开时刷新 `@` 标记投影(与 v3 换页同一个 load)。等写链落定:flush 刚排的那发还在路上。
       void pipe.chain.then(() => { if (pipe.wrote) void useMdMarkStore.getState().load() })
       // D-17:改名后交给新实例的「接着写」按**卸载这一刻**的 doc / 选区刷新(新实例在渲染期已拿到同一个对象,

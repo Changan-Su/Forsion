@@ -209,6 +209,9 @@ model action 已把状态写进可见消息：带这条消息的那次发送跳�
    Electron 再连入；提示从实际输入框发出，卡内追问也真实调用 GPT-6 Luna。没有假后端或结果注入。
    `--intelligent-cases user-dinner,user-moving` 可只重跑失败场景。证据在 `intelligent-users-evidence.json`，截图在
    `intelligent-ui-shots/`；需人工复核语义和截图，自动断言不能单独证明推荐质量。
+   每个场景的 `interactionUsage` 分开记录创建运行的 POST 次数与主循环上报用量的次数。一次运行可以多次调用模型。
+   只有运行编号各不相同、各轮都结束、事件序号连续且用量能逐次核对时才合计输入和输出。缓存和推理已包含在内，未上报的分项记为 `null`。
+   这里只统计主循环可见的用量，无法据此推断重试请求数、后台开销或实际账单。
    「点击来源实际打开官方网页」认的是「点击之后、从链接地址加载出来的那张页」（`desktop/scripts/lib/opened-page.cjs`），
    不比地址栏当前的地址：站点加载完可以自己改写它。这条判定不靠模型的验证是 `desktop` 的 `npm run check:sourceopen`
    （`-- --real` 另外真开一次 Obsidian 帮助站）；链接被服务器跳转走的照旧判红。

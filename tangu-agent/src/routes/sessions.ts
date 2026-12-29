@@ -662,6 +662,34 @@ export async function listMessagesPage(sessionId: string, limit: number, before 
   return rows.reverse(); // 时间正序
 }
 
+// Only a client recovering a missed turn needs this lookup. A run can change
+// assistant IDs without ever persisting its first, empty assistant message.
+async function recoveryMessageIds(sessionId: string, userId: string, runId: string) {
+  const rows = await query<any[]>(
+    `SELECT r.assistant_message_id, e.type, e.payload
+     FROM agent_runs r LEFT JOIN agent_run_events e ON e.run_id = r.id
+       AND e.type IN ('turn_boundary', 'team_member', 'group_speaker', 'group_summary')
+     WHERE r.id = ? AND r.session_id = ? AND r.user_id = ?`,
+    [runId, sessionId, userId],
+  );
+  const ids = new Set<string>();
+  const add = (id: unknown) => { if (typeof id === 'string' && id) ids.add(id); };
+  for (const row of rows) {
+    add(row.assistant_message_id);
+    const event = parseMaybeJson(row.payload);
+    if (row.type === 'turn_boundary') {
+      add(event?.finalizedAssistantId);
+      add(event?.newAssistantId);
+      if (Array.isArray(event?.userMessages)) {
+        for (const message of event.userMessages) add(message?.id);
+      }
+    } else {
+      add(event?.messageId);
+    }
+  }
+  return ids;
+}
+
 router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -683,6 +711,8 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
     }) : undefined;
     const rows = window ? window.rows : req.query.view === 'cards' ? await chatCardRows(req.params.id, limit) : await listMessagesPage(req.params.id, limit, before);
     const deliveries = window ? undefined : await deliveriesFor(req.params.id, rows);
+    const recoveryRun = idParam('recovery_run');
+    const membership = recoveryRun ? await recoveryMessageIds(req.params.id, userId, recoveryRun) : undefined;
     const body = JSON.stringify({
       ...(window && { page: window.page }),
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
@@ -691,6 +721,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       makes: window ? window.makes : await messageMakesFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
+        ...(membership && { recovery_run_id: membership.has(r.id) ? recoveryRun : null }),
         ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
         tool_calls: parseMaybeJson(r.tool_calls),
         tool_results: parseMaybeJson(r.tool_results),

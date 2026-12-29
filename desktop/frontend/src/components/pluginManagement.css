@@ -6,6 +6,7 @@
 .plugin-management-group[open] summary { margin-bottom: 6px; }
 .plugin-management-group .plugin-card + .plugin-card { margin-top: 6px; }
 .plugin-management .plugin-card--link { outline-offset: 2px; }
+.plugin-display-name { min-width: 0; overflow-wrap: anywhere; }
 .plugin-management .plugin-card--link:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); }
 .core-plugin-updates { font-size: var(--ui-font-meta); }
 .core-plugin-update-row { justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; }
@@ -52,7 +53,7 @@
 /* 窄窗时控件那一格换到下一行:按行宽封顶,里面的按钮 / 标签 / 开关再自己换行(不然开关被卡片切掉) */
 .plugin-addons .settings-row-control { flex: 0 0 auto; max-width: 100%; min-width: 0; }
 .plugin-addons-only { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
-.plugin-addon-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; }
+.plugin-addon-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; max-width: 100%; overflow-wrap: anywhere; }
 .plugin-addons .settings-control-copy strong { font-weight: 400; }
 .plugin-addons .settings-control-copy small { max-width: none; }
 .plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; max-width: 100%; }
@@ -109,9 +110,17 @@
 .addon-point-actions > div { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .plugin-addons .choose-row { flex-wrap: wrap; }
 .plugin-addons .choose-row > .settings-control-copy { flex: 1 1 246px; }
+/* 同一命令可以交给多个拓展。保留等宽选项和完整的悬停提示，避免长名称把后面的选项挤出卡片。 */
+.plugin-addons .choose-row .lcl-vmode { max-width: 100%; overflow-x: auto; }
+.plugin-addons .choose-row .lcl-vmode-pill { min-width: min-content; }
+.plugin-addons .choose-row .lcl-vmode-tx { overflow: hidden; text-overflow: ellipsis; }
+/* 超过一行能放下的数量时，给系统滚动条留出空间，别让它挡住按钮。 */
+.plugin-addons .choose-row .lcl-vmode:has(.lcl-vmode-pill > button:nth-of-type(6)) { padding-bottom: 8px; }
+.plugin-addons .choose-row .lcl-vmode-pill:has(> button:nth-of-type(6)) { grid-auto-columns: minmax(88px, 1fr); }
 .plugin-addons .choose-error { background: var(--danger-light); }
 .plugin-addons .stop-note {
   display: flex; align-items: flex-start; gap: 6px; flex-basis: 100%;
+  min-width: 0; overflow-wrap: anywhere;
   font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); color: var(--danger);
 }
 .plugin-addons .stop-note > svg { flex-shrink: 0; margin-top: 2px; }

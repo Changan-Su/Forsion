@@ -42,7 +42,7 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'src/llm/outboundMask.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts',
+    'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts', 'src/llm/providerOAuthLogin.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
     // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
@@ -154,6 +154,7 @@ const suites = {
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/components/unitRemoteSurface.test.ts', 'frontend/src/services/cloudBridgeRecovery.test.ts', 'frontend/src/unitBridgeCatchup.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
+    'frontend/src/services/cloudBridgeCacheAccount.test.ts',
     'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
     'frontend/src/services/mobileDbVersion.test.ts',
@@ -280,5 +281,6 @@ if (process.argv[2] === '--list-files') {
 } else if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
-  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs']);
+  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs',
+    'scripts/lib/penzor-fixture.test.cjs']);
 }

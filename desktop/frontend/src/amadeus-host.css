@@ -2614,10 +2614,11 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg); }
 .amx-pg-note { padding: 8px; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); text-align: center; }
 .amx-pg-open:hover .amx-pg-paper { outline-color: var(--hover-line, var(--border)); box-shadow: var(--card-shadow, none); }
-.amx-pg-open:focus-visible { outline: none; }
-.amx-pg-open:focus-visible .amx-pg-paper { outline: 2px solid var(--accent-line); box-shadow: none; }
-/* 选页的时候框只表示选中,正看着的那一页靠加粗的页码认 */
-.amx-pages:not([data-picking]) .amx-pg[data-current] .amx-pg-paper, .amx-pg[data-picked] .amx-pg-paper { outline: 2px solid var(--accent-line); box-shadow: none; }
+/* 键盘焦点移开后恢复选中框。选页时靠加粗的页码认当前页。 */
+.amx-pg-open:focus-visible { outline: none; --amx-pg-focus-width: var(--focus-ring); }
+.amx-pg-open:focus-visible .amx-pg-paper,
+.amx-pages:not([data-picking]) .amx-pg[data-current] .amx-pg-paper,
+.amx-pg[data-picked] .amx-pg-paper { outline: var(--amx-pg-focus-width, 2px) solid var(--accent-line); box-shadow: none; }
 .amx-pg[data-drag] .amx-pg-paper { outline: none; box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
 .amx-pg-foot { display: flex; align-items: center; justify-content: center; position: relative; height: 24px; margin-top: 2px; font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .amx-pg[data-current] .amx-pg-foot > span { color: var(--text); font-weight: 600; }

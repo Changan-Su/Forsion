@@ -35,6 +35,24 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('cloud bridge account caches', () => {
+  it('remembers only a completed source read for the focused editor in the active library', async () => {
+    setContentStorageScope('https://cloud.test/api::a')
+    const open = () => createCloudAmadeusBridge({ apiBase: 'https://cloud.test/api', getToken: () => jwt('a'), onAuthError: vi.fn() })
+    const key = contentStorageKey('amadeus_last_page') + ':a-vault'
+    const bridge = open()
+    await bridge.restoreVault()
+    await bridge.readTextFile('a-private.md', { rememberOpened: () => true })
+    expect(localStorage.getItem(key)).toBe('a-private.md')
+    await bridge.readTextFile('template.md')
+    await bridge.readTextFile('background.md', { rememberOpened: () => false })
+    expect(localStorage.getItem(key)).toBe('a-private.md')
+
+    // An abandoned editor can still finish reading after a new bridge takes over.
+    await open().restoreVault()
+    await bridge.readTextFile('stale.md', { rememberOpened: () => true })
+    expect(localStorage.getItem(key)).toBe('a-private.md')
+  })
+
   it('captures tree, last page, and active vault keys before another account becomes active', async () => {
     const open = (account: string) => {
       setContentStorageScope(`https://cloud.test/api::${account}`)

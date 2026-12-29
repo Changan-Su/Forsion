@@ -16,8 +16,8 @@ export function registerAccountSandboxRoutes(router: Router, sandboxes: AccountS
     const account = (req as any).accountId as string;
     sandboxes.enrolled(account).then((yes) => {
       if (!yes) return void res.status(403).json(notAvailable);
-      sandboxes.machine(account).ensureOpen().catch(() => {}); // the state says how it went
-      res.status(202).json({ ok: true });
+      if (sandboxes.openAhead(account)) res.status(202).json({ ok: true });
+      else res.status(409).json({ code: 'SANDBOX_LATER', detail: 'A task that began before is still running. The sandbox starts after it' });
     }, () => res.status(503).json({ code: 'SANDBOX_UNKNOWN', detail: 'The state of the sandbox could not be checked' }));
   });
 }

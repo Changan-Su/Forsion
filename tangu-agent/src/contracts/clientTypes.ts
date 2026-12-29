@@ -608,6 +608,8 @@ export const sessionWorkspaceKey = (
 export interface MessageRecord {
   delivery?: import('./delivery.js').Delivery
   id: string
+  /** Present only on gap recovery. Null means this row was not linked to the requested run. */
+  recovery_run_id?: string | null
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
   role: 'user' | 'model' | 'assistant' | string
