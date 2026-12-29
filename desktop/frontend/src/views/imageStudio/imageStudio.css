@@ -232,7 +232,7 @@
 .ims-clip-play > svg { fill: currentColor; margin-left: 2px; }
 .ims-clip button { pointer-events: auto; cursor: pointer; }
 .ims-stage button.ims-clip-play:hover { background: rgba(15, 20, 26, .7); }
-.ims-stage .ims-clip button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.ims-stage .ims-clip button:focus-visible { outline: var(--focus-ring) solid #fff; outline-offset: 1px; }
 .ims-clip-foot { position: absolute; left: 0; bottom: 0; box-sizing: border-box; padding: 8px; transform-origin: left bottom; text-align: center; }
 .ims-clip-foot > span { display: inline-block; padding: 2px 8px; border-radius: var(--radius-sm); background: rgba(15, 20, 26, .62); color: #fff; font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); }
 .ims-clip-bar { display: flex; align-items: center; gap: 6px; padding: 12px 6px 4px; background: linear-gradient(transparent, rgba(15, 20, 26, .72)); color: #fff; pointer-events: auto; cursor: default; }

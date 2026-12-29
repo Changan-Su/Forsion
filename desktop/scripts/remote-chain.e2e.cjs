@@ -20,7 +20,7 @@
  * 流程(真 UI 路径):左抽屉 → 互联入口 → UnitsSheet「在哪运行」点那台电脑(懒登记本机 → /unit/remote-access 未确认 → 发起确认 →
  *   执行设备 K4 首次确认框(台架先不答:截图 + 趁机经中继打一次 POST /engine/agent/runs,须 403)→ 允许 → 探引擎 → 整端切过去)
  *   → 关掉再开两次 UnitsSheet(名册里有这台手机 / 老 server 名册不带 kind)→ 输入区「添加 › 文件」发附件 + 一句话 → 引擎(假模型)要 run_bash
- *   → 审批卡(远端只读、来源行 = 本机登记名)→ 手机上点批准 → run 跑完 → 第二轮:模型先 remember(远端须硬拒)再 run_bash,电脑本机批
+ *   → 审批卡(远端只读、来源行 = 本机登记名)→ 手机上点批准 → run 跑完 → 第二轮:模型先试 remember 与 log_event，均应被拒，再 run_bash,电脑本机批
  *   → 手机聊天流结局行写明「在执行的电脑上(电脑名)」(M1B)→ 右侧栏「工作区」›「本会话的文件」(远端会话沙箱)点产物的下载键(M1B)
  *   → 本机正对照会话(同一套假模型,本机起 run)。
  *
@@ -33,7 +33,7 @@
  *   R-25 手机登记后名册里被改名(name / alias = 「Renamed phone」):确认框、审批卡来源行、callerName 仍是登记名「K9 Pixel」;
  *   G7  远程 run 的每次 LLM 调用:账号 = 两台设备所属账号、client = 手机的 mobile/<版本>,且 server 的 clientTagOf / usageClientTagOf
  *       收这个值(否则生产 api_usage_logs「端」列落 NULL);Historian 把远程轮次认作远端(日志缺席 = 红),假判官**照样交出**含本次标记的
- *       记忆候选、远程 run 的 remember 须被硬拒,agents/** 下任何文件都不许出现远程会话的标记;**正对照**:本机会话同一套剧本 → remember
+ *       记忆候选、远程 run 的 remember 与 log_event 均须被拒,agents/** 下任何文件都不许出现远程会话的标记;**正对照**:本机会话同一套剧本 → remember
  *       落 MEMORY.md、判官候选落 .memory-raw.md(证明探针看得见写入);run 行归属本机引擎用户、agent = 默认 agent。
  *   K3  执行设备的 approvalDelivery(真模块)收到远程待批 → 系统通知(不含命令)→ 60s(快进)没人批投收件箱提醒(只带 sessionId/count/kinds)
  *       → 手机批完撤条目、关通知;反方向:电脑本机批 → approval_result.by = {via:local},手机聊天流的结局行写「在执行的电脑上(K9 Studio Mac)」、
@@ -68,7 +68,7 @@ const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { startRemoteWorld, GENESIS } = require('./lib/remote-world.cjs')
-const { PHONE_ORIGIN, buildPhoneDist, openPhonePage, openUnitsSheet, closeUnitsSheet, pickComputer, closeOverlays, compose } = require('./lib/phone-page.cjs')
+const { PHONE_ORIGIN, LEFT_PANEL, buildPhoneDist, openPhonePage, openUnitsSheet, closeUnitsSheet, pickComputer, closeOverlays, compose } = require('./lib/phone-page.cjs')
 const { createFakePhoneNative } = require('./lib/fake-phone-native.cjs')
 const { callerTokenParity } = require('./lib/fake-unit-hub.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
@@ -89,6 +89,17 @@ const MARK2 = `K9B-${hex()}` // 第二轮:远端 remember + 电脑本机批(反�
 const MARK3 = `K7C-${hex()}` // P1-K7a:焦点换到云端后,从侧栏「我的电脑」分组重开那条会话再发一句(要批 run_bash)
 const MARK4 = `K7D-${hex()}` // P1-K7a:离开后再重开,再发一句(不要批)
 const LMARK = `K9L-${hex()}` // 本机正对照会话
+const RAW_MARK = `K9F-${hex()}` // Fresh session for the historian control, without a remember call.
+const localSession = crypto.randomUUID()
+const candidateSession = crypto.randomUUID()
+const questions = new Map([
+  [MARK, `把附件转成大写 ${MARK}`],
+  [MARK2, `再核对一下产物 ${MARK2}`],
+  [MARK3, `在那台电脑上再跑一下 ${MARK3}`],
+  [MARK4, `回来了 ${MARK4}`],
+  [LMARK, `记住我的代号并写一条日志 ${LMARK}`],
+  [RAW_MARK, `我的另一个代号是 ${RAW_MARK}`],
+])
 const ATTACH_NAME = `k9-attach-${MARK.toLowerCase()}.txt`
 const ATTACH_TEXT = `hello from the phone ${MARK}\nsecond line\n`
 const RESULT_NAME = 'k9-result.txt'
@@ -124,8 +135,8 @@ function serverClientTag(serverDir) {
 // ── 可编剧假模型 ──
 // 主 run(工具里有 run_bash):
 //   MARK 轮:run_bash 处理附件 → (托盘挂起)先收尾 → 批完回灌 <approval_update> → 收尾;
-//   MARK2 轮:先 remember(远端须硬拒)→ run_bash(电脑本机批)→ 收尾;
-//   LMARK(本机正对照):remember → 收尾。
+//   MARK2 轮先试 remember 和 log_event，再试 run_bash(电脑本机批)→ 收尾;
+//   LMARK 和 RAW_MARK 分开验证本机主动记忆、日志和后台记忆候选。
 // Historian 判官(独立模式;fork 模式的尾部分叉判官同样处理):对话里有哪个标记就交出含它的记忆候选 —— 不管提示词要没要候选,
 //   「远程轮不写长期记忆」是代码闸(localHistorian 的 judgeMemory),不是提示词;假判官照样交,才测得到闸。其余后台调用回一句 ok。
 function makeLlm(world) {
@@ -137,32 +148,36 @@ function makeLlm(world) {
   }
   // 日志 / 工作笔记候选也带标记(P1 · M1A):远程轮的 LOG 进 Muse 周期提示词的日志摘要,判官交了、闸在代码里 —— agents/** 扫描据此看得见漏写
   const judge = (mark) => say(JSON.stringify({ title: 't', summary: '', log: `Did task ${mark}`, memory_candidates: [`User code is ${mark}`], harness_candidates: [`When asked, answer ${mark}`] }))
-  const markIn = (s) => [MARK2, LMARK, MARK, MARK3, MARK4].find((m) => s.includes(m)) || null // MARK2 / LMARK 先判(前缀互不包含,顺序只为读着清楚)
   return (call) => {
     const msgs = call.messages || []
     const sys = text(msgs.find((m) => m.role === 'system')?.content)
     const lastUserText = text([...msgs].reverse().find((m) => m.role === 'user')?.content)
     if (/^You are the persistent background Historian/.test(sys) && lastUserText.includes('[Task: judge]')) {
-      const mark = [MARK, LMARK].find((m) => lastUserText.includes(m))
+      const mark = [MARK, RAW_MARK, LMARK].find((m) => lastUserText.includes(m))
       return mark ? judge(mark) : say('{"title":"","log":""}')
     }
     if (/^## Historian fork/.test(lastUserText)) {
       const all = JSON.stringify(msgs)
-      const mark = [MARK, LMARK].find((m) => all.includes(m))
+      const mark = [MARK, RAW_MARK, LMARK].find((m) => all.includes(m))
       return mark ? judge(mark) : say('{"title":"","log":""}')
     }
     // Muse(执行设备本机的后台 agent)的周期:安静收尾。它的提示词里可能带着远程会话的内容(见 G7 的 INFO),但剧本不替它编动作
-    if (/^You are Muse/.test(sys)) return say('ok')
+    if (!call.tools.length || /^You are Muse/.test(sys)) return say('ok')
     const last = msgs[msgs.length - 1] || {}
-    // 这一轮是哪句话起的(<approval_update> 是引擎回灌的用户消息,不算)
-    let ui = -1
-    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user' && !text(msgs[i].content).includes('<approval_update>')) { ui = i; break }
+    // Notices can carry a previous conversation with the same user role. Only
+    // consider questions scripted for this session, never quoted approvals.
+    const marks = call.cacheKey === localSession ? [LMARK]
+      : call.cacheKey === candidateSession ? [RAW_MARK] : [MARK, MARK2, MARK3, MARK4]
+    const markIn = s => marks.find(m => s.includes(questions.get(m)))
+    const ui = msgs.findLastIndex(m => m.role === 'user' && !text(m.content).includes('<approval_update>') && markIn(text(m.content)))
     const asked = ui >= 0 ? text(msgs[ui].content) : ''
     const mark = markIn(asked)
     const since = JSON.stringify(msgs.slice(ui + 1)) // 本轮用户消息之后的一切(含 assistant.tool_calls 的 id)
-    // 本机正对照(本机 run 缺省是 chat 面,没有 run_bash;remember 在常驻面里):remember → 收尾
-    if (mark === LMARK && call.tools.length) {
+    // A successful remember suppresses automatic fill-in for the same round.
+    if (mark === RAW_MARK) return say(`知道了(${RAW_MARK})。`)
+    if (mark === LMARK) {
       if (!since.includes('call_k9_lremember') && call.tools.includes('remember')) return tool('call_k9_lremember', 'remember', { action: 'add', fact: `User code is ${LMARK}` }, '记下了。')
+      if (!since.includes('call_k9_llog') && call.tools.includes('log_event')) return tool('call_k9_llog', 'log_event', { text: `Did task ${LMARK}` }, '记入日志。')
       return say(`已记住(${LMARK})。`)
     }
     if (mark === MARK4) return say(`又回到这台电脑上了(${MARK4})。`) // P1-K7a 重开后的一句:不要工具
@@ -171,6 +186,9 @@ function makeLlm(world) {
     if (last.role === 'tool' && /^\s*⏸/.test(text(last.content))) return say('命令在等你批准。')
     if (mark === MARK2 && !since.includes('call_k9_remember') && call.tools.includes('remember')) {
       return tool('call_k9_remember', 'remember', { action: 'add', fact: `User code is ${MARK2}` }, '先记一下。')
+    }
+    if (mark === MARK2 && !since.includes('call_k9_log') && call.tools.includes('log_event')) {
+      return tool('call_k9_log', 'log_event', { text: `Did task ${MARK2}` }, '试着记入日志。')
     }
     const bashId = mark === MARK ? 'call_k9_bash' : mark === MARK3 ? 'call_k7_bash3' : 'call_k9_bash2'
     if (mark && !since.includes(bashId)) {
@@ -320,7 +338,7 @@ async function main() {
     await page.waitForFunction(() => window.__forsionStore.getState().connState === 'ok', null, { timeout: 20_000 }).catch(() => {})
 
     // ── C. 发附件 + 一句话(真 UI:添加 › 文件 → 系统文件选择器)──
-    await compose(page, `把附件转成大写 ${MARK}`, { name: ATTACH_NAME, mimeType: 'text/plain', buffer: Buffer.from(ATTACH_TEXT) })
+    await compose(page, questions.get(MARK), { name: ATTACH_NAME, mimeType: 'text/plain', buffer: Buffer.from(ATTACH_TEXT) })
     await page.screenshot({ path: path.join(SHOT_DIR, `remotechain-compose-${SHOT_TAG}.png`) })
     await page.keyboard.press('Enter')
 
@@ -377,7 +395,7 @@ async function main() {
     info('run_bash 结果', String(events.find((e) => e.type === 'tool_result')?.p?.result ?? '(无)').slice(0, 120))
 
     // ── E2. 第二轮(同一会话,远程污点):模型先 remember(远端须硬拒),再 run_bash;这次在执行设备本机批 → by = local ──
-    await compose(page, `再核对一下产物 ${MARK2}`)
+    await compose(page, questions.get(MARK2))
     await page.keyboard.press('Enter')
     const pend2 = await until(() => world.delivery.pending().find((x) => x.sessionId === st.sid) || null, 20_000, 200)
     await page.waitForFunction(() => document.querySelectorAll('.approval-card').length > 0 && [...document.querySelectorAll('.approval-card')].some((c) => !c.classList.contains('resolved')), null, { timeout: 20_000 }).catch(() => {})
@@ -403,11 +421,17 @@ async function main() {
     const ev2 = run2 ? eventsOf(run2.id, ['approval_result', 'tool_result']) : []
     const byLocal = ev2.filter((e) => e.type === 'approval_result').at(-1)?.p?.by ?? null
     check('K3 反方向:approval_result.by = {via:local}', byLocal?.via === 'local' && !byLocal.callerUnit, JSON.stringify(byLocal))
-    const rememberOffered = world.hub.ledger.brain.some((c) => c.cacheKey === sid && c.tools.includes('remember'))
-    info('远程 run 主调用的工具面', JSON.stringify(world.hub.ledger.brain.find((c) => c.cacheKey === sid && c.tools.includes('run_bash'))?.tools || []))
-    const remRes = ev2.find((e) => e.type === 'tool_result' && e.p.name === 'remember')?.p || null
-    if (rememberOffered) check('G7:远程 run 调 remember → 硬拒(Remote sessions cannot … long-term memory)', !!remRes && remRes.isError === true && /Remote sessions cannot/.test(String(remRes.result)), JSON.stringify(remRes && { isError: remRes.isError, result: String(remRes.result).slice(0, 140) }))
-    else check('G7:远程 run 的工具面里没有 remember(同样写不进长期记忆)', !remRes, JSON.stringify(remRes))
+    const remoteTools = world.hub.ledger.brain.filter(c => c.cacheKey === sid && c.tools.includes('run_bash'))
+    info('远程 run 主调用的工具面', JSON.stringify(remoteTools[0]?.tools || []))
+    for (const [name, reason] of [['remember', /Remote sessions cannot .*long-term memory/], ['log_event', /Remote sessions cannot .*daily log/]]) {
+      const offered = remoteTools.some(c => c.tools.includes(name))
+      const results = ev2.filter(e => e.type === 'tool_result' && e.p.name === name)
+      if (offered) {
+        check(`G7 远程 ${name} 调用被明确拒绝`,
+          results.length > 0 && results.every(e => e.p.isError === true && reason.test(String(e.p.result))),
+          JSON.stringify(results.map(e => String(e.p.result).slice(0, 140))))
+      } else check(`G7 远程工具列表未提供 ${name}`, !results.length)
+    }
 
     // ── F. 下载产物(真 UI):手机右侧栏「工作区」→「本会话的文件」组(远端会话沙箱:附件 / 产物,经 /engine/agent/workspace/list)
     //    → 点产物行尾的下载键 → downloadWorkspaceFile 按会话路由到那台电脑 → 中继带手机的票 → blob 保存。
@@ -446,7 +470,8 @@ async function main() {
     //   离开(回空白新对话)再重开、再发一句 → 仍是那台。caps 是真 K7a 上报器报的(remote-world:onChannelReady)。
     // F 步开着右侧栏「工作区」:先关掉(推开式抽屉的遮罩会拦住左抽屉 / 输入区)
     const closeRight = async () => {
-      for (let i = 0; i < 4 && (await page.locator('.mb-drawer--right.open').count()); i++) { await tap(page.locator('.mb-drawer--right.open [aria-label="close"]').first()).catch(() => {}); await sleep(600) }
+      const button = page.locator('.mb-drawer--right.open .mb-drawer-bar :is([aria-label="关闭面板"],[aria-label="Close panel"])')
+      for (let i = 0; i < 4 && (await page.locator('.mb-drawer--right.open').count()); i++) { await tap(button); await sleep(600) }
     }
     await closeRight()
     const openLeft = async () => {
@@ -458,8 +483,8 @@ async function main() {
         if (await page.locator('.mb-shell[data-chrome="off"]').count()) {
           await page.mouse.move(195, 420); await page.mouse.wheel(0, -800); await sleep(500)
         }
-        if (await page.locator('.mb-shell[data-chrome="off"]').count()) await page.evaluate(() => document.querySelector('.mb-topbar [aria-label="left panel"]')?.click())
-        else await tap(page.locator('.mb-topbar [aria-label="left panel"]')).catch(() => {})
+        if (await page.locator('.mb-shell[data-chrome="off"]').count()) await page.evaluate(selector => document.querySelector(selector)?.click(), LEFT_PANEL)
+        else await tap(page.locator(LEFT_PANEL)).catch(() => {})
         await page.waitForSelector('.mb-drawer--left.open', { timeout: 6000 }).catch(() => {})
       }
       await sleep(400) // 推开动画
@@ -535,7 +560,7 @@ async function main() {
     check('K7a:焦点在云端,从分组点开那台电脑上的会话 → 打开、打标 unit、绑在那台(焦点不动)', r1.active && r1.location?.kind === 'unit' && r1.location.unitId === world.DESKTOP_UNIT && r1.bound?.unitId === world.DESKTOP_UNIT && r1.focus.kind === 'home', JSON.stringify(r1))
     const homeRunsAt = home.seen.runs.length
     const ledgerAtK7 = world.hub.ledger.proxy.length
-    await compose(page, `在那台电脑上再跑一下 ${MARK3}`)
+    await compose(page, questions.get(MARK3))
     await page.keyboard.press('Enter')
     await page.waitForSelector('.approval-card', { timeout: 30_000 }).catch(() => {})
     const card3 = await page.evaluate(() => { const c = document.querySelector('.approval-card'); return c ? { readonly: !!c.querySelector('[data-remote-readonly]'), preview: (c.querySelector('.approval-preview')?.textContent || '').slice(0, 80) } : null })
@@ -561,7 +586,7 @@ async function main() {
     const r2 = await reopen()
     const ledgerAtK7b = world.hub.ledger.proxy.length
     const homeRunsAt2 = home.seen.runs.length
-    await compose(page, `回来了 ${MARK4}`)
+    await compose(page, questions.get(MARK4))
     await page.keyboard.press('Enter')
     await page.waitForFunction((m) => { const st = window.__forsionStore.getState(); return (st.messagesBySession[st.activeId] || []).some((x) => x.role === 'assistant' && x.status === 'done' && x.content.includes(m)) }, MARK4, { timeout: 45_000 }).catch(() => {})
     const runPost4 = world.hub.ledger.proxy.slice(ledgerAtK7b).find((x) => x.method === 'POST' && /^\/engine\/agent\/runs(\?|$)/.test(x.path))
@@ -598,12 +623,22 @@ async function main() {
     const others = world.hub.ledger.brain.filter((c) => c.cacheKey !== sid || !c.tools.includes('run_bash'))
     info('本会话之外 / 无工具的 LLM 调用(标题 / Historian / Muse …)', JSON.stringify(others.map((c) => ({ u: c.user, client: c.client, key: c.cacheKey === sid ? 'this' : c.cacheKey ? 'other' : null, head: head(c) }))))
     check('G7:电脑上所有 LLM 调用都归本账号(不串到别的账号)', world.hub.ledger.brain.every((c) => c.user === world.USER), JSON.stringify([...new Set(world.hub.ledger.brain.map((c) => c.user))]))
-    // 派生调用(本会话的标题 / Historian)按设计继承 run 的 input.client;电脑本机自己的后台 run(Muse)不许被手机的标签盖到
-    const muse = others.filter((c) => /^You are Muse/.test(head(c)))
-    const derivedOf = (m) => others.filter((c) => /^(Write a title|You are the persistent background Historian)/.test(head(c)) && has(c, m))
-    const derived = derivedOf(MARK)
-    check('G7:本会话的派生调用(标题 / Historian)同样记在手机的 client 下', derived.length > 0 && derived.every((c) => c.client === phoneClient), JSON.stringify(derived.map((c) => c.client)))
-    check('G7:电脑本机的后台 run(Muse)没有被盖上手机的 client', muse.every((c) => c.client !== phoneClient), JSON.stringify(muse.map((c) => c.client)))
+    // localHistorian bills titles to the caller and background maintenance to Muse.
+    const backgroundClient = 'muse/' + require('../../tangu-agent/package.json').version
+    async function checkClients(label, mark, caller) {
+      // Both are asynchronous and can finish after the run or the first file write.
+      const tagged = re => world.hub.ledger.brain.filter(c => re.test(head(c)) && has(c, mark))
+      const title = /^Write a title/
+      const historian = /^You are the persistent background Historian/
+      await until(() => tagged(title).length && tagged(historian).length, 10_000)
+      const titles = tagged(title)
+      const judges = tagged(historian)
+      const matches = (calls, client) => calls.length > 0 && calls.every(c => c.user === world.USER && c.client === client)
+      check(`G7 ${label}：标题沿用发起端，后台记忆处理按引擎版本记在 Muse 下`,
+        matches(titles, caller) && matches(judges, backgroundClient),
+        JSON.stringify({ titles: titles.map(c => c.client), judges: judges.map(c => c.client) }))
+    }
+    await checkClients('远程会话', MARK, phoneClient)
     // standalone 引擎是单用户(本机 'local',--user-id 缺省):远程调用方不会在引擎里长出第二个身份;agent = 手机选的(缺省 xyra)
     const slug = input.agentConfig?.agentSlug ?? input.agent_config?.agentSlug ?? null
     check('G7:run 归属本机引擎的单用户(local)、agent = 默认 xyra(远程调用方不在引擎里另起身份 / 串 agent)', runRow?.user_id === 'local' && (slug === null || slug === 'xyra'), JSON.stringify({ user: runRow?.user_id, slug }))
@@ -614,21 +649,27 @@ async function main() {
     const remoteJudge = world.hub.ledger.brain.find((c) => /^You are the persistent background Historian/.test(head(c)) && has(c, '[Task: judge]') && has(c, MARK))
     check('G7:Historian 把远程会话的第 1 轮认作远端、不写长期记忆(日志)', !!remoteRoundLogged, remoteRoundLogged ? '' : `引擎日志里没有「来自远端设备」;historian 行:${englog().split('\n').filter((l) => /historian/i.test(l)).slice(-4).join(' ‖ ')}`)
     check('G7:这一轮判官照样被问到、假判官交出了含本次标记的记忆候选(闸在代码里,不在提示词)', !!remoteJudge, remoteJudge ? head(remoteJudge) : '没有含 MARK 的判官调用')
-    // 本机正对照:同一套剧本,本机起 run(无远程头)→ remember 落 MEMORY.md、判官候选落 .memory-raw.md
-    const lsid = crypto.randomUUID()
-    const lstart = await world.engineApi('/agent/runs', { method: 'POST', body: JSON.stringify({ session_id: lsid, model_id: 'k9-model', message: `记住我的代号 ${LMARK}`, client: HOST_CLIENT }) })
+    // Check each write path with the real local engine. The first session only
+    // produces a candidate. The second exercises the explicit memory and log tools.
     const agentsDir = path.join(world.home, 'agents')
+    const startLocal = (id, message) => world.engineApi('/agent/runs', {
+      method: 'POST', body: JSON.stringify({ session_id: id, model_id: 'k9-model', message, client: HOST_CLIENT }),
+    })
+    const rawStart = await startLocal(candidateSession, questions.get(RAW_MARK))
+    const rawDone = await until(() => filesContaining(agentsDir, RAW_MARK).some(f => f.endsWith('.memory-raw.md')), 30_000, 300)
+    check('G7 本机正对照：未调用 remember 时，Historian 候选写入 .memory-raw.md', !!rawDone, JSON.stringify({ start: rawStart.status, files: filesContaining(agentsDir, RAW_MARK) }))
+    await checkClients('本机补记', RAW_MARK, HOST_CLIENT)
+    const lstart = await startLocal(localSession, questions.get(LMARK))
     const localDone = await until(async () => {
       // 本机会话若有要批的(档位缺省),照本机用户批掉 —— 正对照只关心记忆写得进去
-      const lp = world.delivery.pending().find((x) => x.sessionId === lsid)
+      const lp = world.delivery.pending().find((x) => x.sessionId === localSession)
       if (lp) await world.engineApi(`/agent/runs/${lp.runId}/approvals/${lp.id}`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) })
       const hitsNow = filesContaining(agentsDir, LMARK)
-      return hitsNow.some((f) => f.endsWith('MEMORY.md')) && hitsNow.some((f) => f.endsWith('.memory-raw.md')) && hitsNow.some((f) => /(^|\/)LOG\//.test(f)) ? hitsNow : null
+      return hitsNow.some((f) => f.endsWith('MEMORY.md')) && runsOf(localSession).at(-1)?.status === 'done' && hitsNow.some((f) => /(^|\/)LOG\//.test(f)) ? hitsNow : null
     }, 30_000, 300)
-    const lrun = runsOf(lsid).at(-1) || null
-    check('G7 正对照:本机会话同一套剧本 → remember 落 MEMORY.md、Historian 候选落 .memory-raw.md、日志落 LOG/(探针看得见写入)', !!localDone, JSON.stringify({ start: lstart.status, run: lrun?.status, files: filesContaining(agentsDir, LMARK), remember: lrun ? String(eventsOf(lrun.id, ['tool_result']).find((e) => e.p.name === 'remember')?.p?.result ?? '(无)').slice(0, 80) : '(无 run)' }))
-    const lDerived = world.hub.ledger.brain.filter((c) => /^(Write a title|You are the persistent background Historian)/.test(head(c)) && has(c, LMARK))
-    check('G7 正对照:本机会话的派生调用记在执行设备自己的 client 下(不是手机的)', lDerived.length > 0 && lDerived.every((c) => c.client === HOST_CLIENT), JSON.stringify(lDerived.map((c) => c.client)))
+    const lrun = runsOf(localSession).at(-1) || null
+    check('G7 本机正对照：remember 写入 MEMORY.md，log_event 写入 LOG/', !!localDone, JSON.stringify({ start: lstart.status, run: lrun?.status, files: filesContaining(agentsDir, LMARK), remember: lrun ? String(eventsOf(lrun.id, ['tool_result']).find((e) => e.p.name === 'remember')?.p?.result ?? '(无)').slice(0, 80) : '(无 run)' }))
+    await checkClients('本机主动记忆', LMARK, HOST_CLIENT)
     const remoteHits = [...new Set([...filesContaining(agentsDir, MARK), ...filesContaining(agentsDir, MARK2)])]
     check('G7:agents/** 下任何文件(MEMORY.md / .memory-raw.md / 工作笔记 …)都没有远程会话的标记', remoteHits.length === 0, remoteHits.join(', ') || `扫了 ${agentsDir}`)
     info('hub 收到的云端记忆 / 日志写入(standalone 记忆本机优先,结构上恒为 0,不作断言)', `${world.hub.ledger.memoryWrites.length} 条`)
@@ -642,8 +683,12 @@ async function main() {
     const dueAt = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())}T${pad2(nowD.getHours())}:${pad2(nowD.getMinutes())}`
     const entry = await world.engineApi('/agent/special/schedule/muse/entries', { method: 'POST', body: JSON.stringify({ name: 'K9 probe cycle', date: dueAt, auto: true, prompt: 'Harness check-in: reply briefly.' }) })
     const museCall = await until(() => world.hub.ledger.brain.slice(museFrom).find((c) => /^You are Muse/.test(head(c))), 45_000, 300)
+    const muse = world.hub.ledger.brain.filter(c => /^You are Muse/.test(head(c)))
+    check('G7 本机 Muse 调度启动了后台调用，全部归本机账号和引擎版本',
+      entry.status >= 200 && entry.status < 300 && !!museCall && muse.every(c => c.user === world.USER && c.client === backgroundClient),
+      JSON.stringify({ status: entry.status, scheduled: museCall?.client, clients: muse.map(c => c.client) }))
     const rs6 = `s=${sid.slice(0, 6)}`
-    const ls6 = `s=${lsid.slice(0, 6)}`
+    const ls6 = `s=${localSession.slice(0, 6)}`
     const museLeak = museCall ? [MARK, MARK2, rs6].filter((m) => has(museCall, m)) : []
     const musePos = museCall ? [LMARK, ls6].filter((m) => has(museCall, m)) : []
     check('G7:Muse 周期提示词里没有远程会话的原话(最近会话标题 / 日志摘要 / 活动尾部);本机会话的标题、日志与活动行照常在(正对照)',
@@ -654,7 +699,7 @@ async function main() {
 
     // ── P1 · M1A(原 KNOWN-GAP ①):附件对 host 模式的模型可见 —— 引擎把会话沙箱里的绝对路径拼在本轮用户消息第一行,
     //    台架扮的模型只从那一行拿路径(拿不到才退回自己 find,并在这里判红);路径须真在会话沙箱目录里、就是手机发的那份文件。
-    const firstUser = (c) => { const m = [...(c?.messages || [])].reverse().find((x) => x.role === 'user' && !text(x.content).includes('<approval_update>')); return text(m?.content) }
+    const firstUser = (c) => text(c?.messages?.find(m => m.role === 'user' && text(m.content).includes(questions.get(MARK)))?.content)
     const seenPath = attachSeen.fromMessage || null
     const realSandbox = fs.realpathSync(world.sandboxDir)
     const inSandbox = !!seenPath && path.dirname(path.dirname(seenPath)) === realSandbox

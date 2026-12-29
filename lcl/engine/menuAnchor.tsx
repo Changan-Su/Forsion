@@ -738,7 +738,7 @@ export function useEdgeNudge(
  * - 替身 inert + aria-hidden + 不吃指针:读屏、焦点、点击都只认真菜单;输入框的值手动带上(cloneNode 不拷 value)。
  * - 组件常驻、靠 `open` 决定画不画的(命令面板、⌘P)传 open:翻成 false 时同样留替身。
  */
-export function useExitGhost(ref: RefObject<HTMLElement | null>, open = true): void {
+export function useExitGhost(ref: RefObject<HTMLElement | null>, open = true, readAnimations: 'now' | 'next-frame' = 'now'): void {
   useLayoutEffect(() => {
     const el = ref.current
     if (!open || !el) return
@@ -775,12 +775,32 @@ export function useExitGhost(ref: RefObject<HTMLElement | null>, open = true): v
           outer = shell
         }
         host.insertBefore(outer, next?.parentNode === host ? next : null)
-        const anims = ghost.getAnimations?.() ?? []
-        if (!anims.length) { outer.remove(); return }
-        void Promise.allSettled(anims.map((a) => a.finished)).then(() => outer.remove())
+        const watchExit = (remove: () => void): void => {
+          const anims = ghost.getAnimations?.() ?? []
+          if (!anims.length) return remove()
+          void Promise.allSettled(anims.map((a) => a.finished)).then(remove)
+        }
+        const doc = ghost.ownerDocument
+        const view = doc.defaultView
+        if (readAnimations === 'now' || !view?.requestAnimationFrame) return watchExit(() => outer.remove())
+        // CSS starts the exit on insertion. Defer only the layout-sensitive read.
+        if (doc.hidden) return outer.remove()
+        let frame: number | undefined
+        const discard = (): void => {
+          doc.removeEventListener('visibilitychange', discard)
+          if (frame !== undefined) view.cancelAnimationFrame(frame)
+          outer.remove()
+        }
+        frame = view.requestAnimationFrame(() => {
+          frame = undefined
+          if (!ghost.isConnected) return discard()
+          watchExit(discard)
+        })
+        // Hiding the page can suspend both the frame and an in-flight fade.
+        doc.addEventListener('visibilitychange', discard, { once: true })
       })
     }
-  }, [ref, open])
+  }, [ref, open, readAnimations])
 }
 
 /** 一行接入版:把 `style={{ left: x, top: y }}` 换成 `<OverlayAt x={x} y={y} className=…>`。关掉时放退场(useExitGhost)。 */

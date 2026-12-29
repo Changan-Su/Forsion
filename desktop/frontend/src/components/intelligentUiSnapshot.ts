@@ -179,6 +179,11 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
         const first = inputs.filter(i => waiting.has(i.id))
         if (first.length) inputs = signature === last.signature ? first : [...first, ...inputs.filter(i => !waiting.has(i.id))]
       }
+      // The engine trims from the tail. One confirmed form (at most six short answers)
+      // fits in full at the front. Keep this order local to the outgoing snapshot so
+      // existing signatures and partial receipts still match after an upgrade.
+      const form = inputs.filter(i => i.id.startsWith('form:'))
+      if (form.length) inputs = [...form, ...inputs.filter(i => !i.id.startsWith('form:'))]
       // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.
       const carried = inMessage.get(key) === signature
       inMessage.delete(key)

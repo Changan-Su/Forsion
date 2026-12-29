@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { writePrivateJson } from './configWrite'
 
@@ -143,9 +143,9 @@ async function refreshWindowsShortcuts(links: string[]): Promise<void> {
   ], { windowsHide: true, timeout: 5000, env: { ...process.env, FORSION_ICON_REFRESH_LINKS: JSON.stringify(links) } })
 }
 
-const ICO = /^app-icon-[0-9a-f]+\.ico$/
+const ICO = /^app-icon-[0-9a-f]{16}\.ico$/i
 const LEGACY_APP_ID = 'com.forsion.tangu'
-/** Older pictures kept on disk: a shortcut this app cannot see or rewrite (moved elsewhere, all-users) may still use one. */
+/** Keep recent pictures for shortcuts outside the scanned folders. Never evict a known reference. */
 const KEPT_ICONS = 8
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
@@ -162,17 +162,23 @@ export async function keepWindowsIcon(
     await rename(`${file}.tmp`, file)
   }
   const refresh = new Set<string>()
+  const referenced = new Set<string>()
+  if (file) referenced.add(basename(file).toLowerCase())
   for (const folder of folders) for (const name of await readdir(folder).catch(() => [] as string[])) {
     if (!/\.lnk$/i.test(name)) continue
     const link = join(folder, name)
+    let previous: string | undefined
     try {
       const now = shell.readShortcutLink(link)
+      if (now.icon && isAbsolute(now.icon) && same(dirname(resolve(now.icon)), resolve(dir)) && ICO.test(basename(now.icon))) {
+        previous = basename(now.icon).toLowerCase()
+      }
       if (!same(now.target, exe)) continue
       const id = now.appUserModelId
       const legacyId = !!id && same(id, LEGACY_APP_ID)
       // Space and Unit shortcuts also launch this exe, with their own IDs and artwork.
       if (appId && id && !legacyId && !same(id, appId)) continue
-      const ours = !!now.icon && same(dirname(now.icon), dir) && ICO.test(basename(now.icon).toLowerCase())
+      const ours = !!previous && (now.iconIndex ?? 0) === 0
       // Without a picture only our own icon is taken back: one the user set on a shortcut stays.
       const changeIcon = file ? !same(now.icon ?? '', file) || (now.iconIndex ?? 0) !== 0 : ours
       // NSIS can keep existing links on upgrade. Reconcile the former shared runtime ID,
@@ -188,17 +194,30 @@ export async function keepWindowsIcon(
         ...(changeIcon ? { icon: file ?? exe, iconIndex: 0 } : {}),
         ...(changeAppId ? { appUserModelId: appId } : {}),
       })
-      if (written) refresh.add(link)
-    } catch { /* unreadable, or an all-users shortcut this account cannot write: left as it is */ }
+      if (written) {
+        refresh.add(link)
+        if (changeIcon) previous = undefined
+      }
+    } catch {
+      // Leave unreadable or protected shortcuts alone.
+    } finally {
+      // A failed write or a skipped shortcut can still point to an old ICO.
+      if (previous) referenced.add(previous)
+    }
   }
   if (refresh.size) await refreshShortcuts([...refresh]).catch(error => {
     console.warn('[appearance] Windows shortcut icon refresh failed', error)
   })
   const old: { path: string; at: number }[] = []
+  let inUse = 0
   for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!ICO.test(name)) continue
+    if (referenced.has(name.toLowerCase())) { inUse++; continue }
     const path = join(dir, name)
-    if (ICO.test(name) && !(file && same(path, file))) old.push({ path, at: await stat(path).then((s) => s.mtimeMs, () => 0) })
+    const at = await stat(path).then(s => s.mtimeMs, () => null)
+    if (at === null) { inUse++; continue }
+    old.push({ path, at })
   }
   old.sort((a, b) => b.at - a.at)
-  for (const { path } of old.slice(KEPT_ICONS - 1)) await rm(path, { force: true })
+  for (const { path } of old.slice(Math.max(0, KEPT_ICONS - inUse))) await rm(path, { force: true })
 }

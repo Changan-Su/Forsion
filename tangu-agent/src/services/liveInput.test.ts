@@ -136,6 +136,27 @@ it('keeps the final words verbatim and leaves questions, alternatives and sensit
   }
 });
 
+it('keeps simple playback requests verbatim across a dictation break or a counted button press', () => {
+  for (const [first, app] of [
+    ['打开 Melody 的每日推荐。播放第，三首歌。', 'Melody'],
+    ['帮我打开 Music 的歌单。播放第 24 首。', 'Music'],
+    ['打开 Music 的播放列表。播放第二十四首。', 'Music'],
+    ['在 Melody 里连按两次下一首。', 'Melody'],
+    ['请在 Player 中连按2次底栏的下一首', 'Player'],
+    ['In Player, press Next Track twice.', 'Player'],
+  ]) expect(spokenAppRequest(first)).toEqual({ app, first });
+  for (const first of [
+    '在 Player 中不要连按两次下一首', '在 Player 里连按两次下一首吗', '在 Player 里连按两次发送',
+    '在 Player 中连按两次下一首，再点击删除。', '打开 Music 的歌单。播放第，几首？',
+    '打开 Music 的歌单。播放第三首，然后付款', '打开 Player 的付款。播放第三首。',
+    '打开 Music 的歌单或专辑。播放第三首。', '打开 Music 的歌单并分享歌单。播放第三首。',
+    '打开 Music 的删除列表并打开歌单。播放第三首。', '打开 Music 的歌单。播放第零首。',
+    '打开 Music 的朋友发私信。播放第三首。', '打开 Music 的删除歌单。播放第三首。',
+    'In Player, press next track twice if ready', 'In Player, press Pay twice.',
+    '在 Player 里连按两次下一首。\n继续', '在 Player 里连按两次下一首或停止',
+  ]) expect(spokenAppRequest(first), first).toBeUndefined();
+});
+
 it.each(['voice', 'typed', 'disabled', 'other owner', 'reject', 'unclear', 'unlisted', 'retry', 'steer'])(
   'routes only an enabled voice command through normal tool execution (%s)', async mode => {
     const message = mode === 'unclear' ? 'What is Chat?' : '在 Chat 里给 Sam 发一条消息，到了。';
@@ -391,6 +412,26 @@ it('renews the model allowance only on reading a final and stops at 600', async 
   expect(modelCalls).toBe(600);
 });
 
+it('shares only delivered finals with the listening tool, in order and without drafts', async () => {
+  const live = new LiveInputRun(async () => {}, () => false, true);
+  live.heard('first');
+  const signal = new AbortController().signal;
+  const owner = bindLiveInput(live, 'owner', signal).liveInput;
+  const other = bindLiveInput(live, 'other', signal).liveInput;
+  const reader = owner.open();
+  live.partial('draft', 1, live.readerId!, 'one');
+  expect((await reader.next()).final).toBe(false);
+  await live.offer('second', async () => {}, () => {}, () => {});
+  await live.offer('third', async () => {}, () => {}, () => {});
+  expect(owner.said).toEqual(['first']);
+  expect((await reader.next()).text).toBe('second');
+  expect(owner.said).toEqual(['first', 'second']);
+  expect((await reader.next()).text).toBe('third');
+  expect(owner.said).toEqual(['first', 'second', 'third']);
+  expect(other.said).toEqual(['first']);
+  reader.close();
+});
+
 it('releases the reader and requeues in-flight writes in order on timeout', async () => {
   const run = new LiveInputRun(async () => {}, () => false);
   const stop = new AbortController();
@@ -546,7 +587,9 @@ it('35 publishes the optional voice flag and distinguishes background hints from
     // The first message only. The reader below hands over what comes later.
     expect(before).toHaveLength(1);
     await post('steer', { message: 'spoken', voice_call: true });
+    expect(ctx.liveInput!.said).toEqual(before);
     await reader.next();
+    expect(ctx.liveInput!.said).toEqual([...before!, 'spoken']);
     expect(ctx.liveInput!.voice).toBe(true);
     return 'ok';
   }, undefined, false, { ephemeralHint: 'background' });

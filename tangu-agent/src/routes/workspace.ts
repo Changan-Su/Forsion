@@ -15,7 +15,8 @@ import {
 } from '../tools/fileWorkspace.js';
 import { getSessionDir, markSessionDirty, type SessionKey } from '../sandbox/sessionSandbox.js';
 import { listConfined, readConfined, writeConfined, unlinkConfined, anchoredRoot, joinInside } from '../sandbox/confinedFs.js';
-import { noteWorkspaceUpload, forgetWorkspaceUpload } from '../services/workspaceUploads.js';
+import { panelError, sandboxPanel, type SandboxPanel } from '../accountSandbox/files.js';
+import { forgetWorkspaceUpload, isWorkspaceUpload, noteWorkspaceUpload } from '../services/workspaceUploads.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { assertAccountStorage, markAccountUsageDirty, StorageLimitError } from '../services/accountStorage.js';
@@ -47,6 +48,22 @@ const maError = (res: any, e: any, what: string): void => {
   if (typeof e?.status === 'number' && e.status < 500) return void res.status(e.status).json({ detail: e.message });
   res.status(500).json({ detail: `${what} failed` });
 };
+
+/** Runs `work` when the account's files are in its own sandbox. False = they are on this machine, and nothing was answered. */
+async function inPanel(req: any, res: any, sessionId: string, work: (panel: SandboxPanel, me: string) => Promise<unknown>): Promise<boolean> {
+  if (!SESSION_UUID_RE.test(sessionId)) return false;
+  let leave = (): void => {};
+  try {
+    const at = await sandboxPanel(sessionId);
+    if (!at.panel) { if (res.closed) at.leave(); else res.once('close', at.leave); return false; } // stays here until this request is answered
+    leave = at.leave;
+    await work(at.panel, sessionId);
+  } catch (e) { const { status, code, message } = panelError(e); if (!res.headersSent) res.status(status).json({ code, detail: message }); }
+  finally { leave(); }
+  return true;
+}
+const recentUpload = (sessionId: string, p: string): boolean => isWorkspaceUpload(sessionId, path.posix.join('/work/uploads', sessionId.toLowerCase(), path.posix.normalize(`/${p}`)));
+const PANEL_READ_MAX = 200 * 1024 * 1024;
 
 /** appId 缺省回退本进程 profile(microserver='ai-studio' 与旧硬编码等价;standalone='tangu')。 */
 const defaultAppId = (v: unknown): string =>
@@ -136,6 +153,7 @@ router.get('/agent/workspace/list', authMiddleware, async (req: AuthRequest, res
     const sessionId = String(req.query.sessionId || '');
     if (!sessionId) return res.status(400).json({ detail: 'sessionId is required' });
     if (isMultiAccount()) {
+      if (await inPanel(req, res, sessionId, async (panel) => res.json({ files: foreignSession(req) ? [] : (await panel.list()).map((f) => ({ ...f, mimeType: mimeForName(path.basename(f.path)) })), project: null }))) return;
       const dir = accountSessionDir(sessionId, false);
       const files = foreignSession(req) ? [] : (await listConfined(dir)).map((e) => ({
         path: '/' + e.rel, size: e.size, mimeType: mimeForName(path.basename(e.rel)), updatedAt: e.mtimeMs,
@@ -162,6 +180,11 @@ router.get('/agent/workspace/read', authMiddleware, async (req: AuthRequest, res
     if (!sessionId || !p) return res.status(400).json({ detail: 'sessionId and path are required' });
     let f: { content: Buffer; mimeType: string } | null;
     if (isMultiAccount()) {
+      if (await inPanel(req, res, sessionId, async (panel) => {
+        const content = foreignSession(req) ? null : await panel.read(p, PANEL_READ_MAX / 4, recentUpload(sessionId, p));
+        if (!content) return res.status(404).json({ detail: 'file not found' });
+        return res.json({ path: p, mimeType: mimeForName(path.basename(p)), content: content.toString('base64'), encoding: 'base64', size: content.length });
+      })) return;
       const dir = accountSessionDir(sessionId, false);
       const content = foreignSession(req) ? null : await readConfined(dir, p);
       f = content ? { content, mimeType: mimeForName(path.basename(p)) } : null;
@@ -188,6 +211,13 @@ router.get('/agent/workspace/download', authMiddleware, async (req: AuthRequest,
     if (!sessionId || !p) return res.status(400).json({ detail: 'sessionId and path are required' });
     let f: { content: Buffer; mimeType: string } | null;
     if (isMultiAccount()) {
+      if (await inPanel(req, res, sessionId, async (panel) => {
+        const content = foreignSession(req) ? null : await panel.read(p, PANEL_READ_MAX, recentUpload(sessionId, p));
+        if (!content) return res.status(404).json({ detail: 'file not found' });
+        res.setHeader('Content-Type', mimeForName(path.basename(p)) || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(p) || 'file')}`);
+        return res.send(content);
+      })) return;
       const dir = accountSessionDir(sessionId, false);
       const content = foreignSession(req) ? null : await readConfined(dir, p);
       f = content ? { content, mimeType: mimeForName(path.basename(p)) } : null;
@@ -215,6 +245,11 @@ router.post('/agent/workspace/delete', authMiddleware, async (req: AuthRequest, 
     const { sessionId, appId, path: p, project } = req.body || {};
     if (!sessionId || !p) return res.status(400).json({ detail: 'sessionId and path are required' });
     if (isMultiAccount()) {
+      if (await inPanel(req, res, String(sessionId), async (panel) => {
+        const gone = foreignSession(req) ? null : await panel.remove(String(p), recentUpload(String(sessionId), String(p)));
+        if (gone) forgetWorkspaceUpload(String(sessionId), gone);
+        return res.json({ ok: !!gone });
+      })) return;
       const dir = accountSessionDir(String(sessionId), false);
       const ok = foreignSession(req) ? false : await unlinkConfined(dir, String(p));
       if (ok) {
@@ -256,6 +291,17 @@ router.post('/agent/workspace/upload', authMiddleware, async (req: AuthRequest, 
     }
     if (isMultiAccount()) {
       const me = requireAccountId('workspace upload');
+      if (await inPanel(req, res, String(sessionId), async (panel) => {
+        const failed: string[] = [], paths: string[] = [];
+        for (const f of files) {
+          if (!f || typeof f.path !== 'string') continue;
+          const data = f.encoding === 'base64' ? Buffer.from(String(f.content || ''), 'base64') : Buffer.from(String(f.content || ''), 'utf-8');
+          try { const at = await panel.save(f.path, data); paths.push(at); noteWorkspaceUpload(String(sessionId), at, { remote: !!parseRemoteOrigin(req.headers) }); }
+          catch (e) { const why = panelError(e); if (why.status >= 429 && !paths.length) throw e; failed.push(`${f.path}: ${why.code === 'INVALID_PATH' ? 'invalid path' : 'could not be saved'}`); }
+        }
+        // `paths` = where they are in the work folder, the way the list names them
+        return res.json({ success: true, saved: paths.length, total: files.length, errors: failed, paths: paths.map((x) => x.slice('/work'.length)) });
+      })) return;
       const dir = accountSessionDir(String(sessionId), true);
       const remote = !!parseRemoteOrigin(req.headers);
       let saved = 0;

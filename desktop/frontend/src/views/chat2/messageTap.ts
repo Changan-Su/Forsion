@@ -34,7 +34,10 @@ let shown: HTMLElement | null = null
 /** 这一下按下时的情形:选着字(点一下是为了取消选择)、按出了长按菜单 —— 都不算点消息。 */
 let held = { selecting: false, menu: false }
 
-function onDown(): void { held = { selecting: selecting(), menu: false } }
+function onDown(): void {
+  // Reading the selection can force layout even when the press is in the desktop sidebar.
+  held = { selecting: nativeChromeDrawsSpaces() && selecting(), menu: false }
+}
 function onMenu(): void { held.menu = true }
 function onClick(e: MouseEvent): void {
   if (!nativeChromeDrawsSpaces()) return

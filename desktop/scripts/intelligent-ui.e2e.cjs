@@ -512,6 +512,9 @@ async function main() {
     }
     // #1088: real transcript hydration, keyboard input and local confirmation. No live provider.
     if (process.argv.includes('--inputs-only')) {
+      // Leave space for the 768px sample between the two side panels.
+      const mainWindow = await app.browserWindow(win)
+      await mainWindow.evaluate(w => w.setContentSize(1560, 920))
       const options = [{ id: 'walk', label: '徒步' }, { id: 'art', label: '看展' }, { id: 'music', label: '听音乐' }]
       const url = 'https://example.org/guide'
       const inputs = record('preferences', 'input-call', {
@@ -609,6 +612,16 @@ async function main() {
             }, { width, dark })
             check(`${name} fits ${width}px (${theme})`, fits)
             await reveal(win, c)
+            check(`${name} visible across ${width}px (${theme})`, await c.evaluate(el => {
+              const box = el.getBoundingClientRect()
+              if (box.left < -1 || box.right > innerWidth + 1) return false
+              for (let p = el.parentElement; p; p = p.parentElement) {
+                if (getComputedStyle(p).overflowX === 'visible') continue
+                const left = p.getBoundingClientRect().left + p.clientLeft
+                if (box.left < left - 1 || box.right > left + p.clientWidth + 1) return false
+              }
+              return true
+            }))
             await win.screenshot({ path: path.join(OUT, `inputs-${name}-${theme}-${width}.png`) })
           }
         }

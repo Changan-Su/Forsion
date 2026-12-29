@@ -44,7 +44,7 @@ textarea.t2v-prompt::placeholder { color: var(--text-muted); }
 .t2v-screen > img, .t2v-screen > video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .t2v-play { position: absolute; left: 50%; top: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(15, 20, 26, .52); color: #fff; cursor: pointer; }
 .t2v-play:hover { background: rgba(15, 20, 26, .7); }
-.t2v-play:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.t2v-play:focus-visible { outline: var(--focus-ring) solid #fff; outline-offset: 2px; }
 .t2v-play > svg { fill: currentColor; margin-left: 2px; }
 /* 等片子:首帧压暗铺满、慢慢推近,中间一个圈;没有首帧时底下是两团主题色的淡光。循环的几样只动 transform */
 .t2v-frame, .t2v-frame > img { display: block; width: 100%; height: 100%; }

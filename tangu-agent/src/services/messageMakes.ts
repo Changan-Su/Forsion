@@ -3,7 +3,7 @@
  * ones the composer is on now. A message that started a run has them in `agent_runs.input.make`; one that joined a
  * running turn has them in that run's `turn_boundary` event. A lookup that fails returns nothing for the page.
  */
-import { query, getDbType } from '../core/db.js';
+import { query, getDbType, sqliteLikely } from '../core/db.js';
 import { normalizeMake } from '../contracts/composerMake.js';
 import type { MessageMakeRecord } from '../contracts/clientTypes.js';
 
@@ -32,7 +32,7 @@ export async function messageMakesFor(sessionId: string, rows: Array<{ id: unkno
     const steered = sqlite ? `e.payload LIKE '%"make":%'` : `CAST(e.payload AS TEXT) LIKE '%"make":%'`;
     for (const e of await query<any[]>(
       `SELECT e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id
-        WHERE r.session_id = ? AND e.type = 'turn_boundary' AND ${steered}`, [sessionId])) {
+        WHERE r.session_id = ? AND ${sqliteLikely("e.type = 'turn_boundary'")} AND ${steered}`, [sessionId])) {
       for (const m of parsed(e.payload)?.userMessages ?? []) if (m?.make) keep(m.id, m.make);
     }
     return [...found].map(([user_message_id, make]) => ({ user_message_id, make }));

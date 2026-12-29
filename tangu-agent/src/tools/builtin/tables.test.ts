@@ -489,7 +489,7 @@ describe('the online library', () => {
     o.notes.write = async () => { throw new Error('socket hang up'); };
     await expect(run('amadeus_add_rows', lunch, o.over)).rejects.toThrow('socket hang up');
     o.notes.write = async (...a) => { o.notes.read = async () => { throw new Error('offline'); }; return Promise.reject(new Error('socket hang up')); };
-    await expect(run('amadeus_add_rows', lunch, o.over)).rejects.toThrow(/may or may not have been saved.*query the table first/);
+    await expect(run('amadeus_add_rows', lunch, o.over)).rejects.toThrow(/may or may not have been saved.*look at the table first/);
     o.notes.read = read;
     expect((JSON.parse(o.state.content) as DbFile).rows).toHaveLength(13);
   });
@@ -619,7 +619,7 @@ describe('visibility', () => {
   const profile = createTanguProfile({ sandboxMode: 'none' });
   it('is a desktop tool set', () => {
     const seen = (over: Partial<ToolContext>) => tools.filter((t) => t.isEnabledFor?.(profile, ctx(over))).length;
-    expect(seen({})).toBe(5);
+    expect(seen({})).toBe(7);
     expect(seen({ execMode: 'sandbox' })).toBe(0);
     expect(seen({ amadeusVault: { kind: 'none', protectedRoots: [], managed: true } as any })).toBe(0);
     expect(tools.every((t) => t.deferred && t.deferGroup === 'tables')).toBe(true);

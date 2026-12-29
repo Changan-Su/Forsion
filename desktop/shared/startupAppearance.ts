@@ -74,13 +74,14 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
   if ('splash' in p) next.splash = asset(p.splash, false)
   return next
 }
+export function parseAppearance(value: unknown): StartupAppearance {
+  const saved = value as StartupAppearance
+  if (saved?.version !== 1) throw new Error('Unknown appearance version')
+  // Migrate in memory before first paint. The next normal save marks the new
+  // choices, without rewriting the profile during startup or touching the icon.
+  return patchAppearance(DEFAULT_APPEARANCE, saved.fusangRollout === true
+    ? saved : { ...saved, scene: undefined, splash: null })
+}
 export function readAppearance(value: unknown): StartupAppearance {
-  try {
-    if ((value as StartupAppearance)?.version !== 1) return { ...DEFAULT_APPEARANCE }
-    // Migrate in memory before first paint. The next normal save marks the new
-    // choices, without rewriting the profile during startup or touching the icon.
-    const saved = value as StartupAppearance
-    return patchAppearance(DEFAULT_APPEARANCE, saved.fusangRollout === true
-      ? saved : { ...saved, scene: undefined, splash: null })
-  } catch { return { ...DEFAULT_APPEARANCE } }
+  try { return parseAppearance(value) } catch { return { ...DEFAULT_APPEARANCE } }
 }

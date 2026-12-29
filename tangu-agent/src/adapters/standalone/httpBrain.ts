@@ -787,6 +787,16 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       ...amadeusNotes('default'),
       accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
       library: onlineAmadeusLibrary,
+      viewPublishes: async (viewId, opts) => {
+        const token = amadeusToken();
+        if (!token) return null;
+        const r = await fetch(`${base}/api/amadeus/view-publishes?viewId=${encodeURIComponent(viewId)}`, { headers: amadeusHeaders(token), signal: reqSignal(opts?.signal) });
+        if (r.status === 401 || r.status === 404) return null;
+        if (!r.ok) throw new Error(`amadeus view publishes ${r.status}`);
+        const j: any = await r.json();
+        if (!Array.isArray(j?.publishes) || j.publishes.some((p: any) => typeof p?.path !== 'string' || typeof p?.viewId !== 'string')) throw new Error('Invalid view publishes response');
+        return j.publishes;
+      },
       readHumanCalendar: async (opts) => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal(opts?.signal) });
         // 401/403/404 = 旧云端(没这条路由、派发票没登记):worker 先于 server 上线那段窗口,退回库里的日历。422 = 文件坏了,同本机跳过

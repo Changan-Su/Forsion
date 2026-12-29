@@ -95,6 +95,17 @@ describe('account sandbox relay', () => {
     expect(await ask('extend', { user: 'alice', seq: 3, purpose: 'save' })).toEqual({ status: 410, body: { code: 'SANDBOX_GONE', detail: 'gone', ended: 'closed' } })
   })
 
+  it('carries which engine opens a sandbox, and which one holds it, untouched', async () => {
+    const opening = { user: 'alice', engine: '11111111-1111-4111-8111-111111111111', startedAt: 1_700_000_000_000, attempt: 3 }
+    await ask('open', opening)
+    expect(calls.at(-1)).toMatchObject({ path: 'open', body: opening })
+    const stale = { code: 'STALE', detail: 'another engine holds it', engine: '22222222-2222-4222-8222-222222222222' }
+    answers.open = { status: 409, body: stale }
+    expect(await ask('open', opening)).toEqual({ status: 409, body: stale })
+    answers.status = { status: 200, body: { enrolled: true, sandbox: null, seq: 4 } }
+    expect((await ask('status')).body).toEqual({ enrolled: true, sandbox: null, seq: 4 })
+  })
+
   it('takes no settings', () => {
     expect(accountSandboxSettings({})).toBe(true)
     for (const bad of [null, true, [], { idleMinutes: 3 }]) expect(() => accountSandboxSettings(bad)).toThrow()

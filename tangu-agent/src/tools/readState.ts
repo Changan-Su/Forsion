@@ -35,6 +35,7 @@
  */
 import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
+import { sandboxPlace } from '../accountSandbox/paths.js';
 
 const MAX_SESSIONS = 200;
 const MAX_PATHS_PER_SESSION = 2000;
@@ -289,6 +290,8 @@ export async function collectExternalChanges(ctx: Scope, opts: CollectOptions = 
   const recent = [...s.entries.keys()].slice(-max).reverse();
   const out: ExternalChange[] = [];
   for (const abs of recent) {
+    const place = sandboxPlace(abs);
+    if (place && 'box' in place) continue; // read here before the account's files moved to its sandbox
     if (sessions.get(key) !== s) break; // await 期间整个会话被挤出去了:账本已经结过,别再动它
     const e = s.entries.get(abs);
     if (!e) continue;

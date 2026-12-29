@@ -642,27 +642,26 @@ export const WorkspaceHost: React.FC<{
         const leftRect = leftEdge?.getBoundingClientRect()
         let stackingChanged = false
         const headers = [...host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container')]
-        const top = headers.filter(h => {
-          const r = h.parentElement!.getBoundingClientRect()
-          return r.width && r.top < er.bottom && r.bottom > er.top
-        }).sort((a, b) => b.parentElement!.getBoundingClientRect().left - a.parentElement!.getBoundingClientRect().left)
-        const [side, main] = top
+        // 拖动或开合侧栏时每帧只量一次组边界，排序和让位共用这批读数。
+        const top = headers.map(el => ({ el, rect: el.parentElement!.getBoundingClientRect() }))
+          .filter(({ rect }) => rect.width && rect.top < er.bottom && rect.bottom > er.top)
+          .sort((a, b) => b.rect.left - a.rect.left)
+        const side = top[0]?.el, main = top[1]?.el
         const nativeCaption = document.documentElement.hasAttribute('data-tab-titlebar')
         // Measure the unchanged group boundaries, never the extended header.
         let borrow = 0
         let compact = false
         if (side && main && side.querySelector('.wb-tab--icon:not(.wb-tab--left)') && main.querySelector('.dv-new-tab')) {
-          const sr = side.parentElement!.getBoundingClientRect()
-          const mr = main.parentElement!.getBoundingClientRect()
+          const sr = top[0].rect, mr = top[1].rect
           const z = zoomOf(side)
           const tabs = [...side.querySelectorAll<HTMLElement>('.dv-tab')]
           // Leave 4 px leading padding, 20 px before More and rounding room at fractional zoom.
           const needed = tabs.reduce((w, tab) => w + tab.offsetWidth, 0) + 24 + (nativeCaption ? 2 : 0)
           const free = (er.left - sr.left) / z
           const deficit = Math.ceil(needed - free)
-          const used = [...main.children].reduce((w, node) => node.classList.contains('dv-void-container') ? w : w + node.scrollWidth, 0)
-            + (parseFloat(getComputedStyle(main).paddingLeft) || 0)
           if (Math.abs(mr.right - sr.left) <= 8 * z + 1 && sr.right <= er.right + 6 * z + 1 && deficit > 0) {
+            const used = [...main.children].reduce((w, node) => node.classList.contains('dv-void-container') ? w : w + node.scrollWidth, 0)
+              + (parseFloat(getComputedStyle(main).paddingLeft) || 0)
             const room = mr.width / z - deficit - 12
             const dropdown = main.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
             if (!dropdown && used <= room) borrow = deficit

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { columnFor, matchFields, parseWidgetLink, viewDefaults, type WidgetTableLink } from '../../contracts/widgetLink.js';
 import type { CellValue, DbFile } from '../../contracts/db/types.js';
 import type { ToolContext } from '../toolTypes.js';
+import { designColumns, designName, record } from '../../services/tableDesign.js';
 import { createTableFile, readLinked, TableGoneError, tablePath, tableSource } from '../../services/tableStore.js';
 import { computedRows, inViewOrder, isComputedCol, kindOf, savedViews, shownCell, TableInputError } from '../../services/tableQuery.js';
 import { applyFilters } from '../../contracts/db/viewQuery.js';
@@ -161,20 +162,12 @@ export async function linkTable(w: WidgetInfo, args: Args, ctx: ToolContext): Pr
   }
 }
 
-const COLUMN_TYPES = ['text', 'number', 'date', 'select', 'multiselect', 'checkbox', 'url'];
+/** The kinds of column a card's field can be matched with; the rest is for amadeus_create_table. */
+const FIELD_COLUMN_TYPES = ['text', 'number', 'date', 'select', 'multiselect', 'checkbox', 'url'];
 function newTable(raw: unknown): DbFile {
-  const spec = raw as { name?: unknown; columns?: unknown } | null;
-  const name = String(spec?.name ?? '').trim();
-  if (!name || name.length > 80 || /[\\/:*?"<>|\u0000-\u001f]/.test(name) || name.startsWith('.')) throw new TableInputError('new_table needs a name that can be a file name.');
-  const cols = Array.isArray(spec?.columns) ? spec.columns as Array<Record<string, unknown>> : [];
-  if (!cols.length || cols.length > 30) throw new TableInputError('new_table needs 1 to 30 columns.');
-  const columns = cols.map((c) => {
-    const type = String(c?.type ?? 'text'), label = String(c?.name ?? '').trim();
-    if (!label) throw new TableInputError('Every column needs a name.');
-    if (!COLUMN_TYPES.includes(type)) throw new TableInputError(`Column types: ${COLUMN_TYPES.join(', ')}.`, { column: label, type });
-    const options = Array.isArray(c.options) ? [...new Set(c.options.map((o) => String(o).trim()).filter(Boolean))].slice(0, 100) : [];
-    return { id: randomUUID().replace(/-/g, '').slice(0, 8), name: label, type, ...(type === 'select' || type === 'multiselect' ? { options } : {}) };
-  });
-  if (new Set(columns.map((c) => c.name.toLowerCase())).size !== columns.length) throw new TableInputError('Two columns have the same name.');
-  return { version: 2, name, columns, rows: [], tableId: randomUUID() };
+  const spec = record(raw, 'new_table', ['name', 'columns']);
+  const newId = (): string => randomUUID().replace(/-/g, '').slice(0, 8);
+  const columns = designColumns(spec.columns, { newId, linked: new Map() }, FIELD_COLUMN_TYPES);
+  // Records are plain days; `calendarDate` would put the table among the user's calendars.
+  return { version: 2, name: designName(spec.name, 'new_table'), columns: columns.map((c) => (c.type === 'calendarDate' ? { ...c, type: 'date' } : c)), rows: [], tableId: randomUUID() };
 }

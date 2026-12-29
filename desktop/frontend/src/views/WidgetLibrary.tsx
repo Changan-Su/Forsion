@@ -205,7 +205,7 @@ export function WidgetLibrary({ items, editing, anchor, dismiss }: {
           {!visible.length && <p>{t('widgets.none')}</p>}
         </div>}
         {selected && <section>
-          <div className="wl-config">
+          <div className="wl-config" data-settings={selected.presentation?.settings}>
             <Preview item={selected} full={full || (display === 'auto' && displayedSize === 'workspace')}/>
             <strong>{selected.title}</strong>
             {primary?.alternate && <>

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { BrowserWindow } from 'electron'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 const mock = vi.hoisted(() => ({
@@ -198,9 +198,36 @@ describe('desktop appearance persistence and OS icon', () => {
       } finally { setHostRole({ pluginSandbox: false, folderUnitId: null, orgUnit: false }) }
     }
   })
-  it('recovers a damaged startup file without blocking application startup', async () => {
-    await writeFile(join(mock.dir, 'startup-appearance.json'), '{bad')
+  it.each([
+    ['broken JSON', '{bad'],
+    ['unknown version', JSON.stringify({ version: 2 })],
+    ['invalid settings', JSON.stringify({ version: 1, nativeIcon: 'no' })],
+    ['undecodable icon', JSON.stringify({ version: 1, icon: { ...asset, image: 'data:image/png;base64,aGVsbG8=' } })],
+  ])('starts with %s without resetting shortcuts or overwriting preferences', async (_reason, contents) => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    mock.packaged = true
+    ;(process as any).resourcesPath = mock.dir
+    const file = join(mock.dir, 'startup-appearance.json')
+    await writeFile(file, contents)
     await registerStartupAppearance(() => true)
     expect(initial().icon).toBeNull()
+    expect(mock.keepWindows).not.toHaveBeenCalled()
+    await expect(update({ showSplash: false })).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe(contents)
+    expect(mock.keepWindows).not.toHaveBeenCalled()
+  })
+  it('retries an unreadable profile before merging a later change', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    mock.packaged = true
+    ;(process as any).resourcesPath = mock.dir
+    const file = join(mock.dir, 'startup-appearance.json')
+    await mkdir(file)
+    await registerStartupAppearance(() => true)
+    expect(mock.keepWindows).not.toHaveBeenCalled()
+    await rm(file, { recursive: true })
+    await writeFile(file, JSON.stringify({ version: 1, icon: asset, animation: 'spin', nativeIcon: true }))
+    await update({ showSplash: false })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ icon: asset, animation: 'spin', showSplash: false })
+    expect(mock.keepWindows).toHaveBeenCalledWith(expect.anything(), png, expect.any(Function), 1, false)
   })
 })

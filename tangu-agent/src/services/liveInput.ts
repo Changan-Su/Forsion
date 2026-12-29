@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { maskSpans } from '../llm/outboundMask.js';
 
+// A dictation break can split a playlist request into two sentences. Accept only
+// the complete playback forms below. Never join arbitrary commands or change the transcript.
+function playbackApp(text: string): string | undefined {
+  return /^在\s*([a-z][\w-]{1,47})\s*(?:里|中)\s*连按(?:两|2)次(?:底栏的)?下一首(?:歌)?[。.!！]*$/i.exec(text)?.[1]
+    ?? /^打开\s*([a-z][\w-]{1,47})\s*的(?:每日推荐|推荐歌单|歌单|专辑|播放列表|我喜欢的音乐)\s*[。.]\s*播放第[，,]?\s*(?:[1-9]\d{0,3}|[一二三四五六七八九两]|[二三四五六七八九]?十[一二三四五六七八九]?)\s*首(?:歌)?[。.!！]*$/i.exec(text)?.[1]
+    ?? /^in\s+([a-z][\w-]{1,47}),\s*press (?:the )?next (?:track|song)(?: button)? twice[.!]*$/i.exec(text)?.[1];
+}
+
 // Only extract an app from a direct command with an explicit app boundary.
 // The window planner needs the entire utterance, including every restriction.
 export function spokenAppRequest(first: unknown) {
@@ -10,7 +18,8 @@ export function spokenAppRequest(first: unknown) {
   const app = /^在\s*([a-z][\w-]{1,47})\s*(?:里|中)\s*(?:给.{1,60}?发|发送|打开|播放|搜索|查找|点击|切换到)\S*/i.exec(text)?.[1]
     ?? /^打开\s*([a-z][\w-]{1,47})\s*的[^，。,.]+[，,]\s*(?:播放|点击|选择|搜索|切换到).+/i.exec(text)?.[1]
     ?? /^in\s+([a-z][\w-]{1,47}),\s*(?:send|message|tell|play|open|search|find|click|select)\s+\S/i.exec(text)?.[1]
-    ?? /^open\s+([a-z][\w-]{1,47})\s+and\s+(?:play|click|select|search|find)\s+\S/i.exec(text)?.[1];
+    ?? /^open\s+([a-z][\w-]{1,47})\s+and\s+(?:play|click|select|search|find)\s+\S/i.exec(text)?.[1]
+    ?? playbackApp(text);
   if (!app || /^(?:it|this|that|here|there|the|my|your)$/i.test(app) || maskSpans(first).length) return;
   return { app, first };
 }
@@ -46,7 +55,7 @@ class Reader {
   private waiting?: { resolve(value: Input): void; reject(reason: unknown): void };
   private ended = false;
 
-  constructor(private onFinal: (messageId?: string) => void) {}
+  constructor(private onFinal: (messageId: string | undefined, text: string) => void) {}
 
   withdraw(id: string): void {
     this.finished.add(id);
@@ -85,7 +94,7 @@ class Reader {
     if (!this.waiting) return;
     const row = this.finals.shift();
     if (row) {
-      this.onFinal(row.messageId);
+      this.onFinal(row.messageId, row.input.text);
       row.taken();
       this.waiting.resolve(row.input);
     } else if (!this.writing && this.draft) {
@@ -145,7 +154,7 @@ export class LiveInputRun {
 
   endReader(): void { this.closeReader?.(); }
 
-  open(signal: AbortSignal, onFinal: (messageId?: string) => void, onClose?: () => void) {
+  open(signal: AbortSignal, onFinal: (messageId: string | undefined, text: string) => void, onClose?: () => void) {
     if (this.superseded?.()) throw closed();
     signal.throwIfAborted();
     if (this.reader) throw new Error('A live input is already open for this run.');
@@ -199,6 +208,8 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   let lines = 0;
   const pending: Promise<unknown>[] = [];
   let turn = 0;
+  // The loop adds consumed messages to run.said after the tool returns. The reader needs them at delivery.
+  let delivered: readonly string[] | undefined;
   let userMessageId: string | undefined;
   let current: ReturnType<LiveInputRun['open']> | undefined;
   // Only the tool holding the reader keeps its turn while taking corrections.
@@ -209,9 +220,13 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   signal.addEventListener('abort', () => turnSignal?.removeEventListener('abort', revoke), { once: true });
   const liveInput: LiveInput = {
     get voice() { return run.voice; },
-    get said() { return run.said; },
+    get said() { return delivered ?? run.said; },
     open() {
-      const reader = run.open(signal, id => { turn++; userMessageId = id; }, () => {
+      const reader = run.open(signal, (id, text) => {
+        turn++;
+        userMessageId = id;
+        delivered = [...(delivered ?? run.said), text].slice(-20);
+      }, () => {
         current = undefined;
         if (turnSignal?.aborted) revoke();
       });

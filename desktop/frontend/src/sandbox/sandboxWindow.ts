@@ -17,6 +17,8 @@ import { useRibbonStore, useSpaceStore, useWorkspace, activeMainPanel, addRibbon
 import { useNotifications } from '../stores/notificationStore'
 import { useUiStore } from '../amadeus/store/uiStore'
 import { pluginSetupSettled, runSandboxDeepTrial, usePluginStore } from '../amadeus/plugins/pluginStore'
+import { usePageStore } from '../amadeus/store/pageStore'
+import { vaultKindOf } from '../amadeus/store/vaultKind'
 import { getDevPluginState, reloadDevPlugin } from '../amadeus/plugins/devSandbox'
 import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
@@ -609,17 +611,32 @@ const COMMAND_SETTLE_MS = 1500
  *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。
  *  跑完了带回命令函数的返回值(`result`,12-09 起;只认纯数据、有大小上限,见 contracts/pluginSandbox.ts toSandboxCommandValue)。
  *  先回了 pending 的那一次没有返回值(样例的步骤不带 allowPending,一律等到跑完或超时)。 */
-async function command(pluginId: string, id: string, args: unknown, allowPending = false, settleMs = 0): Promise<{ ok: boolean; error?: string; pending?: boolean; setupPending?: boolean; result?: SandboxCommandValue }> {
+async function command(pluginId: string, id: string, args: unknown, allowPending = false, settleMs = 0): Promise<{ ok: boolean; error?: string; pending?: boolean; setupPending?: boolean; infra?: boolean; result?: SandboxCommandValue }> {
   // 拓展:原插件的命令也能跑(拓展接在它前后的那几步就是这样验的);先找拓展自己的,再按 extends 的顺序找原插件的(适配拓展两个,12-09)
   const bases = baseIdsOf(pluginId)
   const owners = [pluginId, ...bases]
   // 样例的步骤(settleMs > 0,12-09 Codex):先等拓展和原插件的 setup 落定 —— async setup 里 await 之后才登记的命令,
   // 「运行中」那一刻还没有;等不到就说清楚(样例运行器判「跑不起来」,不判「没过」)
-  if (settleMs > 0) {
-    const ready = (): boolean => { const s = usePluginStore.getState(); return owners.every((o) => pluginSetupSettled(o) || !!s.lastSetupError[o] || !s.activeIds.includes(o)) }
+  const sample = !!sandboxSelf()?.samples
+  if (sample || settleMs > 0) {
+    // A sample can write on its first step. Plugin setup and vault restoration share one deadline.
     const end = Date.now() + Math.min(settleMs, 20_000)
-    while (!ready() && Date.now() < end) await sleep(100)
-    if (!ready()) return { ok: false, setupPending: true, error: 'the add-on or its base plugin was still setting up (its setup had not finished)' }
+    for (;;) {
+      const plugins = usePluginStore.getState()
+      const stopped = (owner: string): boolean => !!plugins.lastSetupError[owner] || !plugins.activeIds.includes(owner)
+      if (sample && owners.some(stopped)) return { ok: false, infra: true, error: 'the add-on or its base plugin stopped during sample startup' }
+      const ready = owners.every(owner => pluginSetupSettled(owner) || stopped(owner))
+      const page = usePageStore.getState()
+      const vaultReady = !sample || (!!page.vaultRoot && !page.vaultLoading && vaultKindOf(page) === 'local')
+      const remaining = end - Date.now()
+      if (ready && vaultReady && (!sample || remaining > 0)) break
+      if (remaining <= 0) {
+        const error = ready ? 'the sample startup deadline expired before the command could run'
+          : 'the add-on or its base plugin was still setting up (its setup had not finished)'
+        return { ok: false, setupPending: true, error }
+      }
+      await sleep(Math.min(100, remaining))
+    }
   }
   const all = usePluginStore.getState().commands
   const cmd = owners.map((o) => all.find((c) => c.pluginId === o && (c.item.id === id || `amadeus:${o}:${c.item.id}` === id))).find(Boolean)

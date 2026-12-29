@@ -3,19 +3,27 @@
  * JSON) and files. Commands really run, each sandbox in its own directory; the absolute paths a sandbox has
  * (/workspace, /work, /pkgs, /mnt, /opt/account-sandbox) are mapped into it. This is NOT an isolation boundary: only feed it code you trust.
  *
+ * With `container` (a docker image) every sandbox is a container of its own instead, with real absolute paths. That is the
+ * mode for commands a model makes up.
+ *
  * Checked against the official SDK by scripts/remote-sandbox-trial.mjs --fake.
  * `behaviour` switches faults on; `requests` records what arrived, with headers and bodies.
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
-const MAPPED = /(\/tmp\/\.tangu-sandbox|\/opt\/account-sandbox|\/workspace|\/work|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
+const MAPPED = /(\/tmp\/\.tangu-sandbox|\/opt\/account-sandbox|\/opt\/skills|\/workspace|\/work|\/pkgs|\/mnt)(?=[/'"\s]|$)/gm;
 const ONLINE_ONLY = /'probe'/;
+/** A call of the program for the engine's tools: its input is base64, so the paths in it are mapped here, and back in the answer. */
+const TOOL_CALL = /(tools\.py' '[a-z]+' '[^']+' '[^']+' ')([A-Za-z0-9+/=]+)(')/;
+const TOOL_PATHS = ['path', 'from', 'to', 'cwd', 'work'];
+const run = promisify(execFile);
 
 export async function startFakeE2b(options = {}) {
   const apiKey = options.apiKey ?? 'e2b_00000000000000000000000000000000000000fa';
@@ -51,6 +59,13 @@ export async function startFakeE2b(options = {}) {
   await writeFile(path.join(bin, 'sudo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 
   const map = (root, value) => value.replace(MAPPED, (found) => path.join(root, found === '/tmp/.tangu-sandbox' ? 'a' : found === '/opt/account-sandbox' ? 's' : found.slice(1)));
+  const mapInput = (root, text) => { const o = JSON.parse(text); for (const k of TOOL_PATHS) if (typeof o[k] === 'string') o[k] = map(root, o[k]); return JSON.stringify(o); };
+  const unmap = (root, text) => {
+    const line = text.slice(text.indexOf('\n') + 1).trimEnd();
+    if (!line.startsWith('{')) return text;
+    const plain = line.split(`${root}/s/`).join('/opt/account-sandbox/').split(`${root}/`).join('/').split(root).join('/');
+    return `${plain.length}\n${plain}\n`;
+  };
   const publicView = (box) => ({ sandboxID: box.id, templateID: box.templateID, alias: box.templateID, clientID: 'fake', envdVersion: '0.5.7', domain: null,
     envdAccessToken: box.token, ...(box.trafficToken ? { trafficAccessToken: box.trafficToken } : {}), metadata: box.metadata, state: box.state, cpuCount: behaviour.cpuCount, memoryMB: behaviour.memoryMB,
     startedAt: new Date(box.startedAt).toISOString(), endAt: new Date(box.endAt).toISOString() });
@@ -65,6 +80,7 @@ export async function startFakeE2b(options = {}) {
     clearTimeout(box.timer);
     ended.push({ id: box.id, why, metadata: box.metadata, aliveMs: Date.now() - box.startedAt });
     for (const child of box.children) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
+    if (box.container) await run('docker', ['rm', '-f', box.container]).catch(() => {});
     try { for (const pid of readFileSync(path.join(box.root, 'a', 'pids'), 'utf8').split(' ')) { for (const p of [-pid, Number(pid)]) try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } } catch { /* never started */ }
     await rm(box.root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
@@ -84,6 +100,13 @@ export async function startFakeE2b(options = {}) {
       const box = { id, root, templateID: input.templateID, metadata: input.metadata ?? {}, token: `tok_${randomUUID()}`, state: 'running', startedAt: Date.now(),
         online: input.allow_internet_access !== false || behaviour.ignoreOffline, children: new Set(),
         trafficToken: input.network?.allowPublicTraffic === false ? `traffic_${randomUUID()}` : null };
+      if (options.container) {
+        box.container = `tangu-${id}`;
+        await run('docker', ['run', '-d', '--rm', '--name', box.container, '--memory', '2g', '--pids-limit', '512', ...(options.containerArgs ?? []), options.container, 'sleep', 'infinity']);
+        // Ports of this machine, at the same address inside: the addresses a sandbox is given name 127.0.0.1.
+        for (const port of options.containerPorts ?? []) await run('docker', ['exec', '-d', '-u', 'root', box.container, 'node', '-e',
+          `require('net').createServer((s) => { const c = require('net').connect(${port}, 'host.docker.internal'); s.on('error', () => c.destroy()); c.on('error', () => s.destroy()); s.pipe(c).pipe(s); }).listen(${port}, '127.0.0.1')`]);
+      }
       sandboxes.set(id, box);
       lifetime(box, input.timeout ?? 15);
       if (behaviour.loseCreateAnswer) return res.destroy();
@@ -111,6 +134,21 @@ export async function startFakeE2b(options = {}) {
     if (req.headers['x-access-token'] !== box.token) return json(res, 401, { code: 401, message: 'invalid access token' });
     if (box.trafficToken && req.headers['e2b-traffic-access-token'] !== box.trafficToken) return json(res, 403, { code: 403, message: 'public traffic is not allowed' });
     if (url.pathname === '/health') { res.writeHead(204); return res.end(); }
+    if (url.pathname === '/files' && box.container) {
+      const name = url.searchParams.get('path');
+      if (req.method === 'POST') {
+        const form = await new Response(body, { headers: { 'content-type': req.headers['content-type'] } }).formData();
+        const put = spawn('docker', ['exec', '-i', '-u', 'user', box.container, 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', name], { stdio: ['pipe', 'ignore', 'inherit'] });
+        put.stdin.end(Buffer.from(await form.get('file').arrayBuffer()));
+        const code = await new Promise((resolve) => put.on('close', resolve));
+        return json(res, code ? 500 : 200, code ? { code: 500, message: 'the file could not be written' } : [{ name: path.basename(name), type: 'file', path: name }]);
+      }
+      const get = spawn('docker', ['exec', '-u', 'user', box.container, 'cat', name], { stdio: ['ignore', 'pipe', 'ignore'] }), parts = [];
+      for await (const part of get.stdout) parts.push(part);
+      if (await new Promise((resolve) => (get.exitCode === null ? get.on('close', resolve) : resolve(get.exitCode)))) return json(res, 404, { code: 404, message: 'file not found' });
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return res.end(Buffer.concat(parts));
+    }
     if (url.pathname === '/files') {
       const file = map(box.root, url.searchParams.get('path'));
       if (req.method === 'POST') {
@@ -121,7 +159,7 @@ export async function startFakeE2b(options = {}) {
           data = Buffer.from(await form.get('file').arrayBuffer());
         }
         await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, /\/a\/(agent|driver)\.py$/.test(file) ? map(box.root, data.toString('utf8')) : data);
+        await writeFile(file, /\/a\/(agent|driver)\.py$/.test(file) ? map(box.root, data.toString('utf8')) : /\/s\/tools\/calls\/[^/]+\.in$/.test(file) ? mapInput(box.root, data.toString('utf8')) : data);
         return json(res, 200, [{ name: path.basename(file), type: 'file', path: url.searchParams.get('path') }]);
       }
       const info = await stat(file).catch(() => null);
@@ -144,14 +182,20 @@ export async function startFakeE2b(options = {}) {
         return res.end(envelope(2, {}));
       }
       if (ONLINE_ONLY.test(command)) command = `${command.slice(0, command.indexOf("'probe'"))}'probe' '${box.online ? target : '127.0.0.1:1'}'`;
-      const child = spawn('/bin/bash', ['-c', map(box.root, command)], { cwd: input.process.cwd ? map(box.root, input.process.cwd) : box.root, detached: true,
+      const tool = !box.container && command.includes("tools.py' '");
+      if (tool) command = command.replace(TOOL_CALL, (_, a, input, z) => a + Buffer.from(mapInput(box.root, Buffer.from(input, 'base64').toString('utf8'))).toString('base64') + z);
+      const child = box.container ? spawn('docker', ['exec', '-u', 'user', '-w', input.process.cwd ?? '/home/user', box.container, '/bin/bash', '-l', '-c', command], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        : spawn('/bin/bash', ['-c', map(box.root, command)], { cwd: input.process.cwd ? map(box.root, input.process.cwd) : box.root, detached: true,
         env: { PATH: `${bin}:${process.env.PATH}`, HOME: box.root, ...(input.process.envs ?? {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
       box.children.add(child); children.add(child);
       send({ start: { pid: child.pid } });
-      for (const stream of ['stdout', 'stderr']) child[stream].on('data', (data) => { if (!res.destroyed) send({ data: { [stream]: data.toString('base64') } }); });
+      const held = [];
+      if (tool) child.stdout.on('data', (data) => held.push(data));
+      for (const stream of tool ? ['stderr'] : ['stdout', 'stderr']) child[stream].on('data', (data) => { if (!res.destroyed) send({ data: { [stream]: data.toString('base64') } }); });
       child.on('close', (code) => {
         box.children.delete(child); children.delete(child);
         // Like the real service: zero values are left out of the JSON.
+        if (tool && !res.destroyed) send({ data: { stdout: Buffer.from(unmap(box.root, Buffer.concat(held).toString('utf8'))).toString('base64') } });
         if (!res.destroyed) { send({ end: { ...(code ? { exitCode: code } : {}), exited: true, status: `exit status ${code}` } }); res.end(envelope(2, {})); }
       });
       return;

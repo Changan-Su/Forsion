@@ -22,6 +22,7 @@
  * 环境变量:ADDONS_SERVER=http://127.0.0.1:<C4_API_PORT>  ADDONS_FIXTURES=<C4_STATE>(tokens.json / ids.json)
  *          [ADDONS_ENGINE=<tangu-agent 检出>,缺省 ../../tangu-agent;要先 npm run build]
  * 参数:--out=<目录>(截图与 result.json)[--app=<desktop 目录>,缺省本目录,要先 npm run build] [--off] [--keep]
+ * --narrow 在 880 × 600 的深色主窗中检查长提议、作者回复和卡片末尾的按钮。
  * 真窗口要上锁:node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=addon-proposals --eta=6 -- npm run check:addon-proposals -- --out=…
  * 指向 *.forsion.net 的请求一律取消并列出。台架账号、令牌都是 c4-bed 种出来的夹具。
  */
@@ -36,6 +37,7 @@ const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null }
 const OFF = process.argv.includes('--off')
+const NARROW = process.argv.includes('--narrow')
 const KEEP = process.argv.includes('--keep')
 const OUT = path.resolve(arg('out') || path.join(os.tmpdir(), 'forsion-addon-proposals'))
 const APP = path.resolve(arg('app') || path.join(__dirname, '..'))
@@ -117,7 +119,7 @@ async function earlyCard(win, proxy, h, id, shotName) {
   await waitFor(async () => h.seen > 0 && !!(await readCard(win, id)), 10000)
   await win.waitForTimeout(600) // 让卡把手上能画的(信里的)都画完
   const early = await readCard(win, id)
-  if (shotName) await shot(win, shotName) // 放行之前拍:拍到的是详情回来之前那一帧
+  if (shotName) await shot(win, shotName, id, ['store']) // 放行之前拍:拍到的是详情回来之前那一帧
   proxy.release(id)
   return { seen: h.seen, card: early }
 }
@@ -129,6 +131,7 @@ async function api(who, method, p, body) {
 /** 提一个拓展(真的 multipart);包名每次随机,重跑不撞「婉拒后 7 天才能再提」。 */
 async function propose(who, name, message, hooks) {
   const id = `c5-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`
+  name += ' ' + id.slice(-6) // 同一个台架重跑时，按标题也能认出这一轮的信。
   const z = new JSZip()
   z.file('manifest.json', JSON.stringify({ id, name, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, overlay: { commands: { [`${id}.open`]: { title: { zh: `打开${name}`, en: `Open ${name}` } } } } }, null, 2))
   z.file('main.js', `export default { /* ${id} */ }`)
@@ -202,9 +205,27 @@ async function launchDesktop(engine, who, lang, { extendOff = false } = {}) {
   const errors = []
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   await win.waitForSelector('#root', { timeout: 40_000 })
+  if (NARROW) {
+    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark' })
+    const handle = await app.browserWindow(win)
+    await handle.evaluate(w => w.setContentSize(880, 600))
+    await handle.dispose()
+    await win.setViewportSize({ width: 880, height: 600 })
+    await win.evaluate(locale => {
+      localStorage.setItem('tangu_locale', locale)
+      localStorage.setItem('forsion_theme_pref', 'dark')
+    }, lang.startsWith('en') ? 'en' : 'zh')
+    await win.reload()
+    const locale = lang.startsWith('en') ? 'en' : 'zh-CN'
+    await win.locator(`html[data-mode="dark"][lang="${locale}"]`).waitFor({ state: 'attached' })
+  }
   mark('#root 在了')
   const onboarded = await within(skipOnboarding(win), 40_000, '跳过引导')
   await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
+  const later = win.locator('.sync-setup-acts').getByRole('button', { name: /^(稍后|Later)$/ })
+  await win.addLocatorHandler(later, () => later.click())
+  const notice = win.locator('.terms-backdrop button.primary').first()
+  await win.addLocatorHandler(notice, () => notice.click())
   await win.waitForTimeout(1500)
   mark(`主窗就绪(引导 ${onboarded ? '已跳过' : '没见到'})`)
   const close = async () => {
@@ -223,14 +244,36 @@ async function openInbox(win) {
 }
 /** 收件箱里点开标题含 `text` 的那封(收着的组先摊开;没有就点「拉取新消息」)。 */
 async function openLetter(win, text, shotName) {
+  // 速览和完整阅读器都显示提议卡。铃铛小窗点开后再展开，只认完整阅读器里的标题。
+  const list = win.locator('.act-pop:visible, .act-side:visible, .lcl-preview .act-list:visible').first()
+  const bell = win.locator('button[data-activity]:visible').first()
+  if (!await list.isVisible() && await bell.isVisible()) {
+    await bell.click({ timeout: 10000 })
+    await list.waitFor({ timeout: 10000 })
+  }
+  if (await list.isVisible()) {
+    try {
+      const item = list.locator('button.act-item:visible', { hasText: text }).first()
+      await item.waitFor({ timeout: 12000 })
+      const popup = await item.evaluate(el => !!el.closest('.act-pop'))
+      await item.click({ timeout: 5000 })
+      if (popup) {
+        const peek = win.locator('.act-pop .act-peek')
+        await peek.locator('[data-peek-expand]').click({ timeout: 5000 })
+        await peek.waitFor({ state: 'hidden', timeout: 5000 })
+      }
+      await win.locator('.act-reader .ibx-reader-title:visible', { hasText: text }).first().waitFor({ timeout: 7000 })
+      return true
+    } catch (error) {
+      await win.screenshot({ path: path.join(OUT, shotName + '-not-found.png') })
+      throw error
+    }
+  }
   await openInbox(win)
   mark(`收件箱开了,找「${text}」`)
   // 每次点击都给短超时:Playwright 缺省 30 秒,一个点不动的「查看更多」× 20 次就是十分钟(12-11 卡过两轮)
   const CLICK = { timeout: 1500 }
   for (let i = 0; i < 6; i++) {
-    // 夹具账号可能还欠着「服务条款已更新」那张通知(Extend 弹的,「知道了」),它盖在主窗上、点什么都被它挡住(同 market-addons.check)
-    const terms = win.locator('.terms-backdrop button.primary').first()
-    if (await terms.count()) { await terms.click(CLICK).catch(() => {}); mark('关掉了条款更新通知'); await win.waitForTimeout(300) }
     for (let k = 0; k < 20; k++) {
       const shut = win.locator('.t2sw-plug-list .t2sw-plug-ghead[aria-expanded="false"], .t2sw-plug-list .t2s-viewmore').first()
       if (!(await shut.count())) break
@@ -279,11 +322,44 @@ const readCard = (win, id) => within(win.evaluate((id) => {
     unreviewed: (c.querySelector('[data-proposal-unreviewed]')?.textContent || '').trim(),
     hooks: (c.querySelector('[data-proposal-hooks]')?.textContent || '').trim(),
     decision: (c.querySelector('[data-proposal-decision]')?.textContent || '').trim(),
+    note: c.querySelector('.ibx-prop-note')?.innerText.trim(),
     text: (c.textContent || '').replace(/\s+/g, ' ').trim(),
     actions: [...c.querySelectorAll('[data-proposal-action]')].map((b) => b.getAttribute('data-proposal-action')),
   }
 }, id), 5_000, '读卡')
-const shot = async (win, name) => {
+const authorActions = ['recommend', 'plan', 'decline', 'store', 'block']
+const shot = async (win, name, id, expected = authorActions) => {
+  if (NARROW && id) {
+    const card = win.locator(`.ibx-reader-wrap:visible [data-addon-proposal="${id}"]`)
+    await card.waitFor({ timeout: 5000 })
+    const size = await card.evaluate((el, expected) => {
+      const reader = el.closest('.ibx-reader-wrap')
+      const { left, right, width } = el.getBoundingClientRect()
+      const actions = [...el.querySelectorAll('.t2-taskcard-actions button')]
+      const key = button => button.dataset.proposalAction || 'cancel'
+      const missing = expected.filter(k => !actions.some(button => key(button) === k))
+      // 元素仍在 DOM 里并不保证可见。逐个滚到可见范围，再检查文字完整性和按钮中心。
+      const clipped = []
+      for (const item of [...el.querySelectorAll('.ibx-prop-msg, .ibx-prop-note'), ...actions]) {
+        item.scrollIntoView({ block: 'center', behavior: 'instant' })
+        const r = item.getBoundingClientRect()
+        if (!item.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || !r.width || !r.height
+          || r.left < left - 1 || r.right > right + 1 || item.scrollWidth > item.clientWidth + 1 || item.scrollHeight > item.clientHeight + 1
+          || !item.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) {
+          clipped.push(item.tagName === 'BUTTON' ? key(item) : item.className)
+        }
+      }
+      actions.at(-1)?.scrollIntoView({ block: 'end', behavior: 'instant' })
+      return { width, reader: reader.clientWidth, scale: devicePixelRatio, missing, clipped,
+        fits: innerWidth === 880 && innerHeight === 600 && reader.scrollWidth <= reader.clientWidth + 1 && el.scrollWidth <= el.clientWidth + 1 }
+    }, expected)
+    mark(`${name} ${JSON.stringify(size)}`)
+    check(name + ' 窄窗能读完提议并看到全部操作', size.fits && !size.missing.length && !size.clipped.length, JSON.stringify(size))
+    await win.screenshot({ path: path.join(OUT, name + '-bottom.png'), animations: 'disabled' })
+    await card.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
+    await win.screenshot({ path: path.join(OUT, name + '.png'), animations: 'disabled' })
+    return
+  }
   const el = win.locator('.ibx-reader-wrap').first()
   await (await el.count() ? el : win).screenshot({ path: path.join(OUT, `${name}.png`) }).catch(() => {})
 }
@@ -322,7 +398,8 @@ async function main() {
     CLOUD = proxy.url
     for (const who of ['mori', 'kai']) await withdrawOpen(who)
     // 1. mori 提一个(说明 + 自述的挂接)
-    const p1 = await propose('mori', 'Anki 同步', '把复习结果同步到 Anki。\n只读复习记录，不改你的卡片。', [{ kind: 'command', id: 'flashcards-from-note', where: 'after' }, { text: 'Listens to the review-finished event' }])
+    const extra = NARROW ? ' GroupCardsByCategoryAndUpdateAllTagsInSelectedReviewSessionsWithOneClick.' : ''
+    const p1 = await propose('mori', 'Anki 同步', '把复习结果同步到 Anki。\n只读复习记录，不改你的卡片。' + extra, [{ kind: 'command', id: 'flashcards-from-note', where: 'after' }, { text: 'Listens to the review-finished event' }])
     report.steps.p1 = p1
     const lin = await startEngine('lin'); engines.push(lin)
     const e1 = await pulled(lin, p1.id, 'created')
@@ -347,26 +424,27 @@ async function main() {
         s.card = await readCard(d.win, p1.id)
         s.from = await letterSource(lin, 'lin', p1.id, 'created')
         mark(`点开的是:${JSON.stringify(s.from)}`)
-        await shot(d.win, 'card-zh-author')
+        await shot(d.win, 'card-zh-author', p1.id)
         // dev 构建从 node_modules 播种内置的 Forsion Extend,它在跑时收件箱里的官方信是云端那份(/brain/inbox/messages,
         // thread 原样),引擎拉下来的同一封被藏起来 —— 这张卡由桌面自己的 addonProposalOf 核,不经引擎 parseThread。
         check('P2 lin 的桌面(中文,内置 Extend 在跑):卡挂上 —— 作者那一侧、醒目的「未经平台审核」、谁提的 / 给哪个插件 / 拓展名、挂在哪里、提议人的话;有推荐 / 做进下一版 / 婉拒 / 在商店里看 / 不再收此人的提议',
           !!s.card && s.card.role === 'author' && s.card.status === 'open' && s.card.unreviewed === '未经平台审核' && s.card.text.includes(p1.name) && s.card.text.includes('给「')
             && /叠在 flashcards 上/.test(s.card.hooks) && /改写命令/.test(s.card.hooks) && /提议人自述 2 处/.test(s.card.hooks) && s.card.text.includes('只读复习记录')
-            && ['recommend', 'plan', 'decline', 'store', 'block'].every((a) => s.card.actions.includes(a)), JSON.stringify(s))
+            && authorActions.every((a) => s.card.actions.includes(a)), JSON.stringify(s))
         check('P2s Extend 在跑时点开的是云端那份(引擎那份没被直接读),所以上面这张卡不经引擎 parseThread —— 引擎那一侧看 P1 / P8',
           (s.plugins || []).includes('forsion-extend') && s.from?.source === 'cloud', JSON.stringify({ plugins: s.plugins, from: s.from }))
         await d.win.locator(`[data-addon-proposal="${p1.id}"] [data-proposal-action="recommend"]`).click()
         await waitFor(async () => (await readCard(d.win, p1.id))?.status === 'recommended', 10000)
         s.after = await readCard(d.win, p1.id)
         s.server = (await api('lin', 'GET', `/market/proposals/${p1.id}`)).json
-        await shot(d.win, 'card-zh-author-recommended')
+        await shot(d.win, 'card-zh-author-recommended', p1.id)
         check('P3 点「推荐」→ 卡上变「作者推荐」、推荐那颗按下了;服务端那条提议是 recommended', s.after?.status === 'recommended' && s.server?.status === 'recommended', JSON.stringify({ after: s.after, server: s.server && { status: s.server.status } }))
         check('P4 主窗没有页面错误', d.errors.length === 0, d.errors.join('\n'))
       } finally { s.blocked = await d.close() }
     }
     // 3. kai 再提一个,lin 的桌面(英文)婉拒
-    const p2 = await propose('kai', 'Deck colors', 'Colour each deck differently.', [{ kind: 'view', id: 'deck-list' }])
+    const p2 = await propose('kai', 'Deck colors', 'Colour each deck differently.' + extra, [{ kind: 'view', id: 'deck-list' }])
+    const reply = 'Colours are coming in the next theme update.' + extra
     report.steps.p2 = p2
     const e2 = await pulled(lin, p2.id, 'created')
     {
@@ -377,18 +455,18 @@ async function main() {
         await waitFor(async () => { const c = await readCard(d.win, p2.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p2.id)
-        await shot(d.win, 'card-en-author')
+        await shot(d.win, 'card-en-author', p2.id)
         check('P5 英文界面:卡上的字都是英文(拓展名、提议人的话照原样)', !!s.card && s.card.unreviewed === 'Not reviewed by Forsion' && /proposed an add-on for/.test(s.card.text) && !/[一-鿿]/.test(s.card.text.replace(/Flashcards|闪卡/g, '')), JSON.stringify(s.card))
         await d.win.locator(`[data-addon-proposal="${p2.id}"] [data-proposal-action="decline"]`).click()
-        await d.win.locator(`[data-addon-proposal="${p2.id}"] [data-proposal-note]`).fill('Colours are coming in the next theme update.')
-        await shot(d.win, 'card-en-author-declining')
+        await d.win.locator(`[data-addon-proposal="${p2.id}"] [data-proposal-note]`).fill(reply)
+        await shot(d.win, 'card-en-author-declining', p2.id, ['decline-send', 'cancel', 'store', 'block'])
         await d.win.locator(`[data-addon-proposal="${p2.id}"] [data-proposal-action="decline-send"]`).click()
         await waitFor(async () => (await readCard(d.win, p2.id))?.status === 'declined', 10000)
         s.after = await readCard(d.win, p2.id)
         s.server = (await api('lin', 'GET', `/market/proposals/${p2.id}`)).json
-        await shot(d.win, 'card-en-author-declined')
-        check('P6 婉拒写一句话 → 服务端 declined、带那句话;卡上显示作者的话', s.after?.status === 'declined' && s.server?.status === 'declined' && s.server?.statusNote === 'Colours are coming in the next theme update.'
-          && /Note from the author: Colours are coming/.test(s.after?.text || ''), JSON.stringify({ after: s.after, server: s.server && { status: s.server.status, note: s.server.statusNote } }))
+        await shot(d.win, 'card-en-author-declined', p2.id)
+        check('P6 婉拒写一句话 → 服务端 declined、带那句话;卡上显示作者的话', s.after?.status === 'declined' && s.server?.status === 'declined' && s.server?.statusNote === reply
+          && s.after?.note === `Note from the author: ${reply}`, JSON.stringify({ after: s.after, server: s.server && { status: s.server.status, note: s.server.statusNote } }))
       } finally { s.blocked = await d.close() }
     }
     // 4. mori(提议人)的桌面:收到「推荐了」那封 → 只读卡
@@ -406,7 +484,7 @@ async function main() {
         await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p1.id)
-        await shot(d.win, 'card-zh-proposer')
+        await shot(d.win, 'card-zh-proposer', p1.id, ['store'])
         check('P7 提议人那封(推荐了):只读卡 —— 说作者推荐了它、有「在商店里看」,没有推荐 / 做进下一版 / 婉拒 / 屏蔽',
           !!s.card && s.card.role === 'proposer' && s.card.status === 'recommended' && s.card.decision === '作者推荐了它。' && JSON.stringify(s.card.actions) === JSON.stringify(['store']), JSON.stringify(s))
       } finally { s.blocked = await d.close() }
