@@ -33,7 +33,7 @@ function engine() {
   }
 }
 
-const renderer = Object.assign(new EventEmitter(), { send: vi.fn(), sendSync: vi.fn() })
+const renderer = Object.assign(new EventEmitter(), { send: vi.fn(), sendSync: vi.fn(), invoke: vi.fn(() => new Promise(() => {})) })
 const bridge: Record<string, unknown> = {}
 const workspace = new EventEmitter()
 let mode: 'desktop' | 'mobile' = 'desktop'

@@ -25,6 +25,8 @@ const SHOW_TIMEOUT_MS = 60_000
 /** 对方在跑的话这么久内会应;没应就再拉起一份(第二份把参数交给它再退出,也会让它来取请求)。 */
 const NUDGE_MS = 1_200
 const POLL_MS = 80
+/** 对方在跑着,平常 0.3 秒内就换好:过了这么久才算要等。 */
+const QUICK_MS = 400
 
 /** Unit id,默认那台 = 'default'。 */
 export type UnitRef = string
@@ -76,6 +78,9 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   const alive = d.alive ?? pidAlive
   const now = d.now ?? Date.now
   let switching = false
+  let askedAt = 0
+  /** 这次切换把对方拉起来了。 */
+  let spawned = false
   let arriving = 0
   /** 等回执的时候对方先切了过来:这边留下。 */
   let crossed = false
@@ -125,9 +130,9 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   /** 取一次请求。回 true = 有人要切过来(窗口由 arrive 摆好再显示,别的路不用再显示)。 */
   const receive = (): boolean => {
     const r = take()
-    if (!r) return false
+    if (!r) return arriving > 0 // 已经取走、正在准备:又启动了一次也等它摆好,不提前放出开屏图
     if (r.look) d.applyLook(r.look)
-    void arrive(r).catch((e) => d.log(`[unit-switch] could not take over: ${(e as Error)?.message || e}`))
+    void arrive(r).catch((e) => { d.log(`[unit-switch] could not take over: ${(e as Error)?.message || e}`); d.reappear() })
     return !!r.place
   }
 
@@ -163,8 +168,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
       let nonce = ''
       try {
         nonce = post(to, place, look)
-        const start = Date.now()
-        let spawned = false
+        const start = askedAt = Date.now()
+        spawned = false
         let exit: { code: number | null } | null = null
         for (;;) {
           if (crossed) return { ok: true }
@@ -183,6 +188,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
             return { ok: true }
           }
           const waited = Date.now() - start
+          // 请求被取走以后对方没了,或者拉起来的那份正常退出、又没有别的在跑:不会有回执了
+          if ((exit || readJson(requestFile)?.nonce !== nonce) && d.stopped(to)) return { ok: false, reason: 'refused' }
           if (!spawned && (d.stopped(to) || waited > NUDGE_MS)) {
             spawned = true
             if (!d.spawn(to, (code) => { exit = { code } })) return { ok: false, reason: 'io' }
@@ -200,6 +207,10 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
         if (nonce && readJson(requestFile)?.nonce === nonce) try { rmSync(requestFile, { force: true }) } catch { /* 过期后自然作废 */ }
       }
     },
+    /** 要让用户等:对方是刚拉起来的,或者在跑着却没有马上换好。 */
+    waiting: (): boolean => switching && (spawned || Date.now() - askedAt > QUICK_MS),
+    /** 取走了请求、还没露面:这时窗口看不见,但有人正等着看。 */
+    takingOver: (): boolean => arriving > 0,
     handed: (): boolean => handed,
     away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */

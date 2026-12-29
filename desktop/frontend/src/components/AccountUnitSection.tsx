@@ -325,12 +325,10 @@ export function AccountUnitSection({ onClose, onToast, me }: {
   // 有组织的 Unit:最上面是「个人」和各组织,点行 = 原地切换整个窗口,行尾箭头 = 另开窗口
   const orgs = model.local.orgs
   const paired = orgs.length > 0 && !!window.tangu?.localUnits?.switchTo
-  /** 原地切换:对方的窗口出来后这边才收起,这段时间说一句「正在打开」;没切成就留在这里说原因。 */
+  /** 原地切换:对方的窗口出来后这边才收起,等久了由 UnitOpening 说正在打开谁;没切成就留在这里说原因。 */
   const switchUnit = async (id: string, name: string): Promise<void> => {
     onClose()
-    const slow = setTimeout(() => toast(translate('unit.org.opening', { name })), 600)
-    const error = await switchToUnit(id)
-    clearTimeout(slow)
+    const error = await switchToUnit(id, name)
     if (error) toast(translate('unit.local.openFailed', { name, error }), true)
   }
   const rebuildOrg = async (u: LocalUnitRow): Promise<void> => {

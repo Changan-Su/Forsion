@@ -31,13 +31,14 @@ export const AttentionDot: React.FC<{ n: number; localOnly?: boolean }> = ({ n, 
 /** 会话行尾的状态(10-17 起状态从图标角挪到行尾;12-18 方案 1F + 2C):在跑 = 三个点依次亮(主题色);
  *  等你 = 强调色实心标签「等你」;做完了没看 = 强调色小点;看过了 = 不画。新消息数仍是红底白字(--danger)。
  *  「等你」有两个来源:审批 / 询问(上面的 AttentionDot,带个数)和模型说它在等用户回答(awaiting_user)。
- *  inline:旁边已经写着「在等你回复」之类的字(子会话行、子会话药丸),「等你」只画不带字的强调色短胶囊,免得字说两遍。 */
-export const StatusMark: React.FC<{ status: RowStatus; title?: string; count?: number; inline?: boolean }> = ({ status, title, count, inline }) => {
+ *  inline:旁边已经写着「在等你回复」之类的字(子会话行、子会话药丸),「等你」只画不带字的强调色短胶囊,免得字说两遍。
+ *  muted:免打扰的会话,未读数画成灰的。 */
+export const StatusMark: React.FC<{ status: RowStatus; title?: string; count?: number; inline?: boolean; muted?: boolean }> = ({ status, title, count, inline, muted }) => {
   const { t } = useI18n()
   if (!status) return null
   // Agent 主动发来没看的条数(私聊行):红色小胶囊带数,代替淡点
   if (status === 'done' && count && count > 0) {
-    return <span className="t2s-st t2s-st-count" title={t('sidebar.st.newCount', { n: count })}>{count > 99 ? '99+' : count}</span>
+    return <span className={`t2s-st t2s-st-count${muted ? ' is-muted' : ''}`} title={t('sidebar.st.newCount', { n: count })}>{count > 99 ? '99+' : count}</span>
   }
   const tip = title || t(`sidebar.st.${status}`)
   if (status === 'wait' && !inline) return <WaitTag title={tip} />

@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppNotice } from './unitCompanion'
 import { createOwnerCompanion, createUnitSideCompanion } from './unitCompanion'
-import { unitLinkAddress } from './unitLink'
+import { unitLinkAddress, unitLinkFile } from './unitLink'
 import type { OrgUnitEntry } from './orgBackground'
 import type { UnitSwitch } from './unitSwitch'
 
@@ -18,12 +19,12 @@ afterEach(() => { for (const f of cleanup.splice(0)) f(); rmSync(dir, { recursiv
 
 /** 一份 Forsion 的窗口那一面。 */
 function face(visible: boolean) {
-  const w = { visible, handed: false, away: false }
+  const w = { visible, handed: false, away: false, takingOver: false }
   const posted: AppNotice[] = []
   const d = {
     registryFile, post: vi.fn((n: AppNotice) => { posted.push(n); return { close: vi.fn() } }), mainVisible: () => w.visible,
     showMain: vi.fn(() => { w.visible = true }), handOver: vi.fn(), log: () => {},
-    unitSwitch: { handed: () => w.handed, away: () => w.away } as unknown as UnitSwitch,
+    unitSwitch: { handed: () => w.handed, away: () => w.away, takingOver: () => w.takingOver } as unknown as UnitSwitch,
   }
   return { w, d, posted }
 }
@@ -139,6 +140,61 @@ describe('closing and quitting', () => {
     await vi.waitFor(() => { expect(units[A].quit).toHaveBeenCalledTimes(1); expect(units[B].quit).toHaveBeenCalledTimes(1) })
     expect(units[B].c.closing()).toBe(false)
   })
+  /** Personal as a bare socket: it can vanish without asking anyone to quit. */
+  const personal = async () => {
+    const address = unitLinkAddress(registryFile, tmpdir())
+    const socks: Socket[] = []
+    const server = createServer((s) => { socks.push(s); s.on('error', () => {}); s.once('data', () => s.write('{"t":"ok"}\n')) })
+    await new Promise<void>((r) => server.listen(address, r))
+    writeFileSync(unitLinkFile(registryFile), JSON.stringify({ schema: 1, address, token: 'x' }))
+    const crash = () => { server.close(); for (const s of socks) s.destroy() }
+    cleanup.push(crash)
+    return { crash, say: (m: object) => { for (const s of socks) s.write(`${JSON.stringify(m)}\n`) } }
+  }
+  const hidden = (takingOver: boolean, idle = true) => {
+    const f = face(false), quit = vi.fn(), dock = vi.fn()
+    f.w.takingOver = takingOver
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: true, hideMain: vi.fn(), dock, quit, applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => idle })
+    c.start(); cleanup.push(() => c.quitting())
+    return { ...f, c, quit, dock }
+  }
+  it('Personal crashes: a hidden Unit quits, one that is taking over stays and keeps its Dock icon', async () => {
+    const p = await personal()
+    const idle = hidden(false), taking = hidden(true)
+    await vi.waitFor(() => { expect(idle.c.staysInBackground()).toBe(true); expect(taking.c.staysInBackground()).toBe(true) })
+    taking.dock.mockClear()
+    p.crash()
+    await vi.waitFor(() => expect(idle.quit).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(taking.c.staysInBackground()).toBe(false))
+    expect(taking.quit).not.toHaveBeenCalled()
+    taking.w.visible = true
+    taking.w.takingOver = false
+    taking.c.windowChanged()
+    expect(taking.dock.mock.calls.map(([on]) => on)).toEqual([true, true])
+    expect(taking.quit).not.toHaveBeenCalled()
+  })
+  it('Personal quits: a Unit that is taking over still follows', async () => {
+    const p = await personal()
+    const u = hidden(true)
+    await vi.waitFor(() => expect(u.c.staysInBackground()).toBe(true))
+    p.say({ t: 'quit' })
+    await vi.waitFor(() => expect(u.quit).toHaveBeenCalledTimes(1))
+  })
+  it('asked to make way for an update: one that is taking over stays', async () => {
+    const p = await personal()
+    const idle = hidden(false), taking = hidden(true)
+    await vi.waitFor(() => { expect(idle.c.staysInBackground()).toBe(true); expect(taking.c.staysInBackground()).toBe(true) })
+    p.say({ t: 'leave' })
+    await vi.waitFor(() => expect(idle.quit).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(taking.quit).not.toHaveBeenCalled()
+  })
+  it('never reached Personal: a hidden Unit quits, one that is taking over stays', async () => {
+    const idle = hidden(false), taking = hidden(true)
+    await vi.waitFor(() => expect(idle.quit).toHaveBeenCalledTimes(1), { timeout: 7_000 })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(taking.quit).not.toHaveBeenCalled()
+  }, 10_000)
   it('without Personal it closes for real and posts its own notices', () => {
     const f = face(true)
     const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })

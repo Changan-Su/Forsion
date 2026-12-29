@@ -20,6 +20,7 @@ import {
 } from './localUnits'
 import { orgOfUnit, type EnsureOrgUnitResult } from './orgUnits'
 import { ORG_LOCK_PREFIX, orgLockReason } from './orgLock'
+import { ownerStopped } from './ownerRun'
 import type { PathGuard } from './pathOverlap'
 import type { UnitSwitch } from './unitSwitch'
 import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
@@ -97,7 +98,7 @@ export interface LocalUnitsHostDeps {
 export interface LocalUnitsHost {
   /** 装更新前:叫名册里在跑的文件夹 Unit 都退出,最多等 timeoutMs。回还在跑的个数;名册读不出 = -1(不知道)。 */
   quitRunningForInstall(timeoutMs?: number): Promise<number>
-  /** 这台肯定没在跑。默认那台没有运行记录,问不出来 = false。 */
+  /** 这台肯定没在跑。说不准 = false。 */
   stopped(id: string): boolean
   /** 名册里组织的 Unit(标记读得出、对得上的);名册读不出 = null。 */
   orgUnits(): Array<{ id: string; name: string; org: LocalUnitOrg; locked?: OrgLockReason }> | null
@@ -219,6 +220,9 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   const refreshLogin = (dir: string, org: LocalUnitOrg | undefined): void => {
     if (org) try { d.refreshOrgLogin?.(dir, org) } catch (err) { d.log(`[org-units] could not refresh the login: ${(err as Error)?.message || err}`) }
   }
+  /** 切换之前还在问对方锁没锁。 */
+  let checking = 0
+  ipcMain.handle('localUnits:switchWaiting', (e): boolean => d.isMainSender(e) && (checking > 0 || !!d.unitSwitch?.waiting()))
   ipcMain.handle('localUnits:switchTo', async (e, id: unknown, look: unknown): Promise<LocalUnitsResult> => {
     if (!d.isMainSender(e) || !d.unitSwitch) return deny
     d.onSwitchAsked?.()
@@ -233,7 +237,9 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
       const { org } = hit.marker
       // 上次说锁着:先问一次,重新加入了就照常切;还锁着就另开它的锁定窗口,这边不动
       if (lockOf(to, org)) {
+        checking++
         if (d.recheckOrgs) await Promise.race([d.recheckOrgs().catch(() => {}), new Promise((r) => setTimeout(r, 5_000))])
+        checking--
         if (lockOf(to, org)) return d.spawnInstance({ unitId: to }) ? { ok: true } : { ok: false, code: 'io', message: mt('main.localUnits.startFailed'), detail: 'spawn failed' }
       }
     }
@@ -322,7 +328,7 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
 
   return {
     stopped(id) {
-      if (id === 'default') return false
+      if (id === 'default') return ownerStopped(dirname(d.registryFile))
       const hit = lookupLocalUnit(ctx, id)
       return hit.ok && hit.row.state === 'stopped'
     },

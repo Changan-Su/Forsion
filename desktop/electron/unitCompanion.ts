@@ -4,7 +4,7 @@
  *
  *   · 系统通知都由个人那份发。几份进程是同一个应用,组织那份自己发的话,点一下系统会交给哪个进程说不准;
  *   · 点了哪边的通知,就把窗口交给哪边(原地切换),不会冒出第二个窗口;
- *   · 组织那份:通道通着,关窗只是收起;个人退出它跟着退;个人崩了,收着的退、正看着的留下。
+ *   · 组织那份:通道通着,关窗只是收起;个人退出它跟着退;个人崩了,收着的退、正看着的和正在接手的留下。
  */
 import { createOrgBackground, type OrgBackgroundDeps } from './orgBackground'
 import { createUnitLinkClient, createUnitLinkHost } from './unitLink'
@@ -181,6 +181,8 @@ export function createUnitSideCompanion(d: Common & {
   let stopping = false
   /** 断着的时候组织列表变过:连上再说。 */
   let orgsDue = false
+  /** 露着,或者正在接手、马上要露面。 */
+  const wanted = (): boolean => d.mainVisible() || d.unitSwitch.takingOver()
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
   const client = createUnitLinkClient({
@@ -188,12 +190,12 @@ export function createUnitSideCompanion(d: Common & {
     onUp: () => { stopping = false; report(); dock(); if (orgsDue) orgsDue = !client.send({ t: 'orgs' }) }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
     onDown: (asked) => {
       if (stopping) return
-      if (asked || !d.mainVisible()) { stopping = true; d.quit() } else dock()
+      if (asked || !wanted()) { stopping = true; d.quit() } else dock()
     },
     onMessage: (m) => {
       if (m.t === 'show') d.showMain()
       else if (m.t === 'look') d.applyLook(m.look)
-      else if (m.t === 'leave') void d.idle().catch(() => false).then((idle) => { if (idle && !stopping && !d.mainVisible()) { stopping = true; d.quit() } })
+      else if (m.t === 'leave') void d.idle().catch(() => false).then((idle) => { if (idle && !stopping && !wanted()) { stopping = true; d.quit() } })
       else if (m.t === 'recheck') { if (!stopping) d.recheckOrg() }
       else if (m.t === 'pull') d.handOver(m.to)
       else { clicks.get(m.id)?.(); clicks.delete(m.id) }
@@ -203,7 +205,7 @@ export function createUnitSideCompanion(d: Common & {
     start() {
       if (d.background) {
         d.dock(false)
-        const t = setTimeout(() => { if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
+        const t = setTimeout(() => { if (!stopping && !client.up() && !wanted()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
         t.unref?.()
       }
       client.start()

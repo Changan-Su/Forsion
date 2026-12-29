@@ -125,6 +125,7 @@ import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
 import { CHAT_TOPIC_PREFIX, isAgentDm, dmTimeRows, useDmTagSync, useDmTags, useDmTopics } from './chat2/dm'
 import { QuotaPauseLine } from './chat2/QuotaPauseLine'
 import { DmContactBar, DmEmpty, DmHero, DmTimeRow, jumpToTopic, useDmNativeChrome } from './chat2/DmParts'
+import { continuations } from './chat2/parts/chatParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
 import { speakerOf } from './chat2/profileCardModel'
@@ -934,9 +935,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     const visible = shownMessages.filter((m) => !isHiddenInList(m) && (m.role === 'user' || m.role === 'assistant'))
     const tagOf = new Map(dmTags.map((x) => [x.messageId, x.topic]))
     const times = dmTimeRows(visible, (id) => tagOf.get(id), dmStarts)
-    const cont = new Set<string>()
-    visible.forEach((m, i) => { if (i && m.role === 'assistant' && visible[i - 1].role === 'assistant' && !times.has(m.id)) cont.add(m.id) })
-    return { dmTimes: times, dmCont: cont }
+    return { dmTimes: times, dmCont: continuations(visible.map((m) => ({ id: m.id, left: m.role === 'assistant' })), times) }
   }, [dm, shownMessages, dmTags, dmStarts])
 
   // 从私聊外面点开一件后台任务:等这段私聊的消息画出来,跳到任务开始的地方;那里不在当前页上就直接打开任务(jumpToTopic 自己退)

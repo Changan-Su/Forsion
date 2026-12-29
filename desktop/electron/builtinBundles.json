@@ -55,6 +55,18 @@
     "minVersion": "0.1.0"
   },
   {
+    "pkg": "@forsion/media",
+    "id": "forsion-media",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "requires": "agentBackend",
+    "minVersion": "0.3.1",
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKe4VB1lUg/7yANcVIIn3EIX7XarGh4G6DK+0p8eu4bE=\n-----END PUBLIC KEY-----\n"
+  },
+  {
     "pkg": "@forsion/docx-reader",
     "id": "docx-reader",
     "platforms": [

@@ -948,6 +948,10 @@ export interface PluginViewContext {
   onParamsChanged?(listener: (params: Readonly<Record<string, unknown>>) => void): () => void
   /** Mini/Floating: opens the corresponding full view in the main panel. Revoked after unmount. */
   showInMainPanel?(): void
+  /** Rename this view's own tab (2026-12-28+), for example after the conversation it shows. A function or `{ zh, en }`
+   *  follows a language switch; null or empty text brings back the registered `title`. The name is not saved: call it on every
+   *  mount. The host resets it when the view closes or its mount fails. Cards inside the window keep the registered title. */
+  setTitle?(title: PluginText | null): void
   /** Close this mounted view (including Web/native Floating Panels). Revoked after unmount. */
   close?(): void
   extendView?: ExtendViewController
@@ -2553,7 +2557,7 @@ export type PluginIconName =
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
   | 'languages' | 'volume' | 'clipboard' | 'clipboard-paste' | 'smartphone' | 'tablet' | 'laptop' | 'monitor' | 'layers'
-  | 'palette' | 'play' | 'pause' | 'scissors'
+  | 'palette' | 'play' | 'pause' | 'scissors' | 'hash' | 'users' | 'at-sign' | 'square-user' | 'reply' | 'ellipsis'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -2772,6 +2776,159 @@ export interface PluginEmptyState {
    *  hint on the right. Older hosts ignore it, so the empty state must read fine without them. */
   examples?: { label: PluginText; note?: PluginText; run(): void }[]
 }
+
+/** One face: a person, a group, an agent (2026-12-28+). Without `avatar` the host draws `icon`; without either, the
+ *  first letter of the name on grey. Shared by every chat part below. */
+export interface PluginChatFace {
+  name: PluginText
+  /** Image address: `blob:`, a bitmap `data:image/` (png, jpeg, gif, webp, avif, bmp) or `https:`. Anything else counts
+   *  as no picture. An `https:` picture is fetched by the viewer's computer, so its host learns their network address.
+   *  Update it with a new address to change the picture. */
+  avatar?: string | null
+  /** Drawn instead of the first letter when there is no picture, for example 'hash' for a group. */
+  icon?: PluginIconName | (string & {})
+  /** Small badge at the bottom right corner, for example 'bot'. */
+  badge?: PluginIconName | (string & {})
+}
+/** A button on a message. Clicks arrive at `onAction` with its id — no function here, so a list you rebuild from
+ *  scratch still compares as unchanged. */
+export interface PluginChatAction { id: string; icon: PluginIconName | (string & {}); label: PluginText; disabled?: boolean; danger?: boolean }
+
+/** `ctx.ui.openProfileCard` (2026-12-28+): the card the host opens when you click an avatar in its own chats. */
+export interface PluginProfileCard extends PluginChatFace {
+  /** Small tag after the name ("Agent", "You"). */
+  tag?: PluginText
+  /** One line under the name. */
+  subtitle?: PluginText
+  /** Status line with a dot. */
+  status?: { label: PluginText; tone?: 'idle' | 'active' | 'warning' }
+  /** Label and value; a value takes two lines at most. */
+  rows?: { id: string; label: PluginText; value: PluginText }[]
+  /** One grey paragraph. */
+  note?: PluginText
+  /** Up to 4 buttons. The card closes after `run`; return false to keep it open. */
+  actions?: { id: string; icon: PluginIconName | (string & {}); label: PluginText; disabled?: boolean; title?: PluginText; run(): void | boolean }[]
+  /** Which side of an avatar it opens on. Default 'right'; pass 'left' for your own avatar at the right edge. */
+  side?: 'right' | 'left'
+  /** What was clicked: an avatar (the card opens beside it, default) or a name (the card opens below it). */
+  from?: 'avatar' | 'name'
+  /** Runs once when the card is off the page, whoever closed it (its anchor leaving the page closes it too). */
+  onClose?(): void
+}
+
+/** `ctx.ui.mountContactBar` (2026-12-28+): the bar on top of a conversation. */
+export interface PluginContactBar extends PluginChatFace {
+  status?: { label: PluginText; tone?: 'idle' | 'warning' }
+  /** Back button at the left, for a narrow single-column layout. */
+  back?: { label: PluginText; run(): void }
+  /** The quiet button at the right. `dot` = something is waiting; `pressed` = the panel it opens is open. */
+  action?: { label: PluginText; icon?: PluginIconName | (string & {}); dot?: boolean; pressed?: boolean; run(anchor: HTMLElement): void }
+  /** Click on the avatar or the name. Without it they are not buttons. */
+  onProfile?(anchor: HTMLElement, from: 'avatar' | 'name'): void
+}
+
+/** `ctx.ui.mountContactHero` and `PluginMessageList.hero` (2026-12-28+): large avatar, name and one line about it. */
+export interface PluginContactHero extends PluginChatFace { about?: PluginText }
+
+/** One bubble of a message: plain text, your element, or both (text first). */
+export interface PluginChatBubble { text?: PluginText; content?: HTMLElement }
+
+export interface PluginChatMessage {
+  /** Unique in the list; the host recognizes the message by it. */
+  id: string
+  kind?: 'message'
+  /** 'right' = the user's own message. */
+  side: 'left' | 'right'
+  /** Milliseconds. Time lines and grouping are worked out from it. */
+  at: number
+  /** Consecutive messages group only when `id` is the same. `tag` = small tag after the name. */
+  author: PluginChatFace & { id: string; tag?: PluginText }
+  /** Plain text in the bubble; line breaks are kept. Never parsed as HTML. */
+  text?: PluginText
+  /** One message drawn as several bubbles, top to bottom: `before` goes into the first, `actions` sit beside the last, and
+   *  `below`, `foot`, the picture and the time still belong to the message. When this has entries, `text` and `content` of the message
+   *  are not drawn. `ctx.ui.splitChatText(text)` splits the way the host's own chats do. */
+  bubbles?: PluginChatBubble[]
+  /** Your element in the bubble, above the text (a quote). */
+  before?: HTMLElement
+  /** Your element in the bubble, below the text (formatted text, pictures). */
+  content?: HTMLElement
+  /** Your element under the bubble, without a background (files, cards, a retry row). */
+  below?: HTMLElement
+  /** Small text at the very bottom ("Read", "Edited"). */
+  foot?: PluginText
+  /** Being sent, or not sent: the bubble goes one step paler. */
+  faded?: boolean
+  /** Shown beside the bubble on hover and keyboard focus; on touch screens always visible, under `below` and `foot`.
+   *  Drawn only when the list has `onAction`. */
+  actions?: PluginChatAction[]
+}
+/** A centred grey line. */
+export interface PluginChatNote { id: string; kind: 'note'; text: PluginText; at?: number }
+/** A full row of your own. */
+export interface PluginChatBlock { id: string; kind: 'block'; content: HTMLElement; at?: number }
+export type PluginChatItem = PluginChatMessage | PluginChatNote | PluginChatBlock
+
+/** `ctx.ui.mountMessageList` (2026-12-28+). */
+export interface PluginMessageList {
+  /** Oldest first. Rebuilding the whole array is fine: the host compares by id and value and redraws only what changed.
+   *  `before` / `content` / `below` compare by element, so keep passing the same element while nothing changed; one element has one
+   *  place in the list. Texts written as functions are read again on every update. */
+  items: PluginChatItem[]
+  /** Write the name and tag above the first message of each group on the left (group chats). */
+  names?: boolean
+  /** Drawn above the first message; pass it once the oldest page is loaded. */
+  hero?: PluginContactHero
+  onProfile?(message: PluginChatMessage, anchor: HTMLElement, from: 'avatar' | 'name'): void
+  onAction?(message: PluginChatMessage, actionId: string, anchor: HTMLElement): void
+  /** Right click, or a long press on a touch screen, on a bubble. */
+  onContextMenu?(message: PluginChatMessage, at: { x: number; y: number }): void
+  /** Runs once, after the first draw; the handle already works in it. */
+  onReady?(): void
+}
+export interface PluginMessageListHandle {
+  /** The scroll container, there from the moment you mount. The host never scrolls it for you. */
+  readonly scroller: HTMLElement
+  /** After `onReady`, the DOM is already up to date when this returns. */
+  update(patch: Partial<PluginMessageList>): void
+  /** Change one item. An unknown id does nothing. */
+  patchItem(id: string, patch: Partial<Omit<PluginChatMessage, 'id' | 'kind'>> | Partial<Omit<PluginChatNote, 'id' | 'kind'>> | Partial<Omit<PluginChatBlock, 'id' | 'kind'>>): void
+  /** The row of one item (to scroll to it or flash it), or null. */
+  element(id: string): HTMLElement | null
+  dispose(): void
+}
+
+export interface PluginConversation extends PluginChatFace {
+  id: string
+  /** The last thing said. */
+  preview?: PluginText
+  /** Milliseconds; 0 or nothing = no time. */
+  at?: number
+  unread?: number
+  /** Unread count in grey, name not in bold. */
+  muted?: boolean
+  /** A running dot on the avatar. */
+  working?: boolean
+}
+/** `ctx.ui.mountConversationList` (2026-12-28+): chat rows for your own list, in the order you give. */
+export interface PluginConversationList {
+  items: PluginConversation[]
+  selected?: string | null
+  /** Name of the list for screen readers. */
+  label?: PluginText
+  onOpen(id: string): void
+  /** The pointer moved onto a row, or keyboard focus reached it: a good moment to load it. */
+  onPeek?(id: string): void
+  /** Right click or the "more" button at the end of a row; the button is there only when you pass this. */
+  onContextMenu?(id: string, at: { x: number; y: number }, anchor: HTMLElement): void
+}
+export interface PluginConversationListHandle {
+  update(patch: Partial<PluginConversationList>): void
+  patchItem(id: string, patch: Partial<Omit<PluginConversation, 'id'>>): void
+  element(id: string): HTMLElement | null
+  dispose(): void
+}
+
 export interface PluginPopoverOptions {
   /** Draw the popover's content into `el`. Return a cleanup; it runs when the popover closes. */
   mount(el: HTMLElement): void | (() => void)
@@ -3464,6 +3621,26 @@ export interface PluginContext {
     /** The host's empty state in your own view (2026-10-26+) — the same one the built-in views and your list source's
      *  `empty` use. See PluginEmptyState. Feature-detect: `ctx.ui?.mountEmptyState`. */
     mountEmptyState?(el: HTMLElement, opts: PluginEmptyState): { update(patch: Partial<PluginEmptyState>): void; dispose(): void }
+    /** Chat parts (2026-12-28+): the pieces the host's own chats are made of. Data in, callbacks out; every text is
+     *  drawn as text, and language and theme changes redraw in place. A part is disposed for you when the view, dialog,
+     *  popover or float around it closes. Each method may be missing (older hosts,
+     *  hosts without the chat interface), so check them one by one.
+     *
+     *  The card behind an avatar. One at a time: opening another closes it, and opening it again on the same anchor
+     *  while it is open closes it. The host keeps `aria-expanded` on the anchor. On a phone it is a bottom sheet. */
+    openProfileCard?(anchor: HTMLElement, card: PluginProfileCard): { update(patch: Partial<PluginProfileCard>): void; dispose(): void }
+    /** The bar on top of a conversation: avatar, name, status, one button. */
+    mountContactBar?(el: HTMLElement, bar: PluginContactBar): { update(patch: Partial<PluginContactBar>): void; dispose(): void }
+    /** The conversation itself: bubbles, time lines, grouping and hover actions. `el` needs a definite height. */
+    mountMessageList?(el: HTMLElement, list: PluginMessageList): PluginMessageListHandle
+    /** Split one message into the bubbles the host's own chats would draw (blank line = new bubble), for `PluginChatMessage.bubbles`.
+     *  Only plain prose is split; text with code, a table, a heading, a quote or a formula comes back whole, and list items stay with
+     *  the paragraph before them. */
+    splitChatText?(text: string): string[]
+    /** Two-line conversation rows with time and unread count. */
+    mountConversationList?(el: HTMLElement, list: PluginConversationList): PluginConversationListHandle
+    /** The large avatar, name and line at the start of a conversation. */
+    mountContactHero?(el: HTMLElement, hero: PluginContactHero): { update(patch: Partial<PluginContactHero>): void; dispose(): void }
     /** The host's web page card (2026-10-28+): thumbnail, name with a status, one address line, one note line and
      *  buttons — the card the host itself draws for HTML files and running dev servers in chat, so a page you draw
      *  reads as the same family. Use it inside a tool result card, a view or a list. Feature-detect on older hosts. */

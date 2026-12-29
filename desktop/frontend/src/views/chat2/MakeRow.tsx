@@ -11,7 +11,7 @@ import type { ComposerMake, ComposerMakeKind, ComposerMakePicture, ComposerMakeV
 import type { VideoOption, VideoQuote } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
-import { registerMessages, useI18n } from '../../i18n'
+import { registerMessages, translate, useI18n } from '../../i18n'
 import { createVideoTicket, listVideoModels, quoteVideoParams } from '../../services/backendService'
 import { targetForSession, targetKeyOf } from '../../services/engine/targets'
 import { useApp } from '../../stores/appStore'
@@ -51,12 +51,19 @@ registerMessages({
   'make.verbatim': { zh: '描述照原文', en: 'Use my words as is' },
   'make.verbatimHint': { zh: '发送时不经过 AI，直接用你写的话出一张视频单；开拍仍要你点。', en: 'Send skips the AI and puts your exact words on a video card. You still press Film.' },
   'make.noPictureModel': { zh: '还没有能用的绘图模型。', en: 'No image model is available yet.' },
-  'make.noVideoModel': { zh: '还没有能用的视频模型。', en: 'No video model is available yet.' },
+  'make.noVideoModel': { zh: '暂无视频模型。', en: 'No video model is available.' },
+  'make.noVideoWithPictures': { zh: '暂无视频模型，图片照常能画。', en: 'No video model is available. You can still draw pictures.' },
+  'make.addVideoModel': {
+    zh: '{status}要拍视频，请在「设置 → 模型 → 模型与服务 → 添加服务商」填入自己的 API Key，添加视频模型。',
+    en: '{status} For video, go to Settings → Models → Models & services → Add provider, enter your API key and add a video model.',
+  },
   'make.verbatimExtras': { zh: '描述照原文时只用文字和首尾帧。先拿掉引用、文件和技能，或关掉「描述照原文」。', en: 'Using your words as is only takes text and frames. Remove references, files and skills, or turn it off.' },
 })
 
+const videoHint = (t: typeof translate, hasPictures: boolean) =>
+  t('make.addVideoModel', { status: t(hasPictures ? 'make.noVideoWithPictures' : 'make.noVideoModel') })
+
 const QUALITIES = ['auto', 'low', 'medium', 'high'] as const
-const catalogs = kept<VideoCatalog>()
 const quotes = kept<{ at: number; quote: VideoQuote }>()
 const QUOTE_FRESH_MS = 9 * 60_000
 
@@ -98,22 +105,37 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
   const { kinds, kind } = useMakeKind(sessionId, declared)
   const on = !!sessionId && !!kinds?.length
   const id = sessionId ?? ''
-  const verbatim = !!verbatimOf.use(id) && kind === 'video'
+  const hasVideo = on && !!kinds?.includes('video')
   const memoryVersion = useMemoryVersion()
   const mine = useMemo(() => (on ? remembered() : { picture: {}, video: {} } as ReturnType<typeof remembered>), [memoryVersion, on])
-  const { catalog: pictureCatalog, models: pictureModels, usual } = usePictureModels(sessionId)
+  const { catalog: modelsResp, models: pictureModels, usual } = usePictureModels(sessionId)
   const home = on ? targetKeyOf(targetForSession(id).ref) : ''
-  const catalog = catalogs.use(home)
+  const [loaded, setLoaded] = useState<{ home: string; id: string; catalog: VideoCatalog }>()
+  const catalog = hasVideo && loaded?.home === home && loaded.id === id ? loaded.catalog : undefined
   const { board } = useSessionVideos(sessionId)
   const film = board && 'film' in board ? board.film : undefined
 
   useEffect(() => {
-    if (!on || kind !== 'video') return
-    // 没读到就留着上一次的;一次都没读到时参数行只画得出类型,发出去的是记住的那几项
-    listVideoModels(targetForSession(id)).then((got) => catalogs.set(home, got), (e) => console.warn('[composer make] video models', e))
-  }, [on, kind, id, home])
+    if (!hasVideo) { setLoaded(undefined); return }
+    // 登录和服务商变更都会更新 modelsResp。只接受当前会话和这次刷新对应的结果。
+    let current = true
+    listVideoModels(targetForSession(id)).then((got) => {
+      if (!current) return
+      setLoaded(Array.isArray(got?.models) ? { home, id, catalog: got } : undefined)
+    }, (e) => {
+      if (!current) return
+      setLoaded(undefined)
+      console.warn('[composer make] video models', e)
+    })
+    return () => { current = false }
+  }, [hasVideo, id, home, modelsResp])
 
   const settings = catalog ? videoSettings(catalog, mine.video, film) : null
+  const noVideoModel = !!catalog && !settings
+  useEffect(() => {
+    if (noVideoModel) verbatimOf.set(id, undefined)
+  }, [id, noVideoModel])
+  const verbatim = !!verbatimOf.use(id) && kind === 'video' && !noVideoModel
   const model = catalog?.models.find((m) => m.id === settings?.model)
   const room = kind === 'picture' ? MAX_REFERENCES : frameRoom(model)
   const frames = kind === 'video' ? Math.min(room, attachments.filter((a) => !isLeaving(a)).length) : 0
@@ -135,7 +157,7 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
   const pictureModel = pictureModels.find((m) => m.id === mine.picture.model) ?? usual
   const picture: ComposerMakePicture = {
     // 目录还没读到:照记住的发,引擎认不出就用它自己的缺省
-    ...(pictureModel ? { model: pictureModel.id } : !pictureCatalog && mine.picture.model ? { model: mine.picture.model } : {}),
+    ...(pictureModel ? { model: pictureModel.id } : !modelsResp && mine.picture.model ? { model: mine.picture.model } : {}),
     ratio: mine.picture.ratio ?? '16:9',
     ...(mine.picture.quality && mine.picture.quality !== 'auto' ? { quality: mine.picture.quality } : {}),
     count: mine.picture.count ?? 1,
@@ -145,8 +167,9 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
     : mine.video
   return {
     sessionId: id, kinds, kind, room, verbatim,
-    make: kind === 'picture' ? { kind, picture } : { kind, video },
+    make: { kind, ...(kind === 'picture' ? { picture } : { video }) },
     createCard: async (prompt, images) => {
+      if (noVideoModel) throw new Error(videoHint(translate, pictureModels.length > 0))
       const plugin = /^plugin:([^/]+)\//.exec(modeId)?.[1]
       const url = (a: Attachment): { data: string; name: string } => ({ data: `data:${a.mimeType};base64,${a.data}`, name: a.name })
       const { ticket } = await createVideoTicket(targetForSession(id), id, plugin ? [plugin] : [], {
@@ -156,7 +179,7 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
       takeTicket(ticket)
     },
     row: {
-      sessionId: id, kinds, kind, picture, pictureModels, noPictureModel: !!pictureCatalog && !pictureModel,
+      sessionId: id, kinds, kind, picture, pictureModels, noPictureModel: !!modelsResp && !pictureModel,
       settings, catalog, frames, quote: priced && Date.now() - priced.at < QUOTE_FRESH_MS ? priced.quote : null, verbatim,
       extra: Math.max(0, attachments.filter((a) => !isLeaving(a)).length - room), room, refreshPrices: () => { if (quoteKey) ask((n) => n + 1) },
     },
@@ -198,9 +221,12 @@ export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPict
   const modelName = (id: string): string => catalog?.models.find((m) => m.id === id)?.name ?? id
   const pictureName = (id: string): string => pictureModels.find((m) => m.id === id)?.name || id
   const quality = (picture.quality ?? 'auto') as string
-  const note = extra
+  const noVideoModel = kind === 'video' && !!catalog && !settings
+  const verbatimHint = noVideoModel ? videoHint(t, pictureModels.length > 0) : t('make.verbatimHint')
+  const roomNote = extra
     ? t(kind === 'picture' ? 'make.room.picture' : room === 2 ? 'make.room.two' : room === 1 ? 'make.room.one' : 'make.room.none', { n: room, k: extra })
-    : kind === 'picture' ? (noPictureModel ? t('make.noPictureModel') : '') : catalog && !settings ? t('make.noVideoModel') : ''
+    : ''
+  const note = noVideoModel ? [roomNote, verbatimHint].filter(Boolean).join(' ') : roomNote || (kind === 'picture' && noPictureModel ? t('make.noPictureModel') : '')
   const move = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     const next = kinds[(kinds.indexOf(kind) + (e.key === 'ArrowRight' ? 1 : -1) + kinds.length) % kinds.length]
@@ -234,9 +260,9 @@ export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPict
         </>}
       </div>
       {kind === 'video' && (
-        <label className="mk-verbatim" title={t('make.verbatimHint')}>
+        <label className="mk-verbatim" title={verbatimHint}>
           <span>{t('make.verbatim')}</span>
-          <button type="button" className="mk-switch" role="switch" aria-checked={verbatim} aria-label={t('make.verbatim')} aria-description={t('make.verbatimHint')} disabled={off} data-make-verbatim="" onClick={() => verbatimOf.set(sessionId, !verbatim)}><span /></button>
+          <button type="button" className="mk-switch" role="switch" aria-checked={verbatim} aria-label={t('make.verbatim')} aria-description={verbatimHint} disabled={off || noVideoModel} data-make-verbatim="" onClick={() => verbatimOf.set(sessionId, !verbatim)}><span /></button>
         </label>
       )}
       {note && <div className="mk-note" role="status" data-make-note="">{note}</div>}

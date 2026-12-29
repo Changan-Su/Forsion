@@ -109,6 +109,8 @@ Chat 的阅读位置按 Space / View / 会话 / 引擎分开记消息 ID、消�
 
 `SpaceFloatLayer` 统一挂载 `LinkPreview`，同一窗口内复用一个临时历史栈，切换 Space 时清理，布局存档不记录。内容复用注册工厂，正常用 `leaf.setParams` 更新参数。需要在离开时确认保存的编辑器可注册 `leaf.preview.beforeLeave`，拒绝时保留当前预览。
 
+在 `desktop` 构建后运行 `npm run e2e:linkpreview`，可验证笔记预览里拖选的文字、高亮是否覆盖选中的各行，以及切换预览时高亮是否清除。
+
 ## 统一打开入口 `workspace.open`(第三期,2026-11-08)
 
 `engine/workspaceOpen.ts`:`workspace.open({ type, params }, { layer, form, key?, title? })`,位置(`layer`)和样子(`form`)分开写。
@@ -138,6 +140,8 @@ Compact desktop/Web Chat Boxes keep trigger widths stable and show a short model
 `followAnchor(el, anchor, { prefer, alignEnd, gap, margin })` is the imperative counterpart for overlays React does not own (native `popover`, `ctx.ui.popover`, imperative DOM): it keeps `el` attached to `anchor` and re-places it whenever its size changes (content that renders after the toggle, async lists), on resize, UI zoom and scroll. It flips to the other side when the preferred one is too short and, when neither side fits, caps `max-height` to the roomier side (the overlay scrolls), never raising the overlay's own CSS cap. The pure part is `fitAnchored`. Do not measure an overlay once after opening it: the content is usually not rendered yet, so it always "fits below" and falls off the window from an anchor at the bottom. `overlayPlacement.guard.test.ts` ratchets raw `innerHeight` / `showPopover(` use outside `menuAnchor.tsx`. Regression: `desktop` → `npm run check:followanchor` (real Chromium, zoom 1 and 1.1; `FOLLOW_ANCHOR_NEG=1` swaps in the measure-once version and must fail).
 
 `engine/lineSelection.ts` provides opt-in `mountLineSelection(root, options)`. It paints continuous visual-line bands outside the content DOM while preserving native Selection, focus and clipboard behavior. Chat and watched plugin readers mount it through ViewSelectionBar; Markdown editors also supply composition suspension and pending AI ranges. Dispose the handle with its owning view. Custom selection layers and coarse pointers keep native paint. Regression: `desktop` → `npm run check:selectionlines` at 100% and 110% zoom after a fresh build.
+
+After building `desktop`, run `npm run e2e:linkpreview` to verify the selected text in a note preview, the highlight over each selected line and its removal on navigation.
 
 Objects: `engine/objects.ts` registers object types (identity, cached info, open, execution-time verify) and per-type actions; every action runs through `executeAction` (targets frozen when the menu opens, re-verified before and after confirmation, double-run guarded, failures reported by the host). `engine/objectMenu.tsx` is the shared menu renderer (`openMenu`, web `.ctx-menu` or the Android native sheet) plus `useObjectMenu` / `bindObject`; surfaces pass only `refs`, `place` and place-specific sections. `when` decides listing, not authorization.
 

@@ -16,7 +16,7 @@ import { ChangeReceipt } from './ChangeReceipt'
  * 用户为暖色带尾气泡。子件(思考/工具/待办/审批/反问)以新 t2 风格内联呈现。
  * 接 UiMessage,故可直接喂真实 store 数据(集成期用);回调可选(预览传空)。
  */
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
 import { Link2, Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
 import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
@@ -115,6 +115,7 @@ import { ThinkTail, ToolGroup, useLastHeadline, describeTool, toolVerb } from '.
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
+import { MessageRow, firstChar, pressable, type PartAttrs } from './parts/chatParts'
 import { useModeRender, useModeTerms } from './useModeRender'
 import { useSpeechReveal } from './useSpeechReveal'
 import { playSendFlight } from './sendFlight'
@@ -272,12 +273,6 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
   }
   flushTools()
   return webs.length ? [...parts, ...webs] : parts
-}
-
-/** 头像回退:无图时取昵称首字(支持 CJK/emoji),对齐 desktop1.0。 */
-export function firstChar(s?: string): string {
-  const t = (s || '').trim()
-  return t ? Array.from(t)[0].toUpperCase() : '?'
 }
 
 /** 运行错误人话化:undici 的 "fetch failed"/"terminated" 这类短语对用户零信息量,
@@ -783,12 +778,11 @@ function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
 /** 资料卡入口:ChatView 按这条消息认出发言人(views/chat2/profileCard.ts),卡贴着 anchor 开。 */
 export type ProfileOpener = (msg: UiMessage, anchor: HTMLElement, from: 'avatar' | 'name') => void
 /** 头像 / 名字条变成可按的入口(鼠标点、Enter / 空格);没有 onProfile 时什么都不加。 */
-function profileHit(onProfile: ProfileOpener | undefined, msg: UiMessage, from: 'avatar' | 'name', open: boolean, label: string): HTMLAttributes<HTMLElement> & Record<string, unknown> {
+function profileHit(onProfile: ProfileOpener | undefined, msg: UiMessage, from: 'avatar' | 'name', open: boolean, label: string): PartAttrs {
   if (!onProfile) return {}
   return {
-    'data-profile': '', role: 'button', tabIndex: 0, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-label': label,
+    ...pressable((anchor) => onProfile(msg, anchor, from), label, open), 'data-profile': '', 'aria-haspopup': 'dialog',
     onClick: (e: ReactMouseEvent<HTMLElement>) => { e.stopPropagation(); onProfile(msg, e.currentTarget, from) },
-    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onProfile(msg, e.currentTarget, from) } },
   }
 }
 
@@ -1083,9 +1077,11 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
       showBubbleMenu(e, msg.content, actions, [...tocTitle.trim()].slice(0, 80).join(''))
     }
     return (
-      <div ref={setUserWrap} className={`t2-userwrap${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
-        <div className="t2-user-col">
-          <div className="t2-username" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openMine'))}>{name}</div>
+      <MessageRow side="right" rowRef={setUserWrap} className={pending ? 't2-userwrap--pending' : footer ? 't2-userwrap--failed' : undefined}
+        attrs={{ id: `tocmsg-${msg.id}`, 'data-toc-msg-role': 'user', 'data-toc-title': tocTitle, 'data-quiet': quiet }}
+        name={name} nameAttrs={profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openMine'))}
+        avatarUrl={userAvatar} avatar={firstChar(name)} avatarStyle={!userAvatar ? { background: 'color-mix(in srgb, var(--text-muted) 22%, transparent)' } : undefined}
+        avatarAttrs={profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openMine'))}>
           {msg.role === 'user' && <BtwRelayTag sessionId={runSid} content={msg.content} timestamp={msg.timestamp} />}
           {previewQuote && <QuotePreview text={previewQuote.text} note={previewQuote.note} onClose={() => setPreviewQuote(null)} />}
           {(atts.length > 0 || quoted) && (
@@ -1165,11 +1161,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             )}
           </div>
           )}
-        </div>
-        <div className="t2-avatar t2-user-avatar" style={!userAvatar ? { background: 'color-mix(in srgb, var(--text-muted) 22%, transparent)' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openMine'))}>
-          {userAvatar ? <img src={userAvatar} alt="" /> : firstChar(name)}
-        </div>
-      </div>
+      </MessageRow>
     )
   }
 
@@ -1224,23 +1216,28 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     return claim ? [{ ev, claim }] : []
   })
 
+  const who = speakerName || msg.agentName || agentNameFallback || 'Tangu'
+
   return (
     <>
     {msg.fallback && <FallbackLine fb={msg.fallback} />}
-    <div ref={setAsst} className="t2-asst" id={`tocmsg-${msg.id}`} data-streaming={msg.status === 'streaming' ? '' : undefined} data-quiet={quiet}
-      data-dm={dm ? '' : undefined} data-dm-cont={dm && dmCont ? '' : undefined} data-dm-work={workLine ? (showWork ? 'open' : 'closed') : undefined}>
-      <div className="t2-avatar" style={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{avatarUrl ? <img src={avatarUrl} alt="" /> : firstChar(speakerName || msg.agentName || agentNameFallback || 'Tangu')}</div>
-      <div className="t2-asst-col" onContextMenu={e => {
+    <MessageRow side="left" rowRef={setAsst}
+      attrs={{ id: `tocmsg-${msg.id}`, 'data-streaming': msg.status === 'streaming' ? '' : undefined, 'data-quiet': quiet,
+        'data-dm': dm ? '' : undefined, 'data-dm-cont': dm && dmCont ? '' : undefined, 'data-dm-work': workLine ? (showWork ? 'open' : 'closed') : undefined }}
+      avatarUrl={avatarUrl} avatar={firstChar(who)} avatarStyle={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined}
+      avatarAttrs={profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openProfile', { name: who }))}
+      nameStyle={msg.agentColor ? { color: msg.agentColor } : undefined}
+      name={<>{onProfile
+        ? <span className="t2-name-hit" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openProfile', { name: who }))}>{who}</span>
+        : who}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</>}
+      colAttrs={{ onContextMenu: e => {
         if ((msg.status !== 'done' && msg.status !== 'stopped') || !(e.target as Element).closest('.t2-content')) return
         const actions: SheetMenuItem[] = []
         if (handlers?.onRegenerate) actions.push({ id: 'regenerate', label: t('chat.action.regenerate'), icon: <RotateCcw size={14} />, run: handlers.onRegenerate })
         if (handlers?.onBranch) actions.push({ id: 'branch', label: t('chat.action.branch'), icon: <GitBranch size={14} />, run: handlers.onBranch })
         if (handlers?.onAside) actions.push({ id: 'aside', label: t('chat.action.aside'), icon: <MessageCircleQuestion size={14} />, run: handlers.onAside })
         showBubbleMenu(e, museCard ? body : replyText(msg, fenceKinds), actions)
-      }}>
-        <div className="t2-name" style={msg.agentColor ? { color: msg.agentColor } : undefined}>{onProfile
-          ? <span className="t2-name-hit" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{speakerName || msg.agentName || agentNameFallback || 'Tangu'}</span>
-          : speakerName || msg.agentName || agentNameFallback || 'Tangu'}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</div>
+      } }}>
         {isProactive(msg) && <ProactiveMark at={msg.timestamp} rule={automationDm?.rule} />}
         {msg.systemPrompt && <SystemPromptBlock content={msg.systemPrompt} />}
         {(() => {
@@ -1498,8 +1495,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             <MsgTime at={msg.timestamp} />
           </div>
         )}
-      </div>
-    </div>
+    </MessageRow>
     </>
   )
 }

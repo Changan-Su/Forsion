@@ -29,7 +29,7 @@ export const asideSpaces = new Set<string>()
 /** 收起之前的提醒、桌面快捷方式还指着它:切到接手的那个组织。 */
 export function openAsideSpace(spaceId: string): boolean {
   const unit = asideSpaces.has(spaceId) ? useBusinessPlace.getState().unitIds[0] : undefined
-  if (unit) void import('./components/localUnits').then((m) => m.switchToUnit(unit))
+  if (unit) void import('./components/localUnits').then((m) => m.switchToUnit(unit, m.localUnitName(unit)))
   return !!unit
 }
 export const pluginSetAside = (pluginId: string): boolean => useBusinessPlace.getState().aside && isBusiness(pluginId)

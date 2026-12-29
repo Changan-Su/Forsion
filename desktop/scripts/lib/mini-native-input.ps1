@@ -95,6 +95,7 @@ public static class MiniNativeInput {
     public long coverHwnd,foreground,hitOwner;
     public long hitOwnerReadNs;
     public GeometryRead beforeCapture,afterCapture;
+    public long copyStartNs,blitEndNs,flushedNs;
     public long coverCenterReadNs,coverCenterHit;
     public int coverCenterX,coverCenterY;
   }
@@ -177,31 +178,51 @@ public static class MiniNativeInput {
   [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int x0,int y0,uint rop);
   [DllImport("gdi32.dll")] static extern bool GdiFlush();
 
+  // GetDC and ReleaseDC must run on the same thread. Keep both contexts on
+  // the recorder thread for one gesture, but retain a separate bitmap per frame.
+  sealed class CaptureContext : IDisposable {
+    public IntPtr screen,dest;
+    public void Open() {
+      screen=GetDC(IntPtr.Zero);
+      if(screen==IntPtr.Zero) throw new Exception("Cannot read the owned backdrop");
+      dest=CreateCompatibleDC(screen);
+      if(dest==IntPtr.Zero) throw new Exception("Cannot create the Mini capture context");
+    }
+    public void Dispose() {
+      try {
+        if(dest!=IntPtr.Zero) { DeleteDC(dest); dest=IntPtr.Zero; }
+      } finally {
+        if(screen!=IntPtr.Zero) { ReleaseDC(IntPtr.Zero,screen); screen=IntPtr.Zero; }
+      }
+    }
+  }
   sealed class ScreenCopy : SafeHandle {
     public ScreenCopy() : base(IntPtr.Zero,true) {}
     public override bool IsInvalid { get { return handle==IntPtr.Zero; } }
     protected override bool ReleaseHandle() { return DeleteObject(handle); }
-    public void Capture(Rectangle clip) {
-      var screen=GetDC(IntPtr.Zero);
-      if(screen==IntPtr.Zero) throw new Exception("Cannot read the owned backdrop");
+    public void Capture(CaptureContext context,Rectangle clip,Frame frame) {
+      SetHandle(CreateCompatibleBitmap(context.screen,clip.Width,clip.Height));
+      var previous=IsInvalid?IntPtr.Zero:SelectObject(context.dest,handle);
+      if(previous==IntPtr.Zero) throw new Exception("Cannot allocate a Mini frame");
       try {
-        var dest=CreateCompatibleDC(screen);
-        if(dest==IntPtr.Zero) throw new Exception("Cannot create the Mini capture context");
-        try {
-          SetHandle(CreateCompatibleBitmap(screen,clip.Width,clip.Height));
-          var previous=IsInvalid?IntPtr.Zero:SelectObject(dest,handle);
-          if(previous==IntPtr.Zero) throw new Exception("Cannot allocate a Mini frame");
-          try {
-            const uint SRCCOPY=0x00CC0020;
-            if(!BitBlt(dest,0,0,clip.Width,clip.Height,screen,clip.X,clip.Y,SRCCOPY)||!GdiFlush())
-              throw new Exception("Cannot copy the Mini frame");
-          } finally { SelectObject(dest,previous); }
-        } finally { DeleteDC(dest); }
-      } finally { ReleaseDC(IntPtr.Zero,screen); }
+        const uint SRCCOPY=0x00CC0020;
+        if(frame.beforeCapture!=null) frame.copyStartNs=TimestampNs();
+        if(!BitBlt(context.dest,0,0,clip.Width,clip.Height,context.screen,clip.X,clip.Y,SRCCOPY))
+          throw new Exception("Cannot copy the Mini frame");
+        if(frame.beforeCapture!=null) frame.blitEndNs=TimestampNs();
+        if(!GdiFlush()) throw new Exception("Cannot flush the Mini frame");
+        if(frame.beforeCapture!=null) frame.flushedNs=TimestampNs();
+      } finally {
+        if(SelectObject(context.dest,previous)==IntPtr.Zero) {
+          // A selected bitmap cannot be deleted. Drop the DC before Sample disposes it.
+          context.Dispose();
+          throw new Exception("Cannot deselect the Mini frame");
+        }
+      }
     }
     public Bitmap Read() { return Image.FromHbitmap(handle); }
   }
-  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out ScreenCopy image) {
+  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,CaptureContext context,out ScreenCopy image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
     var beforeCapture=verifyHandoff?new GeometryRead():null;
     if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
@@ -223,7 +244,7 @@ public static class MiniNativeInput {
     var clip=Rectangle.Intersect(Rectangle.Inflate(Rectangle.Union(card,nativeCard),6,6),backdrop);
     var bitmap=new ScreenCopy();
     try {
-      bitmap.Capture(clip);
+      bitmap.Capture(context,clip,frame);
       var afterCapture=verifyHandoff?new GeometryRead():null;
       Rect next; var nextOrigin=Resolve(window,0,0);
       if(afterCapture!=null) afterCapture.originReadNs=TimestampNs();
@@ -318,11 +339,13 @@ public static class MiniNativeInput {
       const int interval=16, maxFrames=6000/interval;
       int next=0;
       SetThreadDpiAwarenessContext(new IntPtr(-4));
+      var context=new CaptureContext();
       try {
+        context.Open();
         while(!stop && frames.Count<maxFrames) {
           int start=(int)watch.ElapsedMilliseconds;
           ScreenCopy image;
-          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
+          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,context,out image);
           sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
@@ -336,6 +359,7 @@ public static class MiniNativeInput {
           if(delay>0) Thread.Sleep(delay);
         }
       } catch(Exception error) { failure=error; }
+      finally { context.Dispose(); }
     }
     public Frame[] Finish() {
       stop=true;

@@ -492,6 +492,7 @@
   background: var(--danger); color: var(--on-danger);
   font-size: var(--ui-font-caption, 11px); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
 }
+.t2s-st-count.is-muted { background: var(--overlay-medium); color: var(--text-muted); } /* 免打扰的会话 */
 .t2s-st-count::before { content: none; }
 @media (prefers-reduced-motion: reduce) { .t2s-st.run > i { animation: none; opacity: 0.7; } }
 /* 主会话行尾的子会话个数(点一下收起 / 展开,触屏没有 hover 箭头时靠它) */

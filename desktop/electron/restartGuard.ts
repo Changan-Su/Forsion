@@ -147,7 +147,7 @@ export function createRestartGuard(deps: {
  *  · voice_call         a voice call is up
  *  · voice_unknown      the voice-call state cannot be read
  *  · extend_busy        a quit guard (Extend content sync, Penzor Cloud transfers, ...) reports unfinished work, a quit dialog is
- *                       open, or the content flush did not finish in time (a push may still be running)
+ *                       open, a window has not confirmed its save attempt, or the content flush did not finish in time
  *  · engine_busy        the managed engine has running / queued tasks, delegates or background processes; or another local
  *                       Forsion instance on this machine (a folder Unit, localUnits.ts) is running or its state cannot be read
  *                       (it shares the installation; the unattended path never asks it to quit)
@@ -206,6 +206,8 @@ export function createIdleInstall(deps: {
   holdEngine(ttlMs: number): Promise<EngineHold>
   /** macOS only. Once Squirrel stages the package, the next ordinary quit can install it. */
   prepare?(): Promise<boolean>
+  /** Windows starts the installer before before-quit. Check that the editor set stays current until hand-off. */
+  saveEditors?(): Promise<(() => boolean) | null>
   /** contentFlush.quit() / contentFlush.reset(). true = every flush hook finished; false = gave up waiting. */
   flush(): Promise<boolean>
   resetFlush(): void
@@ -277,6 +279,9 @@ export function createIdleInstall(deps: {
       // The existing macOS preparation keeps the engine available during native
       // signature verification. Windows has no corresponding preparation phase.
       if (deps.prepare && !(await deps.prepare())) return refuse('prepare_failed')
+      // Editor saves can queue sync work. Ask before the content flush and before taking the engine hold.
+      const editorsCurrent = deps.saveEditors ? await deps.saveEditors().catch(() => null) : () => true
+      if (!editorsCurrent?.()) return refuse('extend_busy')
       flushed = true
       // A flush that timed out may still be pushing, and Extend's sync guard stays quiet while it does: refuse
       if (!(await deps.flush())) return refuse('extend_busy')
@@ -287,7 +292,8 @@ export function createIdleInstall(deps: {
       // From here to stopEngine() there is no await: nothing can start or change in between.
       let holdOk = false
       try { holdOk = hold.valid ? hold.valid() : true } catch { holdOk = false }
-      const last = presence(needIdle) ?? instancesMayBeBusy() ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
+      const last = presence(needIdle) ?? instancesMayBeBusy() ?? (editorsCurrent() ? null : 'extend_busy' as const)
+        ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
         ?? (deps.quitting() ? 'in_progress' as const : null) ?? (holdOk ? null : 'engine_unknown' as const)
       if (last) { void hold.release().catch(() => {}); return refuse(last) }
       committed = true
@@ -308,6 +314,7 @@ export function createIdleInstall(deps: {
         const late = await voice() ?? presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch')
         if (late) { deps.abortQuit(); return refuse(late) }
       }
+      if (!editorsCurrent()) { deps.abortQuit(); return refuse('extend_busy') }
       if (!deps.install(version)) { deps.abortQuit(); return refuse('install_failed') }
       // quitAndInstall may fail without quitting (e.g. the installer cannot be launched): nobody is there to notice a stopped
       // engine, so undo the quit if the app has not started quitting in time. The lock stays held until then.

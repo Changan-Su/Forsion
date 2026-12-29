@@ -33,7 +33,8 @@ export interface Leaf {
   readonly loc: ViewLocation
   /** 当前可序列化参数(如 {sessionId})。视图据此从 store 重建。 */
   readonly params: Record<string, unknown>
-  setTitle(title: string): void
+  /** 改这个标签页的标题;null = 退回注册时的 displayName,之后切语言跟着变。改过的名字不跨布局还原。 */
+  setTitle(title: string | null): void
   /** 更新参数(写回 Dockview panel,纳入布局序列化)。 */
   setParams(params: Record<string, unknown>): void
   close(): void

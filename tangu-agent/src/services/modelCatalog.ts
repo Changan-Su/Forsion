@@ -6,6 +6,7 @@
  * 路由独有的部分(users/me 探针区分 empty / error、contextWindowCap、modelOverridesWritable)仍留在路由。
  */
 import { deps } from '../seams/runtime.js';
+import type { VideoModel } from '../contracts/videoTickets.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { defaultContextWindowCap, effectiveContextWindowInfo, type CtxWindowSource } from './contextBudget.js';
 import { clampThinkingLevel, modelSupportsVision, resolveModelCapability, supportedThinkingLevels, type ModelCapability, type ThinkingLevel } from '../llm/modelCapabilities.js';
@@ -110,8 +111,10 @@ export function hostedOptions(m: any) {
     thinkingControl: o.thinkingControl, thinkingMode: o.thinkingMode };
 }
 
+export const isUsableVideoModel = (m: VideoModel): boolean => !m.priced || m.priced.length > 0;
+
 /** 列出 profile 可用的全部模型(字段口径见 routes/models.ts 头注)。云端出错不抛,记进 forsion.status。 */
-export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalog> {
+export async function listModelCatalog(profile: AppProfile, { includeVideo = true } = {}): Promise<ModelCatalog> {
   const models: CatalogModel[] = [];
   let forsion: ModelCatalog['forsion'] = { status: 'ok', detail: null };
   let cloud: any[] = [];
@@ -127,7 +130,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let ttsModelId: string | null = null;
   let ttsVoice: string | null = null;
   let fimModels: ModelCatalog['fimModels'] = [];
-  const videos = deps().brain.videos?.models(AbortSignal.timeout(8_000)).catch(() => null) ?? null; // 和目录并行取,拿不到只是「视频」那一格空着
+  const videos = includeVideo ? deps().brain.videos?.models(AbortSignal.timeout(8_000)).catch(() => null) : null;
   try {
     // 优先按应用过滤(admin 的 project_model_configs);brain 未实现该可选方法 → 回退全局列表。
     const listForProject = deps().brain.models.listModelsForProject;
@@ -193,7 +196,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
 
   const video = await videos;
   // 没定价的拍不了,不列出来让人选
-  const videoModels = (video?.models ?? []).filter((m) => !m.priced || m.priced.length > 0).map((m) => ({ id: m.id, name: m.name, provider: m.provider, ...(m.priced ? {} : { own: true }) }));
+  const videoModels = (video?.models ?? []).filter(isUsableVideoModel).map((m) => ({ id: m.id, name: m.name, provider: m.provider, ...(m.priced ? {} : { own: true }) }));
 
   // 选择器按 id 选用 → 按 id 去重兜底(direct 已前缀化,正常不会撞)。
   const seen = new Set<string>();

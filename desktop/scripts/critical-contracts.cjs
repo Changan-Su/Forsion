@@ -56,7 +56,7 @@ const suites = {
     // 插件的视频单:只碰自己模式的会话,只在本机,不能开拍;换版本只本机、只官方
     'src/services/pluginMedia.test.ts', 'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',
     // 输入框参数行:没点名的模式发给模型的内容逐字节不变,设置不越过模式给的工具
-    'src/services/composerMake.test.ts',
+    'src/services/composerMake.test.ts', 'src/tools/builtin/videoTools.test.ts', 'src/plugins/official.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
     'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
@@ -94,6 +94,8 @@ const suites = {
     'electron/clipboard/service.test.ts', 'electron/clipboard/watcher.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',
     'frontend/src/amadeus/plugins/contextMenuSurface.test.ts', 'frontend/src/amadeus/plugins/addons/menu.test.ts',
+    // 插件的聊天零件:更新不丢、随视图收干净、头像地址名单
+    'frontend/src/views/chat2/parts/pluginChatParts.test.ts',
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
     'electron/amadeus/pluginStorage.test.ts', 'electron/amadeus/fs/docCommit.test.ts', 'electron/pluginNetDownload.test.ts', 'electron/amadeus/ipc.pluginDownload.test.ts', 'electron/amadeus/fs/watcher.office.test.ts', 'frontend/src/amadeus/plugins/docCommitCtx.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',
@@ -119,12 +121,13 @@ const suites = {
     'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'electron/startupTiming.test.ts', 'frontend/src/changelog.test.ts',
+    'electron/startupAppearance.test.ts', 'electron/systemIcon.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
-    'electron/luoshu.test.ts',
+    'electron/luoshu.test.ts', 'electron/builtinPlugins.test.ts', 'electron/distribution.test.ts',
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
-    'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts', 'frontend/src/views/chat2/composerMake.test.ts',
+    'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts', 'frontend/src/views/chat2/composerMake.test.ts', 'frontend/src/views/chat2/MakeRow.test.tsx',
     'frontend/src/views/calendarMonthAnchor.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
@@ -212,6 +215,7 @@ const suites = {
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'electron/marketInstall.test.ts', 'electron/modeDisclosure.test.ts', 'electron/modeReview.test.ts', 'frontend/src/components/modeProse.test.tsx',
     'frontend/src/components/OnboardingWizard.test.ts',
+    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts', 'electron/unitSwitch.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
     'frontend/src/views/chat2/insertToNote.test.ts',
     'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',

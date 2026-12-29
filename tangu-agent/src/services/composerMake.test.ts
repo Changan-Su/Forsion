@@ -6,7 +6,7 @@
  *  4. A steered message brings its own settings; a retry keeps the original ones; a reopened chat gives them back.
  *  5. The price lookup makes no card and films nothing.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,12 +22,12 @@ import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import runsRouter from '../routes/runs.js';
 import videoTicketsRouter from '../routes/videoTickets.js';
-import { startFakeVideoServer, type FakeVideoServer } from '../testing/videoBench.js';
+import { HOSTED, startFakeVideoServer, type FakeVideoServer } from '../testing/videoBench.js';
 import { fillPictureArgs, pictureCountNote, fillVideoArgs, makeForTools, makeNote, normalizeMake, type ComposerMake } from '../contracts/composerMake.js';
 import { createRun, getRun } from './runStore.js';
 import { enqueueRun, enqueueSteer } from './agentLoop.js';
 import { messageMakesFor } from './messageMakes.js';
-import { listTickets } from './videoTickets.js';
+import { listTickets, videosBrain } from './videoTickets.js';
 import { _resetPluginModesForTest, attachPluginModes, pluginModeSpec } from './pluginModes.js';
 
 const USER = 'local', PICTURE: ComposerMake = { kind: 'picture', picture: { model: 'img-2', ratio: '9:16', quality: 'high', count: 2 } };
@@ -125,6 +125,7 @@ describe('through the engine', () => {
     base = `http://127.0.0.1:${(srv.address() as any).port}`;
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     _resetPluginModesForTest(); srv.closeAllConnections(); srv.close(); await fake.close();
     delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
   });
@@ -187,6 +188,70 @@ describe('through the engine', () => {
     expect(results[1]).not.toContain('the user chose');
   });
 
+  const userText = (messages = seen[0]) => messages.filter(m => m.role === 'user').map(textOf).join(' ');
+  const unavailable = 'No video model is available';
+  const empty = { models: [], defaultModelId: null };
+
+  it('checks the video catalog once per turn only when the mode grants generate_video', async () => {
+    const list = vi.spyOn(videosBrain(), 'models').mockResolvedValue(empty);
+    for (const mode of [undefined, 'read']) {
+      await turn('hello', mode, { make: VIDEO });
+      expect(userText()).not.toContain(unavailable);
+    }
+    expect(list).not.toHaveBeenCalled();
+    for (const make of [undefined, PICTURE, VIDEO]) {
+      const { runId } = await turn('film the sea', 'create', { make });
+      const text = userText();
+      expect(text).toContain(unavailable);
+      expect(text).toContain('Tell the user');
+      expect(text).toContain('Do not draw a first frame');
+      expect(text).toContain('new video card');
+      expect(text).toContain('ticket_id');
+      expect(text).toContain('finished clips');
+      if (make) expect(text).toContain('These are settings, not a request');
+      expect(JSON.stringify(await getRun(runId))).not.toContain(unavailable);
+      expect(JSON.stringify(await query('SELECT llm_response FROM agent_steps WHERE run_id = ?', [runId]))).not.toContain(unavailable);
+      expect(JSON.stringify(await query('SELECT content FROM chat_messages'))).not.toContain(unavailable);
+    }
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('counts own-key and priced video models, ignores unpriced ones and treats read failures as unknown', async () => {
+    const list = vi.spyOn(videosBrain(), 'models')
+      .mockResolvedValueOnce({ ...empty, models: [{ ...HOSTED[0], priced: [] }] })
+      .mockResolvedValueOnce({ ...empty, models: [{ ...HOSTED[0], priced: undefined }] })
+      .mockResolvedValueOnce({ ...empty, models: HOSTED })
+      .mockRejectedValueOnce(new Error('offline'));
+    for (const missing of [true, false, false, false]) {
+      await turn('film the sea', 'create', { make: VIDEO });
+      expect(userText().includes(unavailable)).toBe(missing);
+      expect(userText()).toContain('These are settings, not a request');
+    }
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it('times out a stalled video catalog even if it ignores cancellation', async () => {
+    const list = vi.spyOn(videosBrain(), 'models').mockImplementation(() => new Promise(() => {}));
+    await turn('film the sea', 'create', { make: VIDEO });
+    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.calls[0][0]?.aborted).toBe(true);
+    expect(userText()).not.toContain(unavailable);
+  }, 8_000);
+
+  it('steering refreshes the video catalog and drops the previous warning without losing picture settings', async () => {
+    const list = vi.spyOn(videosBrain(), 'models').mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...empty, models: HOSTED });
+    let id = '';
+    script = [call('generate_image', { prompt: 'cat' }),
+      (o: any) => { enqueueSteer(id, { id: 'steer-video', content: 'film the cat' }); return say('cat')(o); },
+      say('ok')];
+    await turn('draw a cat', 'create', { make: PICTURE }, r => { id = r; });
+    expect(drawn[0]).toMatchObject({ model: 'img-2', n: 2 });
+    expect(userText()).toContain(unavailable);
+    expect(userText(seen.at(-1))).toContain('film the cat');
+    expect(userText(seen.at(-1))).not.toContain(unavailable);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('fills a new video card and never an existing one, and films nothing', async () => {
     script = [call('generate_video', { prompt: 'the sea', first_frame: 'none' }), say('ready')];
     const { sid } = await turn('film the sea', 'create', { make: VIDEO });
@@ -200,6 +265,11 @@ describe('through the engine', () => {
     // A model that is not on offer any more is skipped, not an error.
     await videoProvider.tools()[0].execute({ prompt: 'again', first_frame: 'none', another: true }, { ...ctx, make: { kind: 'video', video: { model: 'gone', seconds: 5 } } });
     expect((await listTickets(USER, sid)).at(-1)!.data.params).toMatchObject({ duration: 5, model: card.data.params.model });
+    const list = vi.spyOn(videosBrain(), 'models').mockResolvedValue(empty);
+    const tool = videoProvider.tools()[0];
+    expect(await tool.execute({ ticket_id: card.id }, ctx)).toContain('the sea at night');
+    expect(list).not.toHaveBeenCalled();
+    expect(await tool.execute({ prompt: 'waves', first_frame: 'none', model: HOSTED[0].id, another: true }, ctx)).toContain('is ready');
     expect(fake.posts).toEqual([]);
   });
 

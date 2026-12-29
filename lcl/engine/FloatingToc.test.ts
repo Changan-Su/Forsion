@@ -4,6 +4,48 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { FloatingToc } from './FloatingToc'
 
+it.each([true, false])('measures the initial gutter once with ResizeObserver available = %s', async (available) => {
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let deliver!: () => void
+  const observe = vi.fn()
+  const disconnect = vi.fn()
+  vi.stubGlobal('ResizeObserver', available ? class {
+    constructor(callback: () => void) { deliver = callback }
+    observe = observe
+    disconnect = disconnect
+  } : undefined)
+  const scroll = document.body.appendChild(document.createElement('div'))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const rect = vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 500))
+  try {
+    Object.defineProperty(scroll, 'clientHeight', { value: 500 })
+    scroll.innerHTML = '<h2>First</h2><h2>Second</h2>'
+    await act(async () => root.render(createElement(FloatingToc, { scrollContainer: scroll, selector: 'h2' })))
+    if (available) {
+      expect(observe).toHaveBeenCalledWith(scroll)
+      expect(rect).not.toHaveBeenCalled()
+      await act(async () => { deliver() })
+    }
+    expect(scroll.dataset.lclFtoc).toBe('left')
+    expect(host.querySelectorAll('.lcl-ftoc-tick')).toHaveLength(2)
+    if (available) {
+      rect.mockReturnValue(new DOMRect(0, 0, 520, 500))
+      await act(async () => { deliver() })
+      expect(scroll.hasAttribute('data-lcl-ftoc')).toBe(false)
+      expect(host.querySelector('.lcl-ftoc-hit')).toBeNull()
+    }
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    scroll.remove()
+    rect.mockRestore()
+    vi.unstubAllGlobals()
+  }
+  if (available) expect(disconnect).toHaveBeenCalled()
+})
+
 it('dims the rail after a scroll even if another batch of headings arrives before idle', async () => {
   vi.stubGlobal('React', React)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
