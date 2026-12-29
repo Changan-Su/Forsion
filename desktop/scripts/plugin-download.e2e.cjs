@@ -7,13 +7,15 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const assert = require('node:assert/strict')
-const { execFileSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.join(__dirname, '..')
 const FILE = 'https://github.com/electron/electron/releases/download/v40.8.0/electron-v40.8.0-darwin-arm64.zip'
 const SIZE = 114266996
+// Electron v40.8.0 SHASUMS256.txt, electron-v40.8.0-darwin-arm64.zip.
+const SHA256 = 'cfdc1c4555b0c26037cdd3d41ebf47fcfbd9396c1e6dec508b6dda917c2560dd'
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-plugin-download-')))
 const vault = path.join(home, 'vault'), other = path.join(home, 'other')
 const userData = path.join(home, 'userdata')
@@ -85,8 +87,10 @@ async function main() {
     const { events } = await run('full')
     check('it resolves with path, size and type', full.value?.path === 'Files/deep/electron.zip' && full.value.bytes === SIZE && typeof full.value.contentType === 'string', full)
     check('progress grows up to the full size', events.length > 2 && events.every((e, i) => e.total === SIZE && (!i || e.bytes >= events[i - 1].bytes)) && events.at(-1).bytes === SIZE, events.slice(-2))
-    execFileSync('unzip', ['-tq', path.join(vault, 'Files/deep/electron.zip')], { stdio: 'ignore' })
-    check('the archive on disk is intact and no temporary file is left', temps(vault).length === 0)
+    const hash = createHash('sha256')
+    for await (const chunk of fs.createReadStream(path.join(vault, 'Files/deep/electron.zip'))) hash.update(chunk)
+    const digest = hash.digest('hex')
+    check('the archive matches Electron’s published SHA-256 and no temporary file is left', digest === SHA256 && temps(vault).length === 0, digest)
     console.log(`INFO main process memory ${before} MB before, ${peak} MB at most`)
     check('the file is not collected in memory', peak - before < 90, { before, peak })
 
