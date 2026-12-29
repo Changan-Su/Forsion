@@ -25,7 +25,7 @@ function fixture(t, overrides = {}) {
     assert.equal(instance, app)
     return { passed: true }
   }))
-  const run = () => runAdapterStep('upgrade', async () => app, ready, check, line => progress.push(line))
+  const run = () => runAdapterStep('upgrade', async () => app, ready, check, line => progress.push(line), overrides.platform || 'linux')
   return { child, app, progress, check, signals, run }
 }
 
@@ -143,4 +143,57 @@ test('when exit cannot be confirmed, keeps both failures and prevents cleanup or
   await failed
   assert.equal(f.child.listenerCount('exit'), 0)
   assert.equal(f.check.mock.callCount(), 1)
+})
+
+for (const launcherState of ['running', 'exited']) {
+  test(`Windows keeps the profile when close hangs and the launcher is ${launcherState}`, async t => {
+    let release
+    const closing = new Promise(resolve => { release = resolve })
+    const f = fixture(t, { close: () => closing, platform: 'win32' })
+    if (launcherState === 'exited') f.child.exitCode = 0
+    const outcome = f.run().catch(error => error)
+    await flush()
+    t.mock.timers.tick(120_000)
+    await flush()
+    if (launcherState === 'running') f.child.emit('exit', 0, null)
+    t.mock.timers.tick(5_000)
+    const error = await outcome
+    release()
+    await flush()
+    assert.equal(error.exitConfirmed, false)
+    assert.match(error.message, /close timed out.*process exit unconfirmed/)
+    assert.equal(f.app.close.mock.callCount(), 1)
+    assert.equal(f.child.listenerCount('exit'), 0)
+    assert.deepEqual(f.signals, [])
+  })
+}
+
+test('Windows permits cleanup after a late close while the step still fails', async t => {
+  let release
+  const closing = new Promise(resolve => { release = resolve })
+  const f = fixture(t, { close: () => closing, platform: 'win32' })
+  let settled = false
+  const outcome = f.run().catch(error => error).finally(() => { settled = true })
+  await flush()
+  t.mock.timers.tick(120_000)
+  await flush()
+  assert.equal(settled, false)
+  t.mock.timers.tick(4_999)
+  release()
+  const error = await outcome
+  assert.equal(error.exitConfirmed, true)
+  assert.match(error.message, /close timed out.*process exited/)
+  assert.equal(f.app.close.mock.callCount(), 1)
+  assert.deepEqual(f.signals, [])
+})
+
+test('Windows preserves the profile after a rejected close', async t => {
+  const f = fixture(t, { close: async () => { throw new Error('fixture-only') }, platform: 'win32' })
+  f.child.exitCode = 0
+  await assert.rejects(f.run(), error => {
+    assert.equal(error.exitConfirmed, false)
+    assert.match(error.message, /close failed.*process exit unconfirmed/)
+    return true
+  })
+  assert.deepEqual(f.signals, [])
 })
