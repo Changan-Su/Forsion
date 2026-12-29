@@ -68,7 +68,6 @@ import {
   dowLabel,
   addDays,
   addMinutes,
-  coversDay,
   daysRange,
   diffDays,
   eventBox,
@@ -137,6 +136,7 @@ const HEAD_H = 26
 const EDGE = 8.4 // Selected desktop event edge hit zone; short events reserve their middle for movement/taps.
 const SHORT_PX = 34 // 块高不够两行(约 45 分钟以内)→ 排成一行「标题 起始时间」
 const DAY_HALF = 150 // 横向日窗 ±150 天(≈10 个月,足够一次会话连续滚动)
+const TIME_RENDER_BUFFER = 3 // Keep a small lead/lag around the visible window without mounting the whole 301-day range.
 const WEEK_HALF = 40 // 纵向周窗 ±40 周
 /** Phone uses a bottom drawer and touch controls; desktop keeps the adjacent nonmodal card. */
 const DESK = !(UI_MODE === 'mobile' || (typeof window !== 'undefined' && !!window.tangu?.mobile))
@@ -839,9 +839,22 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     const b = addDays(today, -DAY_HALF)
     return Array.from({ length: DAY_HALF * 2 + 1 }, (_, i) => addDays(b, i))
   }, [today])
+  // Keep the long horizontal range for continuous scrolling, but only mount
+  // event/header details around the current window. Empty grid tracks preserve
+  // scroll geometry while avoiding a full 301-day subtree on Space entry.
+  const [renderRange, setRenderRange] = useState(() => ({ start: Math.max(0, DAY_HALF - TIME_RENDER_BUFFER), end: Math.min(DAY_HALF + Math.min(n, 7) + TIME_RENDER_BUFFER, DAY_HALF * 2 + 1) }))
+  const updateRenderRange = (i: number): void => {
+    const start = Math.max(0, i - TIME_RENDER_BUFFER)
+    const end = Math.min(days.length, i + n + TIME_RENDER_BUFFER)
+    setRenderRange((prev) => prev.start === start && prev.end === end ? prev : { start, end })
+  }
   // 把列下标退到所在周的周首日(不在周模式时原样返回)。
   const alignIdx = (i: number): number => (weekStartDow == null ? i : Math.max(0, i - ((days[i].getDay() - weekStartDow + 7) % 7)))
   const firstIdx = useRef(DAY_HALF)
+  useLayoutEffect(() => {
+    const i = Math.max(0, Math.min(days.length - n, alignIdx(firstIdx.current)))
+    updateRenderRange(i)
+  }, [n, weekStartDow, days.length]) // eslint-disable-line react-hooks/exhaustive-deps
   const alignedFor = useRef<number | null | undefined>(undefined) // 上次按哪个周首日对齐过;只在它变时对齐,单纯拉宽窗口不拽回
   const centered = useRef(false)
   const lastTitle = useRef('')
@@ -884,6 +897,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     if (!el || !colw) return
     const i = Math.max(0, Math.min(days.length - n, Math.round(el.scrollLeft / colw)))
     firstIdx.current = i
+    updateRenderRange(i)
     const mid = days[i + Math.floor((n - 1) / 2)]
     const label = monthLabel(mid)
     const week = t('calview.weekNo', { n: isoWeek(mid) })
@@ -1346,9 +1360,23 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     try { onTodoDrop(JSON.parse(e.dataTransfer.getData(TODO_DRAG_MIME)), slot.value) } catch { /* 载荷坏了就不动 */ }
   }
 
-  // 全天行:跨天事件占同一行(贪心分道;先开始的、长的在上),只有日期的待办不进来。
-  const allDay = useMemo(() => {
-    const list = events.filter((e) => e.allDay && !dateOnlyTodo(e)).sort((a, b) =>
+  // Index events once by local date. Rendering only asks for the active columns,
+  // so a long horizontal range no longer filters and sorts the full event list
+  // once per day during a Space transition.
+  const { columns, lane } = useMemo(() => {
+    const dates = days.map((d) => +startOfDay(d))
+    const byDay = new Map<number, { timed: CalEvent[]; allDay: CalEvent[] }>()
+    for (const date of dates) byDay.set(date, { timed: [], allDay: [] })
+    const list: CalEvent[] = []
+    for (const e of events) {
+      if (!e.allDay) byDay.get(+startOfDay(e.start))?.timed.push(e)
+      else if (!dateOnlyTodo(e)) list.push(e)
+    }
+    for (const { timed } of byDay.values()) timed.sort(byStart)
+
+    // Window-outside events still participate in lane assignment because they
+    // can span into a visible date.
+    list.sort((a, b) =>
       +startOfDay(a.start) - +startOfDay(b.start) || +startOfDay(b.end ?? b.start) - +startOfDay(a.end ?? a.start))
     const ends: number[] = []
     const lane = new Map<string, number>()
@@ -1358,9 +1386,13 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
       if (i < 0) i = ends.length
       ends[i] = +startOfDay(e.end ?? e.start)
       lane.set(e.key, i)
+      const end = Math.min(ends[i], dates[dates.length - 1])
+      for (let day = new Date(Math.max(s, dates[0])); +day <= end; day = addDays(day, 1)) {
+        byDay.get(+day)?.allDay.push(e)
+      }
     }
-    return { list, lane }
-  }, [events])
+    return { columns: dates.map((date) => byDay.get(date)!), lane }
+  }, [events, days])
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
@@ -1397,18 +1429,21 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
         onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) hideMake() }}
         onDrop={todoDropHere}
       >
-        {days.map((d) => (
-          <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`}>
-            <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
-            <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
-          </div>
-        ))}
-        {days.map((d) => {
-          const here = allDay.list.filter((e) => coversDay(e.start, e.end, d))
-          const rows: Array<CalEvent | null> = []
-          for (const e of here) rows[allDay.lane.get(e.key) ?? 0] = e
+        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
+          const di = renderRange.start + offset
           return (
-            <div key={+d} className="amx-cal-allday2" data-date={iso(d)} onClick={DESK ? undefined : (ce) => {
+            <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`} style={{ gridColumn: `${di + 1}`, gridRow: '1' }}>
+              <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
+              <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
+            </div>
+          )
+        })}
+        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
+          const di = renderRange.start + offset
+          const rows: Array<CalEvent | null> = []
+          for (const e of columns[di].allDay) rows[lane.get(e.key) ?? 0] = e
+          return (
+            <div key={+d} className="amx-cal-allday2" data-date={iso(d)} style={{ gridColumn: `${di + 1}`, gridRow: '2' }} onClick={DESK ? undefined : (ce) => {
               if ((ce.target as HTMLElement).closest('.amx-cal-chip-ev') || onDismiss()) return
               onCreate(d, null, rectOf(ce))
             }}>
@@ -1432,11 +1467,14 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             </div>
           )
         })}
-        {days.map((d) => (
+        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
+          const di = renderRange.start + offset
+          return (
           <div
             key={+d}
             className="amx-cal-daycol2"
             data-date={iso(d)}
+            style={{ gridColumn: `${di + 1}`, gridRow: '3' }}
             onClick={DESK ? undefined : (e) => {
               if ((e.target as HTMLElement).closest('.amx-cal-event')) return
               if (onDismiss()) return
@@ -1447,7 +1485,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             }}
           >
             {(() => {
-              const dayEvents = events.filter((e) => !e.allDay && sameDay(e.start, d)).sort(byStart) // 后开始的画在上面
+              const dayEvents = columns[di].timed // 后开始的画在上面
               const layouts = layoutTimedEvents(dayEvents)
               return dayEvents.map((e) => {
                 const box = eventBox(e.start, e.end, hourPx)
@@ -1503,7 +1541,8 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
              *  pointer-events:none 不挡点击建事件。 */}
             <div className={`amx-cal-nowline${sameDay(d, today) ? ' today' : ''}`} style={{ top: (nowMin / 60) * hourPx }} />
           </div>
-        ))}
+          )
+        })}
         {/* 拖出新建的预览块:命令式定位(唯一的持久元素,默认隐藏)。 */}
         <div className="amx-cal-making" ref={makeEl} style={eventColorStyle(colorOf(null))} />
       </div>

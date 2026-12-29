@@ -33,6 +33,14 @@ registerMessages({
   'pluginview.retry': { zh: '重试', en: 'Retry' },
 })
 
+/** Let Chromium skip paint/layout for off-screen day bodies without changing
+ * the plugin's 301-column scroll track or event ownership. */
+function installCalendarGridWindow(host: HTMLElement): () => void {
+  const className = 'forsion-calendar-grid-window'
+  host.classList.add(className)
+  return () => { host.classList.remove(className) }
+}
+
 /** DOM-mount 宿主:div 交给插件的 mount(),卸载时跑其返回的清理函数。
  *  导出给 builtins/muse 的主槽复用:Muse Space 主区渲染 agent-muse 插件的 home 视图时走的就是这份契约。
  *  `pluginId` 只在经插件命名空间注册时有(见下方 factory);带上它,挂载失败才能按插件记账 —— 控制台里
@@ -86,6 +94,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     const el = ref.current
     if (!el) return
     let cleanup: (() => void) | void
+    let disposeCalendarGridWindow: (() => void) | null = null
     let alive = true
     const fallbackLayout = current.current.layout ? null : createViewLayout()
     const detachLayout = fallbackLayout?.attach(el)
@@ -133,6 +142,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       })
     }
     try {
+      if (pluginId === 'forsion-calendar' && def.id === 'calendar') disposeCalendarGridWindow = installCalendarGridWindow(el)
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
@@ -176,6 +186,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       listeners.current.clear()
       layoutSubscriptions.forEach(off => off()); layoutSubscriptions.clear(); detachLayout?.()
       for (const t of gestureEvents) el.removeEventListener(t, onGesture, true)
+      disposeCalendarGridWindow?.(); disposeCalendarGridWindow = null
       if (typeof cleanup === 'function') runCleanup(cleanup)
       el.replaceChildren()
     }
