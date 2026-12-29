@@ -23,6 +23,7 @@ import { imageMimeFromBytes } from './imageFormat.js';
  */
 import jpeg from 'jpeg-js';
 import { PNG } from 'pngjs';
+import { createNativeImageWorker, type NativeImageWorker } from './imageShrinkNative.js';
 
 /** 换模型代际 / provider 时要调的就是这两个数(高清档的模型能吃到 2576px / 3.75MP)。 */
 export const MAX_EDGE = 1568;
@@ -32,6 +33,29 @@ export const KEEP_BYTES = 100 * 1024;
 const MIN_SAVING = 0.8; // 重编码后还有原来的八成以上 → 不值得有损,留原图
 const MAX_DECODE_PIXELS = 24_000_000; // RGBA 96MB;再大的原样放行(view_image 另有 5MB 闸)
 const JPEG_QUALITY = 80;
+
+let nativeWorker: NativeImageWorker | undefined;
+
+function abortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  const error = new Error(reason instanceof Error ? reason.message : 'Image operation cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createAbortError(signal);
+}
+
+/** The Rust prototype is opt-in so an incomplete native install cannot change the default path. */
+function configuredNativeWorker(): NativeImageWorker | undefined {
+  if (!process.env.TANGU_IMAGE_WORKER?.trim() && !process.env.FORSION_IMAGE_WORKER?.trim()) return undefined;
+  return nativeWorker ??= createNativeImageWorker();
+}
 
 export interface FittedImage {
   buf: Buffer;
@@ -234,6 +258,58 @@ export function fitViewedImage(buf: Buffer, signal?: AbortSignal): Promise<Fitte
   return result;
 }
 
+function nativeFitIsSafe(fit: FittedImage, input: Buffer, opts: { keepSize?: boolean }): boolean {
+  if (fit.buf.length < 2 || fit.buf[0] !== 0xff || fit.buf[1] !== 0xd8) return false;
+  if (![fit.width, fit.height, fit.fromWidth, fit.fromHeight].every(Number.isSafeInteger)) return false;
+  if ([fit.width, fit.height, fit.fromWidth, fit.fromHeight].some((n) => n <= 0)) return false;
+  if (input.length <= KEEP_BYTES) return false;
+  const source = readHeader(input);
+  const turned = source?.orientation !== undefined && source.orientation >= 5;
+  const expectedFromWidth = source ? (turned ? source.height : source.width) : 0;
+  const expectedFromHeight = source ? (turned ? source.width : source.height) : 0;
+  if (!source || source.kind !== 'png' && source.kind !== 'jpeg'
+    || fit.fromWidth !== expectedFromWidth || fit.fromHeight !== expectedFromHeight) return false;
+  if (fit.fromWidth > MAX_DECODE_PIXELS / fit.fromHeight) return false;
+  if (fit.width > fit.fromWidth || fit.height > fit.fromHeight) return false;
+  const output = readHeader(fit.buf);
+  if (!output || output.kind !== 'jpeg' || output.width !== fit.width || output.height !== fit.height) return false;
+  if (opts.keepSize && (fit.width !== fit.fromWidth || fit.height !== fit.fromHeight)) return false;
+  if (!opts.keepSize && (Math.max(fit.width, fit.height) > MAX_EDGE || fit.width > MAX_PIXELS / fit.height)) return false;
+  return fit.buf.length <= input.length * MIN_SAVING;
+}
+
+/**
+ * Async image fitting used by callers that can await a persistent Rust worker.
+ * The TypeScript implementation remains the source of truth for fallback and
+ * for results that fail the native output contract.
+ */
+export async function fitImageForModelAsync(
+  buf: Buffer,
+  opts: { keepSize?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<FittedImage | null> {
+  throwIfAborted(signal);
+  const worker = configuredNativeWorker();
+  if (!worker) return fitImageForModel(buf, opts);
+  try {
+    const result = await worker.fit(buf, {
+      keepSize: opts.keepSize,
+      maxEdge: MAX_EDGE,
+      maxPixels: MAX_PIXELS,
+      keepBytes: KEEP_BYTES,
+      minSaving: MIN_SAVING,
+      maxDecodePixels: MAX_DECODE_PIXELS,
+      jpegQuality: JPEG_QUALITY,
+    }, signal);
+    throwIfAborted(signal);
+    if (result.kind === 'fitted' && nativeFitIsSafe(result.fit, buf, opts)) return result.fit;
+  } catch (error) {
+    if (signal?.aborted) throw createAbortError(signal);
+    if (abortError(error)) throw error;
+  }
+  return fitImageForModel(buf, opts);
+}
+
 export type ImageResize = Pick<FittedImage, 'fromWidth' | 'fromHeight' | 'width' | 'height'>;
 
 export interface ModelImage { url: string; resize?: ImageResize }
@@ -259,6 +335,19 @@ export function fitImageUrlWithGeometry(url: string): ModelImage {
     ? { url: `data:${mime};base64,${data}` } : { url };
 }
 
+export async function fitImageUrlWithGeometryAsync(url: string, signal?: AbortSignal): Promise<ModelImage> {
+  throwIfAborted(signal);
+  const m = /^data:[^,]*;base64,/i.exec(url);
+  if (!m) return { url };
+  const fit = await fitImageForModelAsync(Buffer.from(url.slice(m[0].length), 'base64'), {}, signal);
+  throwIfAborted(signal);
+  return fit ? fittedImageUrl(fit) : { url };
+}
+
 export function fitImageUrlForModel(url: string): string {
   return fitImageUrlWithGeometry(url).url;
+}
+
+export async function fitImageUrlForModelAsync(url: string, signal?: AbortSignal): Promise<string> {
+  return (await fitImageUrlWithGeometryAsync(url, signal)).url;
 }
