@@ -125,6 +125,8 @@ async function launch(opts = {}) {
     if (opts.beforeLaunch) await opts.beforeLaunch({ home, userData, backend, vault, projectDir })
     const env = { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: backend }
     if (opts.overrideHome) env.HOME = home
+    // On Windows changing HOME alone does not change the user's workspace.
+    if (opts.isolateWorkspace) env.FORSION_WORKSPACE_DIR = defaultDir
     try {
       // opts.recordVideo:Playwright 录屏(看动效手感用,{ dir, size }),缺省不录
       app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT, ...(opts.args || [])], cwd: ROOT, env, ...(opts.recordVideo ? { recordVideo: opts.recordVideo } : {}), ...(process.env.STAGE_ELECTRON ? { executablePath: process.env.STAGE_ELECTRON } : {}) }) // 走查用的单独身份 Electron,见 gui-verify §4.2
