@@ -21,7 +21,7 @@ import { TABLE_JOURNALS } from './checkpoints.js';
 import { sameTable } from './tableDesign.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
 import { moveToTrash } from './trash.js';
-import { changeLanded, foldInto, leftover, touchedRows, undoParts, type SetupPart, type TableOps, type UndoPart } from './tableChanges.js';
+import { changeLanded, foldInto, leftover, touchedRows, setupsMeet, undoParts, type SetupPart, type TableOps, type UndoPart } from './tableChanges.js';
 
 export type TableSource =
   | { kind: 'local'; root: string }
@@ -162,7 +162,7 @@ export async function changeTable(
       }
       if (e instanceof VaultCutoverWriteError) throw new VaultCutoverWriteError(e.committed, [rel]);
       if (!observed) observe?.(rel, null);
-      const now = landed && await src.notes.read(rel).then((r) => parseTable(r.content), () => null);
+      const now = landed && await src.notes.read(rel).then((r) => parseTable(r.content)).catch(() => null);
       if (now === null) throw new UnconfirmedWriteError();
       if (now && landed!(now)) return;
       throw e;
@@ -431,6 +431,8 @@ export function undoChanges(
     const laterOf = async (strict = false): Promise<TableJournal[]> => (await allJournals(sessionId, strict).catch((e) => { if (strict) throw e; return [] as TableJournal[]; })).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
     // The table itself goes only when nothing else of the agent's is left in it.
     if (made && !rows.length && (await laterOf(true)).length) return { ok: false, reason: 'later_changes' };
+    // Two changes of the same setting: only the newer one can be taken back cleanly while both stand.
+    if (open.some((j) => j.setup) && (await laterOf(true)).some((l) => l.setup && open.some((j) => j.setup && j.at <= l.at && setupsMeet(j.setup, l.setup!)))) return { ok: false, reason: 'later_changes' };
     const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
@@ -466,6 +468,7 @@ export function undoChanges(
     // A later change of the agent may sit on top of these: it now starts from what was there before them, so taking that
     // one back too leaves nothing of the agent's behind.
     const later = await laterOf();
+    let carried = true;
     const structural = (j: TableJournal): boolean => !!j.setup || !!j.carried;
     for (const l of undone ? later : []) {
       const under = rows.filter((j) => j.at <= l.at).map((j) => {
@@ -475,10 +478,12 @@ export function undoChanges(
         l.v = 3; l.carried = [...(l.carried ?? []), ...rest];
         return true;
       });
-      if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
+      if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => { carried = false; console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e); });
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
+    // The same when a later record could not be told what is left: undo is offered again and passes it on then.
     const when = Date.now();
+    if (!carried) return { ok: true, result };
     for (const [i, j] of open.filter((x) => !(retry && x === made)).entries()) {
       await saveJournal(sessionId, { ...j, undone: { at: when, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
         .catch((e) => console.warn('[tables] could not record the undo:', e instanceof Error ? e.message : e));

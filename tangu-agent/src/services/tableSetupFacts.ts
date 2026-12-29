@@ -10,9 +10,10 @@ import { deps, isConfigured } from '../seams/runtime.js';
 import type { DbFile } from '../contracts/db/types.js';
 import type { DesignUse } from '../contracts/tableChange.js';
 import { loadTriggersStrict, sameVault, watchedCols, type ActionSpec } from './museTriggers.js';
-import { NeedsFacts, planSetup, readsColumn, setupLinkRefs, type ColumnUses, type PublishInfo, type SetupContext, type SetupFacts, type SetupPlan } from './tableSetup.js';
+import { NeedsFacts, planSetup, setupLinkRefs, type ColumnUses, type PublishInfo, type SetupContext, type SetupFacts, type SetupPlan } from './tableSetup.js';
 import { TableInputError } from './tableQuery.js';
 import { listDbFiles, readLinked, readTable, type TableSource } from './tableStore.js';
+import { readsColumn } from './tableUses.js';
 import { listAllWidgets, readWidgetData } from './widgetStore.js';
 
 const PUBLISH_WAIT_MS = 6_000;
@@ -23,15 +24,18 @@ const fileOf = (p: string): string => nfc(p).split('/').pop()!;
 
 /** Asked with the signed-in account, by view id: a local library does not know its place in the cloud. Without an account, or on
  *  a server without the feature, nothing can be published (the app reads it the same way, useFormPublish.ts). */
-export async function publishInfo(rel: string, viewId: string): Promise<PublishInfo> {
+export async function publishInfo(src: TableSource, rel: string, viewId: string): Promise<PublishInfo> {
   const ask = isConfigured() ? deps().brain.amadeus?.viewPublishes : undefined;
   if (!ask) return { state: 'none' };
   let list;
   try { list = await ask(viewId, { signal: AbortSignal.timeout(PUBLISH_WAIT_MS) }); } catch { return { state: 'unknown' }; }
   if (!list) return { state: 'none' };
   // The settings of a form are taken only from the link of this very file: a copy of a table has the same view ids.
-  const here = list.find((p) => p.viewId === viewId && fileOf(p.path) === fileOf(rel));
-  if (here) return { state: 'live', ...(here.keep ? { keep: here.keep } : {}) };
+  // An online library is known by its id; a local one only by the name of the file, and then two tables of that name leave open
+  // whose settings these are.
+  const mine = list.filter((p) => p.viewId === viewId && fileOf(p.path) === fileOf(rel)), exact = src.kind === 'online' ? mine.filter((p) => p.vaultId === src.ref.vaultId) : mine;
+  const [here, ...more] = exact.length ? exact : mine;
+  if (here) return { state: 'live', ...(here.keep && (exact.length || src.kind === 'local') && more.every((p) => p.vaultId === here.vaultId && p.path === here.path) ? { keep: here.keep } : {}) };
   return { state: list.some((p) => p.viewId === viewId) && viewId !== SHARED_VIEW_ID ? 'unknown' : 'none' };
 }
 
@@ -92,7 +96,7 @@ export async function prepareSetup(src: TableSource, rel: string, db: DbFile, ch
     try { return { plan: planSetup(db, changes, ctx), ctx }; } catch (e) {
       if (!(e instanceof NeedsFacts)) throw e;
       await Promise.all([
-        ...e.views.map(async (id) => { facts.publish.set(id, await publishInfo(rel, id)); }),
+        ...e.views.map(async (id) => { facts.publish.set(id, await publishInfo(src, rel, id)); }),
         ...e.columns.map(async (id) => { facts.uses.set(id, await columnUsesOutside(src, rel, db, id, opts.projectDir)); }),
       ]);
     }

@@ -364,11 +364,11 @@ function describeForm(db: DbFile, v: DbView, name: (id: string) => string): Obj 
 }
 
 /** The new table is still exactly as it was made: same content, whatever the order of keys or an app that saved it unchanged.
- *  An empty object counts as absent: undo leaves `fills` and `when` of a form as {}. */
+ *  Empty `fills` and `when` of a form count as absent: undo leaves them as {}. */
 export function sameTable(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameTable(x, b[i]));
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b;
-  const none = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length ? undefined : v);
+  const none = (k: string, v: unknown): unknown => ((k === 'fills' || k === 'when') && v && typeof v === 'object' && !Object.keys(v).length ? undefined : v);
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...keys].every((k) => sameTable(none((a as Obj)[k]), none((b as Obj)[k])));
+  return [...keys].every((k) => sameTable(none(k, (a as Obj)[k]), none(k, (b as Obj)[k])));
 }

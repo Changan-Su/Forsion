@@ -14,8 +14,7 @@
 import { deleteColumn, insertColumn, moveColumn, renameKeepingTitles } from '../contracts/db/columnOps.js';
 import { convertColumn, previewConvert, type ConvertTarget } from '../contracts/db/convert.js';
 import { closeFill, mapView, setWhen, settleWhen } from '../contracts/db/formSetup.js';
-import { renameColumnAndFormulas } from '../contracts/db/formula.js';
-import { fillCols, fillsOf, formColumns, formFields, formLabel, isFillable, keepNewColumnsOut, pinFields, publicForm, submitterCols, whenOf, withFields, withKeep, type FormKeep } from '../contracts/db/formView.js';
+import { fillCols, fillsOf, formColumns, formFields, formLabel, isFillable, keepNewColumnsOut, pinFields, publicForm, submitterCols, withFields, withKeep, type FormKeep } from '../contracts/db/formView.js';
 import { addOptions, mergeOption, optionUsage, removeOption, renameOption } from '../contracts/db/options.js';
 import { projectView } from '../contracts/db/publishView.js';
 import { stampUpdatedRows } from '../contracts/db/stamp.js';
@@ -27,6 +26,7 @@ import {
   absent, addDesignedView, designColumn, DESIGN_COLUMN_TYPES, fail, flag, freshId, items, low, MAX_OPTIONS, oddOption, openFills, optionOf, record, spoken, STORED, text, texts, unwrapJson, VIEW_KEYS, viewHead, viewLook, viewRows,
 } from './tableDesign.js';
 import type { ApprovedChange } from './tableChanges.js';
+import { columnUses, optionInViews } from './tableUses.js';
 import { baseType, findColumn, findView, rowTitle, shownCell, type LinkedTables } from './tableQuery.js';
 
 export const SETUP_MAX_CHANGES = 50;
@@ -121,6 +121,8 @@ class Planner {
   seen = new Set<string>();
   /** Column made by this call → its line: a question about it takes that line over. */
   private made = new Map<string, number>();
+  /** Ids given out here → a name that is the same on every run, for what the user agreed to. */
+  private fresh = new Map<string, string>();
   private pinned = new Set<string>();
   private where = '';
   private op = '';
@@ -132,7 +134,7 @@ class Planner {
     const v = unwrapJson(raw) as Obj;
     this.op = v && typeof v === 'object' && !Array.isArray(v) ? String(v.op ?? '') : '';
     const keys = (...k: string[]): Obj => record(v, this.where, ['op', ...k]);
-    const ids = (() => { let n = 0; return () => this.ctx.newId(`${i}.${n++}`); })();
+    const ids = (() => { let n = 0; return () => { const key = `${i}.${n++}`, id = this.ctx.newId(key); this.fresh.set(id, `<new ${key}>`); return id; }; })();
     const before = this.steps.length;
     switch (this.op) {
       case 'add_column': this.addColumn(keys('name', 'type', 'options', 'links_to', 'multiple', 'after'), ids); break;
@@ -161,13 +163,24 @@ class Planner {
     let at = onto;
     if (at === undefined) at = this.lines.push(line) - 1;
     this.steps.push({ line: at, patch });
-    for (const s of patch) if (s.t === 'cell') this.seen.add(JSON.stringify([s.row, s.col, s.was ?? null]));
+    // What the user agrees to: each place the change touches, as it is now.
+    for (const s of patch) {
+      if (s.t === 'cell') this.see([s.row, s.col, s.was ?? null]);
+      else if (s.t === 'colKey') this.see(['col', s.col, s.key, s.was ?? null]);
+      else if (s.t === 'viewKey') this.see(['view', s.view, s.key, s.was ?? null]);
+      else if (s.t === 'col' && !s.on) this.see(['drop', s.column]);
+    }
     this.db = next;
+  }
+  private see(x: unknown): void {
+    let s = JSON.stringify(x);
+    for (const [id, name] of this.fresh) s = s.replaceAll(id, name);
+    this.seen.add(s);
   }
   private ask(what: SetupAsk, ...seen: unknown[]): void {
     this.asks.add(what);
-    this.seen.add(JSON.stringify(['ask', what, this.where]));
-    for (const x of seen) this.seen.add(JSON.stringify(x));
+    this.see(['ask', what, this.where]);
+    for (const x of seen) this.see(x);
   }
 
   // ── Columns ──────────────────────────────────────────────────────────────
@@ -211,7 +224,7 @@ class Planner {
     if (!CONVERT_TO.includes(want)) fail(`${this.where}: a column can be changed to ${CONVERT_TO.join(', ')}. For another type add a new column.`, { column: col.name, type: want });
     if (!VALUE_TYPES.has(col.type)) fail(`${this.where}: the type of this column cannot be changed here.`, { column: col.name, type: spoken(col.type) });
     if (col.id === this.db.columns[0]!.id) fail(`${this.where}: the first column is the title of each row; its type stays.`, { column: col.name });
-    if (split && want !== 'multiselect') fail(`${this.where}: split is for changing a text column to multiselect.`);
+    if (split && (want !== 'multiselect' || col.type !== 'text')) fail(`${this.where}: split is for changing a text column to multiselect.`);
     const to = target(STORED[want] ?? want), look = previewConvert(this.db.rows, col, to, { split }, 0);
     if (look.newOptions.length > MAX_OPTIONS) fail(`${this.where}: that would make ${look.newOptions.length} options out of the text in this column, ${MAX_OPTIONS} at most. It reads more like free text.`, { column: col.name });
     const line: DesignLine = { k: 'coltype', name: col.name, from: spoken(col.type), to: want, n: look.filled - look.affected.length };
@@ -248,7 +261,10 @@ class Planner {
     if (col.id === after.id) fail(`${this.where}: a column cannot follow itself.`, { column: col.name });
     const line: DesignLine = { k: 'colmove', name: col.name, by: after.name };
     if (absent(o.view)) { this.step({ ...this.db, columns: moveColumn(this.db.columns, col.id, after.id, true) }, line); return; }
-    const view = this.view(o), order = moveColumn(orderColumns(this.db.columns, view.order), col.id, after.id, true).map((c) => c.id);
+    const view = this.view(o);
+    const own = view.order?.length ? view.order : fail(`${this.where}: this view has no column order of its own; it follows the table. Leave view out.`, { view: view.name });
+    // Ids of columns that are not there right now keep their entry.
+    const order = [...moveColumn(orderColumns(this.db.columns, own), col.id, after.id, true).map((c) => c.id), ...own.filter((id) => !this.db.columns.some((c) => c.id === id))];
     this.step(mapView(this.db, view.id, (v) => ({ ...v, order })), line);
   }
 
@@ -258,7 +274,7 @@ class Planner {
     const n = filled(this.db, col.id), known = this.start.columns.some((c) => c.id === col.id);
     const outside = this.ctx.facts.uses.get(col.id);
     if (known && !outside) throw new NeedsFacts([], [col.id]);
-    const uses = [...columnUses(this.db, col), ...(outside?.uses ?? [])];
+    const uses = [...columnUses(this.db, col, this.ctx.self), ...(outside?.uses ?? [])];
     if (n) {
       this.loss.push({
         k: 'delete', col: col.name, head: this.db.columns[0]!.name, total: n,
@@ -297,17 +313,21 @@ class Planner {
       this.step(mergeOption(this.db, id, from, into), { k: 'optmerge', name, from, to: into, n: rowsWith(from), chips: { [from]: chipOf(col(), from), [into]: chipOf(col(), into) } });
     }
     for (const ref of texts(o.remove, `${this.where}.remove`) ?? []) {
-      const option = optionOf(col(), ref, `${this.where}.remove`), n = rowsWith(option);
-      if (n) this.ask('remove_option', ...this.db.rows.filter((r) => { const v = r.cells[id]; return Array.isArray(v) ? v.includes(option) : v === option || (typeof v === 'number' && String(v) === option); }).map((r) => ['option', r.id, id, option]));
-      this.step(removeOption(this.db, id, option), { k: 'opt-', name, values: [option], n, chips: { [option]: chipOf(col(), option) } });
+      const option = optionOf(col(), ref, `${this.where}.remove`), n = rowsWith(option), set = optionInViews(this.db, col(), option);
+      if (n || set) this.ask('remove_option', ...this.db.rows.filter((r) => { const v = r.cells[id]; return Array.isArray(v) ? v.includes(option) : v === option || (typeof v === 'number' && String(v) === option); }).map((r) => ['option', r.id, id, option]));
+      this.step(removeOption(this.db, id, option), { k: 'opt-', name, values: [option], n, ...(set ? { what: ['settings'] } : {}), chips: { [option]: chipOf(col(), option) } });
     }
     const add = texts(o.add, `${this.where}.add`) ?? [];
+    if (new Set(add.map(low)).size !== add.length) fail(`${this.where}.add names an option twice.`, { column: name, add });
     for (const label of add) {
       if (oddOption(label)) fail(`${this.where}: this option cannot be stored. Write it as one line of plain text.`, { column: name, option: label });
       if (taken(label)) fail(`${this.where}: there is already an option with that name.`, { column: name, option: label });
     }
     if ((col().options?.length ?? 0) + add.length > Math.max(MAX_OPTIONS, col().options?.length ?? 0)) fail(`${this.where}: at most ${MAX_OPTIONS} options.`, { column: name });
-    if (add.length) this.step(addOptions(this.db, id, add), { k: 'opt+', name, values: add.slice(0, 20), n: add.length });
+    if (add.length) {
+      const next = addOptions(this.db, id, add), made = next.columns.find((c) => c.id === id)!, shown = add.slice(0, 20);
+      this.step(next, { k: 'opt+', name, values: shown, n: add.length, chips: Object.fromEntries(shown.map((x) => [x, chipOf(made, x)])) });
+    }
     const order = texts(o.order, `${this.where}.order`)?.map((x) => optionOf(col(), x, `${this.where}.order`));
     if (order) {
       const now = col().options ?? [];
@@ -352,7 +372,7 @@ class Planner {
       const g = now.gantt, cur: Obj = { group_by: now.groupBy, date_column: now.dateCol ?? g?.startCol, end_column: g?.endCol, chart: now.chartKind, sum: now.agg === 'sum' ? now.valueCol : undefined };
       const look = viewLook(this.db, type, { ...cur, ...Object.fromEntries(given.map((k) => [k, v[k]])) }, this.where);
       for (const key of given.flatMap((k) => LOOK_KEYS[k]?.(type) ?? [])) (patch as Obj)[key] = (look as Obj)[key];
-      if (patch.gantt && g?.scale) patch.gantt = { ...patch.gantt, scale: g.scale };
+      if (patch.gantt && g) { const { startCol: _s, endCol: _e, ...rest } = g; patch.gantt = { ...rest, ...patch.gantt }; }
       // The order and the hidden groups name values of the old column.
       if ('groupBy' in patch && patch.groupBy !== now.groupBy) Object.assign(patch, { groupOrder: undefined, groupHidden: undefined });
     }
@@ -363,7 +383,7 @@ class Planner {
     if (Object.keys(patch).length) {
       const title = this.db.views!.find((x) => x.id === now.id)!.name;
       const clean = (x: DbView): DbView => Object.fromEntries(Object.entries({ ...x, ...patch }).filter(([, y]) => y !== undefined)) as unknown as DbView;
-      this.step(mapView(this.db, now.id, clean), { k: 'view~', name: title, what: given });
+      this.step(mapView(this.db, now.id, clean), { k: 'view~', name: title, what: given.map((k) => { const x = unwrapJson(v[k]); return x === null || (Array.isArray(x) && !x.length) ? `no_${k}` : k; }) });
     }
   }
 
@@ -491,7 +511,7 @@ class Planner {
     if (i < 0 || i >= fields.indexOf(col.id)) fail(`${at}: the question it depends on must come earlier in the form.`, { question: col.name, dependsOn: on.name });
     const picks = texts(typeof unwrapJson(w.any_of) === 'string' ? [w.any_of] : w.any_of, `${at}.any_of`) ?? [];
     if (!picks.length) fail(`${at} needs any_of, the options that make the question appear. For a question that is always asked, show_if is null.`);
-    return { col: on.id, in: [...new Set(picks.map((p) => optionOf(on, p, at)))] };
+    return { ...db.views!.find((v) => v.id === viewId)!.form!.when?.[col.id], col: on.id, in: [...new Set(picks.map((p) => optionOf(on, p, at)))] };
   }
 
   /** `ask_more` is the whole list of follow-ups of a question. One that is left out is closed; its column stays in the table. */
@@ -528,8 +548,8 @@ class Planner {
 
   finish(input: DbFile): SetupPlan {
     const now = this.ctx.now ?? new Date();
-    const published = this.publishedViews(now);
     const db = stampUpdatedRows(this.start, this.db, now);
+    const published = this.publishedViews(db, now);
     // Nothing about views changed: leave an old file without them as it is.
     const out: DbFile = !input.views?.length && db.views === this.start.views ? { ...db, ...(input.views ? { views: input.views } : {}) } : db;
     if (!input.views && out.views === this.start.views) delete out.views;
@@ -541,21 +561,29 @@ class Planner {
   }
 
   /** Views whose visitors would see something else afterwards, and whether they have visitors. */
-  private publishedViews(now: Date): SetupPlan['published'] {
-    const { publish } = this.ctx.facts, before = this.start, after = this.db, need: string[] = [];
-    let state: 'live' | 'unknown' | undefined, form = false;
+  private publishedViews(after: DbFile, now: Date): SetupPlan['published'] {
+    const { publish } = this.ctx.facts, before = this.start, need: string[] = [];
+    const hit: Array<{ v: DbView; state: 'live' | 'unknown' }> = [];
     for (const v of before.views!) {
+      const lost = v.type === 'form' && !v.form?.fields;
+      // Without its list of questions the form in this file is not the one visitors see: the server has to be asked first.
+      if (lost && !publish.has(v.id)) { need.push(v.id); continue; }
       const keep = publish.get(v.id)?.keep, now2 = after.views!.find((x) => x.id === v.id);
-      if (now2 && visitorSees(before, withKeep(v, keep), this.ctx.self, now) === visitorSees(after, withKeep(now2, keep), this.ctx.self, now)) continue;
+      if (now2 && !(lost && publish.get(v.id)?.state !== 'none' && !keep) && visitorSees(before, withKeep(v, keep), this.ctx.self, now) === visitorSees(after, withKeep(now2, keep), this.ctx.self, now)) continue;
       const info = publish.get(v.id);
       if (!info) { need.push(v.id); continue; }
       if (info.state === 'none') continue;
       this.ask('published', ['published', v.id, 'unknown'], ...(info.state === 'live' ? [['published', v.id, 'live']] : []));
-      if (info.state === 'live' || !state) form = v.type === 'form';
-      state = info.state === 'live' ? 'live' : state ?? 'unknown';
+      hit.push({ v, state: info.state });
     }
     if (need.length) throw new NeedsFacts(need, []);
-    return state && { state, form };
+    if (!hit.length) return undefined;
+    // A form that goes away takes along which column holds the names of the people who filled it in, and with that what keeps
+    // that column out of published views.
+    const names = submitterCols(after), bare = [...submitterCols(before)].find((id) => !names.has(id) && after.columns.some((c) => c.id === id));
+    if (bare && hit.some(({ v }) => v.type !== 'form' && after.views!.some((x) => x.id === v.id))) fail('Deleting this form would show the names of the people who filled it in to visitors of a published view. Delete that column in the same call, or ask the user to stop publishing the view first.', { column: after.columns.find((c) => c.id === bare)?.name });
+    const live = hit.filter((x) => x.state === 'live'), told = live.length ? live : hit;
+    return { state: live.length ? 'live' : 'unknown', form: told.every(({ v }) => v.type === 'form'), views: told.map(({ v }) => String(v.name ?? '')) };
   }
 }
 
@@ -576,36 +604,14 @@ function clip(v: CellValue): CellValue {
   return typeof v === 'string' ? cut(v) : Array.isArray(v) ? v.slice(0, 12).map(cut) : v;
 }
 
-/** Who uses this column within its own table. */
-function columnUses(db: DbFile, col: DbColumn): DesignUse[] {
-  // A formula names columns by their text: the ones a rename would touch are the ones that use it.
-  const renamed = renameColumnAndFormulas(db.columns, col.id, '\u0001');
-  const out: DesignUse[] = db.columns.flatMap((c, i): DesignUse[] => (c.id === col.id ? [] : c.formula !== renamed[i]!.formula ? [{ k: 'formula', name: c.name }] : c.lookupRel === col.id ? [{ k: 'lookup', name: c.name }] : []));
-  for (const v of viewsOf(db)) {
-    if (v.type === 'form') {
-      const at = formFields(formColumns(db), v).findIndex((c) => c.id === col.id);
-      const leads = Object.keys(v.form?.when ?? {}).some((id) => whenOf(db.columns, v, id)?.id === col.id);
-      if (at >= 0 || leads || fillCols(v).has(col.id) || v.form?.submitterCol === col.id) out.push({ k: 'question', name: v.name, ...(at >= 0 ? { n: at + 1 } : {}) });
-    } else if ([v.groupBy, v.dateCol, v.valueCol, v.treeCol, v.gantt?.startCol, v.gantt?.endCol, v.fold?.timeCol, ...(v.fold?.by ?? []), ...(v.filters ?? []).map((f) => f.colId), ...sortsOf(v).map((s) => s.colId)].includes(col.id)) out.push({ k: 'view', name: v.name });
-  }
-  return out;
-}
-
-/** Another table that reads this column of `self`: through a link that shows it as the title or filters by it, or a lookup. */
-export function readsColumn(other: DbFile, self: string, colId: string): boolean {
-  const norm = (p: string | undefined): string => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '').normalize('NFC');
-  const here = norm(self), rel = new Map(other.columns.map((c) => [c.id, c]));
-  return other.columns.some((c) => (norm(c.refDb) === here && !!c.refDb && (c.titleCol === colId || c.lookupBackCol === colId || c.lookupCol === colId || !!c.refFilter?.some((f) => f.colId === colId))) ||
-    (c.type === 'lookup' && c.lookupCol === colId && !!c.lookupRel && norm(rel.get(c.lookupRel)?.refDb) === here));
-}
-
 /** Tables the new link columns point at, as written. */
 export function setupLinkRefs(changes: unknown): string[] {
   const list = unwrapJson(changes);
   return Array.isArray(list) ? [...new Set(list.flatMap((c) => { const v = unwrapJson(c) as Obj | null; return v && typeof v === 'object' && v.op === 'add_column' && typeof v.links_to === 'string' && v.links_to.trim() ? [v.links_to.trim()] : []; }))] : [];
 }
 
-export const approvedSetup = (db: DbFile, rel: string, changes: unknown, plan: SetupPlan): ApprovedChange => ({ table: db.tableId ?? `path:${rel}`, action: JSON.stringify(unwrapJson(changes)), seen: plan.seen });
+/** `library`: which library the table is in; the one that is open may change while the card waits. */
+export const approvedSetup = (library: string, db: DbFile, rel: string, changes: unknown, plan: SetupPlan): ApprovedChange => ({ table: JSON.stringify([library, rel, db.tableId ?? null]), action: JSON.stringify(unwrapJson(changes)), seen: plan.seen });
 
 /** The approval card. */
 export const setupCard = (db: DbFile, rel: string, plan: SetupPlan): TableSetupApproval => ({

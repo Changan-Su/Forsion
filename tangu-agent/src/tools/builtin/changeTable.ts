@@ -21,10 +21,12 @@ function idsOf(): (key: string) => string {
   const made = new Map<string, string>();
   return (key) => { const had = made.get(key); if (had) return had; const id = randomUUID().replace(/-/g, '').slice(0, 8); made.set(key, id); return id; };
 }
-async function prepare(src: TableSource, rel: string, db: DbFile, changes: unknown, ctx: { uiLocale?: string; projectPath?: string | null }): Promise<{ plan: SetupPlan; ctx: SetupContext }> {
+async function prepare(src: TableSource, rel: string, db: DbFile, changes: unknown, ctx: { uiLocale?: string; projectPath?: string | null }, newId = idsOf()): Promise<{ plan: SetupPlan; ctx: SetupContext }> {
   if (db.source) throw new TableInputError('The columns of this table are properties of notes, so its setup cannot be changed here. Ask the user to change it in the app.');
-  return prepareSetup(src, rel, db, changes, { newId: idsOf(), locale: ctx.uiLocale, projectDir: ctx.projectPath, findTable: (ref) => resolveTable(src, ref) });
+  return prepareSetup(src, rel, db, changes, { newId, locale: ctx.uiLocale, projectDir: ctx.projectPath, findTable: (ref) => resolveTable(src, ref) });
 }
+
+const libraryOf = (src: TableSource): string => (src.kind === 'local' ? src.root : `${src.ref.account}/${src.ref.vaultId}`);
 
 const WHY: Record<SetupAsk, string> = {
   delete_column: 'deleting a column that has content or is used elsewhere', convert: 'changing a column type when some cells do not carry over whole',
@@ -39,7 +41,7 @@ export async function setupGate(args: Record<string, any>, ctx: { sessionId: str
     const { plan } = await prepare(src, rel, db, args.changes, ctx);
     const before = plan.rows ? await rowsTouched(ctx.sessionId, ctx.runId).catch(() => Number.POSITIVE_INFINITY) : 0;
     const reason = why(plan, before + plan.rows);
-    return { overLimit: false, ...(reason ? { mustAsk: reason } : {}), preview: async () => ({ ok: true, approval: setupCard(db, rel, plan), approved: approvedSetup(db, rel, args.changes, plan) }) };
+    return { overLimit: false, ...(reason ? { mustAsk: reason } : {}), preview: async () => ({ ok: true, approval: setupCard(db, rel, plan), approved: approvedSetup(libraryOf(src), db, rel, args.changes, plan) }) };
   } catch (e) {
     try { return { error: failText(e) }; } catch { return { error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
   }
@@ -48,17 +50,24 @@ export async function setupGate(args: Record<string, any>, ctx: { sessionId: str
 const CHANGED = 'The table changed after the user was asked. Call this tool again; the user will see it as it is now.';
 const ASK = (what: string): string => `Not run: ${what} needs the user to confirm it. Call this tool again by itself; the user will be asked then.`;
 
+/** The table changed between reading and saving, so what was found out about it may be old too. */
+class StaleError extends Error {}
+
 export async function changeSetup(args: Record<string, any>, ctx: ToolContext): Promise<string> {
   const src = sourceFor(ctx), rel = await resolveTable(src, args.table), { sessionId } = ctx, runId = ctx.runId || 'no-run';
   return oneAtATime(`${sessionId}\n${runId}`, async () => {
-    const first = (await readTable(src, rel)).db;
-    const { ctx: known } = await prepare(src, rel, first, args.changes, ctx);
     const sofar = ctx.userConfirmedCall ? 0 : await rowsTouched(sessionId, runId);
-    const id = newChangeId();
-    let plan: SetupPlan | undefined, after: DbFile | undefined, journaled = false;
-    try {
+    const id = newChangeId(), newId = idsOf(), library = libraryOf(src);
+    let tableId: string | undefined, plan: SetupPlan | undefined, before: DbFile | undefined, after: DbFile | undefined, journaled = false;
+    const attempt = async (): Promise<void> => {
+      before = (await readTable(src, rel)).db;
+      if (!plan) tableId = before.tableId;
+      const { ctx: known } = await prepare(src, rel, before, args.changes, ctx, newId);
+      let ran = false;
       await changeTable(src, rel, (db) => {
-        if (db.tableId !== first.tableId) throw new TableGoneError();
+        if (ran) throw new StaleError();
+        ran = true;
+        if (db.tableId !== tableId) throw new TableGoneError();
         let now: SetupPlan;
         try { now = planSetup(db, args.changes, known); } catch (e) {
           // Something else is touched than a moment ago, and what is known does not cover it.
@@ -66,8 +75,7 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
           throw e;
         }
         if (ctx.userConfirmedCall) {
-          if (ctx.approvedChange && !withinApproved(approvedSetup(db, rel, args.changes, now), ctx.approvedChange)) throw new TableInputError(CHANGED);
-          if (!ctx.approvedChange && why(now, now.rows)) throw new TableInputError(CHANGED);
+          if (ctx.approvedChange ? !withinApproved(approvedSetup(library, db, rel, args.changes, now), ctx.approvedChange) : why(now, now.rows)) throw new TableInputError(CHANGED);
         } else { const reason = why(now, now.rows ? sofar + now.rows : 0); if (reason) throw new TableInputError(ASK(reason)); }
         plan = now;
         Object.assign(db, now.db);
@@ -76,19 +84,27 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
         return true;
       }, async () => {
         ctx.signal?.throwIfAborted();
-        await saveJournal(sessionId, { v: 3, id, at: Date.now(), runId, source: storedSource(src), db: rel, ...(first.tableId ? { tableId: first.tableId } : {}), rows: plan!.rows, ops: emptyOps(), setup: plan!.steps });
+        await saveJournal(sessionId, { v: 3, id, at: Date.now(), runId, source: storedSource(src), db: rel, ...(tableId ? { tableId } : {}), rows: plan!.rows, ops: emptyOps(), setup: plan!.steps });
         journaled = true;
       }, runId, (db) => {
         const there = setupLanded(db, plan!.steps);
         if (there === 'unclear') throw new UnconfirmedWriteError();
         return there === 'yes';
       });
+    };
+    try {
+      for (let left = 2; ; left--) {
+        try { await attempt(); break; } catch (e) {
+          if (!(e instanceof StaleError)) throw e;
+          if (!left) throw new Error('The table keeps changing in the online library, so nothing was written. Try again in a moment.');
+        }
+      }
     } catch (e) {
       if (journaled && !(e instanceof UnconfirmedWriteError)) await dropJournal(sessionId, runId, id).catch(() => {});
       throw e;
     }
     const { lines, form } = plan!, vault = src.kind === 'online' ? { vault: src.ref.vaultId } : {};
-    ctx.noteTableResult?.({ tableDesign: { v: 1, action: 'change', changeId: id, db: rel, ...vault, name: String(after!.name ?? ''), ...(first.tableId ? { tableId: first.tableId } : {}), lines, ...(form ? { form } : {}) } });
+    ctx.noteTableResult?.({ tableDesign: { v: 1, action: 'change', changeId: id, db: rel, ...vault, name: String(after!.name ?? ''), ...(tableId ? { tableId } : {}), lines, ...(form ? { form } : {}) } });
     const open = lines.flatMap((l) => l.open ?? []), moved = lines.some((l) => l.k === 'colmove') ? savedViews(after!).filter((v) => v.order?.length).map((v) => v.name) : [];
     return [
       `Table change ${id}: ${lines.length} change(s) made.`,
@@ -96,7 +112,7 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
       lines.some((l) => l.k === 'q-') ? 'The column of a question taken out of a form stays in the table with the answers received so far.' : '',
       open.length ? 'Some questions lost the condition they had (listed below) and are always asked now. Tell the user.' : '',
       moved.length ? 'Some views keep a column order of their own (listed below), so nothing moves there. Pass view to change the order in one of them.' : '',
-      form && needsClientIntake(after!) && !needsClientIntake(first) ? 'If this form is shared by link, answers from other people now appear in the table once the user opens the app, not right away. Tell the user in one short sentence.' : '',
+      form && needsClientIntake(after!) && !needsClientIntake(before!) ? 'If this form is shared by link, answers from other people now appear in the table once the user opens the app, not right away. Tell the user in one short sentence.' : '',
       open.length || moved.length ? fence({ ...(open.length ? { always_asked_now: open } : {}), ...(moved.length ? { views_with_own_order: moved } : {}) }) : '',
     ].filter(Boolean).join('\n');
   });
@@ -107,7 +123,8 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
 const one = (s: unknown): string => (Array.isArray(s) ? s.join(', ') : s === null || s === undefined || s === '' ? '(blank)' : String(s)).replace(/\s*\n\s*/g, ' ');
 const rowsText = (n: number | undefined): string => `${n ?? 0} row${n === 1 ? '' : 's'}`;
 const WHAT: Record<string, string> = { show_if: 'shown only under a condition', ask_more: 'text to fill in for an option', always: 'always shown', submit_text: 'submit button' };
-const parts = (l: DesignLine): string => (l.what ?? []).map((w) => WHAT[w] ?? w.replace(/_/g, ' ')).join(', ');
+const whatText = (w: string): string => WHAT[w] ?? (w.startsWith('no_') ? `${w.slice(3).replace(/_/g, ' ')} removed` : w.replace(/_/g, ' '));
+const parts = (l: DesignLine): string => (l.what ?? []).map(whatText).join(', ');
 const paren = (...s: Array<string | false | undefined>): string => { const t = s.filter(Boolean).join(', '); return t ? ` (${t})` : ''; };
 function lineText(l: DesignLine): string {
   const name = `"${one(l.name)}"`, to = `"${one(l.to)}"`, from = `"${one(l.from)}"`, form = l.form ? ` in form "${one(l.form)}"` : '';
@@ -121,7 +138,7 @@ function lineText(l: DesignLine): string {
     case 'opt+': return `add option(s) to ${name}: ${(l.values ?? []).map(one).join(', ')}${(l.n ?? 0) > (l.values?.length ?? 0) ? ', …' : ''}`;
     case 'optname': return `rename option ${from} of ${name} to ${to}${paren(`${rowsText(l.n)} follow`)}`;
     case 'optmerge': return `merge option ${from} of ${name} into ${to}${paren(rowsText(l.n))}`;
-    case 'opt-': return `remove option ${(l.values ?? []).map((v) => `"${one(v)}"`).join(', ')} of ${name}${paren(l.n ? `${rowsText(l.n)} use it and keep the text` : 'not used')}`;
+    case 'opt-': return `remove option ${(l.values ?? []).map((v) => `"${one(v)}"`).join(', ')} of ${name}${paren(l.n ? `${rowsText(l.n)} use it and keep the text` : 'no row uses it', !!l.what?.length && 'views or forms that refer to it lose that setting')}`;
     case 'optorder': return `reorder the options of ${name}`;
     case 'view+': return `add view ${name}${paren(l.type, l.by && `by ${one(l.by)}`)}`;
     case 'viewname': return `rename view ${name} to ${to}`;
@@ -148,7 +165,7 @@ export function setupApprovalText(a: TableSetupApproval): string {
     ]),
     ...a.uses.map((u) => `"${one(u.col)}" is used by ${u.k} "${one(u.name)}"${u.n ? `, question ${u.n}` : ''}`),
     ...(a.unchecked ? ['other places that use it could not all be checked'] : []),
-    ...(a.published ? [a.published.state === 'live' ? `this ${a.published.form ? 'form' : 'view'} is published: other people see the change right away` : `it could not be found out whether this ${a.published.form ? 'form' : 'view'} is published`] : []),
+    ...(a.published ? [`${a.published.state === 'live' ? 'published, so other people see the change right away' : 'it could not be found out whether this is published'}: ${a.published.views.map((v) => `"${one(v)}"`).join(', ')}`] : []),
   ].join('\n');
 }
 export const isSetupApproval = (a: TableCardApproval): a is TableSetupApproval => a.action === 'design';

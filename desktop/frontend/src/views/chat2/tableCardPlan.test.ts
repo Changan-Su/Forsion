@@ -97,7 +97,7 @@ describe('texts', () => {
     expect(tableUndoNote({ removed: 0, restored: 3, reinserted: 0, kept: 1 }, t)).toBe('还原了 3 处，1 处之后又改过，保留未动')
     setLocaleGlobal('en')
     expect(tableCardTitle({ name: 'Bills', counts: { added: 1, edited: 4, deleted: 0 } }, t)).toBe('Bills · added 1 row, changed 4 rows')
-    expect(tableUndoNote({ removed: 0, restored: 1, reinserted: 0, kept: 0 }, t)).toBe('Restored 1 cell')
+    expect(tableUndoNote({ removed: 0, restored: 1, reinserted: 0, kept: 0 }, t)).toBe('Restored 1 place')
   })
 })
 
@@ -141,5 +141,31 @@ describe('a table the message made', () => {
     setLocaleGlobal('en')
     expect(tableMadeTitle(design, t)).toBe('Created “New”: 3 columns, 1 view')
     expect(tableUndoNote({ ...none, removed: 1, table: 'kept' }, t)).toBe('Removed 1 added row. The table changed since, so it stays')
+  })
+})
+
+describe('a table whose setup the message changed', () => {
+  const setup = (id: string, lines: object[], over: object = {}) => ({ v: 1 as const, action: 'change' as const, changeId: id, db: 'Sign.db', name: 'Sign', lines, ...over }) as never
+  const line = { k: 'q+', name: 'Diet?', n: 2, what: ['required'], form: 'Form' }
+  it('one card with rows of the same message: setup first, one undo, and no table card next to it', () => {
+    const events = [
+      ev('s', undefined, { name: 'amadeus_change_table', tableSetup: setup('t1', [line], { form: 'Form' }) }),
+      ev('a', change('c1', { added: [add('r1', 'Lunch', 38)] }, 'Sign.db')),
+      ev('s2', undefined, { name: 'amadeus_change_table', tableSetup: setup('t2', [{ k: 'col+', name: 'X', type: 'text' }]) }),
+      ev('q', undefined, { name: 'amadeus_query_table', dbCard: { v: 1, db: 'Sign.db', view: 'v' } }),
+    ]
+    const cards = planTableCards(events)
+    expect([...cards.keys()]).toEqual(['s2'])
+    expect(cards.get('s2')).toMatchObject({ ids: ['t1', 'c1', 't2'], form: 'Form', lines: [{ k: 'q+' }, { k: 'col+' }], counts: { added: 1 } })
+    expect(planTableQueries(events).size).toBe(0)
+    expect(tableCardTitle(cards.get('s2')!, t)).toBe('Sign · 改了 2 处，加了 1 行')
+    setLocaleGlobal('en')
+    expect(tableCardTitle(cards.get('s2')!, t)).toBe('Sign · made 2 changes, added 1 row')
+  })
+  it('is read from the result of its own tool only, and nothing malformed', () => {
+    const good = setup('t1', [line])
+    expect(tableResultMeta('amadeus_change_table', { tableDesign: good })).toEqual({ tableSetup: good })
+    expect(tableResultMeta('amadeus_create_table', { tableDesign: good })).toEqual({})
+    expect(tableResultMeta('amadeus_change_table', { tableDesign: setup('t1', 'x' as never) })).toEqual({})
   })
 })

@@ -17,7 +17,7 @@ import { calendarAvailable } from '../builtins/calendar'
 import { openSpaceWithTarget } from './plugins/openTargets'
 import { calendarOpenTarget, CALENDAR_PLUGIN_ID } from './calendarOpenTarget'
 import { amadeusAvailable } from '../features/runtime'
-import { openDb, openNote } from '../amadeusNav'
+import { openDb, openDbAt, openNote } from '../amadeusNav'
 import { useApp } from '../stores/appStore'
 import { refForSession } from '../services/engine/targets'
 
@@ -68,7 +68,8 @@ export function tableOpenable(sessionId: string | undefined, vault: string | und
   return amadeusAvailable() && !!sessionId && refForSession(sessionId).kind === 'home' && usePageStore.getState().onlineVault?.vaultId === vault
 }
 
-export const openTable = (db: string): void => openDb(db)
+/** `view`: stop on this saved view, by name. */
+export const openTable = (db: string, view?: string): void => (view ? openDbAt(db, { view }) : openDb(db))
 
 /** Re-check noteOpenable when the active vault or the session list changes. */
 export function watchNoteOpenable(cb: () => void): () => void {

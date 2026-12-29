@@ -180,8 +180,8 @@ export interface TableSetupApproval {
   uses: DesignUse[];
   /** Some places that may use the column could not be read. */
   unchecked?: true;
-  /** People outside see the change at once (`live`), or that could not be found out (`unknown`). `form`: it is a form. */
-  published?: { state: 'live' | 'unknown'; form: boolean };
+  /** People outside see the change at once (`live`), or that could not be found out (`unknown`). `views`: which ones; `form`: all of them are forms. */
+  published?: { state: 'live' | 'unknown'; form: boolean; views: string[] };
 }
 export type TableCardApproval = TableApproval | TableSetupApproval;
 
@@ -244,7 +244,7 @@ function parseSetupApproval(raw: Record<string, unknown>): TableSetupApproval | 
   const loss = (x: unknown): boolean => isObj(x) && (x.k === 'delete' || x.k === 'convert') && isText(x.col) && isText(x.head) && isNum(x.total) && maybe(x.from, isText) && maybe(x.to, isText) && maybe(x.whole, isNum) &&
     Array.isArray(x.rows) && x.rows.every((r) => isObj(r) && isText(r.title));
   const use = (x: unknown): boolean => isObj(x) && isText(x.k) && isText(x.name) && maybe(x.n, isNum) && maybe(x.col, isText);
-  const pub = (x: unknown): boolean => isObj(x) && (x.state === 'live' || x.state === 'unknown');
+  const pub = (x: unknown): boolean => isObj(x) && (x.state === 'live' || x.state === 'unknown') && texts(x.views);
   return isText(raw.name) && Array.isArray(raw.lines) && raw.lines.length && raw.lines.every(lineOk) && Array.isArray(raw.loss) && raw.loss.every(loss) &&
     Array.isArray(raw.uses) && raw.uses.every(use) && maybe(raw.published, pub) ? (raw as unknown as TableSetupApproval) : null;
 }

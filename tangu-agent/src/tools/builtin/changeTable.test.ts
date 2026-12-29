@@ -153,6 +153,37 @@ describe('undo of a change of the setup', () => {
     expect(await undo()).toMatchObject({ ok: true, result: { restored: 1, kept: 0 } });
     expect(get()).toEqual({ ...before, rows: [...before.rows, { id: 'r4', cells: { n: 'Di' } }] });
   });
+  it('an older change of the same setting waits for the newer one, so nothing original goes missing', async () => {
+    const before = get();
+    await change([{ op: 'remove_question', column: 'Guests' }]); await change([{ op: 'set_question', column: 'Guests' }]);
+    const [a, b] = results.map((r) => r.changeId!);
+    expect(await undo(a!)).toEqual({ ok: false, reason: 'later_changes' });
+    await undo(b!); await undo(a!);
+    expect(get()).toEqual(before);
+    await change([{ op: 'move_column', column: 'Extra', after: 'Name' }]); await change([{ op: 'move_column', column: 'Remark', after: 'Name' }]);
+    expect(await undo(results.at(-2)!.changeId!)).toEqual({ ok: false, reason: 'later_changes' });
+  });
+  it('changes of different places do not wait for each other', async () => {
+    const before = get();
+    await change([{ op: 'edit_column', column: 'Extra', name: 'More' }]); await change([{ op: 'edit_form', title: 'Hi' }]);
+    expect(await undo(results[0]!.changeId!)).toMatchObject({ ok: true }); expect(form().form.title).toBe('Hi');
+    await undo(results[1]!.changeId!); expect(get()).toEqual(before);
+  });
+  it('an added column stays when a filter of the user needs it by now', async () => {
+    await change([{ op: 'add_column', name: 'Private', type: 'text' }]);
+    const db = get(); db.views[0].filters.push({ colId: id('Private'), op: 'notEmpty' }); put(db);
+    expect(await undo()).toMatchObject({ ok: true, result: { restored: 0, kept: 1 } }); expect(names()).toContain('Private');
+  });
+  it('an added option: used as a number or given a colour it stays, and a word that happens to be in a view does not keep it', async () => {
+    await change([{ op: 'edit_options', column: 'Event', add: ['2', 'Pink', 'table'] }]);
+    const db = get(); db.rows[0].cells.e = 2; db.columns[1].optionColors.Pink = 'magenta'; put(db);
+    await undo(); expect(get().columns[1].options).toEqual(['Reading', 'Film', 'Other', '2', 'Pink']);
+  });
+  it('does nothing in a table that names two rows alike by now', async () => {
+    await change([{ op: 'edit_options', column: 'Event', rename: { Film: 'Movie' } }]);
+    const db = get(); db.rows.push({ ...db.rows[0] }); put(db); const was = readFileSync(file(T), 'utf8');
+    expect(await undo()).toMatchObject({ ok: true, result: { restored: 0, kept: 1 } }); expect(readFileSync(file(T), 'utf8')).toBe(was);
+  });
   it('every kind of change goes back to exactly what was there', async () => {
     const all: unknown[][] = [
       [{ op: 'edit_column', column: 'Event', name: 'Activity' }, { op: 'move_column', column: 'Extra', after: 'Name' }],
@@ -336,15 +367,68 @@ describe('when to ask', () => {
   });
 });
 
+describe('what else has to be asked, and what a yes is bound to', () => {
+  it('an empty column that a formula names by its id, or a link of the table itself shows, is in use', async () => {
+    const db = signup(); db.columns.push({ id: 'f', name: 'F', type: 'formula', formula: '{x} + 2' }, { id: 'l', name: 'L', type: 'rowlink', refDb: T, titleCol: 'x' }); put(db);
+    const { request } = await decide([{ op: 'delete_column', column: 'Extra' }], 'reject');
+    expect(request.table.uses).toEqual([{ k: 'formula', name: 'F', col: 'Extra' }, { k: 'lookup', name: 'L', col: 'Extra' }]);
+  });
+  it('an option no row uses but a form depends on asks, and says so', async () => {
+    const db = signup(); db.rows = db.rows.filter((x: any) => x.cells.e !== 'Reading'); db.views[0].filters = []; put(db);
+    const { request } = await decide([{ op: 'edit_options', column: 'Event', remove: ['Reading'] }], 'reject');
+    expect(request.table.lines[0]).toMatchObject({ k: 'opt-', n: 0, what: ['settings'] }); expect(request.preview).toContain('lose that setting');
+  });
+  it('a yes does not carry over to a question that reads differently by now', async () => {
+    links = [{ path: `Amadeus/x/${T}`, viewId: 'v-f' }];
+    const changes = [{ op: 'set_question', column: 'Event', label: 'Pick' }], { decision } = await decide(changes);
+    const db = get(); db.views[1].form.labels.e = 'Do you agree?'; put(db);
+    expect(await change(changes, { userConfirmedCall: true, approvedChange: decision.approvedChange })).toMatch(/^Error: The table changed after/);
+  });
+  it('a yes to a call that makes a column and works on it holds when it is written', async () => {
+    const changes = [{ op: 'add_column', name: 'Size', type: 'select', options: ['S', 'M'] }, { op: 'edit_options', column: 'Size', merge: { S: 'M' } }, { op: 'set_question', column: 'Size' }];
+    expect(await yes(changes)).toMatch(/^Table change/);
+  });
+  it('says when conditions of a view are taken away', async () => {
+    await change([{ op: 'edit_view', view: 'Answers', filters: null }]);
+    expect(results[0]!.lines).toEqual([{ k: 'view~', name: 'Answers', what: ['no_filters'] }]);
+  });
+  it('splitting is for text, an option is not added twice, and a view without an order of its own is not given one', async () => {
+    expect(await change([{ op: 'edit_column', column: 'Event', type: 'multiselect', split: true }])).toMatch(/^Error: .*split is for/);
+    expect(await change([{ op: 'edit_options', column: 'Event', add: ['New', 'new'] }])).toMatch(/^Error: .*twice/);
+    expect(await change([{ op: 'move_column', column: 'Extra', after: 'Name', view: 'Answers' }])).toMatch(/^Error: .*no column order of its own/);
+  });
+  it('keeps keys it does not know inside a setting it changes', async () => {
+    const db = signup(); db.columns.push({ id: 'd1', name: 'From', type: 'calendarDate' }, { id: 'd2', name: 'To', type: 'calendarDate' });
+    db.views.push({ id: 'v-g', name: 'Plan', type: 'gantt', gantt: { startCol: 'd1', scale: 'month', extra: 1 } }); db.views[1].form.when.g.note = 'x'; put(db);
+    await change([{ op: 'edit_view', view: 'Plan', end_column: 'To' }, { op: 'set_question', column: 'Guests', show_if: { column: 'Event', any_of: ['Film'] } }]);
+    expect(get().views[2].gantt).toEqual({ startCol: 'd1', endCol: 'd2', scale: 'month', extra: 1 }); expect(form().form.when.g).toEqual({ col: 'e', in: ['Film'], note: 'x' });
+  });
+});
+
 describe('published views', () => {
+  it('a form without its questions is looked up even when the change would look the same from here', async () => {
+    const db = signup(); delete db.views[1].form.fields; db.views[1].hidden = ['r']; put(db);
+    links = [{ path: `Amadeus/x/${T}`, viewId: 'v-f', keep: { fields: ['n', 'r'] } }];
+    expect((await decide([{ op: 'edit_column', column: 'Remark', type: 'select' }], 'reject')).request.table.published).toMatchObject({ state: 'live', views: ['Form'] });
+  });
+  it('two published tables of the same name: live, and the settings of neither are taken', async () => {
+    const db = signup(); delete db.views[1].form.fields; put(db);
+    links = [{ path: `a/${T}`, vaultId: '1', viewId: 'v-f', keep: { fields: ['n'] } }, { path: `b/${T}`, vaultId: '2', viewId: 'v-f', keep: { fields: ['r'] } }];
+    expect(await gate([{ op: 'edit_form', title: 'Hi' }])).toMatchObject({ action: 'reject', rejectReason: expect.stringContaining('missing') });
+  });
+  it('deleting the form that hides who filled it in is refused while a table view is published', async () => {
+    const db = signup(); db.columns.push({ id: 'who', name: 'Who', type: 'text' }); db.rows[0].cells.who = 'Zed'; db.views[1].form.submitterCol = 'who'; put(db);
+    links = [{ path: `a/${T}`, viewId: 'v-t' }];
+    expect(await gate([{ op: 'delete_view', view: 'Form' }])).toMatchObject({ action: 'reject', rejectReason: expect.stringContaining('names of the people') });
+  });
   const live = (over: object = {}) => [{ path: `Amadeus/x/${T}`, viewId: 'v-f', kind: 'form', ...over }];
   const reword = [{ op: 'set_question', column: 'Event', label: 'Pick one' }];
   it('live or not known: asks. Not published, or nobody signed in: does not', async () => {
     links = live();
-    expect((await decide(reword)).request).toMatchObject({ table: { published: { state: 'live', form: true } }, localOnly: true });
+    expect((await decide(reword)).request).toMatchObject({ table: { published: { state: 'live', form: true, views: ['Form'] } }, localOnly: true });
     links = new Error('offline');
     const { request } = await decide(reword);
-    expect(request.table.published).toEqual({ state: 'unknown', form: true }); expect(request.preview).toContain('could not be found out');
+    expect(request.table.published).toEqual({ state: 'unknown', form: true, views: ['Form'] }); expect(request.preview).toContain('could not be found out');
     for (const none of [[], null, live({ viewId: 'v-t' })]) { links = none; expect((await gate(reword)).action).toBe('approve'); }
   });
   it('a change visitors do not see asks nothing', async () => {
@@ -353,7 +437,7 @@ describe('published views', () => {
   });
   it('covers a table view too: a new column shows there', async () => {
     links = live({ viewId: 'v-t', kind: 'read' });
-    expect((await decide([{ op: 'add_column', name: 'Phone', type: 'text' }], 'reject')).request.table.published).toEqual({ state: 'live', form: false });
+    expect((await decide([{ op: 'add_column', name: 'Phone', type: 'text' }], 'reject')).request.table.published).toEqual({ state: 'live', form: false, views: ['Answers'] });
   });
   it('a copy of the table under another name with the same view: not known, so it asks', async () => {
     links = live({ path: 'Amadeus/x/Copy.db' });
@@ -409,6 +493,18 @@ describe('the online library', () => {
     const o = online(); o.hooks.lose = true;
     expect(await change(twice, o.over)).toMatch(/^Table change/);
     expect(o.hooks.writes).toBe(1); expect(journals()).toHaveLength(1);
+  });
+  it('published between the first try and the one after a conflict: nothing is written', async () => {
+    links = []; const o = online();
+    o.hooks.before = () => { links = [{ path: `Amadeus/x/${T}`, vaultId: 'v1', viewId: 'v-f' }]; const d = o.db(); d.rows.push({ id: 'r9', cells: {} }); o.f.content = JSON.stringify(d); o.f.seq++; };
+    expect(await change([{ op: 'edit_form', title: 'Hi' }], o.over)).toMatch(/^Error: Not run: changing something that is published/);
+    expect(o.db().views[1].form.title).toBe('Join'); expect(journals()).toEqual([]);
+  });
+  it('an answer that is lost and a table that cannot be read afterwards: not sure, and the undo record stays', async () => {
+    const o = online(), { write } = o.notes as any;
+    (o.notes as any).write = async (...a: any[]) => { await write(...a); o.f.content = '{'; throw new Error('socket hang up'); };
+    await Promise.resolve(change(twice, o.over)).then((x) => expect(x).toMatch(/may or may not/), (e) => expect(String(e)).toMatch(/may or may not/));
+    expect(journals()).toHaveLength(1);
   });
   it('a save that failed for sure leaves no undo record', async () => {
     const o = online(); (o.notes as any).write = async () => { throw new Error('500'); };

@@ -5,6 +5,8 @@
  *   Q  query: the answer comes from the engine's totals, a live table card shows the same total, no change card
  *   F  a form: the card opens on it folded, unfolds in place while the chat is at its bottom, an answer lands on disk
  *   M  a new table: the line above the card, the card on its form, a change blocks Undo, an untouched one goes to the trash
+ *   S  the setup of a form changed: one line per change, Undo; a column with content asks first and shows what goes, reject changes
+ *      nothing, approve then Undo brings it back; a type that does not carry over whole; the cards at phone width
  *   A  add two rows: they show up in the open table, the change card lists them, Undo takes them out
  *   E  edit four cells, one of them is retyped by hand in the table, Undo restores three and leaves that one
  *   D  delete five rows: the approval card lists them and has no "always allow"; approve; Undo puts them back in place
@@ -18,7 +20,8 @@
  *
  *   npm run build   (here and in ../tangu-agent)
  *   node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="table tools" --eta=5 -- node scripts/agent-tables.e2e.cjs
- *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme; --only=form stops after F, --only=made runs just M (with rows added in the same reply too).
+ *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme; --only=form stops after F, --only=made runs just M (with rows added in the same reply too),
+ *   --only=setup runs just S. --skin=<id> for another skin.
  */
 const fs = require('fs')
 const os = require('os')
@@ -62,6 +65,15 @@ const survey = () => {
   return { version: 2, name: SURVEY, tableId: 'tbl-e2e-survey', columns, rows: [], views: [{ id: 's1', name: '表格', type: 'table' }, { id: 's2', name: '表单', type: 'form', form: { fields: columns.map((c) => c.id), required: ['q1'] } }] }
 }
 
+const SIGNUP = '活动报名'
+const CONTACTS = ['138 0000 1122', 'luqing@example.com', '微信 wenxi_88']
+const signup = () => ({
+  version: 2, name: SIGNUP, tableId: 'tbl-e2e-signup',
+  columns: [{ id: 'who', name: '怎么称呼你', type: 'text' }, { id: 'pick', name: '想参加哪场', type: 'select', options: ['读书会', '放映', '其他'] }, { id: 'n', name: '带几个人', type: 'number' }, { id: 'tel', name: '联系方式', type: 'text' }, { id: 'dep', name: '押金', type: 'text' }, { id: 'x', name: '空着的', type: 'text' }],
+  rows: ['许言', '陆青', '闻溪', '乔木', '简宁', '沈舟', '顾北', '林夏', '白露', '江晚', '叶知', '程一'].map((who, i) => ({ id: `p${i}`, cells: { who, pick: i % 3 === 1 ? '放映' : '读书会', n: 1 + (i % 3), tel: CONTACTS[i] || `139 0000 11${10 + i}`, dep: i === 0 ? '约 50' : i === 1 ? '还没交' : String(20 + i) } })),
+  views: [{ id: 'g1', name: '回答', type: 'table' }, { id: 'g2', name: '报名表', type: 'form', form: { title: '活动报名', fields: ['who', 'tel', 'pick', 'n'], required: ['who'] } }],
+})
+
 // ── The scripted model: the last user line picks the calls, one per request, then the closing words ───────────────
 const T = `${NAME}.db`
 const SCRIPT = {
@@ -69,6 +81,15 @@ const SCRIPT = {
   'E2E-FORM': [['amadeus_query_table', { table: `${SURVEY}.db`, view: '表单' }], '问卷建好了，可以直接在上面填。'],
   'E2E-MAKE': [['amadeus_create_table', { name: '活动报名问卷', columns: [{ name: '怎么称呼你', type: 'text' }, { name: '想参加哪场', type: 'select', options: ['读书会', '放映', '其他'] }], views: [{ type: 'table' }, { type: 'form', form: { questions: [{ column: '怎么称呼你', required: true }, { column: '想参加哪场', ask_more: [{ option: '其他', column: '其他活动' }] }] } }] }], '问卷建好了，可以直接在上面填。'],
   'E2E-LEDGER': [['amadeus_create_table', { name: '开销', columns: [{ name: '项目', type: 'text' }, { name: '金额', type: 'number' }] }], '建好了。', ['amadeus_add_rows', { table: '开销.db', rows: [{ 项目: '午饭', 金额: 38 }] }]],
+  'E2E-SETUP': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [
+    { op: 'add_column', name: '怎么联系', type: 'text', after: '怎么称呼你' }, { op: 'set_question', column: '怎么联系', label: '怎么联系你？', required: true, after: '怎么称呼你' },
+    { op: 'edit_options', column: '想参加哪场', rename: { 放映: '电影放映' } }, { op: 'remove_question', column: '带几个人' }] }], '改好了。「带几个人」只是从问卷里拿掉，之前收到的回答还在表里。'],
+  'E2E-DROP': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'delete_column', column: '联系方式' }] }], '好了。'],
+  'E2E-KEEP': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'delete_column', column: '联系方式' }] }], '没有删，那一列还在。'],
+  'E2E-TYPE': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'edit_column', column: '押金', type: 'number' }] }], '没有换。'],
+  'E2E-MANY': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [
+    { op: 'add_column', name: '登记日期', type: 'date' }, { op: 'edit_column', column: '押金', name: '押金说明' }, { op: 'add_view', type: 'board', name: '按场次', group_by: '想参加哪场' }, { op: 'edit_view', view: '回答', sort: [{ column: '带几个人', dir: 'desc' }] },
+    { op: 'edit_options', column: '想参加哪场', add: ['散步'] }, { op: 'delete_column', column: '空着的' }, { op: 'edit_form', view: '报名表', title: '来玩' }] }], '都改好了。', ['amadeus_add_rows', { table: `${SIGNUP}.db`, rows: [{ 怎么称呼你: '小满', 想参加哪场: '散步' }] }]],
   'E2E-CHART': [['amadeus_query_table', { table: T, filters: [{ column: '日期', op: 'gte', value: `${Y}-12-01` }], group_by: '日期', stats: [{ column: '金额', stat: 'sum' }], show_as: 'chart' }], '每天的花销都在图里。'],
   'E2E-ADD': [['amadeus_add_rows', { table: T, rows: [{ 项目: '午饭', 分类: '餐饮', 日期: `${Y}-12-25`, 金额: 38 }, { 项目: '打车', 分类: '交通', 日期: `${Y}-12-25`, 金额: 26 }] }], '记好了。'],
   'E2E-EDIT': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 分类: '咖啡' } }] }], '改好了，四笔都归到咖啡。'],
@@ -126,6 +147,7 @@ async function main() {
   fs.writeFileSync(path.join(vault, 'Start.md'), `# Start\n\n![[${T}]]\n`)
   const surveyFile = path.join(vault, `${SURVEY}.db`)
   fs.writeFileSync(surveyFile, `${JSON.stringify(survey(), null, 2)}\n`)
+  fs.writeFileSync(path.join(vault, `${SIGNUP}.db`), `${JSON.stringify(signup(), null, 2)}\n`)
   const db = () => JSON.parse(fs.readFileSync(file, 'utf8'))
   const cells = (id) => db().rows.find((r) => r.id === id)?.cells
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -150,6 +172,12 @@ async function main() {
       await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'dark'))
       await win.reload(); await win.waitForSelector('#root', { timeout: 40_000 }); await skipOnboarding(win)
       check('dark theme is on', !!(await until(async () => (await win.evaluate(() => document.documentElement.dataset.mode)) === 'dark', 20_000, 250)))
+    }
+    const skin = process.argv.find((x) => x.startsWith('--skin='))?.slice(7)
+    if (skin) {
+      await win.evaluate((k) => localStorage.setItem('forsion_theme_skin', k), skin)
+      await win.reload(); await win.waitForSelector('#root', { timeout: 40_000 }); await skipOnboarding(win)
+      check(`skin ${skin} is on`, !!(await until(async () => (await win.evaluate(() => document.documentElement.dataset.skin)) === skin, 20_000, 250)))
     }
     check('Amadeus space opens', await enterSpace(win, 'amadeus'))
     const start = win.locator('.t2s-srow').filter({ hasText: 'Start' }).first()
@@ -189,6 +217,64 @@ async function main() {
       check('M untouched: the table is in the trash and the card is gone', await until(async () => (await line.getAttribute('data-undone')) !== null) && !fs.existsSync(where) && (await line.locator('.dbc-form').count()) === 0, await line.innerText())
       await win.waitForTimeout(300); await shot('m-undone')
     }
+    async function setup() {
+      const where = vaultFile(`${SIGNUP}.db`), get = () => JSON.parse(fs.readFileSync(where, 'utf8'))
+      // Whatever the order of keys: cells that were put back come last in their row.
+      const flat = (x) => (Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, flat(v)])) : x)
+      const eq = (a, b) => same(flat(a), flat(b)), was = get(), n0 = await cards.count()
+      const ask = win.locator('.approval-card:visible').first(), before = (a, b) => a.columns.length === b.columns.length && eq(a.rows, b.rows) && eq(a.columns, b.columns) && eq(a.views[1].form.fields, b.views[1].form.fields)
+      await send(`E2E-SETUP ${EN ? 'Ask how to reach them, rename an option, drop the headcount question.' : '活动报名里加一题问怎么联系，「放映」改成「电影放映」，带几个人那题不要了。'}`)
+      check('S the change card appears', await newCard(n0 + 1), await chat.innerText().catch(() => ''))
+      const lines = await card().locator('.tdl-line').allInnerTexts()
+      check('S one line per change', lines.length === 3 && /怎么联系你？/.test(lines[0]) && /放映[\s\S]*电影放映[\s\S]*4/.test(lines[1]) && /带几个人[\s\S]*12/.test(lines[2]), lines)
+      check('S the file has them, the column and its answers stay', get().views[1].form.fields[1] === get().columns[1].id && !get().views[1].form.fields.includes('n') && get().rows.every((r) => r.cells.n) && get().rows.filter((r) => r.cells.pick === '电影放映').length === 4)
+      check('S "open form" is offered', await until(() => card().locator('[data-table-open]').isVisible()) && /问卷|form/i.test(await card().locator('[data-table-open]').innerText()))
+      await shot('s-change')
+      check('S undo puts everything back', await undoLast() && before(get(), was), await card().innerText())
+      await shot('s-undone')
+
+      await send(`E2E-KEEP ${EN ? 'Delete the contact column.' : '「联系方式」那一列删了吧。'}`)
+      await ask.waitFor({ timeout: 30_000 })
+      check('S a column with content asks first: three rows, the rest counted, and who uses it', await ask.locator('[data-table-loss] tbody tr').count() === 3 && /9/.test(await ask.locator('.trv-more').innerText()) && /报名表/.test(await ask.locator('.tdl-facts').innerText()), await ask.innerText())
+      check('S there is no "always allow"', (await ask.locator('.cr-row').count()) === 2)
+      check('S nothing is gone yet', eq(get(), was))
+      await shot('s-ask-delete')
+      await ask.locator('.trv-more').click(); check('S the rest unfolds', (await ask.locator('[data-table-loss] tbody tr').count()) === 12)
+      await ask.locator('.cr-row').last().click(); await win.waitForTimeout(1500)
+      check('S reject changes nothing', eq(get(), was) && (await cards.count()) === n0 + 1)
+
+      await send(`E2E-DROP ${EN ? 'Do delete it.' : '还是删了吧。'}`)
+      await ask.waitFor({ timeout: 30_000 }); await ask.locator('.cr-row').first().click()
+      check('S approved: the column is gone', await newCard(n0 + 2) && !JSON.stringify(get()).includes(CONTACTS[0]) && get().columns.length === 5)
+      check('S undo brings it back in its place with everything in it', await undoLast() && before(get(), was) && get().columns[3].id === 'tel')
+
+      await send(`E2E-TYPE ${EN ? 'Make the deposit a number.' : '「押金」换成数字。'}`)
+      await ask.waitFor({ timeout: 30_000 })
+      check('S a type change lists only what does not carry over whole', (await ask.locator('[data-table-loss] tbody tr').count()) === 2 && /10/.test(await ask.locator('.trv-foot').innerText()), await ask.innerText())
+      await shot('s-ask-type')
+      await ask.locator('.cr-row').last().click(); await win.waitForTimeout(1200)
+
+      await send(`E2E-MANY ${EN ? 'Tidy the table up and add Xiaoman.' : '把这张表理一理，再加上小满。'}`)
+      check('S setup and rows of one reply: one card', await newCard(n0 + 3) && await until(async () => (await card().locator('tr[data-kind="added"]').count()) === 1), await card().innerText())
+      check('S five lines first', (await card().locator('.tdl-line').count()) === 5 && /2/.test(await card().locator('.tdl .trv-more').innerText()))
+      await shot('s-many')
+      await win.setViewportSize({ width: 400, height: 860 }); await win.waitForTimeout(900); await card().scrollIntoViewIfNeeded().catch(() => {})
+      await shot('s-many-narrow')
+      await win.setViewportSize({ width: 1600, height: 960 }); await win.waitForTimeout(700)
+      check('S one undo takes back both', await undoLast() && before(get(), was), await card().innerText())
+      fs.writeFileSync(where, `${JSON.stringify(signup(), null, 2)}\n`)
+      if (!process.argv.includes('--only=setup')) return
+      // The same two cards in a chat of its own, at full width.
+      await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
+      await win.locator('[data-act="new-chat"]:visible').first().click(); await win.waitForTimeout(800)
+      const wide = win.locator('.t2-chat-view:visible').first()
+      const say = async (text) => { const box = wide.locator('.t2c-ta').first(); await until(() => box.isEnabled(), 20_000); await box.click(); await box.fill(text); await box.press('Enter') }
+      await say('E2E-SETUP 活动报名里加一题问怎么联系，「放映」改成「电影放映」，带几个人那题不要了。')
+      check('S the card in a chat of its own', await until(async () => (await wide.locator('[data-table-card] .tdl-line').count()) === 3, 30_000)); await win.waitForTimeout(800); await shot('s-wide-change')
+      await say('E2E-KEEP 「联系方式」那一列删了吧。'); await ask.waitFor({ timeout: 30_000 }); await win.waitForTimeout(500); await shot('s-wide-ask')
+      await ask.locator('.cr-row').last().click(); await win.waitForTimeout(800)
+    }
+    if (process.argv.includes('--only=setup')) { await setup(); check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return }
     if (process.argv.includes('--only=made')) {
       await made()
       await send(`E2E-LEDGER ${EN ? 'Make a spending table and log lunch 38.' : '建一张开销表，顺便记一笔午饭 38。'}`)
