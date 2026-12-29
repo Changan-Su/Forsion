@@ -126,6 +126,24 @@ void (async () => {
   ])
   useWorkspace.setState({ openView: ((type: string, p: unknown) => { probe.opened.push({ type, params: p }); return null }) as never })
   usePageStore.setState({ vaultRoot: '/harness', status: 'ready', pages: [], files: [...dbs.keys()] })
+  const phone = UI_MODE === 'mobile'
+  const bridge = window as unknown as { tangu?: Record<string, unknown> }
+  if (phone || q.has('web')) {
+    bridge.tangu = { ...bridge.tangu, ...(phone ? { mobile: true } : { cloudWeb: true }) }
+  } else if (q.has('desktopHome')) {
+    // 只有桌面用例选中这份内存仪表盘。网页和手机沿用各自的主页。
+    const { homeScopeKeys, useSelection } = await import('./views/homeDestination')
+    const { vaultScopeKey } = await import('./amadeus/store/vaultKind')
+    const { useApp } = await import('./stores/appStore')
+    const vault = usePageStore.getState()
+    const { scope } = homeScopeKeys('', vault.vaultRoot, vaultScopeKey(vault))
+    const name = 'Dashboards/主页.dashboard.md'
+    files.set(name, '# 主页\n\n已有内容\n')
+    files.set('Dashboards/卡片区.dashboard.md', '# 卡片区\n\n已有内容\n')
+    bridge.tangu = { ...bridge.tangu, platform: 'win32', backendStatus: async () => ({ state: 'running' }) }
+    useApp.setState({ authAsked: true })
+    useSelection.setState({ scope, value: { vault: true, owner: 'human', name } })
+  }
   const demo = { id: 'demo', name: '示例', builtin: true, version: '1.0.0', setup: (ctx: { registerWidget(d: unknown): void }) => { ctx.registerWidget({ id: 'note', title: (sep = '') => `示例组件${sep}`, mount: (el: HTMLElement) => { el.textContent = '普通小组件的内容' } }) } }
   usePluginStore.getState().init([databaseCore, ...(q.has('shared') ? [demo as never] : [])])
   await new Promise((r) => setTimeout(r, 50))
@@ -134,7 +152,6 @@ void (async () => {
   const key = componentKey('core-database-views', 'table', params)!
   const widget = { pluginId: owned.pluginId, item: owned.item, key, params: params as unknown as Record<string, unknown> }
   const event = { id: 'e1', name: 'query', arguments: '{}', result: '', status: 'done' } as never
-  const phone = UI_MODE === 'mobile'
   const width = Number(q.get('w')) || (phone ? 0 : 712)
 
   // ?shared:和这张卡共用代码的几处 —— 普通小组件的卡头和去处、完整的折线视图、仪表盘折线卡
@@ -150,8 +167,6 @@ void (async () => {
     const { ChatIntelligentUi } = await import('./components/WidgetHost')
     const [{ IntelligentUi, NativeDocument }, { setTanguIntelligentUi }] = await Promise.all([import('./components/IntelligentUi'), import('./amadeus/plugins/tanguSeam')])
     setTanguIntelligentUi({ IntelligentUi, NativeDocument })
-    const bridge = window as unknown as { tangu?: Record<string, unknown> }
-    bridge.tangu = { ...bridge.tangu, ...(phone ? { mobile: true } : q.has('web') ? { cloudWeb: true } : {}) }
     if (wt === 'col') { const d = dbs.get('账单.db')!; d.columns = d.columns.filter((c) => c.id !== 'c2') }
     if (wt === 'gone' || wt === 'elsewhere') { dbs.delete('账单.db'); usePageStore.setState({ files: [] }) }
     const doc = { version: 2, id: 'ledger', title: '记账', inputs: [], resources: [], blocks: [

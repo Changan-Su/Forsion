@@ -46,7 +46,7 @@ class Reader {
   private waiting?: { resolve(value: Input): void; reject(reason: unknown): void };
   private ended = false;
 
-  constructor(private onFinal: (messageId?: string) => void) {}
+  constructor(private onFinal: (messageId: string | undefined, text: string) => void) {}
 
   withdraw(id: string): void {
     this.finished.add(id);
@@ -85,7 +85,7 @@ class Reader {
     if (!this.waiting) return;
     const row = this.finals.shift();
     if (row) {
-      this.onFinal(row.messageId);
+      this.onFinal(row.messageId, row.input.text);
       row.taken();
       this.waiting.resolve(row.input);
     } else if (!this.writing && this.draft) {
@@ -145,7 +145,7 @@ export class LiveInputRun {
 
   endReader(): void { this.closeReader?.(); }
 
-  open(signal: AbortSignal, onFinal: (messageId?: string) => void, onClose?: () => void) {
+  open(signal: AbortSignal, onFinal: (messageId: string | undefined, text: string) => void, onClose?: () => void) {
     if (this.superseded?.()) throw closed();
     signal.throwIfAborted();
     if (this.reader) throw new Error('A live input is already open for this run.');
@@ -199,6 +199,8 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   let lines = 0;
   const pending: Promise<unknown>[] = [];
   let turn = 0;
+  // The loop adds consumed messages to run.said after the tool returns. The reader needs them at delivery.
+  let delivered: readonly string[] | undefined;
   let userMessageId: string | undefined;
   let current: ReturnType<LiveInputRun['open']> | undefined;
   // Only the tool holding the reader keeps its turn while taking corrections.
@@ -209,9 +211,13 @@ export function bindLiveInput(run: LiveInputRun, callId: string, signal: AbortSi
   signal.addEventListener('abort', () => turnSignal?.removeEventListener('abort', revoke), { once: true });
   const liveInput: LiveInput = {
     get voice() { return run.voice; },
-    get said() { return run.said; },
+    get said() { return delivered ?? run.said; },
     open() {
-      const reader = run.open(signal, id => { turn++; userMessageId = id; }, () => {
+      const reader = run.open(signal, (id, text) => {
+        turn++;
+        userMessageId = id;
+        delivered = [...(delivered ?? run.said), text].slice(-20);
+      }, () => {
         current = undefined;
         if (turnSignal?.aborted) revoke();
       });

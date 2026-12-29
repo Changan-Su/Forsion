@@ -712,6 +712,7 @@ OPT_IN.add('imagesearch'); // 三问 × --rounds(缺省 2);只在动 image_searc
 OPT_IN.add('sayfirst'); // 四问 × --rounds(缺省 5);只在动 promptSections.ts 的进度播报那一条时才有信息量。
 OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊(11-16,POST /agent/sessions/import):一个 run;只在动 sessionImport / 导入会话的回放时跑
 OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
+OPT_IN.add('accountsandbox'); KEYS.push('accountsandbox'); // --only accountsandbox:账号自己的远程沙箱(lib/account-sandbox-live.mjs):命令在 Docker 容器里跑,要先建好镜像 tangu-account-sandbox-test(scripts/account-sandbox-image)。--sandbox-legs repo,docs 只跑几段
 OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
 const NEEDS = { dream: ['historian'], recall: ['historian', 'dream'] }; // 记忆链三连有先后依赖;其余场景自包含
 KEYS.push('marketplace', 'marketplacechat', 'skillsfallback'); OPT_IN.add('skillsfallback');
@@ -2516,7 +2517,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // `full` 留**未截断**的原文:bigread 要判的截断标记落在第 4000 字符附近,先截到 4000 就永远看不见
           // (评审 #7)。内存有界 —— 引擎侧 capToolResult 已把单条结果封在 48k。
           else if (e.type === 'desk_present') (ev.deskPresents ||= []).push({ at: Date.now(), spec: p });
-          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.masked ? { masked: p.masked } : {}) }); if (opts.onToolResult) await opts.onToolResult(p, runId, ev); }
+          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.metadata?.dbCard ? { dbCard: p.metadata.dbCard } : {}), ...(p.masked ? { masked: p.masked } : {}) }); if (opts.onToolResult) await opts.onToolResult(p, runId, ev); }
           // 子代理自己的工具调用**不进** tool_call(subAgent.ts 把它们包成 'subagent' 事件发在父 run 上)——
           // 要证「子代理用上了 read_document」只能在这儿收。isError/preview 也要留:只存工具名的话,
           // 子代理 read_document 报错、再用 read_file 兜出答案也照样全绿(评审 #5)。
@@ -5272,6 +5273,13 @@ try {
   await scenario('multiaccount', 'multiaccount 多账号引擎:隔离 + 插件脚本', async () => {
     const { multiAccountLive } = await import('./lib/multiaccount-live.mjs');
     return multiAccountLive({ entry, AUTH, MODEL, OUT, argv });
+  });
+
+  // accountsandbox:账号的命令和文件放在它自己的远程沙箱时,真模型的表现(拉仓库修错、做文档、换新沙箱、存不上、时间用完、网页注入……)。
+  //   自带隔离 home、一台多账号引擎、本地假沙箱服务(每个沙箱一个 Docker 容器)和内存里的文件存储。改沙箱的提示词 / 工具 / 报错文字后跑。
+  await scenario('accountsandbox', 'accountsandbox 账号自己的远程沙箱', async () => {
+    const { accountSandboxLive } = await import('./lib/account-sandbox-live.mjs');
+    return accountSandboxLive({ entry, AUTH, MODEL, OUT, argv });
   });
 
   // continuegen(11-10 用户反馈:报错 / 额度用完只有「重试」,前面生成的白费):真 Codex 写编号列表写到一半,流里被掐成额度用完。

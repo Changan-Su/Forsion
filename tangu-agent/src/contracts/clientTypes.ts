@@ -10,7 +10,7 @@
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
 import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
-import type { DbCardParams, TableApproval, TableChange } from './tableChange.js'
+import type { DbCardParams, TableApproval, TableChange, TableDesign } from './tableChange.js'
 import type { WidgetCardLink } from './widgetLink.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
@@ -608,6 +608,8 @@ export const sessionWorkspaceKey = (
 export interface MessageRecord {
   delivery?: import('./delivery.js').Delivery
   id: string
+  /** Present only on gap recovery. Null means this row was not linked to the requested run. */
+  recovery_run_id?: string | null
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
   role: 'user' | 'model' | 'assistant' | string
@@ -1107,6 +1109,8 @@ export interface ToolEvent {
   sources?: WebSource[]
   /** 多维表工具改了哪几行(结果 metadata.tableChange,只从那几个写表工具上认):聊天里的改动卡。 */
   tableChange?: TableChange
+  /** 建表工具建的那张表(结果 metadata.tableDesign):表格卡上方「新建了…」一行。 */
+  tableDesign?: TableDesign
   /** 查表工具看的是哪张表、什么条件(结果 metadata.dbCard):可直接当多维表组件的参数。 */
   dbCard?: DbCardParams
   /** 这次存 / 连的小组件记进哪张多维表(结果 metadata.widgetLink):问不到那台引擎的客户端(网页、手机)凭它自己读表。 */

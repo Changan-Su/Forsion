@@ -416,8 +416,8 @@ export const startChildSession = (t: EngineTarget, parentId: string, body: { tit
 export const retryChildSession = (t: EngineTarget, parentId: string, childId: string) =>
   request<{ runId: string; queued: boolean }>(t, `/agent/sessions/${encodeURIComponent(parentId)}/children/${encodeURIComponent(childId)}/retry`, { method: 'POST', body: '{}' })
 
-export const listMessages = (t: EngineTarget, sessionId: string, limit = 200, before?: number) =>
-  listHistory(t, sessionId, limit, before).then((r) => r.messages)
+export const listMessages = (t: EngineTarget, sessionId: string, limit = 200, before?: number, recoveryRun?: string) =>
+  listHistory(t, sessionId, limit, before, recoveryRun ? { recoveryRun } : undefined).then((r) => r.messages)
 
 export const CHAT_PAGE_SIZE = 24
 export interface ChatPageCursor {
@@ -441,10 +441,12 @@ type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecor
 const decodeHistory = (r: HistoryResponse): { messages: MessageRecord[]; failedRuns: FailedRunRecord[]; uiStateSeen?: UIStateSeenRecord[]; makes?: MessageMakeRecord[]; page?: ChatPage } =>
   ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], ...(Array.isArray(r.ui_state_seen) ? { uiStateSeen: r.ui_state_seen } : {}), ...(r.makes?.length ? { makes: r.makes } : {}), page: r.page })
 
-function historyPath(sessionId: string, limit: number, before?: number, cursor?: ChatPageCursor) {
+type HistoryView = ChatPageCursor | { recoveryRun: string }
+function historyPath(sessionId: string, limit: number, before?: number, cursor?: HistoryView) {
   const q = new URLSearchParams({ limit: String(limit) })
   if (before) q.set('before', String(before))
-  if (cursor) {
+  if (cursor && 'recoveryRun' in cursor) q.set('recovery_run', cursor.recoveryRun)
+  else if (cursor) {
     q.set('view', cursor.cards ? 'cards' : 'page')
     if (cursor.beforeId) q.set('before_id', cursor.beforeId)
     if (cursor.afterId) q.set('after_id', cursor.afterId)
@@ -455,7 +457,7 @@ function historyPath(sessionId: string, limit: number, before?: number, cursor?:
 }
 
 /** 失败轮次随历史返回，分页元数据和失败轮次都允许旧引擎省略。 */
-export const listHistory = (t: EngineTarget, sessionId: string, limit = 200, before?: number, cursor?: ChatPageCursor, timeoutMs?: number) =>
+export const listHistory = (t: EngineTarget, sessionId: string, limit = 200, before?: number, cursor?: HistoryView, timeoutMs?: number) =>
   request<HistoryResponse>(t, historyPath(sessionId, limit, before, cursor), undefined, timeoutMs ? { timeoutMs } : undefined).then(decodeHistory)
 
 /** Keep the validator in memory. The browser and shared proxies never cache message bodies. */
@@ -471,7 +473,7 @@ export async function pollHistory(t: EngineTarget, sessionId: string, etag?: str
  */
 export async function listAllMessages(
   t: EngineTarget, sessionId: string,
-  { maxChars = Infinity, timeoutMs }: { maxChars?: number; timeoutMs?: number } = {},
+  { maxChars = Infinity, timeoutMs, recoveryRun }: { maxChars?: number; timeoutMs?: number; recoveryRun?: string } = {},
 ): Promise<{ messages: MessageRecord[]; complete: boolean }> {
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity
   let messages: MessageRecord[] = []
@@ -483,7 +485,7 @@ export async function listAllMessages(
     let timer: ReturnType<typeof setTimeout> | undefined
     let batch: MessageRecord[]
     try {
-      const req = listMessages(t, sessionId, 500, before || undefined)
+      const req = listMessages(t, sessionId, 500, before || undefined, recoveryRun)
       batch = await (deadline === Infinity ? req : Promise.race([req, new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('timeout')), Math.max(0, deadline - Date.now()))
       })]))
@@ -572,7 +574,7 @@ export const tableChangesStatus = (t: EngineTarget, sessionId: string, ids: stri
 
 /** 撤销 Agent 对一张多维表的改动:按格还原,之后又改过的格子不动(计入 kept)。 */
 export const undoTableChanges = (t: EngineTarget, sessionId: string, ids: string[]) =>
-  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'unavailable' }>(
+  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable' | 'table_changed' | 'later_changes' }>(
     t, `/agent/sessions/${encodeURIComponent(sessionId)}/table-changes/undo`, { method: 'POST', body: JSON.stringify({ ids }) },
   )
 

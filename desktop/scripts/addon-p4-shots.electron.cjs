@@ -6,6 +6,7 @@
  * off-after-all 在同一资料目录中启用深改、选中表格导出，再关开关重启。截图分存到 all 和 off 子目录。
  *
  * 插件、TANGU_HOME、工作区和 user-data-dir 都在临时目录。引擎用本地桩，深改由桌面宿主实际试算。
+ * --case=narrow 在 720 × 520 的设置浮窗中检查长插件名和每个命令选项。
  * --case=crlf|locked|mini 换成单独的深改检查(只开深改,不按截图顺序走):
  *   crlf   启用后把复习卡入口换成 CRLF 换行再重载，应停住并跑原版，换回来后深改恢复
  *   locked 换版时入口文件被另一个进程独占(只在 Windows 上跑)，应停住、不动任何文件，放开后要求重新确认
@@ -245,6 +246,42 @@ async function capture(page, name, center, checks, options) {
   console.log('已截取 ' + path.basename(file))
 }
 
+async function checkNarrow(fl, fx, options, openDetail, owner, original) {
+  const label = id => read(manifest(fx, id))[options.lang === 'en' ? 'nameEn' : 'name']
+  const sheet = label(SHEET)
+  const checkName = async (container, shot) => {
+    const name = container.locator('b.plugin-display-name').first()
+    await capture(fl, shot, name, [[name, sheet]], options)
+    assert.ok(await name.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const column = el.parentElement.getBoundingClientRect()
+      return r.left >= column.left - 1 && r.right <= column.right + 1 && el.scrollWidth <= el.clientWidth + 1
+    }), shot + ' 插件名超出了文字栏')
+  }
+  const item = fl.locator('.plugin-card[data-plugin-id="' + SHEET + '"]')
+  await checkName(item, 'narrow-list')
+  await item.locator('b.plugin-display-name').click()
+  await checkName(fl.locator('[data-plugin-detail="' + SHEET + '"]'), 'narrow-detail')
+  await fl.locator('[data-plugin-back]').click()
+  await openDetail('1.3.1')
+  const choices = [original, sheet, label(HANDOUT)].map(name => [owner.getByRole('radio', { name, exact: true }), name])
+  await capture(fl, 'narrow-choices', owner, choices, options)
+  assert.ok(await owner.evaluate(el => el.scrollWidth <= el.clientWidth + 1), '命令选项超出卡片')
+  for (const [radio, name] of choices) {
+    assert.equal(await radio.getAttribute('title'), name)
+    assert.ok(await radio.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    }), name + ' 被遮住')
+  }
+  // 全部从实际控件切换，最后交还原版。Playwright 点击会自动滚动，所以先查三项能否同时点到。
+  for (const [radio, name] of [...choices.slice(1), choices[0]]) {
+    await radio.click()
+    await owner.locator('[role=radio][aria-checked=true]').filter({ hasText: name }).waitFor()
+    assert.ok(await owner.evaluate(el => el.scrollWidth <= el.clientWidth + 1), '选中的名称超出卡片')
+  }
+}
+
 async function shoot(app, fx, options) {
   const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
   const { look, lang } = options
@@ -291,7 +328,8 @@ async function shoot(app, fx, options) {
     if (!fl) await win.waitForTimeout(150)
   }
   assert.ok(fl, '未找到设置浮窗')
-  await sizeWindow(app, fl, 1080, 960, options)
+  const narrow = options.case === 'narrow'
+  await sizeWindow(app, fl, narrow ? 720 : 1080, narrow ? 520 : 960, options)
   await fl.locator('.settings-nav-subitem', { hasText: t('已安装插件', 'Installed plugins') }).click()
   const card = fl.locator('.plugin-card[data-plugin-id="review-desk"]')
   const detail = fl.locator('[data-plugin-addons="review-desk"]')
@@ -305,6 +343,7 @@ async function shoot(app, fx, options) {
     await card.locator('b').filter({ hasText: base }).click()
     await detail.waitFor()
   }
+  if (narrow) return checkNarrow(fl, fx, options, openDetail, owner, original)
   await openDetail('1.3.1')
   const desk = win.locator('[data-plugin-view-host][data-guide-owner="review-desk"]')
   const days = desk.locator('output')
@@ -616,8 +655,8 @@ async function main() {
     case: { type: 'string' },
   } })
   if (values.case) {
-    assert.ok(['crlf', 'locked', 'mini'].includes(values.case), '--case=crlf|locked|mini')
-    values.flags = 'deep'
+    assert.ok(['crlf', 'locked', 'mini', 'narrow'].includes(values.case), '--case=crlf|locked|mini|narrow')
+    values.flags = values.case === 'narrow' ? 'all' : 'deep'
   }
   assert.ok(modes.includes(values.flags), '--flags=' + modes.join('|'))
   assert.ok(['light', 'dark'].includes(values.look), '--look=light|dark')
@@ -634,6 +673,12 @@ async function main() {
     const restart = values.flags === 'off-after-all'
     const initial = restart ? 'all' : values.flags
     const fx = prepare(tmp, stub?.url ?? 'http://127.0.0.1:1', initial)
+    if (values.case === 'narrow') {
+      const sheet = manifest(fx, SHEET)
+      const handout = manifest(fx, HANDOUT)
+      write(sheet, { ...read(sheet), name: '将本学期所有班级的复习计划和学习记录汇总到一份电子表格', nameEn: 'SpreadsheetWithALongIdentifierAndMultipleActionsAtNarrowWidth' })
+      write(handout, { ...read(handout), name: 'HandoutExportForClassesAndReviewSessionsWithoutSpacesOrHyphens', nameEn: 'Handout export for classes and term review sessions in December' })
+    }
     checkFixture(fx, initial)
     if (values.dry) {
       checkExporters(fx, switches(initial))

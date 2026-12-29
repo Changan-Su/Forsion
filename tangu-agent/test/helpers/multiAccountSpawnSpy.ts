@@ -20,6 +20,8 @@ export interface SpawnRecord {
   /** uid / gid from the options object, when the call asked to run as another user */
   uid?: number;
   gid?: number;
+  /** the working directory the call asked for */
+  cwd?: string;
   stack: string;
 }
 
@@ -45,10 +47,11 @@ function record(fn: string, args: unknown[]): void {
   const st = spawnSpyState();
   let account: string | undefined;
   try { account = st.currentAccount?.(); } catch { account = undefined; }
-  const opts = args.find((a, i) => i > 0 && !!a && typeof a === 'object' && !Array.isArray(a)) as { uid?: unknown; gid?: unknown } | undefined;
+  const opts = args.find((a, i) => i > 0 && !!a && typeof a === 'object' && !Array.isArray(a)) as { uid?: unknown; gid?: unknown; cwd?: unknown } | undefined;
   const ids = {
     ...(typeof opts?.uid === 'number' ? { uid: opts.uid } : {}),
     ...(typeof opts?.gid === 'number' ? { gid: opts.gid } : {}),
+    ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}),
   };
   st.log.push({ fn, command: describeCall(args), at: Date.now(), account, tag: st.tag, ...ids, stack: String(new Error().stack || '').split('\n').slice(2, 12).join('\n') });
 }

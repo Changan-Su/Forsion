@@ -7,13 +7,15 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const assert = require('node:assert/strict')
-const { execFileSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.join(__dirname, '..')
 const FILE = 'https://github.com/electron/electron/releases/download/v40.8.0/electron-v40.8.0-darwin-arm64.zip'
 const SIZE = 114266996
+// Electron v40.8.0 SHASUMS256.txt, electron-v40.8.0-darwin-arm64.zip.
+const SHA256 = 'cfdc1c4555b0c26037cdd3d41ebf47fcfbd9396c1e6dec508b6dda917c2560dd'
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-plugin-download-')))
 const vault = path.join(home, 'vault'), other = path.join(home, 'other')
 const userData = path.join(home, 'userdata')
@@ -26,7 +28,11 @@ fs.writeFileSync(path.join(plugin, 'main.js'), `
 window.__dl = { net: ctx.net, start(key, url, path, max) {
   const run = window.__dl[key] = { events: [], ctl: new AbortController(), result: null }
   ctx.net.download(url, path, { signal: run.ctl.signal, maxBytes: max, onProgress: (p) => run.events.push(p) }).then(
-    (value) => { run.result = { value } }, (e) => { run.result = { name: e.name, code: e.code, status: e.status, message: e.message } })
+    (value) => { run.result = { value } }, (e) => {
+      // Redirect errors can contain signed URLs. Keep only the network code.
+      const network = String(e.message).match(/\\b(?:EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH)\\b/)?.[0]
+      run.result = { name: e.name, code: e.code, status: e.status, network }
+    })
 } }
 `)
 fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault, vaults: [{ root: vault }, { root: other }] }))
@@ -57,7 +63,17 @@ async function main() {
     const start = (key, url, to, max) => win.evaluate((a) => window.__dl.start(...a), [key, url, to, max])
     const run = (key) => win.evaluate((k) => ({ events: window.__dl[k].events, result: window.__dl[k].result }), key)
     const done = (key, ms) => until(`${key} settles`, async () => (await run(key)).result, ms)
-    const flowing = (key) => until(`${key} receives data`, async () => (await run(key)).events.length > 1, 60000)
+    const flowing = async (key) => {
+      const { events, result } = await until(`${key} receives data`, async () => {
+        const state = await run(key)
+        return state.events.length > 1 || state.result ? state : null
+      }, 60000)
+      if (result) {
+        const reason = result.value ? 'already finished' : result.code || result.name || 'failed'
+        const detail = result.status ? `HTTP ${result.status}` : result.network
+        assert.fail(`${key}: ${reason}${detail ? ` (${detail})` : ''} before the in-flight check, ${events.length} progress events`)
+      }
+    }
     const temps = (dir) => files(dir).filter((f) => f.includes('.tmp-'))
     await ready()
 
@@ -71,8 +87,10 @@ async function main() {
     const { events } = await run('full')
     check('it resolves with path, size and type', full.value?.path === 'Files/deep/electron.zip' && full.value.bytes === SIZE && typeof full.value.contentType === 'string', full)
     check('progress grows up to the full size', events.length > 2 && events.every((e, i) => e.total === SIZE && (!i || e.bytes >= events[i - 1].bytes)) && events.at(-1).bytes === SIZE, events.slice(-2))
-    execFileSync('unzip', ['-tq', path.join(vault, 'Files/deep/electron.zip')], { stdio: 'ignore' })
-    check('the archive on disk is intact and no temporary file is left', temps(vault).length === 0)
+    const hash = createHash('sha256')
+    for await (const chunk of fs.createReadStream(path.join(vault, 'Files/deep/electron.zip'))) hash.update(chunk)
+    const digest = hash.digest('hex')
+    check('the archive matches Electron’s published SHA-256 and no temporary file is left', digest === SHA256 && temps(vault).length === 0, digest)
     console.log(`INFO main process memory ${before} MB before, ${peak} MB at most`)
     check('the file is not collected in memory', peak - before < 90, { before, peak })
 

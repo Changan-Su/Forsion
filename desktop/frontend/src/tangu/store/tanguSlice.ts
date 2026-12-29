@@ -1301,27 +1301,49 @@ function reconcileHistory(rows: UiMessage[], reply: HistoryReply, state: AppStat
 }
 
 // A missed turn_boundary can leave several persisted messages after the streaming bubble.
-// Only anchor at that bubble or a confirmed steer: the engine omits an empty first segment.
+// The engine can omit an empty first segment or replace its ID with a team speaker's.
 function recoveredTurn(
-  records: HistoryReply['messages'], cur: UiMessage, state: AppState, sid: string, otherRuns: Set<string>,
+  records: HistoryReply['messages'], cur: UiMessage, state: AppState, sid: string,
+  runId: string, active: Awaited<ReturnType<typeof listActiveRuns>>, allowEmptyReply: boolean,
 ): UiMessage[] | undefined {
+  const pending = new Set((state.steerPendingBySession[sid] || []).filter(p => !p.localOnly).map(p => p.id))
+  // A new run can start between the status poll and the history read. Prefer
+  // persisted IDs over adjacent rows, even when the status poll saw no other run.
+  const tagged = records.some(m => m.recovery_run_id !== undefined)
+  if (tagged) {
+    records = records.filter(m => m.recovery_run_id === runId || (m.role === 'user' && pending.has(m.id)))
+  }
   let start = records.findIndex(r => r.id === cur.id)
   if (start >= 0) {
     if (!['model', 'assistant'].includes(records[start].role)) return
   } else {
     if (cur.content || cur.toolEvents?.length || cur.displayFiles?.length || cur.work || cur.approvals?.length || cur.inquiries?.length) return
-    const pending = new Set((state.steerPendingBySession[sid] || []).filter(p => !p.localOnly).map(p => p.id))
-    start = records.findIndex(r => r.role === 'user' && pending.has(r.id))
+    const visible = new Set((state.messagesBySession[sid] || []).map(m => m.id))
+    start = records.findIndex(r => (r.role === 'user' && pending.has(r.id)) || (tagged && !visible.has(r.id)))
     if (start < 0) return
   }
-  // A different run may have started on another client. Its question and streaming
-  // reply must never inherit this run's terminal status.
-  let end = records.findIndex((r, i) => i > start && otherRuns.has(r.id))
-  if (end < 0) end = records.length
-  else while (end > start && records[end - 1].role === 'user') end--
-  const messages = records.slice(start, end)
+  let messages = records.slice(start)
+  if (!tagged) {
+    // Older engines omit membership. Stop at a known reply, or at the first
+    // unconfirmed question if another run has no visible anchor.
+    const others = active.filter(r => r.id !== runId)
+    const anchors = new Set(others.flatMap(r => r.assistant_message_id ? [r.assistant_message_id] : []))
+    // Active runs come first, then settled runs by most recent update. An
+    // older empty run cannot bound this turn, even if the current run stopped.
+    const position = active.findIndex(r => r.id === runId)
+    const unplaced = active.some((r, i) => r.id !== runId && (i < position || !r.status || r.status === 'running' || r.status === 'queued') &&
+      (!r.assistant_message_id || !records.some(m => m.id === r.assistant_message_id)))
+    const unknownQuestion = (r: HistoryReply['messages'][number]) => r.role === 'user' && !pending.has(r.id)
+    let end = messages.findIndex((r, i) => i > 0 && (anchors.has(r.id) || (unplaced && unknownQuestion(r))))
+    if (end > 0) {
+      while (end > 0 && unknownQuestion(messages[end - 1])) end--
+      messages = messages.slice(0, end)
+    }
+  }
   if (messages.some(r => !r.id || (typeof r.content !== 'string' && r.content !== null) || !['model', 'assistant', 'user'].includes(r.role))) return
   const rows = historyRows({ messages, failedRuns: [] }, state)
+  // Cancellation or quota exhaustion can save a steer without writing either reply.
+  if (allowEmptyReply && messages.every(r => r.role === 'user' && (tagged || pending.has(r.id)))) return [...rows, cur]
   if (!rows.some(m => m.role === 'assistant' && (m.content || m.toolEvents?.length || m.displayFiles?.length || m.refused))) return
   return rows
 }
@@ -2827,6 +2849,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     let sawGap = false, replayUntil = 0
     const recoverSnapshot = async (gap = false): Promise<void> => {
       if (gap) { sawGap = true; replayUntil = 0 }
+      const recovering = sawGap
       if (Date.now() < replayUntil) return
       if (get().runningBySession[sessionId] !== runId) return
       if (stoppedRuns.has(runId)) return // 停止请求的退出确认归 stop() 管,DB 终态不等于清理完毕。
@@ -2847,33 +2870,33 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       let noticeReason: InterruptReason | undefined
       try {
         if (recorded === 'done' || recorded === 'aborted') {
-          records = await api.listMessages(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
+          records = await api.listMessages(targetForSession(sessionId), sessionId, recovering ? 500 : undefined, undefined, recovering ? runId : undefined)
         } else {
-          const h = await api.listHistory(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
+          const h = await api.listHistory(targetForSession(sessionId), sessionId, recovering ? 500 : undefined, undefined, recovering ? { recoveryRun: runId } : undefined)
           records = h.messages
           failedError = h.failedRuns.find((f) => f.assistant_message_id === assistantRef.current)?.error || undefined
           noticeReason = interruptedNoticeAfter(h.messages, assistantRef.current)
         }
         if (!Array.isArray(records)) return
-        if (sawGap && records.length >= 500 && !records.some(r => r.id === cur.id)) {
-          const history = await api.listAllMessages(targetForSession(sessionId), sessionId, { timeoutMs: 15000 })
+        if (recovering && records.length >= 500 && !records.some(r => r.id === cur.id)) {
+          const history = await api.listAllMessages(targetForSession(sessionId), sessionId, { timeoutMs: 15000, recoveryRun: runId })
           if (!history.complete && !history.messages.some(r => r.id === cur.id)) return
           records = history.messages
         }
       } catch { return }
       if (ac.signal.aborted || stoppedRuns.has(runId) || get().runningBySession[sessionId] !== runId) return
       // Check after both reads: the watchdog can race a gap recovery, in either order.
-      if (assistantRef.current !== cur.id || Date.now() < replayUntil) return
+      if (assistantRef.current !== cur.id || Date.now() < replayUntil || recovering !== sawGap) return
       const rec = records.find(r => r.id === cur.id)
-      const otherRuns = new Set(active.flatMap(r => r.id !== runId && r.assistant_message_id ? [r.assistant_message_id] : []))
-      const snapshot = sawGap ? recoveredTurn(records, cur, get(), sessionId, otherRuns) : undefined
+      const snapshot = recovering ? recoveredTurn(records, cur, get(), sessionId, runId, active,
+        recorded === 'aborted' || recorded === 'failed' || recorded === 'interrupted') : undefined
       if (gap && !snapshot) return
       // Flush before replacing the text and anchored tools together. No command is replayed.
       events.flush()
       const outcome = recorded === 'done' || recorded === 'aborted' || recorded === 'interrupted' || recorded === 'failed' ? recorded
         : failedError ? 'failed' : noticeReason ? 'interrupted' : 'unknown'
       const settle = (m: UiMessage): UiMessage => {
-        const content = sawGap ? m.content : rec?.content || m.content
+        const content = recovering ? m.content : rec?.content || m.content
         if (outcome === 'interrupted') return { ...m, content, status: 'stopped', error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
         if (outcome === 'failed') return { ...m, content, status: 'error', error: failedError || get().tr('app.eventStreamInterrupted') }
         if (outcome === 'aborted') return { ...m, content, status: 'stopped' }
@@ -2896,8 +2919,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           }
           return restoreReply(m, local)
         })
-        const last = restored.map(m => m.role).lastIndexOf('assistant')
-        restored[last] = settle(restored[last])
+        // A trailing steer finalized the preceding answer. An unwritten
+        // next segment must not change that answer's completion status.
+        const last = restored.length - 1
+        if (restored[last]?.role === 'assistant') restored[last] = settle(restored[last])
         const ids = new Set(restored.map(m => m.id))
         const next = [...list.slice(0, index), ...restored, ...list.slice(index + 1).filter(m => !ids.has(m.id))]
         return {

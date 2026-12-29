@@ -52,7 +52,7 @@
 .cr--bar .cr-row[data-choice='muse'] { color: var(--text-muted); }
 .cr--bar .cr-row.is-primary { padding: 0 16px; background: var(--action-fill); color: var(--on-action); font-weight: 500; }
 .cr--bar .cr-row.is-primary:hover, .cr--bar.is-locked .cr-row.is-primary:hover { background: var(--action-fill-hover); }
-.cr--bar .cr-row:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.cr--bar .cr-row:focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: 2px; }
 /* 键位提示行 */
 .cr-keys {
   display: flex; align-items: center; gap: 12px; margin-top: 8px; min-width: 0; overflow: hidden; white-space: nowrap;

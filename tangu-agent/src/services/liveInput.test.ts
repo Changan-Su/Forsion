@@ -391,6 +391,26 @@ it('renews the model allowance only on reading a final and stops at 600', async 
   expect(modelCalls).toBe(600);
 });
 
+it('shares only delivered finals with the listening tool, in order and without drafts', async () => {
+  const live = new LiveInputRun(async () => {}, () => false, true);
+  live.heard('first');
+  const signal = new AbortController().signal;
+  const owner = bindLiveInput(live, 'owner', signal).liveInput;
+  const other = bindLiveInput(live, 'other', signal).liveInput;
+  const reader = owner.open();
+  live.partial('draft', 1, live.readerId!, 'one');
+  expect((await reader.next()).final).toBe(false);
+  await live.offer('second', async () => {}, () => {}, () => {});
+  await live.offer('third', async () => {}, () => {}, () => {});
+  expect(owner.said).toEqual(['first']);
+  expect((await reader.next()).text).toBe('second');
+  expect(owner.said).toEqual(['first', 'second']);
+  expect((await reader.next()).text).toBe('third');
+  expect(owner.said).toEqual(['first', 'second', 'third']);
+  expect(other.said).toEqual(['first']);
+  reader.close();
+});
+
 it('releases the reader and requeues in-flight writes in order on timeout', async () => {
   const run = new LiveInputRun(async () => {}, () => false);
   const stop = new AbortController();
@@ -546,7 +566,9 @@ it('35 publishes the optional voice flag and distinguishes background hints from
     // The first message only. The reader below hands over what comes later.
     expect(before).toHaveLength(1);
     await post('steer', { message: 'spoken', voice_call: true });
+    expect(ctx.liveInput!.said).toEqual(before);
     await reader.next();
+    expect(ctx.liveInput!.said).toEqual([...before!, 'spoken']);
     expect(ctx.liveInput!.voice).toBe(true);
     return 'ok';
   }, undefined, false, { ephemeralHint: 'background' });

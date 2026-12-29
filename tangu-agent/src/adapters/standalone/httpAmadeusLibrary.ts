@@ -345,12 +345,13 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
         return guard?.publish ? guard.publish(scope, write) : write();
       }, guard);
     },
+    // These addresses may change owners without changing the backing file's id.
+    // The HTTP delete route currently has no atomic library-ownership predicate.
+    removable: (path) => !(current.library.kind === 'legacy' || (current.library.kind === 'default' && path.includes('/'))),
     async remove(path, base, confirmed, guard) {
       await checkWriteScope();
       checkTicket(base);
-      // These addresses may change owners without changing the backing file's id.
-      // The HTTP delete route currently has no atomic library-ownership predicate.
-      if (current.library.kind === 'legacy' || (current.library.kind === 'default' && path.includes('/'))) {
+      if (!work.removable!(path)) {
         throw new Error('The server cannot confirm this deletion stays within the selected Amadeus library.');
       }
       await route(path, async (target, remotePath) => {

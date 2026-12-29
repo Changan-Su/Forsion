@@ -116,6 +116,8 @@ import { TABLE_CHART_NOTE, TABLE_QUERY_TOOL, tableChartShown } from '../contract
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
+import { enterAccountSandbox, sandboxAccess, sandboxWhere } from '../accountSandbox/gate.js';
+import { inWork, sandboxPlace, WORK_DIR } from '../accountSandbox/paths.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
 import { beginSessionRun, endSessionRun, snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
@@ -613,12 +615,16 @@ function startRunInAccount(runId: string): void {
   abortControllers.set(runId, ac);
   // 多账号模式:先拿准入名额(每账号 / 整个引擎同时几个任务,services/runAdmission.ts),拿到才开跑,并从这一刻起计这一轮的时长上限。
   // 名额在下面的 finally 里还 —— 那是这个任务唯一一定会跑到的出口。
+  let leaveSandbox: (() => void) | undefined;
   const admitted = isMultiAccount()
     ? admitRun(runId, requireAccountId('admitRun'), ac.signal, bindAccount((why: WaitingFor) => {
         void publish(runId, 'status', { state: 'queued', waitingFor: why }).catch(() => {});
-      })).then(() => {
+      })).then(async () => {
+        // Settled once for the whole task: whether the account's files and commands are in its own sandbox (accountSandbox/gate.ts).
+        leaveSandbox = await enterAccountSandbox();
         // 这一轮的时长从拿到名额起算,停下来等人回答的那几段不算(services/runAdmission.ts 的 waitingOnUser)
-        startRunClock(runId, minutesMs(multiAccountLimits().runMinutes), () => abortRun(runId, { reason: 'time_limit' }));
+        const limits = multiAccountLimits();
+        startRunClock(runId, minutesMs(sandboxAccess() ? limits.sandboxRunMinutes : limits.runMinutes), () => abortRun(runId, { reason: 'time_limit' }));
       })
     : Promise.resolve();
   const task = admitted.then(() => withTaskProjectQueue(runId, ac.signal, async () => {
@@ -672,6 +678,7 @@ function startRunInAccount(runId: string): void {
   // P1-K2:活动登记与中止原因同样在所有收尾路径清掉(dispatchRun 登记,这里是唯一一定会跑到的出口)。
   }).finally(() => {
     releaseRun(runId); // 多账号模式的准入名额与时长计时(没拿过 = no-op)
+    leaveSandbox?.(); // saves what changed; nobody waits for it
     disposeRunScratch(runId); // 多账号模式:这一轮插件脚本的临时目录(没有 = no-op)
     runTasks.delete(runId);
     amadeusWorkLifecycle()?.turnScopeEnded(runId);
@@ -781,6 +788,10 @@ export function approvalModeSessionId(p: { fromClient: boolean; sessionId: strin
 /** 多账号模式的工作目录:给了就必须在账号文件夹里(否则整轮拒);没给就用 <accountHome>/workspace。单人模式原样返回。 */
 function multiAccountCwd(cwd: string | undefined): string | undefined {
   if (!isMultiAccount()) return cwd;
+  // The files are in the account's own sandbox: every folder of it that a conversation can work in is below the work folder.
+  const usual = cwd || accountWorkspaceDir(requireAccountId('run cwd')), place = sandboxPlace(usual);
+  if (place && !sandboxAccess()) return usual; // nobody can say where the files are: only a name, nothing looks at it
+  if (place) return 'box' in place && inWork(place.box) ? place.box : WORK_DIR;
   if (cwd) {
     const bad = accountCwdDenied(cwd);
     if (bad) throw new Error(bad);
@@ -1305,6 +1316,11 @@ function persistCancelRequest(runId: string, kind: string): void {
 export function abortRun(runId: string, opts?: { reason?: string; byUser?: boolean }): void {
   if (foreignRun(runId)) return; // 多账号模式:别的账号的 run 当不存在
   return inRunAccount(runId, () => abortRunInAccount(runId, opts));
+}
+
+/** Stops everything of one account in this process, running or waiting (its sandbox time is over). */
+export function abortAccountRuns(account: string, reason: string): void {
+  for (const [runId, owner] of [...runAccount]) if (owner === account && runSession.has(runId)) runWithAccount(account, () => abortRun(runId, { reason }));
 }
 
 function abortRunInAccount(runId: string, opts?: { reason?: string; byUser?: boolean }): void {
@@ -2497,7 +2513,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       cwd = realpathSync.native(dir);
     } catch { throw new Error('Cannot prepare a working folder for this mode.'); }
   }
-  setRunCwd(cwd); // 项目级技能 <cwd>/.forsion/skills 扫描据此(host 才有 cwd)
+  setRunCwd(sandboxPlace(cwd ?? '') ? undefined : cwd); // 项目级技能 <cwd>/.forsion/skills 扫描据此(host 才有 cwd)
   // 手聊 Muse(私聊,或普通会话里切到 Muse;周期 run 不算):系统提示里要补一段聊天口径,见下面 2'')。
   // 它的 Space 目录不用另加可写根 —— fsPolicy.writableRoots 本来就把 agents/<自己>/ 整个算进去。
   const museChat = activeAgentSlug === MUSE_AGENT_SLUG && input.background !== 'muse' && !agentConfig.automationOrigin && !isTeamMember && !agentConfig.delegatedFrom;
@@ -2520,9 +2536,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           .slice(0, 8)
       : [];
   // 多账号模式:额外工作文件夹也必须在账号文件夹里(会话存值 / 派生配置里抄来的也算),有一个在外面整轮拒。
-  if (isMultiAccount()) for (const r of extraRoots) { const bad = accountCwdDenied(r); if (bad) throw new Error(bad); }
+  if (isMultiAccount()) for (const r of extraRoots) {
+    if (sandboxPlace(r)) continue; // only a hint there; the tools place every path themselves
+    const bad = accountCwdDenied(r); if (bad) throw new Error(bad);
+  }
   const requestedApprovalMode: ApprovalMode =
-    normalizeApprovalMode(agentConfig.approvalMode, `run ${runId}`) || (execMode === 'host' ? 'auto-edit' : 'full-auto');
+    normalizeApprovalMode(agentConfig.approvalMode, `run ${runId}`) || (execMode === 'host' && !sandboxAccess() ? 'auto-edit' : 'full-auto'); // in the account's own sandbox a command can only reach what is in there
   // C3:远程污点 run 的快照档先钳一次(Agent 定义激活填进来的也在内);每次调用现读的会话存档由审批闸再钳。
   const approvalMode: ApprovalMode = remoteCap ? clampApprovalMode(requestedApprovalMode, remoteCap) : requestedApprovalMode;
   // 会话档现读只在本机引擎形态(hostExec;含本机的沙箱会话 —— 它们的 MCP 工具也过闸):云端形态的状态层是 HTTP,
@@ -3383,7 +3402,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
     const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !farWork && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
       (!!cwd || amadeusVault?.kind !== 'online');
-    const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
+    const projectDocInfo = hasHostWorkspace && !sandboxPlace(cwd ?? '') ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
     ctxMark('project');
     // 5) 你的专属文件夹(仅 host:agent 有文件读写工具、能访问绝对路径;云端 sandbox 文件夹不可达 → 不注入)。
@@ -3509,7 +3528,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 私聊里 @ 了的项目:派遣工具只在「本会话是 Agent 私聊 + 本轮确有项目提及」时可见,且只能派往这些 realpath(creview 09-16 P0:
       // 否则任何 host 会话都能把 / 或家目录升级成新会话工作区)。
       const dispatchTargets: string[] = typeof agentConfig.soloAgentSlug === 'string' && Array.isArray(agentConfig.mentionedProjects)
-        ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
+        ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' && !sandboxPlace(p.path) ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
         : [];
       // 会话属于一个本机项目 → remember 露出「项目级」(定义多一段说明和一个参数);别的会话拿到的是精简定义。
       const projectRef = profile.capabilities.hostExec && !standIn ? await resolveProjectMemory(userId, sessionId) : null;
@@ -3954,7 +3973,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const rcTodos = await loadSessionTodos(sessionId).catch(() => [] as TodoItem[]);
       const rc = formatRuntimeContext([
         renderTodoState(rcTodos),
-        execMode === 'host' && ps.hostWorkspace ? await collectGitState(cwd, { cwd, execMode, hostSandbox: runHostSandbox, signal: ac.signal, remote, runId }) : null,
+        // Not for files in an account's own sandbox: the folder is not on this machine.
+        execMode === 'host' && ps.hostWorkspace && sandboxWhere().kind === 'local' ? await collectGitState(cwd, { cwd, execMode, hostSandbox: runHostSandbox, signal: ac.signal, remote, runId }) : null,
       ]);
       if (rc) {
         appendToLastUserMessage(rc);
@@ -4624,7 +4644,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
         browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
-        widgetPlace: placeOf(toolCtx),
+        widgetPlace: placeOf(toolCtx), uiLocale,
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
@@ -4698,7 +4718,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;
-      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
+      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && !sandboxAccess() && isKnownSafeBash(command, cwd)
         ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
       let frame: Capture | undefined;
       const eligible = () => !ptc && tracker.active && !request.signal?.aborted && !ac.signal.aborted && request.turn === activeUserTurn();

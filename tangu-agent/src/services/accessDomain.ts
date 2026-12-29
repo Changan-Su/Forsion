@@ -23,6 +23,7 @@ import type { NormalAgentDef } from '../agents/agentRegistry.js';
 import { isGitName, workspaceToolAllowed, WORKSPACE_TOOLS } from '../workspace/runs.js';
 import { workspaceCopiesDir } from '../sandbox/workspaceSandbox.js';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { sandboxPlace } from '../accountSandbox/paths.js';
 
 export type { StandInDomain };
 
@@ -232,9 +233,21 @@ export function currentAccountRoot(): string {
 
 const packageAgentSkillsRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'agent-skills');
 
+/** The account's files are in its own sandbox, or it is not known whether they are: the folders they came from are out of date
+ *  and must not be used. Judged before anything looks at the disk; the second form catches links and other spellings. */
+function movedToSandbox(abs: string): string | null {
+  const place = sandboxPlace(abs);
+  if (!place) return null;
+  const moved = 'Access denied: the files of this account are not on this machine.';
+  if ('box' in place) return moved;
+  return segmentsUnder(abs, currentAccountRoot()).some((s) => s[0] === 'workspace' || s[0] === 'uploads') ? moved : null;
+}
+
 /** 账号读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function accountReadDenied(abs: string): string | null {
   if (!isMultiAccount()) return null;
+  const elsewhere = movedToSandbox(abs);
+  if (elsewhere) return elsewhere;
   const root = currentAccountRoot();
   if (accountClockFile(abs, root)) return 'Access denied: use the automation editor to access account rules.';
   if (insidePlain(abs, root)) return null;
@@ -264,7 +277,9 @@ function accountClockFile(abs: string, root: string): boolean {
     (s[2] === 'triggers.json' || s[2]?.startsWith('.triggers.json.tmp-')));
 }
 export function accountWriteDenied(abs: string): string | null {
-  if (!isMultiAccount()) return null;
+  return isMultiAccount() ? movedToSandbox(abs) ?? outsideAccount(abs) : null;
+}
+function outsideAccount(abs: string): string | null {
   const root = currentAccountRoot();
   const segs = segmentsUnder(abs, root);
   if (accountClockFile(abs, root)) return 'Access denied: account rules require user approval.';
@@ -272,6 +287,7 @@ export function accountWriteDenied(abs: string): string | null {
   if (segs.some((s) => s[0] === '.scratch')) return 'Access denied: that folder holds temporary files of plugin scripts and cannot be written.';
   // 账号自己的库文件(services/accountStorage.ts 不把 -wal / -shm / -journal 算进磁盘上限):文件工具不许碰
   if (segs.some((s) => s.length === 1 && ACCOUNT_DB_FILES.has(s[0]))) return 'Access denied: that is the account database and cannot be written with file tools.';
+  if (segs.some((s) => s.length === 1 && s[0].startsWith('account-sandbox.json'))) return 'Access denied: the engine keeps its record of the cloud computer there.';
   if (insidePlain(abs, root)) return null;
   return `Access denied: you can only write inside your account folder (${root}); ${abs} is outside it.`;
 }
@@ -280,5 +296,5 @@ export function accountWriteDenied(abs: string): string | null {
 export function accountCwdDenied(dir: unknown): string | null {
   if (!isMultiAccount() || dir == null || dir === '') return null;
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'Working directories must be absolute paths inside your account folder.';
-  return accountWriteDenied(dir);
+  return outsideAccount(dir);
 }

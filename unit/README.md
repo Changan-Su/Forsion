@@ -41,7 +41,7 @@ Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确�
 设备凭据只有 Unit 主进程读（每次换票前按路径重读，托管方轮换时整份替换文件），不进引擎环境；引擎另收 `TANGU_CLOUD_URL` 和 `TANGU_SCRIPT_ISOLATION=required`（插件脚本换非特权用户跑，读不到这份凭据）。不配就不换票、不开脚本隔离。
 脚本用户要一路穿过数据目录走到自己的账号文件夹：Unit 自己建的 `plugins/` 和 `plugins/<引擎>/` 会给其他人「穿过」（o+x，不能列出），这两层里其余的东西对其他人一律关掉；引擎把自己的根和 `accounts/` 收成只能穿过，根里其余的（`session-owners.db*`、`.env`…）只给引擎自己。数据目录和它的上级归部署方，哪一层别人穿不过，Unit 启动时会点名报出来（不开就跑不了脚本）；部署方给数据目录开了穿过，直接放在里面的文件就能按名字够到，所以数据目录里的文件自己要关好，设备凭据也不能放在 `plugins/` 下（Unit 会拒绝启动）。
 
-配了设备凭据的还可以加 `"accountSandbox": {}`：账号服务那边选中的账号各有一台自己的远程沙箱。现在只有打开、存回、恢复和关闭（`GET /agent/account-sandbox`、`POST /agent/account-sandbox/open`）；命令和文件工具还没有接进去，仍用本机的账号文件夹。引擎通过一个只听本机的中转去要（`TANGU_ACCOUNT_SANDBOX_URL` / `TANGU_ACCOUNT_SANDBOX_TOKEN`，引擎读完就从环境里删掉），
+配了设备凭据的还可以加 `"accountSandbox": {}`：账号服务那边选中的账号各有一台自己的远程沙箱。这些账号的 `workspace` 和 `uploads` 搬到沙箱的 `/work`，命令、文件工具和文件面板都在那里；本机这两个文件夹只在第一次打开时拷进去，之后不再读写，看文件、做备份别认它们。Agent、技能、记忆和对话仍在本机的账号文件夹。状态看 `GET /agent/account-sandbox`，提前打开用 `POST /agent/account-sandbox/open`。引擎通过一个只听本机的中转去要（`TANGU_ACCOUNT_SANDBOX_URL` / `TANGU_ACCOUNT_SANDBOX_TOKEN`，引擎读完就从环境里删掉），
 Unit 加上设备凭据和「24 小时内本人登录过」的证明；文件由沙箱和文件存储直传。不配，或者账号没被选中，一切照旧。
 
 配了设备凭据的还可以再加 `"backup": {}`（可调 `intervalMinutes` 缺省 15、`idleMinutes` 缺省 2、`coldAfterDays` 缺省 90），按账号备份到账号服务的备份接口：
@@ -78,8 +78,10 @@ and `accounts/` pass-through only and everything else in its root (`session-owne
 parents belong to the deployment; the Unit names any of them others cannot pass. Once others can pass the data folder, files directly
 in it can be reached by name, so keep them closed; the device credential must not sit under `plugins/` (the Unit refuses to start).
 `visitorEngine.accountSandbox: {}` (requires the device credential) gives accounts chosen on the account server a remote sandbox of their own.
-So far it can be opened, saved, restored and closed (`GET /agent/account-sandbox`, `POST /agent/account-sandbox/open`); commands and file tools do
-not use it yet and stay with the account's folder on this machine. The engine asks for it through a relay that listens on this machine only (`TANGU_ACCOUNT_SANDBOX_URL` and
+The `workspace` and `uploads` of such an account move to `/work` in the sandbox: commands, file tools and the file panel work there. The two
+folders on this machine are copied in when the sandbox is first opened and are out of date from then on, so do not inspect or back them up as the
+account's files. Agents, skills, memory and conversations stay in the account's folder here. `GET /agent/account-sandbox` tells the state, `POST
+/agent/account-sandbox/open` opens it ahead of use. The engine asks for it through a relay that listens on this machine only (`TANGU_ACCOUNT_SANDBOX_URL` and
 `TANGU_ACCOUNT_SANDBOX_TOKEN`); the Unit adds the device credential, and a proof that the visitor signed in here within the last 24 hours. Files
 travel between the sandbox and the file storage directly. Without the setting, and for every other account, nothing changes.
 With the device credential, `visitorEngine.backup` (`{}` or `{ intervalMinutes: 15, idleMinutes: 2, coldAfterDays: 90 }`) backs every visitor's
