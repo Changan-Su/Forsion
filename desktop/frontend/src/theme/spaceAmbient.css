@@ -1,9 +1,9 @@
 /* Content tint defaults on. Only the empty chrome layer animates on desktop.
  * Keep the sampled inputs stable between samples so descendants never inherit
  * a changing colour on every frame. :where keeps the gate specificity neutral. */
-@property --space-ambient-top { syntax: '<color>'; inherits: true; initial-value: transparent; }
-@property --space-ambient-middle { syntax: '<color>'; inherits: true; initial-value: transparent; }
-@property --space-ambient-bottom { syntax: '<color>'; inherits: true; initial-value: transparent; }
+@property --space-ambient-top { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --space-ambient-middle { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --space-ambient-bottom { syntax: '<color>'; inherits: false; initial-value: transparent; }
 @property --space-ambient-tint-top { syntax: '<color>'; inherits: false; initial-value: transparent; }
 @property --space-ambient-tint-middle { syntax: '<color>'; inherits: false; initial-value: transparent; }
 @property --space-ambient-tint-bottom { syntax: '<color>'; inherits: false; initial-value: transparent; }
@@ -20,6 +20,9 @@
 :root.dark[data-theme='genesis-2'] { --space-ambient-lightness: 27%; }
 [data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
 [data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell::before {
+  --space-ambient-top: inherit;
+  --space-ambient-middle: inherit;
+  --space-ambient-bottom: inherit;
   --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-middle: oklch(from var(--space-ambient-middle) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-bottom: oklch(from var(--space-ambient-bottom) var(--space-ambient-lightness) min(c, 0.12) h);
@@ -53,6 +56,9 @@
 .space-appearance-color { width: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .space-appearance-color select { flex: 1; min-width: 0; }
 .space-appearance-color input[type='color'] { width: 32px; min-width: 32px; padding: 2px; }
+
+/* Only the top sample travels from the single-column shell to its two capsules. */
+.mb-shell:not(.mini-shell) :is(.mb-body, .mb-main, .mb-topbar, .mb-cap) { --space-ambient-top: inherit; }
 
 /* The single-column host has floating capsules instead of a surrounding frame.
    An empty capsule (ghost placeholder only) stays unpainted: singleColumn.css clears it with a

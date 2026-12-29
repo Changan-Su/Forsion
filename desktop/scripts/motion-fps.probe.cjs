@@ -4,6 +4,7 @@
  * 上屏帧(PipelineReporter,整帧 / 主线程没赶上 / 全丢)+ 主线程去向(脚本 / 样式 / 布局 / 绘制)。
  *
  * 用法:npm run build && node scripts/motion-fps.probe.cjs [--reps=4] [--zoom=1.1] [--only=ribbon,mode,model,activity] [--msgs=80]
+ *       [--reverse] 在进场动画过程中收回。--zoom 使用应用缩放。
  *       [--variants=warm,base,pre903,…]  同一进程里轮流注入样式、交错着量,负载噪声各变量均摊(本机负载高时帧率读数很吵)
  *       FPS_BRIEF=1 只打「层数 / 重绘次数 / 重绘面积」—— 不受负载影响,先看它;FPS_GPU=1 再加光栅 / GPU 线程耗时(吵,trace 大,轮数别多)
  *       FPS_DELTAS=1 打每次的 rAF 帧间隔与长动画帧;FPS_TOP=1 打主线程自耗时前几名。
@@ -11,6 +12,7 @@
  * 2026-11-27 首次用它定位:#903 让每个 Ribbon 名字各自过渡 filter(+ mask)且跟着条宽伸缩 → 开合时层数 52→85、重绘 ~250→~750 次,
  *       一半的帧掉成 16ms;改成名字定宽 + 淡入读 .rb 上的登记属性后回到 #903 之前的水平。 */
 const fs = require('fs')
+const sample = require('./lib/fps-sample.cjs')
 const os = require('os')
 const U = require('./lib/uiux-electron.cjs')
 const { sleep } = U
@@ -45,16 +47,55 @@ const CSS = {
 }
 const pad = (v, n) => String(v).padStart(n)
 
+// Listen before pressing the trigger. Check the same opening animation at the actual input,
+// since a second locator click can wait until a growing Ribbon has already stopped moving.
+async function reverse(win, key, button, panel, open, close) {
+  const ribbon = key === 'ribbon'
+  const watch = win.waitForFunction(({ panel, button, ribbon }) => {
+    const el = document.querySelector(panel)
+    if (!el?.checkVisibility()) return false
+    const moving = a => {
+      const t = a.effect?.getComputedTiming()
+      return a.playState === 'running' && Number.isFinite(t?.endTime) && t.progress > 0 && t.progress < 1
+    }
+    const opening = el.getAnimations({ subtree: !ribbon }).filter(a =>
+      (!ribbon || a.transitionProperty === 'width') && moving(a))
+    if (!opening.length) return false
+    window.__reversed = null
+    window.addEventListener(ribbon ? 'click' : 'keydown', event => {
+      const correct = ribbon ? event.target.closest(button) : event.key === 'Escape'
+      if (correct && event.isTrusted) window.__reversed = el.matches(panel) && opening.some(moving)
+    }, { capture: true, once: true })
+    return true
+  }, { panel, button, ribbon }, { timeout: 2500 }).then(() => true, e => {
+    if (e.name === 'TimeoutError') return false
+    throw e
+  })
+  const [started] = await Promise.all([watch, open()])
+  if (!started) { await close(); return false }
+  if (ribbon) { await win.mouse.down(); await win.mouse.up() }
+  else await close()
+  const hit = await win.evaluate(() => window.__reversed)
+  if (hit == null) throw Error(key + ' reverse input missed its target')
+  return hit
+}
+
 async function main() {
-  const { app, win, close } = await U.launch({ tag: 'motionfps', messages: MSGS ? MESSAGES : undefined })
+  if (!Number.isInteger(REPS) || REPS < 1) throw Error('Invalid reps')
+  const { app, win, close } = await U.launch({ tag: 'motionfps', isolateWorkspace: true, messages: MSGS ? MESSAGES : undefined })
   const lines = []
   const say = (l) => { lines.push(l); console.log(l) }
   try {
     await U.boot(app, win, { space: 'tangu', width: 1440, height: 900 })
-    if (ZOOM !== 1) { await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), ZOOM); await sleep(800) }
-    const info = await app.evaluate(({ screen }) => ({ electron: process.versions.electron, chrome: process.versions.chrome, hz: screen.getPrimaryDisplay().displayFrequency }))
+    if (ZOOM !== 1) {
+      await win.evaluate(z => localStorage.setItem('forsion_ui_zoom', String(z)), ZOOM)
+      await win.reload({ waitUntil: 'domcontentloaded' })
+      await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+      await sleep(2000)
+    }
+    const info = await sample.display(app, win)
     say(`Electron ${info.electron} / Chromium ${info.chrome} | 主屏 ${Math.round(info.hz)}Hz | zoom ${ZOOM} | 负载 ${os.loadavg()[0].toFixed(1)} / ${os.cpus().length} 核`)
-    if (MSGS) { await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session one' }).first().click({ timeout: 10_000 }).catch((e) => say(`⚠️ 没点开会话: ${String(e).slice(0, 80)}`)); await sleep(2500) }
+    if (MSGS) await sample.openSession(win, ZOOM, MSGS)
     // nodrift:菜单内容收起时不挪不缩(去掉 animate 关键帧里的 translate / scale),只留透明度
     await win.evaluate(() => {
       const orig = Element.prototype.animate
@@ -90,36 +131,55 @@ async function main() {
     const results = []
     let seq = 0
     let cur = 'base'
-    const phase = async (name0, action, ms) => {
+    const phase = async (name0, action, ms, settled) => {
       const name = VARIANTS.length > 1 ? `${cur}·${name0}` : name0
       const id = `p${seq++}`
       paints = []; maxLayers = layerNow
-      const t0 = await win.evaluate((id) => { performance.mark(`fps|${id}|s`); return performance.now() }, id)
-      await action()
+      const t0 = await sample.start(win, id)
+      const valid = await action()
       await sleep(ms)
-      const r = await win.evaluate(([a, id]) => { performance.mark(`fps|${id}|e`); return { t: window.__fps.t.filter((x) => x >= a), loaf: window.__fps.loaf.filter((x) => x.s >= a) } }, [t0, id])
-      results.push({ paintN: paints.length, paintArea: paints.reduce((a, b) => a + b, 0), maxLayers, name, id, raf: rafStats(r.t), loaf: r.loaf, t0, deltas: r.t.slice(1).map((x, i) => Math.round(x - r.t[i])) })
+      if (settled) await settled()
+      const r = await sample.finish(win, id, t0, name)
+      if (valid === false) return false
+      results.push({ kind: results.some(r => r.name === name) ? 'hot' : 'cold', paintN: paints.length, paintArea: paints.reduce((a, b) => a + b, 0), maxLayers, name, id, raf: rafStats(r.t), loaf: r.loaf, t0, deltas: r.t.slice(1).map((x, i) => Math.round(x - r.t[i])) })
+      return true
     }
-    const click = (sel) => async () => { await win.locator(sel).first().click({ noWaitAfter: true }) }
+    const controls = {
+      ribbon: ['Ribbon', '.rb .rb-toggle', '.rb.rb-expanded'],
+      mode: ['模式胶囊', '.t2c-pill.mode-pill-btn', '.composer-menu--mode'],
+      model: ['模型胶囊', '.composer-chip.model-pill-btn', '.composer-menu--model'],
+      activity: ['动态', '.rb-btn[data-activity]', '.act-pop'],
+    }
+    for (const name of ONLY) if (!Object.hasOwn(controls, name)) throw Error('Unknown control')
     await phase('静止', async () => {}, 800)
     for (let i = 0; i < REPS; i++) for (const v of VARIANTS) {
       cur = v; await setVariant(v); await sleep(150)
-      if (ONLY.includes('ribbon')) {
-        await phase('Ribbon 展开', click('.rb .rb-toggle'), 500)
-        await phase('Ribbon 收起', click('.rb .rb-toggle'), 500)
-      }
-      if (ONLY.includes('mode')) {
-        await phase('模式胶囊 开', click('.t2c-pill.mode-pill-btn'), 650)
-        await phase('模式胶囊 合', () => win.keyboard.press('Escape'), 500)
-      }
-      if (ONLY.includes('activity')) {
-        // 12-19 用户报动态弹窗开 / 合「卡卡的」:左栏铃铛 → .act-pop(OverlayAt 进场 + 退场替身)
-        await phase('动态 开', click('.rb-btn[data-activity]'), 650)
-        await phase('动态 合', () => win.keyboard.press('Escape'), 500)
-      }
-      if (ONLY.includes('model')) {
-        await phase('模型胶囊 开', click('.composer-chip.model-pill-btn'), 650)
-        await phase('模型胶囊 合', () => win.keyboard.press('Escape'), 500)
+      for (const key of ONLY) {
+        const [label, button, panel] = controls[key]
+        const trigger = win.locator(button).first()
+        const visible = win.locator(panel + ':visible').first()
+        const settled = open => async () => {
+          await visible.waitFor({ state: open ? 'visible' : 'hidden', timeout: 4000 })
+          if (['model', 'mode'].includes(key) && await trigger.getAttribute('aria-expanded') !== String(open)) {
+            throw Error(label + ' trigger did not change state')
+          }
+        }
+        const open = () => trigger.click({ timeout: 8000 })
+        const close = key === 'ribbon' ? open : () => win.keyboard.press('Escape')
+        if (await visible.isVisible()) throw Error(label + ' was already open')
+        const narrow = key === 'ribbon' && await win.locator('.rb').first().boundingBox()
+        await phase(label + ' 开', open, 650, settled(true))
+        if (narrow && (await visible.boundingBox()).width <= narrow.width + 10) throw Error('Ribbon width unchanged')
+        await phase(label + ' 合', close, 500, settled(false))
+        if (process.argv.includes('--reverse')) {
+          const turn = () => reverse(win, key, button, panel, open, close)
+          // A busy renderer can finish opening before the input arrives. Report and exclude that attempt.
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            if (await phase(label + ' 反向', turn, 650, settled(false))) break
+            say('MISSED ' + key + ' reverse ' + attempt)
+            if (attempt === 3) throw Error(label + ' missed the opening animation')
+          }
+        }
       }
       await win.mouse.move(700, 300)
       await sleep(200)
@@ -147,6 +207,7 @@ async function main() {
         Object.assign(r, { raster: raster / 1000, gpu: gpu / 1000, viz: viz / 1000 })
       }
     }
+    sample.validate(results, tr)
     const vsync = 1000 / (info.hz || 60)
     say(`\n列:应出帧 → 整帧上屏(全丢率) | 主线程没赶上 | 活跃段 fps | 最长停顿 | rAF 最慢帧 || 主线程(ms) 脚本/样式/布局/绘制/GC | 布局次数(单次最大) | 样式重算 × 平均元素 | 最长任务`)
     for (const name of [...new Set(results.map((r) => r.name))]) {

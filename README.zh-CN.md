@@ -251,6 +251,7 @@ npm run dev
 | `desktop/` | `npm run dev` | 启动桌面开发环境。 |
 | `desktop/` | `npm run typecheck` | 检查桌面端类型。 |
 | `desktop/` | `npm test` | 运行桌面端单元测试。 |
+| `desktop/` | `node scripts/local-session-switch.probe.cjs --reps=3` | 先分别构建 `tangu-agent/` 和 `desktop/`。用合成会话对比两个窗口的本地读取和模拟回放。可在 Windows session and frame timing 工作流中对比 main 上的两次提交。 |
 | `desktop/` | `npm run bench:vault` | 用临时库测量建索引、连续 16 篇笔记的反链查询和 250 个附件的同步预览。首次耗时（`firstMs`）与预热后的中位数分列。用 `NOTES` 和 `ROUNDS` 调整笔记数与轮次。 |
 | `desktop/` | `npm run build` | 构建 Electron 主进程、preload 与渲染层。 |
 | `desktop/` | `npm run dist` | 为当前平台生成安装包。 |

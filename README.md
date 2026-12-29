@@ -251,6 +251,7 @@ Common commands:
 | `desktop/` | `npm run dev` | Start the desktop dev environment. |
 | `desktop/` | `npm run typecheck` | Check desktop types. |
 | `desktop/` | `npm test` | Run desktop unit tests. |
+| `desktop/` | `node scripts/local-session-switch.probe.cjs --reps=3` | Build `tangu-agent/` and `desktop/` first. Compare synthetic local history with replay in both windows. The Windows session and frame timing workflow can compare two commits on main. |
 | `desktop/` | `npm run bench:vault` | Measure indexing, backlinks across 16 notes and a 250-attachment sync preview in temporary vaults. Compare the first call (`firstMs`) separately from warmed medians. Set `NOTES` and `ROUNDS` to vary the note count and sample count. |
 | `desktop/` | `npm run build` | Build the Electron main process, preload and renderer. |
 | `desktop/` | `npm run dist` | Produce an installer for the current platform. |
