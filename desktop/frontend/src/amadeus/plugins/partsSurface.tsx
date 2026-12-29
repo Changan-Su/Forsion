@@ -16,7 +16,7 @@ import { WebCard, type WebCardAction } from '../../components/WebCard'
 import { pluginText } from './pluginText'
 import { vocabIcon } from './pluginIcon'
 import { overlayLayer, type PluginMenuEntry } from './contextMenuSurface'
-import { markPluginSurface } from './pluginSurfaces'
+import { markPluginSurface, partsInside } from './pluginSurfaces'
 import type { PluginConfirmOptions, PluginControlOption, PluginDialogAction, PluginDialogOptions, PluginEmptyState, PluginPopoverOptions, PluginToolbarControl, PluginWebCard, PluginWebCardAction } from './types'
 import './pluginParts.css'
 
@@ -94,7 +94,9 @@ export function openPluginDialog(opts: PluginDialogOptions, guard: Guard, onClos
     open = false
     unsub()
     stopViewport?.()
+    const disposeParts = partsInside(dlg)
     runCleanup(cleanup)
+    disposeParts()
     if (dlg.open) dlg.close()
     dlg.remove()
     onClosed()
@@ -357,7 +359,9 @@ export function openPluginPopover(anchor: HTMLElement, opts: PluginPopoverOption
     document.removeEventListener('pointerdown', onDown, true)
     document.removeEventListener('keydown', onKey, true)
     window.removeEventListener('blur', onBlur)
+    const disposeParts = partsInside(el)
     runCleanup(cleanup)
+    disposeParts()
     removeOverlayWithExit(el)
     onClosed()
   }

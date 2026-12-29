@@ -2299,6 +2299,49 @@ To see tips again while developing, run "Reset tips" from the command palette or
 
 How this differs from the requirement gate (manifest `onboarding.requires`): a gate means the plugin can't work until something is done; a tip means it works and here is a trick. Older hosts ignore `guide` and show nothing; always call `ctx.guide` with `?.`.
 
+## Chat parts (2026-12-28+)
+
+When your plugin shows a conversation, use the pieces the host's own chats are made of: the message list, conversation rows, the contact bar, the hero at the start, and the card behind an avatar. You pass data and callbacks; the host draws them and redraws on a language or theme change; for a new picture, `update` with its address. They work for people, groups, bots and comment threads.
+
+```js
+const T = (zh, en) => ({ zh, en })
+const openCard = (person, anchor, from, mine) => ctx.ui.openProfileCard?.(anchor, {
+  name: person.name, avatar: person.avatarUrl, subtitle: person.title, from, side: mine ? 'left' : 'right',
+  rows: [{ id: 'city', label: T('城市', 'City'), value: person.city }],
+  actions: [{ id: 'chat', icon: 'message-circle', label: T('私聊', 'Message'), run: () => openChat(person.id) }],
+})
+
+const list = ctx.ui.mountMessageList?.(listEl, {          // listEl: flex: 1; min-height: 0
+  items: messages.map((m) => ({
+    id: m.id, side: m.mine ? 'right' : 'left', at: m.at,
+    author: { id: m.from.id, name: m.from.name, avatar: m.from.avatarUrl },
+    text: m.text, foot: m.read ? T('已读', 'Read') : undefined,
+    actions: [{ id: 'reply', icon: 'reply', label: T('回复', 'Reply') }],
+  })),
+  names: isGroup,
+  onProfile: (m, anchor, from) => openCard(person(m.author.id), anchor, from, m.side === 'right'),
+  onAction: (m, id) => { if (id === 'reply') reply(m.id) },
+  onReady: () => { list.scroller.scrollTop = list.scroller.scrollHeight },
+})
+list?.patchItem(lastId, { foot: T('已读', 'Read') })      // redraws that message only
+
+const bar = ctx.ui.mountContactBar?.(barEl, { name: 'Launch', icon: 'hash', status: { label: T('5 人', '5 people') },
+  action: { icon: 'users', label: T('成员', 'Members'), run: toggleMembers } })
+const rows = ctx.ui.mountConversationList?.(sideEl, { items: chats, selected: currentId, onOpen: open })
+rows?.update({ selected: nextId })
+return () => { for (const part of [list, bar, rows]) part?.dispose() }   // the view's cleanup
+```
+
+- Feature-detect each method on its own; older hosts, and hosts without the chat interface, lack them. A wrong shape throws `TypeError` at the call. Every handle has `update(patch)` and `dispose()`; once `dispose()` returns, your elements are out and the handle and any button you kept do nothing. The host disposes for you when the view, dialog, popover or float around the part closes, when something else is mounted on the same element, and when the plugin is disabled.
+- **Avatar addresses**: only `blob:`, `data:image/` (png, jpeg, gif, webp, avif, bmp) and `https:` are drawn; anything else counts as no picture, so the icon or the first letter shows. An `https:` picture is fetched by the viewer's own computer, so the image host learns their network address; if that matters, download it first and pass a `blob:`.
+- Text is a `PluginText` and is always drawn as text, never parsed as HTML. Icons are names from the icon vocabulary (`hash`, `users`, `at-sign`, `square-user`, `reply`, `ellipsis` and so on).
+- **Message list.** Items are messages, `{ id, kind: 'note', text }` (a centred grey line) or `{ id, kind: 'block', content }` (a row of your own). The host works out the time lines (a gap of 5 minutes, the day on the first one) and the grouping (same `author.id`, nothing in between). `text` is plain text; `before`, `content` and `below` take your own elements, which the host only moves in and takes out; one element has one place. Actions are drawn only when you pass `onAction`: beside the bubble on hover, and always visible under the attachment and the small text on touch screens.
+- **Several bubbles, one message.** When someone writes a few short paragraphs, pass `bubbles: [{ text }, { content: el }]` instead of `text` / `content`, one entry per bubble. `ctx.ui.splitChatText?.(raw)` gives the strings the host's own chats would split into: blank lines separate bubbles, and text with code, a table, a heading, a quote or a formula stays whole. The quote (`before`) goes into the first bubble; actions, small text, picture and time are drawn once.
+- Rebuilding `items` from scratch is fine: the host compares by id and value and redraws what changed. Elements compare by identity, so keep passing the same one while nothing changed. Texts written as functions are read again on every update.
+- `el` needs a definite height. The host never scrolls: use `handle.scroller`, which is there as soon as you mount. After `onReady`, `update()` and `patchItem()` return with the DOM up to date, so you can measure right away (not from inside a React effect: the draw then happens a moment later).
+- **Profile card.** One at a time, the host's own cards included. It closes when its anchor leaves the page, and `onClose` runs once the card is off the page. Calling it again for the same anchor while it is open closes it, so `onProfile` can call it every time. An action closes the card unless `run` returns `false`. On a phone it is a bottom sheet.
+- **Conversation rows** keep the order you give. The "more" button and right-click appear only when you pass `onContextMenu(id, at, anchor)`; hand `at` to `ctx.ui.contextMenu(at.x, at.y, entries)`.
+
 ## On-demand native main companions
 
 `registerView` can declare `mainCompanions`. `amadeus-editor` / `chat-panel` are supported, keys start with the plugin id plus `-`, and there are at most three entries. `view.setCompanionsVisible?.(true)` on the view's mount context expands them on demand; `false` folds these native views into this view's tab group, keeping the document content, chat drafts and split sizes. Narrow windows and phones use native tabs. Other views are never closed or rewritten, and the Space is not rebuilt. Older hosts lack this method, so important reading layouts can still stay in the Space recipe.
@@ -2410,6 +2453,8 @@ LCL keeps split Views side by side. When space runs out, the workspace content s
 Use `ctx.registerView({ layout: { minWidth: 360, minHeight: 200 }, ... })` to declare minimum dimensions in logical CSS pixels. Existing Views inherit defaults: main 320 × 180, left 220 × 180, right 240 × 180 and bottom 240 × 140. A tab group takes the largest minimum among its tabs, so switching tabs does not repeatedly squeeze neighbouring Views.
 
 In `mount(el, view)`, `view.getLayout?.()` returns `{ width, height, visible, compact, phase }`. `view.onLayout?.(callback)` sends an immediate snapshot and subsequent size, visibility or phase changes, and returns an unsubscribe function. `phase` is `transition` or `settled`; `compact` means content width below 480px. Expensive PDF, canvas or terminal adapters can update cheap chrome during transitions and refit when `settled && visible`. Do not remount content or reset document zoom merely because the window narrows. The host removes outstanding subscriptions when the View is disposed. Older hosts lack these methods; use `ResizeObserver` as a fallback.
+
+`view.setTitle?.(title)` (2026-12-28+) renames this view's own tab, for example after the conversation it shows. It takes a string, a function or `{ zh, en }` (the last two follow a language switch); `null` or empty text brings back the registered `title`. The name is not saved with the layout, so call it on every mount. The host resets it when the view closes. Cards floating inside the window keep the registered title.
 
 Optional `preferredWidth` / `preferredHeight` seed allocation weights for new splits and the initial size of a sidebar that the user has not resized. Saved user ratios and sidebar sizes take precedence.
 

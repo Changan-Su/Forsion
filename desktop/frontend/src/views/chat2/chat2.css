@@ -2317,7 +2317,8 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .t2-dm-bar > .grow { flex: 1; }
 /* 联系人条下沿:正文从它底下钻进去时淡 12px,不是一刀切(和底边那道渐隐叠着用) */
-.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream) {
+.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream),
+.cp-list .t2-stream {
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); -webkit-mask-composite: source-in;
   mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); mask-composite: intersect;
 }

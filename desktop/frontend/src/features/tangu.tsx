@@ -26,7 +26,7 @@ import { hasNativeFeature, tanguProbeAvailable } from './runtime'
 import { quoteInChatPanel } from '../views/chat2/chatPanelQuote'
 import { SessionTabIcon } from '../components/SessionIcon'
 import { chatEngineOf } from '../tangu/agentEngine'
-import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
+import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguChatParts, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
 import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
 import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
 import { TableRowsView } from '../views/chat2/TableRowsView'
@@ -137,11 +137,15 @@ const splitChat = (): void => {
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
 import { installMusePreferences } from '../tangu/musePreferences'
+import { dmBubbles } from '../views/chat2/dmBubbles'
 /** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
 async function videoCards(): Promise<TanguVideoCards> {
   const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets }, { mountPluginVideo, mountStoryboardBar }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
   return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets, mount: mountPluginVideo, mountPicture: mountPluginPicture, mountBar: mountStoryboardBar }
 }
+
+/** 插件用的聊天零件(资料卡、联系人条、消息列、会话行、空状态头),和本机私聊同一份,用到时再装。 */
+const chatParts = (): Promise<TanguChatParts> => import('../views/chat2/parts/pluginChatParts').then((m) => m.pluginChatParts)
 
 export function activateTangu(host: TanguHost): void {
   installMusePreferences(host)
@@ -161,7 +165,7 @@ export function activateTangu(host: TanguHost): void {
   registerTanguViews()
   if (tanguProbeAvailable()) {
     // 编辑器「问 Tangu」只在注册了 chat-panel 的宿主上给(与 registerTanguViews 同一个谓词)
-    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards } : {})
+    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards, chatParts, splitChatText: dmBubbles } : {})
   }
   registerTanguCommands()
   // 「到时提醒我」的定时器只在主窗跑(installEngine 每个窗口都走一遍;外观预览窗也是 main,带 #preview)

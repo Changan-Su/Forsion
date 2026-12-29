@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { GitBranch } from 'lucide-react'
 import { useI18n } from '../../i18n'
-import { firstChar } from './EditorialMessage'
+import { firstChar } from './parts/chatParts'
 import '../../tangu/messages'
 
 /**

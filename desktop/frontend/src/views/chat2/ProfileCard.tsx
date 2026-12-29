@@ -1,15 +1,13 @@
 /**
  * Chat 头像资料卡(方案 B,docs/ToBeImproved/聊天头像资料卡方案_2026-11-27):点消息的头像 / 名字条,卡贴着它弹出。
+ * 外壳(定位、开合、手机抽屉、收起)在 parts/ProfileCardFrame.tsx,插件的资料卡用的是同一份。
  * - 桌面 / 网页:portal + OverlayAt(只夹不翻,同日历事件卡)+ openPanel(液滴 / 拉伸 / 淡入随动效主题,同左下角账号面板);
- *   点别处 / Esc / 失焦 / 对话滚动 = 倒放缩回。
+ *   点别处 / Esc / 失焦 = 倒放缩回;对话滚动时卡跟着头像走。
  * - 手机(触屏窄屏):贴底抽屉,同改动回执那张(ChangeReceipt 的 ct-sheet)。
  * 卡只是摘要 + 入口:每一行都摘自现成字段(profileCard.ts),动作都走现成命令(私聊 openSolo、资料 peekAgentProfile 开浮动面板、
  * 账号 = 现有账号面板);只有「记忆几条」「画像第一句」「额度」在打开时现取一次。
  */
-import { ViewportLayer } from '../../amadeus/components/Dialogs'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { OverlayAt, createTextAnchor, openPanel, type Droplet } from '@lcl/engine'
+import React, { useEffect, useState } from 'react'
 import { AtSign, Check, ChevronRight, Copy, CirclePause, CirclePlay, Ellipsis, ImageUp, MessageCircle, SlidersHorizontal, SquareUser, UserRound } from 'lucide-react'
 import type { NormalAgentDef } from '../../types'
 import { registerMessages, useI18n } from '../../i18n'
@@ -22,12 +20,11 @@ import { focusTarget, homeTarget, useEngineFocus } from '../../services/engine/t
 import { fetchAgentAvatar, getAgentMemorySnapshot, saveAgentDef, uploadAgentAvatar } from '../../services/backendService'
 import { getHumanDocument } from '../../services/humanCollaboration'
 import { formatRemaining, remainingPercent, type AccountQuotaView } from '../../services/accountQuota'
-import { currentPlatform } from '../../services/platform'
 import { openSolo } from '../../sessionNav'
 import { openHumanProfile, peekAgentProfile } from '../agentProfileNav'
 import { useMeIdentity } from '../HumanProfile'
 import { agentChip, agentRows, busyCount, canToggleDisabled, portraitLine, type ProfileSubject } from './profileCardModel'
-import './profileCard.css'
+import { CardActs as Acts, CardChip as Chip, CardHero, CardRows as Rows, ProfileCardFrame, type CardAct } from './parts/ProfileCardFrame'
 import { approvalEntry, approvalItemsOf, type ApprovalMode } from './approvalModes'
 import '../../tangu/messages' // 「审批」与四档的词条在 Tangu 的文案片段里
 
@@ -91,15 +88,10 @@ registerMessages({
   'pc.quota.week': { zh: '本周 {pct}', en: 'This week {pct}' },
   'pc.quota.unlimited': { zh: '不限', en: 'Unlimited' },
   'pc.loading': { zh: '…', en: '…' },
-  'pc.label': { zh: '{name} 的资料', en: "{name}'s profile" },
   'pc.dm.startOver': { zh: '从头开始', en: 'Start over' },
   'pc.dm.startOverDesc': { zh: '归档这条对话并总结进记忆', en: 'Archive this chat and save a summary to memory' },
   'pc.dm.startOverBusy': { zh: '它正在干活，做完再从头开始', en: 'It’s working right now. Start over when it’s done' },
 })
-
-const PHONE_MQ = '(hover: none) and (pointer: coarse)'
-/** 同 ChangeReceipt:手机外壳,或触屏窄屏(网页在手机浏览器里)。 */
-const phoneSheet = (): boolean => currentPlatform() === 'mobile' || (typeof matchMedia !== 'undefined' && matchMedia(PHONE_MQ).matches && window.innerWidth < 600)
 
 export interface ProfileCardOpen {
   subject: ProfileSubject
@@ -126,113 +118,22 @@ export function ProfileCard({ open, onClose, onMention, dm }: {
   onMention?: (slug: string) => boolean
 }): React.ReactElement {
   const { t } = useI18n()
-  const sheet = useRef(phoneSheet()).current
-  const popRef = useRef<HTMLDivElement | null>(null)
-  const drop = useRef<Droplet | null>(null)
-  const closing = useRef(false)
-  // 关:有液滴就倒放,放完再卸;动作(私聊、去资料页)要立刻发生,先发动作再关,不等动画
-  const dismiss = (): void => {
-    const d = drop.current
-    if (!d) { onClose(); return }
-    if (closing.current) return
-    closing.current = true
-    void d.retract().then(() => { if (drop.current === d) onClose() })
-  }
-  // 动作:返回 false = 没办成(如输入框拒收 @),卡留着
-  const act = (fn: () => void | boolean) => () => { if (fn() !== false) dismiss() }
-  const dismissRef = useRef(dismiss); dismissRef.current = dismiss
-
-  useLayoutEffect(() => {
-    const el = popRef.current
-    if (!el) return
-    // 键盘能接着操作:焦点进卡(role=dialog);Esc 收卡时还给入口
-    el.focus({ preventScroll: true })
-    if (sheet) return
-    const src = open.anchor.isConnected ? open.anchor : null
-    if (src) drop.current = openPanel(src, el)
-    return () => { drop.current?.cancel(); drop.current = null; closing.current = false }
-  }, [open.anchor, sheet])
-
-  useEffect(() => {
-    const onDown = (e: PointerEvent): void => {
-      const target = e.target instanceof Node ? e.target : null
-      if (target && (popRef.current?.contains(target) || open.anchor.contains(target))) return // 再点头像:ChatView 那一下自己收
-      dismissRef.current()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
-      const inside = !!popRef.current?.contains(document.activeElement)
-      dismissRef.current()
-      if (inside && open.anchor.isConnected) open.anchor.focus({ preventScroll: true })
-    }
-    const onBlur = (): void => dismissRef.current()
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('blur', onBlur)
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('blur', onBlur)
-    }
-  }, [open.anchor, sheet])
-
-  // 卡跟着头像走(LCL 表面规范 · 划线菜单方案 B:锚在东西上的浮层跟滚动,不一滚就收):对话滚动 / 流式输出自动滚到底时卡一起挪,
-  // 头像滚出可见区卡就淡出(data-anchor-hidden),那条消息没了才收。头像那种:量出「头像右边(你自己:左边)8px、顶边上 4px」那条竖线,
-  // gap 取负的头像高 —— useClampedMenu 的 y = 锚点底 + gap,正好落在头像顶边上 4px。
-  const follow = useMemo(() => {
-    if (sheet) return null
-    const a = open.anchor
-    // owner 取整条对话(不是那一行):整条消息被重绘 / 移除时 owner 还在,测量才走得到 'lost' 把卡收掉;
-    // 拿消息行当 owner 时行一摘 read() 就早早返回 null,卡永远透明地挂着。
-    const owner = a.closest<HTMLElement>('.t2-stream') || a.closest<HTMLElement>('.t2-asst, .t2-userwrap') || a
-    const right = open.subject.kind === 'user'
-    return createTextAnchor(owner, () => {
-      if (!a.isConnected) return 'lost'
-      const r = a.getBoundingClientRect()
-      if (!r.width || !r.height) return null
-      if (open.from === 'name') return { rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, clipEl: a }
-      const x = right ? r.left - 8 : r.right + 8
-      // 裁剪按消息那一行算,不按头像:makeClipper 连元素自己的 overflow 也算,.t2-avatar 是 overflow:hidden(圆图),
-      // 拿它当 clipEl 时头像旁边那条竖线永远在框外 → 卡一出生就 data-anchor-hidden(透明、不吃指针)。
-      return { rect: { left: right ? x - 1 : x, right: right ? x : x + 1, top: r.top - 4, bottom: r.bottom }, clipEl: a.parentElement ?? a }
-    }, { onLost: () => dismissRef.current() })
-  }, [open.anchor, open.from, open.subject.kind, sheet])
-  useEffect(() => () => follow?.dispose(), [follow])
-  const gap = useMemo(() => (open.from === 'name' ? 6 : -(open.anchor.getBoundingClientRect().height + 4)), [open.anchor, open.from])
-
-  const body = open.subject.kind === 'user'
-    ? <MeBody anchor={open.anchor} act={act} />
-    : <AgentBody subject={open.subject} act={act} onMention={onMention} dm={dm} />
-
-  if (sheet) {
-    return createPortal(
-      <ViewportLayer className="pc-sheet-scrim" onClick={dismiss}>
-        <div className="pc-card pc-card--sheet" role="dialog" aria-modal="true" tabIndex={-1} aria-label={t('pc.label', { name: subjectName(open.subject, t) })} onClick={(e) => e.stopPropagation()} ref={popRef}>
-          <div className="pc-grip" />
-          {body}
-        </div>
-      </ViewportLayer>,
-      document.body,
-    )
-  }
-  // 贴着点的那个东西开:头像在左(助手)往右开、在右(你自己)往左开 —— 只夹不翻(卡在头像旁边,往上挪也盖不住头像);
-  // 名字条往下开,下面放不下就翻到名字条上面(走查:只夹会把卡推上来盖住刚点的名字条)。
-  // x / y 只是第一帧(锚点量不出来时)的兜底,之后都按 follow 现量。
-  const r = open.anchor.getBoundingClientRect()
-  const right = open.subject.kind === 'user'
-  return createPortal(
-    <OverlayAt className="pc-card" role="dialog" aria-label={t('pc.label', { name: subjectName(open.subject, t) })} x={right ? r.left - 8 : r.right + 8} y={r.top - 4}
-      anchor={follow} gap={gap} flip={open.from === 'name'} alignEnd={right} margin={8}
-      innerRef={(el) => { popRef.current = el; if (el) el.tabIndex = -1 }}>
-      {body}
-    </OverlayAt>,
-    document.body,
+  const mine = open.subject.kind === 'user'
+  return (
+    <ProfileCardFrame anchor={open.anchor} from={open.from} side={mine ? 'left' : 'right'} label={t('pc.label', { name: subjectName(open.subject, t) })} onClose={onClose}>
+      {(act) => (open.subject.kind === 'user'
+        ? <MeBody anchor={open.anchor} act={act} />
+        : <AgentBody subject={open.subject} act={act} onMention={onMention} dm={dm} />)}
+    </ProfileCardFrame>
   )
 }
 
+/** 卡头:头像走名册那一份(去撞字的首字)。 */
+const Hero = ({ url, siblings, ...rest }: Omit<React.ComponentProps<typeof CardHero>, 'portrait' | 'name'> & { name: string; url?: string; siblings?: string[] }): React.ReactElement =>
+  <CardHero {...rest} portrait={<AgentAvatar name={rest.name} url={url} siblings={siblings} fill />} />
+
 type T = ReturnType<typeof useI18n>['t']
-type Act = (fn: () => void | boolean) => () => void
+type Act = CardAct
 type Mention = (slug: string) => boolean
 /** 「@ 它」:输入框拒收就留着卡、说一声,不装作办成了。 */
 const mentionRun = (onMention: Mention, slug: string, t: T) => (): boolean => {
@@ -246,32 +147,6 @@ function subjectName(s: ProfileSubject, t: T): string {
   if (s.kind === 'agent') return agentName(useApp.getState().agentDefs.find((a) => a.slug === s.slug)) || s.slug
   if (s.kind === 'temp') return agentName(s.def) || s.def.slug
   return s.name
-}
-
-function Hero({ url, name, siblings, chip, handle, state, more, big = true }: { url?: string; name: string; siblings?: string[]; chip?: React.ReactNode; handle?: React.ReactNode; state?: React.ReactNode; more?: React.ReactNode; big?: boolean }) {
-  return <div className="pc-hero">
-    <span className={`pc-portrait${big ? '' : ' pc-portrait--sm'}`}><AgentAvatar name={name} url={url} siblings={siblings} fill /></span>
-    <div className="pc-id">
-      <div className="pc-name"><span className="pc-name-tx">{name}</span>{chip}</div>
-      {handle && <div className="pc-handle">{handle}</div>}
-      {state}
-    </div>
-    {more}
-  </div>
-}
-
-const Chip = ({ children }: { children: React.ReactNode }) => <span className="pc-chip">{children}</span>
-
-function Rows({ rows }: { rows: Array<{ label: string; value: React.ReactNode; key: string }> }) {
-  if (!rows.length) return null
-  return <dl className="pc-rows">{rows.map((r) => <div className="pc-row" key={r.key} data-row={r.key}><dt>{r.label}</dt><dd>{r.value}</dd></div>)}</dl>
-}
-
-function Acts({ items }: { items: Array<{ id: string; icon: React.ReactNode; label: string; run?: () => void; disabled?: boolean; title?: string }> }) {
-  if (!items.length) return null
-  return <div className="pc-acts" style={{ gridTemplateColumns: `repeat(${items.length}, 1fr)` }}>
-    {items.map((it) => <button key={it.id} type="button" data-act={it.id} disabled={it.disabled} title={it.title} onClick={it.run}>{it.icon}<span>{it.label}</span></button>)}
-  </div>
 }
 
 function AgentBody({ subject, act, onMention, dm }: { subject: Exclude<ProfileSubject, { kind: 'user' }>; act: Act; onMention?: Mention; dm?: ProfileDm }) {

@@ -736,3 +736,46 @@ A `mountSelectionBar` tool may declare `menu: { title, open(sel, anchor) }`. The
 ```
 
 `mountBoard` and `handle.update` accept optional `roundness: 'sharp' | 'round'`, forwarded to the engine's next-shape `currentItemRoundness`. Omission preserves the existing default. It never rewrites elements already in the scene. To edit an existing rectangle, preserve its complete element data and explicitly update the scene; do not normalize old scenes to a new corner style.
+
+## Chat parts (2026-12-28+)
+
+The pieces the host's own chats are made of. Use them for any conversation your plugin shows: people, groups, a bot, a comment thread. You pass data and callbacks; the host draws and redraws on a language or theme change; for a new picture, `update` with its address.
+
+```js
+const T = (zh, en) => ({ zh, en })
+const openCard = (person, anchor, from, mine) => ctx.ui.openProfileCard?.(anchor, {
+  name: person.name, avatar: person.avatarUrl, subtitle: person.title, from, side: mine ? 'left' : 'right',
+  rows: [{ id: 'city', label: T('城市', 'City'), value: person.city }],
+  actions: [{ id: 'chat', icon: 'message-circle', label: T('私聊', 'Message'), run: () => openChat(person.id) }],
+})
+
+const list = ctx.ui.mountMessageList?.(listEl, {          // listEl: flex: 1; min-height: 0
+  items: messages.map((m) => ({
+    id: m.id, side: m.mine ? 'right' : 'left', at: m.at,
+    author: { id: m.from.id, name: m.from.name, avatar: m.from.avatarUrl },
+    text: m.text, foot: m.read ? T('已读', 'Read') : undefined,
+    actions: [{ id: 'reply', icon: 'reply', label: T('回复', 'Reply') }],
+  })),
+  names: isGroup,
+  onProfile: (m, anchor, from) => openCard(person(m.author.id), anchor, from, m.side === 'right'),
+  onAction: (m, id) => { if (id === 'reply') reply(m.id) },
+  onReady: () => { list.scroller.scrollTop = list.scroller.scrollHeight },
+})
+list?.patchItem(lastId, { foot: T('已读', 'Read') })      // redraws that message only
+
+const bar = ctx.ui.mountContactBar?.(barEl, { name: 'Launch', icon: 'hash', status: { label: T('5 人', '5 people') },
+  action: { icon: 'users', label: T('成员', 'Members'), run: toggleMembers } })
+const rows = ctx.ui.mountConversationList?.(sideEl, { items: chats, selected: currentId, onOpen: open })
+rows?.update({ selected: nextId })
+return () => { for (const part of [list, bar, rows]) part?.dispose() }   // the view's cleanup
+```
+
+- Feature-detect each method on its own; older hosts, and hosts without the chat interface, lack them. A wrong shape throws `TypeError` at the call. Every handle has `update(patch)` and `dispose()`; once `dispose()` returns, your elements are out and the handle and any button you kept do nothing. The host disposes for you when the view, dialog, popover or float around the part closes, when something else is mounted on the same element, and when the plugin is disabled.
+- **Avatar addresses**: only `blob:`, `data:image/` (png, jpeg, gif, webp, avif, bmp) and `https:` are drawn; anything else counts as no picture, so the icon or the first letter shows. An `https:` picture is fetched by the viewer's own computer, so the image host learns their network address; if that matters, download it first and pass a `blob:`.
+- Text is a `PluginText` and is always drawn as text, never parsed as HTML. Icons are names from the icon vocabulary (`hash`, `users`, `at-sign`, `square-user`, `reply`, `ellipsis` and so on).
+- **Message list.** Items are messages, `{ id, kind: 'note', text }` (a centred grey line) or `{ id, kind: 'block', content }` (a row of your own). The host works out the time lines (a gap of 5 minutes, the day on the first one) and the grouping (same `author.id`, nothing in between). `text` is plain text; `before`, `content` and `below` take your own elements, which the host only moves in and takes out; one element has one place. Actions are drawn only when you pass `onAction`: beside the bubble on hover, and always visible under the attachment and the small text on touch screens.
+- **Several bubbles, one message.** When someone writes a few short paragraphs, pass `bubbles: [{ text }, { content: el }]` instead of `text` / `content`, one entry per bubble. `ctx.ui.splitChatText?.(raw)` gives the strings the host's own chats would split into: blank lines separate bubbles, and text with code, a table, a heading, a quote or a formula stays whole. The quote (`before`) goes into the first bubble; actions, small text, picture and time are drawn once.
+- Rebuilding `items` from scratch is fine: the host compares by id and value and redraws what changed. Elements compare by identity, so keep passing the same one while nothing changed. Texts written as functions are read again on every update.
+- `el` needs a definite height. The host never scrolls: use `handle.scroller`, which is there as soon as you mount. After `onReady`, `update()` and `patchItem()` return with the DOM up to date, so you can measure right away (not from inside a React effect: the draw then happens a moment later).
+- **Profile card.** One at a time, the host's own cards included. It closes when its anchor leaves the page, and `onClose` runs once the card is off the page. Calling it again for the same anchor while it is open closes it, so `onProfile` can call it every time. An action closes the card unless `run` returns `false`. On a phone it is a bottom sheet.
+- **Conversation rows** keep the order you give. The "more" button and right-click appear only when you pass `onContextMenu(id, at, anchor)`; hand `at` to `ctx.ui.contextMenu(at.x, at.y, entries)`.

@@ -3,7 +3,7 @@
  *  刻意不装 npm 依赖:渲染层三端共享(desktop/web/mobile),本地文件零外部解析。
  *  增补图标照原样从 @blocksuite/icons 摘录,保持 currentColor 不带死色。 */
 import type { ComponentType, ReactElement, ReactNode, SVGProps } from 'react'
-import {  Activity, Archive, ArchiveRestore, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clipboard, ClipboardPaste, Clock, Cloud, Coins, Copy, Download, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, GraduationCap, Globe, Hand, HardDrive, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, Laptop, Layers, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, Monitor, MousePointer2, Music, NotebookPen, NotebookText, Package, Palette, Pause, PenLine, Pencil, Play, Plug, RefreshCw, Scissors, Search, Server, ServerCog, Settings, Shapes, Shield, Smartphone, Sparkles, Star, StickyNote, Strikethrough, Tablet, Target, Tent, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
+import {  Activity, Archive, ArchiveRestore, AtSign, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clipboard, ClipboardPaste, Clock, Cloud, Coins, Copy, Download, Ellipsis, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, GraduationCap, Globe, Hand, HardDrive, Hash, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, Laptop, Layers, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, Monitor, MousePointer2, Music, NotebookPen, NotebookText, Package, Palette, Pause, PenLine, Pencil, Play, Plug, RefreshCw, Reply, Scissors, Search, Server, ServerCog, Settings, Shapes, Shield, Smartphone, Sparkles, SquareUser, Star, StickyNote, Strikethrough, Tablet, Target, Tent, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Users, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
 
 const I = (children: ReactElement) => (props: SVGProps<SVGSVGElement>) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" aria-hidden {...props}>
@@ -183,6 +183,12 @@ export const PLUGIN_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>
   'graduation-cap': L(GraduationCap),
   briefcase: L(Briefcase),
   'calendar-days': L(CalendarDays),
+  hash: L(Hash),
+  users: L(Users),
+  'at-sign': L(AtSign),
+  'square-user': L(SquareUser),
+  reply: L(Reply),
+  ellipsis: L(Ellipsis),
   'message-circle': L(MessageCircle),
   'folder-open': L(FolderOpen),
   'file-text': L(FileText),
