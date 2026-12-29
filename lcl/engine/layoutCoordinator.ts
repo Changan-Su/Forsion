@@ -55,6 +55,9 @@ export class LayoutCoordinator {
   private targetSignature = ''
   private clippedContent = new Map<string, Partial<LayoutBox>>()
   private extent: LayoutBox = { width: 0, height: 0 }
+  /** Keep transition constraints between frames. Re-applying an unchanged
+   * min/max pair for every group forces a second Dockview style/layout pass. */
+  private frameConstraints = new Map<string, { width: number; height: number }>()
   constructor(readonly api: DockviewApi, private viewport: HTMLElement, private canvas: HTMLElement,
     private options: { sideSize(side: DockSide, viewport: LayoutBox, requested?: number): number; didResize(side: DockSide | null): void; settled(): void }) {
     coordinators.set(api, this)
@@ -120,11 +123,19 @@ export class LayoutCoordinator {
       for (const [id, r] of this.rendered) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
     } finally { this.applying = wasApplying }
   }
+  private releaseFrameConstraints(): void {
+    if (!this.frameConstraints.size) return
+    for (const id of this.frameConstraints.keys()) {
+      try { this.api.getGroup(id)?.api.setConstraints({ minimumWidth: 0, minimumHeight: 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER }) } catch { /* disposed group */ }
+    }
+    this.frameConstraints.clear()
+  }
   private cancel(clearTarget = true): void {
     ++this.generation
     if (this.frame) {
       cancelAnimationFrame(this.frame)
       this.frame = 0
+      this.releaseFrameConstraints()
       this.commitRenderedGeometry()
     }
     if (clearTarget) this.targetSignature = ''
@@ -372,49 +383,85 @@ export class LayoutCoordinator {
       // every frame causes a second relayout and a layout-change event. Commit
       // those sizes only on the final frame, while keeping the direct drag and
       // non-animated paths unchanged.
-      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, progress >= 1)
+      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, progress >= 1, progress < 1)
       if (progress < 1) this.frame = requestAnimationFrame(tick); else finish()
     }
     tick(started)
   }
-  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, commitNativeSize = true): void {
+  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, commitNativeSize = true, holdConstraints = false): void {
     this.applying = true
     try {
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
-      for (const [id, r] of boxes) this.api.getGroup(id)?.api.setConstraints({ minimumWidth: r.width, maximumWidth: r.width, minimumHeight: r.height, maximumHeight: r.height })
+      for (const [id, r] of boxes) {
+        const group = this.api.getGroup(id)
+        if (!group) continue
+        const previous = this.frameConstraints.get(id)
+        const constraints: { minimumWidth?: number; maximumWidth?: number; minimumHeight?: number; maximumHeight?: number } = {}
+        if (!previous || Math.abs(previous.width - r.width) > 0.25) {
+          constraints.minimumWidth = r.width; constraints.maximumWidth = r.width
+        }
+        if (!previous || Math.abs(previous.height - r.height) > 0.25) {
+          constraints.minimumHeight = r.height; constraints.maximumHeight = r.height
+        }
+        if (Object.keys(constraints).length) {
+          group.api.setConstraints(constraints)
+          this.frameConstraints.set(id, { width: r.width, height: r.height })
+        }
+      }
       this.api.layout(size.width, size.height, true)
       // Commit native split proportions while exact frame constraints still hold.
       // During an animation this is deferred to the final frame. Calling it on
       // every frame makes Dockview run a second relayout for the same geometry.
       if (commitNativeSize) for (const [id, r] of boxes) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
       this.updateOverlays()
-      const release = (n: LayoutNode): void => {
-        if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })
-        else n.children.forEach(release)
+      if (!holdConstraints) {
+        const release = (n: LayoutNode): void => {
+          if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })
+          else n.children.forEach(release)
+        }
+        release(tree)
+        this.frameConstraints.clear()
       }
-      release(tree)
       this.rendered = boxes; this.extent = size
     } finally { this.applying = false }
   }
   /** Dockview 7 always-renderer positions in physical pixels on a later RAF. Keep its stable
    * containers, but own their logical-pixel geometry in the same frame as their native groups.
-   * CSS properties are non-inheriting: heavy View subtrees are not restyled by every frame. */
+   * CSS custom properties are registered with `@property` and `inherits: false`,
+   * so heavy View subtrees are not restyled by every frame. */
   private updateOverlays(): void {
+    const geometry = new Map<string, { rr: DOMRect; r: DOMRect; zoom: number }>()
+    const setData = (overlay: HTMLElement, key: string, value: string): void => {
+      if (overlay.dataset[key as keyof DOMStringMap] !== value) overlay.dataset[key as keyof DOMStringMap] = value
+    }
     for (const panel of this.api.panels) {
       const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')
       const group = panel.group, reference = group.element.querySelector<HTMLElement>('.dv-content-container')
       if (!overlay || !reference) continue
       const content = overlay.firstElementChild as HTMLElement | null, clipped = this.clippedContent.get(group.id)
-      if (content) { content.style.minWidth = clipped?.width ? `${clipped.width}px` : ''; content.style.minHeight = clipped?.height ? `${Math.max(0, clipped.height - (group.api.height - reference.clientHeight))}px` : '' }
-      overlay.dataset.lclGroup = group.id
-      overlay.dataset.lclLoc = location(group)
-      overlay.dataset.lclVisible = String(panel.api.isVisible)
-      overlay.dataset.lclActive = String(panel.api.isVisible && this.api.activePanel === panel)
-      overlay.inert = !panel.api.isVisible
+      if (content) {
+        const minWidth = clipped?.width ? `${clipped.width}px` : ''
+        const minHeight = clipped?.height ? `${Math.max(0, clipped.height - (group.api.height - reference.clientHeight))}px` : ''
+        if (content.style.minWidth !== minWidth) content.style.minWidth = minWidth
+        if (content.style.minHeight !== minHeight) content.style.minHeight = minHeight
+      }
+      setData(overlay, 'lclGroup', group.id)
+      setData(overlay, 'lclLoc', location(group))
+      setData(overlay, 'lclVisible', String(panel.api.isVisible))
+      setData(overlay, 'lclActive', String(panel.api.isVisible && this.api.activePanel === panel))
+      if (overlay.inert !== !panel.api.isVisible) overlay.inert = !panel.api.isVisible
       if (!panel.api.isVisible) continue
-      const root = overlay.parentElement!, rr = root.getBoundingClientRect(), r = reference.getBoundingClientRect()
-      const zoom = root.offsetWidth ? rr.width / root.offsetWidth : 1
-      for (const [name, value] of Object.entries({ x: (r.left - rr.left) / zoom, y: (r.top - rr.top) / zoom, w: r.width / zoom, h: r.height / zoom })) overlay.style.setProperty(`--lcl-panel-${name}`, `${value}px`)
+      let measured = geometry.get(group.id)
+      if (!measured) {
+        const root = overlay.parentElement!, rr = root.getBoundingClientRect(), r = reference.getBoundingClientRect()
+        measured = { rr, r, zoom: root.offsetWidth ? rr.width / root.offsetWidth : 1 }
+        geometry.set(group.id, measured)
+      }
+      const { rr, r, zoom } = measured
+      for (const [name, value] of Object.entries({ x: (r.left - rr.left) / zoom, y: (r.top - rr.top) / zoom, w: r.width / zoom, h: r.height / zoom })) {
+        const next = `${value}px`
+        if (overlay.style.getPropertyValue(`--lcl-panel-${name}`) !== next) overlay.style.setProperty(`--lcl-panel-${name}`, next)
+      }
       // Dockview hides a new overlay until its own next-frame placement. A panel rebuilt under the same id inside
       // that frame never gets one: the pending placement stays bound to the removed element and blocks a new
       // request, so the View stays blank until the next resize. Geometry is already owned here; reveal it.

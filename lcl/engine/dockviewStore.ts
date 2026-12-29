@@ -2000,6 +2000,12 @@ function restoreLayout(api: DockviewApi): boolean {
   const ownedHere = !!layout.space && layout.space === useWorkspace.getState().sideProfileKey
   if (!ownedHere && !layoutViewsAllRegistered(layout.dockview)) return false
   const known = (v: PersistedPanel): boolean => ownedHere || !!getView(v.type) // 别人的布局:收起态 stash 也剔除未注册视图
+  // A cold document has a live coordinator before Dockview restores its first
+  // tree. Batch all fromJSON/region bookkeeping into one non-animated pass so
+  // intermediate Dockview events cannot queue a second animated refresh on the
+  // first paint. Interactive applyLayout already uses the same transaction.
+  const coordinator = layoutCoordinator(api)
+  coordinator?.suspend()
   try {
     selfTitled.clear()
     rightKey = layout.sidebars.right.rule ?? null // 同 applyLayout
@@ -2032,7 +2038,7 @@ function restoreLayout(api: DockviewApi): boolean {
     return true
   } catch {
     return false
-  }
+  } finally { coordinator?.resume(false) }
 }
 
 export { LAYOUT_KEY }
