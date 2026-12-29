@@ -717,7 +717,7 @@ async function runApp(run, build, old) {
     await timed(app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900)), 'window size')
     await win.waitForSelector('#root', { timeout: 45_000 })
     await ctx.step('ready', async () => {
-      if (old) { // 升级后先看到这一版的更新内容
+      if (!build.old && result.name !== 'fresh' && result.name !== 'signedout' && result.name !== 'higher') { // 升级后先看到这一版的更新内容
         const go = win.getByRole('button', { name: /^(继续使用|Continue)/ })
         await go.waitFor({ timeout: 20_000 })
         await go.click()
