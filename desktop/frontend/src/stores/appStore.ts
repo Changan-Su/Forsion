@@ -669,7 +669,8 @@ export const useApp = create<AppState>((set, get) => ({
             window.tangu.authStatus?.().catch(() => null) ?? null,
             window.tangu.listProviders?.().catch(() => []) ?? [],
           ]).then(([auth, provs]) => {
-            if (!auth?.loggedIn && !(provs && provs.length)) set({ onboarding: true })
+            // 版本检查可能先打开引导，等这两项返回时用户已经跳过或完成了。
+            if (!auth?.loggedIn && !provs?.length && !localStorage.getItem(ONBOARDING_DISMISS_KEY)) set({ onboarding: true })
           }).catch(() => { /* 引导判定失败不阻断 */ })
         }
       } catch { /* 引导判定失败不阻断 */ }
