@@ -10,7 +10,7 @@ import { isLinksProjection } from '../contracts/db/backlink.js';
 import { renameColumnAndFormulas } from '../contracts/db/formula.js';
 import { optionUsage } from '../contracts/db/options.js';
 import { isRealDate, parseCalDate, splitSide } from '../contracts/db/calDate.js';
-import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
+import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '../contracts/db/types.js';
 import { applyUndo, type UndoPatch, type UndoStep } from '../contracts/db/undo.js';
 import { TABLE_CALL_MAX_ROWS, type TableColumnInfo, type TableRowEdit, type TableRowInfo, type TableRows, type TableUndoResult } from '../contracts/tableChange.js';
 import { dbRowId } from './amadeusDb.js';
