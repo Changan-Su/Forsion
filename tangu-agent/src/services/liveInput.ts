@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { maskSpans } from '../llm/outboundMask.js';
 
+// A dictation break can split a playlist request into two sentences. Accept only
+// the complete playback forms below. Never join arbitrary commands or change the transcript.
+function playbackApp(text: string): string | undefined {
+  return /^在\s*([a-z][\w-]{1,47})\s*(?:里|中)\s*连按(?:两|2)次(?:底栏的)?下一首(?:歌)?[。.!！]*$/i.exec(text)?.[1]
+    ?? /^打开\s*([a-z][\w-]{1,47})\s*的(?:每日推荐|推荐歌单|歌单|专辑|播放列表|我喜欢的音乐)\s*[。.]\s*播放第[，,]?\s*(?:[1-9]\d{0,3}|[一二三四五六七八九两]|[二三四五六七八九]?十[一二三四五六七八九]?)\s*首(?:歌)?[。.!！]*$/i.exec(text)?.[1]
+    ?? /^in\s+([a-z][\w-]{1,47}),\s*press (?:the )?next (?:track|song)(?: button)? twice[.!]*$/i.exec(text)?.[1];
+}
+
 // Only extract an app from a direct command with an explicit app boundary.
 // The window planner needs the entire utterance, including every restriction.
 export function spokenAppRequest(first: unknown) {
@@ -10,7 +18,8 @@ export function spokenAppRequest(first: unknown) {
   const app = /^在\s*([a-z][\w-]{1,47})\s*(?:里|中)\s*(?:给.{1,60}?发|发送|打开|播放|搜索|查找|点击|切换到)\S*/i.exec(text)?.[1]
     ?? /^打开\s*([a-z][\w-]{1,47})\s*的[^，。,.]+[，,]\s*(?:播放|点击|选择|搜索|切换到).+/i.exec(text)?.[1]
     ?? /^in\s+([a-z][\w-]{1,47}),\s*(?:send|message|tell|play|open|search|find|click|select)\s+\S/i.exec(text)?.[1]
-    ?? /^open\s+([a-z][\w-]{1,47})\s+and\s+(?:play|click|select|search|find)\s+\S/i.exec(text)?.[1];
+    ?? /^open\s+([a-z][\w-]{1,47})\s+and\s+(?:play|click|select|search|find)\s+\S/i.exec(text)?.[1]
+    ?? playbackApp(text);
   if (!app || /^(?:it|this|that|here|there|the|my|your)$/i.test(app) || maskSpans(first).length) return;
   return { app, first };
 }

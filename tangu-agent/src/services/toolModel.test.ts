@@ -1,5 +1,7 @@
+import { toolModelTiming } from './toolModelTiming.js';
+import { LlmError } from '../core/types.js';
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { configureTangu } from '../seams/runtime.js';
 import { executeTool } from '../tools/registry.js';
 import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
@@ -14,6 +16,13 @@ const run = (patch: Partial<ToolModelRun> = {}): ToolModelRun => ({
   modelId: 'p/m', userId: 'u', sessionId: 's', runId: 'r', appId: 'app', client: 'desktop/1.0.0', thinkingLevel: () => 'high',
   charge: (c) => charged.push(c), costExceeded: () => over, ...patch,
 });
+
+function observeTiming() {
+  const samples: Readonly<Record<string, number | undefined>>[] = [];
+  toolModelTiming.observe = sample => { samples.push(sample); };
+  onTestFinished(() => { delete toolModelTiming.observe; });
+  return samples;
+}
 
 beforeEach(() => {
   charged = []; over = false; allowed = true;
@@ -41,6 +50,93 @@ describe('askModel', () => {
     expect(log.mock.calls[0].slice(0, 12)).toEqual(['me', 'p/m', 'M', 'p', 100, 5, true, undefined, 'app', 105, 7, 'desktop/1.0.0']);
   });
 
+  it('reports only timings, sizes and actual usage, distinguishing missing cache data from zero', async () => {
+    const samples = observeTiming();
+    const ask = makeAskModel(run());
+    await ask({ instructions: 'Private', text: 'Hello', images: [IMAGE] });
+    stream.mockImplementationOnce(async ({ onResponseStart, onToken }) => {
+      onResponseStart(); onToken('Private reply');
+      return { content: 'Private reply', usage: { prompt_tokens: 51, cached_tokens: 0 } };
+    }).mockRejectedValueOnce(Object.assign(new Error('Private reason'), { status: 429, retryAfterMs: 3100 }));
+    await ask({ instructions: '', text: 'Hello' });
+    await expect(ask({ instructions: '', text: 'Hi' })).rejects.toThrow('Private reason');
+    expect(samples).toHaveLength(3);
+    expect(samples[0]).toMatchObject({ images: 1, imageBytes: 3, instructionChars: 7, textChars: 5, promptTokens: 100, cachedTokens: 7, firstTextMs: expect.any(Number) });
+    expect(samples[1]).toMatchObject({ cachedTokens: 0, responseMs: expect.any(Number), requestAt: expect.any(Number), prepareMs: expect.any(Number) });
+    expect(samples[2]).toMatchObject({ status: 429, retryAfterMs: 3100 });
+    expect(samples[2].cachedTokens).toBeUndefined();
+    for (const sample of samples) {
+      for (const value of Object.values(sample)) expect(value === undefined || Number.isFinite(value)).toBe(true);
+    }
+  });
+
+  it('reports the initial image size and settles even when a callback clears the input', async () => {
+    const samples = observeTiming();
+    const ask = makeAskModel(run());
+    const images = [IMAGE];
+    await ask({ instructions: '', text: 'Hi', images, onText: () => { images.length = 0; } });
+    const failed = Object.assign(new LlmError(502, 'Please try again in 3.877s.'), { code: 'rate_limit_exceeded' });
+    stream.mockImplementationOnce(async ({ onToken }) => { onToken('answer'); throw failed; });
+    images.push(IMAGE);
+    await expect(ask({ instructions: '', text: 'Hi', images, onText: () => { images[0] = null as never; } })).rejects.toBe(failed);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(samples[0]).toMatchObject({ images: 1, imageBytes: 3 });
+    expect(samples[1]).toMatchObject({ images: 1, imageBytes: 3, status: 502, rateLimited: 1, retryAfterMs: 3877 });
+  });
+
+  it('settles before diagnostics and never reads a plugin failure as a provider error', async () => {
+    const samples = observeTiming();
+    const ask = makeAskModel(run());
+    const unreadable = Object.defineProperty(new Error('callback failed'), 'status', {
+      get() { throw new Error('unreadable status'); },
+    });
+    const localLimit = Object.assign(new Error('plugin busy'), { status: 429, retryAfterMs: 123 });
+    const unreadableUsage = Object.defineProperty(new Error('plugin closed'), 'partialUsage', {
+      get() { throw new Error('unreadable usage'); },
+    });
+    for (const failure of [unreadableUsage, unreadable, localLimit]) {
+      await expect(ask({ instructions: '', text: 'Hi', onText: () => { throw failure; } })).rejects.toBe(failure);
+    }
+    expect(consume).toHaveBeenCalledTimes(3);
+    expect(charged).toHaveLength(3);
+    expect(samples).toHaveLength(3);
+    for (const sample of samples) {
+      expect(sample.rateLimited).toBe(0);
+      expect(sample.status).toBeUndefined();
+      expect(sample.retryAfterMs).toBeUndefined();
+    }
+  });
+
+  it('preserves answers, failures and charges when an observer throws or rejects', async () => {
+    onTestFinished(() => { delete toolModelTiming.observe; });
+    const ask = makeAskModel(run());
+    const failure = new Error('provider failure');
+    const request = { instructions: '', text: 'Hi' };
+    for (const observe of [() => { throw new Error('no space'); }, async () => { throw new Error('closed'); }]) {
+      toolModelTiming.observe = observe;
+      await expect(ask(request)).resolves.toEqual({ text: 'click 1 2\n' });
+      stream.mockImplementationOnce(async ({ onToken }) => { onToken('answer'); throw failure; });
+      await expect(ask(request)).rejects.toBe(failure);
+    }
+    expect(consume).toHaveBeenCalledTimes(4);
+    expect(charged).toHaveLength(4);
+  });
+
+  it('does not count an estimate or the empty usage defaults as measured tokens', async () => {
+    const samples = observeTiming();
+    const ask = makeAskModel(run());
+    for (const usage of [{ prompt_tokens: 0, completion_tokens: 0 }, { prompt_estimated: true, prompt_tokens: 120, completion_tokens: 4 }]) {
+      stream.mockResolvedValueOnce({ content: 'ok', usage });
+      await ask({ instructions: '', text: 'Hi' });
+    }
+    expect(samples).toHaveLength(2);
+    for (const sample of samples) {
+      expect(sample.promptTokens).toBeUndefined();
+      expect(sample.completionTokens).toBeUndefined();
+      expect(sample.cachedTokens).toBeUndefined();
+    }
+  });
+
   it('puts a line break between the parts of one reply', async () => {
     const got: string[] = [];
     stream.mockImplementation(async ({ onToken, onTextPart }: { onToken: (d: string) => void; onTextPart: () => void }) => { onToken('click 1 2'); onTextPart(); onToken('wait\n'); onTextPart(); return { content: 'click 1 2wait\n' }; });
@@ -64,10 +160,14 @@ describe('askModel', () => {
   });
 
   it('settles what was streamed when it is stopped, and passes nothing on afterwards', async () => {
+    const samples = observeTiming();
     const stop = new AbortController(), got: string[] = [];
     stream.mockImplementation(async ({ onToken, signal }: { onToken: (d: string) => void; signal: AbortSignal }) => { onToken('click 1 2\n'); stop.abort(); onToken('click 3 4\n'); signal.throwIfAborted(); });
     await expect(makeAskModel(run(), stop.signal)({ instructions: '', text: 'T', onText: (d) => got.push(d) })).rejects.toThrow();
     expect(got).toEqual(['click 1 2\n']); expect(charged).toHaveLength(1); expect(log.mock.calls[0][7]).toBe('aborted');
+    expect(samples).toHaveLength(1);
+    expect(samples[0].cachedTokens).toBeUndefined();
+    expect(samples[0].rateLimited).toBe(0);
     await expect(makeAskModel(run(), stop.signal)({ instructions: '', text: 'T' })).rejects.toThrow(); expect(stream).toHaveBeenCalledTimes(1);
   });
 
