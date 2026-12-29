@@ -120,7 +120,7 @@ const CASES = {
       await p.context().close()
     }
     for (const w of [237, 700]) {
-      const p = await open(b, `widget=plain&w=${w}`)
+      const p = await open(b, `widget=plain&desktopHome&w=${w}`)
       const seen = await lines(p)
       check(`没连表的卡 ${w}:数字、日期和表头不断行,长文字照旧换行、一个字不少`, !seen.broken.length && (w > 600 || seen.wide.some((n) => n > 1)) && /傍晚回来/.test(await p.locator('.iui-table').innerText()), seen)
       check(`没连表的卡 ${w}:去处${w > 600 ? '露着' : '收进「⋯」'}`, await p.locator('.wgt-acts .wgt-btn').count() === (w > 600 ? 4 : 1))
@@ -227,7 +227,7 @@ const CASES = {
   },
   async narrow(b) {
     for (const w of [560, 420, 330]) {
-      const p = await open(b, `state=query&w=${w}`)
+      const p = await open(b, `state=query&desktopHome&w=${w}`)
       const g = await p.evaluate(() => {
         const bar = document.querySelector('.dbc-bar').getBoundingClientRect()
         return {
@@ -276,7 +276,7 @@ const CASES = {
     await one.context().close()
   },
   async shared(b) {
-    const p = await open(b, 'state=query&shared')
+    const p = await open(b, 'state=query&shared&desktopHome')
     await p.setViewportSize({ width: 800, height: 1250 })
     await p.waitForSelector('[data-shared] .dash-line-axis span')
     await p.waitForSelector('[data-dash-line] .dash-line-axis span')
@@ -481,19 +481,43 @@ const CASES = {
     }
   },
   async railAndHome(b) {
-    for (const [label, on] of [['放进卡片区', '已在卡片区'], ['放到主页', '已在主页']]) {
-      const p = await open(b, 'state=query')
+    const places = (p) => p.locator('.dbc-bar > .wgt-meta button:visible').allInnerTexts()
+    const web = await open(b, 'state=query&web')
+    const labels = await places(web)
+    check('网页的今日安排不接收卡片，只提供卡片区和仪表盘', labels.join('|') === '放进卡片区|存到仪表盘', labels)
+    await shot(web, 'places-web')
+    await web.context().close()
+    const boards = (p) => p.evaluate(() => Object.fromEntries(window.__dbcard.files))
+    const rail = 'Dashboards/卡片区.dashboard.md'
+    const home = 'Dashboards/主页.dashboard.md'
+    for (const [label, on, target, other] of [['放进卡片区', '已在卡片区', rail, home], ['放到主页', '已在主页', home, rail]]) {
+      const p = await open(b, 'state=query&desktopHome')
+      const buttons = await places(p)
+      check(`桌面点「${label}」前能看到三个去处`, buttons.join('|') === '放进卡片区|存到仪表盘|放到主页', buttons)
+      const before = await boards(p)
       await act(p, label).click()
       await p.locator('.dbc-name input').fill('支出')
       await p.locator('.dbc-name .btn.primary').click()
       const done = await act(p, on).waitFor({ timeout: 5000 }).then(() => true, () => false)
-      check(`起名后${label}`, done && (await p.evaluate(() => window.__dbcard.dbs.get('账单.db').views.length)) === 8, await p.locator('body').innerText())
+      const views = await p.evaluate(() => window.__dbcard.dbs.get('账单.db').views)
+      const mine = views.at(-1)
+      check(`起名后${label}`, done && views.length === 8 && mine.name === '支出', await p.locator('body').innerText())
+      const after = await boards(p)
+      const line = /component: core-database-views\/table\nparams: (\{.*\})/.exec(after[target])
+      const ref = line && JSON.parse(line[1])
+      check(`${label}只添一条指向新视图的引用`, after[target]?.includes('已有内容') &&
+        after[target].match(/^```widget$/gm)?.length === 1 && ref?.db === '账单.db' && ref.t === 'tbl-bills' && ref.view === mine.id, after[target])
+      check(`${label}不改另一份仪表盘`, !!before[other] && before[other] === after[other], after[other])
+      await shot(p, target === home ? 'placed-home' : 'placed-rail')
       await p.context().close()
     }
   },
   async looks(b) {
     const chip = (p) => p.evaluate(() => getComputedStyle(document.querySelector('.dbc .amx-db-chip')).backgroundColor)
-    const [light, dark, teal, en] = await Promise.all(['state=query', 'state=query&dark', 'state=query&skin=teal', 'state=query&en'].map((q) => open(b, q)))
+    const light = await open(b, 'state=query')
+    const dark = await open(b, 'state=query&dark')
+    const teal = await open(b, 'state=query&skin=teal')
+    const en = await open(b, 'state=query&en')
     const [l, d] = [await chip(light), await chip(dark)]
     check('暗色下标签换成暗色档', l !== d && /rgba\(.*0\.\d+\)|\/ 0\.\d+/.test(d), { l, d })
     check('皮肤真换了', await teal.evaluate(() => document.documentElement.dataset.skin) === 'teal', null)
