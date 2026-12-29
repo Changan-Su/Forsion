@@ -2807,12 +2807,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         return { historyLoading }
       })
       markSessionSwitch('history-ready')
+      // Start the lower-priority reads now so their I/O overlaps the frame
+      // boundary. Their state writes stay below until the tail has painted.
+      const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
+      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
+      const usageRead = api.getSessionUsage(target, sessionId).catch(() => undefined)
       // Let the tail render before lower-priority config, run recovery, and usage
       // reads compete with the first visible frame on the local engine.
       await yieldToRenderer()
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
-      const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
-      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
       const stillOpen = () => generation === host.authGen() && historyInflight.get(sessionId) === inflight
       const applyConfig = configRead.then(config => {
         if (!stillOpen()) return
@@ -2830,12 +2833,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       })
       // ctx 只有流式 usage 事件会喂,重开会话后本地是空的 → 用服务端回放的「最近一次上下文占用」兜底
       // (本地已有值更新,不覆盖:历史加载可能与正在跑的 run 竞速)。
-      void api.getSessionUsage(target, sessionId)
-        .then(({ base, ctx }) => {
-          if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sessionId))) return
-          set(s => ({ usageBySession: { ...s.usageBySession, [sessionId]: { ...s.usageBySession[sessionId], ctx: s.usageBySession[sessionId]?.ctx || ctx, base, live: 0 } } }))
-        })
-        .catch(() => {})
+      void usageRead.then(result => {
+        if (!result) return
+        const { base, ctx } = result
+        if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sessionId))) return
+        set(s => ({ usageBySession: { ...s.usageBySession, [sessionId]: { ...s.usageBySession[sessionId], ctx: s.usageBySession[sessionId]?.ctx || ctx, base, live: 0 } } }))
+      }).catch(() => {})
       await Promise.all([applyConfig, runsRead.then(active => {
         if (stillOpen()) recoverActiveRuns(sessionId, active)
       })])
