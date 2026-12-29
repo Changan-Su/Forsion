@@ -55,5 +55,5 @@ export function tableFileRefusal(ctx: ToolContext, abs: string, next?: string): 
   if (!/^\uFEFF?\s*\{/.test(text)) return made();
   try { if (!isTable(JSON.parse(text.replace(/^\uFEFF/, '')))) return made(); } catch { return made(); }
   return "This file is one of the user's tables; file tools do not write tables. Use amadeus_add_rows, amadeus_edit_rows or amadeus_delete_rows " +
-    '(load them with load_tools; amadeus_list_tables finds the table). To change columns or views, ask the user to do it in the app.';
+    '(load them with load_tools; amadeus_list_tables finds the table). Columns, options, views and form questions: amadeus_change_table.';
 }

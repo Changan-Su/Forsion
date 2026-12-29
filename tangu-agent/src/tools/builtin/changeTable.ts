@@ -67,7 +67,7 @@ export async function changeSetup(args: Record<string, any>, ctx: ToolContext): 
         }
         if (ctx.userConfirmedCall) {
           if (ctx.approvedChange && !withinApproved(approvedSetup(db, rel, args.changes, now), ctx.approvedChange)) throw new TableInputError(CHANGED);
-          if (!ctx.approvedChange && now.asks.length) throw new TableInputError(CHANGED);
+          if (!ctx.approvedChange && why(now, now.rows)) throw new TableInputError(CHANGED);
         } else { const reason = why(now, now.rows ? sofar + now.rows : 0); if (reason) throw new TableInputError(ASK(reason)); }
         plan = now;
         Object.assign(db, now.db);
