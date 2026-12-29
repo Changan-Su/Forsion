@@ -99,8 +99,9 @@
 @media (hover: hover) {
   :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead-chev,
   :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead-chev { opacity: 0.7; }
-  :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead > :has(~ .t2s-lead-chev),
-  :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead > :has(~ .t2s-lead-chev) { opacity: 0; }
+  /* 限定图标、表情和图片，避免悬停时浏览器把任意子树都列入重算。 */
+  :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead > :where(svg, span, img):has(~ .t2s-lead-chev),
+  :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead > :where(svg, span, img):has(~ .t2s-lead-chev) { opacity: 0; }
 }
 :is(.t2s-side, .t2sw-plug) .t2s-chev { transition: transform var(--collapse-duration) var(--collapse-ease); } /* 与 AnimatedCollapse 同一份(8.10) */
 :is(.t2s-side, .t2sw-plug) .t2s-chev.open { transform: rotate(90deg); }

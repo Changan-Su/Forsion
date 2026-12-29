@@ -17,6 +17,7 @@ import { WebCard, type WebCardAction, type WebCardMenuEntry, type WebCardProps }
 import { registerMessages, useI18n } from '../../i18n'
 import { formatTime } from '../../format/time'
 import { useApp } from '../../stores/appStore'
+import { sessionRow } from './sessionTree'
 import { agentWriteTargets, resolveDeskPath } from '../../stores/deskPlan'
 import { engineHere, openProcessLog, openProcessUrl, rowState, stopProcess } from './BackgroundProcs'
 import { useProcessPolling, useSessionProcesses } from './processStore'
@@ -88,10 +89,10 @@ export const isHtmlFile = (path: string | undefined): boolean => !!path && HTML_
 
 const sessionCwd = (sid: string): string | undefined => {
   const s = useApp.getState()
-  return s.configBySession[sid]?.cwd || s.sessions.find((x) => x.id === sid)?.project_path || undefined
+  return s.configBySession[sid]?.cwd || sessionRow(s.sessions, sid)?.project_path || undefined
 }
 export const useSessionCwd = (sid: string | undefined): string | undefined =>
-  useApp((s) => (sid ? s.configBySession[sid]?.cwd || s.sessions.find((x) => x.id === sid)?.project_path || undefined : undefined))
+  useApp((s) => (sid ? s.configBySession[sid]?.cwd || sessionRow(s.sessions, sid)?.project_path || undefined : undefined))
 
 const dirOf = (p: string): string => p.replace(/[\\/][^\\/]*$/, '')
 const tilde = (p: string): string => p.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/])/, '~')
@@ -189,7 +190,7 @@ export function LocalWebCard({ sessionId, path, onAsk, fallback = null }: { sess
   const { t } = useI18n()
   const cwd = useSessionCwd(sessionId)
   const entry = useCreationEntry(sessionId)
-  const project = useApp(s => s.sessions.find(x => x.id === sessionId)?.project_path || undefined)
+  const project = useApp(s => sessionRow(s.sessions, sessionId)?.project_path || undefined)
   const file = useLocalFile(path, cwd)
   const live = usePublishedUrl(sessionId, path)
   const [url, setUrl] = useState<string | null>(null)
@@ -231,7 +232,7 @@ const knownUrl = new Map<string, string>() // ponytail: 进程结束后引擎不
 export function ServiceWebCard({ sessionId, processId, command, onAsk }: { sessionId: string; processId: string; command: string; onAsk?: (text: string) => void }) {
   const { t } = useI18n()
   const entry = useCreationEntry(sessionId)
-  const project = useApp(s => s.sessions.find(x => x.id === sessionId)?.project_path || undefined)
+  const project = useApp(s => sessionRow(s.sessions, sessionId)?.project_path || undefined)
   useProcessPolling()
   const list = useSessionProcesses(sessionId)
   const p = useMemo(() => list.find((x) => x.id === processId), [list, processId])

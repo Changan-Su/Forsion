@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
+import { useResettableState } from './useResettableState'
 import { targetForSession } from '../../services/engine/targets'
 import { compareHistoryRows, withInterruptedTurns } from '../../tangu/store/tanguSlice'
 import { useApp } from '../../stores/appStore'
@@ -37,9 +38,9 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
   const account = useApp(s => s.authInfo?.accountId || s.authInfo?.username)
   const engine = sid ? targetForSession(sid) : undefined
   const scope = JSON.stringify([sid, account, engine?.key, engine?.base])
-  const [local, setLocal] = useState<WindowPage>()
-  const [attempted, setAttempted] = useState('')
-  const [cards, setCards] = useState<{ scope: string; rows: UiMessage[] }>()
+  const [local, setLocal, clearPage] = useResettableState<WindowPage | undefined>(undefined)
+  const [attempted, setAttempted, clearAttempt] = useResettableState('')
+  const [cards, setCards, clearCards] = useResettableState<{ scope: string; rows: UiMessage[] } | undefined>(undefined)
   const token = useRef(0)
   const busy = useRef(false)
   const hold = useRef<ChatReadingPosition | null>(null)
@@ -47,14 +48,16 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
   const tail = sid ? useApp.getState().historyTail(sid) : undefined
   const needsCards = !!tail?.older
   useEffect(() => {
-    if (!sid || !needsCards) { setCards(undefined); return }
+    if (!sid || !needsCards) { clearCards(); return }
     let valid = true
     void useApp.getState().readTranscriptPage(sid, { cards: true }).then(result => {
-      if (valid) setCards({ scope, rows: result.messages })
+      if (!valid) return
+      if (result.messages.length) setCards({ scope, rows: result.messages })
+      else clearCards()
     }).catch(() => {})
     return () => { valid = false }
-  }, [sid, scope, needsCards])
-  const cardRows = useMemo(() => cards?.scope === scope && cards.rows.length ? joinMessages(cards.rows, live) : live, [scope, cards, live])
+  }, [sid, scope, needsCards, clearCards, setCards])
+  const cardRows = useMemo(() => cards?.scope === scope ? joinMessages(cards.rows, live) : live, [scope, cards, live])
   // A canvas/export may have populated a much larger shared cache. Keep each
   // newly mounted reader at its own initial boundary and retain streamed additions.
   const floor = useRef<{ scope: string; id: string; older: boolean } | null>(null)
@@ -75,9 +78,9 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
     token.current++
     busy.current = false
     hold.current = null
-    setLocal(undefined)
-    setAttempted('')
-  }, [])
+    clearPage()
+    clearAttempt()
+  }, [clearPage, clearAttempt])
   useLayoutEffect(() => { reset(); return () => { token.current++; busy.current = false } }, [scope, reset])
 
   const fetchPage = async (cursor: ChatPageCursor, mode: 'around' | 'earlier' | 'newer') => {
@@ -89,7 +92,7 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
       if (request !== token.current || !result.page) return
       if (result.page.missing) {
         if (mode !== 'around' || page?.detached) {
-          setLocal(undefined)
+          clearPage()
           follow.current = true
           void useApp.getState().pollSession(sid)
         }

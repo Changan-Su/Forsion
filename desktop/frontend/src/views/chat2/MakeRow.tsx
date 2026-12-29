@@ -105,30 +105,31 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
   const { kinds, kind } = useMakeKind(sessionId, declared)
   const on = !!sessionId && !!kinds?.length
   const id = sessionId ?? ''
-  const hasVideo = on && !!kinds?.includes('video')
+  const videoSession = kinds?.includes('video') ? sessionId : null
   const memoryVersion = useMemoryVersion()
   const mine = useMemo(() => (on ? remembered() : { picture: {}, video: {} } as ReturnType<typeof remembered>), [memoryVersion, on])
   const { catalog: modelsResp, models: pictureModels, usual } = usePictureModels(sessionId)
-  const home = on ? targetKeyOf(targetForSession(id).ref) : ''
+  const home = videoSession ? targetKeyOf(targetForSession(videoSession).ref) : ''
   const [loaded, setLoaded] = useState<{ home: string; id: string; catalog: VideoCatalog }>()
-  const catalog = hasVideo && loaded?.home === home && loaded.id === id ? loaded.catalog : undefined
-  const { board } = useSessionVideos(sessionId)
+  const catalog = videoSession && loaded?.home === home && loaded.id === videoSession ? loaded.catalog : undefined
+  const { board } = useSessionVideos(videoSession)
   const film = board && 'film' in board ? board.film : undefined
 
+  useEffect(() => { if (!videoSession && loaded) setLoaded(undefined) }, [videoSession, loaded])
   useEffect(() => {
-    if (!hasVideo) { setLoaded(undefined); return }
+    if (!videoSession) return
     // 登录和服务商变更都会更新 modelsResp。只接受当前会话和这次刷新对应的结果。
     let current = true
-    listVideoModels(targetForSession(id)).then((got) => {
+    listVideoModels(targetForSession(videoSession)).then((got) => {
       if (!current) return
-      setLoaded(Array.isArray(got?.models) ? { home, id, catalog: got } : undefined)
+      setLoaded(Array.isArray(got?.models) ? { home, id: videoSession, catalog: got } : undefined)
     }, (e) => {
       if (!current) return
       setLoaded(undefined)
       console.warn('[composer make] video models', e)
     })
     return () => { current = false }
-  }, [hasVideo, id, home, modelsResp])
+  }, [videoSession, home, modelsResp])
 
   const settings = catalog ? videoSettings(catalog, mine.video, film) : null
   const noVideoModel = !!catalog && !settings

@@ -31,6 +31,14 @@ describe('summarizeTask', () => {
   const tool = (name: string, args: any, extra: any = {}) =>
     ({ id: name + JSON.stringify(args), name, arguments: JSON.stringify(args), done: true, ...extra })
 
+  it('skips arguments of completed commands that supply neither outputs nor sources', () => {
+    let reads = 0
+    const command = { ...tool('run_bash', {}), get arguments() { reads++; return '{}' } }
+    const facts = summarizeTask([msg({ toolEvents: [command] })], false)
+    expect([facts.sources, facts.outputs]).toEqual([[], []])
+    expect(reads).toBe(0)
+  })
+
   describe('来源', () => {
     it('读文件/列目录/搜索/取网页各成一类,网页显示域名', () => {
       const f = summarizeTask([msg({

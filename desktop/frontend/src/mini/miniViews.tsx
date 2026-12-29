@@ -1,7 +1,7 @@
 import { miniFeatureAvailable } from '../features/runtime'
 import { CoreViewSlot } from '../builtins/CoreViewSlot'
 /** Native adapters share domain data/editors; each owns its compact interactions. */
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Bot, ListTodo, NotebookText, Phone } from 'lucide-react'
 import { registerView, useMiniChrome, type ViewProps } from '@lcl/engine'
 import { useApp } from '../stores/appStore'
@@ -37,16 +37,16 @@ function MiniChat(props: ViewProps) {
 function MiniTangu({ leaf, params }: ViewProps) {
   const { t } = useI18n()
   const sessions = useApp((s) => s.sessions)
-  const activeId = useApp((s) => s.activeId)
-  const sessionId = typeof params.sessionId === 'string' ? params.sessionId : activeId
+  const sessionId = useApp((s) => typeof params.sessionId === 'string' ? params.sessionId : s.activeId)
+  const label = t('mini.chat')
+  const items = useMemo(() => sessions.map((s) => ({ id: s.id, label: s.title || label })), [sessions, label])
   const select = (id: string): void => {
     useApp.getState().setActiveId(id || null)
     leaf.setParams({ sessionId: id || undefined, followActive: !id })
   }
   // 会话下拉 + 新会话登记进宿主的胶囊顶栏(lcl/engine/miniChrome.ts),不再自己画一条栏
-  useMiniChrome({ label: t('mini.chat'), placeholder: t('mini.newChat'), value: sessionId ?? '', onSelect: select,
-    items: [...(sessionId && !sessions.some((s) => s.id === sessionId) ? [{ id: sessionId, label: t('mini.chat') }] : []),
-      ...sessions.map((s) => ({ id: s.id, label: s.title || t('mini.chat') }))],
+  useMiniChrome({ label, placeholder: t('mini.newChat'), value: sessionId ?? '', onSelect: select,
+    items: sessionId && !items.some((item) => item.id === sessionId) ? [{ id: sessionId, label }, ...items] : items,
     create: { label: t('mini.newChat'), onCreate: () => select('') } })
   return <div className="mini-native mini-tangu">
     <Suspense fallback={null}><MiniChat leaf={{ ...leaf, type: 'chat' }} params={{ ...params, miniSurface: true }} /></Suspense>

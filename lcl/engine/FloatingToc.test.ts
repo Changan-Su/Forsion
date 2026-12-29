@@ -136,3 +136,52 @@ it.each(['finish', 'cancel', 'no animation', 'hide', 'hide during animation', 'd
     }
   },
 )
+
+it('commits a refreshed rail with the current section already marked and follows subsequent scrolling', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  const scroll = document.body.appendChild(document.createElement('div'))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const marks: (string | undefined)[] = []
+  const mark = () => host.querySelector<HTMLElement>('.lcl-ftoc-mark')?.style.getPropertyValue('--my')
+  const render = (topOffset: number, scanTrigger = 0) => act(async () => root.render(createElement(React.Profiler, {
+    id: 'rail', onRender() { if (host.querySelector('.lcl-ftoc-tick')) marks.push(mark()) },
+  }, createElement(FloatingToc, { scrollContainer: scroll, hideBelow: 0, topOffset, scanTrigger }))))
+  try {
+    Object.defineProperty(scroll, 'clientHeight', { value: 500 })
+    let top = 50
+    const replace = (text: string) => {
+      scroll.innerHTML = '<h2>First</h2><h2>' + text + '</h2>'
+      scroll.lastElementChild!.getBoundingClientRect = () => new DOMRect(0, top, 80, 20)
+    }
+    replace('Second')
+    await render(10)
+    expect(mark()).toBe('3px')
+    await render(60)
+    expect(mark()).toBe('9px')
+    top = 90
+    await act(async () => { scroll.dispatchEvent(new Event('scroll')); vi.advanceTimersToNextFrame() })
+    expect(mark()).toBe('3px')
+    top = 30
+    replace('Updated')
+    await render(40, 1)
+    expect(mark()).toBe('9px')
+    // Click the old row before the observer rescans. At the destination there is no scroll to fix a stale key.
+    await act(async () => { host.querySelector<HTMLButtonElement>('.lcl-ftoc-hit')!.click() })
+    top = 40
+    replace('Updated')
+    await act(async () => { host.querySelectorAll<HTMLButtonElement>('.lcl-ftoc-item')[1].click() })
+    expect(host.querySelector('[aria-current="location"]')?.textContent).toBe('Updated')
+    expect(mark()).toBe('9px')
+    expect(marks).not.toContain(undefined)
+  } finally {
+    await act(async () => root.unmount())
+    scroll.remove()
+    host.remove()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})

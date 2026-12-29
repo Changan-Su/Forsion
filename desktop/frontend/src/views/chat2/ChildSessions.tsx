@@ -26,7 +26,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
 import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
 import { StatusMark } from './AttentionDot'
-import { rowStatus, type RowStatus } from './sessionTree'
+import { rowStatus, sessionRow, type RowStatus } from './sessionTree'
 import { useIsAgentDm } from './dm'
 import { openBtw, useBtw } from './btwStore'
 import { splitRelay } from './btwRelay'
@@ -281,6 +281,25 @@ function AsideRow({ sessionId, aside }: { sessionId: string; aside: SavedAside }
 }
 
 const NO_ASIDES: SavedAside[] = []
+const NO_BRANCHES: SessionRecord[] = []
+const forks = new WeakMap<SessionRecord[], Map<string, SessionRecord[]>>()
+
+function branchesOf(rows: SessionRecord[], messageId: string): SessionRecord[] {
+  let index = forks.get(rows)
+  if (!index) {
+    index = new Map()
+    for (const row of rows) {
+      const id = row.fork_message_id
+      if (id == null) continue
+      const group = index.get(id)
+      if (group) group.push(row)
+      else index.set(id, [row])
+    }
+    for (const group of index.values()) group.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    forks.set(rows, index)
+  }
+  return index.get(messageId) ?? NO_BRANCHES
+}
 
 /** 一条回答下面「从这里分出 N」:分支(fork_message_id = 这条)、挂在这条上的顺便问、这条开出的子会话。都没有就不画。
  *  ponytail: 分支只认来源会话里的这条消息;在分支里看,分叉前那几条是复制出来的新 id,兄弟分支不挂在它们下面(画布那一步按时间对齐)。 */
@@ -292,19 +311,26 @@ export interface ForkScopeValue { inline: boolean; hideBranches: boolean; host?:
 export const ForkScope = createContext<ForkScopeValue>({ inline: true, hideBranches: false })
 
 export function ForkBlock({ sessionId, messageId, childIds, onSuggest }: { sessionId: string; messageId: string; childIds: string[]; onSuggest?: (text: string) => void }) {
-  const { t } = useI18n()
   const { hideBranches, host, hideKids } = useContext(ForkScope)
-  const sessions = useApp((s) => s.sessions)
+  const branches = useApp((s) => hideBranches ? NO_BRANCHES : branchesOf(s.sessions, messageId))
+  const sessions = useApp((s) => childIds.length ? s.sessions : null)
+  const saved = useBtw((s) => s.saved[sessionId] || NO_ASIDES)
+  useEffect(() => { useBtw.getState().loadSaved(sessionId) }, [sessionId])
+  const asides = saved.filter((a) => a.message_id === messageId)
+  const kids = sessions ? childIds.filter((id) => !hideKids?.has(id)).map((id) => sessionRow(sessions, id)).filter((x): x is SessionRecord => !!x) : []
+  if (!branches.length && !asides.length && !kids.length) return null
+  return <ForkRows {...{ sessionId, branches, asides, kids, host, onSuggest }} />
+}
+
+// 只有真的画出分支行时，才跟踪运行、未读和待批状态。
+function ForkRows({ sessionId, branches, asides, kids, host, onSuggest }: {
+  sessionId: string; branches: SessionRecord[]; asides: SavedAside[]; kids: SessionRecord[]; host?: string; onSuggest?: (text: string) => void
+}) {
+  const { t } = useI18n()
   const running = useApp((s) => s.runningBySession)
   const unread = useApp((s) => s.unread)
   const attention = useSessionAttention()
-  const saved = useBtw((s) => s.saved[sessionId] || NO_ASIDES)
-  useEffect(() => { useBtw.getState().loadSaved(sessionId) }, [sessionId])
-  const branches = hideBranches ? [] : sessions.filter((x) => x.fork_message_id === messageId).sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
-  const asides = saved.filter((a) => a.message_id === messageId)
-  const kids = childIds.filter((id) => !hideKids?.has(id)).map((id) => sessions.find((x) => x.id === id)).filter((x): x is SessionRecord => !!x)
   const n = branches.length + asides.length + kids.length
-  if (!n) return null
   const stOf = (k: SessionRecord): RowStatus => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id))
   const st = kids.map(stOf)
   const waiting = st.filter((x) => x === 'wait').length

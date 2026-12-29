@@ -1,13 +1,24 @@
 /** Display the real parent chain within the visible group, without rewriting records. */
 import type { RowStatus } from '../../../../../tangu-agent/src/contracts/sessionStatus'
+import type { SessionRecord } from '../../types'
 export { mergeStatus, rowStatus, type RowStatus } from '../../../../../tangu-agent/src/contracts/sessionStatus'
+
+// 每条消息的模式和文件卡都要读同一条记录。只查用到的 id，列表替换后重新查。
+const rows = new WeakMap<readonly SessionRecord[], Map<string, SessionRecord | undefined>>()
+export function sessionRow(list: readonly SessionRecord[], id: string | null | undefined): SessionRecord | undefined {
+  if (id == null) return
+  let byId = rows.get(list)
+  if (!byId) rows.set(list, byId = new Map())
+  if (!byId.has(id)) byId.set(id, list.find((row) => row.id === id))
+  return byId.get(id)
+}
 
 export interface TreeNode<T> { s: T; kids: Array<TreeNode<T>> }
 type SessionLink = { id: string; parent_session_id?: string | null }
 
 /** Root-first ancestry. Missing / cyclic links terminate safely and remain unchanged on disk. */
-export function sessionAncestors<T extends SessionLink>(item: T, items: readonly T[]): { ancestors: T[]; missing: boolean; cyclic: boolean } {
-  const byId = new Map(items.map((s) => [s.id, s]))
+export function sessionAncestors<T extends SessionLink>(item: T, items: readonly T[] | ReadonlyMap<string, T>): { ancestors: T[]; missing: boolean; cyclic: boolean } {
+  const byId = 'get' in items ? items : new Map(items.map((s) => [s.id, s]))
   const seen = new Set([item.id])
   const ancestors: T[] = []
   let id = item.parent_session_id

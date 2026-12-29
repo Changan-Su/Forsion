@@ -8,6 +8,7 @@ import { useWorkspace } from './dockviewStore'
 import { getActiveSpace, registerSpace, setActiveSpace, setActiveSpaceCold, unregisterSpace } from './spaceRegistry'
 import { registerView, unregisterView } from './viewRegistry'
 import { WorkspaceHost } from './WorkspaceHost'
+import { createViewLayout } from './viewLayout'
 
 const REMOVE = [
   'dockview 的位置缓存和 7.0.2 不一样了(多半是升级)。先核对 desktop、web、mobile 各自装的版本,再看它怎么存:',
@@ -83,12 +84,105 @@ describe('releaseDockviewPositionCache', () => {
   })
 })
 
+describe('View layout notifications', () => {
+  it.each(['snapshot', 'subscription'])('measures only from the first %s and follows visibility and layout phase', async first => {
+    const viewport = document.createElement('div')
+    viewport.className = 'wb-workspace-viewport'
+    const overlay = viewport.appendChild(document.createElement('div'))
+    overlay.className = 'dv-render-overlay'
+    const el = overlay.appendChild(document.createElement('div'))
+    const width = vi.spyOn(el, 'clientWidth', 'get').mockReturnValue(510)
+    const resize = vi.spyOn(ResizeObserver.prototype, 'observe')
+    const layout = createViewLayout()
+    const detach = layout.attach(el)
+    overlay.dataset.lclVisible = 'true'
+    await frames(2)
+    expect(width).not.toHaveBeenCalled()
+    expect(resize).not.toHaveBeenCalled()
+    const onChange = vi.fn()
+    if (first === 'snapshot') expect(layout.getSnapshot()).toMatchObject({ width: 510, visible: true, compact: false })
+    const off = layout.subscribe(onChange)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(layout.getSnapshot())
+    expect(layout.getSnapshot()).toMatchObject({ width: 510, visible: true, compact: false })
+    expect(resize).toHaveBeenCalledOnce()
+    width.mockReturnValue(390)
+    overlay.dataset.lclVisible = 'false'
+    viewport.dataset.layoutPhase = 'transition'
+    await frames(2)
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ width: 390, visible: false, compact: true, phase: 'transition' }))
+    off()
+    onChange.mockClear()
+    viewport.dataset.layoutPhase = 'settled'
+    await frames(2)
+    expect(layout.getSnapshot().phase).toBe('settled')
+    expect(onChange).not.toHaveBeenCalled()
+    detach()
+    width.mockClear()
+    overlay.dataset.lclVisible = 'true'
+    await frames(2)
+    expect(width).not.toHaveBeenCalled()
+  })
+
+  it('drops unused hosts and delivers the first measurement to early subscribers', () => {
+    const el = document.createElement('div')
+    const width = vi.spyOn(el, 'clientWidth', 'get').mockReturnValue(630)
+    const layout = createViewLayout()
+    layout.attach(el)()
+    const onChange = vi.fn()
+    layout.subscribe(onChange)
+    expect(width).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(layout.getSnapshot())
+    const detach = layout.attach(el)
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ width: 630 }))
+    detach()
+  })
+})
+
 describe('WorkspaceHost 接线', () => {
   let root: Root | undefined
   afterEach(async () => {
     await act(async () => root?.unmount()); root = undefined
     for (const id of ['one', 'two']) { unregisterSpace(id); unregisterView(`${id}-view`) }
     useWorkspace.setState({ api: null }); localStorage.clear(); vi.unstubAllGlobals()
+  })
+
+  it('renders stable tabs once and keeps titles changed before or after subscription', async () => {
+    vi.stubGlobal('React', React)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const icon = vi.fn(() => null)
+    function Rename({ rename }: { rename: () => void }) {
+      React.useLayoutEffect(rename, [])
+      return null
+    }
+    registerView({ type: 'one-view', displayName: 'One', TabIcon: icon, factory: () => null })
+    registerView({ type: 'two-view', displayName: 'Two', factory: ({ leaf }) => createElement(Rename, { rename: () => leaf.setTitle('Early') }) })
+    const host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    const buildDefault = () => {
+      const ws = useWorkspace.getState()
+      ws.openView('one-view', {}, 'main')
+      ws.openView('two-view', {}, 'main', { newTab: true })
+    }
+    await act(async () => root!.render(createElement(WorkspaceHost, { dark: false, soft: false, buildDefault })))
+    const names = () => Array.from(host.querySelectorAll('.wb-tab-name'), el => el.textContent)
+    expect(names()).toEqual(['One', 'Early'])
+    const ws = useWorkspace.getState()
+    const lookup = vi.spyOn(ws.api!, 'getPanel')
+    await act(async () => useWorkspace.setState({}))
+    expect(lookup).not.toHaveBeenCalled()
+    expect(icon).toHaveBeenCalledTimes(1)
+    await act(async () => ws.api!.panels[0].api.setTitle('Late'))
+    expect(names()).toEqual(['Late', 'Early'])
+    const closable = () => host.querySelectorAll('[data-view-type="one-view"] .wb-tab-close').length
+    await act(async () => ws.setPinned({ main: [{ type: 'one-view', params: {} }] }))
+    expect(closable()).toBe(0)
+    await act(async () => { ws.openView('one-view', {}, 'main', { newTab: true }) })
+    expect(closable()).toBe(2)
+    await act(async () => ws.closeLeaf(ws.api!.activePanel!.id))
+    expect(closable()).toBe(0)
+    await act(async () => ws.setPinned(undefined))
+    expect(closable()).toBe(1)
   })
 
   it('切 Space 用的是同一个 api,缓存已是 WeakMap,换下来的分组脱离文档、新分组记进缓存', async () => {

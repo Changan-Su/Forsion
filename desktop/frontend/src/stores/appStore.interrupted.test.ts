@@ -245,6 +245,24 @@ describe('history restore: the answer right before a reasoned interrupted notice
   const facts = (sid: string) => summarizeTask(useApp.getState().messagesBySession[sid], false, '/tmp')
   beforeEach(() => { abortAllTanguRuns(); useApp.setState({ connState: 'ok', messagesBySession: { [SID]: [] }, runningBySession: {} }) })
 
+  it.each(['messages', 'empty', 'error'])('publishes the first history page and its loading state together (%s)', async (kind) => {
+    const id = 'first-page-' + kind
+    const changes: [boolean, boolean][] = []
+    useApp.setState({ historyLoading: { other: true } })
+    if (kind === 'messages') service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
+    if (kind === 'error') service.history.mockRejectedValue(new Error('unavailable'))
+    const stop = useApp.subscribe((s, prev) => {
+      if (s.historyLoading !== prev.historyLoading || s.messagesBySession[id] !== prev.messagesBySession[id]) {
+        changes.push([!!s.historyLoading[id], !!s.messagesBySession[id]?.length])
+      }
+    })
+    try {
+      await useApp.getState().loadSessionHistory(id)
+      expect(changes).toEqual([[true, false], [false, kind === 'messages']])
+      expect(useApp.getState().historyLoading).toEqual({ other: true })
+    } finally { stop() }
+  })
+
   it('preparing a reply preserves unread until opening the original session', async () => {
     const id = 'history-preview'
     service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
