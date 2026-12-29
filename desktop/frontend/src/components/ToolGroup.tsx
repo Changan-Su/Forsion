@@ -895,9 +895,6 @@ export const ToolGroup: React.FC<{
   const labelOf = (ev: ToolEvent): HostToolLabel | undefined => labelFor(ev, labelPhase(ev, !!running), context ?? allEvents)
   // Agent 自己写成了的记忆 / 进化记录 / 协作说明,由回复下面的回执行和请求卡呈现,这里不再重复列一行(没写成的照旧留着)。
   const events = allEvents.filter((ev) => !isSelfWriteReceipt(ev))
-  // 有认不出主人的插件工具 → 补拉一次引擎插件名单(放在提前 return 之前:hook 不能有条件)
-  const unowned = events.some((ev) => describeTool(ev, pluginName).unowned)
-  useEffect(() => { if (unowned) kickToolOwners() }, [unowned])
   // generate_image gets a full-size dot field while the request is in flight. Completed calls return
   // to the ordinary audit trail; only the active row is replaced, so mixed/parallel tool groups keep context.
   const activeImageJobs = running ? events.filter((event) => (event.name === 'generate_image' || event.name === 'edit_image') && !event.done) : []
@@ -909,6 +906,9 @@ export const ToolGroup: React.FC<{
   // 运行中:第一个未完成的调用是「当前」;思考中优先(它是最新的动静)
   const curIdx = running && !thinking ? groupedEvents.findIndex((e) => !e.done) : -1
   const descs = groupedEvents.map((ev) => describeTool(ev, pluginName))
+  // 归属检查也包含独立展示的生图任务。其余步骤沿用已经解析的描述。
+  const unowned = descs.some((desc) => desc.unowned) || activeImageJobs.some((ev) => describeTool(ev, pluginName).unowned)
+  useEffect(() => { if (unowned) kickToolOwners() }, [unowned])
   const outcomes = stepOutcomes(groupedEvents, !!running)
   const segs = segmentSteps(groupedEvents, descs, outcomes)
   const curEv = curIdx >= 0 ? groupedEvents[curIdx] : undefined

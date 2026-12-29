@@ -4,6 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../stores/appStore'
+import { sessionRow } from './sessionTree'
 import { chatModeRender, chatModeRenders, heldModeCards, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
 import type { ModeTerm } from '../../components/modeProse'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
@@ -37,8 +38,8 @@ const snap = () => version
 export function useSessionModeId(sessionId: string | null | undefined): string {
   return useApp((s) => {
     if (!sessionId) return 'task'
-    const row = (s.sessions.find((x) => x.id === sessionId) ?? s.archivedSessions.find((x) => x.id === sessionId)) as ({ mode?: string; agent_config?: unknown } | undefined)
-    return sessionModeId(row, (s.configBySession[sessionId] || row?.agent_config) as never)
+    const row = sessionRow(s.sessions, sessionId) ?? sessionRow(s.archivedSessions, sessionId)
+    return sessionModeId(row, s.configBySession[sessionId] || row?.agent_config)
   })
 }
 
@@ -73,10 +74,7 @@ const termCache = new WeakMap<TermsFn, Map<string, readonly ModeTerm[]>>()
 const termFailed = new WeakMap<TermsFn, Set<string>>()
 const termInflight = new WeakMap<TermsFn, Map<string, Promise<void>>>()
 const termListeners = new Set<() => void>()
-let termTick = 0
-const termEmit = (): void => { termTick++; for (const l of [...termListeners]) l() }
 const termSubscribe = (cb: () => void) => { termListeners.add(cb); return () => { termListeners.delete(cb) } }
-const termSnap = () => termTick
 const mapOf = <V,>(m: WeakMap<TermsFn, Map<string, V>>, fn: TermsFn): Map<string, V> => { let x = m.get(fn); if (!x) m.set(fn, x = new Map()); return x }
 
 function cleanTerms(r: unknown): ModeTerm[] {
@@ -97,13 +95,14 @@ function fetchTerms(fn: TermsFn, sessionId: string): void {
     let f = termFailed.get(fn)
     if (!f) termFailed.set(fn, f = new Set())
     f.add(sessionId)
-  }).finally(() => { inflight.delete(sessionId); termEmit() })
+  }).finally(() => { inflight.delete(sessionId); for (const notify of [...termListeners]) notify() })
   inflight.set(sessionId, p)
 }
 
 export function useModeTerms(sessionId: string | null | undefined, render: ModeRender, refreshKey: unknown): readonly ModeTerm[] | null {
   const fn = sessionId && render.prose.has('terms') ? render.terms : null
-  useSyncExternalStore(termSubscribe, termSnap, termSnap)
+  const snapshot = () => fn && sessionId ? termCache.get(fn)?.get(sessionId) ?? null : null
+  const terms = useSyncExternalStore(termSubscribe, snapshot, snapshot)
   const seen = useRef<{ fn: TermsFn; sid: string; refresh: unknown } | null>(null)
   useEffect(() => {
     if (!fn || !sessionId) { seen.current = null; return }
@@ -114,7 +113,7 @@ export function useModeTerms(sessionId: string | null | undefined, render: ModeR
     else if (termCache.get(fn)?.has(sessionId) || termFailed.get(fn)?.has(sessionId)) return
     fetchTerms(fn, sessionId)
   }, [fn, sessionId, refreshKey])
-  return fn && sessionId ? termCache.get(fn)?.get(sessionId) ?? null : null
+  return terms
 }
 
 /** 卡片 key 的主人(`plugin:<pluginId>:<card>` 的 pluginId);不是插件卡 = null。 */

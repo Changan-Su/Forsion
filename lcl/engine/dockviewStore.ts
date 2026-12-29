@@ -109,10 +109,11 @@ if (typeof document !== 'undefined') {
 function preserveAcrossRestructure(): () => void {
   const root = typeof document !== 'undefined' ? document.querySelector('.wb-dockview') : null
   if (!root) return () => { /* 无 DOM(测试) */ }
-  // 只记真的滚过的容器(绝大多数元素 scrollTop 为 0,不必留档)。toggle 才走这条,遍历成本可接受。
+  // Dockview 7 把常驻内容挂在外壳下，与重排的网格平级。只为可能重挂的分支记录位置。
   const scrolls: Array<{ el: Element; top: number; left: number }> = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, { acceptNode: (node) => {
     const el = node as Element
+    if (el.parentElement?.parentElement === root && el.matches('.dv-shell > .dv-render-overlay')) return NodeFilter.FILTER_REJECT
     const top = el.scrollTop, left = el.scrollLeft
     if (top || left) scrolls.push({ el, top, left })
     return cvSkipped.has(el) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT

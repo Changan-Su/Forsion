@@ -105,6 +105,7 @@ export function useVoiceInput(onResult: (text: string) => void, scope: string, m
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null)
   const [preview, setPreview] = useState<VoicePreview | null>(null)
   const sessionRef = useRef<Recording | null>(null)
+  const started = useRef(false)
 
   const dispose = useCallback((keepFinalizing = false) => {
     const session = sessionRef.current
@@ -130,7 +131,10 @@ export function useVoiceInput(onResult: (text: string) => void, scope: string, m
   // Drop ongoing capture when leaving a chat, but let an explicit Stop
   // finish in the original draft. Its callback was captured at recording start.
   useLayoutEffect(() => {
-    cancel()
+    if (started.current) {
+      started.current = false
+      cancel()
+    }
     return () => dispose(true)
   }, [scope, cancel, dispose])
 
@@ -140,6 +144,7 @@ export function useVoiceInput(onResult: (text: string) => void, scope: string, m
   const start = useCallback(async () => {
     const transcribe = window.tangu?.transcribeAudio
     if (!supported || !transcribe || sessionRef.current) return
+    started.current = true
     setError(null)
     const session: Recording = {}
     sessionRef.current = session

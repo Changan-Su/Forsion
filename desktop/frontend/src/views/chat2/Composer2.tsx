@@ -22,6 +22,7 @@ import { abortRun } from '../../services/agentRunService'
 import { bindVoiceStart } from '../../services/voiceStart'
 import { useChildChat } from '../../stores/childChatStore'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
+import { useResettableState } from './useResettableState'
 import { CALL_TEXT_MAX, sessionCallMode, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { effectiveTtsConfig } from '../../services/ttsService'
 import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
@@ -44,6 +45,7 @@ import { ensureAmadeusReady } from '../../amadeusPlugins'
 import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
+import { sessionRow } from './sessionTree'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { thinkingChoices, thinkingFromTyped, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
@@ -556,7 +558,7 @@ export const Composer2: React.FC<{
   const pluginModes = useApp((s) => s.pluginModes)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   // 模式认这个输入框自己的会话,不认主区那条:挂在插件视图里的对话(mountChat)和主区那条可以是两条
-  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === activeSessionId)?.mode)
+  const activeSessionMode = useApp((s) => sessionRow(s.sessions, activeSessionId)?.mode)
   // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
   const modeNoMenu = !!modeLock && pluginModes.find((m) => m.id === activeSessionMode)?.approvalCeiling !== 'auto-edit'
   const activeModeCfg = useApp((s) => (activeSessionId ? s.configBySession[activeSessionId] : undefined) as Record<string, unknown> | undefined)
@@ -567,7 +569,7 @@ export const Composer2: React.FC<{
   const draftSending = useDraftSending(draftKey)
   const runControl = useApp(s => sessionId ? s.runControlBySession[sessionId] : undefined)
   const stopping = useApp(s => !!(sessionId && s.stoppingBySession[sessionId]))
-  const busy = useApp(s => !!sessionId && !!s.sessions.find(item => item.id === sessionId)?.busy)
+  const busy = useApp(s => !!sessionId && !!sessionRow(s.sessions, sessionId)?.busy)
   const canStop = running || stopping || (runControl?.detached ?? busy) ||
     (!runControl?.starting?.stoppedId && (!!runControl?.starting || !!(sessionId && draftSending)))
   const draftKeyRef = useRef(draftKey)
@@ -645,14 +647,14 @@ export const Composer2: React.FC<{
   const [hint, setHint] = useState<string | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
   /** /model 子菜单(模型清单)。存锚点是因为它的「词」里有空格,slashTokenAt 那条正则跟不到。 */
-  const [slashSubMenu, setSlashSubMenu] = useState<{ start: number } | null>(null)
+  const [slashSubMenu, setSlashSubMenu, clearSlashSubMenu] = useResettableState<{ start: number } | null>(null)
   const [slashDismissed, setSlashDismissed] = useState(false)
   /** 当前命令词在草稿里的区间。slashItems 是带缓存的 memo,里面的 run() 捕获的是旧渲染的闭包,
    *  替换范围只能从 ref 读实时值(直接闭包会用上一次的 start,插到错位置)。 */
   const slashSpan = useRef<{ start: number; end: number } | null>(null)
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null)
   const [groupSetupOpen, setGroupSetupOpen] = useState(false)
-  const [cursorPos, setCursorPos] = useState(0)
+  const [cursorPos, setCursorPos, clearCursor] = useResettableState(0)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionedSlug, setMentionedSlug] = useDraftField(draftKey, 'mentionedSlug')
@@ -665,16 +667,16 @@ export const Composer2: React.FC<{
   const [appList, setAppList] = useState<AppRefList | null>(null)
   const refFilesFor = useRef('')
   const [dragOver, setDragOver] = useState(false)
-  const [histPos, setHistPos] = useState(0) // 历史召回位置:0=当前草稿;1..N=第 N 条最近发送
+  const [histPos, setHistPos, clearRecall] = useResettableState(0) // 历史召回位置:0=当前草稿;1..N=第 N 条最近发送
   const histStash = useRef('') // 进入召回时暂存的草稿(↓ 回到 0 时原样取回)
   const histPosRef = useRef(histPos)
   histPosRef.current = histPos
   // 换了会话 = 换了一份草稿:召回位置和光标是上一份的,归零(光标不归零,新草稿在旧位置上恰好是个 / @ [[ 词就会凭空弹菜单)。
   // 召回到一半就离开(换会话 / 输入框卸载):框里是一条历史消息,进入召回前的那份草稿只在 histStash 里 —— 放回原会话,否则就丢了。
   useLayoutEffect(() => {
-    setHistPos(0); setCursorPos(0); setSlashSubMenu(null)
+    clearRecall(); clearCursor(); clearSlashSubMenu()
     return () => { if (histPosRef.current > 0) setDraftField(draftKey, 'text', histStash.current) }
-  }, [draftKey])
+  }, [draftKey, clearRecall, clearCursor, clearSlashSubMenu])
   // The draft changed from outside while a sent message was recalled (a card's compose action): that is a real edit too, the
   // same as typing — leave recall so ↓ does not swap the edited text back for the stash.
   const recalledRef = useRef<string | null>(null)
@@ -875,7 +877,7 @@ export const Composer2: React.FC<{
     })
   }, [liveOwnerResolved])
   // Mini has a separate store. Only publish updates for the connected chat call.
-  const callSessionModel = useApp((s) => chatCallId ? s.sessions.find((x) => x.id === chatCallId)?.model_id : undefined)
+  const callSessionModel = useApp((s) => sessionRow(s.sessions, chatCallId)?.model_id)
   const callChildModel = useChildChat(s => chatCallId ? s.sessions[chatCallId]?.model_id : undefined)
   const callDefaults = useApp(s => chatCallId ? s.cfg : undefined)
   const callCatalog = useApp(s => chatCallId ? s.modelsResp : undefined)
@@ -1472,7 +1474,7 @@ export const Composer2: React.FC<{
   const vaultPages = usePageStore((s) => s.pages)
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const pageIcons = usePageStore((s) => s.icons)
-  const chatSessions = useApp((s) => s.sessions)
+  const chatSessions = useApp((s) => refPickerOn ? s.sessions : null)
   // 预填:造物 / 图像工作室 / 插件聊天往 tanguSeam 登记的来源(核心插件化 2e-8;原来这里反读那三个 store)。
   // 哪张卡该接、接几条由来源自己判(所在面板、是否可见、工程对不对)。来源一变先让本卡重渲染一拍,认领放在提交之后的
   // effect 里 —— 和原来按 store 订阅的 effect 同一时机(刚开出来的面板这时已在 DOM 里、量得到可见性)。
@@ -1490,7 +1492,7 @@ export const Composer2: React.FC<{
     requestAnimationFrame(() => taRef.current?.focus())
   }, [prefillTick, activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const refCands = useMemo<RefCand[]>(() => {
-    if (!fileRefCtx) return []
+    if (!fileRefCtx || !chatSessions) return []
     // 窗口、应用在前(只在有这项能力的宿主上有);笔记、工作区文件次之,历史会话最后(与拖拽引用同契约,
     // agent 经 read_session 读)。笔记/文件仅 host(云端读不到本机路径);会话候选全模式可用。
     // 当前会话不列(引用自己无意义)。

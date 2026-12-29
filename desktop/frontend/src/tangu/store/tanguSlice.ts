@@ -8,7 +8,7 @@ import { displayAvatar, displayAccountOf } from '../../services/backendService'
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { requestChatRight } from '../chatRight'
-import { dmTaskParents, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
+import { dmTaskParent, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { CASCADE_VOICE_HINT } from '../../services/voiceCascadeHint'
@@ -989,16 +989,6 @@ const MAX_MSG_CHARS = 1_500_000 // 单条助手正文软上限(防超长正文+m
 const MAX_LIVE_SESSIONS = 8 // 内存中保留消息的会话数上限(LRU,切走的旧会话淘汰,下次进入重新拉)
 const recentSessions: string[] = [] // 最近查看的会话 id(MRU 在前),用于 LRU 淘汰
 let pendingChatQuoteSeq = 0 // 引用消费后 state 会清空，序号需在 state 外保持单调，旧 effect 才不会误清新交接
-/** 「进入某工作区」= 记下它 + **保证它是展开的**。
- *  ⚠️ 展开这一步必须在这里做,不能交给下游 effect 监听 activeWorkspaceKey:用户手动收起某个工作区
- *  时 activeWorkspaceKey 并不会变,再点进同一个工作区时值没变化 → effect 不重跑 → 点了没反应。 */
-function enterWorkspace(s: { openWorkspaceKeys: string[] }, key: string | null): {
-  activeWorkspaceKey: string | null
-  openWorkspaceKeys: string[]
-} {
-  const open = key && !s.openWorkspaceKeys.includes(key) ? [...s.openWorkspaceKeys, key] : s.openWorkspaceKeys
-  return { activeWorkspaceKey: key, openWorkspaceKeys: open }
-}
 /** 会话列表的 `updated_at` 只表示消息活动。发送/收到消息时前端先乐观推进,让轨道排序即时响应;
  *  点击、加载历史或改配置不走这里。后端消息落库会写入同一事实,下次刷新自然收敛。 */
 function touchSessionActivity(
@@ -3353,23 +3343,29 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }
       }
       void get().loadSessionHistory(id)
-      // 焦点回到会话 → 展开它所在工作区(文件面板 + 会话列表共享 activeWorkspaceKey;
-      // 否则启动/恢复/从特殊视图跳回时无人设置,右栏文件面板全收起显得「空」)。
-      const s = get().sessions.find((x) => x.id === id) || get().archivedSessions.find((x) => x.id === id)
-      const config = get().configBySession[id] || s?.agent_config
-      // 独立 Agent / 外部引擎 / TEAM 的 `projectless` 只是运行形态,它们本身就是一级轨道;
-      // 不能把焦点副作用映射进 ROOTLESS_WORKSPACE_KEY,否则每次点轨道都会误展开「不在项目中工作」。
-      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config) && !dmTaskParents(get().sessions, get().configBySession).has(id)) {
-        set(enterWorkspace(get(), sessionWorkspaceKey(s, get().workspaces())))
-      }
+      // 文件面板和会话列表共用激活键。启动、恢复或从特殊视图返回时也要展开会话所在的项目，
+      // 否则文件面板会全部收起。仅恢复布局时，调用方可要求保留之前的展开状态。
+      if (opts?.revealWorkspace === false) return
+      const { sessions, archivedSessions, configBySession, workspaces, setActiveWorkspaceKey } = get()
+      const find = (key: string) => sessions.find(x => x.id === key)
+      const current = find(id)
+      const row = current ?? archivedSessions.find(x => x.id === id)
+      // 独立轨道和私聊任务不展开项目。只查当前任务的父会话，归档项仍按原分组显示。
+      if (!row || isIndependentOrbitConfig(configBySession[id] ?? row.agent_config)) return
+      if (current && dmTaskParent(current, find, parent => configBySession[parent.id] ?? parent.agent_config)) return
+      setActiveWorkspaceKey(sessionWorkspaceKey(row, workspaces()))
     }
   },
-  setActiveWorkspaceKey: (key) => set(enterWorkspace(get(), key)),
+  setActiveWorkspaceKey: (key) => set((s) => {
+    // 同组切换无需再通知所有订阅者。手动收起不改变激活键，再进入时仍应展开。
+    const open = key && !s.openWorkspaceKeys.includes(key) ? [...s.openWorkspaceKeys, key] : s.openWorkspaceKeys
+    return key === s.activeWorkspaceKey && open === s.openWorkspaceKeys ? s : { activeWorkspaceKey: key, openWorkspaceKeys: open }
+  }),
 
   toggleOpenWorkspace: (key, open) => set((s) => {
     const has = s.openWorkspaceKeys.includes(key)
     const want = open ?? !has
-    if (want === has) return {}
+    if (want === has) return s
     return { openWorkspaceKeys: want ? [...s.openWorkspaceKeys, key] : s.openWorkspaceKeys.filter((k) => k !== key) }
   }),
 

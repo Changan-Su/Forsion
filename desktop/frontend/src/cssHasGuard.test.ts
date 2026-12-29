@@ -140,4 +140,15 @@ describe(':has() 后面不许接没有类名可认的结尾', () => {
     expect(broadHasSelectors(css)).toHaveLength(6) // 升级 astryx 后数变了:先看新来的是什么形状,别直接改数
     expect(broadHasSelectors(rewriteAstryxHas(css))).toEqual([])
   })
+
+  it('keeps hover and focus changes scoped to the intended descendants', () => {
+    const css = readFileSync(createRequire(import.meta.url).resolve('@astryxdesign/core/astryx.css'), 'utf8')
+    const built = rewriteAstryxHas(css)
+    expect(css.match(/:hover \*/g)).toHaveLength(20)
+    expect(built).not.toMatch(/:(hover|focus-visible|focus-within|last-child) \*/)
+    expect(rewriteAstryxHas('.x.x:where(.m:hover *):not(#\\#){color:red} .y:is(th:hover *){opacity:1}'))
+      .toBe(':where(.m:hover) .x.x:not(#\\#){color:red} :is(th:hover) .y{opacity:1}')
+    const sidebar = readFileSync(join(__dirname, 'styles/sidebar2.css'), 'utf8')
+    expect(sidebar).not.toMatch(/:hover \.t2s-lead > :has\(/)
+  })
 })

@@ -648,6 +648,8 @@ export const WorkspaceHost: React.FC<{
           .sort((a, b) => b.rect.left - a.rect.left)
         const side = top[0]?.el, main = top[1]?.el
         const nativeCaption = document.documentElement.hasAttribute('data-tab-titlebar')
+        // 只有系统按钮或宿主附件占位时，标签头的第二行样式才生效。
+        const canStack = nativeCaption || !!edge.querySelector(':scope > .dv-edge-accessory')
         // Measure the unchanged group boundaries, never the extended header.
         let borrow = 0
         let compact = false
@@ -705,7 +707,7 @@ export const WorkspaceHost: React.FC<{
           // → 让标签落到第二行。留在一行时只让出被压住的尾部，两条标签头都有可能被同一个浮钮组压住。
           const wasStacked = el.classList.contains('dv-edge-stacked')
           let stacked = false
-          const previousInset = el.style.getPropertyValue('--dv-edge-actions-w')
+          const previousInset = el.style.getPropertyValue('--dv-header-edge-inset')
           if (under) {
             const width = el.offsetWidth
             const zoom = width > 0 ? r.width / width : 1
@@ -715,23 +717,24 @@ export const WorkspaceHost: React.FC<{
             // A transient overflow button must not keep the fully extended strip clipped.
             const overflowCredit = nativeCaption && extend && !compact ? dropdown?.offsetWidth ?? 0 : 0
             const rightInset = `${(r.right - er.left) / zoom + gap - overflowCredit}px`
-            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
-            const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
-              + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
-            const available = (er.left - r.left) / zoom
-            stacked = !extend && available < need + gap + 4
-            if (!stacked && !extend) {
+            if (previousInset !== rightInset) el.style.setProperty('--dv-header-edge-inset', rightInset)
+            if (canStack && !extend) {
+              const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
+                + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
+              const available = (er.left - r.left) / zoom
               const forcedAt = Number(el.dataset.edgeForcedAt)
-              const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
-              const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
               // 一张标签都露不出来才强制换行。下拉随后消失时保留换行，直至多出 40px，避免两行来回跳。
-              if (Number.isFinite(forcedAt) && available < forcedAt + 40) stacked = true
-              else if (!wasStacked && dropdown && tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
-                stacked = true
-                el.dataset.edgeForcedAt = String(available)
+              stacked = available < need + gap + 4 || (Number.isFinite(forcedAt) && available < forcedAt + 40)
+              if (!stacked && !wasStacked && dropdown) {
+                const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
+                const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
+                if (tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
+                  stacked = true
+                  el.dataset.edgeForcedAt = String(available)
+                }
               }
             }
-          } else if (previousInset) el.style.removeProperty('--dv-edge-actions-w')
+          } else if (previousInset) el.style.removeProperty('--dv-header-edge-inset')
           if (!stacked) delete el.dataset.edgeForcedAt
           const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
             && r.right > leftRect.left && r.left < leftRect.right
@@ -762,6 +765,7 @@ export const WorkspaceHost: React.FC<{
     mark()
     ro.observe(host)
     ro.observe(edge)
+    mo.observe(edge, { childList: true })
     if (leftEdge) ro.observe(leftEdge)
     viewport?.addEventListener('scroll', mark, { passive: true })
     const off = useWorkspace.subscribe(mark) // 组增删 / 侧栏开合 / 标签变化
@@ -783,6 +787,8 @@ export const WorkspaceHost: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version])
   const suffixActions = useMemo(() => makeSuffixActions(), [])
+  // Dockview compares themes by reference and lays out the entire grid on a change.
+  const theme = useMemo(() => lclTheme(dark, soft), [dark, soft])
 
   // 受控拖放全局监听(捕获阶段,仅当 draggingId 存在 = 是我们发起的视图拖拽,故不干扰聊天框的文件拖入):
   //  dragover → computeDropTarget 算落点 + 画提示 + preventDefault 放行;drop → 同一结果 dropView 程序化落子;dragend → 收尾。
@@ -965,7 +971,7 @@ export const WorkspaceHost: React.FC<{
           disableAutoResizing
           defaultRenderer="always"
           className={`wb-dockview${soft ? ' wb-soft' : ''}`}
-          theme={lclTheme(dark, soft)}
+          theme={theme}
           defaultTabComponent={WbTab}
           prefixHeaderActionsComponent={PrefixActions}
           rightHeaderActionsComponent={suffixActions}

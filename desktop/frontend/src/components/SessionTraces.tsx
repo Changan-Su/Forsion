@@ -12,6 +12,7 @@ import './HarnessUpdateCard' // 复用「本次更新已撤销 / 撤销冲突」
 import '../views/projectProfileMessages' // 复用项目记忆候选的「已不在了 / 正在改 / 写满」
 import './selfUpdates.css'
 import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
+import { useResettableState } from '../views/chat2/useResettableState'
 
 registerMessages({
   'selfTrace.adopted': { zh: '复盘时学到一个做法：', en: 'Learned in review:' },
@@ -30,7 +31,7 @@ export const SESSION_TRACES_EVENT = 'forsion:session-traces-changed'
 /** 后台复盘在这段对话之后写下的东西 → 按「它发生时最后一条回复」分好组(消息 id → 留痕)。
  *  活动流只在本机引擎上有(云端 / 老引擎读不到 → 没有留痕,不报错)。复盘比回复晚几秒到十几秒,所以 run 一结束先后再读三次。 */
 export function useSessionTraces(sessionId: string | null | undefined, messages: Array<{ id: string; role: string; timestamp: number }>, enabled = true): Map<string, SessionTrace[]> {
-  const [data, setData] = useState<{ sid: string; slug: string; activity: HistorianActivityItem[]; journal: HarnessJournalLine[]; pending: PendingSources } | null>(null)
+  const [data, setData, clearData] = useResettableState<{ sid: string; slug: string; activity: HistorianActivityItem[]; journal: HarnessJournalLine[]; pending: PendingSources } | null>(null)
   const slug = useApp((s) => (sessionId ? sessionAgentSlug(s.configBySession[sessionId], s.defaultAgentSlug) : ''))
   const running = useApp((s) => !!(sessionId && s.runningBySession[sessionId]))
   const connected = useApp((s) => s.connState === 'ok')
@@ -38,7 +39,7 @@ export function useSessionTraces(sessionId: string | null | undefined, messages:
   useEffect(() => {
     const justEnded = wasRunning.current && !running
     wasRunning.current = running
-    if (!sessionId || !enabled || !connected) { setData(null); return }
+    if (!sessionId || !enabled || !connected) { clearData(); return }
     let alive = true
     const engine = targetForSession(sessionId)
     let seq = 0
@@ -46,6 +47,10 @@ export function useSessionTraces(sessionId: string | null | undefined, messages:
       const mine = ++seq
       try {
         const activity = await getSessionActivity(engine, sessionId)
+        if (!activity.length) {
+          if (alive && mine === seq) clearData()
+          return
+        }
         const has = (kind: string): boolean => activity.some((a) => a.action === kind)
         // 编辑史(撤销用)和候选收件箱(就地采纳 / 丢弃用)是同一次读取;项目记忆的候选另读。读不到 = 不给按钮,留痕照出。
         const [harness, project] = await Promise.all([
@@ -65,7 +70,7 @@ export function useSessionTraces(sessionId: string | null | undefined, messages:
       alive = false; clearTimeout(pending); later.forEach(clearTimeout)
       window.removeEventListener(SESSION_TRACES_EVENT, soon); window.removeEventListener(HARNESS_CHANGED_EVENT, soon)
     }
-  }, [sessionId, enabled, connected, slug, running])
+  }, [sessionId, enabled, connected, slug, running, clearData, setData])
   // 流式时消息数组每个 token 都换:按「哪些回复、各自的时刻」记,不跟着重算
   const sig = messages.map((m) => (m.role === 'user' ? '' : `${m.id}:${m.timestamp}`)).join('|')
   return useMemo(
