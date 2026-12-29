@@ -1,8 +1,51 @@
 import { expect, it } from 'vitest';
 import { sendWithEffort, confirmEffort } from './effortWire.js';
 import { openaiToAnthropicBody } from './anthropicMessages.js';
-import { tuneOpenAiDirectPayload, PROTOCOL_MARK } from './openaiCompat.js';
-import { hostedOptions } from '../services/modelCatalog.js';
+import { buildOpenAiCompatPayload, compatWireMessages, tuneOpenAiDirectPayload, PROTOCOL_MARK } from './openaiCompat.js';
+import { createProviderRegistry } from './providerRegistry.js';
+import { modelSupportsVision, resolveModelCapability } from './modelCapabilities.js';
+import { modelContextWindow } from '../services/contextBudget.js';
+import { hostedOptions, thinkingCatalog } from '../services/modelCatalog.js';
+
+const flash = 'moonshot-ai/kimi-k3.2-flash';
+
+it.each([
+  ['https://api.tokenplus.cn/v1', flash],
+  ['https://api.tokenplus.ai/v1', flash + '?provider=moonshot-ai'],
+])('keeps the TokenPlus route, five Kimi Flash levels and tool reasoning at %s', (baseUrl, modelId) => {
+  const reg = createProviderRegistry([{ providerId: 'custom', baseUrl, protocol: 'openai', modelIds: [modelId] }]);
+  const { model, apiModelId } = reg.resolve('custom/' + modelId)!;
+  const cap = resolveModelCapability({ baseUrl, modelId: apiModelId, protocol: 'openai' });
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  expect(thinkingCatalog(cap)).toEqual({ thinkingLevels: levels });
+  expect(modelContextWindow('custom/' + modelId)).toBe(1_000_000);
+  expect(modelSupportsVision(modelId)).toBe(true);
+  const call = { id: 't1', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } };
+  const assistant = { role: 'assistant' as const, content: '', reasoning_content: 'prior', tool_calls: [call] };
+  for (const requested of ['off', 'minimal', ...levels]) {
+    const payload = buildOpenAiCompatPayload({ model, apiModelId, maxTokens: 8192, temperature: 0.7,
+      messages: [assistant, { role: 'tool', tool_call_id: 't1', content: 'ok' }] });
+    const expected = levels.includes(requested) ? requested : 'low';
+    expect(tuneOpenAiDirectPayload(payload, requested, baseUrl)).toBe(expected);
+    expect(payload).toMatchObject({ model: modelId, reasoning_effort: expected, max_completion_tokens: 8192 });
+    expect(payload[PROTOCOL_MARK]).toBe('openai');
+    for (const key of ['temperature', 'max_tokens', 'thinking', 'enable_thinking']) {
+      expect(payload).not.toHaveProperty(key);
+    }
+    expect(compatWireMessages(payload, { baseUrl })[0]).toEqual(assistant);
+  }
+});
+
+it.each([
+  ['https://api.tokenplus.cn.example.org/v1', flash],
+  ['https://relay.example/v1', flash],
+  ['https://api.tokenplus.cn/v1', flash + '-other'],
+  ['https://api.tokenplus.cn/v1', 'other/kimi-k3.2-flash'],
+])('does not extend Kimi replay or native fields to %s %s', (baseUrl, modelId) => {
+  const cap = resolveModelCapability({ baseUrl, modelId });
+  expect(cap.format).toBe('prefix');
+  expect(cap.replayReasoning).toBeUndefined();
+});
 
 it('uses DeepSeek Messages effort instead of ignored Claude budgets only on the official host', () => {
   for (const level of ['off', 'low', 'high', 'max', 'xhigh']) {
