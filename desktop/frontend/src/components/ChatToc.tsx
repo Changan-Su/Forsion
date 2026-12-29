@@ -4,9 +4,9 @@ import { MessageSquare, Hash } from 'lucide-react'
 import { scrollToElement } from '@lcl/engine'
 import { useI18n } from '../i18n'
 
-export const CHAT_TOC_SELECTOR = '[data-toc-msg-role="user"], [data-toc-level]'
+const CHAT_TOC_SELECTOR = '[data-toc-msg-role="user"], [data-toc-level]'
 
-export function readChatItem(el: HTMLElement) {
+function readChatItem(el: HTMLElement) {
   const primary = el.dataset.tocMsgRole === 'user'
   const text = ((primary && el.dataset.tocTitle) || el.textContent || '').trim()
   if (!text || (!primary && !el.dataset.tocLevel)) return null

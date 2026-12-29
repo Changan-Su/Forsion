@@ -1,12 +1,24 @@
 /** Chat DOM adapter for the shared LCL FloatingToc. */
 import type { RefObject } from 'react'
-import { FloatingToc as LclFloatingToc } from '@lcl/engine'
-import { CHAT_TOC_SELECTOR, readChatItem } from '../../components/ChatToc'
+import {
+  FloatingToc as LclFloatingToc,
+  type FloatingTocItemReader,
+} from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 
 registerMessages({
   'ftoc.label': { zh: '目录', en: 'Table of contents' },
 })
+
+const readChatItem: FloatingTocItemReader = (element) => {
+  if (element.dataset.tocMsgRole === 'user') {
+    const text = (element.dataset.tocTitle || element.textContent || '').trim()
+    return text ? { text, level: 0, primary: true } : null
+  }
+  const text = (element.textContent || '').trim()
+  if (!text || !element.dataset.tocLevel) return null
+  return { text, level: Number(element.dataset.tocLevel) || 1 }
+}
 
 const composerInset = (scroll: HTMLElement): number =>
   parseFloat(getComputedStyle(scroll).getPropertyValue('--t2-composer-h')) || 96
@@ -20,7 +32,7 @@ export function FloatingToc({ scrollContainerRef, scanTrigger }: {
   return (
     <LclFloatingToc
       scrollContainer={scrollContainerRef}
-      selector={CHAT_TOC_SELECTOR}
+      selector="[data-toc-msg-role='user'], [data-toc-level]"
       itemFromElement={readChatItem}
       label={t('ftoc.label')}
       scanTrigger={scanTrigger}
