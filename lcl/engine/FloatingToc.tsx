@@ -304,8 +304,7 @@ export function FloatingToc({
 
   // `data-lcl-ftoc` tells the surface's CSS the gutter is needed. It tracks the width only, not whether there are
   // headings yet: the text must not shift when a second heading appears.
-  // A microtask, because the scroll container is often an ancestor whose ref attaches after this layout effect runs;
-  // it still lands before the first paint, so the text does not jump sideways on mount.
+  // The scroll container is often an ancestor whose ref attaches after this layout effect runs.
   useLayoutEffect(() => {
     let stop = (): void => {}
     let live = true
@@ -322,8 +321,10 @@ export function FloatingToc({
         setRailMax(Math.min(window.innerHeight / zoomOf(root) * 0.44, root.clientHeight - 32))
         if (root.getAttribute('data-lcl-ftoc') !== side) root.setAttribute('data-lcl-ftoc', side)
       }
-      measure()
       const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+      // The first observer delivery reserves the gutter before paint without forcing layout of the incoming
+      // conversation in this microtask. A rail with no width limit renders immediately and needs its height now.
+      if (!observer || hideBelow <= 0) measure()
       observer?.observe(root)
       stop = () => {
         observer?.disconnect()

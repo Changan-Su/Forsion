@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { app, screen, type BrowserWindow, type Display, type Rectangle } from 'electron'
 import { createUnitSwitch, type UnitSwitch, type UnitSwitchDeps } from './unitSwitch'
+import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { UNIT_LOOK_KEYS, collectUnitLook, parseUnitLook, parseUnitWindowPlace, storeUnitLook } from '../shared/unitSwitch'
 import { UI_PREF_KEYS } from '../frontend/src/uiPrefsBus'
+
+vi.mock('electron', () => ({
+  app: { commandLine: { getSwitchValue: vi.fn(() => 'x11') } },
+  BrowserWindow: { getAllWindows: () => [] },
+  screen: { getDisplayMatching: vi.fn() },
+}))
 
 const ORG = '00000000-0000-4000-8000-000000000001'
 const PLACE = { bounds: { x: 40, y: 50, width: 1000, height: 700 }, state: 'normal' as const }
@@ -254,6 +263,148 @@ describe('和主干对照', () => {
     await tick(1_300)
     expect([r.ok ? 'ok' : r.reason, w.me.seen ? '在' : '无', w.seen ? '在' : '无'].join(' ')).toBe(c[process.env.SWITCH_BASE ? 'before' : 'now'])
   }, 15_000)
+})
+
+describe.runIf(process.platform === 'linux')('X11 window placement', () => {
+  const initial = { x: 120, y: 81, width: 1071, height: 687 }
+  const rounded = { x: 120, y: 80, width: 1072, height: 688 }
+  const moved = { x: 166, y: 112, width: 930, height: 630 }
+  const display = {
+    id: 1, scaleFactor: 1.25,
+    bounds: { x: 0, y: 0, width: 1280, height: 800 },
+    workArea: { x: 0, y: 24, width: 1280, height: 776 },
+  } as Display
+  const present = () => {}
+
+  function fixture(bounds: Rectangle, apply: (requested: Rectangle) => Rectangle = requested => ({ ...requested }), fullscreen = false, focused = false) {
+    let observed = bounds
+    let visible = true
+    const events = new EventEmitter()
+    const setBounds = vi.fn((requested: Rectangle) => { observed = apply(requested) })
+    const setFullScreen = vi.fn((enabled: boolean) => {
+      fullscreen = enabled
+      events.emit(enabled ? 'enter-full-screen' : 'leave-full-screen')
+    })
+    const win = Object.assign(events, {
+      setBounds, setFullScreen, getBounds: () => observed, getNormalBounds: () => observed,
+      isDestroyed: () => false, isVisible: () => visible, isFocused: () => focused, isMinimized: () => false,
+      isFullScreen: () => fullscreen, isMaximized: () => false, webContents: { isCrashed: () => false },
+      hide: () => { visible = false }, show: () => { visible = true; events.emit('show') },
+    }) as unknown as BrowserWindow
+    return { win, setBounds, setFullScreen, move: (bounds: Rectangle) => { observed = bounds } }
+  }
+
+  it('does not feed the rounded rectangle into the next switch or reapply it to the source', async () => {
+    vi.mocked(screen.getDisplayMatching).mockReturnValue(display)
+    const source = fixture(initial)
+    const target = fixture(moved, () => rounded)
+    for (let i = 0; i < 5; i++) {
+      await showAt(target.win, windowPlace(source.win), present)
+      expect(windowPlace(target.win).bounds).toEqual(initial)
+      await showAt(source.win, windowPlace(target.win), present)
+    }
+    expect(source.setBounds).not.toHaveBeenCalled()
+    expect(target.setBounds).toHaveBeenCalledExactlyOnceWith(initial)
+  })
+
+  it('uses new placement after a move or resize and drops the saved placement on a display change', async () => {
+    vi.mocked(screen.getDisplayMatching).mockReturnValue(display)
+    const source = fixture(initial)
+    const target = fixture(moved, requested => ({ ...requested, width: requested.width + 1 }))
+    await showAt(target.win, windowPlace(source.win), present)
+    target.move(moved)
+    await showAt(source.win, windowPlace(target.win), present)
+    expect(source.setBounds).toHaveBeenCalledExactlyOnceWith(moved)
+
+    target.move({ ...moved, x: moved.x + 40 })
+    await showAt(target.win, windowPlace(source.win), present)
+    expect(windowPlace(target.win).bounds).toEqual(moved)
+    vi.mocked(screen.getDisplayMatching).mockReturnValue({ ...display, id: 2, scaleFactor: 1.5 })
+    expect(windowPlace(target.win).bounds).toEqual({ ...moved, width: moved.width + 1 })
+  })
+
+  it('does not claim a placement when the window manager keeps the previous rectangle', async () => {
+    vi.mocked(screen.getDisplayMatching).mockReturnValue(display)
+    const target = fixture(moved, () => moved)
+    await showAt(target.win, { state: 'normal', bounds: initial }, present)
+    expect(windowPlace(target.win).bounds).toEqual(moved)
+    await showAt(target.win, { state: 'normal', bounds: { ...initial, x: 1500 } }, present)
+    expect(target.setBounds).toHaveBeenCalledExactlyOnceWith(initial)
+
+    const clamped = { ...initial, height: initial.height + 40 }
+    const limited = fixture(moved, () => clamped)
+    await showAt(limited.win, { state: 'normal', bounds: initial }, present)
+    expect(windowPlace(limited.win).bounds).toEqual(clamped)
+  })
+
+  it('places the destination on the source display and respects a disconnected display', async () => {
+    const east = {
+      ...display, id: 2, scaleFactor: 1.5,
+      bounds: { ...display.bounds, x: display.bounds.width },
+      workArea: { ...display.workArea, x: display.bounds.width },
+    }
+    const eastBounds = { ...initial, x: east.bounds.x + 80, width: 900 }
+    let connected = true
+    vi.mocked(screen.getDisplayMatching).mockImplementation(bounds => connected && bounds.x >= east.bounds.x ? east : display)
+    const source = fixture(eastBounds)
+    const target = fixture(initial, requested => ({ ...requested, height: requested.height + 1 }))
+    await showAt(target.win, windowPlace(source.win), present)
+    expect(target.setBounds).toHaveBeenCalledExactlyOnceWith(eastBounds)
+    expect(windowPlace(target.win).bounds).toEqual(eastBounds)
+
+    connected = false
+    target.move(moved)
+    await showAt(target.win, { bounds: eastBounds, state: 'normal' }, present)
+    expect(target.setBounds).toHaveBeenCalledTimes(1)
+    expect(windowPlace(target.win).bounds).toEqual(moved)
+  })
+
+  it('leaves fullscreen before hiding and restores it on direct show', async () => {
+    const { win, setFullScreen } = fixture(initial, undefined, true)
+    await hideWindows(win)
+    expect(win.isVisible()).toBe(false)
+    expect(win.isFullScreen()).toBe(false)
+    win.show()
+    win.show()
+    expect(win.isFullScreen()).toBe(true)
+    expect(setFullScreen.mock.calls).toEqual([[false], [true]])
+  })
+
+  it('uses the incoming normal state when showing a formerly fullscreen window', async () => {
+    vi.mocked(screen.getDisplayMatching).mockReturnValue(display)
+    const { win, setFullScreen } = fixture(initial, undefined, true)
+    await hideWindows(win)
+    const present = vi.fn((window: BrowserWindow) => window.show())
+    await showAt(win, { bounds: moved, state: 'normal' }, present)
+    expect(present).toHaveBeenCalledExactlyOnceWith(win)
+    expect(windowPlace(win)).toEqual({ bounds: moved, state: 'normal' })
+    expect(setFullScreen).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('does not take a focused window out of fullscreen before hiding it', async () => {
+    const { win, setFullScreen } = fixture(initial, undefined, true, true)
+    await hideWindows(win)
+    expect(win.isVisible()).toBe(false)
+    expect(win.isFullScreen()).toBe(true)
+    expect(setFullScreen).not.toHaveBeenCalled()
+  })
+
+  it('does not change the Wayland fullscreen or placement path', async () => {
+    vi.mocked(app.commandLine.getSwitchValue).mockReturnValue('wayland')
+    try {
+      vi.mocked(screen.getDisplayMatching).mockReturnValue(display)
+      const { win, setFullScreen } = fixture(initial, undefined, true)
+      await hideWindows(win)
+      expect(win.isFullScreen()).toBe(true)
+      expect(setFullScreen).not.toHaveBeenCalled()
+
+      const target = fixture(moved, () => rounded)
+      await showAt(target.win, { bounds: initial, state: 'normal' }, present)
+      expect(windowPlace(target.win).bounds).toEqual(rounded)
+    } finally {
+      vi.mocked(app.commandLine.getSwitchValue).mockReturnValue('x11')
+    }
+  })
 })
 
 describe('带过去的东西', () => {

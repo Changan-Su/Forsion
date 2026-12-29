@@ -27,5 +27,7 @@
       "react-dom/*": ["./node_modules/@types/react-dom/*"],
     }
   },
-  "include": ["src", "../desktop/frontend/src"]
+  "include": ["src", "../desktop/frontend/src"],
+  // 桌面的测试由桌面自己的 typecheck 管。它们会引用引擎源码,安卓打包那台机器不装引擎依赖
+  "exclude": ["../desktop/frontend/src/**/*.test.ts", "../desktop/frontend/src/**/*.test.tsx"]
 }

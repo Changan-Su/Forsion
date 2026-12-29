@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 vi.mock('electron', () => ({
+  app: { commandLine: { getSwitchValue: () => 'x11' } },
   BrowserWindow: { getAllWindows: () => [] },
   screen: { getDisplayMatching: () => ({ id: 1, bounds: { x: 0, y: 0, width: 2000, height: 1200 } }) },
 }))
