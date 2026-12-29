@@ -249,7 +249,8 @@ function reportFailure(error) {
   // Playwright prefixes renderer errors and includes paths and page text. Keep only known causes and probe locations.
   const text = String(error?.message ?? '')
   const reason = [
-    'Managed engine unavailable', 'Failed to fetch', 'Execution context was destroyed', 'Target page, context or browser has been closed',
+    'Managed engine unavailable', 'Unexpected engine mode', 'Unexpected engine address', 'Missing local authorization',
+    'Failed to fetch', 'Execution context was destroyed', 'Target page, context or browser has been closed',
     'database is locked', 'no such table', 'no such column', 'UNIQUE constraint failed', 'NOT NULL constraint failed',
     'Incomplete fixture', 'Unexpected data directory', 'Unexpected tool history', 'Missing test message', 'Missing imports',
     'Missing replay conversation', 'Unexpected first page', 'Unexpected refresh', 'Replay workspace not isolated',
