@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installNativeChromeHost } from '@lcl/engine'
 import { tapTarget } from './messageTap'
 
@@ -92,8 +92,13 @@ describe('a tap on a message', () => {
   })
   it('does nothing where no host draws the dock (desktop, the web drawer layout)', () => {
     off?.(); off = undefined
-    tap('a1-text')
-    expect(tapped()).toEqual([])
+    const read = vi.spyOn(globalThis, 'getSelection')
+    try {
+      tap('outside')
+      tap('a1-text')
+      expect(read).not.toHaveBeenCalled()
+      expect(tapped()).toEqual([])
+    } finally { read.mockRestore() }
   })
   it('nor side by side (a tablet in landscape): nothing is folded away there, and the message that was showing is put back', () => {
     tap('a1-text')

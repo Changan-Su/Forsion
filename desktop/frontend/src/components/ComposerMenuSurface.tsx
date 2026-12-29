@@ -1,24 +1,32 @@
-import React, { useLayoutEffect, useState, type RefObject } from 'react'
+import React, { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, X } from 'lucide-react'
 import { OverlayAt, UI_ZOOM_EVENT, useExitGhost } from '@lcl/engine'
 import { useI18n } from '../i18n'
 
 /** Match the Chat Box content-box queries; native phone chrome keeps its own layout. */
-export function useComposerLayout(ref: RefObject<HTMLElement | null>) {
-  const [width, setWidth] = useState<number | null>(null)
+export function useComposerLayout(ref: RefObject<HTMLElement | null>, withTips = false) {
+  const [layout, setLayout] = useState({ compact: false, tight: false, shortTips: false })
+  const last = useRef(layout)
   useLayoutEffect(() => {
     const card = ref.current?.closest<HTMLElement>('.t2c-card')
-    if (!card || card.classList.contains('t2c-card--phone')) return
-    // ResizeObserver already supplies the content box, including the first layout.
-    // Reading clientWidth here forces the whole newly mounted chat to lay out early.
+    if (!card) return
+    const phone = card.classList.contains('t2c-card--phone')
+    if (phone && !withTips) return
+    // 侧栏开合会逐帧改变宽度。手机只切换提示语，按钮仍由原生布局控制。
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWidth(entry.contentRect.width)
+      if (!entry) return
+      const { width } = entry.contentRect
+      const compact = !phone && width <= 480, tight = !phone && width <= 260
+      const shortTips = withTips && width <= 360
+      if (last.current.compact === compact && last.current.tight === tight && last.current.shortTips === shortTips) return
+      last.current = { compact, tight, shortTips }
+      setLayout(last.current)
     })
     observer.observe(card)
     return () => observer.disconnect()
-  }, [ref])
-  return { compact: width !== null && width <= 480, tight: width !== null && width <= 260 }
+  }, [ref, withTips])
+  return layout
 }
 
 /** A background menu must not intercept Escape from a newer dialog or search. */

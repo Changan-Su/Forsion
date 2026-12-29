@@ -1,37 +1,11 @@
-/** 液滴展开(DESIGN §3「液滴展开」,2026-10-30 用户定):浮层从发起它的小控件里「流出来」。
- *
- *  ① 源控件先鼓一下 ② 一滴液体从源朝面板的那条边冒出来,胀成面板 ③ 中间连着的丝在液体快长好时被拉断
- *  ④ 内容浮在液体上、按液体当前轮廓露出来(不等液体长完)⑤ 液体停稳那一刻真面板一帧接手(同色、不叠淡)。
- *  收起 = 倒放(0.7 倍时长):内容先淡掉,液体缩回一滴、被源吸回去。打断(开到一半就收)从当前帧接着倒放;
- *  倒放时液体那段的曲线换成两头缓的 --droplet-retract-ease(2026-11-16 Chat Box 水滴方案):展开曲线直接倒着放是
- *  前慢后快,前 130ms 几乎不动、最后一下冲完,用户说「抽搐不连贯」。换曲线时按「此刻长到几成」换算播放头,不跳帧;
- *  倒放途中又要开(再点源 / 指针回来),调用方先试 `reopen()`:从这一帧掉头往前放,不撤掉从一滴重来。
- *  ⑥ 接手后 1px 描边从透明淡进来(--duration-fast):底色、投影接得住,只有描边会整条一帧出现(11-06 动效第三轮,用户选)。
- *
- *  做法:面板是调用方自己的真 DOM(React 管),这里只在它身上挂 `lcl-droplet-pouring`(去底色 / 描边 / 阴影)
- *  并给它动 clip-path;液体是面板前面插的一层兄弟节点(SVG 融球滤镜:模糊 + 透明度阈值),绝不包住面板 ——
- *  filter 会让元素成为 fixed 后代的包含块(DESIGN §4),面板里的菜单会整体偏。
- *  ⚠️ 滤镜必须 color-interpolation-filters="sRGB":缺省 linearRGB 在 GPU 上 8 位往返会吃掉 --bg-card 的色调
- *  (暗色 #323134 → #323232),真面板接手时底色跳一下(10-29 用户报)。
- *  ⚠️ 真面板不能早于液体停稳出现(10-29 打回:0.28D 显形的硬边框盖住了拉丝,「没有灵动感了」)。
- *  不回弹(10-29 用户试过四档定的「无回弹」)。
- *
- *  用法:面板挂上、定好位之后 `const d = emergeDroplet(按钮, 面板)`;要收时 `await d.retract()` 再卸载面板
- *  (retract 结束时面板已 visibility: hidden,卸载晚一帧也不闪;不卸载就调 `d.cancel()` 还原);
- *  组件卸载时 `d.cancel()`。源与面板之间的缝要 ≤ 12px,再远丝连不上。减少动态效果时只淡入 / 淡出。
- *
- *  选项(2026-11-05 水滴复用第一批:悬停预览 / 账号卡 / Mini 胶囊):
- *  - `color`:液体的颜色,缺省读面板自身底色。底色画在 ::before 上的面板(Space 悬停预览 .rb-peek,卡里是活的 View,
- *    DESIGN §4)自身是透明的,不传就看不见液体。
- *  - `settled`:直接到「已接手」的状态,不放流出动画 —— 面板已经开着、只是换了源(预览换图标),之后收起要缩回新的源。
- *  半透明底色(玻璃卡面、暗色下的半透明白)拆成「不透明色 + 整层透明度」:融球的透明度阈值会把半透明整块吃掉。
- *  源被关在别的层叠上下文里、z-index 抬不过液体层时(账号卡的头像),液体层按源的轮廓挖洞,源照样露在上面。 */
+/** 液滴和拉伸都在面板的兄弟层上画底色与投影，用同一轮廓裁切真面板。
+ *  滤镜不能包住面板，否则里面的 fixed 菜单会偏移。融球滤镜用 sRGB，避免暗色面板接手时变色。 */
 import { UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
 import { reducedMotion } from './spring'
 import { dropletFilter, FILTER_ID } from './dropletFilter'
 
 export interface DropletOptions {
-  /** 液体颜色;缺省 = 面板自身的 background-color。 */
+  /** 默认读面板底色。透明面板要传入绘制底色的伪元素（例如 ::before）的 background-color。 */
   color?: string
   /** 跳过流出,直接是接手后的样子(只为之后能倒放缩回这个源)。 */
   settled?: boolean
@@ -42,10 +16,7 @@ export interface Droplet {
   retract(): Promise<void>
   /** 立刻清场(不放动画):组件卸载、被别的面板顶掉时用。 */
   cancel(): void
-  /** 倒放途中又要开:从此刻掉头往前放、停在打开,返回 true;这次 retract() 的 Promise 作废(不再 resolve),
-   *  之后要收再调 retract()。不在倒放(没收、已收完、被 cancel)返回 false,调用方照旧 cancel() 再流出一滴。
-   *  减少动态效果那支(只淡入淡出)同样有:淡出途中从此刻的透明度淡回来。
-   *  可选:别的展开方式(动效主题的拉伸 / 平移)可以不实现,调用方写 `d.reopen?.()`。 */
+  /** 倒放途中掉头成功返回 true，此时旧的 retract() 不再完成。 */
   reopen?(): boolean
 }
 
@@ -159,34 +130,29 @@ export function positionMotionLayer(layer: HTMLElement, x: number, y: number, wi
   return z
 }
 
-/** 面板里真正画出来的那一层子节点:穿过 display: contents 的包装层(模型菜单的 .cm-main)—— 它没有自己的盒子,
- *  opacity / translate 动在它身上不会传给里面的行(Codex 评审 P2,2026-11-26)。 */
-export function paintedChildren(panel: Element): HTMLElement[] {
-  const out: HTMLElement[] = []
-  for (const c of Array.from(panel.children) as HTMLElement[]) {
-    if (typeof getComputedStyle === 'function' && getComputedStyle(c).display === 'contents') out.push(...paintedChildren(c))
-    else out.push(c)
+/** display: contents 没有可动画的盒子。一次遍历收齐可见层的元素和样式，写动画前先读完整批。 */
+function panelContent(panel: Element) {
+  const rows: { el: HTMLElement; style: CSSStyleDeclaration }[] = []
+  function visit(parent: Element) {
+    for (const el of Array.from(parent.children) as HTMLElement[]) {
+      const style = getComputedStyle(el)
+      if (style.display === 'contents') visit(el)
+      else rows.push({ el, style })
+    }
   }
-  return out
+  visit(panel)
+  return rows
 }
 
-/** 内容收起时朝源挪的方向(4px):源在面板下方就往下、上方往上、左右同理;重叠或量不到就原地淡。 */
-export function driftToward(source: Element, panel: Element): { x: number; y: number } {
-  const s = source.getBoundingClientRect(), p = panel.getBoundingClientRect()
+function driftToward(s: DOMRect, p: DOMRect): { x: number; y: number } {
   const y = s.top >= p.bottom - 1 ? 4 : s.bottom <= p.top + 1 ? -4 : 0
   const x = y ? 0 : s.left >= p.right - 1 ? 4 : s.right <= p.left + 1 ? -4 : 0
   return { x, y }
 }
 
-/** Fade out alongside the retreating surface, including when interrupted during entry.
- *  `ratio`:内容在倒放进行到几成时淡完(缺省 0.65);`drift`:同时朝源挪多少(缺省不挪)。
- *  液滴主题传 0.3 + 朝源 4px(2026-11-26 用户选「菜单字先收」,方案页 docs/ToBeImproved/胶囊收起与Ribbon过渡方案_2026-11-26/):
- *  液滴的内容不受液体形状裁切,液体 ~100ms 已缩离文字区、字还要 ~190ms 才淡完,一排字浮在液体外面。
- *  拉伸主题照旧 0.65、不挪:那边内容被同一个 clip-path 裁着,不会浮在外面;早淡完反而是「卡先空了再缩」
- *  (droplet-reuse.e2e「卡片开始明显收拢前,内容仍在淡出」钉着)。 */
+/** 液滴收起的前 30% 内文字向源移动 4px 并淡出。拉伸只淡出，持续 65%。 */
 export function fadePanelContentOut(children: HTMLElement[], opacity: number[], time: number, duration: number, drift: { x: number; y: number } = { x: 0, y: 0 }, ratio = 0.65): Animation[] {
-  // 关键帧的 offset 只收 [0,1]:刚开就收(动画还在 delay 里 currentTime 为负)或时长读成 0 时会算出负数 / NaN,
-  // animate() 直接抛错(11-09 2.14.0-beta.1 tag 构建的打包验收报过)。夹住之后最坏是「立刻淡到 0」。
+  // 方向反转可能发生在延迟内，关键帧的 offset 必须始终在 [0, 1]。
   const k = ratio * time / duration
   const offset = Number.isFinite(k) ? Math.min(1, Math.max(0, k)) : 0
   const moves = drift.x !== 0 || drift.y !== 0
@@ -200,120 +166,117 @@ export function fadePanelContentOut(children: HTMLElement[], opacity: number[], 
   ))
 }
 
-export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: DropletOptions = {}): Droplet {
-  const kids = (): HTMLElement[] => paintedChildren(panel)
-  if (reducedMotion() || typeof panel.animate !== 'function' || !panel.parentElement) {
-    // 减少动态效果:留反馈、去点缀(DESIGN §3 规矩 8)—— 只淡入 / 淡出,不形变
-    const fade = (from: number, to: number, duration: number): Animation =>
-      panel.animate([{ opacity: from }, { opacity: to }], { duration, easing: curve('--ease-calm', 'ease') })
-    panel.style.visibility = ''
-    let enter = opts.settled ? null : fade(0, 1, ms('--duration-fast', 150))
-    let exit: Animation | null = null
-    let closing: Promise<void> | null = null
-    let gen = 0 // 掉头(reopen)后旧那次淡出的收尾作废
-    return {
-      retract() {
-        if (closing) return closing
-        // 淡入还没走完就收:从此刻的透明度接着淡出,不先跳回 1(11-06 动效第三轮)
-        const o = +getComputedStyle(panel).opacity
-        enter?.cancel()
-        const ex = (exit = fade(o, 0, ms('--menu-exit-duration', 80)))
-        const g = ++gen
-        closing = new Promise<void>((resolve) => {
-          ex.finished.then(() => { if (g !== gen) return; panel.style.visibility = 'hidden'; resolve() }, () => { if (g === gen) resolve() })
-        })
-        return closing
-      },
-      cancel: () => { panel.getAnimations().forEach((a) => a.cancel()); panel.style.visibility = '' },
-      // 淡出途中又要开:从此刻的透明度淡回来,不从 0 重来
-      reopen() {
-        if (!closing || !exit || exit.playState !== 'running') return false
-        gen++
-        closing = null
-        const o = +getComputedStyle(panel).opacity
-        exit.cancel()
-        exit = null
-        enter = fade(o, 1, ms('--duration-fast', 150))
-        return true
-      },
-    }
-  }
-  ensureFilter()
+/** 只有平移主题传入源按钮。减少动态效果时只改变透明度，保留面板自己的缩放。 */
+export function fadePanel(panel: HTMLElement, settled = false, source?: HTMLElement): Droplet {
   panel.style.visibility = ''
-  const D = ms('--droplet-duration', 420)
+  if (typeof panel.animate !== 'function') return {
+    async retract() { panel.style.visibility = 'hidden' },
+    cancel() { panel.style.visibility = '' },
+  }
+  const origin = panel.style.transformOrigin
+  if (source) {
+    const s = source.getBoundingClientRect(), p = panel.getBoundingClientRect()
+    const x = p.left >= s.right - 1 ? 'left' : p.right <= s.left + 1 ? 'right' : 'center'
+    const y = p.top >= s.bottom - 1 ? 'top' : p.bottom <= s.top + 1 ? 'bottom' : 'center'
+    panel.style.transformOrigin = `${x} ${y}`
+  }
+  const frame = (opacity: number, scale: string): Keyframe => source ? { opacity, scale } : { opacity }
+  const current = (): Keyframe => {
+    const style = getComputedStyle(panel)
+    return frame(+style.opacity, style.scale === 'none' ? '1' : style.scale)
+  }
+  const enter = (from: Keyframe) => panel.animate([from, frame(1, '1')], source
+    ? { duration: ms('--menu-enter-duration', 180), easing: curve('--menu-enter-ease', 'cubic-bezier(0.2, 0, 0.2, 1)') }
+    : { duration: ms('--duration-fast', 150), easing: curve('--ease-calm', 'ease') })
+  let motion = settled ? null : enter(frame(0, '0.985'))
+  let closing: Promise<void> | null = null
+  let dead = false
+  return {
+    retract() {
+      if (closing) return closing
+      if (dead) return Promise.resolve()
+      const from = current()
+      motion?.cancel()
+      const exit = motion = panel.animate([from, frame(0, '0.99')], {
+        duration: ms('--menu-exit-duration', 80),
+        easing: source ? curve('--ease-exit', 'cubic-bezier(0.4, 0, 1, 1)') : curve('--ease-calm', 'ease'),
+      })
+      return closing = new Promise<void>((resolve) => {
+        const done = (hide: boolean) => {
+          if (exit !== motion) return // 掉头后旧的关闭请求不能卸载新面板。
+          if (!dead && hide) panel.style.visibility = 'hidden'
+          if (!dead && source) panel.style.transformOrigin = origin
+          resolve()
+        }
+        exit.finished.then(() => done(true), () => done(false))
+      })
+    },
+    cancel() {
+      if (dead) return
+      dead = true
+      motion?.cancel()
+      panel.style.visibility = ''
+      if (source) panel.style.transformOrigin = origin
+    },
+    reopen() {
+      if (dead || !closing || motion?.playState !== 'running') return false
+      const from = current()
+      closing = null
+      motion.cancel()
+      motion = enter(from)
+      return true
+    },
+  }
+}
+
+/** 挂载并定位面板后调用。源与面板间距不超过 12px，液滴才能相连。
+ *  等 retract() 完成再卸载。如果要复用隐藏的面板，先调 cancel() 恢复可见性。 */
+export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: DropletOptions = {}): Droplet {
+  if (reducedMotion() || typeof panel.animate !== 'function' || !panel.parentElement) return fadePanel(panel, opts.settled)
+  ensureFilter()
+  return animatePanel(source, panel, opts)
+}
+
+type StretchFrames = (source: DOMRect, panel: DOMRect, panelZoom: number, zoom: number, radius: number) => Keyframe[]
+
+export function animatePanel(source: HTMLElement, panel: HTMLElement, opts: DropletOptions, stretch?: StretchFrames): Droplet {
+  panel.style.visibility = ''
+  const D = stretch ? ms('--stretch-open-duration', 380) : ms('--droplet-duration', 420)
+  const delay = D * (stretch ? 0.3 : 0.22)
   const surface = curve('--ease-surface', 'cubic-bezier(0.22, 1, 0.36, 1)')
   const calm = curve('--ease-calm', 'cubic-bezier(0.33, 1, 0.68, 1)')
   const exit = curve('--ease-exit', 'cubic-bezier(0.4, 0, 1, 1)')
   const back = curve('--droplet-retract-ease', 'cubic-bezier(0.65, 0, 0.35, 1)')
-  let ease = surface // 液体那段此刻用的曲线:展开 / 掉头 = surface,倒放 = back
+  let ease = surface
   let s = source.getBoundingClientRect()
   let pr = panel.getBoundingClientRect()
   const pcs = getComputedStyle(panel)
   const fill = splitAlpha(opts.color ?? pcs.backgroundColor)
   const radius = parseFloat(pcs.borderTopLeftRadius) || 12
   let pz = zoomOf(panel)
-  // Read the live computed styles before inserting children or changing the source.
   const panelZ = parseInt(pcs.zIndex, 10) || 1
-  const staticSource = getComputedStyle(source).position === 'static'
-
-  // 液体层:面板前面的兄弟节点,框住源 + 面板;层级比面板低一档(源按钮压在它上面,见 engine.css)
+  const staticSource = !stretch && getComputedStyle(source).position === 'static'
   const layer = document.createElement('div')
-  layer.className = 'lcl-droplet'
+  layer.className = stretch ? 'lcl-stretch' : 'lcl-droplet'
   layer.setAttribute('aria-hidden', 'true')
   layer.style.zIndex = String(panelZ - 1)
   if (fill.alpha < 1) layer.style.opacity = String(fill.alpha)
-  panel.parentElement.insertBefore(layer, panel)
+  panel.before(layer)
   const blob = (): HTMLElement => {
     const el = document.createElement('i')
     el.style.background = fill.rgb
     layer.appendChild(el)
     return el
   }
-  // 源压在液体层上面(图标 / 「+N」字样始终看得见),收尾还原
+  const srcBlob = stretch ? null : blob()
+  const body = blob()
   const srcWas = { position: source.style.position, zIndex: source.style.zIndex }
   if (staticSource) source.style.position = 'relative'
-  source.style.zIndex = String(panelZ + 1)
-  // 只还原一次:倒放中途被 cancel() 后马上又对同一个源流出新的一滴,旧倒放的 finally 晚一拍才到,不能把新那滴抬的层级撤掉
-  let restored = false
-  const restoreSource = (): void => {
-    if (restored) return
-    restored = true
-    source.style.position = srcWas.position
-    source.style.zIndex = srcWas.zIndex
-  }
-  const srcBlob = blob()
-  const body = blob()
-  const placeSurface = () => {
-    const x = Math.min(s.left, pr.left) - PAD, y = Math.min(s.top, pr.top) - PAD
-    const width = Math.max(s.right, pr.right) + PAD - x, height = Math.max(s.bottom, pr.bottom) + PAD - y
-    const z = positionMotionLayer(layer, x, y, width, height)
-    const place = (el: HTMLElement, rect: DOMRect, r: number): void => {
-      Object.assign(el.style, { left: `${(rect.left - x) / z}px`, top: `${(rect.top - y) / z}px`, width: `${rect.width / z}px`, height: `${rect.height / z}px`, borderRadius: `${r / z}px` })
-    }
-    const srcR = (radiusOf(source, source.offsetWidth, source.offsetHeight) || 8) * zoomOf(source)
-    place(srcBlob, s, srcR)
-    place(body, pr, 0)
-    const cutHole = (): void => {
-      layer.style.maskImage = holeMask(width / z, height / z, { x: (s.left - x) / z, y: (s.top - y) / z, w: s.width / z, h: s.height / z, r: srcR / z })
-    }
-    if ('hole' in layer.dataset) cutHole()
-    return cutHole
-  }
-  const cutInitialHole = placeSurface()
-  // 源被自己的层叠上下文关在液体层下面(账号卡:头像在 .shell-host 的 isolation 里,面板 portal 在 body 上,
-  // 上面抬的 z-index 出不了那个上下文):命中测试看源中心最上面是不是液体,是就在液体层上按源的轮廓挖个洞,
-  // 源从洞里露出来 —— 看起来仍是「源压在液体上」。能压上去的(悬停预览、「+N」、目录)不挖,液体照常垫在图标底下。
-  layer.style.pointerEvents = 'auto'
-  const hit = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2)
-  layer.style.pointerEvents = ''
-  if (hit && layer.contains(hit)) {
-    Object.assign(layer.style, { maskSize: '100% 100%', maskRepeat: 'no-repeat' })
-    layer.dataset.hole = ''
-    cutInitialHole()
-  }
+  if (srcBlob) source.style.zIndex = String(panelZ + 1)
 
-  // 三段同一时间轴:源鼓起再缩没(丝在 0.6 断)/ 液体从一滴胀成面板 / 面板的裁切跟着液体
+  // 固定层的实际 zoom 可能和面板不同。两者相同时只生成一份裁切关键帧。
   const frames = (z: number): Keyframe[] => {
+    if (stretch) return stretch(s, pr, pz, z, radius)
     const p: Box = { x: pr.left, y: pr.top, w: pr.width, h: pr.height, r: radius * pz }
     // 出口是源朝向面板的那条边的中点。
     const d = 18 * pz
@@ -323,56 +286,118 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     const start = inset({ x: ex - d / 2, y: ey - d / 2, w: d, h: d, r: d / 2 }, p, z)
     return [{ clipPath: start, offset: 0 }, { clipPath: start, offset: 0.05, easing: ease }, { clipPath: inset(p, p, z), offset: 1 }]
   }
-  const pour = (el: HTMLElement, z: number): Animation => el.animate(frames(z), { duration: D, fill: 'both' })
-  const swell = srcBlob.animate(
+  let layerFrames: Keyframe[] = [], panelFrames: Keyframe[] = [], layerZoom = 1
+  const setFrames = () => {
+    layerFrames = frames(layerZoom)
+    panelFrames = layerZoom === pz ? layerFrames : frames(pz)
+  }
+  const placeSurface = (initial = false) => {
+    const a = srcBlob ? s : pr
+    const x = Math.min(a.left, pr.left) - PAD, y = Math.min(a.top, pr.top) - PAD
+    const width = Math.max(a.right, pr.right) + PAD - x, height = Math.max(a.bottom, pr.bottom) + PAD - y
+    const z = layerZoom = positionMotionLayer(layer, x, y, width, height)
+    const place = (el: HTMLElement, rect: DOMRect, r: number): void => {
+      Object.assign(el.style, { left: `${(rect.left - x) / z}px`, top: `${(rect.top - y) / z}px`, width: `${rect.width / z}px`, height: `${rect.height / z}px`, borderRadius: `${r / z}px` })
+    }
+    place(body, pr, 0)
+    if (srcBlob) {
+      const srcR = (radiusOf(source, source.offsetWidth, source.offsetHeight) || 8) * zoomOf(source)
+      place(srcBlob, s, srcR)
+      // 源按钮在更低的层叠上下文里时，按按钮轮廓挖洞，让图标留在液体上方。
+      if (initial) {
+        layer.style.pointerEvents = 'auto'
+        const hit = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2)
+        layer.style.pointerEvents = ''
+        if (hit && layer.contains(hit)) {
+          Object.assign(layer.style, { maskSize: '100% 100%', maskRepeat: 'no-repeat' })
+          layer.dataset.hole = ''
+        }
+      }
+      if ('hole' in layer.dataset) {
+        layer.style.maskImage = holeMask(width / z, height / z, { x: (s.left - x) / z, y: (s.top - y) / z, w: s.width / z, h: s.height / z, r: srcR / z })
+      }
+    }
+    setFrames()
+  }
+  placeSurface(true)
+  const swell = srcBlob?.animate(
     [{ transform: 'scale(0.7)', offset: 0, easing: calm }, { transform: 'scale(1.14)', offset: 0.14, easing: calm }, { transform: 'scale(1)', offset: 0.3, easing: exit }, { transform: 'scale(0)', offset: 0.6 }, { transform: 'scale(0)', offset: 1 }],
     { duration: D, fill: 'both' },
   )
-  const grow = pour(body, zoomOf(layer))
-  panel.classList.add(POURING)
-  let clip: Animation | null = pour(panel, pz)
-  let shows = kids().map((k) => k.animate([{ opacity: 0 }, { opacity: 1 }], { delay: D * 0.22, duration: D * 0.3, easing: surface, fill: 'backwards' }))
-  let outs: Animation[] = [] // 倒放时内容的淡出(掉头时只撤它们,不碰内容自己的 CSS 动画)
+  const timing: KeyframeAnimationOptions = { duration: D, fill: 'both' }
+  const grow = body.animate(layerFrames, timing)
+  let clip: Animation | null = null
+  let content: Animation[] = []
+  let handoff: Animation | undefined
+  let edge: Animation | undefined
   let closing: Promise<void> | null = null
-  let gen = 0 // 每次倒放 / 掉头 +1:旧那一次的收尾(掉头后 grow.finished 还是同一个 Promise)不再碰面板
+  let generation = 0
   let landed = false
   let dead = false
-  const syncGeometry = (): void => {
+
+  const updateFrames = () => {
+    ;(grow.effect as KeyframeEffect).setKeyframes(layerFrames)
+    if (clip) (clip.effect as KeyframeEffect).setKeyframes(panelFrames)
+  }
+  const syncGeometry = () => {
     const nextPanel = panel.getBoundingClientRect(), nextSource = source.getBoundingClientRect(), nextZoom = zoomOf(panel)
-    if (!motionRectChanged(pr, nextPanel) && !motionRectChanged(s, nextSource) && pz === nextZoom) return
+    if (!motionRectChanged(pr, nextPanel) && !motionRectChanged(s, nextSource)
+        && pz === nextZoom && layerZoom === zoomOf(layer)) return
     pr = nextPanel
     s = nextSource
     pz = nextZoom
     placeSurface()
-    // Retarget both clips together without replacing either animation or changing its playhead.
-    const effect = grow.effect as KeyframeEffect
-    effect.setKeyframes(frames(zoomOf(layer)))
-    if (clip) (clip.effect as KeyframeEffect).setKeyframes(frames(pz))
+    updateFrames()
   }
-  const stopObserving = observePanelGeometry(source, panel, () => { if (!landed) syncGeometry() })
-  // 液体停稳(0.9D)→ 真面板一帧接手:去掉 pouring、撤掉裁切(fill 留着会把阴影也裁掉)、液体层藏起来留给倒放。
-  // 描边(pouring 期间透明)从透明淡进来;edge = false 只给 settled:面板本来就开着,描边一直在
-  const land = (edge = true): void => {
-    // 已经在倒放就别接手:上一帧的 handoff.finished 可能刚排进微任务。
-    if (closing || landed || dead) return
+  const stopObserving = observePanelGeometry(source, panel, () => { if (!landed && !dead) syncGeometry() })
+  const land = (showEdge: boolean) => {
     landed = true
     panel.classList.remove(POURING)
     clip?.cancel()
     clip = null
     layer.style.display = 'none'
-    if (edge) panel.animate([{ borderColor: 'transparent' }, {}], { duration: ms('--duration-fast', 150), easing: calm })
+    edge?.cancel()
+    if (showEdge) edge = panel.animate([{ borderColor: 'transparent' }, {}], { duration: ms('--duration-fast', 150), easing: calm })
   }
-  /** 液体那段换曲线(倒放 ↔ 掉头):播放头按「长到几成」换算(形状不跳)。源的鼓起是另一套关键帧,不跟着换算播放头
-   *  (直接对齐会让它从 0.5 一下鼓到 1.1,Codex 评审 P2):保留它自己的播放头,只改速率,让它和液体同一刻到头。 */
-  const setEase = (next: string, rate: number): number => {
+  // 拉伸在终点交给真面板。液滴在 90% 时已经长满，不能等源按钮的动画结束。
+  const handoffAt = (time: number) => {
+    if (!stretch) {
+      handoff = layer.animate([{ opacity: fill.alpha }, { opacity: fill.alpha }], { duration: D * 0.9 })
+      handoff.currentTime = Math.min(time, D * 0.9)
+    }
+    const id = generation
+    ;(handoff ?? grow).finished.then(() => {
+      if (id === generation && !dead && !closing) land(true)
+    }, () => {})
+  }
+  const reveal = (items: { el: HTMLElement; from: Keyframe }[], time: number, resume = false) => {
+    const to = resume && !stretch ? { opacity: 1, translate: '0px 0px', scale: '1' } : { opacity: 1 }
+    content = items.map(({ el, from }) => el.animate([from, to],
+      { delay: Math.max(0, delay - time), duration: D * 0.3, easing: surface, fill: 'backwards' }))
+  }
+  if (opts.settled) {
+    // 换源时面板已可见，保留倒放所需的两条动画即可。
+    grow.finish()
+    swell?.finish()
+    land(false)
+  } else {
+    panel.classList.add(POURING)
+    clip = panel.animate(panelFrames, timing)
+    reveal(panelContent(panel).map(({ el }) => ({ el, from: { opacity: 0 } })), 0)
+    handoffAt(0)
+  }
+  // 按当前轮廓换算播放头。源按钮保留自己的进度，调整速率以便和液体同时结束。
+  const turn = (rate: number) => {
     const t = Math.min(D, Number(grow.currentTime ?? D))
+    if (!swell) return t
+    const next = rate < 0 ? back : surface
     const t2 = next === ease ? t : remapPlayhead(t, D, ease, next)
     if (next !== ease) {
       ease = next
-      const z = zoomOf(layer)
-      ;(grow.effect as KeyframeEffect).setKeyframes(frames(z))
+      setFrames()
+      updateFrames()
       grow.currentTime = t2
-      if (clip) { (clip.effect as KeyframeEffect).setKeyframes(frames(pz)); clip.currentTime = t2 }
+      if (clip) clip.currentTime = t2
     }
     const ts = Math.min(D, Math.max(0, Number(swell.currentTime ?? t)))
     // 液体还要走多久 = 剩下的路 / |rate|;鼓起按同样的时长走完自己剩下的路
@@ -380,92 +405,90 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     swell.playbackRate = liquidLeft > 1 && swellLeft > 0 ? rate * (swellLeft / liquidLeft) : rate
     return t2
   }
-  /** 接手的计时器:液体走到 0.9D 那一刻接手;t = 此刻在时间轴上的位置(掉头时从中途接着计)。 */
-  const handoffAt = (t: number): Animation => {
-    const h = layer.animate([{ opacity: fill.alpha }, { opacity: fill.alpha }], { duration: D * 0.9 })
-    h.currentTime = Math.min(t, D * 0.9)
-    const g = gen
-    h.finished.then(() => { if (g === gen) land() }, () => {})
-    return h
-  }
-  let handoff = handoffAt(0)
-  if (opts.settled) {
-    // 同一帧里放到底再接手:页面不会画出中间态(finish 是同步的,接手也同步做,不等 finished 的微任务)
-    for (const a of [swell, grow, handoff, ...shows]) a.finish()
-    land(false)
-  }
-
-  const cancel = (): void => {
-    dead = true
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
     stopObserving()
-    for (const a of [swell, grow, handoff, ...shows]) a.cancel()
-    clip?.cancel()
-    panel.getAnimations({ subtree: true }).forEach((a) => a.cancel()) // 带 subtree:收到一半又展开时,内容的淡出还在跑
-    panel.classList.remove(POURING)
-    panel.style.visibility = ''
+    if (srcBlob) {
+      source.style.position = srcWas.position
+      source.style.zIndex = srcWas.zIndex
+    }
     layer.remove()
-    restoreSource()
+    clip?.cancel()
+    clip = null
+    panel.classList.remove(POURING)
   }
   return {
+    cancel() {
+      if (dead) return
+      dead = true
+      // 子菜单、视频和插件可以在同一棵树上播放自己的动画。
+      for (const a of [grow, swell, edge, handoff, ...content]) a?.cancel()
+      release()
+      panel.style.visibility = ''
+    },
     retract() {
       if (closing) return closing
+      if (dead) return Promise.resolve()
+      const rows = panelContent(panel)
+      const opacity = rows.map(({ style }) => +style.opacity)
       layer.style.display = ''
-      syncGeometry() // The settled panel may have moved or resized since the handoff.
-      // 内容此刻的透明度:开到一半就收时淡入还没走完(0.22D 之前还没开始),从这里接着淡,
-      // 别先跳回 1 再淡 —— 收得早,内容会在缩回去的液体里闪一下(11-06 动效第三轮,探针 motion-r3.probe.cjs 量到 0 → 0.9)
-      const from = kids().map((k) => +getComputedStyle(k).opacity)
-      handoff.cancel()
-      shows.forEach((a) => a.cancel())
-      outs.forEach((a) => a.cancel())
+      syncGeometry()
+      handoff?.cancel()
+      content.forEach(a => a.cancel())
       landed = false
-      const t = Math.min(D, Number(grow.currentTime ?? D)) // 开到一半被收:从这一帧接着倒放
-      panel.classList.add(POURING)
-      clip?.cancel()
-      clip = pour(panel, pz)
-      clip.currentTime = t
+      const time = Math.min(D, Number(grow.currentTime ?? D))
       const rate = -1 / 0.7
-      setEase(back, rate)
-      // 别用 fill: forwards:面板不卸载时,取消填充动画和隐藏面板撞在同一帧,Chromium 会把内容的透明度留在 0,
-      // 元素上已没有动画,再展开就是空屏(10-30 用户报,连开 33 次空 16 次)。所以写成保持到结束,收完由下面藏起面板
-      outs = fadePanelContentOut(kids(), from, t, D, driftToward(source, panel), 0.3)
-      // 直接赋 playbackRate(同步生效):updatePlaybackRate 要等下一帧才换向,掉头 / 中途收那一帧会先朝原方向多走一步,
-      // 曲线陡的地方就是肉眼可见的一跳(droplet-retract.probe.cjs 量到 5–8%)
-      for (const a of [grow, clip]) { a.playbackRate = rate; a.play() }
-      swell.play()
-      // 掉头(reopen)后 grow 往前放到底,grow.finished 照样 resolve:按 gen 认出这次收起已作废 —— 不藏面板、不收尾、不 resolve
-      const g = ++gen
-      closing = new Promise<void>((resolve) => {
-        const done = (hide: boolean): void => {
-          if (g !== gen) return
-          if (hide) panel.style.visibility = 'hidden'
-          stopObserving()
-          layer.remove()
-          restoreSource()
+      panel.classList.add(POURING)
+      // 展开途中收回时，裁切动画仍在原面板上，直接反向播放。
+      const start = turn(rate)
+      clip ??= panel.animate(panelFrames, timing)
+      clip.currentTime = start
+      if (stretch) grow.currentTime = start
+      content = fadePanelContentOut(rows.map(({ el }) => el), opacity, time, D,
+        stretch ? undefined : driftToward(s, pr), stretch ? 0.65 : 0.3)
+      // 液滴换曲线时速率必须在同一帧改变，异步更新会沿原方向多走一帧。
+      for (const a of [grow, clip]) {
+        if (stretch) a.updatePlaybackRate(rate)
+        else a.playbackRate = rate
+        a.play()
+      }
+      swell?.play()
+      const id = ++generation
+      return closing = new Promise<void>((resolve) => {
+        const done = (hide: boolean) => {
+          if (id !== generation) return
+          if (!dead) {
+            if (hide) panel.style.visibility = 'hidden'
+            release()
+          }
           resolve()
         }
         grow.finished.then(() => done(true), () => done(false))
       })
-      return closing
     },
-    cancel,
     reopen() {
-      // 只在倒放进行中掉头;已收完(面板藏了、液体层已拿掉)/ 被 cancel 就让调用方重新流出一滴。
-      // 别看 playbackRate:刚调完 retract() 的那一帧倒放的速率还没生效,读到的仍是 1(Codex 评审 P3)
-      if (!closing || !clip || grow.playState !== 'running') return false
-      gen++
+      if (dead || !closing || !clip || grow.playState !== 'running') return false
+      generation++
       closing = null
-      // 曲线换回展开那条,播放头按形状换算(不跳帧)
-      const t = setEase(surface, 1)
-      // 内容从此刻的透明度回到 1,不早于 0.22D 露出(同流出)
-      // 透明度、朝源挪的位移与缩放都从这一帧接着回(只接透明度的话,还看得见的字会一帧弹回原位;Codex 评审 P2)
-      const from = kids().map((k) => { const cs = getComputedStyle(k); return { opacity: +cs.opacity, translate: cs.translate === 'none' ? '0px 0px' : cs.translate, scale: cs.scale === 'none' ? '1' : cs.scale } })
-      outs.forEach((a) => a.cancel())
-      outs = []
-      shows = kids().map((k, i) => k.animate([from[i] ?? { opacity: 0 }, { opacity: 1, translate: '0px 0px', scale: '1' }], { delay: Math.max(0, D * 0.22 - t), duration: D * 0.3, easing: surface, fill: 'backwards' }))
-      // 只改速率、不 play():刚调完 retract() 的同一帧里它们还停在终点,play() 遇到「正向 + 在终点」会倒回 0 重放(Codex 评审 P3)
-      for (const a of [grow, clip]) { a.playbackRate = 1; if (a.playState === 'paused') a.play() }
-      if (swell.playState === 'paused') swell.play() // 速率 setEase 已按剩下的路配好
-      handoff = handoffAt(t)
+      const rows = panelContent(panel).map(({ el, style }) => ({
+        el, from: stretch ? { opacity: +style.opacity } : {
+          opacity: +style.opacity, translate: style.translate === 'none' ? '0px 0px' : style.translate,
+          scale: style.scale === 'none' ? '1' : style.scale,
+        },
+      }))
+      const time = turn(1)
+      content.forEach(a => a.cancel())
+      reveal(rows, time, true)
+      // 同帧反向时播放头可能仍在终点，此时 play() 会从零重播。
+      for (const a of [grow, clip]) {
+        if (stretch) a.updatePlaybackRate(1)
+        else a.playbackRate = 1
+        if (a.playState === 'paused') a.play()
+      }
+      if (swell?.playState === 'paused') swell.play()
+      handoffAt(time)
       return true
     },
   }

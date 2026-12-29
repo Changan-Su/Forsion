@@ -110,6 +110,22 @@ describe('LCL real Dockview coordination', () => {
     expect(c.visible('right')).toBe(true)
   })
 
+  it('positions overlays once at the final size on every ribbon resize', () => {
+    const { a, b, l, resize } = host()
+    const overlays = vi.spyOn(c, 'updateOverlays')
+    const layout = vi.spyOn(api, 'layout')
+    for (const width of [1492, 1440, 1408, 1440, 1500]) {
+      overlays.mockClear()
+      layout.mockClear()
+      resize(width)
+      expect(overlays).toHaveBeenCalledTimes(1)
+      expect(layout).toHaveBeenLastCalledWith(width, 800, true)
+      expect(overlays.mock.invocationCallOrder[0]).toBeGreaterThan(layout.mock.invocationCallOrder.at(-1)!)
+      expect(a.group.api.width + b.group.api.width + l.group.api.width).toBeCloseTo(width, 0)
+      expect(l.group.api.width).toBe(240)
+    }
+  })
+
   it('lays out moving groups without recommitting every split until the final frame', () => {
     const { a, b, l, viewport } = host()
     let frame: FrameRequestCallback

@@ -3,7 +3,7 @@
  * 四个视图 = 同一 RightPanel 的四个 view(workspace/toc/memory/subchats)。无会话出占位。
  * ToC 跟随最近聚焦的 Chat leaf；滚动 DOM 登记在 workspace store。
  */
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { RightPanel } from '../components/RightPanel'
 import { FilesPanel } from './chat2/FilesPanel'
 import { useApp, useWorkspaceList } from '../stores/appStore'
@@ -40,6 +40,7 @@ function RightView({ view }: { view: View }) {
     toast: state.toast,
     setFilePreview: state.setFilePreview,
   })))
+  const chatScrollRef = useMemo(() => ({ current: chatSurface }), [chatSurface])
   const pinnedId = typeof panelParams.sessionId === 'string' ? panelParams.sessionId : null
   const sessionId = panelParams.followActive === false ? pinnedId : s.globalActiveId
   // Background Session 统一呈现:@讨论 / Historian 辅助讨论等隐藏子会话经 parent_session_id 持久
@@ -77,7 +78,7 @@ function RightView({ view }: { view: View }) {
       sessionConfig={s.configBySession[sessionId] || {}}
       running={!!s.runningBySession[sessionId]}
       messages={s.messagesBySession[sessionId] || []}
-      chatScrollRef={{ current: chatSurface }}
+      chatScrollRef={chatScrollRef}
       onToast={s.toast}
       onOpenPreview={s.setFilePreview}
       subChats={s.subChatsBySession[sessionId] || []}
