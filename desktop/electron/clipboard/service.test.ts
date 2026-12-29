@@ -341,7 +341,7 @@ describe('writing and pasting', () => {
     paste.mockImplementation(async (senderId) => {
       if (senderId === 1) await gate.wait()
       pasted.push(board)
-      return { outcome: 'pasted' }
+      return { outcome: 'pasted', app: 'Notepad' }
     })
     watcher.lastFront.mockReturnValue({ pid: 77, window: 100 })
     const first = s.paste(1, 'pocket', { text: 'main' })
@@ -350,8 +350,8 @@ describe('writing and pasting', () => {
     expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual(busy)
     expect(await s.write('watch-only', { text: 'another copy' })).toBe(false)
     gate.resume()
-    expect(await first).toEqual({ ok: true })
-    expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual({ ok: true })
+    expect(await first).toEqual({ ok: true, app: 'Notepad' })
+    expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual({ ok: true, app: 'Notepad' })
     expect(pasted).toEqual(['main', 'mini'])
     expect(paste.mock.calls).toEqual([[1, { pid: 77, window: 100 }], [2, { pid: 88, window: 101 }]])
   })
