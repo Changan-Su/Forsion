@@ -2344,7 +2344,9 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         return norm ? readBinaryText(norm, options) : null
       }
       try {
-        return (await getFile(p, options)).content
+        const { content } = await getFile(p, options)
+        if (isActive() && !options?.signal?.aborted && options?.rememberOpened?.()) rememberPage(p)
+        return content
       } catch (e) {
         if (is404(e)) return null
         throw e

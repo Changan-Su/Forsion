@@ -28,6 +28,7 @@ import { openLocalHtml } from './builtins'
 import { registerMessages, translate } from './i18n'
 import { isCoarsePointer } from './touch'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
+import { currentPlatform } from './services/platform'
 import { countTelemetry } from './telemetrySend'
 
 // 本文件自己的文案(命名空间 `amnav.*`,勿与 i18n.tsx 的 `amadeus.*` 基础词条混用)。
@@ -202,7 +203,13 @@ async function openNoteInner(path: string, opts?: OpenWhere & { reuseKey?: strin
   // effect ② 只在面板被激活时认领 —— 编辑器从没拿过焦点时门面还挂在启动那份 'main' 上:树高亮 / 状态栏 /
   // 大纲 / 插件 getActivePage 全读启动那篇,v3 导航历史漏记,waitForActive 空等到超时(09-22)。
   if (focused) setActivePageScope(focused.id)
-  await pageStoreFor(focused?.id ?? activePageScope()).getState().loadPage(path)
+  const store = pageStoreFor(focused?.id ?? activePageScope()).getState()
+  // A Web editor already reads the source when its path changes. Let that read own progress,
+  // retry and cancellation. Keep the block editor's save and load ordering when it owns a page.
+  const leaf = focused && currentPlatform() === 'web' && vaultKindOf(store) === 'online'
+    && !store.activePage && !store.pendingPage ? ws.leafById(focused.id) : null
+  if (leaf) leaf.setParams({ ...leaf.params, notePath: path })
+  else await store.loadPage(path)
   await waitForActive(path)
 }
 
@@ -704,6 +711,14 @@ export function openSearch(): void {
   ws.openView('amadeus-search', {}, 'main')
 }
 
+// The mount timeout should not expire while this pane is still reading the target.
+const webReads = new Map<string, { path: string }>()
+export function trackWebNoteRead(scope: string, path: string): () => void {
+  const read = { path }
+  webReads.set(scope, read)
+  return () => { if (webReads.get(scope) === read) webReads.delete(scope) }
+}
+
 /** resolve 时笔记必须真的加载完(调用方靠它定位/高亮块);超时兜底防 leaf 效果没接住。
  *  v3 的就绪信号 = activePage 落到本路径;**v4 永不设 activePage**,就绪信号换成
  *  「该路径上有活着的 unified 实例」(registerUnifiedPipe 是它挂载后才登记的)。
@@ -715,20 +730,23 @@ function waitForActive(path: string, timeoutMs = 3000, scope?: string): Promise<
   // A link can open another instance of a note that is already mounted behind it.
   const ready = (): boolean => scope ? unifiedScopeLive(path, scope) : noteReady(path)
   if (ready()) return Promise.resolve()
+  const owner = scope ?? activePageScope()
   return new Promise((resolve) => {
-    // unified 实例的登记不经 store,靠 store 通知轮询它(笔记切换必然带来若干次 store 变更;
-    // 真错过了还有 250ms 的兜底轮询,最坏仍受 timeoutMs 封顶)。
-    const done = (): boolean => {
-      if (!ready()) return false
+    const finish = (): void => {
       clearTimeout(t)
       clearInterval(poll)
       off()
       resolve()
-      return true
     }
-    const off = usePageStore.subscribe(() => { done() })
-    const poll = setInterval(done, 250)
-    const t = setTimeout(() => { clearInterval(poll); off(); resolve() }, timeoutMs)
+    const timeout = (): void => {
+      if (webReads.get(owner)?.path === path) t = setTimeout(timeout, timeoutMs)
+      else finish()
+    }
+    // Unified editors register outside the store, so also check after a quiet mount.
+    const check = (): void => { if (ready()) finish() }
+    const off = usePageStore.subscribe(check)
+    const poll = setInterval(check, 250)
+    let t = setTimeout(timeout, timeoutMs)
   })
 }
 

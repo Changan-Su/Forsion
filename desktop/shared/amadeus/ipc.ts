@@ -1680,7 +1680,10 @@ export interface AmadeusApi {
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
-  readTextFile(path: string, options?: CloudReadOptions): Promise<string | null>
+  readTextFile(path: string, options?: CloudReadOptions & {
+    /** Web editor only. Other readers such as templates must not change the last page. */
+    rememberOpened?(): boolean
+  }): Promise<string | null>
   /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
   readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
   readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>
