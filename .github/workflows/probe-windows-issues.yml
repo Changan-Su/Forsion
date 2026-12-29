@@ -8,7 +8,10 @@ on:
       - '.github/workflows/probe-windows-issues.yml'
       - 'desktop/frontend/src/amadeusPrefs*'
       - 'desktop/frontend/src/openFileInstall*'
+      - 'desktop/frontend/src/amadeus/unified/quitDraft.test.ts'
+      - 'desktop/frontend/src/amadeus/unified/typingDraft.test.ts'
       - 'desktop/scripts/open-external-file.e2e.cjs'
+      - 'desktop/scripts/unsaved-exit.check.cjs'
       - 'desktop/electron/clipExtension*'
       - 'desktop/scripts/windows-*'
       - 'desktop/scripts/background-desktop.check.cjs'
@@ -81,7 +84,7 @@ jobs:
       - name: Verify desktop contracts and build
         working-directory: desktop
         run: |
-          node node_modules/vitest/vitest.mjs run frontend/src/openFileInstall.test.ts frontend/src/amadeusPrefs.test.ts frontend/src/amadeus/lib/slashRel.test.ts frontend/src/views/inbox/inboxListSource.test.ts electron/clipExtension.test.ts electron/systemIcon.test.ts electron/updater.test.ts electron/websiteUpdateProvider.test.ts shared/updateSource.test.ts electron/deepLink.test.ts electron/harnessLaunch.test.ts --maxWorkers=1
+          node node_modules/vitest/vitest.mjs run frontend/src/openFileInstall.test.ts frontend/src/amadeusPrefs.test.ts frontend/src/amadeus/lib/slashRel.test.ts frontend/src/views/inbox/inboxListSource.test.ts electron/clipExtension.test.ts electron/systemIcon.test.ts electron/updater.test.ts electron/websiteUpdateProvider.test.ts shared/updateSource.test.ts electron/deepLink.test.ts electron/harnessLaunch.test.ts frontend/src/amadeus/unified/quitDraft.test.ts frontend/src/amadeus/unified/typingDraft.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node node_modules/vitest/vitest.mjs run electron/pluginNet.test.ts electron/pluginNetDownload.test.ts electron/amadeus/ipc.pluginDownload.test.ts electron/addonRebase.test.ts electron/addonSamples.test.ts electron/marketPluginUpdates.faults.test.ts electron/marketPluginUpdates.test.ts electron/pluginSandbox.test.ts electron/sandboxAddonInstall.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -95,6 +98,8 @@ jobs:
             node "scripts/$script" 2>&1 | Tee-Object -FilePath "outputs/windows-issues/$script.log"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          node scripts/unsaved-exit.check.cjs --jobs=1 2>&1 | Tee-Object -FilePath outputs/windows-issues/unsaved-exit.check.cjs.log
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()
         with:
