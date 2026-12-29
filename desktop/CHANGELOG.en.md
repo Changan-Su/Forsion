@@ -12,6 +12,7 @@
 - **Phones pick up where they left off** — If your phone loses its connection during a task, the messages you added and your team's replies return to their place. They no longer go back to the message box or show as stopped.
 - **Switching cloud notes on the web** — Opening another cloud note shows download progress instead of leaving the previous note on screen. A note you have just edited reopens after it is saved.
 - **Subscribing to plugin add-ons** — If an add-on needs its original plugin, you confirm the installation in the same window, where nothing covers it. Cancelling no longer subscribes you first and then undoes it.
+- **Windows saves notes before updating itself** — When Forsion updates while you are away, it first waits for open notes to save. If that takes too long, it skips the update and tries again later.
 - **Kimi K3.2 Flash** — When you use this model with a TokenPlus key, you can choose from five levels of thinking.
 - **Other fixes** — Long plugin names no longer push switches out of narrow windows. Keyboard focus is easier to see in cards, tables and video controls.
 
