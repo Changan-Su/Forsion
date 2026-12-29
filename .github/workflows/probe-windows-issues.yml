@@ -200,7 +200,8 @@ jobs:
   addons:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'addons'
     runs-on: windows-2022
-    timeout-minutes: 110
+    # The three builds and smoke comparison took 108 minutes on Windows before the engine and sandbox checks.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
         with:
@@ -208,8 +209,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          # Same fixed main baseline used for the Linux comparison in #1982.
-          ref: 1dd9157864d0918cfed201526e80a7b808dcf43d
+          # A separate main checkout with the same bundled Extend 0.10.37. B1 compares exact plugin versions.
+          ref: a48960b965ca7a4d708d75ca454fa912e60f6151
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@v7
