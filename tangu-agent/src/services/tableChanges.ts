@@ -419,16 +419,23 @@ function undoSetup(db: DbFile, parts: SetupPart[]): { done: number; kept: number
     // The name of a column goes back with everything that calls it by that name, also a formula somebody wrote since.
     const isName = (s: UndoStep): s is ColKey => s.t === 'colKey' && s.key === 'name';
     const taken = (name: unknown, self: string): boolean => db.columns.some((c) => c.id !== self && [c.name, c.id].some((x) => low(x) === low(name)));
-    // A form that was added and then given a condition keeps an empty list once that is taken back; without it, it is as it was added.
-    for (const s of patch) if (s.t === 'view' && s.on) {
-      const form = db.views?.find((v) => v.id === s.view.id)?.form;
-      for (const k of ['when', 'fills'] as const) if (form?.[k] && !Object.keys(form[k]!).length && !s.view.form?.[k]) delete form[k];
-    }
+    // A form that was added and then given a condition keeps an empty list once that is taken back; without it, it is as it was
+    // added. Only for the comparison: a form that stays keeps the list.
+    const trimmed = new Map<string, { was: DbView; bare: DbView }>();
+    const start: DbFile = { ...db, views: db.views?.map((v) => {
+      const s = patch.find((x) => x.t === 'view' && x.on && x.view.id === v.id);
+      if (s?.t !== 'view' || !v.form) return v;
+      const form = { ...v.form }, spare = (['when', 'fills'] as const).filter((k) => form[k] && !Object.keys(form[k]!).length && !s.view.form?.[k]);
+      if (!spare.length) return v;
+      for (const k of spare) delete form[k];
+      const bare = { ...v, form }; trimmed.set(v.id, { was: v, bare }); return bare;
+    }) };
+    if (!db.views) delete start.views;
     const undo = (skip: (s: UndoStep) => boolean): DbFile => {
-      const a = applyUndo(db, patch.filter((s) => !isOptions(s) && !isName(s) && !isNew(s) && !skip(s)), 'undo');
+      const a = applyUndo(start, patch.filter((s) => !isOptions(s) && !isName(s) && !isNew(s) && !skip(s)), 'undo');
       const b = applyUndo(a.db, patch.filter((s) => s.t === 'col' && s.on && !a.db.columns.some((c) => c.id === s.column.id && columnUses(a.db, c).length)), 'undo');
       hit.clear(); for (const s of [...a.applied, ...b.applied]) hit.add(s);
-      return b.db;
+      return trimmed.size ? { ...b.db, views: b.db.views?.map((v) => { const t = trimmed.get(v.id); return t && sameValue(v, t.bare) ? t.was : v; }) } : b.db;
     };
     // A name that cannot go back, because another column has it by now: then what came with the new name stays as well.
     const stuck = patch.some((s) => isName(s) && taken(s.was, s.col));

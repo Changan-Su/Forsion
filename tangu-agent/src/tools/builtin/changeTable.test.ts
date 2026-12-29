@@ -619,4 +619,49 @@ describe('undo when the user went on working', () => {
     await undo(b!); expect(await undo(a!)).toMatchObject({ result: { kept: 0 } });
     expect(get()).toEqual(before);
   });
+  it('an added form the user has changed stays, with the empty list it has by now', async () => {
+    await change([{ op: 'add_view', type: 'form', name: 'Second', form: { questions: [{ column: 'Name' }] } }, { op: 'edit_view', view: 'Answers', name: 'All' }]);
+    edit((d) => { const v = d.views.find((x: any) => x.name === 'Second'); v.form.when = {}; v.form.title = 'Mine'; });
+    expect(await undo()).toMatchObject({ result: { restored: 1, kept: 1 } });
+    expect(get().views[0].name).toBe('Answers');
+    expect(get().views.find((v: any) => v.name === 'Second').form).toMatchObject({ title: 'Mine', when: {} });
+  });
+  it('an option the user took out is not remembered for the next undo', async () => {
+    await change([{ op: 'edit_options', column: 'Event', add: ['Walk', 'Dinner'] }]);
+    const first = results.at(-1)!.changeId!, later: string[] = [];
+    await run('amadeus_edit_rows', { table: T, edits: [{ ids: ['r1', 'r2'], set: { Event: 'Dinner' } }] }, { noteTableResult: (d: any) => later.push(d.tableChange.changeId) });
+    edit((d) => { d.columns[1].options = d.columns[1].options.filter((o: string) => o !== 'Walk'); });
+    await undo(first);
+    edit((d) => { d.columns[1].options.push('Walk'); });
+    await undo(later[0]!);
+    expect(get().columns[1].options).toEqual(['Reading', 'Film', 'Other', 'Walk']);
+  });
+  it('a question the user still asks is not hidden by taking back that it was added', async () => {
+    edit((d) => { d.views[1].hidden = ['x']; });
+    await change([{ op: 'set_question', view: 'Form', column: 'Extra' }]);
+    edit((d) => { const f = d.views[1].form; f.fields = [...f.fields.filter((c: string) => c !== 'x'), 'x', 'r']; });
+    await undo();
+    const v = form(); expect(v.form.fields.filter((c: string) => v.hidden?.includes(c))).toEqual([]);
+  });
+});
+
+describe('what a card says', () => {
+  const edit = (f: (d: any) => void): void => { const d = get(); f(d); put(d); };
+  it('a form added next to a new column does not ask for that column unless told to', async () => {
+    await change([{ op: 'add_column', name: 'Internal', type: 'text' }, { op: 'add_view', type: 'form', name: 'Second' }]);
+    const v = get().views.find((x: any) => x.name === 'Second');
+    expect(formFields(get().columns, v).map((c) => c.name)).not.toContain('Internal');
+  });
+  it('with two forms, a line about a question names its form; with one it does not', async () => {
+    const more = [{ op: 'set_question', view: 'Form', column: 'Name', label: 'Who?' }];
+    await change(more);
+    expect(results.at(-1)!.lines[0]).toMatchObject({ k: 'q~', form: 'Form' }); expect(results.at(-1)!.lines[0].by).toBeUndefined();
+    put(signup()); edit((d) => { d.views.push({ id: 'v-3', name: 'Second', type: 'form', form: { fields: ['n'] } }); });
+    await change(more);
+    expect(results.at(-1)!.lines[0]).toMatchObject({ k: 'q~', by: 'Form' });
+  });
+  it('taking out the option a question depended on says it is always asked from now on', async () => {
+    const { request } = await decide([{ op: 'edit_options', column: 'Event', remove: ['Reading'] }], 'reject');
+    expect(JSON.stringify(request)).toContain('always asked from now on: Guests');
+  });
 });
