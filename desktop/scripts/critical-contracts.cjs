@@ -213,7 +213,7 @@ const suites = {
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'electron/marketInstall.test.ts', 'electron/modeDisclosure.test.ts', 'electron/modeReview.test.ts', 'frontend/src/components/modeProse.test.tsx',
     'frontend/src/components/OnboardingWizard.test.ts',
-    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts',
+    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts', 'electron/unitSwitch.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
     'frontend/src/views/chat2/insertToNote.test.ts',
     'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',
