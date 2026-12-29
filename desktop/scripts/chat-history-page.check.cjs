@@ -28,13 +28,16 @@ async function main() {
         return { agent_config: {} }
       }
       if (p === '/agent/sessions/search') return { hits: [{ id: sid, title: 'Probe session two', updatedAt: '2026-11-22', hit: { messageId: 'm41', role: 'assistant', timestamp: 41, snippet: 'needle content' } }] }
-      if (p !== '/agent/sessions/' + sid + '/messages') return
-      if (q.get('view') === 'cards') return { messages: await (await load('services/chatHistoryPage')).chatCardRows(sid, 24) }
+      // The renderer remembers paging support per connection. The session opened at
+      // startup must use the same reader as the session selected by the test.
+      const requestId = /^\/agent\/sessions\/([^/]+)\/messages$/.exec(p)?.[1]
+      if (!requestId) return
+      if (q.get('view') === 'cards') return { messages: await (await load('services/chatHistoryPage')).chatCardRows(requestId, 24) }
       const limit = Number(q.get('limit') || 200)
-      const page = q.get('view') === 'page' && await chatHistoryPage(sid, limit, { beforeId: q.get('before_id'), afterId: q.get('after_id'),
+      const page = q.get('view') === 'page' && await chatHistoryPage(requestId, limit, { beforeId: q.get('before_id'), afterId: q.get('after_id'),
         aroundId: q.get('around_id'), known: JSON.parse(q.get('known') || '{}') })
-      const body = page ? { messages: page.rows, failed_runs: page.failed, page: page.page } : { messages: await listMessagesPage(sid, limit) }
-      reads.push({ rows: body.messages.length, bytes: Buffer.byteLength(JSON.stringify(body)), query: [...q.keys()] })
+      const body = page ? { messages: page.rows, failed_runs: page.failed, page: page.page } : { messages: await listMessagesPage(requestId, limit) }
+      if (requestId === sid) reads.push({ view: q.get('view'), rows: body.messages.length, bytes: Buffer.byteLength(JSON.stringify(body)), query: [...q.keys()] })
       return body
     },
   })
@@ -48,9 +51,10 @@ async function main() {
     await first.waitFor({ timeout: 12000 })
     const firstMs = Date.now() - t0
     releaseConfig()
+    assert.equal(reads[0].view, 'page')
+    assert.equal(reads[0].rows, 24)
     await U.sleep(700)
     assert.equal(await win.locator('.t2-stream [id^="tocmsg-"]').count(), 24)
-    assert.equal(reads[0].rows, 24)
     const baseline = Buffer.byteLength(JSON.stringify({ messages: await listMessagesPage(sid, 200) }))
     const start = reads.length
     const idleMs = process.argv.includes('--quick') ? 5500 : 60000
