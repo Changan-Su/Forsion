@@ -105,51 +105,52 @@ import * as m99 from '@/services/recordJump'
 import * as m100 from '@/services/runLocation'
 import * as m101 from '@/services/runOnDevice'
 import * as m102 from '@/services/selfUpdates'
-import * as m103 from '@/services/ttsService'
-import * as m104 from '@/services/uploads'
-import * as m105 from '@/services/widgetClient'
-import * as m106 from '@/services/widgetPlaces'
-import * as m107 from '@/sessionNav'
-import * as m108 from '@/sessionTitle'
-import * as m109 from '@/stores/appStore'
-import * as m110 from '@/stores/attentionStore'
-import * as m111 from '@/stores/automationStore'
-import * as m112 from '@/stores/channelsStore'
-import * as m113 from '@/stores/childChatStore'
-import * as m114 from '@/stores/codeStudioStore'
-import * as m115 from '@/stores/deskPlan'
-import * as m116 from '@/stores/deviceSessionsStore'
-import * as m117 from '@/stores/inboxStore'
-import * as m118 from '@/stores/notificationStore'
-import * as m119 from '@/stores/notificationWiring'
-import * as m120 from '@/stores/projectSettings'
-import * as m121 from '@/stores/runLocationStore'
-import * as m122 from '@/stores/runStats'
+import * as m103 from '@/services/sessionSwitchPerf'
+import * as m104 from '@/services/ttsService'
+import * as m105 from '@/services/uploads'
+import * as m106 from '@/services/widgetClient'
+import * as m107 from '@/services/widgetPlaces'
+import * as m108 from '@/sessionNav'
+import * as m109 from '@/sessionTitle'
+import * as m110 from '@/stores/appStore'
+import * as m111 from '@/stores/attentionStore'
+import * as m112 from '@/stores/automationStore'
+import * as m113 from '@/stores/channelsStore'
+import * as m114 from '@/stores/childChatStore'
+import * as m115 from '@/stores/codeStudioStore'
+import * as m116 from '@/stores/deskPlan'
+import * as m117 from '@/stores/deviceSessionsStore'
+import * as m118 from '@/stores/inboxStore'
+import * as m119 from '@/stores/notificationStore'
+import * as m120 from '@/stores/notificationWiring'
+import * as m121 from '@/stores/projectSettings'
+import * as m122 from '@/stores/runLocationStore'
+import * as m123 from '@/stores/runStats'
 import '@/styles/sidebar2.css'
-import * as m124 from '@/touch'
-import * as m125 from '@/types'
-import * as m126 from '@/views/ProjectGitRemotes'
-import * as m127 from '@/views/WsFileView'
+import * as m125 from '@/touch'
+import * as m126 from '@/types'
+import * as m127 from '@/views/ProjectGitRemotes'
+import * as m128 from '@/views/WsFileView'
 import '@/views/agentProfile.css'
-import * as m129 from '@/views/agentProfileMessages'
-import * as m130 from '@/views/agentProfileNav'
-import * as m131 from '@/views/automation/lib'
-import * as m132 from '@/views/coding/studioMessages'
-import * as m133 from '@/views/coding/studioModel'
-import * as m134 from '@/views/inbox/InboxBody'
-import * as m135 from '@/views/itemSelect'
-import * as m136 from '@/views/streamingWrite'
-import * as m137 from '@/views/wsFileNav'
-import * as m138 from '@/windowKind'
-import * as m139 from '@amadeus-shared/excalidraw/format'
-import * as m140 from '../../../shared/appRefs'
-import * as m141 from '@lcl/components/index'
-import * as m142 from '@lcl/engine/index'
-import * as m143 from 'react'
-import * as m144 from 'react-dom'
-import * as m145 from 'react/jsx-runtime'
-import * as m146 from 'zustand'
-import * as m147 from 'zustand/react/shallow'
+import * as m130 from '@/views/agentProfileMessages'
+import * as m131 from '@/views/agentProfileNav'
+import * as m132 from '@/views/automation/lib'
+import * as m133 from '@/views/coding/studioMessages'
+import * as m134 from '@/views/coding/studioModel'
+import * as m135 from '@/views/inbox/InboxBody'
+import * as m136 from '@/views/itemSelect'
+import * as m137 from '@/views/streamingWrite'
+import * as m138 from '@/views/wsFileNav'
+import * as m139 from '@/windowKind'
+import * as m140 from '@amadeus-shared/excalidraw/format'
+import * as m141 from '../../../shared/appRefs'
+import * as m142 from '@lcl/components/index'
+import * as m143 from '@lcl/engine/index'
+import * as m144 from 'react'
+import * as m145 from 'react-dom'
+import * as m146 from 'react/jsx-runtime'
+import * as m147 from 'zustand'
+import * as m148 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -255,49 +256,50 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/services/runLocation.ts': m100,
   'host:desktop/frontend/src/services/runOnDevice.ts': m101,
   'host:desktop/frontend/src/services/selfUpdates.ts': m102,
-  'host:desktop/frontend/src/services/ttsService.ts': m103,
-  'host:desktop/frontend/src/services/uploads.ts': m104,
-  'host:desktop/frontend/src/services/widgetClient.ts': m105,
-  'host:desktop/frontend/src/services/widgetPlaces.ts': m106,
-  'host:desktop/frontend/src/sessionNav.ts': m107,
-  'host:desktop/frontend/src/sessionTitle.ts': m108,
-  'host:desktop/frontend/src/stores/appStore.ts': m109,
-  'host:desktop/frontend/src/stores/attentionStore.ts': m110,
-  'host:desktop/frontend/src/stores/automationStore.ts': m111,
-  'host:desktop/frontend/src/stores/channelsStore.ts': m112,
-  'host:desktop/frontend/src/stores/childChatStore.ts': m113,
-  'host:desktop/frontend/src/stores/codeStudioStore.ts': m114,
-  'host:desktop/frontend/src/stores/deskPlan.ts': m115,
-  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m116,
-  'host:desktop/frontend/src/stores/inboxStore.ts': m117,
-  'host:desktop/frontend/src/stores/notificationStore.ts': m118,
-  'host:desktop/frontend/src/stores/notificationWiring.ts': m119,
-  'host:desktop/frontend/src/stores/projectSettings.ts': m120,
-  'host:desktop/frontend/src/stores/runLocationStore.ts': m121,
-  'host:desktop/frontend/src/stores/runStats.ts': m122,
+  'host:desktop/frontend/src/services/sessionSwitchPerf.ts': m103,
+  'host:desktop/frontend/src/services/ttsService.ts': m104,
+  'host:desktop/frontend/src/services/uploads.ts': m105,
+  'host:desktop/frontend/src/services/widgetClient.ts': m106,
+  'host:desktop/frontend/src/services/widgetPlaces.ts': m107,
+  'host:desktop/frontend/src/sessionNav.ts': m108,
+  'host:desktop/frontend/src/sessionTitle.ts': m109,
+  'host:desktop/frontend/src/stores/appStore.ts': m110,
+  'host:desktop/frontend/src/stores/attentionStore.ts': m111,
+  'host:desktop/frontend/src/stores/automationStore.ts': m112,
+  'host:desktop/frontend/src/stores/channelsStore.ts': m113,
+  'host:desktop/frontend/src/stores/childChatStore.ts': m114,
+  'host:desktop/frontend/src/stores/codeStudioStore.ts': m115,
+  'host:desktop/frontend/src/stores/deskPlan.ts': m116,
+  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m117,
+  'host:desktop/frontend/src/stores/inboxStore.ts': m118,
+  'host:desktop/frontend/src/stores/notificationStore.ts': m119,
+  'host:desktop/frontend/src/stores/notificationWiring.ts': m120,
+  'host:desktop/frontend/src/stores/projectSettings.ts': m121,
+  'host:desktop/frontend/src/stores/runLocationStore.ts': m122,
+  'host:desktop/frontend/src/stores/runStats.ts': m123,
   'host:desktop/frontend/src/styles/sidebar2.css': {},
-  'host:desktop/frontend/src/touch.ts': m124,
-  'host:desktop/frontend/src/types.ts': m125,
-  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m126,
-  'host:desktop/frontend/src/views/WsFileView.tsx': m127,
+  'host:desktop/frontend/src/touch.ts': m125,
+  'host:desktop/frontend/src/types.ts': m126,
+  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m127,
+  'host:desktop/frontend/src/views/WsFileView.tsx': m128,
   'host:desktop/frontend/src/views/agentProfile.css': {},
-  'host:desktop/frontend/src/views/agentProfileMessages.ts': m129,
-  'host:desktop/frontend/src/views/agentProfileNav.ts': m130,
-  'host:desktop/frontend/src/views/automation/lib.ts': m131,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m132,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m133,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m134,
-  'host:desktop/frontend/src/views/itemSelect.ts': m135,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m136,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m137,
-  'host:desktop/frontend/src/windowKind.ts': m138,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m139,
-  'host:desktop/shared/appRefs.ts': m140,
-  'host:lcl/components/index.ts': m141,
-  'host:lcl/engine/index.ts': m142,
-  'react': m143,
-  'react-dom': m144,
-  'react/jsx-runtime': m145,
-  'zustand': m146,
-  'zustand/react/shallow': m147,
+  'host:desktop/frontend/src/views/agentProfileMessages.ts': m130,
+  'host:desktop/frontend/src/views/agentProfileNav.ts': m131,
+  'host:desktop/frontend/src/views/automation/lib.ts': m132,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m133,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m134,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m135,
+  'host:desktop/frontend/src/views/itemSelect.ts': m136,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m137,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m138,
+  'host:desktop/frontend/src/windowKind.ts': m139,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m140,
+  'host:desktop/shared/appRefs.ts': m141,
+  'host:lcl/components/index.ts': m142,
+  'host:lcl/engine/index.ts': m143,
+  'react': m144,
+  'react-dom': m145,
+  'react/jsx-runtime': m146,
+  'zustand': m147,
+  'zustand/react/shallow': m148,
 }

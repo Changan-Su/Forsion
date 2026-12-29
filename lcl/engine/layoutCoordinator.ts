@@ -35,6 +35,8 @@ export class LayoutCoordinator {
   private queued = false
   private ready = false
   private applying = false
+  private suspension = 0
+  private suspendedRequest = false
   private dragging = false
   private disposed = false
   private observer: ResizeObserver
@@ -58,6 +60,7 @@ export class LayoutCoordinator {
     coordinators.set(api, this)
     this.observer = new ResizeObserver(() => {
       if (this.sideDrag) this.dragTo(this.sideDrag.pos) // A held sidebar keeps its requested size in the new window.
+      else if (this.suspension) this.suspendedRequest = true
       else if (this.ready && !this.applying) this.refresh(false)
       // Dockview 7's shell re-lays the grid at the shell's own (window) size on the next frame. When the requested
       // layout is wider than the window that squeezes every region to its minimum under our content layer. This
@@ -68,8 +71,8 @@ export class LayoutCoordinator {
     this.subscriptions.push(api.onWillMutateLayout(e => {
       if (this.applying) return
       if (e.kind === 'clear' || e.kind === 'load') { this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear() }
-    }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { this.updateOverlays(); this.request() }),
-      api.onDidLayoutChange(() => this.updateOverlays()))
+    }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { if (!this.suspension && !this.applying) this.updateOverlays(); this.request() }),
+      api.onDidLayoutChange(() => { if (!this.suspension && !this.applying) this.updateOverlays() }))
     const watch = (panel: DockviewApi['panels'][number]) => {
       this.panelSubscriptions.get(panel.id)?.dispose()
       this.panelSubscriptions.set(panel.id, panel.api.onDidParametersChange(() => this.request()))
@@ -83,12 +86,49 @@ export class LayoutCoordinator {
   }
   get busy(): boolean { return this.applying || !!this.frame || this.queued }
   get userResizing(): boolean { return this.dragging }
+  /** Batch a structural Dockview mutation. Intermediate clear/load/add events
+   * otherwise start their own layout pass while the new Views are still
+   * mounting. The caller resumes once the final tree is present. */
+  suspend(): void {
+    this.suspension++
+    if (this.suspension === 1) {
+      this.cancel()
+      this.suspendedRequest = false
+      this.skipMotion = true
+    }
+  }
+  resume(animate = false): void {
+    if (!this.suspension) return
+    if (--this.suspension) return
+    this.suspendedRequest = false
+    if (this.ready && !this.disposed) this.refresh(animate)
+  }
   visible(side: DockSide): boolean {
     const intended = this.intent.get(side)
     return intended !== false && this.api.groups.some(g => location(g) === side && g.panels.length && (intended === true || g.api.isVisible))
   }
   initialize(): void { this.ready = true; this.refresh(false) }
-  private cancel(): void { ++this.generation; cancelAnimationFrame(this.frame); this.frame = 0; this.targetSignature = '' }
+  /** Persist the last rendered frame before cancelling its RAF. Each animation frame releases
+   * its exact constraints after painting, so an interrupted transition must commit that frame
+   * to Dockview's native split sizes or the next shell relayout can restore the old proportions. */
+  private commitRenderedGeometry(): void {
+    if (!this.rendered.size || !this.extent.width || !this.extent.height) return
+    const wasApplying = this.applying
+    this.applying = true
+    try {
+      this.api.layout(this.extent.width, this.extent.height, true)
+      for (const [id, r] of this.rendered) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
+    } finally { this.applying = wasApplying }
+  }
+  private cancel(clearTarget = true): void {
+    ++this.generation
+    if (this.frame) {
+      cancelAnimationFrame(this.frame)
+      this.frame = 0
+      this.commitRenderedGeometry()
+    }
+    if (clearTarget) this.targetSignature = ''
+  }
   private pointerDown = (e: PointerEvent): void => {
     if (!(e.target instanceof Element) || !e.target.closest('.dv-sash')) return
     if (this.sideDrag) {
@@ -194,9 +234,14 @@ export class LayoutCoordinator {
   }
   /** Queue synchronous compound changes once, before the next paint. */
   request(): void {
+    if (this.suspension) { this.suspendedRequest = true; return }
     if (!this.ready || this.applying || this.dragging || this.queued || this.disposed) return
     this.queued = true
-    queueMicrotask(() => { this.queued = false; if (!this.disposed) this.refresh(true) })
+    queueMicrotask(() => {
+      this.queued = false
+      if (this.suspension) { this.suspendedRequest = true; return }
+      if (!this.disposed) this.refresh(true)
+    })
   }
   setVisible(side: DockSide, visible: boolean, done?: () => void): void {
     this.intent.set(side, visible)
@@ -267,7 +312,7 @@ export class LayoutCoordinator {
     return tree
   }
   refresh(animate = true): void {
-    if (!this.ready || this.disposed || this.dragging || this.applying) return
+    if (!this.ready || this.disposed || this.dragging || this.applying || this.suspension) return
     animate = animate && !this.skipMotion
     const tree = this.readTree()
     this.skipMotion = false
@@ -295,8 +340,7 @@ export class LayoutCoordinator {
       const a = from.get(id)!, prior = this.clippedContent.get(id)
       return [id, { ...(!a.width || !b.width || prior?.width ? { width: Math.max(a.width, b.width, prior?.width ?? 0) } : {}), ...(!a.height || !b.height || prior?.height ? { height: Math.max(a.height, b.height, prior?.height ?? 0) } : {}) }]
     }))
-    ++this.generation; const generation = this.generation
-    cancelAnimationFrame(this.frame); this.frame = 0
+    this.cancel(false); const generation = this.generation
     const style = getComputedStyle(this.viewport)
     const token = style.getPropertyValue('--collapse-duration').trim()
     const duration = Math.max(0, parseFloat(token) * (token.endsWith('ms') ? 1 : 1000)) || 200
@@ -323,20 +367,26 @@ export class LayoutCoordinator {
       if (generation !== this.generation || this.disposed) return
       const progress = Math.min(1, Math.max(0, (now - started) / duration)), k = ease(progress)
       const boxes = new Map([...target.boxes].map(([id, b]) => { const a = from.get(id)!; return [id, { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), width: mix(a.width, b.width, k), height: mix(a.height, b.height, k) }] }))
-      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) })
+      // The exact constraints and Dockview layout keep the visible geometry in
+      // place during the tween. Updating Dockview's persisted split sizes on
+      // every frame causes a second relayout and a layout-change event. Commit
+      // those sizes only on the final frame, while keeping the direct drag and
+      // non-animated paths unchanged.
+      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, progress >= 1)
       if (progress < 1) this.frame = requestAnimationFrame(tick); else finish()
     }
     tick(started)
   }
-  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox): void {
+  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, commitNativeSize = true): void {
     this.applying = true
     try {
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
       for (const [id, r] of boxes) this.api.getGroup(id)?.api.setConstraints({ minimumWidth: r.width, maximumWidth: r.width, minimumHeight: r.height, maximumHeight: r.height })
       this.api.layout(size.width, size.height, true)
       // Commit native split proportions while exact frame constraints still hold.
-      // Otherwise Dockview's next layout restores its pre-transaction proportions.
-      for (const [id, r] of boxes) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
+      // During an animation this is deferred to the final frame. Calling it on
+      // every frame makes Dockview run a second relayout for the same geometry.
+      if (commitNativeSize) for (const [id, r] of boxes) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
       this.updateOverlays()
       const release = (n: LayoutNode): void => {
         if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })

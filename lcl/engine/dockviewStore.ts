@@ -76,6 +76,15 @@ const dismissExtensions = (): void => {
   for (const side of ['left', 'right', 'bottom'] as const) { extensions[side]?.dismiss('layout'); extensions[side]?.dispose(true) } // layout is being rebuilt: no tween
 }
 
+/** Dockview emits active-panel and layout events while a saved Space layout is being loaded.
+ * Consumers use this guard to defer derived UI work until the new layout is complete. */
+let workspaceLayoutApplyDepth = 0
+export const isApplyingWorkspaceLayout = (): boolean => workspaceLayoutApplyDepth > 0
+const withWorkspaceLayoutApply = <T,>(run: () => T): T => {
+  workspaceLayoutApplyDepth++
+  try { return run() } finally { workspaceLayoutApplyDepth-- }
+}
+
 
 /** content-visibility:auto 正跳过内容的元素(长会话里离视口远的消息)。读这种元素里任何后代的 scrollTop,都会逼浏览器单独给那棵子树
  *  补算样式和布局:3000 块的长页展开左栏一帧 5 秒(10-16 实测)。浏览器开始 / 停止跳过时发 contentvisibilityautostatechange,在这里记账,
@@ -358,6 +367,45 @@ export function dockTrace(what: string, data: Record<string, unknown> = {}): voi
 function panelType(p: IDockviewPanel): string {
   const t = ((p.params ?? {}) as PanelMeta).__type
   return t || (p as { component?: string }).component || ''
+}
+
+type SerializedPanelShape = {
+  component?: unknown
+  contentComponent?: unknown
+  renderer?: unknown
+  tabComponent?: unknown
+}
+
+const sameSerializedPanelShape = (a: SerializedPanelShape, b: SerializedPanelShape): boolean =>
+  a.component === b.component
+  && a.contentComponent === b.contentComponent
+  && a.renderer === b.renderer
+  && a.tabComponent === b.tabComponent
+
+function matchingLayoutPanelIds(api: DockviewApi, dockview: unknown): Set<string> {
+  const current = api.toJSON() as { panels?: Record<string, SerializedPanelShape> }
+  const next = dockview as { panels?: Record<string, SerializedPanelShape> } | null
+  if (!current?.panels || !next?.panels) return new Set()
+  return new Set(Object.entries(next.panels).flatMap(([id, target]) => {
+    const existing = current.panels?.[id]
+    return existing && sameSerializedPanelShape(existing, target) ? [id] : []
+  }))
+}
+
+/** Reusing a Dockview panel keeps its React surface mounted while a saved Space
+ * layout moves it to a new group. A panel renderer is the component contract,
+ * so reuse is safe only when the old and new contracts match. Main `__frame`
+ * panels intentionally share one renderer and update their view type through
+ * params. Unknown shapes fall back to the old full rebuild path. */
+function canReuseLayoutPanels(api: DockviewApi, dockview: unknown): boolean {
+  const current = api.toJSON() as { panels?: Record<string, SerializedPanelShape> }
+  const next = dockview as { panels?: Record<string, SerializedPanelShape> } | null
+  if (!current?.panels || !next?.panels) return false
+  return Object.entries(next.panels).every(([id, target]) => {
+    const existing = current.panels?.[id]
+    if (!existing) return true
+    return sameSerializedPanelShape(existing, target)
+  })
 }
 
 /** 视图自己 setTitle 过的面板(会话名、笔记名……):按语言重取默认名时跳过它们。不落盘 —— 重载后视图挂载时会再 setTitle。 */
@@ -804,7 +852,7 @@ interface WorkspaceState {
   registerChatSurface(leafId: string, el: HTMLDivElement | null): void
   syncPanelState(): void
   /** 重算主区标签条 + 两侧侧栏图标(布局/激活变化时调)。 */
-  refreshTabs(): void
+  refreshTabs(forceMain?: boolean): void
   /** 没被视图改过名的面板按当前语言重取标题(W-10);宿主在语言变更时调。单列 store 没有它,调用方用 `?.()`。 */
   retitleDefaults(): void
   /** 按当前 bottomSpan 重摆壳拓扑。切 Space 的 applyNamed / resetLayout 自带;只有冷启动「活动 Space 晚于
@@ -1068,12 +1116,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     get().refreshTabs()
     scheduleWorkspaceSave()
   },
-  refreshTabs: () => {
+  refreshTabs: (forceMain = false) => {
     const api = get().api
     if (!api) { if (get().mainTabs.length) set({ mainTabs: [] }); return }
-    const activeId = api.activePanel?.id
-    if (api.activePanel && ((api.activePanel.params ?? {}) as PanelMeta).__loc === 'main') {
-      lastMainGroupId = (api.activePanel as { group?: { id?: string } }).group?.id ?? null
+    const activePanel = api.activePanel && api.panels.some((p) => p.id === api.activePanel?.id) ? api.activePanel : null
+    const activeId = activePanel?.id
+    if (activePanel && ((activePanel.params ?? {}) as PanelMeta).__loc === 'main') {
+      lastMainGroupId = (activePanel as { group?: { id?: string } }).group?.id ?? null
     }
     const pins = get().pinned
     const refs = panelRefs(api)
@@ -1096,10 +1145,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }
     })
     const prev = get().mainTabs
-    const same = prev.length === tabs.length && prev.every((t, i) =>
+    const same = !forceMain && prev.length === tabs.length && prev.every((t, i) =>
       t.id === tabs[i].id && t.active === tabs[i].active && t.title === tabs[i].title
       && t.filePath === tabs[i].filePath && t.front === tabs[i].front && t.sig === tabs[i].sig && t.closable === tabs[i].closable)
-    if (!same) set({ mainTabs: tabs })
 
     // 两侧侧栏图标:可见时从 live panel(active=组内当前显示),收起时从 stash(无 active)。
     const sideTabsFor = (side: 'left' | 'right'): SideTab[] => {
@@ -1123,11 +1171,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       a.length === b.length && a.every((t, i) => t.type === b[i].type && t.active === b[i].active && t.closable === b[i].closable)
     const left = sideTabsFor('left')
     const right = sideTabsFor('right')
-    if (!sideEq(get().leftTabs, left)) set({ leftTabs: left })
+    const patch: Partial<Pick<WorkspaceState, 'mainTabs' | 'leftTabs' | 'rightTabs'>> = {}
+    if (!same) patch.mainTabs = tabs
+    if (!sideEq(get().leftTabs, left)) patch.leftTabs = left
     if (!sideEq(get().rightTabs, right)) {
       dockTrace('rightTabs', { from: get().rightTabs.map((t) => t.type), to: right.map((t) => t.type), visible: get().rightVisible })
-      set({ rightTabs: right })
+      patch.rightTabs = right
     }
+    // A layout restore can change all three tab surfaces together. Publish one
+    // Zustand update so the shell and navigation subscribers render once.
+    if (Object.keys(patch).length) set(patch)
     // 主区前台视图的组变了 → 右栏按主视图规则对账(推一拍,见 queueRightRules)
     const rg = rightRulesOn() ? rightGroupNow(api, get().sidebarDefaults.right) : null
     if (rg && rg.key !== rightKey) queueRightRules()
@@ -1385,6 +1438,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   resetLayout(opts) {
     const api = get().api
     if (!api) return
+    const coordinator = layoutCoordinator(api)
     // 清空前拍快照(同存档信封,不含临时扩展视图;另记收起侧栏的「当前项」),给「撤销」用。
     // 只有用户亲手重置才拍;拍不下来就不给撤销,重置照做。自动重置同时作废旧快照。
     let snap: Omit<NonNullable<typeof layoutUndo>, 'shape' | 'metrics' | 'settleUntil' | 'dismiss'> | null = null
@@ -1394,24 +1448,38 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     dropLayoutUndo() // 旧快照(连同它的提示)先作废:自动重置不给撤销,手动重置换一份新的
     // 用户亲手「恢复默认布局」:这个 Space 浮着的卡也是布局的一部分,一起收(快照里记着,撤销会开回来)。自动重置不碰卡
     const floatOwner = opts?.undoable ? liveLayoutOwner() : null
-    dismissExtensions()
-    try { api.clear() } catch { /* ignore */ }
-    clearLayout()
-    // A person's explicit reset includes the remembered sidebar widths / bottom height.
-    // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
-    if (opts?.undoable) {
-      const profile = get().sideProfileKey
-      if (profile) { try { localStorage.removeItem(`lcl.sideWidth2.${profile}`) } catch { /* private mode */ } }
-      set({ sideWidths: { left: null, right: null, bottom: null } })
-    }
-    if (floatOwner) { try { floatPersistence()?.clear(floatOwner) } catch (e) { console.error('[lcl] clear floats failed', e) } }
-    restoredOwner = undefined // 默认布局是按当前画像的 Space 建的,不再是启动时还原出来的那份
-    useNav.getState().reset() // 布局重建,旧 leaf id 全失效
-    lastMainGroupId = null // 组 id 同样会被新布局复用
-    rightKey = null // 新布局还没按主视图规则对过账(默认布局本来就是缺省组,通常是空操作)
-    set({ stash: { left: [], right: [], bottom: [] }, stashActive: { left: null, right: null, bottom: null }, leftVisible: true, rightVisible: true, bottomVisible: false, focusedChatLeafId: null })
-    get().defaultBuilder?.() // 重建默认;openView 的 firstOfSide → sizeSide 按黄金分割钉宽
-    scheduleWorkspaceSave()
+    withWorkspaceLayoutApply(() => {
+      coordinator?.suspend()
+      try {
+        dismissExtensions()
+        try { api.clear() } catch { /* ignore */ }
+        clearLayout()
+        // A person's explicit reset includes the remembered sidebar widths / bottom height.
+        // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
+        if (opts?.undoable) {
+          const profile = get().sideProfileKey
+          if (profile) { try { localStorage.removeItem(`lcl.sideWidth2.${profile}`) } catch { /* private mode */ } }
+          set({ sideWidths: { left: null, right: null, bottom: null } })
+        }
+        if (floatOwner) { try { floatPersistence()?.clear(floatOwner) } catch (e) { console.error('[lcl] clear floats failed', e) } }
+        restoredOwner = undefined // 默认布局是按当前画像的 Space 建的,不再是启动时还原出来的那份
+        useNav.getState().reset() // 布局重建,旧 leaf id 全失效
+        lastMainGroupId = null // 组 id 同样会被新布局复用
+        rightKey = null // 新布局还没按主视图规则对过账(默认布局本来就是缺省组,通常是空操作)
+        set({ stash: { left: [], right: [], bottom: [] }, stashActive: { left: null, right: null, bottom: null }, leftVisible: true, rightVisible: true, bottomVisible: false, focusedChatLeafId: null })
+        get().defaultBuilder?.() // 重建默认;openView 的 firstOfSide → sizeSide 按黄金分割钉宽
+        // Structural events are suppressed during the rebuild, so seed the chat focus and all tab surfaces
+        // from the finished tree instead of leaving them pointed at a panel removed by api.clear().
+        const focused = api.activePanel && panelType(api.activePanel) === 'chat'
+          ? api.activePanel
+          : api.panels.find((p) => panelType(p) === 'chat')
+        get().setFocusedLeaf(focused)
+        get().refreshTabs(true)
+        scheduleWorkspaceSave()
+      } finally {
+        coordinator?.resume(false)
+      }
+    })
     if (snap) {
       // 指纹在默认布局同步建完这一刻取:Dockview 的 onDidLayoutChange 是批量异步派发,重置本身引起的那批
       // 回调稍后才到 —— 它们的结构与这里一致,不会误伤撤销;之后真变了才作废。
@@ -1746,41 +1814,55 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   applyLayout(blob) {
-    const api = get().api
-    if (!api) return false
-    try {
-      migrateLayoutBlob(blob)
-      dismissExtensions()
-      selfTitled.clear() // 新布局会复用 leaf id(如 launcher#1),旧的「自己改过名」标记不能带过去
-      api.fromJSON(blob.dockview as never)
-      layoutCoordinator(api)?.restoreRatios(blob.layoutRatios, blob.sidebars)
-      alignRegions(api)
-      retitleDefaultPanels()
-      // 布局整体更换,旧 leaf id 全失效。⚠️ 放在 fromJSON **之后**:拆旧建新途中的激活事件也会让订阅方记账,
-      // 挪到前面的话,途中记下的条目会留在新布局复用的 leaf id(如 launcher#1)上。
-      useNav.getState().reset()
-      lastMainGroupId = null // 组 id 也会被新布局复用;下面的 refreshTabs 按新布局的全局 activePanel 重记
-      rightKey = blob.sidebars.right.rule ?? null // 存它时对到的组:同组就不再对账(用户关掉的缺省视图不补回来)
-      set({
-        leftVisible: blob.sidebars.left.visible,
-        rightVisible: blob.sidebars.right.visible,
-        // bottom 是后加的可选字段:老布局没有它 = 底部收起(见 layoutPersist 的信封注释)。
-        bottomVisible: blob.sidebars.bottom?.visible ?? false,
-        stash: { left: blob.sidebars.left.stash, right: blob.sidebars.right.stash, bottom: blob.sidebars.bottom?.stash ?? [] },
-      })
-      pinSides(api)
-      // 重置之后必须让订阅方再跑一遍,给还原出来的前台文件/功能视图补栈底;不补 = 切 Space 往返后后退恒灰,
-      // 就地开别的笔记再也退不回来(09-16 active-tab.e2e)。⚠️ 先清空再刷:拆建途中的激活事件通常已把
-      // mainTabs 刷成终态(那时记下的栈底刚被上面的 reset 清掉),直接 refreshTabs 会判「无变化」不 set(探针实测)。
-      set({ mainTabs: [] })
-      get().refreshTabs()
-      // 这份布局记着的浮层卡(开着的不动),开进**现在**这个 Space:切 Space 时画像已先换好(= 目标);别的 Space 存的命名布局
-      // 套到这里,卡也跟着停靠的视图落在这里,不回到存它的那个 Space 藏着
-      restoreFloats(blob, liveLayoutOwner() ?? blob.space)
-      return true
-    } catch {
-      return false // 损坏布局:调用方回退 resetLayout
-    }
+    return withWorkspaceLayoutApply(() => {
+      const api = get().api
+      if (!api) return false
+      const coordinator = layoutCoordinator(api)
+      coordinator?.suspend()
+      try {
+        migrateLayoutBlob(blob)
+        dismissExtensions()
+        const priorSelfTitled = new Set(selfTitled)
+        const reusablePanelIds = matchingLayoutPanelIds(api, blob.dockview)
+        const reuseExistingPanels = canReuseLayoutPanels(api, blob.dockview)
+        selfTitled.clear() // 新布局不会复用契约不同的面板;同契约且同 id 的用户标题在下面保留
+        if (reuseExistingPanels) for (const id of reusablePanelIds) if (priorSelfTitled.has(id)) selfTitled.add(id)
+        api.fromJSON(blob.dockview as never, reuseExistingPanels ? { reuseExistingPanels: true } : undefined)
+        layoutCoordinator(api)?.restoreRatios(blob.layoutRatios, blob.sidebars)
+        alignRegions(api)
+        retitleDefaultPanels()
+        // 布局整体更换,旧 leaf id 全失效。⚠️ 放在 fromJSON **之后**:拆旧建新途中的激活事件也会让订阅方记账,
+        // 挪到前面的话,途中记下的条目会留在新布局复用的 leaf id(如 launcher#1)上。
+        useNav.getState().reset()
+        lastMainGroupId = null // 组 id 也会被新布局复用;下面的 refreshTabs 按新布局的全局 activePanel 重记
+        rightKey = blob.sidebars.right.rule ?? null // 存它时对到的组:同组就不再对账(用户关掉的缺省视图不补回来)
+        set({
+          leftVisible: blob.sidebars.left.visible,
+          rightVisible: blob.sidebars.right.visible,
+          // bottom 是后加的可选字段:老布局没有它 = 底部收起(见 layoutPersist 的信封注释)。
+          bottomVisible: blob.sidebars.bottom?.visible ?? false,
+          stash: { left: blob.sidebars.left.stash, right: blob.sidebars.right.stash, bottom: blob.sidebars.bottom?.stash ?? [] },
+        })
+        pinSides(api)
+        // Dockview 的事件在 fromJSON 期间被合并后,这里一次性恢复焦点和派生标签状态。
+        const focused = api.activePanel && panelType(api.activePanel) === 'chat'
+          ? api.activePanel
+          : api.panels.find((p) => panelType(p) === 'chat')
+        get().setFocusedLeaf(focused)
+        // 还原后的前台视图必须重新灌入导航栈底，否则 desktop/scripts/active-tab.e2e.cjs 的 S2b/S3
+        // 会表现为还原后打开第二个笔记时后退按钮灰掉。强制发布一次新的主区快照,避免布局复用相同
+        // leaf id 时被幂等比较挡住,同时把主区和两侧标签合并在一次状态提交里。
+        get().refreshTabs(true)
+        // 这份布局记着的浮层卡(开着的不动),开进**现在**这个 Space:切 Space 时画像已先换好(= 目标);别的 Space 存的命名布局
+        // 套到这里,卡也跟着停靠的视图落在这里,不回到存它的那个 Space 藏着
+        restoreFloats(blob, liveLayoutOwner() ?? blob.space)
+        return true
+      } catch {
+        return false // 损坏布局:调用方回退 resetLayout
+      } finally {
+        coordinator?.resume(false)
+      }
+    })
   },
 
   namedLayouts: () => Object.keys(listNamedLayouts()),

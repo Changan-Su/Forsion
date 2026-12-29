@@ -811,7 +811,10 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
   position: absolute;
   top: 5px;
   right: 6px;
-  z-index: 6;
+  /* Dockview's sash hit targets are positioned inside the viewport. Keep the
+     workspace controls above those targets so the reset/toggle buttons remain
+     clickable while a split is at its minimum width. */
+  z-index: 120;
   display: flex;
   gap: 2px;
   -webkit-app-region: no-drag;
