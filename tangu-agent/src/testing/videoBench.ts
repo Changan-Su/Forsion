@@ -18,6 +18,8 @@ export const HOSTED: VideoModel[] = [
 ];
 export interface FakeVideoServer {
   url: string; close(): Promise<void>;
+  /** 云端一个能用的视频模型都没有。 */
+  noModels?: boolean;
   /** 收到过的开拍请求(含重发),按到达次序。 */
   posts: any[];
   /** 真正生成的任务:同一个 request_id 只有一条。 */
@@ -76,7 +78,7 @@ export async function startFakeVideoServer(): Promise<FakeVideoServer> {
     const url = req.url || '';
     if (url.startsWith('/file/')) { res.writeHead(200, { 'Content-Type': 'video/mp4' }); return void res.end(self.behave.download ?? self.video); }
     // ── 假云端 ──
-    if (url === '/v1/videos/models') return send(200, { models: HOSTED, defaultModelId: HOSTED[0].id });
+    if (url === '/v1/videos/models') return send(200, self.noModels ? { models: [], defaultModelId: null } : { models: HOSTED, defaultModelId: HOSTED[0].id });
     if (url === '/v1/videos/quote') { const no = self.behave.onQuote?.(); return no ? send(no.status, no.body) : send(200, quote(body.params)); }
     if (url === '/v1/videos/jobs' && req.method === 'POST') {
       self.posts.push(body);

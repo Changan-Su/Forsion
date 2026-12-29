@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { seedBuiltinBundles, builtinPluginIds, lockedPluginIds, builtinBundleSources, activeBundleDir, pendingDirFor, _resetBuiltinIdsForTest, BUILTIN_BUNDLES, type BuiltinSource, initBundleSwitches, setBundleOff, bundleOff, bundleRestartPending, withPendingLock } from './builtinPlugins'
+import { editDisabled, readDisabledPreference } from '../frontend/src/amadeus/plugins/pluginDisabled'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
 const write = async (dir: string, files: Record<string, string>): Promise<void> => {
@@ -272,6 +273,48 @@ describe('只验签、不载主进程的包(signingKey):入口交给渲染层,�
   })
 })
 
+describe('创作插件随桌面版更新', () => {
+  const id = 'forsion-media'
+  const key = testKeyPair()
+  const files = (version: string) => ({
+    'manifest.json': JSON.stringify({ id, version, apiVersion: 1, minAppVersion: '2.15.17', main: 'main.js' }),
+    'main.js': `// media ${version}`,
+    'tangu-plugins/forsion-media/tangu-plugin.json': JSON.stringify({ id, version }),
+  })
+
+  it.each([
+    { installed: '0.3.0', result: 'updated', expected: '0.3.1' },
+    { installed: '0.3.2', result: 'kept', expected: '0.3.2' },
+    { installed: '0.3.0', result: 'skipped', expected: '0.3.0' },
+  ] as const)('播种不改停用记录（$installed → $result）', async ({ installed, result, expected }) => {
+    const source = builtinBundleSources({ isPackaged: true, resourcesPath: tmp, appPath: tmp, platform: 'darwin' }).find(s => s.id === id)!
+    const current = path.join(root, id)
+    await write(current, files(installed))
+    await signDir(current, key.privateKey)
+    await write(source.dir, files('0.3.1'))
+    await signDir(source.dir, key.privateKey)
+    if (result === 'skipped') await fs.appendFile(path.join(source.dir, 'main.js'), '// tampered')
+
+    const config = JSON.stringify({ plugins: { global: { [id]: { __enabled: false } } } })
+    await write(path.dirname(root), { 'config.json': config })
+    const prefs = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => prefs.get(k) ?? null, setItem: (k: string, v: string) => prefs.set(k, v) })
+    try {
+      expect(editDisabled(id, true)?.ids).toEqual([id])
+      const report = await seedBuiltinBundles(root, [{ ...source, signingKey: key.publicKeyPem }], { appVersion: '2.15.17', log: () => {} })
+      expect(report[result]).toEqual([result === 'skipped' ? source.dir : id])
+      expect(await fs.readdir(root)).toEqual([id])
+      for (const [file, content] of Object.entries(files(expected))) expect(await read(path.join(current, file))).toBe(content)
+      expect(builtinPluginIds().has(id)).toBe(true)
+      expect(lockedPluginIds().has(id)).toBe(false)
+      expect(readDisabledPreference()).toEqual([id])
+      expect(await read(path.join(root, '..', 'config.json'))).toBe(config)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('npm 暂存区(.pending)', () => {
   const pend = () => pendingDirFor(root, src)
   const seedAt = (appVersion: string) => seedBuiltinBundles(root, [src], { appVersion, log: () => {} })
@@ -349,23 +392,28 @@ describe('activeBundleDir', () => {
 describe('builtinBundleSources', () => {
   it('打包版走 resources/bundled-plugins/<name>,dev 走 node_modules/<pkg>;清单项原样带上', () => {
     const packaged = builtinBundleSources({ isPackaged: true, resourcesPath: '/App/Contents/Resources', appPath: '/x', platform: 'darwin' })
-    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan', '/App/Contents/Resources/bundled-plugins/docx-reader', '/App/Contents/Resources/bundled-plugins/xlsx-reader', '/App/Contents/Resources/bundled-plugins/pptx-reader'])
+    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan', '/App/Contents/Resources/bundled-plugins/media', '/App/Contents/Resources/bundled-plugins/docx-reader', '/App/Contents/Resources/bundled-plugins/xlsx-reader', '/App/Contents/Resources/bundled-plugins/pptx-reader'])
+    expect(packaged[5]).toMatchObject({
+      pkg: '@forsion/media', id: 'forsion-media', requires: 'agentBackend', minVersion: '0.3.1',
+      platforms: ['darwin', 'win32', 'linux'], signingKey: expect.stringMatching(/^-----BEGIN PUBLIC KEY-----\n/),
+    })
+    expect(packaged[5].desktop).toBeUndefined()
     expect(packaged[1]).toMatchObject({ pkg: '@forsion/extend', id: 'forsion-extend', desktop: { entry: 'dist/desktop.mjs' } })
     expect(packaged[1].desktop?.signingKey).toMatch(/^-----BEGIN PUBLIC KEY-----\n/)
     expect(builtinBundleSources({ isPackaged: false, resourcesPath: '/x', appPath: '/repo/desktop', platform: 'win32' }).map((s) => s.dir))
-      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan', '/repo/desktop/node_modules/@forsion/docx-reader', '/repo/desktop/node_modules/@forsion/xlsx-reader', '/repo/desktop/node_modules/@forsion/pptx-reader'])
+      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan', '/repo/desktop/node_modules/@forsion/media', '/repo/desktop/node_modules/@forsion/docx-reader', '/repo/desktop/node_modules/@forsion/xlsx-reader', '/repo/desktop/node_modules/@forsion/pptx-reader'])
   })
 
   it('按清单项自己声明的 platforms 过滤:电脑操作不进 Linux,Forsion Extend 全平台', () => {
-    expect(builtinBundleSources({ isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'linux' }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources({ isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'linux' }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/media', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     for (const b of BUILTIN_BUNDLES) expect(b.platforms.length, b.pkg).toBeGreaterThan(0)
   })
 
   it('按清单项 requires 过滤产品档案:电脑操作只进带 agent 后端的档案,Forsion Extend(云同步 / penzor / 登录态)全档案都进;缺省当作带', () => {
     const base = { isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'darwin' as const }
     expect(builtinBundleSources({ ...base, agentBackend: false }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
-    expect(builtinBundleSources({ ...base, agentBackend: true }).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
-    expect(builtinBundleSources(base).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources({ ...base, agentBackend: true }).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/media', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources(base).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/media', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['home'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['amadeus', 'calendar'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     expect(BUILTIN_BUNDLES.find((b) => b.id === 'tangu-computer-use')?.requires).toBe('agentBackend')

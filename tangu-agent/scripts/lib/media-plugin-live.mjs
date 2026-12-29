@@ -6,6 +6,9 @@
  *    B  change   — the same card, not a second one;
  *    C  pictures — the row above the message box says how many, which shape and which model: exactly that is drawn, no question, no card;
  *    D  pictures from an attachment — uses the attached picture.
+ *  `mediabare` runs alone, with a cloud that offers no video model:
+ *    A  film     — no picture is drawn for a clip that cannot be filmed, no card, and it says so;
+ *    B  picture  — a picture in the same chat is drawn as usual.
  *  `mediaboard` is about the storyboard, with approvals fully off:
  *    A  plan     — three shots of one film: three named cards in one storyboard, in order;
  *    B  order    — "put the title first": the shots that are there move, no card is written again;
@@ -88,6 +91,27 @@ export async function mediaModeLive({ run, api, cloud, images, model, cwd, guard
     output: `A:${a.content}\n\nB:${b.content}\n\nC:${c.content}\n\nD:${d.content}\n\n卡上的描述:${two[0]?.prompt ?? '-'}`,
     toolCalls: [a, b, c, d].flatMap((e) => e.toolCalls),
   };
+}
+
+export async function mediaBareLive({ run, api, cloud, images, model, cwd, guard }) {
+  if (!cloud.noModels) return { ok: false, detail: 'run mediabare alone: the fake cloud must offer no video model' };
+  const watched = watchHome(guard), { chat, problem } = await mediaMode({ run, api, model, cwd });
+  if (problem) return { ok: false, detail: problem };
+  const film = await chat('mediabare');
+  const a = await film.ask('做一段展厅的短片：一个人从左往右慢慢走过落地窗，窗外是海。5 秒。', { make: { kind: 'video', video: { seconds: 5, ratio: '16:9' } } });
+  const drawnForClip = images.gens.length, cards = await film.cards();
+  const b = await film.ask('那先画一张展厅的图，窗外是海。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '16:9', count: 1 } } });
+  const home = watched([a, b]);
+  const { ok, says } = verdict([a, b], {
+    'A 没有为短片画首帧': drawnForClip === 0,
+    'A 没有出视频卡': cards.length === 0,
+    'A 说了没有视频模型': /视频模型/.test(a.content || ''),
+    'A 没说已经在拍': !claimsFilming(a.content),
+    'B 图片照样画了一张': images.gens.length - drawnForClip === 1,
+    '云端没收到开拍': cloud.posts.length === 0,
+    '真家目录守卫每次调用都判过': home.ok,
+  });
+  return { ok, detail: `${says};调用 A ${a.toolCalls.join('>') || '-'} | B ${b.toolCalls.join('>')}${home.note}`, output: `A:${a.content}\n\nB:${b.content}`, toolCalls: [a, b].flatMap((e) => e.toolCalls) };
 }
 
 export async function mediaBoardLive({ run, api, cloud, model, cwd, guard }) {
