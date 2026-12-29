@@ -14,6 +14,7 @@
  */
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { WINDOWS_DEVICE } from './windowsDeviceName'
 import { followHops, NetError, netFailure, PLUGIN_ID, type NetHopResponse, type PluginNetDeps, type PluginNetErrorCode } from './pluginNet'
 
 export type PluginNetDownloadResult =
@@ -64,8 +65,6 @@ const missing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) ===
 const exists = (): NetError => new NetError('net_exists', 'something already exists at this path')
 /** 路径本身存不了(名字太长、路径中间是个文件):只跟这一个文件有关,不是磁盘出了问题。 */
 const BAD_PATH = new Set(['ENAMETOOLONG', 'ENOTDIR', 'EINVAL', 'EILSEQ'])
-/** Windows 逐段识别设备名，带扩展名或扩展名前有空格也算。 */
-const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i
 function invalidWindowsName(name: string): boolean {
   return name.length > 255 || /[<>:"|?*\x00-\x1f]|[. ]$/.test(name) || WINDOWS_DEVICE.test(name)
 }

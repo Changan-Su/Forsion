@@ -113,7 +113,7 @@ async function main() {
     if (only && !only.test(name)) return
     try { const note = await run(); passed++; console.log(`PASS ${name}${note ? ` — ${note}` : ''}`) } catch (e) {
       failed.push(name); console.log(`FAIL ${name}\n     ${String(e?.message || e).slice(0, 3000).replaceAll('\n', '\n     ')}`)
-      if (process.env.OUT) await user.op('capture', { path: path.join(process.env.OUT, `fail-${failed.length}.jpg`) }).catch(() => {})
+      if (process.env.OUT) await user.op('capture', { path: path.join(process.env.OUT, `fail-${SCALE}-${failed.length}.jpg`) }).catch(() => {})
     }
   }
   const launch = async () => {
@@ -261,7 +261,7 @@ async function main() {
       const from = { x: box.x + Math.min(60, Math.round(box.w / 3)), y: box.y + Math.round(box.h / 2) }
       await reset(page)
       const to = extra.length ? null : await at(page, selector)
-      await play(`m:${from.x},${from.y}`, 'w:200', 'd', 'w:150', `g:${from.x + 15},${from.y + 12},150`, 'w:100', ...(to ? [`g:${to.x},${to.y},700`] : extra), 'w:400', 'u')
+      await play(`m:${from.x},${from.y}`, 'w:200', 'd', 'w:150', `g:${from.x + 15},${from.y + 12},150`, 'w:100', ...(to ? [`g:${to.x},${to.y},700`, 'w:400', 'u'] : extra))
       return until('the plugin gets the drop', async () => (await probe(page, 'drops'))[0], 8000)
     }
     const long = path.join(source, 'n'.repeat(120), 'm'.repeat(120), 'long name.txt')
@@ -301,7 +301,13 @@ async function main() {
 
     // ── Mini ──
     let mini
-    const miniBox = () => app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('window=mini')); return w ? { ...w.getContentBounds(), visible: w.isVisible() } : null })
+    const miniBox = () => app.evaluate(({ BrowserWindow, screen }) => {
+      const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('window=mini'))
+      if (!w) return null
+      const b = w.getContentBounds(), a = screen.getDisplayMatching(b).workArea
+      const left = Math.abs(b.x - a.x) <= 2, right = Math.abs(b.x + b.width - a.x - a.width) <= 2
+      return { visible: w.isVisible(), edge: left === right ? null : left ? 'left' : 'right', hwnd: w.getNativeWindowHandle().readBigUInt64LE().toString() }
+    })
     const openMini = async () => {
       await win.evaluate(() => window.__probe.ctx.workspace.open('main', { layer: { float: 'desktop' } }))
       mini = await until('the Mini opens', () => app.windows().find((w) => !w.isClosed() && w.url().includes('window=mini')), 20_000)
@@ -311,12 +317,25 @@ async function main() {
     }
     /** How much of the card shows, in its own pixels. */
     const shown = () => mini.evaluate(() => { const x = document.querySelector('.mini-card-shell').getBoundingClientRect(); return Math.round(Math.min(innerWidth, x.right) - Math.max(0, x.left)) })
+    const stripX = (a, edge) => Math.round(edge === 'left' ? a.x + 6 * SCALE : a.x + a.width - 7 * SCALE)
+    const miniDrop = async (edge) => {
+      const b = await miniBox(), a = await area(), tucked = await shown()
+      assert.ok(b?.visible && b.edge === edge && tucked > 0 && tucked < 40, `expected Mini at ${edge}, got ${b?.edge} with ${tucked}px showing`)
+      const x = stripX(a, edge), y = Math.round(a.y + 400 * SCALE)
+      assert.equal((await user.op('pidAt', { x, y })).pid, pid, `Mini strip at ${edge} is not in front`)
+      const inside = edge === 'left' ? a.x + 160 * SCALE : a.x + a.width - 160 * SCALE
+      return [`g:${x},${y},700`, 'w:900', `g:${inside},${y},300`, 'w:400', `u:${b.hwnd}`]
+    }
     /** Drags the Mini by its header, a little past the edge; its top ends up 180 px down (60 for `middle`, beside Notepad). */
     const moveMini = async (to) => {
       const a = await area(), z = SCALE
-      if (await shown() < 40) { // tucked: point at the strip first
-        const left = await mini.evaluate(() => document.querySelector('.mini-card-shell').getBoundingClientRect().left < 0)
-        await play(`m:${left ? a.x + 6 * z : a.x + a.width - 7 * z},${a.y + 400 * z}`, 'w:900')
+      // Leaving a docked card can start a collapse between measuring the grip and pressing it.
+      // Its native window stays at the edge even while the painted shell is moving.
+      const { edge } = await miniBox()
+      if (edge) {
+        await play(`m:${stripX(a, edge)},${a.y + 400 * z}`, 'w:900')
+        await until('the docked Mini finishes opening', () => mini.evaluate(() =>
+          getComputedStyle(document.querySelector('.mini-card-shell')).transform === 'none'), 3000)
       }
       const card = await at(mini, '.mini-card-shell', [0, 0]), grip = await at(mini, '[data-e2e-grip], .mini-card-shell', [0.5, 0])
       const y = grip.y + 24 * z, x = { left: a.x - 60 * z, right: a.x + a.width - 260 * z, middle: a.x + a.width * 0.71 }[to] + (grip.x - card.x)
@@ -348,10 +367,7 @@ async function main() {
       await play(`m:${r.x + 50},${r.y + 50}`)
       await delay(1500)
       const tucked = await shown()
-      assert.ok(tucked < 40, `not tucked: ${tucked}px show`)
-      const a = await area(), px = SCALE, strip = { x: edge === 'left' ? a.x + 6 * px : a.x + a.width - 7 * px, y: a.y + 400 * px }
-      const inside = { x: edge === 'left' ? a.x + 160 * px : a.x + a.width - 160 * px, y: a.y + 400 * px }
-      const drop = await dragIn(['plain.txt'], mini, '[data-drop]', [`g:${strip.x},${strip.y},700`, 'w:900', `g:${inside.x},${inside.y},300`])
+      const drop = await dragIn(['plain.txt'], mini, '[data-drop]', await miniDrop(edge))
       assert.deepEqual(drop.paths, [files[0]])
       return `${tucked}px showed, ${await shown()}px after`
     })
@@ -363,10 +379,9 @@ async function main() {
       await moveMini('right')
       await play(`m:${a.x + a.width / 2},${a.y + a.height / 2}`)
       await delay(1500)
-      assert.ok(await shown() < 40, 'not tucked')
       await reset(mini); await reset(win); await win.evaluate((w) => { window.__probe.what = w }, { paths: [files[0]] }); await front()
       const from = await at(win, '[data-out]')
-      await play(`m:${from.x},${from.y}`, 'w:150', 'd', 'w:80', `g:${from.x + 20},${from.y + 10},100`, 'w:400', `g:${a.x + a.width - 7 * SCALE},${a.y + 400 * SCALE},700`, 'w:900', `g:${a.x + a.width - 160 * SCALE},${a.y + 400 * SCALE},300`, 'w:400', 'u')
+      await play(`m:${from.x},${from.y}`, 'w:150', 'd', 'w:80', `g:${from.x + 20},${from.y + 10},100`, 'w:400', ...await miniDrop('right'))
       const d = await until('the Mini gets the drop', async () => (await probe(mini, 'drops'))[0], 8000)
       assert.deepEqual(d.paths, [files[0]])
     })
