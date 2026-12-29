@@ -326,6 +326,75 @@ describe('delivery', () => {
 })
 
 describe('writing and pasting', () => {
+  const pause = () => {
+    let enter!: () => void, resume!: () => void
+    const started = new Promise<void>((r) => { enter = r })
+    const done = new Promise<void>((r) => { resume = r })
+    return { started, resume, wait: () => { enter(); return done } }
+  }
+  const busy = { ok: false, reason: 'failed', copied: false }
+  it('keeps the main window item until paste finishes and lets Mini retry afterwards', async () => {
+    const gate = pause()
+    let board = ''
+    const pasted: string[] = []
+    const { s, paste, watcher } = setup({ platform: 'win32', writeText: (t) => { board = t } })
+    paste.mockImplementation(async (senderId) => {
+      if (senderId === 1) await gate.wait()
+      pasted.push(board)
+      return { outcome: 'pasted' }
+    })
+    watcher.lastFront.mockReturnValue({ pid: 77, window: 100 })
+    const first = s.paste(1, 'pocket', { text: 'main' })
+    await gate.started
+    watcher.lastFront.mockReturnValue({ pid: 88, window: 101 })
+    expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual(busy)
+    expect(await s.write('watch-only', { text: 'another copy' })).toBe(false)
+    gate.resume()
+    expect(await first).toEqual({ ok: true })
+    expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual({ ok: true })
+    expect(pasted).toEqual(['main', 'mini'])
+    expect(paste.mock.calls).toEqual([[1, { pid: 77, window: 100 }], [2, { pid: 88, window: 101 }]])
+  })
+  it('keeps the item while a Forsion field gets focus and releases it on failure', async () => {
+    const gate = pause()
+    const { s, paste, d } = setup({ platform: 'win32', pasteIntoOwn: async () => { await gate.wait(); throw new Error('closed') } })
+    paste.mockResolvedValueOnce({ outcome: 'self', window: 42 })
+    const first = s.paste(2, 'pocket', { text: 'mini' })
+    await gate.started
+    expect(await s.paste(1, 'pocket', { text: 'main' })).toEqual(busy)
+    expect(await s.write('pocket', { text: 'another copy' })).toBe(false)
+    expect(d.writeText).toHaveBeenCalledTimes(1)
+    gate.resume()
+    expect(await first).toEqual({ ok: false, reason: 'no-field', copied: true })
+    expect(await s.write('pocket', { text: 'retry' })).toBe(true)
+  })
+  it('refuses writes and pastes during a file copy and releases it after a write error', async () => {
+    const gate = pause()
+    const { s, d, paste } = setup({ platform: 'win32', writeFiles: async () => { await gate.wait(); throw new Error('busy') } })
+    const first = s.write('pocket', { files: ['/a'] })
+    await gate.started
+    expect(await s.write('pocket', { text: 'second' })).toBe(false)
+    expect(await s.paste(2, 'pocket', { text: 'mini' })).toEqual(busy)
+    expect(d.writeText).not.toHaveBeenCalled()
+    expect(paste).not.toHaveBeenCalled()
+    gate.resume()
+    expect(await first).toBe(false)
+    expect(await s.paste(2, 'pocket', { text: 'retry' })).toEqual({ ok: true, app: 'Notes' })
+  })
+  it('reserves the clipboard and the original target before awaiting the manifest', async () => {
+    const gate = pause()
+    const { s, d, watcher, paste } = setup({ platform: 'win32' })
+    vi.spyOn(d, 'installed').mockImplementationOnce(async () => { await gate.wait(); return { name: 'Pocket', capabilities: ['pasteToApp'] } })
+    watcher.lastFront.mockReturnValue({ pid: 77, window: 100 })
+    const first = s.paste(1, 'pocket', { text: 'first' })
+    await gate.started
+    watcher.lastFront.mockReturnValue({ pid: 88, window: 101 })
+    expect(await s.paste(2, 'pocket', { text: 'second' })).toEqual(busy)
+    expect(d.writeText).not.toHaveBeenCalled()
+    gate.resume()
+    expect(await first).toEqual({ ok: true, app: 'Notes' })
+    expect(paste.mock.calls).toEqual([[1, { pid: 77, window: 100 }]])
+  })
   it('refuses what is not an item', async () => {
     const { s, d } = setup()
     for (const bad of [null, {}, { text: '' }, { files: [] }, { files: ['rel'] }, { files: ['/a', 3] }, { image: 'x' }]) expect(await s.write('pocket', bad)).toBe(false)
