@@ -13,8 +13,8 @@ export interface ArrivalContent {
   ready(): void
   /** 窗口露过面了:以后都不用等。 */
   seen(): void
-  /** 有人要切过来:等内容,到 limit 为止。 */
-  wait(limit: Promise<unknown>): Promise<void>
+  /** 有人要切过来:等内容,到 limit 为止。false = 到了 limit 还没好。 */
+  wait(limit: Promise<unknown>): Promise<boolean>
 }
 export function createArrivalContent(): ArrivalContent {
   let ask = (): void => {}
@@ -27,9 +27,9 @@ export function createArrivalContent(): ArrivalContent {
     ready: () => done(),
     seen: () => { shown = true },
     async wait(limit) {
-      if (shown) return
+      if (shown) return true
       ask()
-      await Promise.race([content, limit])
+      return Promise.race([content.then(() => true), limit.then(() => false)])
     },
   }
 }

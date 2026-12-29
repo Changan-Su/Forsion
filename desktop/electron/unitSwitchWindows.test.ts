@@ -121,10 +121,10 @@ describe('接手:等内容,再露面', () => {
     return { w, content: createArrivalContent(), close: () => { w.gone = true; for (const f of closed) f() } }
   }
   const bench = (limitMs: number, over: Record<string, unknown> = {}) => {
-    const b = { at: mainWindow(), made: 0, locked: false, shown: [] as unknown[], reveal: vi.fn() }
+    const b = { at: mainWindow(), asked: 0, made: 0, locked: false, shown: [] as unknown[], reveal: vi.fn() }
     const go = () => takeOver({ bounds, state: 'normal' }, {
       blocked: () => b.locked, rendererUp: Promise.resolve(), reveal: b.reveal, limitMs,
-      main: () => { if (b.at.w.gone) { b.made++; b.at = mainWindow() } return { win: b.at.w as any, content: b.at.content } },
+      main: () => { b.asked++; if (b.at.w.gone) { b.made++; b.at = mainWindow() } return { win: b.at.w as any, content: b.at.content } },
       present: (w: any) => { w.visible = true; b.shown.push(w) },
       ...over,
     })
@@ -185,15 +185,32 @@ describe('接手:等内容,再露面', () => {
     await going
     expect(b.shown).toEqual([b.at.w])
   })
-  it('重建的窗口一直载入不了:到原来的时限就露面', async () => {
+  it('重建的窗口一直载入不了:到原来的时限报失败,对方不收起', async () => {
     const { b, go } = bench(300)
     const start = performance.now()
     const going = go()
     await tick(200)
     b.at.close()
-    expect(await within(going, 1_000)).not.toBe('stuck')
+    await expect(within(going, 1_000)).rejects.toThrow('did not load')
+    expect(b.made).toBe(1)
+    expect(b.shown).toEqual([])
+    expect(performance.now() - start).toBeLessThan(300 + 150)
+  })
+  it('没换过窗口、内容一直没好:到时限照样露面', async () => {
+    const { b, go } = bench(100)
+    expect(await within(go(), 1_000)).not.toBe('stuck')
     expect(b.shown).toEqual([b.at.w])
-    expect(performance.now() - start).toBeLessThan(300 + 250) // 时限 + 淡入
+  })
+  it('应用还在启动:不抢在启动流程前面建窗', async () => {
+    let up = () => {}
+    const { b, go } = bench(5_000, { rendererUp: new Promise<void>((r) => { up = r }) })
+    const going = go()
+    await tick(30)
+    expect(b.asked).toBe(0)
+    up()
+    b.at.content.ready()
+    await going
+    expect(b.shown).toEqual([b.at.w])
   })
   it('没接成的兜底、接手的窗口意外没了:重建的窗口不等载入就露面', () => {
     const main = readFileSync(join(__dirname, 'main.ts'), 'utf8')
