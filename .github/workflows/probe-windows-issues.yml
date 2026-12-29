@@ -2,6 +2,15 @@ name: probe-windows-issues
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run on a fresh Windows worker
+        type: choice
+        default: standard
+        options:
+          - standard
+          - addons
+          - quit-timing
   push:
     branches: [main]
     paths:
@@ -34,6 +43,7 @@ permissions:
   contents: read
 jobs:
   old-windows-profile:
+    if: github.event_name == 'push' || !inputs.suite || inputs.suite == 'standard'
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -71,6 +81,7 @@ jobs:
             desktop/outputs/windows-upgrade/run.log
             desktop/outputs/windows-upgrade/**/*.png
   windows-issues:
+    if: github.event_name == 'push' || !inputs.suite || inputs.suite == 'standard'
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -130,16 +141,145 @@ jobs:
           exit $LASTEXITCODE
       - name: Download into an isolated vault and stop active transfers
         if: steps.downloads.outputs.selected == 'true'
-        shell: bash
         working-directory: desktop
         run: |
-          set -o pipefail
-          {
-            if ! command -v unzip; then echo 'unzip is required' >&2; exit 1; fi
-            node scripts/plugin-download.e2e.cjs
-          } 2>&1 | tee outputs/windows-issues/plugin-download.e2e.cjs.log
+          node scripts/plugin-download.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/windows-issues/plugin-download.e2e.cjs.log
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-issue-evidence
           path: desktop/outputs/windows-issues/
+  quit-timing:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'quit-timing'
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      # Reproduce #1937 with the exact desktop and diagnostic from #1933.
+      - uses: actions/checkout@v7
+        with:
+          ref: 373ad2493dd29a7e2f614f14a8fdd6829f8a9909
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Build the historical desktop
+        run: |
+          npm ci --prefix tangu-agent --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix desktop --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build --prefix desktop
+          exit $LASTEXITCODE
+      - name: Trace normal shutdown, then stop only the test recorder
+        working-directory: desktop
+        run: |
+          function Assert-CleanWorker {
+            if (Get-Process | Where-Object { $_.Name -match '^(electron|forsion|windows-bridge)' }) {
+              throw 'An application or recorder is already running'
+            }
+          }
+          Assert-CleanWorker
+          node scripts/quit-timing.probe.cjs | Tee-Object -Variable regular
+          $normal = $LASTEXITCODE
+          Start-Sleep -Seconds 70
+          Assert-CleanWorker
+          node scripts/quit-timing.probe.cjs --kill-recorder | Tee-Object -Variable control
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($normal -ne 0) { exit $normal }
+          # A quick close can return 0 before the probe reaches its eight-second intervention.
+          $recorder = '(?i)关之前:.*windows-bridge[^#\s]*#(\d+)<'
+          $seen = [regex]::Match(($control -join "`n"), $recorder)
+          if (!(($regular -join "`n") -match $recorder) -or !$seen.Success) {
+            throw 'Inconclusive timing: the recorder was not observed before both shutdowns'
+          }
+          $recorderId = $seen.Groups[1].Value
+          if (!($control -match "结束录制助手 $recorderId\s*$")) {
+            throw 'Inconclusive timing: the stop branch did not run for the observed recorder'
+          }
+  addons:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'addons'
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          # Same fixed main baseline used for the Linux comparison in #1982.
+          ref: 1dd9157864d0918cfed201526e80a7b808dcf43d
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 55223a705825828540efec56375d3cd2808e9fd0
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Changan-Su/forsion-plugin-flashcards
+          ref: aedda2be45284153e157a7a958eec8a81f9d17f9
+          path: flashcards
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Changan-Su/forsion-plugin-local-backup
+          ref: 1f233db9dfb9f1d7b057699486593011b2d72208
+          path: local-backup
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Build three independent desktops and the current engine
+        id: build
+        run: |
+          foreach ($root in @('current', 'baseline', 'old')) {
+            git -C $root rev-parse HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($package in @('tangu-agent', 'desktop', 'mobile')) {
+              npm ci --prefix "$root/$package" --no-audit --no-fund
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            if ($root -eq 'current') {
+              npm run build --prefix current/tangu-agent
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            npm run build --prefix "$root/desktop"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compare the baseline and pre-add-on host with the current desktop
+        working-directory: current/desktop
+        env:
+          FLASHCARDS_PLUGIN: ${{ github.workspace }}/flashcards
+          LOCAL_BACKUP_PLUGIN: ${{ github.workspace }}/local-backup
+        run: npm run check:addons -- --baseline ../../baseline/desktop --old ../../old/desktop
+      # --baseline selects only the smoke stage. Run the other stages separately.
+      - name: Verify the real engine, mock store and each feature flag configuration
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: current/desktop
+        run: |
+          $failed = @()
+          foreach ($stage in @('engine-half', 'engine-store')) {
+            node "scripts/addon-$stage.electron.cjs"
+            if ($LASTEXITCODE -ne 0) { $failed += $stage }
+          }
+          foreach ($mode in @('off', 'all', 'off-after-all')) {
+            node scripts/addon-p4-shots.electron.cjs --flags=$mode --lang=zh --look=light "--out=$env:RUNNER_TEMP/addons-$mode"
+            if ($LASTEXITCODE -ne 0) { $failed += $mode }
+          }
+          if ($failed) { throw "Failed stages: $failed" }
+      - name: Check sandbox transitions and verify the negative control
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: current/desktop
+        run: |
+          node scripts/plugin-sandbox.check.cjs
+          $normal = $LASTEXITCODE
+          node scripts/plugin-sandbox.check.cjs --keep-addon-running | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          $failed = @($output -match '^FAIL\s+')
+          if ($code -ne 3 -or $failed.Count -ne 1 -or $failed[0] -notmatch '^FAIL\s+15g\s') {
+            throw "Expected only the retained add-on process to fail check 15g with code 3, got $code"
+          }
+          exit $normal
