@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import fc from 'fast-check'
-import { act, createElement, type ComponentProps } from 'react'
+import { act, createElement, Profiler, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getView, useCommandStore, useNav, useWorkspace } from '@lcl/engine'
@@ -51,8 +51,8 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled' | 'onStop' | 'running'>> = {}) {
-  await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled' | 'onStop' | 'running'>> = {}, onRender?: () => void) {
+  const tree = createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
     running: false,
@@ -62,7 +62,8 @@ async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'see
     onSend: async () => false,
     onStop: () => {},
     ...props,
-  }))))
+  }))
+  await act(async () => root.render(onRender ? createElement(Profiler, { id: 'composer', onRender }, tree) : tree))
   return host.querySelector<HTMLTextAreaElement>('.t2c-ta')!
 }
 
@@ -275,6 +276,46 @@ it('recalls multiline history with one measurement and moves the caret to the en
   expect(field.selectionStart).toBe(recalled.length)
   expect(field.selectionEnd).toBe(recalled.length)
   expect(height).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the composer out of animation frames between toolbar breakpoints', async () => {
+  type Notify = (entries: { contentRect: { width: number } }[]) => void
+  const callbacks = new Set<Notify>()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: Notify) {}
+    observe(el: Element) { if (el.classList.contains('t2c-card')) callbacks.add(this.callback) }
+    disconnect() { callbacks.delete(this.callback) }
+  })
+  const commits = vi.fn()
+  const resize = (width: number) => act(async () => {
+    for (const notify of [...callbacks]) notify([{ contentRect: { width } }])
+  })
+  const input = await render({ running: true }, commits)
+  const toolbar = () => host.querySelector('.t2c-row')!
+  await resize(760)
+  commits.mockClear()
+  for (const width of [755, 718, 649, 600, 526, 488, 480.5]) await resize(width)
+  expect(commits).not.toHaveBeenCalled()
+  await resize(480)
+  expect(toolbar().hasAttribute('data-compact')).toBe(true)
+  commits.mockClear()
+  for (const width of [479, 426, 370]) await resize(width)
+  expect(commits).not.toHaveBeenCalled()
+  const tip = input.placeholder
+  await resize(360)
+  expect(input.placeholder).not.toBe(tip)
+  const short = input.placeholder
+  commits.mockClear()
+  for (const width of [359, 348, 292]) await resize(width)
+  expect(commits).not.toHaveBeenCalled()
+  await resize(260)
+  expect(toolbar().hasAttribute('data-tight')).toBe(true)
+  expect(input.placeholder).toBe(short)
+  await resize(260.5)
+  expect(toolbar().hasAttribute('data-tight')).toBe(false)
+  await resize(481)
+  expect(toolbar().hasAttribute('data-compact')).toBe(false)
+  expect(input.placeholder).not.toBe(short)
 })
 
 it('remeasures when a hidden draft gains width and ignores resize notices at the same width', async () => {

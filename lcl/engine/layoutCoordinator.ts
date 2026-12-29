@@ -482,15 +482,29 @@ export class LayoutCoordinator {
     const signature = JSON.stringify([...target.boxes]) + JSON.stringify(target.size)
     if (signature === this.targetSignature && this.rendered.size && !this.completions.size) { this.updateOverlays(); return }
     this.targetSignature = signature
+    const generation = ++this.generation
+    cancelAnimationFrame(this.frame); this.frame = 0
+    const finish = (): void => {
+      this.frame = 0
+      this.apply(tree, target.boxes, target.size, 'final')
+      this.syncDividers(tree)
+      this.viewport.dataset.layoutPhase = 'settled'
+      const callbacks = [...this.completions.values()]; this.completions.clear(); callbacks.forEach(f => f())
+      this.options.settled()
+    }
+    // 功能栏和窗口缩放已有自己的进度，这里直接跟随它们的实际宽度。
+    if (!animate || reducedMotion()) return finish()
     const start = this.rendered, startExtent = this.extent.width ? this.extent : target.size
     const from = new Map<string, LayoutRect>()
     for (const [id, rect] of target.boxes) {
-      const g = this.api.getGroup(id)!, loc = location(g), prior = start.get(id)
+      const prior = start.get(id)
+      if (prior || !start.size) { from.set(id, prior ?? rect); continue }
+      const g = this.api.getGroup(id)!, loc = location(g)
       // A new split grows on its own split axis; a new side grows from the corresponding edge.
       const current = box(g)
       const parentAxis = (n: LayoutNode): string | undefined => 'id' in n ? undefined : n.children.some(c => 'id' in c && c.id === id) ? n.axis : n.children.map(parentAxis).find(Boolean)
       const collapsed = { ...current, ...(loc === 'bottom' || (loc === 'main' && parentAxis(tree) === 'height') ? { height: 0 } : { width: 0 }) }
-      from.set(id, prior ?? (animate && start.size ? collapsed : rect))
+      from.set(id, collapsed)
     }
     // Entering/leaving content keeps its readable dimensions behind the moving boundary.
     // Existing neighbours really reflow; there is no scaled or crossfaded content layer.
@@ -498,41 +512,26 @@ export class LayoutCoordinator {
       const a = from.get(id)!, prior = this.clippedContent.get(id)
       return [id, { ...(!a.width || !b.width || prior?.width ? { width: Math.max(a.width, b.width, prior?.width ?? 0) } : {}), ...(!a.height || !b.height || prior?.height ? { height: Math.max(a.height, b.height, prior?.height ?? 0) } : {}) }]
     }))
-    ++this.generation; const generation = this.generation
-    cancelAnimationFrame(this.frame); this.frame = 0
+    const different = [...target.boxes].some(([id, r]) => Math.abs(r.width - from.get(id)!.width) > 0.5 || Math.abs(r.height - from.get(id)!.height) > 0.5)
+    if (!different) return finish()
     const style = getComputedStyle(this.viewport)
     const token = style.getPropertyValue('--collapse-duration').trim()
     const duration = motion?.duration ?? (Math.max(0, parseFloat(token) * (token.endsWith('ms') ? 1 : 1000)) || 200)
     const curve = style.getPropertyValue('--collapse-ease').match(/cubic-bezier\(([^)]+)\)/)?.[1].split(',').map(Number) ?? [0.32, 0.72, 0, 1]
     const ease = motion?.ease ?? bezier(curve)
-    const different = [...target.boxes].some(([id, r]) => Math.abs(r.width - from.get(id)!.width) > 0.5 || Math.abs(r.height - from.get(id)!.height) > 0.5)
-    const finish = (): void => {
-      this.frame = 0
-      this.applying = true
-      try { for (const g of this.api.groups) { const loc = location(g); if (loc !== 'main' && !this.visible(loc as DockSide)) g.api.setVisible(false) } }
-      finally { this.applying = false }
-      // Re-evaluate sash affordances after releasing exact frame constraints.
-      this.applying = true
-      try { this.api.layout(this.extent.width, this.extent.height, true) } finally { this.applying = false }
-      this.clippedContent.clear(); this.updateOverlays()
-      this.syncDividers(tree)
-      this.viewport.dataset.layoutPhase = 'settled'
-      const callbacks = [...this.completions.values()]; this.completions.clear(); callbacks.forEach(f => f())
-      this.options.settled()
-    }
-    if (!animate || reducedMotion() || !different) { this.apply(tree, target.boxes, target.size); finish(); return }
     this.viewport.dataset.layoutPhase = 'transition'
     const started = performance.now()
     const tick = (now: number): void => {
       if (generation !== this.generation || this.disposed) return
-      const progress = Math.min(1, Math.max(0, (now - started) / duration)), k = ease(progress)
+      if (!(duration > 0) || now - started >= duration) return finish()
+      const k = ease(Math.max(0, (now - started) / duration))
       const boxes = new Map([...target.boxes].map(([id, b]) => { const a = from.get(id)!; return [id, { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), width: mix(a.width, b.width, k), height: mix(a.height, b.height, k) }] }))
-      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, progress === 1)
-      if (progress < 1) this.frame = requestAnimationFrame(tick); else finish()
+      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, 'frame')
+      this.frame = requestAnimationFrame(tick)
     }
     tick(started)
   }
-  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, commit = true): void {
+  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, phase: 'frame' | 'final' | 'direct' = 'direct'): void {
     this.applying = true
     try {
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
@@ -543,17 +542,26 @@ export class LayoutCoordinator {
       // final proportions (and drag positions) before releasing constraints.
       for (const [id, r] of boxes) {
         const group = this.api.getGroup(id)?.api
-        if (group && (commit || group.width !== r.width || group.height !== r.height)) {
+        if (group && (phase !== 'frame' || group.width !== r.width || group.height !== r.height)) {
           group.setSize({ width: r.width, height: r.height })
         }
       }
-      this.updateOverlays()
       const release = (n: LayoutNode): void => {
         if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })
         else n.children.forEach(release)
       }
       release(tree)
       this.rendered = boxes; this.extent = size
+      if (phase === 'final') {
+        for (const g of this.api.groups) {
+          const loc = location(g)
+          if (loc !== 'main' && !this.visible(loc as DockSide)) g.api.setVisible(false)
+        }
+        // 解除临时尺寸约束后分隔条才恢复可拖动，此时再一次性对齐内容。
+        this.api.layout(size.width, size.height, true)
+        this.clippedContent.clear()
+      }
+      this.updateOverlays()
     } finally { this.applying = false }
   }
   /** Dockview 7 always-renderer positions in physical pixels on a later RAF. Keep its stable

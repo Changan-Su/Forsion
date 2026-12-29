@@ -587,8 +587,9 @@ export const Composer2: React.FC<{
   const [touchUi] = useState(() => !!window.tangu?.mobile || !!window.matchMedia?.('(hover: none)').matches)
   const waitTips = (touchUi ? TOUCH_TIP_KEYS : WAIT_TIP_KEYS).filter((k) => !engineId || k !== STEER_TIP)
   const [tipFade, setTipFade] = useState(false)
-  const [compactCard, setCompactCard] = useState(false)
-  // 卡宽 ≤ 260(编码侧栏这类窄栏):占位换短句、上下文圆环收进「+」菜单;药丸去 ▾ 在 composer2.css 的 @container (max-width: 260px)。
+  const cardRef = useRef<HTMLDivElement>(null)
+  const layout = useComposerLayout(cardRef, true)
+  const compactCard = layout.shortTips
   // 窄输入框里小贴士折成两行会被一行高裁掉后半句 → 这个 run 里一旦折行就撑到两行并保持到 run 结束(不随每条贴士跳高度)。
   const [tipTall, setTipTall] = useState(false)
   useEffect(() => {
@@ -708,19 +709,9 @@ export const Composer2: React.FC<{
     setQuickMore(false)
     requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) } })
   }
-  const cardRef = useRef<HTMLDivElement>(null)
-  const layout = useComposerLayout(cardRef)
   const addAnchorRef = useRef<HTMLSpanElement>(null)
   const modeAnchorRef = useRef<HTMLSpanElement>(null)
   const ctxAnchorRef = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    const card = cardRef.current
-    if (!card) return
-    const observer = new ResizeObserver(([entry]) => { setCompactCard(entry.contentRect.width <= 360) })
-    observer.observe(card)
-    return () => observer.disconnect()
-  }, [])
-
 
   /** 命令描述直接取 catalog 的 zh/en —— 不再另建一套 input.slash.* key(那正是两端文案漂移的来源)。 */
   const describe = useMemo(() => {

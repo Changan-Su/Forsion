@@ -84,7 +84,8 @@ async function film(win, k, ms, act) {
     app = await electron.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--user-data-dir=${userdata}`, '--lang=zh-CN', ROOT], cwd: ROOT,
       env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_HARNESS_QUIET: '1' } })
     const win = await app.firstWindow()
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1200, 900))
+    // 默认同时显示左右栏，给最宽的 900px 会话留足空间，避免强制点击落在相邻分栏。
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900))
     await win.waitForSelector('#root')
     await skipOnboarding(win)
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
@@ -177,6 +178,12 @@ async function film(win, k, ms, act) {
           const pick = await film(win, k, 300, 'pick')
           const g = pick.findIndex((f) => !f.mounted)
           check(`${tag} ${k}: 点了一行 = 直接收`, g > 0 && pick[g].t <= 120 && !pick.some((f) => f.pouring), pick.map((f) => [f.t, f.mounted, f.pouring]))
+          // 当前首个可选项是「团队」，它会另开设置框，遮罩会截获下一颗胶囊的点击。
+          const team = win.locator('[data-team-setup]')
+          if (await team.isVisible()) {
+            await team.locator('button.icon-btn').first().click()
+            await team.waitFor({ state: 'detached' })
+          }
         } else {
           await view.locator(TRIG[k]).click()
         }
