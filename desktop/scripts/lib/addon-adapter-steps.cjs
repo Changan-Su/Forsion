@@ -1,6 +1,6 @@
 // The add-on smoke test reuses one temporary profile across four Electron launches.
 // Publish a step only after its desktop has closed, including the last uninstall.
-async function runAdapterStep(name, start, ready, check, log = console.log) {
+async function runAdapterStep(name, start, ready, check, log = console.log, platform = process.platform) {
   const prefix = `[adapters] ${name}`
   const bounded = async (phase, ms, action) => {
     log(`${prefix} ${phase}`)
@@ -35,10 +35,17 @@ async function runAdapterStep(name, start, ready, check, log = console.log) {
     failures.push(error.message)
   }
 
+  let closing
   try {
-    await bounded('close', 120_000, () => app.close())
+    await bounded('close', 120_000, () => {
+      closing = Promise.resolve().then(() => app.close())
+      return closing
+    })
   } catch (error) {
-    const exited = await confirmExit(app)
+    // On Windows Playwright's child is the command shell. Its exit cannot confirm Electron has closed.
+    const exited = platform === 'win32'
+      ? error instanceof AdapterTimeout && await bounded('confirm close', 5_000, () => closing).then(() => true, () => false)
+      : await confirmExit(app)
     failures.push(`${error.message}, process ${exited ? 'exited' : 'exit unconfirmed'}`)
     throw new AdapterStepFailure(failures, exited)
   }
@@ -62,7 +69,7 @@ function failedPhase(prefix, phase, error) {
   return `${prefix} ${phase} failed${known ? ' (' + code + ')' : ''}`
 }
 
-// Only signal this test's child. A quit helper can hold a pipe after Electron has exited.
+// A quit helper can hold a pipe after Electron has exited.
 async function confirmExit(app) {
   let child
   try { child = app.process() } catch { return false }
