@@ -14,7 +14,7 @@ import { useWorkspace } from './workspaceStore'
 import { getView } from './viewRegistry'
 import { viewCopyable } from './viewCopy'
 import { closePreview, movePreview, openLinkMode, previewSnapshot, resetPreview, subscribePreview, type LinkMode } from './linkPreview'
-import type { Leaf } from './types'
+import { label, type Leaf } from './types'
 import './linkPreview.css'
 
 type Stack = NonNullable<ReturnType<typeof previewSnapshot>>
@@ -25,7 +25,7 @@ function Content({ entry }: { entry: Entry }): ReactNode {
   const leaf = useMemo<Leaf>(() => ({
     id: entry.id, type: entry.type, loc: 'main', preview: entry,
     get params() { return entry.params },
-    setTitle(title) { entry.title = title },
+    setTitle(title) { entry.title = title ?? label(getView(entry.type)?.displayName ?? '') },
     setParams(next) {
       entry.params = { ...entry.params, ...next }
       redraw(n => n + 1)

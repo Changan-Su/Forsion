@@ -605,6 +605,7 @@ list.addEventListener('drop', async (e) => {
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` 外壳,`clampMenu` + `zoomOf` 落位 | 锚定、夹边、界面缩放、Esc / 点外面 / 失焦关;同一时刻一个。 |
 | `ctx.ui.icon(name, { size })` | `PLUGIN_ICONS` 词表(Space 那 30 个名字已并入) | 返回新 `<svg>`;词表外 → null + 控制台警告一次(插件 id + 名字,带近似名);Space / 列表照旧回落(方块堆 / 文件)。某个名字第一次用时返回的是尺寸已对的空壳,字形在微任务里补上(下一次绘制之前,2026-11-15 起):照常 append;要多份就再调一次,别在同一拍里 `cloneNode` / 读 `outerHTML`。 |
 | `ctx.ui.mountEmptyState(el, …)`、`ListSourceContribution.empty` | `components/EmptyState`;列表源经 `views/hostListEmpty.ts` 登记 | 桌面:插件自己的 Space 里侧栏不写「暂无内容」;手机整屏列表画同一份空态。 |
+| `ctx.ui.openProfileCard`、`mountContactBar`、`mountMessageList`、`mountConversationList`、`mountContactHero` | `views/chat2/parts/`：`chatParts.tsx`（消息行、时间行、联系人条、会话行、空状态头）和 `ProfileCardFrame.tsx`（资料卡）。宿主的私聊、团队对话、侧栏用的是同一份 | 样式在 `chat2.css`、`orbits.css`、`profileCard.css`，改一处两边都变。`chatParts.css` 只有插件那边才有的：角标、消息列的间距、名字、浮出的操作。没有对话界面的宿主不给这五个方法。 |
 | `ctx.ui.mountWebCard(el, …)` | `components/WebCard`(宿主自己的本地网页卡 / 服务卡 `views/chat2/WebCards.tsx` 也用它);缩略图走主进程 `electron/pageThumb.ts` | 只收 http(s) 缩略图,按 url + version 缓存;`layout: 'row'` 是列表一行;update 带了键、值为 undefined / [] / null = 清掉。 |
 | `ctx.ui.setViewHead(el, { title, actions })` | `ViewHead`(`title` 插槽)+ `plugin-viewhead-actions` | 与 `setViewModes` 并存:胶囊、标题、两份按钮。 |
 | `ctx.ui.mount(name, el, props)` | 上面这些的同一入口(`PluginUiParts` 类型) | 给 React / Vue 插件在 ref 上挂;返回 `{ update, dispose }`。 |
@@ -643,6 +644,7 @@ color-mix(in srgb, var(--green) 14%, transparent)
 | 确认 / 问一句话 / 小表单 | `ctx.ui.confirm`;要输入时用 `ctx.ui.openDialog`,输入框放在 `mount` 里 | `window.prompt`(桌面版里不起作用)、`window.confirm`、`<dialog>`、自画遮罩 |
 | 跟着按钮弹出的面板 | `ctx.ui.popover` | `position: fixed` 自己算位置 |
 | 空的时候 | `ctx.ui.mountEmptyState`、列表源的 `empty` | 居中一行字 |
+| 对话、联系人、资料卡 | `ctx.ui.mountMessageList`、`mountConversationList`、`mountContactBar`、`mountContactHero`、`openProfileCard` | 自己画气泡、头像、会话行 |
 | 按钮 | 公开类 `.btn`（`.primary` / `.ghost` / `.danger` / `.sm`） | 手写样式的 `<button>` |
 | 样式 | `ctx.addStyle(css)` + 公开 token | 往 `document.head` 塞 `<style>` |
 

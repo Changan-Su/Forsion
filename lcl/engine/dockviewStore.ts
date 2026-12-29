@@ -363,7 +363,16 @@ function panelType(p: IDockviewPanel): string {
 
 /** 视图自己 setTitle 过的面板(会话名、笔记名……):按语言重取默认名时跳过它们。不落盘 —— 重载后视图挂载时会再 setTitle。 */
 const selfTitled = new Set<string>()
-export function markSelfTitled(id: string): void { selfTitled.add(id) }
+/** 视图改自己的标题(Leaf.setTitle)。null = 退回 displayName 并重新归引擎管。 */
+export function setPanelTitle(panel: { id: string; api: { setTitle(t: string): void } }, type: string, title: string | null): void {
+  if (title !== null) { selfTitled.add(panel.id); panel.api.setTitle(title); return }
+  // 换布局会复用 leaf id:旧视图卸载时来退回标题,不能把同 id 新面板「自己改过名」的标记抹掉
+  const live = useWorkspace.getState().api?.getPanel(panel.id)
+  if (!live || live.api !== panel.api || panelType(live) !== type) return // 已关、已换人、就地换成了别的视图
+  selfTitled.delete(panel.id)
+  const def = getView(type)
+  if (def) panel.api.setTitle(label(def.displayName))
+}
 /** 没被视图改过名的面板,标题按当前语言重取 displayName(W-10)。标题是建面板那一刻快照进布局的:
  *  切了语言、或拿旧语言存下的布局重载后,「主页」这类静态名会一直停在旧语言。宿主在语言变更时调;
  *  布局还原(fromJSON)之后引擎自己调。 */
@@ -390,7 +399,7 @@ function makeLeaf(panel: IDockviewPanel): Leaf {
     type: panelType(panel),
     loc: __loc ?? 'main',
     params: userParams,
-    setTitle: (t) => { selfTitled.add(panel.id); panel.api.setTitle(t) },
+    setTitle: (t) => setPanelTitle(panel, panelType(panel), t),
     // params 是布局的一部分(重建视图就靠它),改完必须记账 —— Dockview 的 onDidLayoutChange
     // 只认结构变化,不认参数变化,不主动存就会在下次结构事件前被旧快照覆盖(如「钉住会话」重启后又变回跟随档)。
     // ⚠️ 必须连 refreshTabs 一起发:视图**就地换自己指向的文件**(编辑器认领新笔记、阅读器换 PDF)

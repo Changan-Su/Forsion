@@ -27,6 +27,7 @@ import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { MuseStarter } from '../../types'
+import type { PluginContactBar, PluginContactHero, PluginConversationList, PluginMessageList, PluginProfileCard } from './types'
 
 export interface TanguModelInfo {
   /** 模型 id(引擎侧标识,如 `claude-opus-5`)。 */
@@ -246,6 +247,28 @@ export interface UsageChatMatch {
   projectName: string | null
 }
 
+/** pluginStore 交给聊天零件的几样宿主能力:插件回调的隔离、文案求值、图标词表、表面归属。 */
+export interface ChatPartsHost {
+  guard<T>(fn: () => T): T | undefined
+  text(v: unknown): string
+  icon(name: unknown): ComponentType<{ size?: string | number; className?: string }> | undefined
+  /** 肯画的头像地址原样返回,别的 = undefined(当没有头像)。 */
+  avatar(url: unknown): string | undefined
+  /** 画在 body 上的那张卡记作本插件的表面;返回撤销。 */
+  mark(el: HTMLElement): () => void
+}
+type ChatPart<V> = { update(next: V): void; dispose(): void }
+/** 插件用的聊天零件。值都是整份(补丁由 pluginStore 先合好、查过形状)。
+ *  `gone`:这次挂载结束时叫一次,不管是谁结束的(后来的挂载接走了同一个 el 也算)。 */
+export interface TanguChatParts {
+  card(anchor: HTMLElement, card: PluginProfileCard, host: ChatPartsHost, on: { /** 开始收了,句柄从这一刻起作废。 */ gone(): void; /** 已经从页面上摘掉。 */ closed(): void }): { update(next: PluginProfileCard): void; close(): void }
+  bar(el: HTMLElement, bar: PluginContactBar, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactBar>
+  hero(el: HTMLElement, hero: PluginContactHero, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactHero>
+  /** frame:挂载那一刻就同步建好的外框和滚动容器(插件当场要用 scroller)。 */
+  list(el: HTMLElement, frame: { wrap: HTMLElement; scroller: HTMLElement }, list: PluginMessageList, host: ChatPartsHost, gone: () => void): ChatPart<PluginMessageList> & { element(id: string): HTMLElement | null }
+  conversations(el: HTMLElement, v: PluginConversationList, host: ChatPartsHost, gone: () => void): ChatPart<PluginConversationList> & { element(id: string): HTMLElement | null }
+}
+
 /** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
 export interface TanguVideoCards {
   quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
@@ -314,6 +337,11 @@ export interface TanguProbe {
   startChatMode?(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult>
   /** 只在有 Tangu 对话能力的宿主上给;用到时才装。没有 = 不给插件 ctx.media。 */
   videoCards?(): Promise<TanguVideoCards>
+  /** 聊天零件(ctx.ui.openProfileCard / mountContactBar / mountMessageList / mountConversationList / mountContactHero)。
+   *  只在有 Tangu 对话界面的宿主上给;没有 = 插件的 ctx.ui 上没有这五个方法。 */
+  chatParts?(): Promise<TanguChatParts>
+  /** 本机私聊把一段正文拆成几个气泡的规则(ctx.ui.splitChatText)。当场就要结果,所以不跟 chatParts 一起懒装。 */
+  splitChatText?(text: string): string[]
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
@@ -471,7 +499,7 @@ export interface TanguHost {
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
-  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards'>): void
+  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards' | 'chatParts' | 'splitChatText'>): void
   /** 用户按着「开拍」的那一下调,换来给单子签凭证的函数(宿主 hostRuntime.ts 的 claimShootPress)。Tangu 界面只把它留在
    *  views/chat2/videoTickets.ts 的模块变量里,不进状态、props 和 ctx。外壳太旧时没有。 */
   takeShootPress?(): HostFactory['signShoot'] | null

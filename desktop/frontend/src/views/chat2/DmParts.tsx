@@ -17,7 +17,8 @@ import { agentName } from '../../agentName'
 import { AgentAvatar, initialFor } from '../../components/AgentAvatar'
 import { agentDescription } from '../../components/builtinAgentDescriptions'
 import { displaySessionTitle } from '../../sessionTitle'
-import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
+import { formatRowTime } from '../../format/time'
+import { BarButton, ContactBarFrame, ContactHeroFrame, TimeRow, pressable } from './parts/chatParts'
 import { useAttention } from '../../stores/attentionStore'
 import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTaskStart, type DmTopic } from './dm'
 import { stopDmTask } from './dmTaskStop'
@@ -53,28 +54,12 @@ registerMessages({
   'dm.work.took': { zh: '用了 {d}', en: 'Took {d}' },
   'dm.work.min': { zh: '{n} 分钟', en: '{n} min' },
   'dm.work.underMin': { zh: '不到 1 分钟', en: 'under a minute' },
-  'dm.day.today': { zh: '今天', en: 'Today' },
-  'dm.day.yesterday': { zh: '昨天', en: 'Yesterday' },
   'dm.greet': { zh: '你好，我是{name}。', en: 'Hi, I’m {name}.' },
   'dm.placeholder': { zh: '发消息给 {name}', en: 'Message {name}' },
   'dm.startOverConfirm': { zh: '归档这条对话并总结进记忆？', en: 'Archive this chat and save a summary to memory?' },
-  'dm.openProfile': { zh: '{name} 的资料', en: '{name}’s profile' },
 })
 
 type T = ReturnType<typeof useI18n>['t']
-
-const DAY = 86_400_000
-const dayStart = (at: number): number => { const d = new Date(at); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
-
-/** 时间行的字:一天里第一行带日子(今天 14:02 / 昨天 21:14 / 周三 09:10 / 日期),其余只写时刻。 */
-export function dmTimeLabel(at: number, withDay: boolean, t: T, now = Date.now()): string {
-  if (!withDay) return formatTime(at)
-  const days = Math.round((dayStart(now) - dayStart(at)) / DAY)
-  if (days <= 0) return `${t('dm.day.today')} ${formatTime(at)}`
-  if (days === 1) return `${t('dm.day.yesterday')} ${formatTime(at)}`
-  if (days < 7) return `${formatDateName(new Date(at), 'weekdayShort')} ${formatTime(at)}`
-  return formatMessageTime(at, { now })
-}
 
 /** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。
  *  从这里交出去的后台任务也写在这一行,点名字 = 看它的过程。聊天话题和任务同名时只写任务。 */
@@ -84,8 +69,7 @@ export function DmTimeRow({ at, withDay, topic, tasks, segment, sessionId }: { a
   const editable = !!topic && !!sessionId
   const showTopic = !!topic && !tasks?.some((x) => x.title === topic)
   return (
-    <div className="t2-dm-time" data-dm-time="" data-dm-topic={topic || undefined}>
-      {dmTimeLabel(at, withDay, t)}
+    <TimeRow at={at} withDay={withDay} attrs={{ 'data-dm-topic': topic || undefined }}>
       {showTopic && <span aria-hidden="true"> · </span>}
       {showTopic && (editable
         ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => {
@@ -103,7 +87,7 @@ export function DmTimeRow({ at, withDay, topic, tasks, segment, sessionId }: { a
         </Fragment>
       ))}
       {anchor && editable && <TopicEditPop anchor={anchor} sessionId={sessionId!} topic={topic!} segment={segment ?? []} onClose={() => setAnchor(null)} />}
-    </div>
+    </TimeRow>
   )
 }
 
@@ -422,26 +406,17 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
   // 最后一件停下 / 做完时按钮变回普通文字,浮层跟着收;不清掉的话下一件任务开始时它会自己弹出来
   useEffect(() => { if (!tasks.length) setStatusAt(null) }, [tasks.length])
   const hit = (from: 'avatar' | 'name') => ({
-    role: 'button' as const, tabIndex: 0, 'aria-label': t('dm.openProfile', { name: c.name }), 'aria-expanded': profileOpen === from, 'data-profile-hit': from,
-    onClick: (e: React.MouseEvent<HTMLElement>) => onProfile(e.currentTarget, from),
-    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onProfile(e.currentTarget, from) } },
+    ...pressable((el) => onProfile(el, from), t('dm.openProfile', { name: c.name }), profileOpen === from), 'data-profile-hit': from,
   })
   return (
-    <div className="t2-dm-bar" data-dm-bar={slug} data-presence={c.presence}>
-      <span className="t2-dm-bar-avatar" {...hit('avatar')}><AgentAvatar name={c.name} url={c.url} siblings={c.names} fill /></span>
-      <span className="t2-dm-bar-id">
-        <span className="t2-dm-bar-name" {...hit('name')}>{c.name}</span>
-        {tasks.length
-          ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-haspopup="dialog" aria-expanded={!!statusAt} title={t('dm.tasks.now')}
-              onClick={(e) => { const el = e.currentTarget; setStatusAt((at) => (at ? null : el)) }}>{c.status}</button>
-          : <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>}
-      </span>
-      <span className="grow" />
+    <ContactBarFrame attrs={{ 'data-dm-bar': slug, 'data-presence': c.presence }}
+      avatar={<AgentAvatar name={c.name} url={c.url} siblings={c.names} fill />} avatarAttrs={hit('avatar')} name={c.name} nameAttrs={hit('name')}
+      status={tasks.length
+        ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-haspopup="dialog" aria-expanded={!!statusAt} title={t('dm.tasks.now')}
+            onClick={(e) => { const el = e.currentTarget; setStatusAt((at) => (at ? null : el)) }}>{c.status}</button>
+        : <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>}>
       {sessionId && c.topics.length > 0 && (
-        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.recent} title={c.waiting ? t('dm.topicsWaiting') : undefined}
-          onClick={(e) => open(e.currentTarget)}>
-          {c.label}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
-        </button>
+        <BarButton data-dm-topics={c.recent} title={c.waiting ? t('dm.topicsWaiting') : undefined} dot={c.waiting} onClick={(e) => open(e.currentTarget)}>{c.label}</BarButton>
       )}
       {pop}
       {statusAt && sessionId && tasks.length > 0 && (
@@ -449,7 +424,7 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
           {tasks.map((x) => <DmTaskRow key={x.id} task={x} onPick={(hitTask) => { setStatusAt(null); jumpToTopic(sessionId, hitTask, t, statusAt) }} />)}
         </DmPop>
       )}
-    </div>
+    </ContactBarFrame>
   )
 }
 
@@ -483,11 +458,7 @@ function useDmHero(slug: string) {
   const name = agentName(def) || slug
   const about = def ? agentDescription({ slug: def.slug, description: def.description || '' }, t).trim() : ''
   const hero = (
-    <div className="t2-dm-empty-hero" data-dm-hero={slug}>
-      <span className="t2-dm-empty-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></span>
-      <div className="t2-dm-empty-name">{name}</div>
-      {about && <div className="t2-dm-empty-about">{about}</div>}
-    </div>
+    <ContactHeroFrame attrs={{ 'data-dm-hero': slug }} avatar={<AgentAvatar name={name} url={url} siblings={names} fill />} name={name} about={about} />
   )
   return { name, names, url, hero }
 }

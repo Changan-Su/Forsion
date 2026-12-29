@@ -94,6 +94,8 @@ const suites = {
     'electron/clipboard/service.test.ts', 'electron/clipboard/watcher.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',
     'frontend/src/amadeus/plugins/contextMenuSurface.test.ts', 'frontend/src/amadeus/plugins/addons/menu.test.ts',
+    // 插件的聊天零件:更新不丢、随视图收干净、头像地址名单
+    'frontend/src/views/chat2/parts/pluginChatParts.test.ts',
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
     'electron/amadeus/pluginStorage.test.ts', 'electron/amadeus/fs/docCommit.test.ts', 'electron/pluginNetDownload.test.ts', 'electron/amadeus/ipc.pluginDownload.test.ts', 'electron/amadeus/fs/watcher.office.test.ts', 'frontend/src/amadeus/plugins/docCommitCtx.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',

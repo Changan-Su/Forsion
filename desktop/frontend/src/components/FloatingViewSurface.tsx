@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { getView, subscribeViews, ViewErrorBoundary, type Leaf } from '@lcl/engine'
+import { getView, label, subscribeViews, ViewErrorBoundary, type Leaf } from '@lcl/engine'
 import type { FloatingPanelViewTarget } from '../../../shared/floatingPanel'
 
 export function FloatingViewSurface({ target, onUnavailable }: { target: FloatingPanelViewTarget; onUnavailable?: () => void }) {
@@ -18,7 +18,7 @@ export function FloatingViewSurface({ target, onUnavailable }: { target: Floatin
     type: target.type,
     loc: 'main',
     get params() { return paramsRef.current },
-    setTitle: (title) => { document.title = title },
+    setTitle: (title) => { const def = getView(target.type); document.title = title ?? (def ? label(def.displayName) : target.type) },
     setParams: (next) => setParams({ ...next }),
     close: () => onUnavailable?.(),
   }), [target.type, onUnavailable])

@@ -177,7 +177,9 @@ class Entry {
       svg.setAttribute('viewBox', `0 0 ${win.innerWidth} ${win.innerHeight}`)
       const rects = boxes.map((b) => { const r = doc.createElementNS(svg.namespaceURI, 'rect'); r.setAttribute('x', String(b.left)); r.setAttribute('y', String(b.top)); r.setAttribute('width', String(b.right - b.left)); r.setAttribute('height', String(b.bottom - b.top)); r.setAttribute('rx', '2'); return r })
       svg.replaceChildren(...rects)
-      if (!svg.isConnected) doc.documentElement.append(svg)
+      // The preview covers document-level selection paint. Keep its bands above the card and outside the editor.
+      const host = root.closest('.lcl-preview-mask') ?? doc.documentElement
+      if (svg.parentElement !== host) host.append(svg)
       this.layer = svg
       root.setAttribute('data-line-selection', this.id)
       root.toggleAttribute('data-line-selection-retained', retainedPaint)
