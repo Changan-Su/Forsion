@@ -12,6 +12,14 @@ on:
       - 'desktop/frontend/src/amadeus/unified/typingDraft.test.ts'
       - 'desktop/scripts/open-external-file.e2e.cjs'
       - 'desktop/scripts/unsaved-exit.check.cjs'
+      - 'desktop/scripts/plugin-download.e2e.cjs'
+      - 'desktop/electron/pluginNet*.ts'
+      - 'desktop/electron/amadeus/ipc.pluginDownload.test.ts'
+      - 'desktop/electron/amadeus/ipc.ts'
+      - 'desktop/electron/amadeus/preload.ts'
+      - 'desktop/frontend/src/amadeus/plugins/pluginStore.ts'
+      - 'desktop/shared/amadeus/ipc.ts'
+      - 'desktop/shared/pluginNetwork*.ts'
       - 'desktop/electron/clipExtension*'
       - 'desktop/scripts/windows-*'
       - 'desktop/scripts/background-desktop.check.cjs'
@@ -67,6 +75,26 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Select the real download check
+        id: downloads
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # The archive is 114 MB. Skip it on unrelated pushes, but keep
+          # manual runs and pushes whose full change range is unavailable.
+          if [[ -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" HEAD -- desktop/scripts/plugin-download.e2e.cjs \
+               'desktop/electron/pluginNet*.ts' desktop/electron/amadeus/ipc.pluginDownload.test.ts \
+               desktop/electron/amadeus/{ipc,preload}.ts desktop/frontend/src/amadeus/plugins/pluginStore.ts \
+               desktop/shared/amadeus/ipc.ts \
+               'desktop/shared/pluginNetwork*.ts'; then
+            echo "selected=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -100,6 +128,16 @@ jobs:
           }
           node scripts/unsaved-exit.check.cjs --jobs=1 2>&1 | Tee-Object -FilePath outputs/windows-issues/unsaved-exit.check.cjs.log
           exit $LASTEXITCODE
+      - name: Download into an isolated vault and stop active transfers
+        if: steps.downloads.outputs.selected == 'true'
+        shell: bash
+        working-directory: desktop
+        run: |
+          set -o pipefail
+          {
+            if ! command -v unzip; then echo 'unzip is required' >&2; exit 1; fi
+            node scripts/plugin-download.e2e.cjs
+          } 2>&1 | tee outputs/windows-issues/plugin-download.e2e.cjs.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
