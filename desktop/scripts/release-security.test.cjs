@@ -60,7 +60,7 @@ test('critical contracts check files and launch only the two Node test batches',
     ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
       'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs'],
     ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs',
-      'scripts/lib/penzor-fixture.test.cjs'],
+      'scripts/lib/penzor-fixture.test.cjs', 'scripts/lib/addon-adapter-steps.test.cjs', 'scripts/lib/addon-final-table.test.cjs'],
   ]);
 
   t.mock.method(fs, 'existsSync', () => false);
