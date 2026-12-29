@@ -23,6 +23,95 @@ const setup = (timeoutMs = 1000) => {
 
 afterEach(() => { vi.useRealTimers() })
 
+describe('unattended install', () => {
+  it('accepts a quiet session and asks an open notebook again on the actual quit', async () => {
+    const { events, saver } = setup()
+    expect((await saver.beforeInstall())?.()).toBe(true)
+    const window = new FakeRenderer(1, events)
+    saver.report(window, 1)
+    expect((await saver.beforeInstall())?.()).toBe(true)
+    await saver.quit()
+    expect(window.sent.map(s => s.channel)).toEqual([QUIT_SAVE_ASK, QUIT_SAVE_ASK])
+  })
+
+  it('waits for all replies and ignores a late reply from an earlier attempt', async () => {
+    vi.useFakeTimers()
+    const events = new EventEmitter()
+    const saver = createEditorQuitSave({ events })
+    const r = new FakeRenderer(1, events, 'no')
+    saver.report(r, 1)
+    saver.report(new FakeRenderer(2, events), 1)
+    const first = saver.beforeInstall()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await first).toBeNull()
+    const next = saver.beforeInstall()
+    let ready = false
+    void next.then(() => { ready = true })
+    events.emit(QUIT_SAVE_DONE, { sender: r }, r.sent[0].payload.requestId)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(ready).toBe(false)
+    events.emit(QUIT_SAVE_DONE, { sender: r }, r.sent[1].payload.requestId)
+    expect((await next)?.()).toBe(true)
+    expect(events.listenerCount(QUIT_SAVE_DONE)).toBe(0)
+    expect(r.listenerCount('destroyed')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('invalidates the receipt on navigation, even when the replacement uses the same window id', async () => {
+    const { events, saver } = setup()
+    const r = new FakeRenderer(1, events, 'no')
+    saver.report(r, 1)
+    const request = saver.beforeInstall()
+    saver.forget(r.id)
+    saver.report(new FakeRenderer(r.id, events), 1)
+    events.emit(QUIT_SAVE_DONE, { sender: r }, r.sent[0].payload.requestId)
+    expect(await request).toBeNull()
+    expect(events.listenerCount(QUIT_SAVE_DONE)).toBe(0)
+    expect(r.listenerCount('destroyed')).toBe(0)
+  })
+
+  it('allows saved work to drain but rejects a new editor or a newly reported window', async () => {
+    const { events, saver } = setup()
+    const r = new FakeRenderer(1, events)
+    const quiet = await saver.beforeInstall()
+    saver.report(r, 2)
+    expect(quiet?.()).toBe(false)
+    const current = await saver.beforeInstall()
+    saver.report(r, 1)
+    expect(current?.()).toBe(true)
+    saver.report(r, 2)
+    expect(current?.()).toBe(false)
+    const latest = await saver.beforeInstall()
+    saver.forget(r.id)
+    expect(latest?.()).toBe(false)
+    r.destroyed = true
+    saver.report(r, 1)
+    expect(await saver.beforeInstall()).toBeNull()
+  })
+
+  it('invalidates a reply if the window state cannot be read during shutdown', async () => {
+    const { events, saver } = setup()
+    const r = new FakeRenderer(1, events)
+    saver.report(r, 1)
+    const current = await saver.beforeInstall()
+    r.isDestroyed = () => { throw new Error('window unavailable') }
+    expect(current?.()).toBe(false)
+  })
+
+  it('refuses if a save cannot be requested or a window disappears without answering', async () => {
+    const { events, saver } = setup()
+    saver.report(new FakeRenderer(1, events, 'throw'), 1)
+    expect(await saver.beforeInstall()).toBeNull()
+    saver.forget(1)
+    const closing = new FakeRenderer(2, events, 'no')
+    saver.report(closing, 1)
+    const request = saver.beforeInstall()
+    closing.destroy()
+    expect(await request).toBeNull()
+    expect(events.listenerCount(QUIT_SAVE_DONE)).toBe(0)
+  })
+})
+
 describe('createEditorQuitSave', () => {
   it('does not wait when no window has a workspace editor open', () => {
     const { events, saver } = setup()

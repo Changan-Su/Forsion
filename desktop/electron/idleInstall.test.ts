@@ -3,7 +3,9 @@
  * the Windows recheck after engine shutdown, the shared lock with the restart guard, and the
  * cleanup on every refusal (pin, content flush, engine hold).
  */
+import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { createEditorQuitSave, QUIT_SAVE_DONE } from './editorQuitSave'
 
 vi.mock('./mainI18n', () => ({ defineMainMessages: () => {}, mt: (k: string) => k }))
 const { createIdleInstall, createRestartGuard, createShutdownLock, requestEngineHold, IDLE_INSTALL_HOLD_MS } = await import('./restartGuard')
@@ -44,6 +46,67 @@ function setup(over: Partial<Parameters<typeof createIdleInstall>[0]> = {}) {
 }
 
 describe('installIfIdle', () => {
+  it('waits for editors before flushing sync and starting the Windows installer', async () => {
+    let acknowledge!: (ok: () => boolean) => void
+    const { run, calls } = setup({
+      saveEditors: () => new Promise<() => boolean>(resolve => { calls.push('editors'); acknowledge = resolve }),
+    })
+    const install = run(ARGS)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(calls).toEqual(['pin', 'editors'])
+    acknowledge(() => true)
+    expect(await install).toEqual({ ok: true })
+    expect(calls).toEqual(['pin', 'editors', 'flush', `hold:${IDLE_INSTALL_HOLD_MS}`, 'beginQuit', 'stopEngine', `install:${V}`, 'quitStarted'])
+  })
+
+  it('does not stop the engine or install when a window fails to answer, then retries from scratch', async () => {
+    const saveEditors = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('window lost')).mockResolvedValue(() => true)
+    const { run, calls, state } = setup({ saveEditors })
+    for (let i = 0; i < 2; i++) {
+      expect(await run(ARGS)).toEqual({ ok: false, reason: 'extend_busy' })
+      expect(state.pinned).toBeNull()
+      expect(calls.splice(0)).toEqual(['pin', 'unpin'])
+    }
+    expect(await run(ARGS)).toEqual({ ok: true })
+    expect(saveEditors).toHaveBeenCalledTimes(3)
+  })
+
+  it('releases the engine hold if an editor opens while taking it', async () => {
+    let current = true
+    const release = vi.fn(async () => {})
+    const { run, calls } = setup({
+      saveEditors: async () => () => current,
+      holdEngine: async () => { current = false; return { ok: true, release } },
+    })
+    expect(await run(ARGS)).toEqual({ ok: false, reason: 'extend_busy' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(calls).toEqual(['pin', 'flush', 'unpin', 'resetFlush'])
+  })
+
+  it('aborts and releases the Unit lock if the editor set changes during Windows hand-off', async () => {
+    const events = new EventEmitter()
+    const saver = createEditorQuitSave({ events })
+    const renderer = Object.assign(new EventEmitter(), {
+      id: 1, isDestroyed: () => false,
+      send: vi.fn((_channel: string, payload: unknown) => {
+        const { requestId } = payload as { requestId: string }
+        queueMicrotask(() => events.emit(QUIT_SAVE_DONE, { sender: { id: 1 } }, requestId))
+      }),
+    })
+    saver.report(renderer, 1)
+    const release = vi.fn()
+    const { run, calls, state } = setup({
+      saveEditors: () => saver.beforeInstall(),
+      reserveInstall: async () => { saver.report(renderer, 2); return { release } },
+    })
+    expect(await run(ARGS)).toEqual({ ok: false, reason: 'extend_busy' })
+    expect(calls.slice(-3)).toEqual(['stopEngine', 'abortQuit', 'unpin'])
+    expect(release).toHaveBeenCalledOnce()
+    expect(state.quitting).toBe(false)
+    await saver.quit()
+    expect(renderer.send).toHaveBeenCalledTimes(2)
+  })
+
   it('success: pin → checks → flush → hold → stop engine → install the pinned version', async () => {
     const { run, calls, state } = setup()
     expect(await run(ARGS)).toEqual({ ok: true })
