@@ -283,5 +283,5 @@ if (process.argv[2] === '--list-files') {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
   run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs',
-    'scripts/lib/penzor-fixture.test.cjs']);
+    'scripts/lib/penzor-fixture.test.cjs', 'scripts/lib/addon-adapter-steps.test.cjs', 'scripts/lib/addon-final-table.test.cjs']);
 }

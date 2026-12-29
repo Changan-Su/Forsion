@@ -89,6 +89,7 @@ const BASELINE = arg('baseline') ? path.resolve(arg('baseline')) : null
 // 第 7 步总检查(13 条对照表、单测、旧版):lib/addon-final-table.cjs。另加的参数:--only units|old、--old <拓展进 main 之前的 desktop 目录>、
 //   --nc=drop-case=<id 或 unit:测试名里的字>(汇总器的负对照,不算 NC:各段照常跑)、--from-result <result.json>(只重新汇总)
 const final = require('./lib/addon-final-table.cjs')
+const { runAdapterStep, AdapterStepFailure } = require('./lib/addon-adapter-steps.cjs')
 const OLD = arg('old') ? path.resolve(arg('old')) : null
 const NC = (process.argv.find((a) => a.startsWith('--nc=') && !a.startsWith('--nc=drop-case=')) || '').slice(5) || null
 /** --nc=upgrade-noop 只跟换版那一段有关:隐含 --only upgrade(别的段在这个负对照下没有该红的)。 */
@@ -230,12 +231,15 @@ function writeShellConfig(udDev, stubUrl, addonsOn, extra = {}) {
   fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stubUrl, token: 'addon-smoke', pluginAddonsEnabled: addonsOn, ...extra }))
 }
 
-async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
-  const app = await electron.launch({
+function launchDesktop(root, home, stub, lang, extraEnv) {
+  return electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, `--lang=${lang}`, '--use-mock-keychain', root],
     cwd: root,
     env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, ...extraEnv },
   })
+}
+
+async function readyDesktop(app) {
   const win = await app.firstWindow({ timeout: 90000 })
   const errors = []
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
@@ -245,6 +249,10 @@ async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
   await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
   await win.waitForTimeout(1500)
   return { app, win, errors, onboarded }
+}
+
+async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
+  return readyDesktop(await launchDesktop(root, home, stub, lang, extraEnv))
 }
 
 const smoke = (win) => win.evaluate(() => JSON.parse(JSON.stringify(globalThis.__addonSmoke || { up: {}, down: {}, order: [] })))
@@ -3118,12 +3126,12 @@ async function adaptersScenario(root) {
   })
   writeShellConfig(udDev, stub.url, true)
   const out = { runs: {} }
-  let app = null
-  let errors = []
-  const start = async (lang) => { const run = await launch(root, home, stub, lang, { FORSION_WORKSPACE_DIR: workspace }); app = run.app; errors = run.errors; return run }
-  const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
+  const run = async (name, lang, checkStep) => {
+    const start = () => launchDesktop(root, home, stub, lang, { FORSION_WORKSPACE_DIR: workspace })
+    out.runs[name] = await runAdapterStep(name, start, readyDesktop, checkStep)
+  }
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, `adapters-${name}.png`) }).catch(() => {})
-  const pairErrors = () => errors.filter((e) => /smoke-pair|plugin|插件|addon/i.test(e))
+  const pairErrors = (errors) => errors.filter((e) => /smoke-pair|plugin|插件|addon/i.test(e))
   const readChecked = (win) => win.evaluate(([p, a, b]) => {
     const get = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return 'unreadable' } }
     return { a: get(`${p}${a}`), b: get(`${p}${b}`) }
@@ -3143,8 +3151,7 @@ async function adaptersScenario(root) {
   }
   try {
     // ① 只装 A + 适配拓展
-    {
-      const { win } = await start('zh-CN')
+    await run('wait', 'zh-CN', async ({ app, win, errors }) => {
       const r = {}
       await waitFor(async () => ((await pairState(win))?.up?.[PAIR.A] || 0) >= 1, 20000)
       await win.waitForTimeout(6000) // 给体检 / 发信留出时间:等它装上那一条不该发任何东西
@@ -3161,15 +3168,13 @@ async function adaptersScenario(root) {
       await openDetailOf(fl, PAIR.P)
       r.ofText = (await fl.locator('[data-plugin-addon-of]').first().innerText().catch(() => '')).trim()
       r.letters = letters.length
-      r.errors = pairErrors()
-      out.runs.wait = r
-      await stop()
-    }
+      r.errors = pairErrors(errors)
+      return r
+    })
     // ② 装上 B 和只叠 B 的普通拓展
-    {
-      writePairBase(home, 'B', '1.0.0')
-      writePairWatch(home)
-      const { win } = await start('zh-CN')
+    writePairBase(home, 'B', '1.0.0')
+    writePairWatch(home)
+    await run('both', 'zh-CN', async ({ app, win, errors }) => {
       const r = {}
       r.up = await waitFor(async () => ((await pairState(win))?.up?.[PAIR.P] || 0) >= 1, 20000)
       // AD1:A 的命令(命令面板)后面那一步、B 的活动
@@ -3255,16 +3260,14 @@ async function adaptersScenario(root) {
       await win.evaluate(() => { globalThis.__pair.stop = true })
       r.checked = await readChecked(win)
       r.letters = letters.length
-      r.errors = pairErrors()
+      r.errors = pairErrors(errors)
       await win.evaluate(() => localStorage.setItem('tangu_locale', 'en')) // ③ ④ 用英文
-      out.runs.both = r
-      await stop()
-    }
+      return r
+    })
     // ③ A 换到 1.1.0(接着的命令改名)
-    {
-      writePairBase(home, 'A', '1.1.0', true)
-      const n0 = letters.length
-      const { win } = await start('en-US')
+    writePairBase(home, 'A', '1.1.0', true)
+    const n0 = letters.length
+    await run('upgrade', 'en-US', async ({ app, win, errors }) => {
       const r = {}
       const pair = '0.1.0@1.1.0 + 1.0.0'
       r.resulted = await waitFor(async () => !!smpPair(await readSmpLs(win, PAIR.P), pair), 150000, 500)
@@ -3288,13 +3291,11 @@ async function adaptersScenario(root) {
       r.rowB = await readPairRow(fl)
       await detailShot(fl, PAIR.A, 'partial-en-a-dark', true)
       await detailShot(fl, PAIR.B, 'partial-en-b-light', false)
-      r.errors = pairErrors()
-      out.runs.upgrade = r
-      await stop()
-    }
+      r.errors = pairErrors(errors)
+      return r
+    })
     // ④ 卸载:先 B,再 A
-    {
-      const { win } = await start('en-US')
+    await run('uninstall', 'en-US', async ({ app, win, errors }) => {
       const r = {}
       await waitFor(async () => ((await pairState(win))?.up?.[PAIR.A] || 0) >= 1, 20000)
       const fl = await openSettings(app, win, 'amadeus-plugins')
@@ -3323,17 +3324,16 @@ async function adaptersScenario(root) {
       r.trashP = inTrash(home, PAIR.P)
       r.trashW = inTrash(home, PAIR.W)
       r.wStays = fs.existsSync(path.join(home, 'plugins', PAIR.W))
-      r.errors = pairErrors()
-      out.runs.uninstall = r
-      await stop()
-    }
+      r.errors = pairErrors(errors)
+      return r
+    })
     out.letters = letters
   } catch (e) {
-    out.error = String(e && e.stack ? e.stack : e)
+    out.error = e instanceof AdapterStepFailure ? e.message : '[adapters] fixture failed'
+    if (e instanceof AdapterStepFailure && !e.exitConfirmed) out.exitUnconfirmed = true
   } finally {
-    await stop()
     try { stub.close() } catch { /* ignore */ }
-    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+    if (!KEEP && !out.exitUnconfirmed) fs.rmSync(home, { recursive: true, force: true })
   }
   return out
 }
@@ -3425,7 +3425,9 @@ function judgeAdapters(s) {
 /** 适配拓展这一段(AD1–AD7)。 */
 async function adaptersSection(root, report) {
   report.adapters = await adaptersScenario(root)
-  if (report.adapters.error) console.log(`NOTE  adapters 跑挂了:${report.adapters.error.slice(0, 800)}`)
+  if (report.adapters.error) {
+    for (const line of report.adapters.error.split('\n')) console.log('NOTE  ' + line)
+  }
   judgeAdapters(report.adapters)
 }
 
@@ -4575,6 +4577,7 @@ async function main() {
     if ((want('upgrade') || ONLY === 'samples') && !NC) await samplesSection(ROOT, report)
     // 第 2 期第 5 步:适配拓展(叠在两个插件上,见 adaptersSection;--nc=adapter-flat 是它的负对照)
     if (want('adapters') && (!NC || NC === 'adapter-flat')) await adaptersSection(ROOT, report)
+    if (report.adapters?.exitUnconfirmed) return
     // 第 2 期第 6 步:让 Tangu 适配(假引擎扮 Tangu;真的样例沙箱核副本、真的换上 / 换回,见 rebaseSection)
     if ((!ONLY || ONLY === 'rebase') && !NC) await rebaseSection(ROOT, report)
     // 12-11:引擎晚起时的汇总信补发(应用和假引擎之间放一个先不开门的口子,见 letterSection)
@@ -4587,6 +4590,7 @@ async function main() {
   } finally {
     report.results = results
     fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(report, null, 2))
+    if (report.adapters?.exitUnconfirmed) process.exit(1)
   }
   // 第 7 步:旧版桌面(第 9 条,--old)两次 —— 配置缺省一次、配置里写上 pluginAddonsEnabled: true 一次;然后单测 + 13 条汇总(见 lib)
   const runOld = async () => {
