@@ -18,6 +18,7 @@ const { GENESIS } = require('./remote-world.cjs') // = 本 worktree 的 Genesis 
 
 const MOBILE = path.join(GENESIS, 'mobile')
 const PHONE_ORIGIN = 'http://phone-hub.test'
+const LEFT_PANEL = '.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function findChromium() {
@@ -118,7 +119,7 @@ function capacitorInit({ token }) {
     PluginHeaders: [
       { name: 'ForsionUnit', methods: [P('attach'), P('status'), P('ensureRegistered'), P('forget'), C('request'), P('cancel'), C('addListener'), P('removeListener')] },
       { name: 'LiveIsland', methods: [P('show'), P('reset'), C('addListener'), P('removeListener')] },
-      { name: 'SpaceShortcuts', methods: [P('setSpaces'), P('pin'), C('addListener'), P('removeListener')] },
+      { name: 'SpaceShortcuts', methods: [P('windowInfo'), P('setSpaces'), P('pin'), C('addListener'), P('removeListener')] },
       // P1-DL:安卓 App 存「下载」走原生 ForsionDownloads(分块 begin / append / finish / abort),替身在 Node 侧收字节
       { name: 'ForsionDownloads', methods: [P('begin'), P('append'), P('finish'), P('abort')] },
     ],
@@ -195,8 +196,13 @@ async function openPhonePage({ world, native, locale = 'zh-CN', colorScheme = 'l
 /** 左抽屉 → 互联入口 → UnitsSheet(打开时现拉一次名册);等 waitRow 那一行出现。 */
 async function openUnitsSheet({ page, tap, waitRow }) {
   for (let i = 0; i < 6 && !(await page.locator('.mb-drawer--left.open').count()); i++) {
-    await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+    await tap(page.locator(LEFT_PANEL))
     await sleep(700)
+  }
+  // A fresh profile opens Home. Switching the execution device does not open Chat.
+  if (!(await page.locator('.mb-shell[data-space="tangu"]').count())) {
+    await tap(page.locator('.mb-drawer--left.open .mb-tab[data-space="tangu"]'))
+    await page.waitForSelector('.mb-shell[data-space="tangu"] .mb-drawer--left.open', { timeout: 10_000 })
   }
   const entry = page.locator('.mb-drawer--left.open .mb-foot-row [aria-label="Forsion Unit 切换"], .mb-drawer--left.open .mb-foot-row [aria-label="Switch Forsion Unit"]')
   await tap(entry.first())
@@ -254,4 +260,4 @@ async function compose(page, text, attach) {
   await ta.fill(text)
 }
 
-module.exports = { PHONE_ORIGIN, findChromium, buildPhoneDist, phoneDistStamp, phoneDistStatus, defaultPhoneDistDir, STAMP_PATHS, capacitorInit, openPhonePage, openUnitsSheet, closeUnitsSheet, pickComputer, closeOverlays, compose }
+module.exports = { PHONE_ORIGIN, LEFT_PANEL, findChromium, buildPhoneDist, phoneDistStamp, phoneDistStatus, defaultPhoneDistDir, STAMP_PATHS, capacitorInit, openPhonePage, openUnitsSheet, closeUnitsSheet, pickComputer, closeOverlays, compose }
