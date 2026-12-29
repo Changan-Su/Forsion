@@ -10,6 +10,8 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import http from 'node:http'
 import { createHttpBrain } from './httpBrain.js'
+import { createMultiBrain } from './multiBrain.js'
+import { createProviderRegistry } from '../../llm/providerRegistry.js'
 import { AMADEUS_MAX_FILE_BYTES, AmadeusTooLargeError, HumanCalendarConflictError } from '../../seams/cloudBrain.js'
 import { bindRunCloudAccount, enterRunContext } from '../../seams/runContext.js'
 
@@ -208,5 +210,23 @@ describe('brain.amadeus 默认日历(/api/agent/human/CALENDAR.db)', () => {
     const sent = seen.length
     await expect(a.writeHumanCalendar!({ pad: 'x'.repeat(AMADEUS_MAX_FILE_BYTES) }, null)).rejects.toBeInstanceOf(AmadeusTooLargeError)
     expect(seen).toHaveLength(sent)
+  })
+})
+
+describe('brain.amadeus.viewPublishes', () => {
+  it('asks by view id; without an account or the feature the answer is null, and what is not known throws', async () => {
+    const base = await start()
+    let token = 'tok'
+    // The way the engine builds it: the brain of the account wrapped by the one with the local providers.
+    const { amadeus } = createMultiBrain(createHttpBrain({ cloudUrl: base, token: () => token }), createProviderRegistry([]))
+    const reply = (status: number, body: unknown) => { respond = (_q, res) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) } }
+    reply(200, { publishes: [{ path: 'Amadeus/x/T.db', viewId: 'v 1', kind: 'form' }] })
+    expect(await amadeus!.viewPublishes!('v 1')).toMatchObject([{ path: 'Amadeus/x/T.db', viewId: 'v 1' }])
+    expect(seen).toMatchObject([{ method: 'GET', url: '/api/amadeus/view-publishes?viewId=v%201', auth: 'Bearer tok' }])
+    for (const status of [401, 404]) { reply(status, {}); expect(await amadeus!.viewPublishes!('v')).toBeNull() }
+    reply(503, {}); await expect(amadeus!.viewPublishes!('v')).rejects.toThrow()
+    reply(200, { ok: true }); await expect(amadeus!.viewPublishes!('v')).rejects.toThrow()
+    const n = seen.length; token = ''
+    expect(await amadeus!.viewPublishes!('v')).toBeNull(); expect(seen).toHaveLength(n)
   })
 })

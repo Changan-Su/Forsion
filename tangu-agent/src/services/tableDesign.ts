@@ -12,13 +12,14 @@ import { checkFilter, findColumn, isComputedCol, isDateish, isLinkCol, kindOf, m
 export const DESIGN_COLUMN_TYPES = ['text', 'number', 'checkbox', 'date', 'select', 'multiselect', 'url', 'link', 'autonumber', 'created', 'updated'] as const;
 export const DESIGN_VIEW_TYPES = ['table', 'list', 'board', 'calendar', 'gallery', 'chart', 'form', 'gantt'] as const;
 export const DESIGN_MAX_COLUMNS = 30;
-const MAX_VIEWS = 20, MAX_OPTIONS = 100;
+export const MAX_OPTIONS = 100;
+const MAX_VIEWS = 20;
 
 /** Word for the agent → type in the file. */
-const STORED: Record<string, string> = { date: 'calendarDate', link: 'rowlink', board: 'kanban' };
+export const STORED: Record<string, string> = { date: 'calendarDate', link: 'rowlink', board: 'kanban' };
 /** Type in the file → word for the agent. Also accepted as input: other table tools show the stored names. */
 const SPOKEN: Record<string, string> = Object.fromEntries(Object.entries(STORED).map(([a, b]) => [b, a]));
-const spoken = (type: string): string => SPOKEN[type] ?? type;
+export const spoken = (type: string): string => SPOKEN[type] ?? type;
 
 export interface DesignContext {
   /** A new short id; asked again until it is unused. */
@@ -30,8 +31,8 @@ export interface DesignContext {
 }
 
 type Obj = Record<string, unknown>;
-const fail = (message: string, data?: Obj): never => { throw new TableInputError(message, data); };
-const absent = (v: unknown): v is undefined | null => v === undefined || v === null;
+export const fail = (message: string, data?: Obj): never => { throw new TableInputError(message, data); };
+export const absent = (v: unknown): v is undefined | null => v === undefined || v === null;
 
 /** Models sometimes pass a nested array or object as a JSON string. */
 export function unwrapJson(v: unknown): unknown {
@@ -46,7 +47,7 @@ export function record(raw: unknown, where: string, keys: readonly string[]): Ob
   if (extra.length) fail(`${where} has keys that are not known here. It takes: ${keys.join(', ')}.`, { unknown: extra });
   return v as Obj;
 }
-function items(raw: unknown, where: string): unknown[] | undefined {
+export function items(raw: unknown, where: string): unknown[] | undefined {
   const v = unwrapJson(raw);
   if (absent(v)) return undefined;
   return Array.isArray(v) ? v : fail(`${where} must be a list.`);
@@ -58,15 +59,15 @@ export function text(raw: unknown, where: string, max = 200): string | undefined
   if (s.length > max) fail(`${where} is too long (${max} characters at most).`);
   return s || undefined;
 }
-function flag(raw: unknown, where: string): boolean {
+export function flag(raw: unknown, where: string): boolean {
   if (absent(raw)) return false;
   if (raw === true || raw === 'true') return true;
   return raw === false || raw === 'false' ? false : fail(`${where} must be true or false.`);
 }
-function texts(raw: unknown, where: string, max?: number): string[] | undefined {
+export function texts(raw: unknown, where: string, max?: number): string[] | undefined {
   return items(raw, where)?.map((x, i) => text(x, `${where}[${i}]`, max) ?? fail(`${where}[${i}] is empty.`));
 }
-const low = (s: string): string => s.trim().toLowerCase();
+export const low = (s: string): string => s.trim().toLowerCase();
 const twice = (names: string[]): string | undefined => names.find((n, i) => names.findIndex((x) => low(x) === low(n)) !== i);
 
 /** A table name that is also its file name. `where` = what the caller calls it. */
@@ -84,43 +85,46 @@ export function linkRefs(columns: unknown): string[] {
   return Array.isArray(list) ? list.flatMap((c) => { const v = unwrapJson(c) as Obj | null; return v && typeof v === 'object' && typeof v.links_to === 'string' && v.links_to.trim() ? [v.links_to.trim()] : []; }) : [];
 }
 
+/** The form page drops control characters, and this one name cannot be a key in a saved table. */
+export const oddOption = (o: string): boolean => /[\u0000-\u001f]/.test(o) || o === '__proto__';
+
 /** The columns of a new table. `types`: fewer than all, for a caller that does not offer the rest. */
 export function designColumns(raw: unknown, ctx: Pick<DesignContext, 'newId' | 'linked'>, types: readonly string[] = DESIGN_COLUMN_TYPES): DbColumn[] {
   const list = items(raw, 'columns') ?? [];
   if (!list.length || list.length > DESIGN_MAX_COLUMNS) fail(`A new table needs 1 to ${DESIGN_MAX_COLUMNS} columns.`);
-  const columns = list.map((x, i): DbColumn => {
-    const where = `columns[${i}]`;
-    const c = record(x, where, ['name', 'type', 'options', ...(types.includes('link') ? ['links_to', 'multiple'] : [])]);
-    const name = text(c.name, `${where}.name`) ?? fail(`${where} needs a name.`);
-    const type = spoken(text(c.type, `${where}.type`) ?? fail(`${where} needs a type: ${types.join(', ')}.`, { column: name }));
-    if (!types.includes(type)) fail(`${where}: column types are ${types.join(', ')}.`, { column: name, type });
-    const choice = type === 'select' || type === 'multiselect', link = type === 'link';
-    const options = texts(c.options, `${where}.options`);
-    if (options?.length && !choice) fail(`${where}: only select and multiselect columns have options.`, { column: name, type });
-    if (options && options.length > MAX_OPTIONS) fail(`${where}: at most ${MAX_OPTIONS} options.`, { column: name });
-    // The form page drops control characters, and this one name cannot be a key in a saved table.
-    const odd = options?.find((o) => /[\u0000-\u001f]/.test(o) || o === '__proto__');
-    if (odd !== undefined) fail(`${where}: this option cannot be stored. Write it as one line of plain text.`, { column: name, option: odd });
-    const same = options && twice(options);
-    if (same !== undefined) fail(`${where}: an option is listed twice.`, { column: name, option: same });
-    const to = text(c.links_to, `${where}.links_to`, 1000);
-    if (!link && (to || flag(c.multiple, `${where}.multiple`))) fail(`${where}: links_to and multiple are for link columns. For several options use multiselect.`, { column: name, type });
-    if (link && !to) fail(`${where}: a link column needs links_to, the path of the table it links to.`, { column: name });
-    if (link && i === 0) fail('The first column is the title of each row; it cannot be a link. Put a text column first.', { column: name });
-    const target = link ? ctx.linked.get(to!) ?? fail(`${where}: the table it links to was not found.`, { links_to: to }) : undefined;
-    return {
-      id: '', name, type: STORED[type] ?? type,
-      ...(choice ? { options: options ?? [] } : {}),
-      ...(target ? { refDb: target.rel, ...(flag(c.multiple, `${where}.multiple`) ? { multiple: true } : {}) } : {}),
-    };
-  });
+  const columns = list.map((x, i) => designColumn(x, `columns[${i}]`, ctx, types, i === 0));
   const same = twice(columns.map((c) => c.name));
   if (same !== undefined) fail('Two columns have the same name.', { column: same });
   for (const c of columns) c.id = freshId(ctx.newId, columns);
   return columns;
 }
+/** One column as described, without its id. `first`: it is the title of each row. */
+export function designColumn(x: unknown, where: string, ctx: Pick<DesignContext, 'linked'>, types: readonly string[], first: boolean): DbColumn {
+  const c = record(x, where, ['name', 'type', 'options', ...(types.includes('link') ? ['links_to', 'multiple'] : [])]);
+  const name = text(c.name, `${where}.name`) ?? fail(`${where} needs a name.`);
+  const type = spoken(text(c.type, `${where}.type`) ?? fail(`${where} needs a type: ${types.join(', ')}.`, { column: name }));
+  if (!types.includes(type)) fail(`${where}: column types are ${types.join(', ')}.`, { column: name, type });
+  const choice = type === 'select' || type === 'multiselect', link = type === 'link';
+  const options = texts(c.options, `${where}.options`);
+  if (options?.length && !choice) fail(`${where}: only select and multiselect columns have options.`, { column: name, type });
+  if (options && options.length > MAX_OPTIONS) fail(`${where}: at most ${MAX_OPTIONS} options.`, { column: name });
+  const odd = options?.find(oddOption);
+  if (odd !== undefined) fail(`${where}: this option cannot be stored. Write it as one line of plain text.`, { column: name, option: odd });
+  const same = options && twice(options);
+  if (same !== undefined) fail(`${where}: an option is listed twice.`, { column: name, option: same });
+  const to = text(c.links_to, `${where}.links_to`, 1000);
+  if (!link && (to || flag(c.multiple, `${where}.multiple`))) fail(`${where}: links_to and multiple are for link columns. For several options use multiselect.`, { column: name, type });
+  if (link && !to) fail(`${where}: a link column needs links_to, the path of the table it links to.`, { column: name });
+  if (link && first) fail('The first column is the title of each row; it cannot be a link. Put a text column first.', { column: name });
+  const target = link ? ctx.linked.get(to!) ?? fail(`${where}: the table it links to was not found.`, { links_to: to }) : undefined;
+  return {
+    id: '', name, type: STORED[type] ?? type,
+    ...(choice ? { options: options ?? [] } : {}),
+    ...(target ? { refDb: target.rel, ...(flag(c.multiple, `${where}.multiple`) ? { multiple: true } : {}) } : {}),
+  };
+}
 /** Columns are found by id first, then by name: an id must not equal either. */
-function freshId(newId: () => string, columns: DbColumn[]): string {
+export function freshId(newId: () => string, columns: DbColumn[]): string {
   for (;;) {
     const id = newId();
     if (!columns.some((c) => c.id === id || low(c.name) === low(id))) return id;
@@ -132,7 +136,7 @@ const VIEW_NAMES: Record<string, [zh: string, en: string]> = {
   gallery: ['画廊', 'Gallery'], chart: ['图表', 'Chart'], form: ['表单', 'Form'], gantt: ['甘特', 'Gantt'],
 };
 const ROW_KEYS = ['filters', 'match', 'sort', 'hidden'];
-const VIEW_KEYS: Record<string, string[]> = {
+export const VIEW_KEYS: Record<string, string[]> = {
   table: ['group_by', ...ROW_KEYS], list: ROW_KEYS, board: ['group_by', ...ROW_KEYS], calendar: ['date_column', ...ROW_KEYS], gallery: ROW_KEYS,
   chart: ['group_by', 'chart', 'sum', ...ROW_KEYS], gantt: ['date_column', 'end_column', ...ROW_KEYS], form: ['form'],
 };
@@ -144,42 +148,43 @@ export function designTable(spec: { name: string; columns: unknown; views?: unkn
   const given = items(spec.views, 'views');
   const list = given?.length ? given : [{ type: 'table' }];
   if (list.length > MAX_VIEWS) fail(`At most ${MAX_VIEWS} views.`);
-  const heads = list.map((x, i) => {
-    const where = `views[${i}]`;
-    const v = record(x, where, ['name', 'type', ...ALL_VIEW_KEYS]);
-    const type = spoken(text(v.type, `${where}.type`) ?? fail(`${where} needs a type: ${DESIGN_VIEW_TYPES.join(', ')}.`));
-    if (!Object.hasOwn(VIEW_KEYS, type)) fail(`${where}: view types are ${DESIGN_VIEW_TYPES.join(', ')}.`, { type });
-    const wrong = Object.keys(v).filter((k) => !['name', 'type', ...VIEW_KEYS[type]!].includes(k) && !absent(v[k]));
-    if (wrong.length) fail(`${where}: a ${type} view does not take ${wrong.join(', ')}. Besides name and type it takes: ${VIEW_KEYS[type]!.join(', ')}.`);
-    return { where, v, type, name: text(v.name, `${where}.name`) };
-  });
+  const heads = list.map((x, i) => viewHead(x, `views[${i}]`));
   const same = twice(heads.flatMap((h) => h.name ?? []));
   if (same !== undefined) fail('Two views have the same name.', { view: same });
   const taken = new Set(heads.flatMap((h) => (h.name ? [low(h.name)] : [])));
-  const nameFor = (type: string): string => {
-    const base = VIEW_NAMES[type]![ctx.locale === 'zh' ? 0 : 1];
-    let name = base;
-    for (let n = 2; taken.has(low(name)); n++) name = `${base} ${n}`;
-    taken.add(low(name));
-    return name;
-  };
   const links: LinkedTables = new Map([...ctx.linked.values()].map((t) => [t.rel, t.db]));
-  const ids = new Set<string>();
-  for (const h of heads) {
-    let id = `v-${ctx.newId()}`;
-    while (ids.has(id)) id = `v-${ctx.newId()}`;
-    ids.add(id);
-    const view: DbView = { id, name: h.name ?? nameFor(h.type), type: STORED[h.type] ?? h.type };
-    if (h.type === 'form') db = designForm({ ...db, views: [...db.views!, view] }, view, h.v.form, `${h.where}.form`, ctx.newId, listed);
-    else db = { ...db, views: [...db.views!, { ...view, ...viewLook(db, h.type, h.v, h.where), ...viewRows(db, h.v, h.where, links) }] };
-  }
+  for (const h of heads) db = addDesignedView(db, h, { newId: ctx.newId, locale: ctx.locale, links, taken, listed });
   return db;
+}
+
+type ViewHead = { where: string; v: Obj; type: string; name?: string };
+/** One view as described: known type, only keys that type takes. */
+export function viewHead(x: unknown, where: string, extra: string[] = []): ViewHead {
+  const v = record(x, where, ['name', 'type', ...ALL_VIEW_KEYS, ...extra]);
+  const type = spoken(text(v.type, `${where}.type`) ?? fail(`${where} needs a type: ${DESIGN_VIEW_TYPES.join(', ')}.`));
+  if (!Object.hasOwn(VIEW_KEYS, type)) fail(`${where}: view types are ${DESIGN_VIEW_TYPES.join(', ')}.`, { type });
+  const wrong = Object.keys(v).filter((k) => !['name', 'type', ...VIEW_KEYS[type]!, ...extra].includes(k) && !absent(v[k]));
+  if (wrong.length) fail(`${where}: a ${type} view does not take ${wrong.join(', ')}. Besides name and type it takes: ${VIEW_KEYS[type]!.join(', ')}.`);
+  return { where, v, type, name: text(v.name, `${where}.name`) };
+}
+/** The table with that view at the end. `taken`: names in use, lower case; `listed`: columns a form without questions asks for. */
+export function addDesignedView(db: DbFile, h: ViewHead, ctx: { newId(): string; locale?: string; links: LinkedTables; taken: Set<string>; listed: DbColumn[] }): DbFile {
+  const base = VIEW_NAMES[h.type]![ctx.locale === 'zh' ? 0 : 1];
+  let name = h.name ?? base;
+  if (!h.name) for (let n = 2; ctx.taken.has(low(name)); n++) name = `${base} ${n}`;
+  ctx.taken.add(low(name));
+  const views = db.views ?? [];
+  let id = `v-${ctx.newId()}`;
+  while (views.some((v) => v.id === id)) id = `v-${ctx.newId()}`;
+  const view: DbView = { id, name, type: STORED[h.type] ?? h.type };
+  if (h.type === 'form') return designForm({ ...db, views: [...views, view] }, view, h.v.form, `${h.where}.form`, ctx.newId, ctx.listed);
+  return { ...db, views: [...views, { ...view, ...viewLook(db, h.type, h.v, h.where), ...viewRows(db, h.v, h.where, ctx.links) }] };
 }
 
 /** A column named by a view. The table is new, so names are all there is to go by. */
 const columnAt = (db: DbFile, raw: unknown, where: string): DbColumn | undefined => { const ref = text(raw, where); return ref === undefined ? undefined : findColumn(db, ref); };
 
-function viewLook(db: DbFile, type: string, v: Obj, where: string): Partial<DbView> {
+export function viewLook(db: DbFile, type: string, v: Obj, where: string): Partial<DbView> {
   const by = columnAt(db, v.group_by, `${where}.group_by`), date = columnAt(db, v.date_column, `${where}.date_column`), end = columnAt(db, v.end_column, `${where}.end_column`);
   switch (type) {
     case 'table':
@@ -211,7 +216,7 @@ function viewLook(db: DbFile, type: string, v: Obj, where: string): Partial<DbVi
   }
 }
 
-function viewRows(db: DbFile, v: Obj, where: string, links: LinkedTables): Partial<DbView> {
+export function viewRows(db: DbFile, v: Obj, where: string, links: LinkedTables): Partial<DbView> {
   const filters = items(v.filters, `${where}.filters`)?.map((x, i): DbViewFilter => {
     const f = record(x, `${where}.filters[${i}]`, ['column', 'op', 'value']);
     return checkFilter(db, f as { column: string; op: string }, links);
@@ -279,23 +284,30 @@ function designForm(db: DbFile, view: DbView, raw: unknown, where: string, newId
     if (x.col.type !== 'select' && x.col.type !== 'multiselect') fail(`${at}: only a select or multiselect question can ask for more.`, { column: x.col.name });
     return { at, col: x.col, option: optionOf(x.col, text(m.option, `${at}.option`) ?? fail(`${at} needs option.`), at), name: text(m.column, `${at}.column`) ?? fail(`${at} needs column, the name of the text column for the answer.`) };
   }));
-  // Each new column goes right after its question, so the last one is added first.
-  for (const m of more.reverse()) {
-    const had = next.columns.find((c) => low(c.name) === low(m.name));
-    if (next.columns.some((c) => low(c.id) === low(m.name))) fail(`${m.at}: give this column another name.`, { column: m.name });
-    if (had && (had.type !== 'text' || asked.some((x) => x.col.id === had.id) || had.id === next.columns[0]!.id)) fail(`${m.at}: that column is already used for something else. Give the answer a column name of its own.`, { column: m.name });
-    const id = had?.id ?? freshId(newId, [...next.columns, { id: '', name: m.name, type: 'text' }]);
-    next = addFill(next, view.id, m.col.id, m.option, { id, name: had?.name ?? m.name });
-    const now = next.views!.find((v) => v.id === view.id)!;
-    if (!fillsOf(next.columns, now, m.col).some((x) => x.option === m.option && x.id === id) || next.columns.filter((c) => low(c.name) === low(m.name)).length !== 1) {
-      fail(`${m.at}: every ask_more needs a column of its own.`, { column: m.name });
-    }
-  }
+  next = openFills(next, view.id, more, newId);
   const done = next.views!.find((v) => v.id === view.id)!;
   for (const id of Object.keys(when)) if (!whenOf(next.columns, done, id)) fail(`${where}: a show_if condition could not be set up.`, { column: next.columns.find((c) => c.id === id)?.name });
   return next;
 }
-const optionOf = (col: DbColumn, ref: string, at: string): string => matchOption(col, ref) ?? fail(`${at}: that is not one of the options of the question.`, { column: col.name, asked: ref, options: col.options ?? [] });
+/** Open a blank to fill in for each of these options, each in a text column of its own. */
+export function openFills(db: DbFile, viewId: string, more: Array<{ at: string; col: DbColumn; option: string; name: string }>, newId: () => string): DbFile {
+  let next = db;
+  const fields = db.views!.find((v) => v.id === viewId)?.form?.fields ?? [];
+  // Each new column goes right after its question, so the last one is added first.
+  for (const m of more.reverse()) {
+    const had = next.columns.find((c) => low(c.name) === low(m.name));
+    if (next.columns.some((c) => low(c.id) === low(m.name))) fail(`${m.at}: give this column another name.`, { column: m.name });
+    if (had && (had.type !== 'text' || fields.includes(had.id) || had.id === next.columns[0]!.id)) fail(`${m.at}: that column is already used for something else. Give the answer a column name of its own.`, { column: m.name });
+    const id = had?.id ?? freshId(newId, [...next.columns, { id: '', name: m.name, type: 'text' }]);
+    next = addFill(next, viewId, m.col.id, m.option, { id, name: had?.name ?? m.name });
+    const now = next.views!.find((v) => v.id === viewId)!;
+    if (!fillsOf(next.columns, now, m.col).some((x) => x.option === m.option && x.id === id) || next.columns.filter((c) => low(c.name) === low(m.name)).length !== 1) {
+      fail(`${m.at}: every ask_more needs a column of its own.`, { column: m.name });
+    }
+  }
+  return next;
+}
+export const optionOf = (col: DbColumn, ref: string, at: string): string => matchOption(col, ref) ?? fail(`${at}: that is not one of the options of the question.`, { column: col.name, asked: ref, options: col.options ?? [] });
 
 // ── Reading a structure ────────────────────────────────────────────────────
 
@@ -351,10 +363,12 @@ function describeForm(db: DbFile, v: DbView, name: (id: string) => string): Obj 
   };
 }
 
-/** The new table is still exactly as it was made: same content, whatever the order of keys or an app that saved it unchanged. */
+/** The new table is still exactly as it was made: same content, whatever the order of keys or an app that saved it unchanged.
+ *  Empty `fills` and `when` of a form count as absent: undo leaves them as {}. */
 export function sameTable(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameTable(x, b[i]));
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  const none = (k: string, v: unknown): unknown => ((k === 'fills' || k === 'when') && v && typeof v === 'object' && !Object.keys(v).length ? undefined : v);
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...keys].every((k) => sameTable((a as Obj)[k], (b as Obj)[k]));
+  return [...keys].every((k) => sameTable(none(k, (a as Obj)[k]), none(k, (b as Obj)[k])));
 }

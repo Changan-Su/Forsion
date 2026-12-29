@@ -349,6 +349,8 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'search', verbKey: 'tool.verb.listedTables', target: a.table ? tableName(a.table) : String(a.query ?? ''), isFile: false }
     case 'amadeus_create_table':
       return { kind: 'other', verbKey: 'tool.verb.createdTable', target: tableName(a.name), isFile: false }
+    case 'amadeus_change_table':
+      return { kind: 'other', verbKey: 'tool.verb.changedTable', target: tableName(a.table), isFile: false }
     case 'amadeus_query_table':
       return { kind: 'search', verbKey: 'tool.verb.queriedTable', target: tableName(a.table), isFile: false }
     case 'amadeus_add_rows': case 'amadeus_edit_rows': case 'amadeus_delete_rows':

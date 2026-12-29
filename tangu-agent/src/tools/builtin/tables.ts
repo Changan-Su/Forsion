@@ -1,6 +1,7 @@
 /**
  * The user's tables (Amadeus `.db` files) for the agent: find, query, add, edit and delete rows. Loaded on demand as one
- * group, like the calendar tools; the default calendar itself stays with those. New tables: services/tableDesign.ts.
+ * group, like the calendar tools; the default calendar itself stays with those. New tables: services/tableDesign.ts; changing
+ * the setup of one: changeTable.ts.
  *
  * Reading: services/tableQuery.ts. Writing and undo: services/tableChanges.ts + services/tableStore.ts.
  *  - Names, options and cells may have been typed by someone else (forms feed tables), so everything from a table goes
@@ -16,7 +17,7 @@ import type { AppProfile } from '../../seams/appProfile.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
-import { TABLE_CALL_MAX_ROWS, TABLE_CREATE_TOOL, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
+import { TABLE_CALL_MAX_ROWS, TABLE_CREATE_TOOL, TABLE_FREE_ROWS, TABLE_SETUP_TOOL, type TableApproval, type TableCardApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
 import { approvedChange, applyTableAction, changeLanded, checkAction, describeOps, emptyOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps, withinApproved, type ApprovedChange } from '../../services/tableChanges.js';
 import { DESIGN_COLUMN_TYPES, DESIGN_MAX_COLUMNS, DESIGN_VIEW_TYPES, designName, designTable, describeTable, linkRefs, record, text as textArg, unwrapJson as unwrap } from '../../services/tableDesign.js';
 import { needsClientIntake } from '../../contracts/db/formView.js';
@@ -26,6 +27,7 @@ import type { ToolDef, ToolProvider } from '../toolRegistry.js';
 import type { ToolCapabilities, ToolContext } from '../toolTypes.js';
 import { fenceWebText } from '../webFence.js';
 import { isHumanMirror, selectedVault } from './amadeus.js';
+import { changeSetup, isSetupApproval, setupApprovalText, SETUP_DESCRIPTION, SETUP_HINT, SETUP_PROPERTIES } from './changeTable.js';
 
 const READ_CAPS: ToolCapabilities = { sideEffect: 'read', parallel: true, defaultTimeoutMs: 30_000 };
 const WRITE_CAPS: ToolCapabilities = { sideEffect: 'write', parallel: false, defaultTimeoutMs: 30_000, approval: 'edit' };
@@ -34,11 +36,11 @@ const DELETE_CAPS: ToolCapabilities = { ...WRITE_CAPS, approval: 'always' };
 /** Tools that change a table → what they do. */
 const WRITES: Record<string, TableAction['action']> = { amadeus_add_rows: 'add', amadeus_edit_rows: 'edit', amadeus_delete_rows: 'delete' };
 /** Only these get `ctx.noteTableResult` (registry.executeTool). */
-export const TABLE_CARD_TOOLS: ReadonlySet<string> = new Set(['amadeus_query_table', TABLE_CREATE_TOOL, ...Object.keys(WRITES)]);
+export const TABLE_CARD_TOOLS: ReadonlySet<string> = new Set(['amadeus_query_table', TABLE_CREATE_TOOL, TABLE_SETUP_TOOL, ...Object.keys(WRITES)]);
 /** Changes rows: goes through tableGate and the count per reply. */
 export const isTableWrite = (name: string): boolean => Object.hasOwn(WRITES, name);
-/** Saves something in a table file, rows or a whole new table. */
-export const savesTable = (name: string): boolean => isTableWrite(name) || name === TABLE_CREATE_TOOL;
+/** Saves something in a table file: rows, its setup, or a whole new table. */
+export const savesTable = (name: string): boolean => isTableWrite(name) || name === TABLE_CREATE_TOOL || name === TABLE_SETUP_TOOL;
 
 export const fence = (data: Record<string, unknown>): string => fenceWebText(JSON.stringify(data, null, 1), { source: "content of the user's table" });
 export const failText = (e: unknown): string => {
@@ -304,8 +306,10 @@ export interface TableGate {
   overLimit: boolean;
   /** This call deletes a row, whatever its tool is called: ask every time. */
   deletes?: boolean;
+  /** Another reason to ask every time, in words for the model. */
+  mustAsk?: string;
   /** Dry run against the table as it is now: what the approval card lists. */
-  preview(): Promise<{ ok: true; approval: TableApproval; approved: ApprovedChange } | { ok: false; error: string }>;
+  preview(): Promise<{ ok: true; approval: TableCardApproval; approved: ApprovedChange } | { ok: false; error: string }>;
 }
 
 export async function tableGate(name: string, args: Record<string, any>, ctx: { sessionId: string; runId: string }): Promise<TableGate | { error: string }> {
@@ -340,7 +344,8 @@ const newOptionsOf = (db: DbFile, ops: TableOps): Pick<TableRows, 'newOptions'> 
   (ops.options.length ? { newOptions: ops.options.map((o) => ({ ...o, name: db.columns.find((c) => c.id === o.col)?.name ?? '' })) } : {});
 
 /** The approval card as text, for the terminal, chat channels and older clients. */
-export function tableApprovalText(a: TableApproval): string {
+export function tableApprovalText(a: TableCardApproval): string {
+  if (isSetupApproval(a)) return setupApprovalText(a);
   const n = a.counts.added + a.counts.edited + a.counts.deleted;
   const what = a.action === 'add' ? `add ${n} row(s) to` : a.action === 'edit' ? `edit ${n} row(s) in` : `delete ${n} row(s) from`;
   const one = (s: unknown): string => (Array.isArray(s) ? s.join(', ') : s === null || s === undefined || s === '' ? '(blank)' : String(s)).replace(/\s*\n\s*/g, ' ');
@@ -355,7 +360,7 @@ export function tableApprovalText(a: TableApproval): string {
 }
 const rowsOf = (r: TableRows): Array<TableRowInfo & Partial<TableRowEdit>> => [...r.added, ...r.edited, ...r.deleted];
 /** The same call without any text from the table: what the model is told about a card that is still waiting. */
-export const tableCallBrief = (name: string): string => `${WRITES[name] ?? 'change'} rows in a table`;
+export const tableCallBrief = (name: string): string => (name === TABLE_SETUP_TOOL ? 'change the setup of a table' : `${WRITES[name] ?? 'change'} rows in a table`);
 
 // ── Writing ────────────────────────────────────────────────────────────────
 
@@ -467,15 +472,15 @@ export const tablesProvider: ToolProvider = {
         'Start here: the other table tools need the path and the column names. Pass table for the full setup of one table, to make another like it. A table with a calendarDate column is also a calendar.',
       "Find the user's tables: columns, options, views, row counts (start here; loads the whole table set).",
       { query: { type: 'string', description: 'Optional; only tables whose path, name or column names contain this text.' },
-        table: { type: 'string', description: 'Optional; path or name of one table: returns all its column settings, view conditions and form setup instead of the list. For your own use: to show the user a form, query it with its form view.' } },
+        table: { type: 'string', description: 'Optional; path or name of one table: returns all its column settings, view conditions and form setup instead of the list. Look here before changing a form or a view. For your own use: to show the user a form, query it with its form view.' } },
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. To show the user a form and its questions (a table with a form view), also after changing one, query it with that view: the user then sees the form itself, so the reply does not list the questions.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat. To show the user a form and its questions (a table with a form view), query it with that view: the user then sees the form itself, so the reply does not list the questions.",
       {
         table: TABLE,
         view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further. It is also the view the card in the chat opens on, as long as filters, sort and show_as are left out. " +
-          'Pass the form view (type form) only to show the questions: when the user asks about them or wants to see them, and right after changing a form. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
+          'Pass the form view (type form) only to show the questions: when the user asks about them or wants to see them. The card then shows the whole form, so do not list the questions in the reply. When they ask whether anyone answered, who, or how many, pass a table view or none.' },
         filters: {
           type: 'array', description: 'Optional conditions.',
           items: {
@@ -561,6 +566,7 @@ export const tablesProvider: ToolProvider = {
         },
       },
       ['name', 'columns'], WRITE_CAPS, createTable),
+    tool(TABLE_SETUP_TOOL, SETUP_DESCRIPTION, SETUP_HINT, { table: TABLE, ...SETUP_PROPERTIES }, ['table', 'changes'], WRITE_CAPS, changeSetup),
     tool('amadeus_add_rows',
       `Add rows to one of the user's tables. Pass all rows in one call (up to ${TABLE_CALL_MAX_ROWS}). If any value is wrong, nothing is written. ${VALUES}`,
       "Add rows to one of the user's tables.",

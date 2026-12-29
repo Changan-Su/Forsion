@@ -1,6 +1,7 @@
 /** 关联表(rowlink)列的纯逻辑:芯片文案 / cell 归一 / 删行与改列时的引用清理。无 React,DatabaseEmbed 与
  *  日历 EventCard、dbAggregateStore 共用同一份(别各处再抄一遍 `columns[0]`)。
  *  ⚠️ 这里是渲染层(要 resolveBaseType 认插件注册类型);引擎侧 lookup.ts 的 join 文案走 lookupCol 显式列,不经这里。 */
+export { detachLookups } from '@amadeus-shared/db/columnOps'
 import { coerceForDisplay, type CellValue, type DbColumn, type DbFile, type DbRow } from '@amadeus-shared/db/schema'
 import { resolveBaseType } from './propertyTypes'
 import { registerMessages, translate } from '../../../i18n'
@@ -93,13 +94,4 @@ export function dropSelfRefs(d: DbFile, rowId: string, selfPaths: string[], remo
     return { ...r, cells }
   })
   return touched ? { ...d, rows } : d
-}
-
-/** 关联列失效(**只有**换 refDb / 删列两种)→ 沿它取值的正向 lookup 配置作废:lookupRel 与 lookupCol 一起清
- *  (lookupCol 是旧目标表的列 id,留着也是悬空),列本身保留,ColMenu 显示「待重新配置」。
- *  ⚠️ 关联列改成别的类型**不调这里**:那是可逆的休眠(lookup.ts 只沿 rowlink 列取值,期间为空;改回即恢复),
- *  清了就不可逆 —— 调用点见 DatabaseEmbed.patchCol / delCol。 */
-export function detachLookups(columns: DbColumn[], relColId: string): DbColumn[] {
-  if (!columns.some((c) => c.type === 'lookup' && c.lookupRel === relColId)) return columns
-  return columns.map((c) => (c.type === 'lookup' && c.lookupRel === relColId ? { ...c, lookupRel: undefined, lookupCol: undefined } : c))
 }

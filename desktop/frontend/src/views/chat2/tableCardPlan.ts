@@ -4,7 +4,7 @@
  * structured half of the tool result (`metadata.tableChange`), so they are what was written at that moment.
  */
 import type { ToolEvent } from '../../types'
-import type { TableChange, TableDesign, TableColumnInfo, TableRowEdit, TableRowInfo, TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
+import type { DesignLine, TableChange, TableDesign, TableSetupChange, TableColumnInfo, TableRowEdit, TableRowInfo, TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
 import { isInflightTool } from '../../tangu/inflightTool'
 
 export interface TableCardSpec extends TableRows {
@@ -17,6 +17,10 @@ export interface TableCardSpec extends TableRows {
   ids: string[]
   /** The same message made this table; `ids` starts with that, so one undo takes both back. */
   made?: TableDesign
+  /** What the message changed in the setup of the table, listed above the rows. */
+  lines: DesignLine[]
+  /** The form that was changed last: where the open button leads. */
+  form?: string
 }
 
 /** The live card after a query: where it looked is in event.dbCard, the rows are read by the card itself. */
@@ -60,6 +64,7 @@ function joinColumns(lists: TableColumnInfo[][]): TableColumnInfo[] {
  * edited twice goes from its first value to its last, a row added and then deleted is not there at all.
  */
 export function joinChanges(changes: TableChange[]): TableRows {
+  if (!changes.length) return { columns: [], added: [], edited: [], deleted: [], counts: { added: 0, edited: 0, deleted: 0 } }
   if (changes.length === 1) { const { columns, added, edited, deleted, counts, newOptions } = changes[0]; return { columns, added, edited, deleted, counts, ...(newOptions ? { newOptions } : {}) } }
   const added = new Map<string, TableRowInfo>()
   const edited = new Map<string, TableRowEdit>()
@@ -110,9 +115,9 @@ const madeTables = (events: ToolEvent[] | undefined): Map<string, TableDesign> =
 /** Tool call id → the card drawn after it. */
 export function planTableCards(events: ToolEvent[] | undefined): Map<string, TableCardSpec> {
   const made = madeTables(events)
-  const byTable = new Map<string, { last: string; changes: TableChange[] }>()
+  const byTable = new Map<string, { last: string; changes: Array<TableChange | TableSetupChange> }>()
   for (const ev of events ?? []) {
-    const c = ev.tableChange
+    const c = ev.tableChange ?? ev.tableSetup
     if (!c || !settled(ev)) continue
     const key = keyOf(c)
     const cur = byTable.get(key)
@@ -120,7 +125,8 @@ export function planTableCards(events: ToolEvent[] | undefined): Map<string, Tab
   }
   return new Map([...byTable].map(([key, { last, changes }]) => {
     const now = changes[changes.length - 1], design = made.get(key)
-    return [last, { key, db: now.db, ...(now.vault ? { vault: now.vault } : {}), name: now.name, ids: [...(design?.changeId ? [design.changeId] : []), ...changes.map((c) => c.changeId)], ...(design ? { made: design } : {}), ...joinChanges(changes) }]
+    const setups = changes.filter((c): c is TableSetupChange => 'lines' in c), form = setups.filter((c) => c.form).pop()?.form
+    return [last, { key, db: now.db, ...(now.vault ? { vault: now.vault } : {}), name: now.name, ids: [...(design?.changeId ? [design.changeId] : []), ...changes.map((c) => c.changeId)], ...(design ? { made: design } : {}), lines: setups.flatMap((c) => c.lines), ...(form ? { form } : {}), ...joinChanges(changes.filter((c): c is TableChange => !('lines' in c))) }]
   }))
 }
 

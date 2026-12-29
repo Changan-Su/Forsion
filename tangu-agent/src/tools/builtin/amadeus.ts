@@ -1100,8 +1100,8 @@ const AMADEUS_TOOL_GUIDANCE =
 /** 多维表工具只在桌面(本机库和在线智库)有:云端那段、聊天预设、子代理和外部引擎的在线库段都不提。 */
 const AMADEUS_TABLE_GUIDANCE =
   "- The user's tables (`.db`: expenses, trackers, lists): `amadeus_list_tables` finds them, `amadeus_query_table` reads and totals them, " +
-  '`amadeus_add_rows` / `amadeus_edit_rows` / `amadeus_delete_rows` change rows, `amadeus_create_table` makes a new one, also a questionnaire or sign-up form. Load them with load_tools when a table comes up; the raw file has no computed values, and a long one is cut off when read. ' +
-  'When the user asked for rows to be deleted or changed and you have found them, call the tool right away: deleting and larger changes show the user a card with exactly those rows to approve or reject, so do not also ask in text.\n';
+  '`amadeus_add_rows` / `amadeus_edit_rows` / `amadeus_delete_rows` change rows, `amadeus_create_table` makes a new one, also a questionnaire or sign-up form, `amadeus_change_table` changes the columns, options, views and form questions of one that exists. Load them with load_tools when a table comes up; the raw file has no computed values, and a long one is cut off when read. ' +
+  'When the user asked for rows, columns or questions to be deleted or changed and you have found them, call the tool right away: whatever loses content and larger changes show the user a card with exactly what is about to happen to approve or reject, so do not also ask in text.\n';
 
 /**
  * 云端(非 host)系统提示段:云端 amadeus facet 已装配时输出「用户的 Amadeus 云笔记库」指引;

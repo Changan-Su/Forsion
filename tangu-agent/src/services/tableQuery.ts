@@ -157,7 +157,7 @@ export function inViewOrder(db: DbFile, view: DbView | undefined, rows: DbRow[],
   return { rows: applySorts(rows, sorts, (r, id) => sortKey(byId.get(id)!, r.cells[id], links)), sorted: sorts.length > 0 };
 }
 
-function findView(db: DbFile, ref: string): DbView {
+export function findView(db: DbFile, ref: string): DbView {
   const views = savedViews(db);
   const want = ref.trim();
   const hits = views.filter((v) => v.id === want);

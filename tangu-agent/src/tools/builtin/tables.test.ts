@@ -619,7 +619,7 @@ describe('visibility', () => {
   const profile = createTanguProfile({ sandboxMode: 'none' });
   it('is a desktop tool set', () => {
     const seen = (over: Partial<ToolContext>) => tools.filter((t) => t.isEnabledFor?.(profile, ctx(over))).length;
-    expect(seen({})).toBe(6);
+    expect(seen({})).toBe(7);
     expect(seen({ execMode: 'sandbox' })).toBe(0);
     expect(seen({ amadeusVault: { kind: 'none', protectedRoots: [], managed: true } as any })).toBe(0);
     expect(tools.every((t) => t.deferred && t.deferGroup === 'tables')).toBe(true);
