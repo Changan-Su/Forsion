@@ -10,6 +10,7 @@ import type { DesignLine, DesignLoss, DesignUse, TableSetupApproval } from '../.
 import { registerMessages, useI18n } from '../../i18n'
 import { cleanTableText } from '../../approvalReason'
 import { chipTone } from './TableRowsView'
+import '../../tangu/messages'
 import './TableDesignView.css'
 
 registerMessages({

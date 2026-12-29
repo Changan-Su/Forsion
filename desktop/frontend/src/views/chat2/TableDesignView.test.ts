@@ -1,22 +1,22 @@
 /** The lines of a changed table and the body of its approval card: every kind says something in both languages, names stay text. */
-// @vitest-environment jsdom
+// @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DESIGN_LINE_KINDS, type DesignLine, type TableSetupApproval } from '../../../../../tangu-agent/src/contracts/tableChange'
-import { setLocaleGlobal, translate } from '../../i18n'
+import { LocaleProvider, setLocaleGlobal, translate } from '../../i18n'
 import { tableQuestion } from '../../components/ApprovalCard'
 import { DesignAsk, DesignLines } from './TableDesignView'
 
 const t = (k: string, v?: Record<string, unknown>) => translate(k, v as Record<string, string | number>)
 const plain = (html: string): string => html.replace(/<svg.*?<\/svg>/g, '').replace(/<[^>]+>/g, '|').replace(/\|+/g, '|').replace(/&quot;/g, '"')
 const lines = (l: DesignLine[], over: object = {}): string => plain(renderToStaticMarkup(createElement(DesignLines, { lines: l, ...over })))
-/** Through a live root: server rendering always reads the first language. */
+/** With the provider of the app: without it the view falls back to Chinese. */
 const live = (l: DesignLine[], asking: boolean): string => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const at = document.createElement('div'), root = createRoot(at)
-  act(() => root.render(createElement(DesignLines, { lines: l, first: 99, ask: asking })))
+  act(() => root.render(createElement(LocaleProvider, null, createElement(DesignLines, { lines: l, first: 99, ask: asking }))))
   const html = at.innerHTML; act(() => root.unmount()); return plain(html)
 }
 const ask = (over: Partial<TableSetupApproval>): TableSetupApproval => ({ v: 1, action: 'design', name: '报名', db: 'a.db', lines: [], loss: [], uses: [], ...over })
