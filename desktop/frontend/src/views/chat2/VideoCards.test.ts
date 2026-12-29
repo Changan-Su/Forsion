@@ -73,8 +73,8 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 
 const rows: UiMessage[] = [{ id: 'm1', role: 'assistant', content: '', status: 'done', timestamp: 1, toolEvents: [{ id: 'c1', name: 'generate_video', done: true, result: `Video card ${ID} is ready.` }] } as UiMessage]
 const noKids = (): string[] => []
-function Chat() {
-  const v = V.useVideoTicketDriver(S, rows, false, noKids)
+function Chat({ messages = rows, running = false }: { messages?: UiMessage[]; running?: boolean }) {
+  const v = V.useVideoTicketDriver(S, messages, running, noKids)
   const items = V.pendingVideoCardsOf(v)
   return React.createElement('div', { className: 't2-chat-view' },
     React.createElement(VideoTickets, { messageId: 'm1', sessionId: S, onJump: () => {} }),
@@ -484,6 +484,39 @@ it('form:正在开拍时不能再写(写了也没处存);插件还在往上放�
   expect(film().disabled).toBe(true)
   await held(false); await settle(1000)
   expect(film().disabled).toBe(false)
+})
+it('工具已经建好视频卡，开头读到的空列表才回来，仍能看到新卡', async () => {
+  engine(ticket())
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  api.listVideoTickets.mockImplementationOnce(async () => {
+    await held
+    return { tickets: [], models, canShoot: true }
+  })
+  const show = (messages: UiMessage[], running: boolean) =>
+    act(async () => root.render(React.createElement(Chat, { messages, running })))
+  await show([], true)
+  await show(rows, true)
+  await show(rows, false)
+  expect(api.listVideoTickets).toHaveBeenCalledTimes(1)
+  await act(async () => { release() })
+  await settle()
+  expect(q('[data-video-card]')?.getAttribute('data-video-card')).toBe(ID)
+  await show([...rows], false)
+  expect(api.listVideoTickets).toHaveBeenCalledTimes(2)
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+})
+it('离开对话后，旧列表回来时不再补读', async () => {
+  let release!: () => void
+  api.listVideoTickets.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => { release = resolve })
+    return { tickets: [], models, canShoot: true }
+  })
+  await act(async () => root.render(React.createElement(Chat, { messages: [], running: true })))
+  await act(async () => root.render(React.createElement(Chat)))
+  await act(async () => root.render(null))
+  await act(async () => { release() })
+  expect(api.listVideoTickets).toHaveBeenCalledTimes(1)
 })
 it('问列表的工夫刚建的单子不当成删掉了', async () => {
   engine(ticket())

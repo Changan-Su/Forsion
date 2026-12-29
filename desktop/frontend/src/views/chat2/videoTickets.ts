@@ -314,7 +314,15 @@ export function useVideoTicketDriver(sessionId: string | null, rows: UiMessage[]
   const videos = useSessionVideos(sessionId)
   // 一条结果只算一次:流式里消息对象每帧都换,不能每帧都去问引擎
   const wrote = rows.reduce((n, m) => n + (m.toolEvents || []).filter((e) => (e.name === 'generate_video' || e.name === STORYBOARD_TOOL) && e.done).length, 0)
-  useEffect(() => { if (sessionId) void refreshVideoTickets(sessionId) }, [sessionId, wrote, running])
+  useEffect(() => {
+    if (!sessionId) return
+    // 工具写完时，上一份列表可能还在路上。等它回来再读一次，只让当前对话的最后一次变化补读。
+    const pending = loading.get(sessionId)
+    if (!pending) { void refreshVideoTickets(sessionId); return }
+    let current = true
+    void pending.then(() => { if (current) void refreshVideoTickets(sessionId) })
+    return () => { current = false }
+  }, [sessionId, wrote, running])
   // 对话一直开着、单子在这期间过了期:从卡片堆里出去的同时要画进对话
   const waiting = videos.tickets.filter((t) => isOpen(t)).length
   useEffect(() => {
