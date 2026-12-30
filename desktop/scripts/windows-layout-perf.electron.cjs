@@ -25,6 +25,8 @@ const integerArg = (name, fallback, minimum) => {
 const rounds = integerArg('rounds', 8, 3)
 const coldRounds = integerArg('cold-rounds', Math.min(rounds, 4), 2)
 const output = path.resolve(arg('out', path.join(__dirname, '../outputs/performance/windows-layout.json')))
+// A p95 from fewer than eight rAF gaps is too unstable to certify an action.
+const MIN_FRAME_SAMPLES = 8
 const percentile = (values, p) => {
   const ordered = [...values].sort((a, b) => a - b)
   if (!ordered.length) return null
@@ -225,7 +227,7 @@ async function measure(win, refreshHz, name, action, check, { requireTransition 
     latencyMs = Number(process.hrtime.bigint() - start) / 1e6
     const actionEnd = await frameClock(win)
     frames = await stopFrames(win, refreshHz, { start: actionStart, end: actionEnd })
-    ok = settled && frames.n > 0 && (requireTransition ? state.transitioned : actionResult !== false) && await check(before)
+    ok = settled && frames.n >= MIN_FRAME_SAMPLES && (requireTransition ? state.transitioned : actionResult !== false) && await check(before)
   } finally {
     if (!settled) {
       await waitSettled(win)
@@ -298,7 +300,7 @@ async function coldReload(win, id, refreshHz) {
   const visible = await surfaceCheck(win, null)
   const targetVisible = await spaceMarkerVisible(win, id)
   return {
-    name: `cold-${id}`, phase: 'cold-reload', ok: settled && frames.n > 0 && visible && targetVisible,
+    name: `cold-${id}`, phase: 'cold-reload', ok: settled && frames.n >= MIN_FRAME_SAMPLES && visible && targetVisible,
     latencyMs, transitionObserved: true,
     frameP95Ms: frames.p95, frameMaxMs: frames.max, frameMedianMs: frames.median,
     frameMadMs: frames.mad, frameOutlierRatio: frames.outlierRatio, frameSampleCount: frames.n,

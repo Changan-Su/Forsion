@@ -1439,7 +1439,7 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     }
     return { columns: dates.map((date) => byDay.get(date)!), lane }
   }, [events, days])
-  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom, renderRange]) // eslint-disable-line react-hooks/exhaustive-deps
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
@@ -1476,25 +1476,28 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
         onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) hideMake() }}
         onDrop={todoDropHere}
       >
-        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
-          const di = renderRange.start + offset
+        {days.map((d, index) => {
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
           return (
-            <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`} style={{ gridColumn: `${di + 1}`, gridRow: '1' }}>
-              <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
-              <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
+            <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`} style={{ gridColumn: `${index + 1}`, gridRow: '1' }}>
+              {inRenderWindow && <>
+                <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
+                <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
+              </>}
             </div>
           )
         })}
-        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
-          const index = renderRange.start + offset
+        {days.map((d, index) => {
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
+          const renderContent = inRenderWindow || columns[index].allDay.length > 0 || draftCovers(d)
           const rows: Array<CalEvent | null> = []
-          for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
+          if (renderContent) for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
           return (
             <div key={+d} className="amx-cal-allday2" data-date={iso(d)} style={{ gridColumn: `${index + 1}`, gridRow: '2' }} onClick={DESK ? undefined : (ce) => {
               if ((ce.target as HTMLElement).closest('.amx-cal-chip-ev') || onDismiss()) return
               onCreate(d, null, rectOf(ce))
             }}>
-              {Array.from(rows, (e, i) => e ? (
+              {renderContent && Array.from(rows, (e, i) => e ? (
                 <button
                   key={e.key}
                   data-key={e.key}
@@ -1514,8 +1517,9 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
             </div>
           )
         })}
-        {days.slice(renderRange.start, renderRange.end).map((d, offset) => {
-          const index = renderRange.start + offset
+        {days.map((d, index) => {
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
+          const renderContent = inRenderWindow || columns[index].timed.length > 0 || draftAt?.[0] === iso(d)
           return (
           <div
             key={+d}
@@ -1531,7 +1535,7 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
               onCreate(d, min, { left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, zoom })
             }}
           >
-            {(() => {
+            {renderContent && (() => {
               const dayEvents = columns[index].timed
               const layouts = layoutTimedEvents(dayEvents)
               return dayEvents.map((e) => {
