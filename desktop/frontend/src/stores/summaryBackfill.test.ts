@@ -43,11 +43,11 @@ const rightFront = (): string | undefined => {
   return p?.params?.__type as string | undefined
 }
 /** 在 Tangu 里摆一份布局并存进它的命名槽:右栏开着(前台 `front`)或收着。 */
-function saveTangu(open: boolean, front = 'tangu-details'): void {
+function saveTangu(open: boolean, front?: string): void {
   useSpaceStore.setState({ activeSpaceId: 'tangu' })
   ws().resetLayout()
-  if (open) ws().showSideView('right', front)
-  else if (ws().rightVisible) ws().toggleSidebar('right')
+  if (front) ws().showSideView('right', front)
+  if (!open && ws().rightVisible) ws().toggleSidebar('right')
   ws().saveNamed(spaceLayoutName('tangu'))
 }
 
@@ -76,7 +76,56 @@ it('新装:没存过布局 → 不补展开(记 done),新建布局本身展开�
   ws().resetLayout()
   expect(ws().rightVisible).toBe(true)
   expect(rightFront()).toBe(SUMMARY_VIEW)
+  expect(ws().rightTabs.map(t => t.type)).toEqual([SUMMARY_VIEW])
   expect(readSummaryMoved()).toBe('done') // 新装的「不提示」结论用掉
+})
+
+// 原默认组从 Space 配置直接展开，标签不带规则标记。
+async function restoreFourTabs({ collapsed = false, front = SUMMARY_VIEW, closeSummary = false, mode = 'files', tagged = false } = {}) {
+  ws().resetLayout()
+  ws().openView('tangu-details', {}, 'right')
+  ws().openView('workspace', { mode, ...(tagged ? { __by: 'rule' } : {}) }, 'right')
+  ws().openView('outline', {}, 'right')
+  if (closeSummary) ws().closeLeaf(api.getPanel(SUMMARY_VIEW)!.id)
+  api.getPanel(front)!.api.setActive()
+  if (collapsed) ws().toggleSidebar('right')
+  useSpaceStore.getState().setActiveSpace('other')
+  const name = spaceLayoutName('tangu')
+  const saved = loadNamedLayout(name)!
+  saved.sidebars.right.rule = 'tangu-summary|tangu-details|workspace|outline'
+  saveNamedLayout(name, saved)
+  useSpaceStore.getState().setActiveSpace('tangu')
+  await flush()
+}
+
+it.each([false, true])('恢复未改动的四个默认标签只留下概览，收起状态为 %s', async collapsed => {
+  await restoreFourTabs({ collapsed })
+  expect(ws().rightVisible).toBe(!collapsed)
+  if (collapsed) ws().toggleSidebar('right')
+  expect(ws().rightTabs.map(t => t.type)).toEqual([SUMMARY_VIEW])
+})
+
+it.each([false, true])('恢复旧布局时保留详情前台，尊重概览的关闭状态 %s', async closeSummary => {
+  await restoreFourTabs({ front: 'tangu-details', closeSummary })
+  expect(rightFront()).toBe('tangu-details')
+  expect(ws().rightTabs.some(t => t.type === SUMMARY_VIEW)).toBe(!closeSummary)
+})
+
+it('收起后重启，保留停放在详情的旧布局', async () => {
+  await restoreFourTabs({ collapsed: true, front: 'tangu-details' })
+  ws().toggleSidebar('right')
+  expect(rightFront()).toBe('tangu-details')
+  expect(ws().rightTabs).toHaveLength(4)
+})
+
+it.each([false, true])('改过档位的工作区不再随规则关闭，收起状态为 %s', async collapsed => {
+  await restoreFourTabs({ mode: 'notes', tagged: true, collapsed })
+  if (collapsed) ws().toggleSidebar('right')
+  registerView({ type: 'chat', displayName: 'chat', rightExtras: () => [{ type: 'other-main', params: {} }], factory: () => null })
+  ws().applyRightRules()
+  const files = api.panels.find(p => p.params?.__loc === 'right' && p.params?.__type === 'workspace')
+  expect(files?.params?.mode).toBe('notes')
+  expect(files?.params?.__by).toBeUndefined()
 })
 
 it('升级、右栏收着:第一次切进 Tangu 补展开一次、停在概览,提示记成看过', async () => {
@@ -96,7 +145,7 @@ function ageTangu(): void {
   const name = spaceLayoutName('tangu')
   const b = loadNamedLayout(name) as unknown as { sidebars: { right: { rule?: string; stash: Array<{ type: string }> } }; dockview: { panels: Record<string, { params?: { __loc?: string; __type?: string } }>; grid?: { root: unknown } } }
   const rr = b.sidebars.right
-  if (rr.rule?.startsWith(SUMMARY_VIEW + '|')) rr.rule = rr.rule.slice(SUMMARY_VIEW.length + 1)
+  rr.rule = 'tangu-details|workspace|outline'
   rr.stash = rr.stash.filter((v) => v.type !== SUMMARY_VIEW)
   const gone = new Set(Object.entries(b.dockview.panels).filter(([, p]) => p.params?.__type === SUMMARY_VIEW).map(([id]) => id))
   for (const id of gone) delete b.dockview.panels[id]
@@ -114,7 +163,7 @@ function ageTangu(): void {
 }
 
 it('升级、概览上线前的老存档(右栏收着):补展开后概览补在组首、停在前台', async () => {
-  saveTangu(false)
+  saveTangu(false, 'outline')
   useSpaceStore.getState().setActiveSpace('other')
   ageTangu()
   asUpgrade()
@@ -122,7 +171,7 @@ it('升级、概览上线前的老存档(右栏收着):补展开后概览补在�
   expect(ws().rightVisible).toBe(true)
   expect(rightFront()).toBe(SUMMARY_VIEW)
   const right = api.panels.filter((p) => p.params?.__loc === 'right')
-  expect(right[0]?.group.panels[0]?.params?.__type).toBe(SUMMARY_VIEW)
+  expect(right[0]?.group.panels.map(p => p.params?.__type)).toEqual([SUMMARY_VIEW, 'outline'])
 })
 
 it('升级、右栏本来开着:不动开合也不换前台标签', async () => {
@@ -237,7 +286,7 @@ it('概览被挪到主区:不展开右栏、不抢主区前台', async () => {
 })
 
 it('右栏暂存里有还没注册的视图:这回不展开也不消费', async () => {
-  saveTangu(false)
+  saveTangu(false, 'outline')
   useSpaceStore.getState().setActiveSpace('other')
   asUpgrade()
   unregisterView('outline')

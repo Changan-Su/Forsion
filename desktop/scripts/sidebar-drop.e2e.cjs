@@ -27,6 +27,7 @@
  *
  * 用法:npm run e2e:sidebardrop
  */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -119,14 +120,11 @@ async function main() {
     process.exit(1)
   }
 
-  // Keep chat active. Opening a note replaces the right-hand Files tab
-  // with note companions. The local vault is already in the workspace list.
+  // The local vault is already in the workspace list.
   const showFilesPanel = async (win) => {
     await win.locator('.rb-space[aria-label="Tangu"]').first().click({ timeout: 15_000 })
     await win.waitForTimeout(2500)
-    const right = win.locator('.dv-edge-right')
-    if ((await right.getAttribute('aria-pressed')) !== 'true') await right.click({ timeout: 10_000 })
-    await win.locator('.wb-tab--icon:not(.wb-tab--left)[data-view-type="workspace"]').first().click({ timeout: 10_000 })
+    await openTanguPanel(win, 'workspace')
   }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-sbdrop-'))
   const userData = path.join(home, 'userdata')

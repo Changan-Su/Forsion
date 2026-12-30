@@ -21,7 +21,7 @@
  *      「DSH 在工作台里等你批准」+「打开工作台」,点了落到那场、在工作台里批,Forsion 那一轮接着跑完、提示撤掉。
  *
  *   ⑧(--rail,第 2 档右栏页)装测试用的右栏页插件(DSH2Forsion tests/fixtures/rail-page,用 DSH 自己的 `plugin add`)、重启 DSH;
- *      DSH 跑的对话右栏「详情 / 文件 / 大纲」后面多一页 DSH(前台不动)→ 点开是 DSH 的文件页 → 在它自己那排页签里开插件页
+ *      DSH 跑的对话右栏「概览」后面多一页 DSH(前台不动)→ 点开是 DSH 的文件页 → 在它自己那排页签里开插件页
  *      → 换到 Tangu 的新对话这页就关 → 回到 DSH 那场它回来、前台不抢,点开还是刚才那页插件页 → 选了 DSH Agent 还没发的新对话:说明。
  *
  *   ⑨(--discover,DSH 自带的「发现」= 自定义插件索引)从 Harness 卡打开工作台 → DSH 插件页里打开「自定义插件索引」(只往
@@ -502,8 +502,8 @@ async function railWalk(app, win) {
   if ((await win.locator('.dv-edge-right').first().getAttribute('aria-pressed').catch(() => null)) !== 'true') { await win.locator('.dv-edge-right').first().click(); await sleep(1200) }
   const tabs0 = await until(async () => { const t = await rightTabs(win); return railTab(t) ? t : null }, 15_000, 500)
   await shot(win, '30-rail-tab')
-  check('⑧ DSH 跑的对话:右栏自带那几页后面多一页 DSH,前台不是它', !!tabs0 && tabs0[tabs0.length - 1].type === RAIL_TYPE && !railTab(tabs0).active, JSON.stringify(await rightTabs(win)))
-  // 缺省宽度下右栏的页签条放不下第四个:DSH 那页进 dockview 的「⌄N」溢出菜单。照用户那样从菜单里点它,得点得到、开得出来
+  check('⑧ DSH 跑的对话:概览后面多一页 DSH,前台不是它', tabs0?.length === 2 && tabs0[0].type === 'tangu-summary' && tabs0[0].active && tabs0[1].type === RAIL_TYPE && !tabs0[1].active, JSON.stringify(await rightTabs(win)))
+  // 缺省宽度下右栏的页签条放不下全部:DSH 那页进 dockview 的「⌄N」溢出菜单。照用户那样从菜单里点它,得点得到、开得出来
   const ov = await win.evaluate(() => {
     const s = [...document.querySelectorAll('.dv-tabs-container')].find((x) => x.getBoundingClientRect().x > innerWidth * 0.55)
     const o = s?.closest('.dv-tabs-and-actions-container')?.querySelector('.dv-tabs-overflow-dropdown-root')
@@ -516,11 +516,11 @@ async function railWalk(app, win) {
     if (item) await win.mouse.click(item.x, item.y)
     const opened = !!item && await until(async () => ((await win.locator('[data-d2f="rail"]').first().evaluate((e) => e.getBoundingClientRect().width > 0).catch(() => false)) ? true : null), 10_000, 400)
     await sleep(1500); await shot(win, '30b-rail-overflow')
-    check('⑧ 缺省宽度放不下第四个页签:DSH 收进右栏的「⌄」菜单,从菜单里点得到', !!opened, `页签条 ${ov.cw}/${ov.sw}px;菜单里${item ? '有' : '没有'} DSH`)
-  } else check('⑧ (缺省宽度下四个页签放得下,没有溢出菜单)', true, `页签条 ${ov.cw}/${ov.sw}px`)
-  // 往后按方案图的宽度走(右栏拉宽 113px,同方案目录 shoot4.cjs),再把前台换回「详情」
+    check('⑧ 缺省宽度放不下全部页签:DSH 收进右栏的「⌄」菜单,从菜单里点得到', !!opened, `页签条 ${ov.cw}/${ov.sw}px;菜单里${item ? '有' : '没有'} DSH`)
+  } else check('⑧ (缺省宽度下页签放得下,没有溢出菜单)', true, `页签条 ${ov.cw}/${ov.sw}px`)
+  // 拉宽右栏，切回概览后再打开 DSH。
   await widenRail(win)
-  await clickRightTab(win, 'tangu-details'); await sleep(600)
+  await clickRightTab(win, 'tangu-summary'); await sleep(600)
   await clickRightTab(win, RAIL_TYPE)
   const railUp = await until(async () => (await win.locator('[data-d2f="rail"] .d2f-rail-box:not([hidden]) webview').count()) > 0, 30_000, 500)
   const filesShown = railUp && await until(async () => (/README\.md/.test(await railText(app)) ? true : null), 20_000, 700)
