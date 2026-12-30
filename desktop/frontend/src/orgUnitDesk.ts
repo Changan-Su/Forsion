@@ -6,15 +6,15 @@
  *
  * 商业版只自动装一次。装过以后用户自己卸了、停用了,都照他的来。
  */
-import { switchSpace, useSpaceStore } from '@lcl/engine'
+import { BOOT_ACTIVE_SPACE_ID, switchSpace, useSpaceStore } from '@lcl/engine'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
-import { BUSINESS_PACKAGE_ID, businessPlugin, useBusinessPlace } from './businessPlace'
+import { businessPlugin, businessSpace, useBusinessPlace } from './businessPlace'
 import { currentUnitLook, localUnitName, switchToUnit, useLocalUnits } from './components/localUnits'
-import { resolvePluginSpace } from './components/unitPanelModel'
 import { registerMessages, translate } from './i18n'
 import { ipcErrorText } from './ipcError'
 import { confirmNeededOf } from './services/marketCollected'
 import { installMarket } from './services/marketService'
+import { resolveStartupLanding } from './spaces'
 import { useApp } from './stores/appStore'
 import { notifyApp } from './stores/notificationStore'
 import { pluginSpaceOwner, useSpaceProgress } from './stores/spaceProgress'
@@ -41,13 +41,16 @@ registerMessages({
 const read = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const write = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* 记不住:下次再走一遍,已经装着就什么也不做 */ } }
 
-export const businessSpace = (): string | null =>
-  resolvePluginSpace(BUSINESS_PACKAGE_ID, usePluginStore.getState().plugins, useSpaceStore.getState().spaces.map((s) => s.id), (id) => pluginSpaceOwner.get(id))
-
 let installing = false
+/** 装的这段时间里换过 Space:人已经去了别处,装好也不带走。 */
+let moved: boolean | undefined
 async function setUpBusiness(): Promise<void> {
   if (installing || read(SET_UP_KEY)) return
   installing = true
+  if (moved === undefined) {
+    moved = false
+    const off = useSpaceStore.subscribe((s, p) => { if (s.activeSpaceId !== p.activeSpaceId) { off(); moved = true } })
+  }
   try {
     await useLocalUnits.getState().refresh()
     const org = useLocalUnits.getState().snapshot?.units.find((u) => u.current)?.org
@@ -61,7 +64,8 @@ async function setUpBusiness(): Promise<void> {
     }
     write(SET_UP_KEY, '1')
     const space = businessSpace()
-    if (space) switchSpace(space)
+    // 装好了照启动落点的规矩带过去:设过启动位置的、点名开了别处的不动
+    if (space && !moved && resolveStartupLanding(BOOT_ACTIVE_SPACE_ID).id === space) switchSpace(space)
   } catch (e) {
     const review = !!confirmNeededOf(e)
     notifyApp({

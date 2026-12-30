@@ -82,6 +82,19 @@ export interface TableUndoResult {
   table?: 'removed' | 'kept' | 'failed';
 }
 
+/** What undo would show to visitors of a published view again. */
+export interface TableExposure {
+  view: string;
+  form?: boolean;
+  /** `unknown`: it could not be found out whether the view is published. */
+  state: 'live' | 'unknown';
+  /** Columns, or for a form questions, that come back into sight. */
+  cols: string[];
+  /** Rows that come back into sight, and the columns they have something in. */
+  rows: number;
+  rowCols: string[];
+}
+
 /** `metadata.tableDesign`: a table the agent made. Next to it comes a `dbCard` that opens the new table. */
 export interface TableDesign {
   v: 1;

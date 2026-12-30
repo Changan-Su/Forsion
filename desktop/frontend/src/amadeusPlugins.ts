@@ -105,7 +105,7 @@ export function installAmadeusPlugins(): void {
     // 补跑一次:装了带 Space 的插件,ribbon 顶部(Space 区)末尾即自动出现,无需进设置页或重启。
     // 动态 import:userSpaces → spaces.tsx 在模块顶层读 window,静态引会把它拖进 Composer2 的
     // node 环境单测(ReferenceError: window is not defined)。这里只在真装载完时才需要它。
-    const spacesLoaded = import('./userSpaces').then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })
+    const spacesLoaded = import('./userSpaces').then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace(true) })
     void spacesLoaded.catch(() => {})
     // 启动期自动激活的插件不弹检查卡(不伏击):只实测本地两类前置(设置 / 授权),确有未满足才投一次 Inbox;
     // 徽标常驻设置页。check 类(可能打远端)启动期不跑,见 pluginOnboardingStore 文件头。

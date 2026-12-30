@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppNotice } from './unitCompanion'
 import { createOwnerCompanion, createUnitSideCompanion } from './unitCompanion'
 import { unitLinkAddress, unitLinkFile } from './unitLink'
+import { parseLocalUnitArgs } from './localUnits'
 import type { OrgUnitEntry } from './orgBackground'
 import type { UnitSwitch } from './unitSwitch'
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
+const PLACE = { bounds: { x: 40, y: 50, width: 1000, height: 700 }, state: 'normal' as const }
 let dir: string, registryFile: string
 const checkOrgs = vi.fn(async () => {})
 const cleanup: Array<() => void> = []
@@ -20,20 +22,22 @@ afterEach(() => { for (const f of cleanup.splice(0)) f(); rmSync(dir, { recursiv
 /** 一份 Forsion 的窗口那一面。 */
 function face(visible: boolean) {
   const w = { visible, handed: false, away: false, takingOver: false }
+  const unwatch = vi.fn(() => true), follow = vi.fn()
   const posted: AppNotice[] = []
   const d = {
     registryFile, post: vi.fn((n: AppNotice) => { posted.push(n); return { close: vi.fn() } }), mainVisible: () => w.visible,
-    showMain: vi.fn(() => { w.visible = true }), handOver: vi.fn(), log: () => {},
-    unitSwitch: { handed: () => w.handed, away: () => w.away, takingOver: () => w.takingOver } as unknown as UnitSwitch,
+    showMain: vi.fn(() => { w.visible = true }), handOver: vi.fn(), log: () => {}, place: () => PLACE,
+    unitSwitch: { unwatch, follow, handed: () => w.handed, away: () => w.away, takingOver: () => w.takingOver } as unknown as UnitSwitch,
   }
-  return { w, d, posted }
+  return { w, d, posted, unwatch, follow }
 }
-async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?: () => OrgUnitEntry[] }) {
+async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?: () => OrgUnitEntry[]; restartMs?: number; stopped?: (id: string) => boolean }) {
+  const spawn = vi.fn(() => true)
   const me = face(o.owner)
   const owner = createOwnerCompanion({
     ...me.d, address: unitLinkAddress(registryFile, tmpdir()), nameOf: (id) => (id === A ? 'Alpha' : 'Beta'),
-    checkOrgs,
-    background: { units: o.roster ?? (() => []), account: () => 'acc', memberOf: () => null, stopped: () => false, spawn: () => true, onChange: () => {} },
+    checkOrgs, restartMs: o.restartMs, reappear: me.d.showMain,
+    background: { units: o.roster ?? (() => []), account: () => 'acc', memberOf: () => null, stopped: o.stopped ?? (() => false), spawn, onChange: () => {} },
   })
   owner.start()
   cleanup.push(() => owner.quitting())
@@ -50,7 +54,7 @@ async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?
   }
   for (const [id, visible] of Object.entries(o.units)) attach(id, visible)
   await vi.waitFor(() => expect(owner.businessReady().size).toBe(Object.keys(units).length))
-  return { me, owner, units, attach }
+  return { me, owner, units, attach, spawn }
 }
 
 it('a locked organization is told to lock itself, in front or hidden; the others keep running', async () => {
@@ -280,4 +284,114 @@ it('an organization\'s unread count reaches Personal, follows it down, and goes 
   expect(owner.unread(A)).toBe(3)
   units[A].c.quitting()
   await vi.waitFor(() => expect(owner.unread(A)).toBe(0))
+})
+
+describe('an organization restarts itself', () => {
+  const ARGV = ['/app', `--user-data-dir=/u`, `--forsion-unit=${A}`, '--forsion-unit-background']
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  /** The organization is in front, Personal handed its window over; then the organization restarts. */
+  const restarting = async (o: { restartMs: number; tell?: boolean; units?: Record<string, boolean>; roster?: () => OrgUnitEntry[]; stopped?: (id: string) => boolean }) => {
+    const p = await pair({ owner: false, units: { [A]: true }, ...o })
+    p.me.w.away = true
+    if (o.tell !== false) p.units[A].c.relaunching(ARGV)
+    p.units[A].c.quitting()
+    await vi.waitFor(() => expect(p.owner.businessReady().has(A)).toBe(false))
+    return p
+  }
+  it('Personal stays hidden until the organization is back, then watches the new process', async () => {
+    const { me, units, attach } = await restarting({ restartMs: 4_000 })
+    expect(me.unwatch).toHaveBeenCalledTimes(1)
+    await wait(1_700) // past the look that follows a dropped connection
+    attach(A, false)
+    units[A].w.takingOver = true
+    await wait(1_700)
+    units[A].w.visible = true // still fading in
+    units[A].c.windowChanged()
+    await wait(100)
+    expect(me.d.showMain).not.toHaveBeenCalled()
+    expect(me.follow).not.toHaveBeenCalled()
+    units[A].w.takingOver = false
+    units[A].c.windowChanged()
+    await vi.waitFor(() => expect(me.follow).toHaveBeenCalledExactlyOnceWith(process.pid))
+    await wait(1_000)
+    expect(me.d.showMain).not.toHaveBeenCalled()
+    units[A].c.quitting() // gone for real this time
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalled(), { timeout: 4_000 })
+  }, 15_000)
+  it('it does not come back: Personal comes up at the limit and no sooner, and starts it again in the background', async () => {
+    const org = { id: 'o', accountId: 'acc' }
+    let gone = false
+    const { me, spawn } = await restarting({ restartMs: 2_500, roster: () => [{ id: A, org }], stopped: () => gone })
+    gone = true
+    await wait(2_000)
+    expect(me.d.showMain).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1), { timeout: 1_500 })
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled(), { timeout: 4_000 })
+  }, 15_000)
+  it('it comes back but never shows (locked, stuck loading): Personal still comes up at the limit', async () => {
+    const { me, attach } = await restarting({ restartMs: 600 })
+    attach(A, false)
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1), { timeout: 1_300 })
+  })
+  it('Personal never heard about it: it comes up as for any window that is gone', async () => {
+    const { me } = await restarting({ restartMs: 10_000, tell: false })
+    expect(me.unwatch).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalled(), { timeout: 3_000 })
+  })
+  it('the user brings Personal up in the meantime: nothing more happens at the limit', async () => {
+    const { me, owner } = await restarting({ restartMs: 700 })
+    me.w.visible = true
+    me.w.away = false
+    owner.windowChanged()
+    me.w.visible = false // and closes it to the tray again
+    owner.windowChanged()
+    await wait(1_000)
+    expect(me.d.showMain).not.toHaveBeenCalled()
+  })
+  it('another organization says it is visible: Personal comes up anyway if it handed its window to the missing one', async () => {
+    const { me } = await restarting({ restartMs: 400, units: { [A]: true, [B]: true } })
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1))
+    expect(me.follow).not.toHaveBeenCalled()
+  })
+  it('one that Personal was not watching goes missing: Personal comes up only if no organization is in front', async () => {
+    for (const other of [true, false]) {
+      const p = await pair({ owner: false, units: { [A]: true, [B]: other }, restartMs: 300 })
+      p.me.unwatch.mockReturnValue(false)
+      p.units[A].c.relaunching(ARGV)
+      p.units[A].c.quitting()
+      await vi.waitFor(() => expect(p.owner.businessReady().has(A)).toBe(false))
+      await wait(500)
+      expect(p.me.d.showMain).toHaveBeenCalledTimes(other ? 0 : 1)
+      for (const f of cleanup.splice(0)) f()
+    }
+  })
+  it('two organizations restart one after the other: the second does not extend the first one\'s limit', async () => {
+    const { me, units } = await restarting({ restartMs: 1_000, units: { [A]: true, [B]: true } })
+    await wait(700)
+    units[B].c.relaunching(ARGV)
+    units[B].c.quitting()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1), { timeout: 600 })
+  })
+  it('one that was hidden says nothing and starts hidden again', async () => {
+    const { me, units, owner } = await pair({ owner: true, units: { [A]: false } })
+    expect(units[A].c.relaunching(ARGV.slice(0, 3))).toEqual(ARGV)
+    units[A].c.quitting()
+    await vi.waitFor(() => expect(owner.businessReady().has(A)).toBe(false))
+    expect(me.unwatch).not.toHaveBeenCalled()
+  })
+  it('one that was in front starts in front, where it was', async () => {
+    const { units } = await pair({ owner: false, units: { [A]: true } })
+    units[A].w.handed = true
+    const args = units[A].c.relaunching(ARGV)!
+    expect(args).not.toContain('--forsion-unit-background')
+    expect(args.slice(0, 3)).toEqual(ARGV.slice(0, 3))
+    expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: A, quit: false, background: false, back: { place: PLACE, handed: true } })
+    units[A].w.visible = false // it restarts once more, hidden this time: the old position does not travel along
+    expect(units[A].c.relaunching(args)).toEqual(ARGV)
+  })
+  it('Personal restarting itself keeps its own arguments', async () => {
+    const { owner } = await pair({ owner: true, units: {} })
+    expect(owner.relaunching(['/app'])).toBeNull()
+  })
 })

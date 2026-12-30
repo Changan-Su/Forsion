@@ -11,11 +11,15 @@ import { useSpaceStore, useWorkspace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { setPluginNoticeGate, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDependencyIndex } from '../../../tangu-agent/src/contracts/pluginAliases'
 import type { BusinessPlace } from '../../shared/localUnits'
+import { resolvePluginSpace } from './components/unitPanelModel'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 
 /** 商业版的包名。装进来的 id 不一定是它:商店装的是 `market-<条目 id>`,按包名认(pluginDependencyIndex)。 */
 export const BUSINESS_PACKAGE_ID = 'forsion-business'
 export const businessPlugin = (plugins = usePluginStore.getState().plugins) => pluginDependencyIndex(plugins).get(BUSINESS_PACKAGE_ID)
+/** 商业版自己带的那个 Space 的 id;插件没装、没启用,或 Space 还没注册时是 null。 */
+export const businessSpace = (): string | null =>
+  resolvePluginSpace(BUSINESS_PACKAGE_ID, usePluginStore.getState().plugins, useSpaceStore.getState().spaces.map((s) => s.id), (id) => pluginSpaceOwner.get(id))
 const isBusiness = (pluginId: string): boolean => businessPlugin()?.id === pluginId
 
 /**
