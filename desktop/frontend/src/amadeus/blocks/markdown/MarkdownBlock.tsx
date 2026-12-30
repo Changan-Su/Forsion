@@ -112,6 +112,8 @@ import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem,
 import { Sparkles, Bot, BookOpen, MessageSquare, ListTodo, CalendarDays } from 'lucide-react'
 import { defaultSlashCategory, moveSlash, moveSlashCategory, slashCategory, SLASH_CATEGORIES, type SlashCategory } from './slashNavigation'
 import './slashCategories.css'
+import { rankSlashItems } from './slashSearch'
+import { useNameConfirmation, useNameDictionary } from '../../lib/useNameSearch'
 import { hasSlashPreview, SlashPreviewBody, withSuggestedGroup } from './slashSuggested'
 import { zoomOf } from '@lcl/engine'
 import { useCapsuleSlide } from '../../../components/capsuleTabs'
@@ -1657,13 +1659,15 @@ export function MilkdownInner({
     })
     return focused
   }
-  /** A deferred wiki pick belongs to this editor, document and caret even if another trigger has identical text. */
-  const captureCaret = (to: number): (() => boolean) => {
+  /** A deferred pick belongs to this editor, document and caret. The plus picker holds focus in its own input. */
+  const captureCaret = (to: number, pickerInput = false): (() => boolean) => {
+    const input = pickerInput ? document.activeElement : null
     let current = () => false
     getInstance()?.action((ctx) => {
       const view = ctx.get(editorViewCtx)
       const { doc, selection } = view.state
-      current = () => !view.isDestroyed && !view.composing && view.hasFocus() && selection.head === to
+      current = () => !view.isDestroyed && !view.composing && selection.head === to
+        && (input ? document.activeElement === input : view.hasFocus())
         && view.state.doc === doc && view.state.selection.eq(selection)
     })
     return current
@@ -2011,7 +2015,7 @@ export function MilkdownInner({
       )}
       {(picker || slash) && onSlashPick && !wiki && !mention && !readOnly && (() => {
         const active = picker || slash!
-        return <SlashMenu query={picker ? pickerQuery : active.query} onQuery={picker ? setPickerQuery : undefined}
+        return <SlashMenu captureCaret={() => captureCaret(active.to, !!picker)} query={picker ? pickerQuery : active.query} onQuery={picker ? setPickerQuery : undefined}
           left={active.left} top={active.top} anchorTop={active.anchorTop}
           hideKeys={unified ? UNIFIED_HIDDEN_SLASH : undefined} ctx={active.ctx} unified={unified}
           editorFocused={editorFocused} editorDom={editorDom}
@@ -2815,7 +2819,8 @@ export const SLASH_ITEMS: SlashSeed[] = [
   { key: 'section', labelKey: 'mdblock.slash.section', hint: '', icon: <LayoutPanelTop size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.advanced', scaffold: SECTION_SENTINEL, kw: 'section 版块 bankuai bk 区块 区域 分区 卡片组 cards banner hero', unifiedOnly: true },
   { key: 'page', labelKey: 'mdblock.slash.page', hint: '.fd', icon: <NewPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: PAGE_SENTINEL, kw: 'page 页面 子页面 subpage child yemian xinjian 新建页面 notion' },
   { key: 'database', labelKey: 'mdblock.slash.database', hint: '.db', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: DATABASE_SENTINEL, kw: 'database db 多维表 duoweibiao 数据库 shujuku 表格 base notion' },
-  { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 whiteboard 草图 sketch 流程图' },
+  // 「并排」也能匹配 bb，显式把这个缩写留给「白板」。
+  { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 bb whiteboard 草图 sketch 流程图' },
   { key: 'linkdb', labelKey: 'mdblock.slash.linkdb', hint: '![[.db]]', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: LINKDB_SENTINEL, kw: 'link database db 链接多维表 链接数据库 引用数据库 嵌入数据库 已有 lianjie duoweibiao shujuku' },
   { key: 'noteview', labelKey: 'mdblock.slash.noteview', hint: 'Bases', icon: <DatabaseListViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: NOTEVIEW_SENTINEL, kw: 'noteview bases 笔记视图 bijishitu 行即笔记 folder page 多维表 notion' },
   { key: 'template', labelKey: 'mdblock.slash.template', hint: 'templates/', icon: <TemplateIcon />, groupKey: 'mdblock.group.advanced', scaffold: TEMPLATE_SENTINEL, kw: 'template 模板 muban 套用' },
@@ -2900,16 +2905,6 @@ export function getFocusedBlockApply(): ((it: SlashItem) => void) | null {
  *  条目点得到,applySlash 却永远是 null(2026-08-20 查出,与「移动端没有底栏」同一批)。 */
 export function setFocusedBlockApply(fn: ((it: SlashItem) => void) | null): void {
   focusedApply = fn
-}
-
-/** slash 项匹配分 = label 与各关键词(空格切分)的最佳 fuzzy 分;全不匹配返回 null(过滤掉)。 */
-function slashScore(q: string, it: SlashItem): number | null {
-  let best: number | null = null
-  for (const cand of [it.label, ...it.kw.split(/\s+/)]) {
-    const s = fuzzyScore(q, cand)
-    if (s !== null) best = best === null ? s : Math.max(best, s)
-  }
-  return best
 }
 
 // query / left / top 由 slashSuggestPlugin 从文档实时喂入(query 驻留正文,不再由本组件吸键累积)。
@@ -3055,9 +3050,10 @@ function PasteAsMenu({ left, top, anchorTop, url, onPick, onClose }: {
   )
 }
 
-function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unified, editorFocused, editorDom, onPick, onClose }: {
+function SlashMenu({ captureCaret, query, onQuery, left, top, anchorTop, hideKeys, ctx, unified, editorFocused, editorDom, onPick, onClose }: {
   query: string; left: number; top: number; anchorTop?: number
   onQuery?: (query: string) => void
+  captureCaret: () => () => boolean
   /** 本宿主暂不支持的项(见 UNIFIED_HIDDEN_SLASH):点了没反应比少一条更糟,直接不露。 */
   hideKeys?: ReadonlySet<string>
   /** 触发点的编辑上下文:这里做不成的项不列(B-18,menuContext.slashItemApplies 单源)。 */
@@ -3069,8 +3065,9 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   editorDom?: () => HTMLElement | null
   onPick: (it: SlashItem) => void; onClose: () => void
 }) {
-  const { t } = useI18n()
-  const [active, setActive] = useState(0)
+  const { t, locale } = useI18n()
+  const { lookup, pending } = useNameDictionary(locale === 'zh')
+  const [activeKey, setActiveKey] = useState<string | null>(null)
   const [categoryChoice, setCategoryChoice] = useState<{ query: string; category: SlashCategory } | null>(null)
   const menuId = `amx-slash-${useId().replace(/[^\w-]/g, '')}`
   const editorDomRef = useRef(editorDom)
@@ -3093,15 +3090,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   // 浏览(没打字)时「常用」一组排最前(A2,slashSuggested.ts);打字搜索照旧只看 allItems 的匹配分。
   // 只供搜索的项(A1 的 /红色 等整块颜色)浏览时不占菜单,也不进「常用」。
   const browseItems = useMemo(() => withSuggestedGroup(allItems.filter((it) => !it.searchOnly), t('mdblock.group.suggested'), true), [allItems, t])
-  // 有输入 → 按匹配度排序(label 与各关键词取最佳 fuzzy 分,降序);无输入 → 保持分组固定顺序。
-  // 修掉「text 恒第一」:此前只 includes 过滤不排序,SLASH_ITEMS 首项 text 永远最靠前。
-  const matches = q
-    ? allItems
-        .map((it) => ({ it, s: slashScore(q, it) }))
-        .filter((x): x is { it: SlashItem; s: number } => x.s !== null)
-        .sort((a, b) => b.s - a.s)
-        .map((x) => x.it)
-    : browseItems
+  const matches = q ? rankSlashItems(allItems, q, lookup) : browseItems
   const category = categoryChoice?.query === q ? categoryChoice.category : defaultSlashCategory(matches, q)
   const categoryItems = matches.filter((it) => slashCategory(it) === category)
   // Browsing groups share one visual/keyboard order, including late-added built-in and plugin items.
@@ -3109,12 +3098,12 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   const items = q ? categoryItems : groupNames.flatMap((name) => categoryItems.filter((it) => it.group === name))
   const chooseCategory = (next: SlashCategory): void => {
     setCategoryChoice({ query: q, category: next })
-    setActive(0)
+    setActiveKey(null)
   }
   const tabsRef = useCapsuleSlide<HTMLDivElement>(category) // 切类别时选中底色滑过去,不是一格亮一格灭
 
-  useEffect(() => {
-    setActive(0)
+  useLayoutEffect(() => {
+    setActiveKey(null)
     setCategoryChoice(null)
   }, [query])
 
@@ -3148,9 +3137,22 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
     if (height > (minHeight ?? 0)) setHeightFloor({ query: q, height })
   })
 
+  const activeIdx = items.length ? Math.max(0, items.findIndex((it) => it.key === activeKey)) : -1
+  const setActive = (index: number): void => {
+    setActiveKey(items[index].key)
+    if (pending) setCategoryChoice({ query: q, category })
+  }
+  // Only a default fuzzy match can be overtaken when pinyin results arrive.
+  const first = items[0]
+  const waitForNames = pending && activeKey === null && /[a-zü]/.test(q) && !!first
+    && ![first.label, ...first.kw.split(/\s+/)].some((text) => text.toLowerCase().startsWith(q))
+  const confirmDefault = useNameConfirmation(
+    JSON.stringify([locale, query, categoryChoice?.category, activeKey]), waitForNames,
+    () => { if (first) onPick(first) }, captureCaret,
+  )
+
   // 读屏(P-10):焦点留在编辑器,高亮项靠编辑器根的 aria-activedescendant 指过去(菜单是 role=menu / menuitem,
   // menuitem 不支持 aria-selected,「当前项」就用 activedescendant 表达);关菜单时摘掉,别让读屏指向已卸载的节点。
-  const activeIdx = items.length ? Math.min(active, items.length - 1) : -1
   useEffect(() => {
     const dom = editorDomRef.current?.()
     if (!dom) return
@@ -3163,7 +3165,8 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
     }
   }, [menuId, activeIdx])
 
-  useEffect(() => {
+  // Keep Enter and Tab in sync with the rows committed for the latest query.
+  useLayoutEffect(() => {
     const stop = (e: KeyboardEvent): void => {
       e.preventDefault()
       e.stopPropagation()
@@ -3187,8 +3190,11 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
         }
       } else if (e.key === 'Enter' || e.key === 'Tab') {
         const it = items[activeIdx]
-        if (it) { stop(e); onPick(it) }
-        else onClose() // 无匹配:不拦截,让 Enter/Tab 正常落进编辑器(换行/缩进)
+        if (it) {
+          stop(e)
+          if (activeKey === null) confirmDefault(undefined)
+          else onPick(it)
+        } else onClose() // 无匹配:不拦截,让 Enter/Tab 正常落进编辑器(换行/缩进)
       }
       // 其余(字母/空格/退格/Home…)一律放行 → 落进编辑器,slashSuggestPlugin 重算 query。
       // 空格/换行让 query 含空白 → 插件 report(null) → 菜单自动关、'/…' 留成字面文本(AFFiNE 式);
@@ -3197,7 +3203,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [items, active, category, q, onPick, onClose, editorFocused, onQuery])
+  })
 
   const renderItem = (it: SlashItem, i: number) => (
     <button
@@ -3262,7 +3268,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
             </button>
           ))}
         </div>
-        <div className="slash-list" id={`${menuId}-panel`} role="tabpanel" data-category={category} aria-labelledby={`${menuId}-tab-${category}`}>
+        <div className="slash-list" data-query={q} id={`${menuId}-panel`} role="tabpanel" data-category={category} aria-labelledby={`${menuId}-tab-${category}`}>
         {items.length === 0 && <div className="slash-empty">{t(q ? 'mdblock.menu.noMatch' : 'mdblock.category.empty')}</div>}
         <div className="slash-scroll" id={`${menuId}-commands`} role="menu" aria-labelledby={`${menuId}-tab-${category}`} onScroll={() => setPreview(null)}>
           {q || grouped.length <= 1

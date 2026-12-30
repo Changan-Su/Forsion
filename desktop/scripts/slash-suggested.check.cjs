@@ -87,6 +87,61 @@ async function main() {
     ok('点常用里的「表格」插入表格,菜单和卡片都关了', hasTable && await p.locator('.slash-menu').count() === 0 && await p.locator('.slash-preview').count() === 0)
     await p.close()
 
+    // Hold the first dictionary request so Enter lands while only English fuzzy matches are visible.
+    {
+      const page = await open(browser)
+      let release
+      const gate = new Promise((resolve) => { release = resolve })
+      await page.route(/pinyinlite.*index_full/, async (route) => { await gate; await route.continue() })
+      await openSlash(page)
+      await page.keyboard.type('txt')
+      await page.locator('.slash-list[data-query="txt"] .slash-item[data-key="text"][data-active]').waitFor()
+      ok('Cold start keeps /txt available', await page.locator('.slash-item[data-active]').count() === 1)
+      await page.keyboard.press('Enter')
+      release()
+      await page.locator('.slash-menu').waitFor({ state: 'detached' })
+      const doc = await page.evaluate(() => window.__upage.probe.view().state.doc.textContent)
+      ok('Enter consumes /txt after dictionary loading', !doc.includes('/txt') && doc.includes('OMEGA'), doc)
+      await page.close()
+    }
+
+    // The plugin competes with Excalidraw through the keyword "excel" on another tab.
+    {
+      const page = await open(browser)
+      await page.evaluate(() => {
+        window.amadeus.listFolders ??= async () => []
+        window.amadeus.saveAttachment = async (_path, base) => ({ base })
+        return window.__ep.loadPlugin(`
+          ctx.registerSlashItem({ id: 'sheets', label: 'Better Sheets', keywords: 'xlsx excel 表格 工作簿 better sheets',
+            run: () => 'SHEETS_SELECTED' })
+          ctx.registerSlashItem({ id: 'report', label: '项目周报', scaffold: 'REPORT' })
+        `, { id: 'slash-search' })
+      })
+      await openSlash(page)
+      const checkSelection = async (query, key) => {
+        const list = page.locator(`.slash-list[data-query="${query}"]`)
+        await list.waitFor()
+        const selected = await list.locator('.slash-item[data-active]').getAttribute('data-key')
+        ok(`/${query} selects ${key}`, selected === key, selected)
+      }
+      for (const [query, key] of [['excel', 'sheets'], ['xmzb', 'report'], ['wuxuliebiao', 'ul'], ['bt', 'h1'], ['baiban', 'drawing'], ['bb', 'drawing'], ['hb', 'drawing']]) {
+        await page.keyboard.type(query)
+        await checkSelection(query, key)
+        for (const _ of query) await page.keyboard.press('Backspace')
+      }
+      await page.keyboard.type('e')
+      for (const query of ['ex', 'exc', 'exca', 'excal']) {
+        await page.keyboard.type(query.at(-1))
+        await checkSelection(query, 'drawing')
+      }
+      await page.screenshot({ path: path.join(out, 'search-excal.png') })
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => window.__upage.probe.view().state.doc.textContent.includes('.excalidraw]]'))
+      const doc = await page.evaluate(() => window.__upage.probe.view().state.doc.textContent)
+      ok('Enter inserts the drawing embed and consumes the query', doc.includes('![[') && !doc.includes('/excal') && !doc.includes('SHEETS_SELECTED'), doc)
+      await page.close()
+    }
+
     // ── 英文界面 ──
     {
       const e = await open(browser, { locale: 'en-US' })

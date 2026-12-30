@@ -179,6 +179,7 @@ const suites = {
     'frontend/src/amadeus/store/noteViewStore.test.ts',
     'frontend/src/amadeus/store/mdMarkStore.test.ts',
     'frontend/src/amadeus/blocks/markdown/marks.test.ts',
+    'frontend/src/amadeus/blocks/markdown/slashSearch.test.ts',
     'frontend/src/amadeus/blocks/markdown/wikilinkMarks.test.ts',
     'frontend/src/amadeus/blocks/markdown/WikiSuggest.appRefs.test.ts', 'frontend/src/amadeus/blocks/markdown/wikiRank.test.ts',
     'frontend/src/amadeus/lib/pageTree.test.ts', 'shared/amadeus/notebook.test.ts', 'shared/amadeus/links.property.test.ts',
