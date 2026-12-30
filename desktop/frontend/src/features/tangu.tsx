@@ -1,6 +1,6 @@
 import { AGENT_PEEK_VIEW } from '../views/agentProfileNav'
 import { Archive, MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
-import { activeMainPanel, addCommand, registerView, setActiveSpace, useWorkspace } from '@lcl/engine'
+import { activeMainPanel, addCommand, registerView, setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { openSession } from '../sessionNav'
 import { activeChatModelId, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
@@ -48,10 +48,8 @@ import { SummaryView } from '../views/chat2/SummaryView'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { startQuotaReminders } from '../views/chat2/quotaReminderScheduler'
 import { windowKind } from '../windowKind'
-/** 对话的右栏组 = Tangu Space 的右栏缺省(spaces.tsx 的 TANGU_SIDE_VIEWS):概览 / 详情 / 文件 / 大纲。
- *  概览(2026-12-18)排首位:老存档的组键是后三项,rightRules.groupChanged 把「组首多一项」当同组,升级不抢前台、收着只改暂存。
- *  组满 4 项:外部引擎补的那页顶掉大纲(大纲让位,命令面板仍能打开)。私聊的组不带概览这条不做(同一组)。 */
-const CHAT_RIGHT = [{ type: SUMMARY_VIEW, params: {} }, { type: 'tangu-details', params: {} }, { type: 'workspace', params: { mode: 'files' } }, { type: 'outline', params: {} }]
+
+const CHAT_RIGHT_IN_OTHER_SPACES = [{ type: SUMMARY_VIEW, params: {} }, { type: 'tangu-details', params: {} }, { type: 'workspace', params: { mode: 'files' } }, { type: 'outline', params: {} }]
 
 const app = () => useApp.getState()
 const ws = () => useWorkspace.getState()
@@ -254,10 +252,12 @@ export function registerTanguViews(): void {
   setTanguChatOutline(TocView) // 「大纲」视图在主区是对话时画会话目录
   setTanguChatViews({ Chat: ChatView, Preview: ChatPreview, OperationPreview: PreviewBody, WorksPicking }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
   // chat 可关闭(浏览器式):关掉主区最后一个 view → 显示「新建标签页」启动器(见 workspaceStore.closeLeaf)。
-  // workspaceSource: 'orbits' = 自动档翻转的**声明位**(方案 §3.7-7):主区是 chat 时左栏自动落新版会话侧栏,
-  // 不动 workspaceMode.ts 的硬规则;右栏恒 files 不受它管。
-  // 右栏主视图规则(lcl rightRules.ts):对话做主区前台时右栏 = Tangu 详情 / 文件 / 大纲(大纲对对话是会话目录),不分 Space。
-  registerView({ type: 'chat', kind: 'entity', rightCompanions: CHAT_RIGHT, rightExtras: chatRailExtras, idParam: 'sessionId', openInMain: openReplyCardSessionInMain, displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy })
+  registerView({
+    type: 'chat', kind: 'entity',
+    // Tangu 对话跟随 Space 默认右栏。其他 Space 打开主区对话时仍用独立的对话组。
+    get rightCompanions() { return useSpaceStore.getState().activeSpaceId === 'tangu' ? undefined : CHAT_RIGHT_IN_OTHER_SPACES },
+    rightExtras: chatRailExtras, idParam: 'sessionId', openInMain: openReplyCardSessionInMain, displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy,
+  })
   watchChatRail()
   // 侧栏对话只是 ChatView 的另一个停靠身份:绕开 `chat` singleton 与主区实例冲突,但仍跟随同一
   // activeId / messagesBySession / runningBySession,不创建所谓「Side Chat」会话或第二套 runtime。

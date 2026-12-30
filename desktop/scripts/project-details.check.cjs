@@ -4,6 +4,7 @@
  *  本机默认项)、项目图标(emoji 选择器 / 导入图片 / 移除,头部与侧栏组头同步)、Git 页(分支 / 上游 / 改动 / 提交 / 远端 + 动作行;拉取的四种结局;没有远端时发布到 Forsion Git)、中英 × 亮暗不横向溢出 + 截图(观感自查,DESIGN §8)。
  *  引擎那半(project-context 的读写与安全边界)由 tangu-agent 的 projectContext.test.ts 覆盖;这里的假引擎只回放形状、记录请求。
  *  先 npm run build,再 npm run check:projectdetails(隔离 user data,不碰 ~/.forsion-dev)。 */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -142,11 +143,10 @@ async function run(app, win, stub, seen, home, ctx) {
   })
   await openSession(win, 'Demo main', 'pd-main')
   const details = win.locator('[data-tangu-details]')
+  // 预先打开文件，后续检查后台文件树能否跟随项目移除。
+  await openTanguPanel(win, 'workspace')
   const showDetails = async () => {
-    // 新档案的右栏先显示概览。切到详情时，概览和详情可能都已挂载。
-    const toggle = win.locator('.dv-edge-right')
-    if (!(await toggle.evaluate(el => el.classList.contains('is-on')))) await toggle.click()
-    if (!(await details.isVisible())) await win.locator('.dv-tab [data-view-type="tangu-details"]').click()
+    await openTanguPanel(win, 'tangu-details')
     await details.waitFor()
   }
   await showDetails()

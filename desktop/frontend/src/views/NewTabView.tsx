@@ -153,7 +153,7 @@ export function NewTabView({ leaf }: ViewProps) {
     ...free.map((type) => viewItem({ type, params: {} }, type)),
   ]
 
-  // 当前 Space 的侧栏面板 = 它的 sidebarDefaults(名称查注册表)。单击开在其所属侧;
+  // 侧栏入口包括默认面板和可选面板。单击开在其所属侧。
   // 收起态先 toggleSidebar 展开(还原 stash 全部视图——直接 openView 会覆盖成单视图),再 openView 激活/补开。
   // 「工作区」视图的档位由 Space 写死在条目上(spaces.tsx),同一个 Space 里可以有两张 → 按档位叫名字,不然两张都叫「工作区」。
   const space = getActiveSpace()
@@ -165,8 +165,12 @@ export function NewTabView({ leaf }: ViewProps) {
     const def = getView(p.type)
     return def ? label(def.displayName) : undefined
   }
+  const panels = (loc: 'left' | 'right'): PersistedPanel[] => {
+    const defaults = space?.sidebarDefaults[loc] ?? []
+    return loc === 'right' ? [...defaults, ...(space?.sidebarDefaults.optionalRight ?? [])] : defaults
+  }
   const sideItems: Item[] = (['left', 'right'] as const).flatMap((loc) =>
-    (space?.sidebarDefaults[loc] ?? []).map((p): Item => ({
+    panels(loc).map((p): Item => ({
       key: `${loc}:${p.type}:${String(p.params?.mode ?? '')}`,
       icon: loc === 'left' ? <PanelLeft size={14} /> : <PanelRight size={14} />,
       label: panelName(p) ?? p.type,

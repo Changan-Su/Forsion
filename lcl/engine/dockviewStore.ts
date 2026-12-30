@@ -24,7 +24,7 @@ import { computeSideWidth, computeBottomHeight, computeTransientSideWidth } from
 import { shouldRecordSideWidth } from './sideCapture'
 import { locOf, type DropTarget } from './dropModel'
 import { isLastPinned, isPinned, missingPinned, type PanelRef, type PinnedViews } from './pinnedViews'
-import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
+import { arrangeRight, baseKeyOf, retireRightDefaults, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
 import { IS_MAIN_WINDOW, IS_MINI_PANEL, IS_VIEW_WINDOW, WINDOW_SPACE_ID } from './uiMode'
 import { mainOpensBeside, noteBesideTarget } from './openBeside'
 import { useNav } from './navStore'
@@ -824,7 +824,7 @@ interface WorkspaceState {
   stashActive: Record<DockSide, string | null>
   /** 各区默认内容。bottom 恒 [] ——「通用停靠区,默认空」,展开无内容即空占位;
    *  真有 Space 要给底部预置视图时再给 SpaceDefinition 加 bottom 字段(现在加 = 零消费者的投机抽象)。 */
-  sidebarDefaults: Record<DockSide, Stashed[]>
+  sidebarDefaults: Record<DockSide, Stashed[]> & Pick<SidebarDefaults, 'optionalRight'>
   /** 默认布局构建器(WorkspaceHost 从 buildDefault prop 注入,供 resetLayout 复用)。 */
   defaultBuilder: (() => void) | null
   /** 可自由拖宽 + 持久化的侧栏。**2026-08-14 起默认两侧全开**(用户要求「拖过就常驻」);
@@ -962,7 +962,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   setDefaultBuilder: (fn) => set({ defaultBuilder: fn }),
   // bottom 显式兜底成 []:不能写 `{ bottom: [], ...defaults }` —— 若调用方带了 `bottom: undefined`
   // 这个**存在但为 undefined** 的键,展开时 `sidebarDefaults[side].filter` 会当场炸。
-  setSidebarDefaults: (defaults) => set({ sidebarDefaults: { left: defaults.left, right: defaults.right, bottom: defaults.bottom ?? [] } }),
+  setSidebarDefaults: (defaults) => set({ sidebarDefaults: { ...defaults, bottom: defaults.bottom ?? [] } }),
   setSideProfile: (key, free, scale, bottomSpan) => {
     let widths: Record<DockSide, number | null> = { left: null, right: null, bottom: null }
     try {
@@ -1069,34 +1069,60 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 只有基本组变了才算换组(新组第一项顶到前台);只是补项变了(换到 / 换走跑在引擎上的对话)只开 / 关那一项,前台不动。
     // 还原布局后的第一次对账、旧组只是少了组首那一项(升级加了新标签)= 迁移:不算换组,只开那一项(用户关掉的不补回来)
     const head = firstAfterRestore ? upgradeHead(rightKey, g.base) : null
-    const changed = !head && groupChanged(rightKey, g.base)
-    const planFor = (a: Parameters<typeof planRight>[0]) => (head ? upgradePlan(planRight(a), head) : planRight(a))
+    const optional = get().sidebarDefaults.optionalRight ?? []
+    const prior = firstAfterRestore && rightKey !== null && optional.length && g.base === defaults.map(p => p.type).join('|')
+      ? baseKeyOf(rightKey) : null
+    const tail = optional.map(p => p.type).join('|')
+    const previous = prior === [g.base, tail].join('|')
+    const beforeHead = prior === tail
+    const changed = !previous && !beforeHead && !head && groupChanged(rightKey, g.base)
+    const planFor = (a: Parameters<typeof planRight>[0]) => {
+      if (previous || beforeHead) return retireRightDefaults(a, optional, beforeHead)
+      const plan = planRight(a)
+      return head ? upgradePlan(plan, head) : plan
+    }
     rightKey = g.key
     const pinned = get().pinned.right ?? []
     // 单例开在了别的区(用户把侧栏对话拖进主区):不在右栏再开一份。非单例(工作区:左栏会话、右栏文件)两边各一份是常态,不算。
     const elsewhere = new Set(api.panels.filter((p) => locOfPanel(p) !== 'right').map(panelType).filter((t) => getView(t)?.singleton))
     const live = panelsAt(api, 'right').filter((p) => !['sidebar-empty', '__extend'].includes(panelType(p)))
     const frontOf = (p: IDockviewPanel): boolean => (p as { group?: { activePanel?: { id?: string } } }).group?.activePanel?.id === p.id
+    // 收起时 Dockview 会保留面板和活动标签。自定义组里的可选项要同时解除暂存和实窗上的规则标记，
+    // 否则切换主视图或外部引擎时会丢掉用户设置。
+    const wasOptional = (type: string) => (previous || beforeHead) && optional.some(p => p.type === type)
+    const restored = previous || beforeHead ? api.panels.filter(p => locOfPanel(p) === 'right') : []
+    const keepManual = (types: Set<string>) => {
+      for (const p of restored) {
+        if (types.has(panelType(p)) && p.params?.[RULE_PARAM] === RULE_TAG) p.api.updateParameters({ ...p.params, [RULE_PARAM]: undefined })
+      }
+    }
     if (!get().rightVisible) {
       // 收着:只改暂存与「展开后的前台」,不替用户把右栏弹出来。暂存空 = 展开时回落缺省,按缺省对账。
       // ⚠️ 按 rightVisible 判,不按「还剩没剩视图」:展开着、只剩「侧栏是空的」占位时也要开新组(10-20 台架负对照抓到)。
       const { stash, stashActive } = get()
       // 暂存里没注册的(插件停用着)照样留:规则不认它就不关它,丢了参数就回不来了(Codex 10-20)。开出来时宿主会再滤。
       const list = stash.right.length ? stash.right : defaults.filter((v) => !!getView(v.type))
-      const refs: RightRef[] = list.map((v, i) => ({ id: String(i), type: v.type, tagged: v.params?.[RULE_PARAM] === RULE_TAG, active: v.type === stashActive.right }))
+      const parked = restored.find(frontOf)
+      const selected = parked ? panelType(parked) : stashActive.right
+      const refs: RightRef[] = list.map((v, i) => ({ id: String(i), type: v.type, params: v.params, tagged: v.params?.[RULE_PARAM] === RULE_TAG, active: v.type === selected }))
       const plan = planFor({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
       const kept = list.filter((_, i) => !plan.close.includes(String(i)))
+      const manual = new Set(kept.filter(v => wasOptional(v.type)).map(v => v.type))
+      if (manual.size) keepManual(manual)
       const added = new Map(plan.open.map((o) => [o.type, { type: o.type, params: { ...o.params, [RULE_PARAM]: RULE_TAG } }]))
       const next = arrangeRight(g.group, kept, (t) => added.get(t))
-      const front = plan.activate ?? (next.some((v) => v.type === stashActive.right) ? stashActive.right : null)
-      if (next.map((v) => v.type).join('|') === list.map((v) => v.type).join('|') && front === stashActive.right) { scheduleWorkspaceSave(); return } // 组记账要落盘
-      set({ stash: { ...stash, right: next }, stashActive: { ...stashActive, right: front } })
+      const front = plan.activate ?? (next.some((v) => v.type === selected) ? selected : null)
+      if (!manual.size && next.map((v) => v.type).join('|') === list.map((v) => v.type).join('|') && front === stashActive.right) { scheduleWorkspaceSave(); return } // 组记账要落盘
+      const saved = manual.size ? next.map(v => manual.has(v.type) && v.params?.[RULE_PARAM] === RULE_TAG
+        ? { ...v, params: { ...v.params, [RULE_PARAM]: undefined } } : v) : next
+      set({ stash: { ...stash, right: saved }, stashActive: { ...stashActive, right: front } })
       get().refreshTabs()
       scheduleWorkspaceSave()
       return
     }
-    const refs: RightRef[] = live.map((p) => ({ id: p.id, type: panelType(p), tagged: ((p.params ?? {}) as PanelMeta).__by === RULE_TAG, active: frontOf(p) }))
+    const refs: RightRef[] = live.map((p) => ({ id: p.id, type: panelType(p), params: p.params, tagged: ((p.params ?? {}) as PanelMeta).__by === RULE_TAG, active: frontOf(p) }))
     const plan = planFor({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
+    if (restored.length) keepManual(new Set(refs.filter(r => wasOptional(r.type) && !plan.close.includes(r.id)).map(r => r.type)))
     if (!plan.open.length && !plan.close.length && !plan.activate) { scheduleWorkspaceSave(); return } // 组记账要落盘
     const giveBack = api.activePanel
     // 先开后关:关到一个不剩会先补占位、删组,网格收支会把主区整列重挂(见 preserveAcrossRestructure)。
@@ -1416,7 +1442,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     set({
       stash: { left: swap('left', beside('left')), right: swap('right', beside('right')), bottom: swap('bottom', stash.bottom) },
       stashActive: Object.fromEntries((['left', 'right', 'bottom'] as const).map((side) => [side, stashActive[side] === from ? to : stashActive[side]])) as WorkspaceState['stashActive'],
-      sidebarDefaults: { left: swap('left', sidebarDefaults.left), right: swap('right', sidebarDefaults.right), bottom: swap('bottom', sidebarDefaults.bottom) },
+      sidebarDefaults: { ...sidebarDefaults, left: swap('left', sidebarDefaults.left), right: swap('right', sidebarDefaults.right), bottom: swap('bottom', sidebarDefaults.bottom) },
     })
     if (stashed) { get().refreshTabs(); scheduleWorkspaceSave() } // 活的那些 navigateLeaf 已各自刷过、存过
     return n + stashed

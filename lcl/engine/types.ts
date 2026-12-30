@@ -20,6 +20,8 @@ export type DockSide = 'left' | 'right' | 'bottom'
 export interface SidebarDefaults {
   left: PersistedPanel[]
   right: PersistedPanel[]
+  /** 从桌面默认组末尾移到启动器的面板。仅还原完整旧组时按原默认项识别。 */
+  optionalRight?: PersistedPanel[]
   bottom?: PersistedPanel[]
 }
 
