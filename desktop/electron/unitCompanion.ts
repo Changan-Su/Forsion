@@ -5,11 +5,14 @@
  *   · 系统通知都由个人那份发。几份进程是同一个应用,组织那份自己发的话,点一下系统会交给哪个进程说不准;
  *   · 点了哪边的通知,就把窗口交给哪边(原地切换),不会冒出第二个窗口;
  *   · 组织那份:通道通着,关窗只是收起;个人退出它跟着退;个人崩了,收着的退、正看着的和正在接手的留下。
+ *   · 组织那份露着的时候自己重启:先告诉个人,自己按原来的位置回来。个人这段时间不露面、也不另拉一份,最多等 RESTART_MS;
+ *     到点还没有窗口,个人就露面。组织那时才回来也照样露面:可以两个窗口都在,不能一个都没有。
  */
 import { createOrgBackground, type OrgBackgroundDeps } from './orgBackground'
-import { createUnitLinkClient, createUnitLinkHost } from './unitLink'
-import type { UnitUnread } from '../shared/localUnits'
-import type { UnitLook } from '../shared/unitSwitch'
+import { createUnitLinkClient, createUnitLinkHost, type UnitPeer } from './unitLink'
+import { localUnitRelaunchArgs } from './localUnits'
+import { LOCAL_UNIT_BACKGROUND_ARG, type UnitUnread } from '../shared/localUnits'
+import type { UnitLook, UnitWindowPlace } from '../shared/unitSwitch'
 import type { UnitSwitch } from './unitSwitch'
 
 export interface AppNotice { title: string; body: string; /** 一直留着,不自己消失。 */ sticky?: boolean; onClick?: () => void }
@@ -33,6 +36,8 @@ export interface UnitCompanion {
   orgsChanged(minGapMs?: number): Promise<void>
   /** 窗口收起以后这一份还留着、有人管(组织那份连着个人时)。 */
   staysInBackground(): boolean
+  /** 应用要自己重启:回新进程该用的参数,null = 照原来的。只有真的走到 quitting 才会告诉个人。 */
+  relaunching(argv: readonly string[]): string[] | null
   /** 应用真的要退出了。 */
   quitting(): void
 }
@@ -56,6 +61,7 @@ export function createOwnerCompanion(d: Common & {
   background: Omit<OrgBackgroundDeps, 'retire' | 'log'>
   /** 问一次组织列表并补建(orgUnits.ts 的 check)。 */
   checkOrgs(minGapMs?: number): Promise<void>
+  restartMs?: number
 }): UnitCompanion & {
   /** 登录、组织列表或名册变了。retry = 之前没起来的也再试。 */
   sync(retry?: boolean): void
@@ -78,6 +84,20 @@ export function createOwnerCompanion(d: Common & {
   }
   let stopping = false
   let timer: ReturnType<typeof setTimeout> | null = null
+  /** 露着的时候重启、还没回来的那个组织。old = 它断开前的那条连接;show = 到点没有窗口要不要自己露面。 */
+  let restart: { unit: string; old: UnitPeer | undefined; show: boolean; timer: ReturnType<typeof setTimeout> } | null = null
+  const restartOver = (): void => {
+    if (!restart) return
+    clearTimeout(restart.timer)
+    const { show } = restart
+    restart = null
+    if (show && !d.mainVisible()) {
+      const front = [...link.peers().values()].find((p) => p.visible)
+      if (front?.pid) d.unitSwitch.follow(front.pid)
+      else if (!front) d.showMain()
+    }
+    settle()
+  }
   /** 把 to 叫到前面:现在谁露着就由谁交出窗口;谁都没露着(收在托盘里)就自己出来。 */
   const bringForward = (to: string): void => {
     const target = link.peers().get(to)
@@ -94,16 +114,28 @@ export function createOwnerCompanion(d: Common & {
     timer = setTimeout(() => {
       timer = null
       for (const id of link.peers().keys()) background.connected(id)
-      if (d.unitSwitch.away() && !d.mainVisible() && ![...link.peers().values()].some((p) => p.visible)) d.showMain() // 看着的那份没了
+      if (!restart && d.unitSwitch.away() && !d.mainVisible() && ![...link.peers().values()].some((p) => p.visible)) d.showMain() // 看着的那份没了
       background.sync()
     }, 1_500)
     timer.unref?.()
   }
   const link = createUnitLinkHost({
     registryFile: d.registryFile, address: d.address, log: d.log,
-    onChange: () => { d.background.onChange(); tellLook(); settle() },
+    onChange: () => {
+      d.background.onChange(); tellLook(); settle()
+      const p = restart && link.peers().get(restart.unit)
+      if (p?.visible && p !== restart?.old) restartOver() // 连上还不算回来:锁着、卡在加载的一直没有窗口
+    },
     onMessage: (unitId, m) => {
       if (m.t === 'orgs') { void d.checkOrgs(); return }
+      if (m.t === 'restarting') {
+        if (stopping) return
+        if (restart) clearTimeout(restart.timer)
+        const show = !d.mainVisible()
+        if (show) d.unitSwitch.unwatch()
+        restart = { unit: unitId, old: link.peers().get(unitId), show, timer: setTimeout(restartOver, d.restartMs ?? RESTART_MS) }
+        return
+      }
       const key = `${unitId}:${m.id}`
       if (m.t === 'dismiss') { notices.get(key)?.close(); notices.delete(key); return }
       const peer = link.peers().get(unitId)
@@ -124,6 +156,7 @@ export function createOwnerCompanion(d: Common & {
   })
   const background = createOrgBackground({
     ...d.background, log: d.log,
+    stopped: (id) => restart?.unit !== id && d.background.stopped(id),
     retire: (id, locked) => {
       if (locked) link.send(id, { t: 'recheck' })
       else if (link.peers().get(id)?.visible === false) link.send(id, { t: 'quit' })
@@ -132,7 +165,7 @@ export function createOwnerCompanion(d: Common & {
   return {
     start() { void link.listen().then((ok) => { if (ok) background.sync() }) }, // 通道没起来就不在后台拉:起来了也没人叫它退
     notify: (n) => d.post({ ...n, onClick: () => { bringForward('default'); n.onClick?.() } }),
-    windowChanged() {},
+    windowChanged() { if (restart && d.mainVisible()) restart.show = false }, // 用户自己叫出来了:不再等
     closing: () => false,
     setLook(next) {
       const sig = JSON.stringify(next)
@@ -146,7 +179,8 @@ export function createOwnerCompanion(d: Common & {
     setUnread() {},
     orgsChanged: (gap) => d.checkOrgs(gap),
     staysInBackground: () => false,
-    quitting() { stopping = true; if (timer) clearTimeout(timer); background.stop(); link.quitAll() },
+    relaunching: () => null,
+    quitting() { stopping = true; if (timer) clearTimeout(timer); if (restart) clearTimeout(restart.timer); background.stop(); link.quitAll() },
     sync(retry) { if (stopping) return; if (retry) background.retry(); else background.sync() },
     async makeWayForUpdate(askIdle) {
       background.pause(UPDATE_PAUSE_MS)
@@ -164,12 +198,16 @@ export function createOwnerCompanion(d: Common & {
 const UPDATE_PAUSE_MS = 120_000
 /** 收着窗口起来、却一直没连上个人那份:没人管它,退出。 */
 const ORPHAN_MS = 5_000
+/** 组织重启,没有窗口最多这么久。 */
+const RESTART_MS = 10_000
 
 export function createUnitSideCompanion(d: Common & {
   unitId: string
   unitSwitch: UnitSwitch
   background: boolean
   hideMain(): void
+  /** 主窗现在在哪;没有主窗 = null。 */
+  place(): UnitWindowPlace | null
   /** 应用切到有 / 没有 Dock 图标(macOS)。 */
   dock(shown: boolean): void
   applyLook(look: UnitLook): void
@@ -186,6 +224,8 @@ export function createUnitSideCompanion(d: Common & {
   let stopping = false
   /** 断着的时候组织列表变过:连上再说。 */
   let orgsDue = false
+  /** 露着的时候定下了要重启:退出时告诉个人。 */
+  let returning = false
   /** 露着,或者正在接手、马上要露面。 */
   const wanted = (): boolean => d.mainVisible() || d.unitSwitch.takingOver()
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
@@ -232,8 +272,14 @@ export function createUnitSideCompanion(d: Common & {
     setLook() {},
     async orgsChanged(gap) { if (!gap) orgsDue = !client.send({ t: 'orgs' }) },
     staysInBackground: () => client.up(),
+    relaunching(argv) {
+      returning = wanted()
+      const place = returning ? d.place() : null
+      // 收着、原来不是「收着起来」的又没连着个人:不加,那样起来的没人管,会自己退掉
+      return localUnitRelaunchArgs(argv, { background: !returning && (client.up() || argv.includes(LOCAL_UNIT_BACKGROUND_ARG)), back: place && { place, handed: d.unitSwitch.handed() } })
+    },
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
     setUnread(next) { if (next !== unread) { unread = next; report() } },
-    quitting() { stopping = true; client.dispose() },
+    quitting() { stopping = true; if (returning) client.send({ t: 'restarting' }); client.dispose() },
   }
 }

@@ -121,6 +121,46 @@ describe('原地切换的交接', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('对方在重启:它的进程没了也不露面;回来以后盯新的进程', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const gone = new Set<number>()
+      const org = side(ORG); org.u.listen()
+      const me = side('default', { alive: (pid) => !gone.has(pid) })
+      me.u.follow(4242)
+      gone.add(4242)
+      vi.advanceTimersByTime(3000)
+      expect(me.d.reappear).not.toHaveBeenCalled() // 窗口没交出去,没有要盯的
+      await me.u.switchTo(ORG, null)
+      me.u.unwatch()
+      gone.add(process.pid)
+      vi.advanceTimersByTime(3000)
+      expect(me.d.reappear).not.toHaveBeenCalled()
+      expect(me.u.away()).toBe(true)
+      me.u.follow(4343)
+      vi.advanceTimersByTime(3000)
+      expect(me.d.reappear).not.toHaveBeenCalled()
+      gone.add(4343)
+      vi.advanceTimersByTime(3000)
+      expect(me.d.reappear).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('重启回来:摆回原来的位置,不给谁回执;有人正等着切过来就照那个请求', async () => {
+    const org = side(ORG)
+    const back = org.u.takeAtLaunch({ place: PLACE, handed: true })!
+    await org.u.arrive(back)
+    expect(org.d.show).toHaveBeenCalledWith(PLACE)
+    expect(org.u.handed()).toBe(true)
+    expect(leftovers()).toEqual([])
+    const alone = side(ORG)
+    await alone.u.arrive(alone.u.takeAtLaunch({ place: PLACE, handed: false })!)
+    expect(alone.u.handed()).toBe(false)
+    const asked = { ...PLACE, state: 'maximized' as const }
+    writeFileSync(join(dir, 'unit-switch.json'), JSON.stringify({ schema: 1, nonce: 'n', from: 'default', to: ORG, at: Date.now(), place: asked, look: null }))
+    expect(side(ORG).u.takeAtLaunch({ place: PLACE, handed: false })).toMatchObject({ nonce: 'n', place: asked })
+  })
+
   it('过期的、给别人的、写坏的请求都不理;给别人的不删', async () => {
     const file = join(dir, 'unit-switch.json')
     const org = side(ORG)

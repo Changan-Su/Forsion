@@ -126,6 +126,12 @@ describe('启动参数', () => {
     const args = localUnitSpawnArgs({ appArgs: [], unitId: ID(1), background: true })
     expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: ID(1), quit: false, background: true })
   })
+  it('重启时带着的位置:看不懂的当没有', () => {
+    const back = (v: string) => parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit-place=${v}`]).back
+    expect(back('maximized,-1200,0,900,700')).toEqual({ place: { bounds: { x: -1200, y: 0, width: 900, height: 700 }, state: 'maximized' }, handed: false })
+    expect(back('normal,1,2,900,700,handed')?.handed).toBe(true)
+    for (const bad of ['', 'normal', 'normal,1,2,3,4', 'normal,a,2,900,700', 'normal,,2,900,700', 'gone,1,2,900,700']) expect(back(bad), bad).toBeUndefined()
+  })
 })
 
 describe('名册读取:读不出 ≠ 空', () => {

@@ -29,6 +29,8 @@ export type FromUnit =
   | { t: 'dismiss'; id: number }
   /** 组织列表可能变了(在这边加入 / 新建了一个):请个人那份去查。 */
   | { t: 'orgs' }
+  /** 露着的时候自己重启,马上断开。 */
+  | { t: 'restarting' }
 /** 个人 → 组织。recheck = 这一份该锁了,自己核对;leave = 要自动装更新了,闲着就退出让路;pull = 把窗口交给这一份;show = 自己显示出来;look = 个人那份现在的外观和语言。 */
 export type ToUnit = { t: 'quit' } | { t: 'leave' } | { t: 'recheck' } | { t: 'look'; look: UnitLook } | { t: 'show' } | { t: 'pull'; to: string } | { t: 'clicked'; id: number }
 
@@ -54,13 +56,13 @@ function lines(sock: Socket, on: (m: Record<string, unknown>) => void): void {
 const write = (sock: Socket, m: object): boolean => { if (sock.destroyed || !sock.writable) return false; sock.write(`${JSON.stringify(m)}\n`); return true }
 const sameToken = (a: unknown, b: string): boolean => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
-export interface UnitPeer { visible: boolean; business: boolean; unread: UnitUnread | 0 }
+export interface UnitPeer { pid: number; visible: boolean; business: boolean; unread: UnitUnread | 0 }
 export interface UnitLinkHostDeps {
   registryFile: string
   address: string
   /** 有谁连上、断开、状态变了。 */
   onChange(): void
-  onMessage(unitId: string, m: Extract<FromUnit, { t: 'notify' | 'dismiss' | 'orgs' }>): void
+  onMessage(unitId: string, m: Extract<FromUnit, { t: 'notify' | 'dismiss' | 'orgs' | 'restarting' }>): void
   log(message: string): void
 }
 
@@ -83,7 +85,7 @@ export function createUnitLinkHost(d: UnitLinkHostDeps) {
         if (m.t !== 'hello' || !isLocalUnitId(m.unit) || !sameToken(m.token, token)) { sock.destroy(); return }
         id = m.unit
         const old = peers.get(id)
-        peers.set(id, { sock, visible: false, business: false, unread: 0 })
+        peers.set(id, { sock, pid: Number.isInteger(m.pid) ? m.pid as number : 0, visible: false, business: false, unread: 0 })
         old?.sock.destroy()
         write(sock, { t: 'ok' })
         d.onChange()
@@ -99,7 +101,7 @@ export function createUnitLinkHost(d: UnitLinkHostDeps) {
       } else if (m.t === 'notify' && Number.isInteger(m.id)) {
         d.onMessage(id, { t: 'notify', id: m.id as number, title: String(m.title ?? ''), body: String(m.body ?? ''), sticky: m.sticky === true })
       } else if (m.t === 'dismiss' && Number.isInteger(m.id)) d.onMessage(id, { t: 'dismiss', id: m.id as number })
-      else if (m.t === 'orgs') d.onMessage(id, { t: 'orgs' })
+      else if (m.t === 'orgs' || m.t === 'restarting') d.onMessage(id, { t: m.t })
     })
   }
 
@@ -167,7 +169,7 @@ export function createUnitLinkClient(d: UnitLinkClientDeps) {
     sock = s
     let asked = false
     s.on('error', () => {})
-    s.on('connect', () => { write(s, { t: 'hello', unit: d.unitId, token }) })
+    s.on('connect', () => { write(s, { t: 'hello', unit: d.unitId, token, pid: process.pid }) })
     s.on('close', () => {
       const was = up
       sock = null
@@ -190,7 +192,7 @@ export function createUnitLinkClient(d: UnitLinkClientDeps) {
     start: dial,
     up: (): boolean => up,
     send(m: FromUnit): boolean { return up && !!sock && write(sock, m) },
-    dispose(): void { stopped = true; if (timer) clearTimeout(timer); timer = null; sock?.destroy() },
+    dispose(): void { stopped = true; if (timer) clearTimeout(timer); timer = null; sock?.destroySoon() }, // 刚写的那条先发完再断
   }
 }
 export type UnitLinkClient = ReturnType<typeof createUnitLinkClient>

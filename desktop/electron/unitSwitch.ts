@@ -9,13 +9,14 @@
  *   · 两边同时要切到对方:收到对方请求的那份留下来,不再等自己的回执,不然会两边都收起。显示和收起排队做,不交错;
  *   · 收起的那一份盯着对方的进程,对方退出或崩了就把窗口放回来:文件夹 Unit 没有托盘,收起后没别的入口。
  *     和个人那份通着本机通道的组织 Unit 不盯(watchPeer = false):它留在后台,个人没了它也跟着退(unitCompanion.ts);
+ *   · 盯着的是组织的 Unit、它露着的时候自己重启:它没了也先不放回来,规矩在 unitCompanion.ts;
  *   · 请求和回执放在名册旁边(默认那台的 userData)。里面是 Unit id、窗口位置、白名单里的外观键,没有路径和登录;不进启动参数。
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync, rmSync, watch, type FSWatcher } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseUnitLook, parseUnitWindowPlace, type UnitLook, type UnitWindowPlace } from '../shared/unitSwitch'
-import { isLocalUnitId, pidAlive, writeAtomicSync } from './localUnits'
+import { isLocalUnitId, pidAlive, writeAtomicSync, type LocalUnitBack } from './localUnits'
 
 const REQUEST = 'unit-switch.json'
 const REPLY = 'unit-switch-reply.json'
@@ -110,17 +111,23 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     if (Math.abs(now() - r.at) > REQUEST_TTL_MS) return null
     return { nonce: r.nonce, from: r.from, to: d.self, place: parseUnitWindowPlace(r.place), look: parseUnitLook(r.look) }
   }
-  const stay = (): void => { if (peer) clearInterval(peer); peer = null; away = false }
+  const unwatch = (): void => { if (peer) clearInterval(peer); peer = null }
+  const stay = (): void => { unwatch(); away = false }
+  const follow = (pid: number): void => {
+    unwatch()
+    peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
+    peer.unref?.()
+  }
   const arrive = async (r: UnitSwitchRequest): Promise<void> => {
     const { place } = r
     if (!place) return
     stay()
     if (switching) crossed = true
-    const reply = (shown: boolean): void => writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid, shown })}\n`, undefined, 0o600)
+    const reply = (shown: boolean): void => { if (r.nonce) writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid, shown })}\n`, undefined, 0o600) }
     arriving++
     try {
       await inTurn(() => d.show(place))
-      handed = true
+      handed = r.from !== d.self
       reply(true)
     } catch (e) {
       reply(false)
@@ -137,8 +144,12 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   }
 
   return {
-    /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
-    takeAtLaunch: take,
+    /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。
+     *  back = 这一份是露着的时候重启的:没人等着就摆回原来的位置,走同一条路。这时 nonce 是空的,不写回执。 */
+    takeAtLaunch(back?: LocalUnitBack): UnitSwitchRequest | null {
+      const r = take()
+      return r?.place || !back ? r : { nonce: '', from: back.handed ? 'default' : d.self, to: d.self, place: back.place, look: r?.look ?? null }
+    },
     /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。 */
     refuseAtLaunch(): void {
       const r = take()
@@ -183,8 +194,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
             if (crossed) return { ok: true } // 收起的当口对方又切了回来
             handed = false
             away = true
-            if (d.watchPeer?.() !== false) peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
-            peer?.unref?.()
+            if (d.watchPeer?.() !== false) follow(pid)
             return { ok: true }
           }
           const waited = Date.now() - start
@@ -215,6 +225,10 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */
     stay,
+    /** 对方说它要重启:先不盯它的进程。窗口仍算交出去了,等多久、回没回来由 unitCompanion.ts 管。 */
+    unwatch,
+    /** 窗口还没回来的话,改盯这个进程。 */
+    follow(pid: number): void { if (away) follow(pid) },
     dispose(): void { stay(); watcher?.close(); watcher = null },
   }
 }

@@ -565,6 +565,7 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
   unitSwitch,
   unitId: LOCAL_UNIT.id,
   background: LOCAL_UNIT_ARGS.background,
+  place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
   hideMain: () => { void hideWindows(mainWindow).then((others) => { hiddenForSwitch = others; unitCompanion?.windowChanged() }) },
   dock: (shown) => {
     if (process.platform !== 'darwin' || !app.dock || shown === app.dock.isVisible()) return
@@ -581,6 +582,12 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
   recheckOrg: () => { if (orgLockExit?.live() && !orgLock?.look()) void orgLock?.check() },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
+/** 退出后自己再起来。只登记,调用方接着退出。组织的 Unit 露着就按原来的位置回来,收着就还在后台(unitCompanion.ts)。 */
+function relaunchApp(): void {
+  const args = unitCompanion?.relaunching(process.argv.slice(1))
+  if (args) app.relaunch({ args })
+  else app.relaunch()
+}
 ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
   const look = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents ? parseUnitLook(raw) : null
   if (look) unitCompanion?.setLook(look)
@@ -4993,7 +5000,7 @@ app.whenReady().then(async () => {
         await backend.stop(installNow ? 'app_update' : 'app_quit')
         // 兜底:走到这儿点的那一版必须还在(退出锁期间 updater 不换、不下);不在了就只重启不装,绝不装别的版本
         if (installNow && holdsUpdate(bound)) installUpdate()
-        else { app.relaunch(); app.quit() }
+        else { relaunchApp(); app.quit() }
       } catch (error) {
         isQuitting = false
         quitGuards.reset()
@@ -5183,7 +5190,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('config:recoveryNotice', (e) => (isTrustedSender(e) ? readRecoveryNotice(recoverableConfigFiles()) : null))
   ipcMain.handle('config:clearRecoveryNotice', (e) => (isTrustedSender(e) ? clearRecoveryNotice(recoverableConfigFiles()) : undefined))
   registerDocumentTaskIpc(ipcMain, join(app.getPath('userData'), 'document-task-receipts.json'), isTrustedSender)
-  deviceSecrets.registerSecretsIpc(ipcMain, { isTrustedSender, refreshUnitHost }) // P1-K5:secrets:status / retry / resetUnitPairing / relaunch
+  deviceSecrets.registerSecretsIpc(ipcMain, { isTrustedSender, refreshUnitHost, relaunch: () => { relaunchApp(); app.quit() } }) // P1-K5:secrets:status / retry / resetUnitPairing / relaunch
   registerRemoteSessionsIpc(ipcMain, remoteSessions, isTrustedSender) // P1-K4:remoteSessions:get / setEnabled / setMaxApprovalMode / revoke
   registerRemoteSafetyIpc(ipcMain, remoteSafety, isTrustedSender) // P1-K2:remoteSafety:get / estop / unlock / setHotkey / setHotkeyRecording
   // 急停自带 60s 兜底且重复 true 不续期:续期时收一下再挂起,把它的计时器也续上
@@ -6625,7 +6632,8 @@ app.whenReady().then(async () => {
       const box = { type: 'warning' as const, title: mt('main.localUnits.clearIncompleteTitle'), message: mt('main.localUnits.clearIncomplete'), detail: skipped.join('\n'), buttons: [mt('main.localUnits.ok')], defaultId: 0, noLink: true }
       if (process.env.TANGU_HARNESS_QUIET !== '1') await (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box))
     }
-    app.relaunch()
+    relaunchApp()
+    if (LOCAL_UNIT) unitCompanion?.quitting() // app.exit 不发 before-quit
     app.exit(0)
     return { ok: skipped.length === 0 }
   })
@@ -7865,8 +7873,8 @@ app.whenReady().then(async () => {
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
   }
   startupWindowGate = false
-  // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
-  const arriving = unitSwitch?.takeAtLaunch() ?? null
+  // 有人正等着切过来,或者这一份是露着的时候重启的:主窗先不自己显示,由 unitSwitch 摆好位置再显示
+  const arriving = unitSwitch?.takeAtLaunch(LOCAL_UNIT_ARGS.back) ?? null
   launchLook = arriving?.look ?? null
   hideMainOnLaunch = !!arriving?.place || !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background && !mainRequested || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(arriving?.place ? undefined : startupMainPresentation)
