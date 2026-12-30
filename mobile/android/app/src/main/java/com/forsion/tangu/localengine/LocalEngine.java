@@ -737,8 +737,8 @@ public final class LocalEngine {
         env.put("TANGU_TOKEN_FILE", LocalEnginePaths.GUEST_TOKEN_FILE);
         env.put("TANGU_PHONE_HUMAN_SYNC", humanSync ? "1" : "0");
         env.put("TANGU_PHONE_SYNC_SAFE_SHUTDOWN", "1");
-        String ver = BuildConfig.VERSION_NAME == null ? "" : BuildConfig.VERSION_NAME;
-        if (ver.matches("[A-Za-z0-9._-]{1,32}")) env.put("TANGU_HOST_CLIENT", "mobile/" + ver);
+        String tag = Versions.mobileClientTag(BuildConfig.VERSION_NAME);
+        if (tag != null) env.put("TANGU_HOST_CLIENT", tag);
         return env;
     }
 

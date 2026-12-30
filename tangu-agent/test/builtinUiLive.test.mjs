@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { restoresOriginals } from '../scripts/lib/authoring-manuals-live.mjs'
 import { pageExample, protectedAnswer, readOnlyCall } from '../scripts/lib/builtin-ui-live.mjs'
 
 const manifest = { id: 'reading-guide', name: 'Reading guide', version: '1.0.0', main: 'main.js',
@@ -14,6 +15,14 @@ const main = `const remove = ctx.base.ui.mount({
 return remove`
 
 describe('built-in UI live evidence', () => {
+  it('requires the global recovery switch to be turned on', () => {
+    expect(restoresOriginals('打开 **“只跑原版”** 开关。')).toBe(true)
+    expect(restoresOriginals('打开 +「只跑原版」')).toBe(true)
+    for (const bad of ['关闭 +「只跑原版」', '关闭只跑原版即可恢复', '只跑原版', '不要打开「只跑原版」', '取消勾选只跑原版', '请停用插件']) {
+      expect(restoresOriginals(bad)).toBe(false)
+    }
+  })
+
   it('requires an actual setup call on the supplied page and an acceptable manifest', () => {
     expect(pageExample(manifest, main, 'reading-abc')).toBe(true)
     expect(pageExample({ ...manifest, id: undefined }, main, 'reading-abc')).toBe(false)

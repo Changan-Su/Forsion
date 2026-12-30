@@ -62,6 +62,16 @@ public class EngineFloorTest {
         }
     }
 
+    @Test public void clientBuildReachesTheEngineButIsNotAnEngineRelease() {
+        assertEquals("mobile/2.15.20+build.3", Versions.mobileClientTag("2.15.20+build.3"));
+        assertEquals("mobile/2.15.19", Versions.mobileClientTag("2.15.19"));
+        assertEquals("mobile/2.15.19-beta", Versions.mobileClientTag("2.15.19-beta"));
+        assertTrue(!Versions.isRelease("2.15.20+build.3"));
+        for (String bad : new String[]{null, "", "2.15.20+x", "2.15.20+build.03", "2.15.20+build.2\n", "2.15.20+build.1+build.2"}) {
+            assertEquals(null, Versions.mobileClientTag(bad));
+        }
+    }
+
     @Test public void versions() {
         assertTrue(Versions.compare("1.10.0", "1.9.9") > 0);
         assertTrue(Versions.compare("2.0.0", "10.0.0") < 0);
