@@ -314,16 +314,63 @@ function summarizeOutputs(outputs) {
   };
 }
 
-function parseJsonLines(buffer, pending) {
-  const lines = buffer.split(/\r?\n/);
-  const rest = lines.pop() || '';
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    let value;
-    try { value = JSON.parse(line); } catch (error) { pending.reject(new Error(`Rust worker emitted invalid JSON: ${line.slice(0, 200)}`)); continue; }
-    pending.resolve(value);
+/** Return only the pending request named by a response. Unknown, missing and late ids are ignored. */
+function takePendingForResponse(waiting, value) {
+  const id = value && typeof value === 'object' && !Array.isArray(value) && typeof value.id === 'string'
+    ? value.id
+    : null;
+  if (!id) return null;
+  const pending = waiting.get(id);
+  if (!pending) return null;
+  waiting.delete(id);
+  return pending;
+}
+
+/** Track one stdin backpressure stage. A drain event closes one blocked-write cycle. */
+class BackpressureTracker {
+  constructor() {
+    this.active = false;
+    this.stageToken = null;
+    this.writesBlocked = 0;
+    this.drainEvents = 0;
+    this.waitingForDrain = false;
   }
-  return rest;
+
+  begin(stageToken = null) {
+    this.active = true;
+    this.stageToken = stageToken;
+    this.writesBlocked = 0;
+    this.drainEvents = 0;
+    this.waitingForDrain = false;
+  }
+
+  end() {
+    this.active = false;
+    this.stageToken = null;
+    this.waitingForDrain = false;
+  }
+
+  recordWrite(accepted) {
+    if (this.active && !accepted) {
+      this.writesBlocked++;
+      this.waitingForDrain = true;
+    }
+  }
+
+  recordDrain(stageToken = null) {
+    if (!this.active || this.stageToken !== stageToken || !this.waitingForDrain) return;
+    this.waitingForDrain = false;
+    this.drainEvents++;
+  }
+
+  snapshot() {
+    return { writesBlocked: this.writesBlocked, drainEvents: this.drainEvents };
+  }
+}
+
+function updateStagePeak(stage, token, current) {
+  if (!stage.active || stage.token !== token || !current || current.stageToken !== token) return;
+  if (!stage.peak || current.rssBytes > stage.peak.rssBytes) stage.peak = { ...current };
 }
 
 class RustClient {
@@ -333,8 +380,32 @@ class RustClient {
     this.buffer = '';
     this.waiting = new Map();
     this.stderr = '';
-    this.backpressureWrites = 0;
-    this.drainEvents = 0;
+    this.backpressure = new BackpressureTracker();
+    this.drainListener = null;
+    this.backpressureStageToken = 0;
+    this.unknownResponses = 0;
+    this.protocolErrors = 0;
+    this.retiredIds = new Set();
+  }
+
+  beginBackpressureStage() {
+    this.endBackpressureStage();
+    const stageToken = ++this.backpressureStageToken;
+    this.backpressure.begin(stageToken);
+    if (this.child?.stdin) {
+      this.drainListener = () => this.backpressure.recordDrain(stageToken);
+      this.child.stdin.on('drain', this.drainListener);
+    }
+  }
+
+  endBackpressureStage() {
+    if (this.drainListener && this.child?.stdin) this.child.stdin.removeListener('drain', this.drainListener);
+    this.drainListener = null;
+    this.backpressure.end();
+  }
+
+  backpressureSnapshot() {
+    return this.backpressure.snapshot();
   }
 
   async start() {
@@ -342,7 +413,10 @@ class RustClient {
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (chunk) => { this.stderr += chunk; });
     this.child.on('exit', () => {
-      for (const pending of this.waiting.values()) pending.reject(new Error('Rust worker exited'));
+      for (const [id, pending] of this.waiting.entries()) {
+        this.retiredIds.add(id);
+        pending.reject(new Error('Rust worker exited'));
+      }
       this.waiting.clear();
     });
     this.child.stdout.setEncoding('utf8');
@@ -354,22 +428,25 @@ class RustClient {
         if (!line.trim()) continue;
         let value;
         try { value = JSON.parse(line); } catch (error) {
-          const entry = this.waiting.entries().next().value;
-          if (entry) {
-            const [id, pending] = entry;
-            this.waiting.delete(id);
-            pending.reject(new Error(`Rust worker emitted invalid JSON: ${line.slice(0, 200)}`));
+          this.protocolErrors++;
+          const protocolError = new Error(`Rust worker emitted invalid JSON: ${line.slice(0, 200)}`);
+          for (const [id, pending] of this.waiting.entries()) {
+            this.retiredIds.add(id);
+            pending.reject(protocolError);
           }
+          this.waiting.clear();
           continue;
         }
-        const id = value && typeof value === 'object' ? value.id : undefined;
-        const pending = (typeof id === 'string' && this.waiting.get(id)) || this.waiting.values().next().value;
-        if (!pending) continue;
-        if (typeof id === 'string') this.waiting.delete(id);
-        else {
-          const first = this.waiting.keys().next().value;
-          if (first !== undefined) this.waiting.delete(first);
+        const responseId = value && typeof value === 'object' && !Array.isArray(value) && typeof value.id === 'string'
+          ? value.id
+          : null;
+        const pending = takePendingForResponse(this.waiting, value);
+        if (!pending) {
+          if (responseId) this.retiredIds.add(responseId);
+          this.unknownResponses++;
+          continue;
         }
+        this.retiredIds.add(responseId);
         pending.resolve(value);
       }
     });
@@ -384,10 +461,13 @@ class RustClient {
   request(payload) {
     if (!this.child || this.child.killed) return Promise.reject(new Error('Rust worker is not running'));
     const id = typeof payload?.id === 'string' ? payload.id : randomUUID();
+    if (this.waiting.has(id)) return Promise.reject(new Error(`Rust worker request id is already pending: ${id}`));
+    if (this.retiredIds.has(id)) return Promise.reject(new Error(`Rust worker request id was already completed or timed out: ${id}`));
     const request = { ...payload, id };
     return new Promise((resolveRequest, rejectRequest) => {
       const timer = setTimeout(() => {
-        this.waiting.delete(id);
+        if (!this.waiting.delete(id)) return;
+        this.retiredIds.add(id);
         rejectRequest(new Error(`Rust worker request timed out after ${REQUEST_TIMEOUT_MS}ms`));
       }, REQUEST_TIMEOUT_MS);
       this.waiting.set(id, {
@@ -400,16 +480,17 @@ class RustClient {
           const pending = this.waiting.get(id);
           if (!pending) return;
           this.waiting.delete(id);
+          this.retiredIds.add(id);
           pending.reject(error);
         });
         if (!accepted) {
-          this.backpressureWrites++;
-          this.child.stdin.once('drain', () => { this.drainEvents++; });
+          this.backpressure.recordWrite(false);
         }
       } catch (error) {
         const pending = this.waiting.get(id);
         if (!pending) return;
         this.waiting.delete(id);
+        this.retiredIds.add(id);
         pending.reject(error);
       }
     });
@@ -418,7 +499,11 @@ class RustClient {
   async close() {
     const child = this.child;
     if (!child) return;
-    for (const pending of this.waiting.values()) pending.reject(new Error('Rust worker closed'));
+    this.endBackpressureStage();
+    for (const [id, pending] of this.waiting.entries()) {
+      this.retiredIds.add(id);
+      pending.reject(new Error('Rust worker closed'));
+    }
     this.waiting.clear();
     if (child.exitCode !== null || child.signalCode !== null) {
       this.child = null;
@@ -440,8 +525,9 @@ class RustClient {
   }
 }
 
-async function readRustProcessStatsAsync(pid) {
+async function readRustProcessStatsAsync(pid, stageToken = 0) {
   if (!pid) return null;
+  const tagged = (stats) => stats ? { ...stats, stageToken } : null;
   try {
     if (process.platform === 'linux') {
       const [status, statText] = await Promise.all([
@@ -451,21 +537,21 @@ async function readRustProcessStatsAsync(pid) {
       const rss = Number(/VmRSS:\s+(\d+)\s+kB/i.exec(status)?.[1] || 0) * 1024;
       const stat = statText.split(' ');
       const ticks = Number(stat[13] || 0) + Number(stat[14] || 0);
-      return { rssBytes: rss, cpuMs: ticks * 1000 / linuxClockTicksPerSecond(), source: 'procfs + getconf CLK_TCK' };
+      return tagged({ rssBytes: rss, cpuMs: ticks * 1000 / linuxClockTicksPerSecond(), source: 'procfs + getconf CLK_TCK' });
     }
     if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync('ps', ['-o', 'rss=,cputime=', '-p', String(pid)]);
       const m = /^(\d+)\s+(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(stdout.trim());
       if (!m) return null;
       const cpu = ((Number(m[2] || 0) * 60 + Number(m[3])) * 60 + Number(m[4] || 0)) * 1000;
-      return { rssBytes: Number(m[1]) * 1024, cpuMs: cpu, source: 'ps' };
+      return tagged({ rssBytes: Number(m[1]) * 1024, cpuMs: cpu, source: 'ps' });
     }
     if (process.platform === 'win32') {
       const script = `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue | Select-Object Id,WorkingSet64,@{Name='CpuMs';Expression={$_.TotalProcessorTime.TotalMilliseconds}} | ConvertTo-Json -Compress)`;
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
       if (!stdout.trim()) return null;
       const value = JSON.parse(stdout.trim());
-      return { rssBytes: Number(value.WorkingSet64 || 0), cpuMs: Number(value.CpuMs || 0), source: 'powershell Get-Process' };
+      return tagged({ rssBytes: Number(value.WorkingSet64 || 0), cpuMs: Number(value.CpuMs || 0), source: 'powershell Get-Process' });
     }
   } catch { return null; }
   return null;
@@ -509,29 +595,37 @@ async function runRustBackend(cases) {
   }
   const result = { available: true, path: RUST_PATH, cases: {}, measurement: 'child-process OS sampling' };
   const pid = client.child.pid;
-  let activeCasePeak = null;
+  const stage = { token: 0, active: false, peak: null };
   let sampleBusy = false;
   const sampleTimer = setInterval(() => {
     if (sampleBusy) return;
     sampleBusy = true;
-    void readRustProcessStatsAsync(pid).then((current) => {
-      if (current && activeCasePeak && current.rssBytes > activeCasePeak.rssBytes) activeCasePeak = { ...current };
+    const token = stage.token;
+    void readRustProcessStatsAsync(pid, token).then((current) => {
+      updateStagePeak(stage, token, current);
     }).finally(() => { sampleBusy = false; });
   }, 100);
   try {
     for (const fixture of cases) {
       const payloadBase = { op: 'fit_image', imageBase64: fixture.bytes.toString('base64'), maxEdge: MAX_EDGE, maxPixels: MAX_PIXELS, keepBytes: KEEP_BYTES, minSaving: MIN_SAVING, jpegQuality: JPEG_QUALITY };
-      activeCasePeak = null;
-      client.backpressureWrites = 0;
-      client.drainEvents = 0;
+      client.unknownResponses = 0;
+      client.protocolErrors = 0;
+      stage.active = false;
+      stage.peak = null;
+      client.beginBackpressureStage();
       for (let i = 0; i < WARMUP; i++) await client.request({ ...payloadBase, id: randomUUID() });
-      const warmupBackpressure = { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents };
-      client.backpressureWrites = 0;
-      client.drainEvents = 0;
+      const warmupBackpressure = client.backpressureSnapshot();
+      client.endBackpressureStage();
+      if (client.unknownResponses || client.protocolErrors) throw new Error(`Rust worker emitted ${client.unknownResponses} unknown and ${client.protocolErrors} protocol responses during warmup`);
+      client.unknownResponses = 0;
+      client.protocolErrors = 0;
       const latencies = [];
       const outputs = [];
       const before = readRustProcessStats(pid);
-      activeCasePeak = before ? { ...before } : null;
+      const token = ++stage.token;
+      stage.active = true;
+      stage.peak = before ? { ...before, stageToken: token } : null;
+      client.beginBackpressureStage();
       for (let i = 0; i < ITERATIONS; i++) {
         const started = performance.now();
         const value = await client.request({ ...payloadBase, id: randomUUID() });
@@ -539,16 +633,20 @@ async function runRustBackend(cases) {
         outputs.push(normalizedRustOutput(value, fixture.bytes));
       }
       const after = readRustProcessStats(pid);
-      if (after && (!activeCasePeak || after.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...after };
+      updateStagePeak(stage, token, after ? { ...after, stageToken: token } : null);
+      client.endBackpressureStage();
       const cpuTotal = before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null;
       const beforeRss = before?.rssBytes ?? null;
-      const peakRss = activeCasePeak?.rssBytes ?? after?.rssBytes ?? null;
+      const peakRss = stage.peak?.rssBytes ?? after?.rssBytes ?? null;
+      const measuredBackpressure = client.backpressureSnapshot();
+      stage.active = false;
+      if (client.unknownResponses || client.protocolErrors) throw new Error(`Rust worker emitted ${client.unknownResponses} unknown and ${client.protocolErrors} protocol responses`);
       result.cases[fixture.id] = {
         input: { mime: fixture.mime, width: fixture.width, height: fixture.height, bytes: fixture.bytes.length, sha256: hash(fixture.bytes) },
         latencyMs: summarize(latencies),
-        cpuMs: { total: cpuTotal, perRun: cpuTotal == null ? null : cpuTotal / ITERATIONS, source: activeCasePeak?.source || 'unavailable' },
-        rssBytes: { before: beforeRss, after: after?.rssBytes ?? null, observedPeak: peakRss, observedDelta: beforeRss == null || peakRss == null ? null : Math.max(0, peakRss - beforeRss), source: activeCasePeak?.source || 'unavailable' },
-        backpressure: { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
+        cpuMs: { total: cpuTotal, perRun: cpuTotal == null ? null : cpuTotal / ITERATIONS, source: stage.peak?.source || 'unavailable' },
+        rssBytes: { before: beforeRss, after: after?.rssBytes ?? null, observedPeak: peakRss, observedDelta: beforeRss == null || peakRss == null ? null : Math.max(0, peakRss - beforeRss), source: stage.peak?.source || 'unavailable' },
+        backpressure: { writesBlocked: measuredBackpressure.writesBlocked, drainEvents: measuredBackpressure.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
         output: summarizeOutputs(outputs),
       };
     }
@@ -644,29 +742,36 @@ async function runRustConcurrency(cases) {
     }
     const level = { concurrency, cases: {} };
     const pid = client.child.pid;
-    let activeCasePeak = null;
+    const stage = { token: 0, active: false, peak: null };
     const sampleTimer = setInterval(() => {
       const current = readRustProcessStats(pid);
-      if (current && (!activeCasePeak || current.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...current };
+      updateStagePeak(stage, stage.token, current ? { ...current, stageToken: stage.token } : null);
     }, 50);
     try {
       for (const fixture of cases) {
         const payloadBase = payloadFor(fixture);
-        activeCasePeak = null;
-        client.backpressureWrites = 0;
-        client.drainEvents = 0;
+        client.unknownResponses = 0;
+        client.protocolErrors = 0;
+        stage.active = false;
+        stage.peak = null;
+        client.beginBackpressureStage();
         for (let i = 0; i < WARMUP; i++) {
           await Promise.all(Array.from({ length: concurrency }, () => client.request({ ...payloadBase, id: randomUUID() })));
         }
-        const warmupBackpressure = { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents };
-        client.backpressureWrites = 0;
-        client.drainEvents = 0;
+        const warmupBackpressure = client.backpressureSnapshot();
+        client.endBackpressureStage();
+        if (client.unknownResponses || client.protocolErrors) throw new Error(`Rust worker emitted ${client.unknownResponses} unknown and ${client.protocolErrors} protocol responses during warmup`);
+        client.unknownResponses = 0;
+        client.protocolErrors = 0;
         const latencies = [];
         const outputs = [];
         let errors = 0;
         let fallbacks = 0;
         const before = readRustProcessStats(pid);
-        activeCasePeak = before ? { ...before } : null;
+        const token = ++stage.token;
+        stage.active = true;
+        stage.peak = before ? { ...before, stageToken: token } : null;
+        client.beginBackpressureStage();
         const wallStart = performance.now();
         for (let i = 0; i < ITERATIONS; i++) {
           const batch = await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -692,7 +797,14 @@ async function runRustConcurrency(cases) {
         }
         const wallMs = performance.now() - wallStart;
         const after = readRustProcessStats(pid);
-        if (after && (!activeCasePeak || after.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...after };
+        updateStagePeak(stage, token, after ? { ...after, stageToken: token } : null);
+        client.endBackpressureStage();
+        const measuredBackpressure = client.backpressureSnapshot();
+        stage.active = false;
+        if (client.unknownResponses || client.protocolErrors) {
+          errors += client.unknownResponses + client.protocolErrors;
+          fallbacks += client.unknownResponses + client.protocolErrors;
+        }
         level.cases[fixture.id] = {
           input: { mime: fixture.mime, width: fixture.width, height: fixture.height, bytes: fixture.bytes.length, sha256: hash(fixture.bytes) },
           latencyMs: summarize(latencies),
@@ -702,9 +814,9 @@ async function runRustConcurrency(cases) {
           errors,
           fallbacks,
           fallbackRatio: outputs.length ? fallbacks / outputs.length : 0,
-          cpuMs: { total: before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null, perRun: before && after ? Math.max(0, after.cpuMs - before.cpuMs) / Math.max(1, outputs.length) : null, source: after?.source || activeCasePeak?.source || 'unavailable' },
-          rssBytes: { before: before?.rssBytes ?? null, after: after?.rssBytes ?? null, observedPeak: activeCasePeak?.rssBytes ?? null, observedDelta: before?.rssBytes == null || activeCasePeak?.rssBytes == null ? null : Math.max(0, activeCasePeak.rssBytes - before.rssBytes), source: activeCasePeak?.source || 'unavailable' },
-          backpressure: { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
+          cpuMs: { total: before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null, perRun: before && after ? Math.max(0, after.cpuMs - before.cpuMs) / Math.max(1, outputs.length) : null, source: after?.source || stage.peak?.source || 'unavailable' },
+          rssBytes: { before: before?.rssBytes ?? null, after: after?.rssBytes ?? null, observedPeak: stage.peak?.rssBytes ?? null, observedDelta: before?.rssBytes == null || stage.peak?.rssBytes == null ? null : Math.max(0, stage.peak.rssBytes - before.rssBytes), source: stage.peak?.source || 'unavailable' },
+          backpressure: { writesBlocked: measuredBackpressure.writesBlocked, drainEvents: measuredBackpressure.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
           output: summarizeOutputs(outputs),
         };
       }
@@ -897,6 +1009,31 @@ function reportText(data) {
   return lines.join('\n');
 }
 
+function appendConcurrencyGateFailures(gateFailures, backendName, backend, cases) {
+  for (const concurrency of CONCURRENCIES) {
+    const levelName = String(concurrency);
+    const level = backend?.levels?.[levelName];
+    if (!level) {
+      gateFailures.push(`${backendName}/concurrency=${levelName} level missing`);
+      continue;
+    }
+    for (const fixture of cases) {
+      const value = level.cases?.[fixture.id];
+      if (!value) {
+        gateFailures.push(`${backendName}/concurrency=${levelName}/${fixture.id} case missing`);
+        continue;
+      }
+      const expectedRequests = ITERATIONS * concurrency;
+      if (value.requests !== expectedRequests) {
+        gateFailures.push(`${backendName}/concurrency=${levelName}/${fixture.id} recorded ${value.requests ?? 0} requests, expected ${expectedRequests}`);
+      }
+      if (value.output?.valid !== true || (value.errors || 0) > 0 || (value.fallbacks || 0) > 0 || (value.fallbackRatio || 0) > 0) {
+        gateFailures.push(`${backendName}/concurrency=${levelName}/${fixture.id} failed output or fallback gate`);
+      }
+    }
+  }
+}
+
 async function main() {
   if (CONCURRENCY_ERROR) throw new Error(CONCURRENCY_ERROR);
   const cases = fixtures();
@@ -947,21 +1084,21 @@ async function main() {
   }
   for (const [backendName, backend] of Object.entries(data.backends)) {
     for (const [id, value] of Object.entries(backend.cases || {})) {
-      if (value.output?.valid === false) gateFailures.push(`${backendName}/${id} emitted an invalid or fallback output`);
+      if (value.output?.valid !== true) gateFailures.push(`${backendName}/${id} emitted an invalid or fallback output`);
       if ((value.errors || 0) > 0 || (value.fallbacks || 0) > 0) gateFailures.push(`${backendName}/${id} had ${value.errors || 0} errors and ${value.fallbacks || 0} fallbacks`);
     }
   }
+  const tsConcurrency = data.concurrency?.ts;
+  if (!tsConcurrency?.available || tsConcurrency.error) {
+    gateFailures.push(`TypeScript concurrency backend unavailable: ${tsConcurrency?.error || 'unknown error'}`);
+  } else {
+    appendConcurrencyGateFailures(gateFailures, 'ts', tsConcurrency, cases);
+  }
   if (!SKIP_RUST) {
-    for (const [backendName, backend] of Object.entries(data.concurrency || {})) {
-      if (backendName !== 'rust') continue;
-      for (const [level, levelValue] of Object.entries(backend.levels || {})) {
-        for (const [id, value] of Object.entries(levelValue.cases || {})) {
-          if (value.output?.valid === false || (value.errors || 0) > 0 || (value.fallbacks || 0) > 0) gateFailures.push(`rust/concurrency=${level}/${id} failed output or fallback gate`);
-        }
-      }
-    }
+    const rustConcurrency = data.concurrency?.rust;
+    if (rustConcurrency?.available && !rustConcurrency.error) appendConcurrencyGateFailures(gateFailures, 'rust', rustConcurrency, cases);
     for (const [id, value] of Object.entries(data.coldStart?.cases || {})) {
-      if (value.output?.valid === false || (value.errors || 0) > 0 || (value.fallbacks || 0) > 0) gateFailures.push(`rust/cold-start/${id} failed output or fallback gate`);
+      if (value.output?.valid !== true || (value.errors || 0) > 0 || (value.fallbacks || 0) > 0) gateFailures.push(`rust/cold-start/${id} failed output or fallback gate`);
     }
   }
   if (data.comparison.some(({ parity }) => parity.checked && !parity.match)) gateFailures.push('TypeScript/Rust semantic parity failed');
@@ -971,4 +1108,7 @@ async function main() {
   }
 }
 
-main().catch((error) => { fail(error?.stack || error); });
+export { BackpressureTracker, takePendingForResponse, updateStagePeak };
+
+const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) main().catch((error) => { fail(error?.stack || error); });
