@@ -12,7 +12,8 @@
 }
 .slash-menu .slash-category-tab,
 .wiki-suggest .wiki-tab {
-  flex: 1;
+  /* 按文字长度分配四个标签的宽度，给 Plugins 和 Windows 留足空间。 */
+  flex: 1 1 auto;
   min-width: 0;
   border: 0;
   border-radius: var(--radius-pill);
@@ -30,8 +31,6 @@
   background: var(--menu-hover);
   color: var(--text);
 }
-/* 四格的字数差得多(All / Windows):按内容分宽,等分的话英文下最长那格会溢出胶囊。 */
-.wiki-suggest .wiki-tab { flex: 1 1 auto; }
 /* 带分类条的 `[[` 面板:外壳不滚、候选自己滚,分类条留在原地。 */
 .am-app .wiki-suggest.wiki-suggest-tabbed {
   min-width: 264px;

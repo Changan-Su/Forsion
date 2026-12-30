@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import lookup from 'pinyinlite/index_full.js'
-import { defaultSlashCategory } from './slashNavigation'
 import { rankSlashItems } from './slashSearch'
 
 const sheets = { label: 'Better Sheets', hint: '', kw: 'xlsx excel 表格 工作簿 better sheets', category: 'plugin' as const }
@@ -17,12 +16,10 @@ describe('slash command search', () => {
     for (const query of ['ex', 'exc', 'EXCA', 'excal', 'excal..', 'excalidraw']) {
       const matches = search(query)
       expect(matches[0]).toBe(drawing)
-      expect(defaultSlashCategory(matches, query)).toBe('basic')
     }
-    expect(search('exc')).toContain(sheets)
+    expect(search('exc')).toEqual([drawing, sheets])
     for (const query of ['exce', 'excel', 'xlsx', 'better sheets']) {
       expect(search(query)[0]).toBe(sheets)
-      expect(defaultSlashCategory(search(query), query)).toBe('plugin')
     }
   })
 

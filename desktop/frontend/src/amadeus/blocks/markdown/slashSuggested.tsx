@@ -8,7 +8,7 @@
 import type { ReactNode } from 'react'
 import { registerMessages } from '../../../i18n'
 import type { SlashItem } from './MarkdownBlock'
-import { slashCategory } from './slashNavigation'
+import { slashCategory, SLASH_CATEGORIES, type SlashTab } from './slashNavigation'
 
 registerMessages({
   'mdblock.group.suggested': { zh: '常用', en: 'Suggested' },
@@ -50,18 +50,35 @@ registerMessages({
  *  标注 = 内置插件的「提示标注」(`> [!note]`);目录 = 页内目录块(`toc`,另一个分支加)。 */
 export const SUGGESTED_SLASH_KEYS: readonly string[] = ['text', 'todo', 'ul', 'h1', 'h2', 'callout-note', 'table', 'image', 'columns', 'toc']
 
+/** 插件可以和内置命令同名。内置标注沿用预览和常用清单里的键。 */
+export function slashRowKey(it: SlashItem): string {
+  if (!it.pluginId || (it.pluginId === 'callout-blocks' && it.key === 'callout-note')) return it.key
+  return JSON.stringify([it.pluginId, it.key])
+}
+
 /** 浏览时的清单:「常用」一组排最前(group 改成 label、归到「基础」页),其余照原顺序、去掉已进常用的。
  *  keepElsewhere:不在「基础」页的项(插件页的标注)在原页里也留一份 —— 桌面菜单按页显示,不会同屏重复;
- *  手机块面板是一整张单列清单,传 false 只留常用那一份。 */
+ *  「全部」和手机块面板是整张清单，传 false 只留常用那一份。 */
 export function withSuggestedGroup(items: readonly SlashItem[], label: string, keepElsewhere: boolean): SlashItem[] {
-  const byKey = new Map(items.map((it) => [it.key, it]))
+  const byKey = new Map(items.map((it) => [slashRowKey(it), it]))
   const head: SlashItem[] = []
   for (const key of SUGGESTED_SLASH_KEYS) {
     const it = byKey.get(key)
     if (it) head.push({ ...it, group: label, category: 'basic' })
   }
   const taken = new Set(head.map((it) => it.key))
-  return [...head, ...items.filter((it) => !taken.has(it.key) || (keepElsewhere && slashCategory(it) !== 'basic'))]
+  return [...head, ...items.filter((it) => !taken.has(slashRowKey(it)) || (keepElsewhere && slashCategory(it) !== 'basic'))]
+}
+
+/** 「全部」和手机面板同样只列一次常用项。颜色命令排在最后，避免把插件挤到长色表下方。 */
+export function browseSlashItems(items: readonly SlashItem[], tab: SlashTab, suggestedLabel: string): SlashItem[] {
+  const rows = withSuggestedGroup(items, suggestedLabel, tab !== 'all')
+  const regular = rows.filter((it) => !it.searchOnly)
+  if (tab !== 'all') return regular.filter((it) => slashCategory(it) === tab)
+  return [
+    ...SLASH_CATEGORIES.flatMap((category) => regular.filter((it) => slashCategory(it) === category)),
+    ...rows.filter((it) => it.searchOnly),
+  ]
 }
 
 type Tr = (key: string) => string

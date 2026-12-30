@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSlashCategory, moveSlash, moveSlashCategory, slashCategory } from './slashNavigation'
+import { SLASH_TABS, moveSlash, moveSlashCategory, slashCategory } from './slashNavigation'
 
 describe('slash categories and ordinary command rows', () => {
-  it('uses left and right for the three categories, including an empty plugin category', () => {
+  it('uses left and right for the four tabs, including an empty plugin category', () => {
+    expect(SLASH_TABS).toEqual(['all', 'basic', 'ai', 'plugin'])
+    expect(moveSlashCategory('all', 'ArrowRight')).toBe('basic')
     expect(moveSlashCategory('basic', 'ArrowRight')).toBe('ai')
     expect(moveSlashCategory('ai', 'ArrowRight')).toBe('plugin')
-    expect(moveSlashCategory('plugin', 'ArrowRight')).toBe('basic')
-    expect(moveSlashCategory('basic', 'ArrowLeft')).toBe('plugin')
+    expect(moveSlashCategory('plugin', 'ArrowRight')).toBe('all')
+    expect(moveSlashCategory('basic', 'ArrowLeft')).toBe('all')
+    expect(moveSlashCategory('all', 'ArrowLeft')).toBe('plugin')
     expect(moveSlashCategory('ai', 'ArrowUp')).toBeNull()
   })
   it('keeps AI commands as independent rows selected by up and down', () => {
@@ -17,11 +20,7 @@ describe('slash categories and ordinary command rows', () => {
     expect(moveSlash(4, 0, 'ArrowRight')).toBeNull()
     expect(moveSlash(0, 0, 'ArrowDown')).toBeNull()
   })
-  it('opens basic by default and discovers AI or plugin commands through global search', () => {
+  it('keeps uncategorized commands in Basic', () => {
     expect(slashCategory({})).toBe('basic')
-    expect(defaultSlashCategory([{ category: 'ai' }], '')).toBe('basic')
-    expect(defaultSlashCategory([{ category: 'ai' }], 'ai')).toBe('ai')
-    expect(defaultSlashCategory([{ category: 'plugin' }, {}], 'plugin')).toBe('plugin')
-    expect(defaultSlashCategory([], 'missing')).toBe('basic')
   })
 })

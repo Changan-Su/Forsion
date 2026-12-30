@@ -212,14 +212,16 @@ async function slashScenarios(browser) {
     await page.keyboard.press('ArrowDown')
     const ol = await slashActive(page)
     // 「常用」一组(A2)把无序列表提到了最前,所以「基础」的卡片之后接的是「列表」组剩下的第一项:有序列表
-    check('S12 Basic keyboard order follows the visible heading, card and list rows', h6Index >= 0 && h6.key === 'h6' && card.key === 'card' && ol.key === 'ol' && first.keys.slice(h6Index, h6Index + 3).join(',') === 'h6,card,ol', { h6: h6.key, card: card.key, ol: ol.key, keys: first.keys })
+    check('S12 All keyboard order follows the visible heading, card and list rows', h6Index >= 0 && h6.key === 'h6' && card.key === 'card' && ol.key === 'ol' && first.keys.slice(h6Index, h6Index + 3).join(',') === 'h6,card,ol', { h6: h6.key, card: card.key, ol: ol.key, keys: first.keys })
     await page.keyboard.press('ArrowLeft')
     const last = await waitCategory(page, 'plugin')
     await page.keyboard.press('ArrowRight')
-    const wrapped = await waitCategory(page, 'basic')
+    const wrapped = await waitCategory(page, 'all')
+    await page.keyboard.press('ArrowRight')
+    const basic = await waitCategory(page, 'basic')
     await page.keyboard.press('ArrowRight')
     const second = await waitCategory(page, 'ai')
-    check('S1 slash defaults to Basic and left/right cycles the three category tabs', first.category === 'basic' && first.categories.map((tab) => tab.category).join(',') === 'basic,ai,plugin' && first.categories.every((tab) => tab.role === 'tab') && first.tablistRole === 'tablist' && first.count > 0 && last.category === 'plugin' && wrapped.category === 'basic' && second.category === 'ai', { first, last, wrapped, second })
+    check('S1 slash defaults to All and left/right cycles the four category tabs', first.category === 'all' && first.categories.map((tab) => tab.category).join(',') === 'all,basic,ai,plugin' && first.categories.every((tab) => tab.role === 'tab') && first.tablistRole === 'tablist' && first.count > 0 && last.category === 'plugin' && wrapped.category === 'all' && basic.category === 'basic' && second.category === 'ai', { first, last, wrapped, basic, second })
     check('S2 an empty Plugin category remains selectable with an explicit empty state', last.count === 0 && !!last.emptyText && last.panelRole === 'tabpanel' && last.panelCategory === 'plugin', last)
     await page.keyboard.press('ArrowDown')
     const down = await slashActive(page)
@@ -256,18 +258,18 @@ async function slashScenarios(browser) {
   await scenario(browser, 'slash-reopen', async (openPage) => {
     const page = await openPage('# Categories\n\nKeep this text.\n')
     await openSlash(page)
-    await page.keyboard.press('ArrowRight')
+    await page.locator('.slash-category-tab[data-category="ai"]').click()
     await waitCategory(page, 'ai')
     await page.keyboard.press('Escape')
     await page.waitForSelector('.slash-menu', { state: 'hidden' })
     await openSlash(page)
     const reopened = await slashActive(page)
-    check('S6 reopening an empty slash query resets to Basic', reopened.category === 'basic' && reopened.count > 0, reopened)
+    check('S6 reopening an empty slash query resets to All', reopened.category === 'all' && reopened.count > 0, reopened)
   })
   await scenario(browser, 'slash-instructions', async (openPage) => {
     const page = await openPage('# AI commands\n\nPreserve this paragraph.\n')
     await openSlash(page)
-    await page.keyboard.press('ArrowRight')
+    await page.locator('.slash-category-tab[data-category="ai"]').click()
     await waitCategory(page, 'ai')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
@@ -279,7 +281,7 @@ async function slashScenarios(browser) {
   await scenario(browser, 'slash-task', async (openPage) => {
     const page = await openPage('# Task command\n\nKeep this text.\n')
     await openSlash(page)
-    await page.keyboard.press('ArrowRight')
+    await page.locator('.slash-category-tab[data-category="ai"]').click()
     await waitCategory(page, 'ai')
     await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter')
     await page.waitForSelector('[data-document-agent="task"]')
@@ -290,11 +292,18 @@ async function slashScenarios(browser) {
     const page = await openPage('# Plugins\n\nKeep plugin context.\n')
     await installSlashPlugin(page)
     await openSlash(page)
-    const basic = await slashActive(page)
-    await page.keyboard.press('ArrowLeft')
+    const all = await waitCategory(page, 'all')
+    await page.keyboard.press('ArrowRight')
+    const basic = await waitCategory(page, 'basic')
+    await page.keyboard.press('ArrowRight')
+    const ai = await waitCategory(page, 'ai')
+    await page.keyboard.press('ArrowRight')
     await waitCategory(page, 'plugin')
     await page.waitForSelector('.slash-item[data-key]:has-text("Plugin Fixture")')
     const plugin = await slashActive(page)
+    const ordinary = all.keys.filter((key) => !/^(bg|color)-/.test(key))
+    check('S13 All includes every regular command once in category order', new Set(all.keys).size === all.count
+      && ordinary.join(',') === [...basic.keys, ...ai.keys, ...plugin.keys].join(','), { all, basic, ai, plugin })
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => window.__upage.probe.view().state.doc.textContent.includes('PLUGIN_FIXTURE_OUTPUT'))
     await flush(page)
@@ -305,29 +314,36 @@ async function slashScenarios(browser) {
     const page = await openPage('# Search\n\nKeep this paragraph.\n')
     await installSlashPlugin(page)
     await openSlash(page, '/ai')
-    const foundAI = await waitCategory(page, 'ai')
-    await page.keyboard.press('ArrowLeft')
+    await page.waitForSelector('.slash-list[data-query="ai"]')
+    const foundAI = await waitCategory(page, 'all')
+    await page.keyboard.press('ArrowRight')
     const filteredBasic = await waitCategory(page, 'basic')
-    const queryAfterLeft = await page.evaluate(() => window.__upage.probe.view().state.selection.$from.parent.textContent)
+    const queryAfterSwitch = await page.evaluate(() => window.__upage.probe.view().state.selection.$from.parent.textContent)
     await page.locator('.slash-category-tab[data-category="plugin"]').click()
     const filteredPlugin = await waitCategory(page, 'plugin')
     await page.locator('.slash-category-tab[data-category="ai"]').click()
     const restoredAI = await waitCategory(page, 'ai')
     const aiKeys = ['ai', 'instructions', 'agent-task', 'prompt']
-    check('S10 search discovers AI globally while manual category switches retain the query', foundAI.keys.join(',') === aiKeys.join(',') && filteredBasic.keys.every((key) => !aiKeys.includes(key)) && filteredPlugin.keys.every((key) => !aiKeys.includes(key)) && queryAfterLeft === '/ai' && restoredAI.keys.join(',') === foundAI.keys.join(',') && restoredAI.categories.length === 3, { foundAI, filteredBasic, filteredPlugin, restoredAI, queryAfterLeft })
+    check('S10 All ranks AI first and manual switches retain the query', foundAI.keys.slice(0, aiKeys.length).join(',') === aiKeys.join(',')
+      && foundAI.keys.length === filteredBasic.count + filteredPlugin.count + restoredAI.count
+      && filteredBasic.keys.every((key) => !aiKeys.includes(key)) && filteredPlugin.keys.every((key) => !aiKeys.includes(key))
+      && queryAfterSwitch === '/ai' && restoredAI.keys.join(',') === aiKeys.join(',') && restoredAI.categories.length === 4,
+      { foundAI, filteredBasic, filteredPlugin, restoredAI, queryAfterSwitch })
     await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace')
-    const cleared = await waitCategory(page, 'basic')
+    await page.waitForSelector('.slash-list[data-query=""]')
+    const cleared = await waitCategory(page, 'all')
     await page.keyboard.type('pluginfixture', { delay: 25 })
-    const foundPlugin = await waitCategory(page, 'plugin')
+    await page.waitForSelector('.slash-list[data-query="pluginfixture"]')
+    const foundPlugin = await waitCategory(page, 'all')
     await page.waitForSelector('.slash-item[data-key]:has-text("Plugin Fixture")')
     await page.keyboard.press('ArrowRight')
     const emptyBasic = await waitCategory(page, 'basic')
     const queryAfterRight = await page.evaluate(() => window.__upage.probe.view().state.selection.$from.parent.textContent)
     await page.keyboard.press('ArrowLeft')
-    await waitCategory(page, 'plugin')
+    await waitCategory(page, 'all')
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => window.__slashPluginRuns === 1)
-    check('S11 clearing a query restores Basic and plugin search crosses categories without trapping navigation', cleared.category === 'basic' && cleared.count > 0 && foundPlugin.count === 1 && emptyBasic.count === 0 && !!emptyBasic.emptyText && queryAfterRight === '/pluginfixture', { cleared, foundPlugin, emptyBasic, queryAfterRight })
+    check('S11 clearing a query restores All and plugin search crosses categories without trapping navigation', cleared.category === 'all' && cleared.count > 0 && foundPlugin.count === 1 && emptyBasic.count === 0 && !!emptyBasic.emptyText && queryAfterRight === '/pluginfixture', { cleared, foundPlugin, emptyBasic, queryAfterRight })
   })
 }
 
@@ -483,8 +499,10 @@ async function safetyAndShots(browser) {
     await page.waitForSelector('[data-document-agent="task"]')
     check('R8 a non-host engine cannot submit an existing page task', await page.locator('[data-document-agent="task"] .am-doc-agent-action').isDisabled())
     await openSlash(page, '/ai')
-    const menu = await slashActive(page)
-    check('R9 a non-host engine hides unsupported AI task and prompt command rows', menu.category === 'ai' && menu.keys.join(',') === 'ai,instructions' && menu.categories.length === 3 && menu.oldCapsules === 0, menu)
+    const all = await waitCategory(page, 'all')
+    await page.locator('.slash-category-tab[data-category="ai"]').click()
+    const menu = await waitCategory(page, 'ai')
+    check('R9 a non-host engine hides unsupported AI task and prompt command rows', !all.keys.includes('agent-task') && !all.keys.includes('prompt') && menu.keys.join(',') === 'ai,instructions' && menu.categories.length === 4 && menu.oldCapsules === 0, menu)
   })
   await scenario(browser, 'prompt-and-screenshots', async (openPage) => {
     const page = await openPage(source, '&upane')
@@ -529,6 +547,9 @@ async function slashScreenshots(browser) {
         await openSlash(page)
         const suffix = `${mode}${width === 480 ? '-narrow' : ''}`
         // Full-page screenshots can resize the layout and dismiss anchored menus.
+        await screenshot(page, `slash-all-${suffix}`, false)
+        await page.keyboard.press('ArrowRight')
+        await waitCategory(page, 'basic')
         await screenshot(page, `slash-basic-${suffix}`, false)
         await page.keyboard.press('ArrowRight')
         await waitCategory(page, 'ai')
@@ -545,8 +566,8 @@ async function slashScreenshots(browser) {
           })
           return { tabs, rows, left: box.left, right: box.right, viewport: window.innerWidth, oldCapsules: menu.querySelectorAll('.slash-ai-capsule').length }
         })
-        const expectedTabs = mode === 'english' ? ['Basic', 'AI', 'Plugins'] : ['基础', 'AI', '插件']
-        check(`V1 ${suffix} has three category capsules and four full command rows`, geometry.tabs.map((tab) => tab.text).join(',') === expectedTabs.join(',') && geometry.tabs.every((tab) => Math.abs(tab.top - geometry.tabs[0].top) < 1 && tab.scroll <= tab.client + 1) && geometry.rows.length === 4 && geometry.rows.every((row, index) => row.role === 'menuitem' && !row.categoryTab && row.width > geometry.tabs[0].width * 2 && (index === 0 || row.top >= geometry.rows[index - 1].top + geometry.rows[index - 1].height - 1)) && geometry.left >= -1 && geometry.right <= geometry.viewport + 1 && geometry.oldCapsules === 0, geometry)
+        const expectedTabs = mode === 'english' ? ['All', 'Basic', 'AI', 'Plugins'] : ['全部', '基础', 'AI', '插件']
+        check(`V1 ${suffix} has four category capsules and four full command rows`, geometry.tabs.map((tab) => tab.text).join(',') === expectedTabs.join(',') && geometry.tabs.every((tab) => Math.abs(tab.top - geometry.tabs[0].top) < 1 && tab.scroll <= tab.client + 1) && geometry.rows.length === 4 && geometry.rows.every((row, index) => row.role === 'menuitem' && !row.categoryTab && row.width > geometry.tabs[0].width * 2 && (index === 0 || row.top >= geometry.rows[index - 1].top + geometry.rows[index - 1].height - 1)) && geometry.left >= -1 && geometry.right <= geometry.viewport + 1 && geometry.oldCapsules === 0, geometry)
         await screenshot(page, `slash-ai-${suffix}`, false)
         if (mode === 'light' && width === 1200) {
           await settleSlashMenu(page)
@@ -574,7 +595,7 @@ async function slashStability(browser) {
         footGap: Math.round(menu.bottom - document.querySelector('.slash-foot').getBoundingClientRect().bottom),
       }
     })
-    // One click and two arrow presses: Basic -> AI -> Plugins -> Basic.
+    // Click AI and cycle through Plugins, All and Basic with the keyboard.
     const walk = async (page) => {
       // Not openSlash: the new last line scrolls into view first, and any outside scroll closes the menu.
       await endOfPage(page)
@@ -583,7 +604,7 @@ async function slashStability(browser) {
       await page.waitForSelector('.slash-menu')
       await settleSlashMenu(page)
       const steps = [await geometry(page)]
-      for (const [category, act] of [['ai', () => page.locator('.slash-category-tab[data-category="ai"]').click()], ['plugin', () => page.keyboard.press('ArrowRight')], ['basic', () => page.keyboard.press('ArrowRight')]]) {
+      for (const [category, act] of [['ai', () => page.locator('.slash-category-tab[data-category="ai"]').click()], ['plugin', () => page.keyboard.press('ArrowRight')], ['all', () => page.keyboard.press('ArrowRight')], ['basic', () => page.keyboard.press('ArrowRight')]]) {
         await act()
         await waitCategory(page, category)
         await settleSlashMenu(page)
@@ -595,7 +616,7 @@ async function slashStability(browser) {
 
     const low = await openPage(LONG, '&upane')
     const above = await walk(low)
-    check('H1 above the caret, the category capsule stays put across Basic / AI / Plugins', above.every((step) => step.above) && spread(above) < 1, above)
+    check('H1 above the caret, the category capsule stays put across All / Basic / AI / Plugins', above.every((step) => step.above) && spread(above) < 1, above)
     check('H2 a short category keeps the footer on the bottom edge', above.every((step) => step.footGap >= 0 && step.footGap <= 8), above.map((step) => step.footGap))
     await screenshot(low, 'slash-stable-above-basic', false)
     await low.locator('.slash-category-tab[data-category="ai"]').click()
