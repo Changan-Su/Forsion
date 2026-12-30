@@ -5,6 +5,8 @@
  * · 账号:拓展的 ctx 缺省不带「用你的 Forsion 账号请求云端」(检查第 13 条;要用得在 manifest 里声明并由用户点头,以后的事)。
  *   登录状态、订阅、权益照旧给 —— 权益查询由宿主经原来那份请求代办,不经拓展手里这一份。叠在 Extend 上的拓展同样。
  */
+import { FORSION_BASE_ID } from '../../../../../shared/builtinAddon'
+import { createBuiltinUi } from './builtinUi'
 import type { EffectScope } from '../effectScope'
 import type { PluginAccount, PluginContext } from '../types'
 import { createCommandsMembers, trackAddonConfirm } from './commands'
@@ -20,6 +22,10 @@ import { noteAdapterBases } from './cause'
 /** 拼一份 `ctx.base`。每个文件的工厂各管自己那几个成员,后面各步各改各的。 */
 export function createAddonBase(env: AddonFacadeEnv): AddonBase {
   const info: AddonBaseInfo = env.base
+  if (info.id === FORSION_BASE_ID) {
+    // The app has no plugin-owned files, commands or events to lend to an add-on.
+    return Object.freeze({ id: info.id, packageId: info.packageId, version: info.version, ui: createBuiltinUi(env) })
+  }
   return Object.freeze({
     id: info.id,
     packageId: info.packageId,

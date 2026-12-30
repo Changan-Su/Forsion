@@ -670,6 +670,17 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
   const mainJs = (f: { target: string }) => readFile(join(f.target, 'main.js'), 'utf8').catch((e) => `(${e.code})`)
   const pendingDir = (f: { home: string }) => join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
 
+  it('does not turn an ordinary Store add-on into a Forsion UI add-on on update', async () => {
+    const f = await addonFixture(true, { appVersion: '2.15.19', assertAddonKind: kindGate({ kind: 'feature' }) })
+    f.offer(addon('1.1.0', { minAppVersion: '2.15.19', extends: { id: 'forsion' } }))
+    await f.updater.setAutoUpdate(f.item.id, true)
+    await f.updater.check()
+    const item = f.updater.snapshot().items[0]
+    expect(item).toMatchObject({ phase: 'error', error: 'install: incompatible plugin' })
+    expect(item.pendingVersion).toBeUndefined()
+    expect(await mainJs(f)).toBe('old')
+  })
+
   it('explains a missing minimum app version and leaves the installed add-on unchanged', async () => {
     const f = await addonFixture(true, { assertAddonKind: kindGate({ kind: 'feature' }) })
     f.offer(addon('1.1.0', { extends: { id: 'sample-base', uses: { replace: ['export'] } } }))

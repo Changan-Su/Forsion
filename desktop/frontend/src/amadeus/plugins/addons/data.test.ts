@@ -61,7 +61,11 @@ const keep = (id: string): string => `globalThis.__ctx[${JSON.stringify(id)}] = 
 const BASE = (id = 'flashcards', over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => src(id, keep(id), { version: '1.3.0', syncData: true, ...over })
 const ADDON = (over: Partial<ExternalPluginSource> = {}, base = 'flashcards'): ExternalPluginSource =>
   src('flashcards-anki', keep('flashcards-anki'), { apiVersion: 2, version: '0.1.0', extends: [{ id: base }], dev: true, ...over })
-const addon = () => g.__ctx['flashcards-anki'].base!
+const addon = () => {
+  const base = g.__ctx['flashcards-anki'].base!
+  if (base.ui) throw new Error('Expected a plugin base')
+  return base
+}
 const reason = async (p: Promise<unknown>): Promise<string> => p.then(() => 'resolved', (e: { code?: string; reason?: string }) => (e.code === 'addon-data-denied' ? `denied:${e.reason}` : e.code ?? String(e)))
 const load = async (...sources: ExternalPluginSource[]): Promise<void> => {
   env.sources = sources

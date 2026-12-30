@@ -3,6 +3,7 @@ import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, 
 import type { PluginStorageRequest } from './pluginStorage'
 import type { AddonDeep, DeepReason } from '../addonDeep'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
+import { FORSION_ADDON_PROBLEMS, FORSION_BASE_ID, forsionAddonProblem, type ForsionAddonManifest } from '../builtinAddon'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
 import type { TrashPolicy } from './trashPolicy'
@@ -1036,15 +1037,20 @@ export function gatePluginManifest(
  *  `engine` = 「拓展的工具和技能」开着(本次启动的值)时调用方按包顶层判出的引擎目录(小写;null = 读不出来):
  *  只收 tangu-plugins/ 与 skills/,且清单 minAppVersion 不低于门槛(addonEngineHalfProblem)。不传 = 和以前逐字相同。 */
 export function gateDesktopPlugin(
-  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  m: ForsionAddonManifest,
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null } },
+  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null }; local?: boolean; rescue?: boolean },
 ): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
   const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
+  if (opts.selfId === FORSION_BASE_ID || m.id === FORSION_BASE_ID || m.packageId === FORSION_BASE_ID) return { blocked: 'invalid', reason: FORSION_ADDON_PROBLEMS.reserved }
   if (!declaresExtends(m)) return { blocked: gate }
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
   const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
   const problem = ext.problem
+    ?? forsionAddonProblem(m, {
+      appVersion, local: opts.local, rescue: opts.rescue,
+      engineHalf: opts.engine ? opts.engine.dirs?.length !== 0 : opts.engineHalf,
+    })
     ?? addonUsesVersionProblem(m)
     ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
     ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)

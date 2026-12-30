@@ -42,6 +42,7 @@ import { randomUUID } from 'node:crypto'
 import { ADDON_ENGINE_ALLOWED_DIRS, ADDON_USES_MIN_APP_REASON, declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { recordedPackageId } from './pluginInstallRecord'
+import { FORSION_BASE_ID } from '../shared/builtinAddon'
 import { checkHealthStoreDirectory, detectMarketType, engineHalfDirsIn, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
 import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
@@ -208,6 +209,7 @@ export function createMarketPluginUpdater(o: {
   // Recovery checks add-ons as if enabled: switching them off cannot make a copy disposable.
   const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string, recovering = false) => {
     const on = recovering || (addonsRead && addonsOn)
+    if (type === 'amadeus-plugin' && m.id === FORSION_BASE_ID) throw new Error('install: builtin')
     if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, on ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
     if (type === 'amadeus-plugin' && on && declaresExtends(m as { extends?: unknown })) {
       const gate = await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering, ...(recovering || engineOn ? { addonEngine: true } : {}) })

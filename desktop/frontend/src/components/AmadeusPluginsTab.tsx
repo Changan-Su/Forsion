@@ -3,6 +3,7 @@ import { LocalPluginCheck } from './LocalPluginCheck'
 import { forsionPluginSource } from './PluginSettingsHost'
 import { dataFor, hostSites, legacyNotice, useHostUsage, watchSites } from '../amadeus/plugins/hostRuntime'
 import type { SiteRecord } from '../../../shared/pluginSites'
+import { FORSION_ADDON_MIN_APP_VERSION, FORSION_ADDON_PROBLEMS, FORSION_BASE_ID, isForsionAddon } from '../../../shared/builtinAddon'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
 import { APP_VERSION } from '../changelog'
@@ -63,7 +64,7 @@ import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
 import { DeepControls, DeepDialog } from './PluginAddonDeep'
-import { addonDeepEnabled } from '../amadeus/plugins/addons/flag'
+import { addonDeepEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { adapterUninstallPlan, addonUserEnabled, baseOfAddon } from '../amadeus/plugins/addons/control'
 
 registerMessages({
@@ -305,7 +306,7 @@ const PluginSwitch: React.FC<{ p: AmadeusPlugin; onFlip: () => void }> = ({ p, o
   const wanted = pluginWanted(p, disabledIds)
   const unmet = wanted ? [] : unmetPluginDeps(p, { plugins, activeIds, disabledIds })
   const stuck = !!p.blocked || unmet.length > 0
-  if (p.deep && addonDeepEnabled()) {
+  if (p.deep && !isForsionAddon(p) && addonDeepEnabled()) {
     const base = baseOfAddon(p, plugins)
     if (base) return <span onClick={e => e.stopPropagation()}><DeepControls addon={p} base={base} stuck={stuck} /></span>
   }
@@ -416,10 +417,10 @@ export const RequiredPlugins: React.FC<{ p: AmadeusPlugin; store?: RequiredPlugi
     const u = unmet.find((x) => x.dep.id === d.id)
     const installed = plugins.find((x) => x.id === d.id)
     // 前置自己也缺前置时「启用」点了没反应 —— 那就不给按钮,状态行已经说了它关着
-    const canEnable = u?.reason === 'off' && !!installed && !unmetPluginDeps(installed, { plugins, activeIds, disabledIds }).length
+    const canEnable = d.id !== FORSION_BASE_ID && u?.reason === 'off' && !!installed && !unmetPluginDeps(installed, { plugins, activeIds, disabledIds }).length
     const deepBase = installed?.deep && addonDeepEnabled() ? baseOfAddon(installed, plugins) : undefined
     const row = store?.row(d)
-    const canFind = store ? !!row?.find : market && (u?.reason === 'missing' || u?.reason === 'version')
+    const canFind = d.id !== FORSION_BASE_ID && (store ? !!row?.find : market && (u?.reason === 'missing' || u?.reason === 'version'))
     return (
       <div key={d.id} data-dep-id={d.id} data-dep-state={u?.reason ?? 'ok'} style={store ? { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
         <div style={store ? undefined : { flex: 1, minWidth: 0 }}>
@@ -551,13 +552,14 @@ export const SettingRow: React.FC<{ pluginId: string; def: SettingContribution }
  *  带主进程半身的内置包 BundleSwitch;没有那座桥就不给)。 */
 export const PluginEnableSwitch: React.FC<{ p: AmadeusPlugin; onEngineReload?: () => void }> = ({ p, onEngineReload }) => {
   const { t, locale } = useI18n()
+  if (p.id === FORSION_BASE_ID) return null
   if (p.locked) return window.tangu?.setBundleEnabled ? <BundleSwitch p={p} /> : null
   return <PluginSwitch p={p} onFlip={() => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload))} />
 }
 
 /** 插件设置页「已停用 · 启用」那颗按钮:朝「开」拨(已经想开的不动)。locked 包没有桥就做不了 → false。 */
 export function canTurnOnPlugin(p: AmadeusPlugin): boolean {
-  return !p.blocked && (p.locked ? !!window.tangu?.setBundleEnabled : true)
+  return p.id !== FORSION_BASE_ID && !p.blocked && (p.locked ? !!window.tangu?.setBundleEnabled : true)
 }
 export function turnOnPlugin(p: AmadeusPlugin, t: T, locale: Loc, onEngineReload?: () => void): void {
   if (!canTurnOnPlugin(p) || pluginWanted(p)) return
@@ -627,8 +629,10 @@ export const PluginSettingsView: React.FC<{ pluginId: string; def: SettingsViewC
   )
 }
 
-const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: AmadeusPlugin): string =>
-  p.blocked === 'api'
+const blockedLabel = (t: T, p: AmadeusPlugin): string => {
+  const problem = p.blockedReason && Object.entries(FORSION_ADDON_PROBLEMS).find(([, reason]) => p.blockedReason === reason)
+  if (problem) return t(`addon.builtin.problem.${problem[0]}`, { version: FORSION_ADDON_MIN_APP_VERSION })
+  return p.blocked === 'api'
     ? t('settings.amadeusPlugins.blockedApi', { v: String(p.apiVersion ?? '?') })
     : p.blocked === 'invalid'
       ? t('settings.amadeusPlugins.blockedInvalid', { reason: p.blockedReason || '' })
@@ -642,6 +646,7 @@ const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: A
               // 商店装的(market-<UUID>):卸载后从商店重装;其余(随包目录):删掉这个插件文件夹后重启,随包那份会种回来
               ? t(p.id.startsWith('market-') ? 'settings.amadeusPlugins.blockedIdentityStore' : 'settings.amadeusPlugins.blockedIdentity', { reason: p.blockedReason || '' })
               : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
+}
 
 /** 内部接口徽章(2026-11-16+):声明了 internals 才有;要了第二级的颜色更重。卡片与详情页同款。
  *  第二级要和第一级一起声明才生效,只声明了 internals-raw 的照「没声明」处理(宿主不注入)。 */
@@ -977,7 +982,7 @@ function useStorageUsage(pluginId: string): [PluginStorageUsage | null, (u: Plug
   const [usage, setUsage] = useState<PluginStorageUsage | null>(null)
   useEffect(() => {
     let live = true
-    if (!amadeus?.pluginStorage || window.tangu?.unitPage) return
+    if (pluginId === FORSION_BASE_ID || !amadeus?.pluginStorage || window.tangu?.unitPage) return
     void dataFor(amadeus).pluginStorage!({ id: pluginId, op: 'usage' })
       .then((u) => { if (live) setUsage(u as PluginStorageUsage) })
       .catch(() => { if (live) setUsage(null) })
@@ -1099,13 +1104,28 @@ const PluginDetail: React.FC<{
     panelToast(t('settings.amadeusPlugins.devUnloaded', { name: pluginDisplayName(p, locale) }))
   }
 
+  const backRow = (
+    <div data-plugin-back-row={fromList ? 'list' : undefined}>
+      <button className="btn ghost sm" data-plugin-back onClick={onBack} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <ArrowLeft size={13} /> {t('settings.amadeusPlugins.back')}
+      </button>
+    </div>
+  )
+  const addonSection = (
+    <PluginAddonsSection base={p} grantAccount={grantAccount} blockedLabel={(a) => blockedLabel(t, a)}
+      renderSwitch={(a) => <PluginEnableSwitch p={a} onEngineReload={onEngineReload} />} />
+  )
+  if (p.id === FORSION_BASE_ID) return (
+    <div data-plugin-detail={p.id} data-forsion-protected="" className="plugin-management">
+      {backRow}
+      <strong className="plugin-display-name">{t('addon.builtin.title')}</strong>
+      <PluginAddonsNotice base={p} />
+      {addonSection}
+    </div>
+  )
   return (
-    <div data-plugin-detail={p.id} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div data-plugin-back-row={fromList ? 'list' : undefined}>
-        <button className="btn ghost sm" data-plugin-back onClick={onBack} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <ArrowLeft size={13} /> {t('settings.amadeusPlugins.back')}
-        </button>
-      </div>
+    <div data-plugin-detail={p.id} data-forsion-protected={isForsionAddon(p) ? '' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {backRow}
       <PluginAddonsNotice base={p} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <PluginLogo url={p.iconUrl} size={52} />
@@ -1205,9 +1225,7 @@ const PluginDetail: React.FC<{
       )}
       {/* 原插件页列出其拓展，拓展详情页显示其原插件。 */}
       <PluginAddonOf addon={p} />
-      <PluginAddonsSection base={p} grantAccount={grantAccount} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
-        <PluginSwitch p={a} onFlip={() => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload))} />
-      )} />
+      {addonSection}
       <SupersededSection p={p} />
       {p.bundle && (
         <>
@@ -1317,7 +1335,9 @@ export const AmadeusPluginsTab: React.FC<{
   const managedFeatures = PRODUCT.nativeFeatures !== undefined
   const matches = (p: AmadeusPlugin): boolean => !query.trim() || `${pluginDisplayName(p, locale)} ${pluginDisplayDescription(p, locale)} ${p.id}`.toLowerCase().includes(query.trim().toLowerCase())
   const core = plugins.filter(isCorePlugin)
-  const builtins = plugins.filter((p) => p.builtin && !isCorePlugin(p) && matches(p))
+  const app = addonsEnabled() && plugins.some(isForsionAddon) ? plugins.find(p => p.builtin && p.id === FORSION_BASE_ID) : undefined
+  const showApp = app && (matches(app) || t('addon.builtin.title').toLowerCase().includes(query.trim().toLowerCase()) || plugins.some(p => isForsionAddon(p) && matches(p)))
+  const builtins = plugins.filter((p) => p.builtin && p.id !== FORSION_BASE_ID && !isCorePlugin(p) && matches(p))
   const externals = plugins.filter((p) => !p.builtin && !isCorePlugin(p) && matches(p))
 
   /** 没有 logo 的插件卡:核心插件用它在 Ribbon 里的图标,其余用它注册的第一个 Space 的图标,再没有才是拼图(走查续五 5.8)。 */
@@ -1325,14 +1345,17 @@ export const AmadeusPluginsTab: React.FC<{
 
   /** 一张插件卡:内置区与外置区同款(区标题已说明归属,卡上不再重复挂「内置/外置」小标签)。 */
   const renderCard = (p: AmadeusPlugin): React.ReactNode => {
+    const name = p === app ? t('addon.builtin.title') : isCorePlugin(p) && p.id === 'forsion-extend' ? 'Forsion Extend' : pluginDisplayName(p, locale)
+    const description = p === app ? t('addon.builtin.card') : pluginDisplayDescription(p, locale)
     return (
       <div
         key={p.id}
         className={`plugin-card plugin-card--link${p.blocked ? ' plugin-card--blocked' : ''}`}
         data-plugin-id={p.id}
+        data-forsion-protected={p === app || isForsionAddon(p) ? '' : undefined}
         role="button"
         tabIndex={0}
-        aria-label={pluginDisplayName(p, locale)}
+        aria-label={name}
         onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setDetail(p.id) } }}
         onClick={() => setDetail(p.id)}
       >
@@ -1340,7 +1363,7 @@ export const AmadeusPluginsTab: React.FC<{
           <PluginLogo url={p.iconUrl} icon={fallbackIcon(p)} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <b className="plugin-display-name" style={{ fontSize: 'var(--ui-font-body, 13px)' }}>{isCorePlugin(p) && p.id === 'forsion-extend' ? 'Forsion Extend' : pluginDisplayName(p, locale)}</b>
+              <b className="plugin-display-name" style={{ fontSize: 'var(--ui-font-body, 13px)' }}>{name}</b>
               <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>v{p.version}</span>
               {p.dev && <DevBadge t={t} />}
               <InternalsBadge t={t} p={p} />
@@ -1354,15 +1377,12 @@ export const AmadeusPluginsTab: React.FC<{
               <PluginAddonHeldBadge p={p} />
               <BundleChips p={p} />
             </div>
-            {pluginDisplayDescription(p, locale) && <div className="plugin-card-description">{isCorePlugin(p) ? t(CORE_DESCRIPTIONS[p.id] ?? 'plugins.core.computerUse') : pluginDisplayDescription(p, locale)}</div>}
+            {description && <div className="plugin-card-description">{isCorePlugin(p) ? t(CORE_DESCRIPTIONS[p.id] ?? 'plugins.core.computerUse') : description}</div>}
             <SupersededNote p={p} t={t} />
             <PluginAddonsCount p={p} />
             {p.locked && <RestartPending p={p} />}
           </div>
-          {/* 带主进程半身的内置包:同详情页,开关管下次开机装不装那一半 */}
-          {p.locked
-            ? window.tangu?.setBundleEnabled && <BundleSwitch p={p} />
-            : <PluginSwitch p={p} onFlip={() => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload))} />}
+          <PluginEnableSwitch p={p} onEngineReload={onEngineReload} />
         </div>
       </div>
     )
@@ -1397,8 +1417,9 @@ export const AmadeusPluginsTab: React.FC<{
           <button className="btn ghost sm" data-plugins-open-market onClick={() => { useApp.getState().closeSettings(); useApp.getState().openMarket() }}>{t('settings.amadeusPlugins.openMarket')}</button>
         )}
       </div>
+      {showApp && renderCard(app)}
       {externals.map(renderCard)}
-      {!externals.length && !builtins.length && <div className="hint">{t(query ? 'plugins.noResults' : managedFeatures ? 'settings.amadeusPlugins.unitEmpty' : 'settings.amadeusPlugins.empty')}</div>}
+      {!showApp && !externals.length && !builtins.length && <div className="hint">{t(query ? 'plugins.noResults' : managedFeatures ? 'settings.amadeusPlugins.unitEmpty' : 'settings.amadeusPlugins.empty')}</div>}
       {!!builtins.length && <details className="plugin-management-group" open={query ? true : undefined}>
         <summary>{t('plugins.editorExtensions')} · {builtins.length}</summary>
         {builtins.map(renderCard)}

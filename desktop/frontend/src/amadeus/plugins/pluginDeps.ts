@@ -1,3 +1,4 @@
+import { FORSION_BASE_ID, isForsionAddon } from '../../../../shared/builtinAddon'
 import { pluginDependencyIndex } from '../../../../shared/pluginAliases'
 /**
  * 插件之间的前置依赖(manifest `requiresPlugins`,2026-10-02;对标 Cordis 的「空间维」:依赖靠声明,不靠装载顺序)。
@@ -26,6 +27,7 @@ export interface DepNode {
   version: string
   blocked?: unknown
   requiresPlugins?: PluginDependency[]
+  extends?: unknown
 }
 
 /** 从 from 顺着声明的前置一路走,能不能走回 target(target 自己是否在环上由调用方传 p.id 判)。 */
@@ -55,7 +57,8 @@ export function unmetDependencies(
   const byId = pluginDependencyIndex(all)
   const out: UnmetDependency[] = []
   for (const dep of deps) {
-    const d = byId.get(dep.id)
+    // The virtual app is only a base for UI add-ons, never an installed prerequisite of ordinary plugins.
+    const d = dep.id === FORSION_BASE_ID && !isForsionAddon(p) ? undefined : byId.get(dep.id)
     if (!d) out.push({ dep, reason: 'missing' })
     else if (d.blocked) out.push({ dep, reason: 'blocked', have: d.version })
     else if (dep.minVersion && cmpVersion(d.version, dep.minVersion) < 0) out.push({ dep, reason: 'version', have: d.version })
