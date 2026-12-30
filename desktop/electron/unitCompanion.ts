@@ -106,8 +106,13 @@ export function createOwnerCompanion(d: Common & {
       if (m.t === 'orgs') { void d.checkOrgs(); return }
       const key = `${unitId}:${m.id}`
       if (m.t === 'dismiss') { notices.get(key)?.close(); notices.delete(key); return }
+      const peer = link.peers().get(unitId)
+      if (!peer) return
+      const sender = new WeakRef(peer)
       const name = d.nameOf(unitId)
       const h = d.post({ title: name ? `${name} · ${m.title}` : m.title, body: m.body, sticky: m.sticky, onClick: () => {
+        const current = link.peers().get(unitId)
+        if (!current || current !== sender.deref()) return
         notices.delete(key)
         bringForward(unitId)
         link.send(unitId, { t: 'clicked', id: m.id })

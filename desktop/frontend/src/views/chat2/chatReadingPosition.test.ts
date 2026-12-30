@@ -106,6 +106,36 @@ describe('conversation reading position', () => {
     root.scrollTop = 100; controller.restore(false)
     expect(follows.current).toBe(false); expect(root.scrollTop).toBe(100); controller.dispose()
   })
+  it('reuses a saved follow state without measuring the outgoing transcript', () => {
+    const key = chatReadingKey('switch', 'chat', 'session')
+    const root = document.body.appendChild(document.createElement('div'))
+    const height = vi.fn(() => 400), top = vi.fn(() => 700)
+    Object.defineProperties(root, { clientHeight: { get: height }, scrollTop: { get: top } })
+    const observe = vi.fn()
+    vi.stubGlobal('ResizeObserver', class { observe = observe; disconnect() {} })
+    const controller = trackChatReading(key, root, { current: true })
+    controller.save()
+    expect(readChatPosition(key)?.follow).toBe(true)
+    height.mockClear(); top.mockClear()
+    controller.dispose()
+    expect(height).not.toHaveBeenCalled()
+    expect(top).not.toHaveBeenCalled()
+    expect(observe).not.toHaveBeenCalled()
+  })
+  it('replaces a follow state with the latest reading anchor and can resume following', () => {
+    const key = chatReadingKey('resume', 'chat', 'session'), root = stream(), follows = { current: true }
+    const first = trackChatReading(key, root, follows)
+    first.save()
+    follows.current = false
+    root.scrollTop = 450
+    first.dispose()
+    expect(readChatPosition(key)).toMatchObject({ follow: false, messageId: 'tocmsg-m1', offset: -50 })
+    const second = trackChatReading(key, root, follows)
+    second.cancel()
+    follows.current = true
+    second.dispose()
+    expect(readChatPosition(key)?.follow).toBe(true)
+  })
   it('manual scroll and search cancel correction, including delayed history', () => {
     for (const event of ['wheel', 'lcl:scroll-to-element']) {
       const key = chatReadingKey(event, 'chat', 'session')
@@ -124,9 +154,10 @@ describe('conversation reading position', () => {
   })
   it('resumes a restored background tab when its detached DOM becomes visible', () => {
     let resized: (() => void) | undefined
+    const disconnect = vi.fn()
     vi.stubGlobal('ResizeObserver', class {
       constructor(callback: () => void) { resized = callback }
-      observe() {} disconnect() {}
+      observe() {} disconnect = disconnect
     })
     const key = chatReadingKey('background', 'chat', 'session'), root = stream()
     rememberChatPosition(key, { follow: false, messageId: 'tocmsg-m1', top: 450, offset: -50 })
@@ -136,6 +167,8 @@ describe('conversation reading position', () => {
     expect(root.scrollTop).toBe(0)
     document.body.appendChild(root); resized?.()
     expect(root.scrollTop).toBe(450)
+    controller.cancel()
+    expect(disconnect).toHaveBeenCalledOnce()
     controller.dispose()
   })
 })

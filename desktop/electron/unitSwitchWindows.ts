@@ -183,20 +183,30 @@ export async function takeOver(place: UnitWindowPlace, d: TakeOverDeps): Promise
   const unlocked = (): void => { if (d.blocked()) throw new Error('locked') }
   unlocked()
   let late = false
-  const limit = new Promise<void>((r) => setTimeout(() => { late = true; r() }, d.limitMs ?? 15_000)) // 到这时候还没好也显示
-  await Promise.race([d.rendererUp, limit]) // 应用可能还在启动:主窗由启动流程建,别抢在前面
-  let at = d.main()
-  const first = at.win
-  for (;;) {
-    const closed = new Promise<false>((r) => at.win.once('closed', () => r(false)))
-    const ready = await Promise.race([at.content.wait(limit), closed])
-    unlocked() // 等的时候可能锁了
-    const was = at.win
-    at = d.main()
-    if (at.win === was && (ready || was === first)) break
-    // 换了窗口:等新窗口的内容,时限还是原来那个。到时限还没好就当没接成:自己照样露面,对方也留着
-    if (late) throw new Error('the rebuilt main window did not load in time')
-  }
-  d.reveal()
-  await showAt(at.win, place, (w) => { unlocked(); d.present(w) }) // 摆窗时会等退出全屏,露面前再看一次
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const limit = new Promise<void>((r) => { timer = setTimeout(() => { late = true; r() }, d.limitMs ?? 15_000) }) // 到这时候还没好也显示
+  try {
+    await Promise.race([d.rendererUp, limit]) // 应用可能还在启动:主窗由启动流程建,别抢在前面
+    let at = d.main()
+    const first = at.win
+    for (;;) {
+      const was = at.win
+      let onClosed!: () => void
+      const closed = new Promise<false>((r) => { onClosed = () => r(false) })
+      was.once('closed', onClosed)
+      let ready: boolean
+      try {
+        ready = await Promise.race([at.content.wait(limit), closed])
+      } finally {
+        if (!was.isDestroyed()) was.removeListener('closed', onClosed)
+      }
+      unlocked() // 等的时候可能锁了
+      at = d.main()
+      if (at.win === was && (ready || was === first)) break
+      // 换了窗口:等新窗口的内容,时限还是原来那个。到时限还没好就当没接成:自己照样露面,对方也留着
+      if (late) throw new Error('the rebuilt main window did not load in time')
+    }
+    d.reveal()
+    await showAt(at.win, place, (w) => { unlocked(); d.present(w) }) // 摆窗时会等退出全屏,露面前再看一次
+  } finally { clearTimeout(timer) }
 }

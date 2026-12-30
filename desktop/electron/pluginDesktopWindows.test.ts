@@ -293,6 +293,24 @@ describe('11-26 评审补的几条', () => {
     const again = await m.prepare(mw(), req())
     expect(again.ok && !again.existing && again.id !== (r.ok ? r.id : '')).toBe(true)
   })
+  it('Windows 同 key 重开后，旧窗迟到的移动和关闭不能覆盖新窗位置', async () => {
+    const m = make({ platform: 'win32' })
+    const { r, win } = await open(m)
+    if (!r.ok || !win) throw new Error('fixture window missing')
+    const finishClose = win.close.bind(win)
+    win.close = () => {}
+    m.closePlugin('pet')
+    const next = await open(m)
+    if (!next.r.ok || !next.win) throw new Error('replacement window missing')
+    const moved = { x: 242, y: 316 }
+    m.setBounds(mw(), next.r.id, moved)
+    const late = m.setBounds(mw(), r.id, { x: 51, y: 82 })
+    next.win.close()
+    finishClose()
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, POSITIONS_FILE), 'utf8')).bounds
+    expect(saved['pet#']).toMatchObject(moved)
+    expect(late).toBeNull()
+  })
   it('主窗换页时还在等询问的 prepare:回来作废,不替旧页占名额', async () => {
     let answer!: (v: boolean) => void
     confirm.mockImplementation(() => new Promise<boolean>((res) => { answer = res }))
