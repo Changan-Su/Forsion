@@ -9,6 +9,7 @@ import { getActiveSpace, registerSpace, setActiveSpace, setActiveSpaceCold, unre
 import { registerView, unregisterView } from './viewRegistry'
 import { WorkspaceHost } from './WorkspaceHost'
 import { createViewLayout } from './viewLayout'
+import { navSpaceSwitching, recordNav, useNav } from './navStore'
 
 const REMOVE = [
   'dockview 的位置缓存和 7.0.2 不一样了(多半是升级)。先核对 desktop、web、mobile 各自装的版本,再看它怎么存:',
@@ -185,7 +186,7 @@ describe('WorkspaceHost 接线', () => {
     expect(closable()).toBe(1)
   })
 
-  it('切 Space 用的是同一个 api,缓存已是 WeakMap,换下来的分组脱离文档、新分组记进缓存', async () => {
+  async function mountSpaces() {
     vi.stubGlobal('React', React) // 这里的 tsx 按经典 JSX 转译,要全局 React
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     for (const id of ['one', 'two']) {
@@ -193,8 +194,61 @@ describe('WorkspaceHost 接线', () => {
       registerSpace({ id, name: id, sidebarDefaults: { left: [], right: [] }, build: () => { useWorkspace.getState().openView(`${id}-view`, {}, 'main') } })
     }
     setActiveSpaceCold('one')
+    useWorkspace.getState().setSideProfile('one', {})
     const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
     await act(async () => { root!.render(createElement(WorkspaceHost, { dark: false, soft: false, buildDefault: () => getActiveSpace()?.build() })) })
+    return host
+  }
+
+  it('restores saved tabs without republishing the outgoing layout or seeding navigation twice', async () => {
+    await mountSpaces()
+    const leaf = useWorkspace.getState().mainTabs[0].id
+    const open = (path: string) => { useWorkspace.getState().navigateLeaf(leaf, 'one-view', { path }) }
+    const checkHistory = (idx: number, ...paths: string[]) => {
+      const stack = useNav.getState().stacks[leaf]
+      expect(stack?.entries.map(entry => entry.key)).toEqual(paths.map(path => `file:one-view:${path}`))
+      expect(stack?.idx).toBe(idx)
+      expect(useWorkspace.getState().leafById(leaf)?.params.path).toBe(paths[idx])
+    }
+    // 先保存没有历史的布局，首条记录只能来自恢复后的标签通知。
+    await act(async () => open('a.md'))
+    await act(async () => setActiveSpace('two'))
+    await act(async () => useWorkspace.getState().setPinned({ main: [{ type: 'two-view', params: {} }] }))
+    const updates: string[] = []
+    const off = useWorkspace.subscribe((state, prev) => {
+      if (state.mainTabs === prev.mainTabs || getActiveSpace()?.id !== 'one') return
+      if (navSpaceSwitching()) {
+        if (state.mainTabs.some(t => t.type === 'two-view')) updates.push('outgoing')
+        if (!state.mainTabs.length && state.api?.getPanel(leaf)) updates.push('empty')
+      }
+      // 与 bootstrapEngine 的文件视图订阅一致，只给新增或身份、标题改变的标签记账。
+      const tab = state.mainTabs.find(t => t.id === leaf)
+      const old = prev.mainTabs.find(t => t.id === leaf)
+      if (!tab || (old && old.type === tab.type && old.sig === tab.sig && old.title === tab.title)) return
+      const path = state.leafById(leaf)?.params.path
+      if (typeof path !== 'string') return
+      if (!navSpaceSwitching() && !prev.mainTabs.length) updates.push(path)
+      recordNav(leaf, `file:${tab.type}:${path}`, () => open(path), tab.title)
+    })
+    try {
+      await act(async () => setActiveSpace('one'))
+      checkHistory(0, 'a.md')
+      expect(updates).toEqual(['a.md'])
+      await act(async () => open('b.md'))
+      checkHistory(1, 'a.md', 'b.md')
+      await act(async () => useNav.getState().back(leaf))
+      checkHistory(0, 'a.md', 'b.md')
+      await act(async () => setActiveSpace('two'))
+      await act(async () => setActiveSpace('one'))
+      checkHistory(0, 'a.md', 'b.md')
+      expect(updates).toEqual(['a.md', 'a.md'])
+      await act(async () => useNav.getState().forward(leaf))
+      checkHistory(1, 'a.md', 'b.md')
+    } finally { off(); await act(async () => useNav.getState().reset()) }
+  })
+
+  it('切 Space 用的是同一个 api,缓存已是 WeakMap,换下来的分组脱离文档、新分组记进缓存', async () => {
+    const host = await mountSpaces()
     const live = useWorkspace.getState().api!
     const contents = (): Element[] => [...host.querySelectorAll('.dv-content-container')]
     const types = (): unknown[] => live.panels.map((p) => (p.params as { __type?: string }).__type)

@@ -17,16 +17,23 @@ let slot: MiniChromePicker | null = null
 let sig = ''
 let version = 0
 const subs = new Set<() => void>()
-const signature = (p: MiniChromePicker | null): string => p ? JSON.stringify([p.label, p.placeholder, p.value, p.items, p.create?.label, p.create?.disabled]) : ''
+const signature = (p: MiniChromePicker | null): string => p ? JSON.stringify([p.label, p.placeholder, p.items, p.create?.label, p.create?.disabled]) : ''
 
 /** 回调每次渲染都换新;只在看得见的内容变了才通知宿主重画(否则宿主重画 → 视图重渲染 → 再登记,死循环)。 */
-export function setMiniChrome(p: MiniChromePicker | null): void {
-  const next = signature(p)
+function publish(p: MiniChromePicker | null, next: string): void {
+  const same = next === sig && p?.value === slot?.value
   slot = p
-  if (next === sig) return
+  if (same) return
   sig = next
   version++
   subs.forEach((f) => f())
+}
+
+export const setMiniChrome = (p: MiniChromePicker | null): void => publish(p, signature(p))
+
+/** 视图已同步切换成功。沿用当前选项，旧视图的回调不能覆盖新视图。 */
+export function syncMiniSelection(owner: MiniChromePicker, value: string): void {
+  if (slot === owner && owner.value !== value) publish({ ...owner, value }, sig)
 }
 
 /** 快照取版本号而不是对象本身:对象每次渲染都会被静默换新(带新回调),拿它当快照会被 React 判成撕裂、反复重画。 */

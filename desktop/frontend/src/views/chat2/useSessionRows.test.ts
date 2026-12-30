@@ -148,3 +148,43 @@ it('shares sidebar lookups while keeping archived sources and the first matching
     expect(reads).toBe(2)
   } finally { polling.mockRestore() }
 })
+
+it('redraws just the switched rows and keeps other rows interactive with current callbacks and status', async () => {
+  const polling = vi.spyOn(await import('./processStore'), 'useProcessPolling').mockImplementation(() => {})
+  const row = vi.spyOn(await import('../../components/SidebarRow'), 'SidebarRow')
+  const tree = vi.spyOn(await import('./sessionTree'), 'nestSessions')
+  try {
+    const { SidebarPane } = await import('./SidebarPane')
+    const sessions = ['a', 'b', 'c', 'child'].map((id) => ({
+      id, title: id, project_path: '/p', parent_session_id: id === 'child' ? 'c' : null,
+    } as SessionRecord))
+    const props = {
+      sessions, archivedSessions: [], runningIds: new Set(), unreadIds: new Set(), onSelect: vi.fn(),
+      workspaces: [{ kind: 'local', key: '/p', name: 'Project', path: '/p', system: true }],
+    } as unknown as SidebarPaneProps
+    const show = (activeId: string) => act(async () => root.render(h(SidebarPane, { ...props, activeId })))
+    const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)!.click())
+    await show('a')
+    expect(row).toHaveBeenCalledTimes(4)
+    row.mockClear()
+    tree.mockClear()
+    props.onSelect = vi.fn()
+    await show('b')
+    expect(row.mock.calls.map(([r]) => r.selId)).toEqual(['a', 'b'])
+    expect(tree).not.toHaveBeenCalled()
+    await click('[data-sel-id="c"]')
+    expect(props.onSelect).toHaveBeenCalledWith('c', undefined)
+    props.attentionIds = new Map([['child', { n: 2, localOnly: false }]])
+    await show('c')
+    expect(host.querySelector('[data-sel-id="child"] [data-attention="2"]')).toBeTruthy()
+    await click('[data-sel-id="c"] .t2s-kids')
+    expect(host.querySelector('[data-sel-id="c"] .wait')).toBeTruthy()
+    await click('[data-sel-id="c"] .t2s-lead-chev')
+    expect(host.querySelector('[data-sel-id="child"] [data-attention="2"]')).toBeTruthy()
+  } finally {
+    localStorage.removeItem('forsion_tangu_collapsed_parents')
+    polling.mockRestore()
+    row.mockRestore()
+    tree.mockRestore()
+  }
+})

@@ -62,6 +62,7 @@ export function nestSessions<T extends { id: string; parent_session_id?: string 
   const nodes = new Map(items.map((s) => [s.id, { s, kids: [] } as TreeNode<T>]))
   const parents = new Map<string, string>()
   for (const { s } of nodes.values()) if (!detached?.has(s.id) && s.parent_session_id && nodes.has(s.parent_session_id)) parents.set(s.id, s.parent_session_id)
+  if (!parents.size) return [...nodes.values()]
   // Cut one display edge per cycle. This includes self-links and never mutates a session.
   const done = new Set<string>()
   for (const id of nodes.keys()) {

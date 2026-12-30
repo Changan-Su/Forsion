@@ -68,6 +68,8 @@ export interface FloatingTocProps extends FloatingTocOptions {
    *  changes inside `[data-lcl-toc-ignore]` subtrees, e.g. lazily mounted code or embeds, never do).
    *  A narrow column suspends both explicit and automatic scans. Widening reads the latest DOM. */
   scanTrigger?: unknown
+  /** Batch scans with the next layout when a surface mounts its content in chunks. */
+  scanAfterLayout?: boolean
   /** Height of sticky chrome covering the top of the scroll container (read at use time), added to
    *  `topOffset` for both the jump target and the active-section line. Pass a stable function. */
   topInset?: (scrollContainer: HTMLElement) => number
@@ -204,6 +206,7 @@ export function FloatingToc({
   bottomInset,
   side = 'left',
   scanTrigger,
+  scanAfterLayout,
   placement = 'overlay',
 }: FloatingTocProps) {
   const [items, setItems] = useState<ResolvedItem[]>([])
@@ -300,30 +303,47 @@ export function FloatingToc({
       scan([])
       return
     }
-    scan()
     const scroller = resolveElement(scrollContainer)
     const root = resolveElement(contentRoot) ?? scroller
-    if (!root || typeof MutationObserver === 'undefined') return
+    if (!root || typeof MutationObserver === 'undefined') return scan()
     // Rescanning walks every heading of the document, so doing it on every streamed token or keystroke grows
     // with the document. A change after a quiet spell still rescans on the next frame (switching sessions,
     // a new message); further changes are folded into one rescan per SCAN_SPACING_MS.
     let frame = 0
     let timer = 0
     let lastScan = 0
-    const run = (): void => { frame = 0; lastScan = performance.now(); scan() }
+    // A fresh observation fires once after layout even if the viewport itself did not resize.
+    // Keep the first mutation after an explicit refresh eligible for the very next frame.
+    let initial = true
+    const run = (): void => {
+      afterLayout?.disconnect()
+      frame = 0
+      if (!initial) lastScan = performance.now()
+      initial = false
+      scan()
+    }
+    const afterLayout = scanAfterLayout && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(run) : null
+    const schedule = (): void => {
+      timer = 0
+      if (afterLayout) afterLayout.observe(root)
+      else frame = requestAnimationFrame(run)
+    }
+    if (afterLayout) schedule()
+    else run()
     const observer = new MutationObserver((records) => {
-      if (frame || timer || records.every(ignoredMutation)) return
+      if (initial || frame || timer || records.every(ignoredMutation)) return
       const wait = lastScan + SCAN_SPACING_MS - performance.now()
-      if (wait <= 0) frame = requestAnimationFrame(run)
-      else timer = window.setTimeout(() => { timer = 0; frame = requestAnimationFrame(run) }, wait)
+      if (wait <= 0) schedule()
+      else timer = window.setTimeout(schedule, wait)
     })
     observer.observe(root, { childList: true, subtree: true, characterData: true })
     return () => {
       cancelAnimationFrame(frame)
       window.clearTimeout(timer)
+      afterLayout?.disconnect()
       observer.disconnect()
     }
-  }, [contentRoot, scan, scanTrigger, scrollContainer, tooNarrow])
+  }, [contentRoot, scan, scanAfterLayout, scanTrigger, scrollContainer, tooNarrow])
 
   // `data-lcl-ftoc` tells the surface's CSS the gutter is needed. It tracks the width only, not whether there are
   // headings yet: the text must not shift when a second heading appears.

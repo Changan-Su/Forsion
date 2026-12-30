@@ -36,6 +36,7 @@ export function FloatingToc({ scrollContainerRef, scanTrigger }: {
       itemFromElement={readChatItem}
       label={t('ftoc.label')}
       scanTrigger={scanTrigger}
+      scanAfterLayout
       bottomInset={composerInset}
     />
   )

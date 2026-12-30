@@ -4,6 +4,14 @@ import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants } from 
 const s = (id: string, parent?: string, created = '2026-10-17 10:00:00', updated?: string) => ({ id, parent_session_id: parent ?? null, created_at: created, updated_at: updated ?? created })
 
 describe('nestSessions', () => {
+  it('keeps first position and last record for duplicate ids even without attached children', () => {
+    const latest = s('same', 'missing')
+    const tree = nestSessions([s('same'), s('other'), latest])
+    expect(tree.map((n) => n.s.id)).toEqual(['same', 'other'])
+    expect(tree[0].s).toBe(latest)
+    expect(tree[0].kids).toEqual([])
+  })
+
   it('子会话挂在同组列出的主会话下面,新的在上;主会话没列出来的平铺', () => {
     const tree = nestSessions([s('p'), s('k2', 'p', '2026-10-17 10:02:00'), s('x'), s('k1', 'p', '2026-10-17 10:01:00'), s('orphan', 'gone')])
     expect(tree.map((n) => [n.s.id, n.kids.map((k) => k.s.id)])).toEqual([['p', ['k2', 'k1']], ['x', []], ['orphan', []]])

@@ -27,7 +27,7 @@ import { isLastPinned, isPinned, missingPinned, type PanelRef, type PinnedViews 
 import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
 import { IS_MAIN_WINDOW, IS_MINI_PANEL, IS_VIEW_WINDOW, WINDOW_SPACE_ID } from './uiMode'
 import { mainOpensBeside, noteBesideTarget } from './openBeside'
-import { useNav } from './navStore'
+import { navSpaceSwitching, useNav } from './navStore'
 import { ribbonActions } from './ribbonRegistry'
 import { engineTr } from './i18nSeam'
 import { floatPersistence, setFloatLayoutHost } from './floatPersistSeam'
@@ -978,7 +978,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   retitleDefaults: () => retitleDefaultPanels(get().api),
   realignRegions: () => { const api = get().api; if (api) alignRegions(api) },
-  setPinned: (pins) => { set({ pinned: pins ?? {} }); get().refreshTabs() }, // 标签的可关态跟着换
+  setPinned: (pins) => {
+    set({ pinned: pins ?? {} })
+    // 切换时屏上还是旧布局。新布局还原或重建时才按新规则刷新标签。
+    if (!navSpaceSwitching()) get().refreshTabs()
+  },
   isPinnedLeaf: (id) => {
     const api = get().api
     const panel = api?.getPanel(id)
@@ -1807,10 +1811,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         stash: { left: blob.sidebars.left.stash, right: blob.sidebars.right.stash, bottom: blob.sidebars.bottom?.stash ?? [] },
       })
       pinSides(api)
-      // 重置之后必须让订阅方再跑一遍,给还原出来的前台文件/功能视图补栈底;不补 = 切 Space 往返后后退恒灰,
-      // 就地开别的笔记再也退不回来(09-16 active-tab.e2e)。⚠️ 先清空再刷:拆建途中的激活事件通常已把
-      // mainTabs 刷成终态(那时记下的栈底刚被上面的 reset 清掉),直接 refreshTabs 会判「无变化」不 set(探针实测)。
-      set({ mainTabs: [] })
+      // 重置导航后需清空再刷新，订阅方才能给已还原的标签补上首条历史。
+      // 切 Space 期间导航暂停记账，spaceRegistry 会在恢复历史后统一补一次。
+      if (!navSpaceSwitching()) set({ mainTabs: [] })
       get().refreshTabs()
       // 这份布局记着的浮层卡(开着的不动),开进**现在**这个 Space:切 Space 时画像已先换好(= 目标);别的 Space 存的命名布局
       // 套到这里,卡也跟着停靠的视图落在这里,不回到存它的那个 Space 藏着

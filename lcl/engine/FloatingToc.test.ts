@@ -46,6 +46,50 @@ it.each([true, false])('measures the initial gutter once with ResizeObserver ava
   if (available) expect(disconnect).toHaveBeenCalled()
 })
 
+it('measures the latest chat batch after layout and cancels pending measurements on unmount', async () => {
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const pending = new Set<() => void>()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(readonly callback: () => void) {}
+    observe() { pending.add(this.callback) }
+    disconnect() { pending.delete(this.callback) }
+  })
+  const scroll = document.body.appendChild(document.createElement('div'))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const render = (batch: number) => act(async () => root.render(createElement(FloatingToc, {
+    scrollContainer: scroll, scanAfterLayout: true, scanTrigger: batch,
+  })))
+  try {
+    Object.defineProperty(scroll, 'clientHeight', { value: 500 })
+    scroll.innerHTML = '<h2>First</h2><h2>Second</h2>'
+    const rect = vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 500))
+    await render(1)
+    const [measureWidth] = pending
+    await act(async () => measureWidth())
+    rect.mockClear()
+    const third = scroll.appendChild(document.createElement('h2'))
+    third.textContent = 'Third'
+    third.getBoundingClientRect = () => new DOMRect(0, 100, 120, 24)
+    await render(2)
+    expect(rect).not.toHaveBeenCalled()
+    const scans = [...pending].filter(f => f !== measureWidth)
+    expect(scans).toHaveLength(1)
+    await act(async () => scans[0]())
+    expect(rect).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('.lcl-ftoc-tick')).toHaveLength(3)
+    expect(pending.size).toBe(1)
+    await render(3)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    scroll.remove()
+    vi.unstubAllGlobals()
+  }
+  expect(pending.size).toBe(0)
+})
+
 it('dims the rail after a scroll even if another batch of headings arrives before idle', async () => {
   vi.stubGlobal('React', React)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

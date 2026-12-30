@@ -155,6 +155,8 @@ export function AutomationSidebar({ children }: { children: React.ReactNode }) {
   return <DrillSidebar title={t('space.automation')} act="automation-back">{children}</DrillSidebar>
 }
 
+const groupIcon = <Users className="t2s-lead-icon t2s-dim" />
+
 // An older host has no way to tell us when Android starts revealing the list.
 // Keep its updates synchronous throughout the gesture.
 const useListOnScreen = useShownLeft ?? (() => true)
@@ -204,6 +206,10 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     setNewChatModel: state.setNewChatModel,
     openSettings: state.openSettings,
     workspaces: state.workspaces,
+    defaultWsDir: state.defaultWsDir,
+    homeDir: state.homeDir,
+    channelWorkspaces: state.channelWorkspaces,
+    tr: state.tr,
     createInWorkspace: state.createInWorkspace,
     addLocalWorkspace: state.addLocalWorkspace,
     addCloudProject: state.addCloudProject,
@@ -322,11 +328,15 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const sessions = useMemo(() => sessionsInMode(s.sessions, mode, sideOf).filter((x) => !inOrbit(x)), [s.sessions, s.configBySession, sideFilter, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   // 归档区不剔除轨道会话:删掉的团队 / 卸载的引擎留下的历史在这里仍找得到(只读口径)。
   const archivedSessions = useMemo(() => sessionsInMode(s.archivedSessions, mode, sideOf), [s.archivedSessions, sideFilter, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  // workspaces() 从 store 读项目来源。切换高亮或未读时不用重新分组。
   const workspaces = useMemo(() => {
-    const all = s.workspaces()
+    const all = s0.workspaces()
     const sideKeep = sideFilter ? (w: (typeof all)[number]) => (sideFilter === 'cloud' ? w.kind === 'cloud' || w.kind === 'rootless' : w.kind !== 'cloud' && w.kind !== 'rootless') : undefined
     return workspacesInMode(all, mode, sideKeep)
-  }, [s, sideFilter, amadeusRoot, mode])
+  }, [
+    s0.workspaces, s0.defaultWsDir, s0.homeDir, s0.channelWorkspaces, s0.tr, s0.sessions, s0.archivedSessions,
+    s0.cloudProjects, sideFilter, amadeusRoot, locale, mode,
+  ])
 
   // ── Agent 轨道 ───────────────────────────────────────────────────────────
   // 本地 agent:排除 createdBy:'system'(historian 之类的内建),但 Muse 例外 —— 它有自己的一行。
@@ -459,7 +469,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
 
   /** 项目下「团队模式」的二级会话行:只换前导图标,26.797px 行高与排版一个像素都不动(§3.5)。 */
   const teamIcon = (x: SessionRecord): React.ReactNode =>
-    (s.configBySession[x.id]?.groupChat ? <Users className="t2s-lead-icon t2s-dim" /> : null)
+    (s.configBySession[x.id]?.groupChat ? groupIcon : null)
 
   /** 头像边长:桌面 30px(仓内既有的头像档);手机列表层的 px 被放大过,33px ≈ 44dp 的图标块。 */
   const avatarSize = phone ? 33 : 30
