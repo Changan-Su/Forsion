@@ -12,11 +12,12 @@ import {
   forwardRef,
   useContext,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
+  useState,
+  useDeferredValue,
+  useImperativeHandle,
   useMemo,
   useRef,
-  useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type MouseEvent as ReactMouseEvent,
@@ -138,6 +139,7 @@ const HEAD_H = 26
 const EDGE = 8.4 // Selected desktop event edge hit zone; short events reserve their middle for movement/taps.
 const SHORT_PX = 34 // 块高不够两行(约 45 分钟以内)→ 排成一行「标题 起始时间」
 const DAY_HALF = 150 // 横向日窗 ±150 天(≈10 个月,足够一次会话连续滚动)
+const TIME_RENDER_BUFFER = 3 // Keep a small lead/lag around the visible window without mounting all 301 days.
 const WEEK_HALF = 40 // 纵向周窗 ±40 周
 /** Phone uses a bottom drawer and touch controls; desktop keeps the adjacent nonmodal card. */
 const DESK = !(UI_MODE === 'mobile' || (typeof window !== 'undefined' && !!window.tangu?.mobile))
@@ -301,11 +303,32 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     ],
     [members, agentDbs, otherDbs, icsDbs, mdDbs],
   )
-  const events = useMemo(() => buildEvents(entries, vault, byVault), [entries, vault, byVault])
+  // Give the Calendar shell one paint before committing event blocks. Space
+  // switches and cold reloads can otherwise mount the full visible event tree
+  // in the same frame as Dockview's layout transition. The deferred value
+  // keeps later store updates low priority without delaying the first data
+  // commit after the shell is visible.
+  const [gridReady, setGridReady] = useState(false)
+  useLayoutEffect(() => {
+    // Dockview normally keeps inactive Space views mounted. A newly mounted
+    // view still gets one shell-only frame before its event tree is committed.
+    const id = requestAnimationFrame(() => setGridReady(true))
+    return () => cancelAnimationFrame(id)
+  }, [])
+  // Keep the shell-only phase cheap as well as visually empty. Building every
+  // event object still touches all loaded rows, so defer that work until the
+  // frame after the Calendar shell has committed.
+  const events = useMemo(() => gridReady ? buildEvents(entries, vault, byVault) : [], [gridReady, entries, vault, byVault])
   const eventsRef = useRef(events)
   eventsRef.current = events
   // 无名事件以「未命名」占位上网格(清空名字时事件块不许消失);编辑卡走 events 原值,输入框保持真实空值。
   const visible = useMemo(() => events.map((e) => (e.title ? e : { ...e, title: t('calview.untitled') })), [events, t])
+  // Keep the shell-only phase synchronous. Passing the empty list through
+  // useDeferredValue would let React reuse the previous event tree for one
+  // render, which is exactly the stale Space content this staging is meant to
+  // avoid.
+  const deferredVisible = useDeferredValue(visible)
+  const renderVisible = gridReady ? deferredVisible : []
   const selectedKey = card?.key ?? selection?.key ?? null
   const selected = selectedKey ? events.find((e) => e.key === selectedKey) ?? null : null
   selRef.current = selected
@@ -361,6 +384,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   }, [cardKey])
   // 事件流一变:等着的新行到了就高亮;高亮的那条换成最新对象,被删了就清掉。
   useEffect(() => {
+    if (!gridReady) return
     const nav = useCalendarNav.getState()
     if (card && !events.some((e) => e.key === card.key)) { setCard(null); setMenu(null) }
     const p = pendingKey.current
@@ -370,7 +394,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     const ev = events.find((e) => e.key === sel.key)
     if (!ev) nav.setSelection(null)
     else if (ev !== sel.target) nav.setSelection({ key: sel.key, target: ev })
-  }, [events]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [events, gridReady]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     setCard(null); setMenu(null); setPreview(null); clearCalendarClipboard()
     interactionEpoch.current++; pendingKey.current = null; pasteAt.current = undefined; selRef.current = null
@@ -633,7 +657,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   }
   const tick = (on: boolean) => (on ? <Check size={14} /> : <span style={{ display: 'inline-block', width: 14 }} />)
   const gridProps = {
-    events: visible,
+    events: renderVisible,
     selectedKey,
     cutKey: clip?.cut ? `${clip.event.db.path}::${clip.event.row.rowId}` : null,
     onPick: pick,
@@ -859,9 +883,24 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     const b = addDays(today, -DAY_HALF)
     return Array.from({ length: DAY_HALF * 2 + 1 }, (_, i) => addDays(b, i))
   }, [today])
+  // Keep the long horizontal range for continuous scrolling, but only mount
+  // event and header details around the current window. Empty grid tracks preserve scroll geometry.
+  const [renderRange, setRenderRange] = useState(() => ({
+    start: Math.max(0, DAY_HALF - TIME_RENDER_BUFFER),
+    end: Math.min(DAY_HALF + Math.min(n, 7) + TIME_RENDER_BUFFER, DAY_HALF * 2 + 1),
+  }))
+  const updateRenderRange = (i: number): void => {
+    const start = Math.max(0, i - TIME_RENDER_BUFFER)
+    const end = Math.min(days.length, i + n + TIME_RENDER_BUFFER)
+    setRenderRange((prev) => prev.start === start && prev.end === end ? prev : { start, end })
+  }
   // 把列下标退到所在周的周首日(不在周模式时原样返回)。
   const alignIdx = (i: number): number => (weekStartDow == null ? i : Math.max(0, i - ((days[i].getDay() - weekStartDow + 7) % 7)))
   const firstIdx = useRef(DAY_HALF)
+  useLayoutEffect(() => {
+    const i = Math.max(0, Math.min(days.length - n, alignIdx(firstIdx.current)))
+    updateRenderRange(i)
+  }, [n, weekStartDow, days.length]) // eslint-disable-line react-hooks/exhaustive-deps
   const alignedFor = useRef<number | null | undefined>(undefined) // 上次按哪个周首日对齐过;只在它变时对齐,单纯拉宽窗口不拽回
   const centered = useRef(false)
   const lastTitle = useRef('')
@@ -904,6 +943,7 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     if (!el || !colw) return
     const i = Math.max(0, Math.min(days.length - n, Math.round(el.scrollLeft / colw)))
     firstIdx.current = i
+    updateRenderRange(i)
     const mid = days[i + Math.floor((n - 1) / 2)]
     const label = monthLabel(mid)
     const week = t('calview.weekNo', { n: isoWeek(mid) })
@@ -1399,7 +1439,7 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     }
     return { columns: dates.map((date) => byDay.get(date)!), lane }
   }, [events, days])
-  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom, renderRange]) // eslint-disable-line react-hooks/exhaustive-deps
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
@@ -1436,21 +1476,28 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
         onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) hideMake() }}
         onDrop={todoDropHere}
       >
-        {days.map((d) => (
-          <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`}>
-            <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
-            <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
-          </div>
-        ))}
         {days.map((d, index) => {
-          const rows: Array<CalEvent | null> = []
-          for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
           return (
-            <div key={+d} className="amx-cal-allday2" data-date={iso(d)} onClick={DESK ? undefined : (ce) => {
+            <div key={+d} className={`amx-cal-thead2${sameDay(d, today) ? ' today' : ''}`} style={{ gridColumn: `${index + 1}`, gridRow: '1' }}>
+              {inRenderWindow && <>
+                <span className="amx-cal-tdow">{dowLabel(d.getDay())}</span>
+                <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
+              </>}
+            </div>
+          )
+        })}
+        {days.map((d, index) => {
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
+          const renderContent = inRenderWindow || columns[index].allDay.length > 0 || draftCovers(d)
+          const rows: Array<CalEvent | null> = []
+          if (renderContent) for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
+          return (
+            <div key={+d} className="amx-cal-allday2" data-date={iso(d)} style={{ gridColumn: `${index + 1}`, gridRow: '2' }} onClick={DESK ? undefined : (ce) => {
               if ((ce.target as HTMLElement).closest('.amx-cal-chip-ev') || onDismiss()) return
               onCreate(d, null, rectOf(ce))
             }}>
-              {Array.from(rows, (e, i) => e ? (
+              {renderContent && Array.from(rows, (e, i) => e ? (
                 <button
                   key={e.key}
                   data-key={e.key}
@@ -1470,11 +1517,15 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
             </div>
           )
         })}
-        {days.map((d, index) => (
+        {days.map((d, index) => {
+          const inRenderWindow = index >= renderRange.start && index < renderRange.end
+          const renderContent = inRenderWindow || columns[index].timed.length > 0 || draftAt?.[0] === iso(d)
+          return (
           <div
             key={+d}
             className="amx-cal-daycol2"
             data-date={iso(d)}
+            style={{ gridColumn: `${index + 1}`, gridRow: '3' }}
             onClick={DESK ? undefined : (e) => {
               if ((e.target as HTMLElement).closest('.amx-cal-event')) return
               if (onDismiss()) return
@@ -1484,7 +1535,7 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
               onCreate(d, min, { left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, zoom })
             }}
           >
-            {(() => {
+            {renderContent && (() => {
               const dayEvents = columns[index].timed
               const layouts = layoutTimedEvents(dayEvents)
               return dayEvents.map((e) => {
@@ -1541,7 +1592,8 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
              *  pointer-events:none 不挡点击建事件。 */}
             <div className={`amx-cal-nowline${sameDay(d, today) ? ' today' : ''}`} style={{ top: (nowMin / 60) * hourPx }} />
           </div>
-        ))}
+          )
+        })}
         {/* 拖出新建的预览块:命令式定位(唯一的持久元素,默认隐藏)。 */}
         <div className="amx-cal-making" ref={makeEl} style={eventColorStyle(colorOf(null))} />
       </div>

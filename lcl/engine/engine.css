@@ -841,7 +841,8 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
   position: absolute;
   top: 0;
   height: var(--dv-tabs-and-actions-container-height, 32px);
-  z-index: 6;
+  /* Keep workspace controls above Dockview sash hit targets at narrow splits. */
+  z-index: 120;
   display: flex;
   align-items: center;
   gap: 2px;

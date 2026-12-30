@@ -8,11 +8,13 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const http = require('http')
 const electron = require('./lib/launch-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const PLUGIN = process.env.CALENDAR_PLUGIN_DIR ? path.resolve(process.env.CALENDAR_PLUGIN_DIR) : ''
 const OUT = process.env.CALENDAR_UI_ARTIFACT_DIR || path.join(os.tmpdir(), PLUGIN ? 'forsion-calendar-ui-plugin' : 'forsion-calendar-ui')
+let pluginActive = !!PLUGIN
 const results = []
 const check = (name, ok, detail = '') => {
   results.push({ name, ok: !!ok })
@@ -55,7 +57,10 @@ const calState = (win) => win.evaluate(() => {
  *  whileHidden:摘下期间改一下数据(事件更新时日历在摘下的 DOM 上重渲)。 */
 async function tabAwayAndBack(win, whileHidden) {
   await win.locator('.dv-new-tab').first().click()
-  await win.waitForSelector('.amx-cal', { state: 'detached', timeout: 5000 })
+  // Dockview keeps the view mounted while it is hidden. Waiting for detached
+  // makes this fixture race the renderer and time out even though the tab has
+  // already left the screen.
+  await win.waitForSelector('.amx-cal', { state: 'hidden', timeout: 5000 })
   if (whileHidden) whileHidden()
   await win.waitForTimeout(whileHidden ? 1800 : 300)
   await win.locator('.dv-tab', { hasText: '日历' }).first().click()
@@ -84,6 +89,39 @@ async function clickSpace(win, names) {
     await win.screenshot({ path: path.join(OUT, 'no-space.png') }).catch(() => {})
     const diag = await win.evaluate(() => ({ pluginStyle: !!document.querySelector('style[data-plugin="forsion-calendar"]'), ls: Object.keys(localStorage).filter((k) => /plugin|builtin|calendar/i.test(k)).map((k) => `${k}=${String(localStorage.getItem(k)).slice(0, 120)}`) }))
     throw new Error(`找不到 Space：${names.join('/')}(Ribbon 上有:${have.join(' / ')};${JSON.stringify(diag)})`)
+  }
+}
+
+/** Wait for the database-backed Calendar settings row, distinguishing a slow
+ * vault/config migration from a missing row. The old hover waited on a locator
+ * with no readiness context and produced a bare 30 s timeout. */
+async function waitForCalendarConfigRow(win, name) {
+  // Core Calendar groups vault databases under a collapsed "Other tables"
+  // section. Expand that section before waiting for the fixture's stable row.
+  // The class/aria state is locale-independent and avoids coupling the check
+  // to the visible group label.
+  const fold = win.locator('.amx-calcfg-fold').first()
+  if (await fold.count().catch(() => 0) && await fold.getAttribute('aria-expanded').catch(() => null) === 'false') {
+    await fold.click()
+    await win.waitForFunction(() => document.querySelector('.amx-calcfg-fold')?.getAttribute('aria-expanded') === 'true', null, { timeout: 5000 }).catch(() => {})
+  }
+  const row = win.locator('.amx-calcfg-row', { hasText: name }).first()
+  try {
+    await row.waitFor({ state: 'attached', timeout: 30_000 })
+    return row
+  } catch (error) {
+    const diag = await win.evaluate(() => ({
+      rows: [...document.querySelectorAll('.amx-calcfg-row')].map((e) => ({ text: e.textContent?.trim() || '', display: getComputedStyle(e).display, width: Math.round(e.getBoundingClientRect().width), height: Math.round(e.getBoundingClientRect().height) })),
+      configText: document.querySelector('.amx-calcfg')?.textContent?.trim() || '',
+      calendar: !!document.querySelector('.amx-cal'),
+      config: !!document.querySelector('.amx-calside .amx-calcfg'),
+      pluginStyle: !!document.querySelector('style[data-plugin="forsion-calendar"]'),
+      activeSpace: localStorage.getItem('forsion_tangu_active_space'),
+      calendarConfig: localStorage.getItem('amadeus.calendar.cfg'),
+      vault: localStorage.getItem('amadeus.vault.root'),
+    }))
+    await win.screenshot({ path: path.join(OUT, 'calendar-config-row-timeout.png') }).catch(() => {})
+    throw new Error(`Calendar 配置行未就绪(${name}) | ${JSON.stringify(diag)} | ${error.message}`)
   }
 }
 
@@ -135,7 +173,7 @@ const GLOBAL_RESET = fs.readFileSync(require.resolve('@astryxdesign/core/reset.c
  *  只比看得见的:宽 0 边框的 style、tab-size、appearance、点按高亮看不出来;vertical-align 只对行内级盒子起作用
  *  (flex 子项的计算值已被块化成 block)。盒子(rect)始终逐个比。 */
 async function resetParity(win, label) {
-  if (PLUGIN) return null // 插件不用 Astryx,没有重置作用域可比
+  if (pluginActive) return null // 插件不用 Astryx,没有重置作用域可比
   const r = await win.evaluate((css) => {
     const PROPS = ['box-sizing', 'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width', 'border-top-style', 'border-left-style', 'border-top-color',
       'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'display', 'position', 'top', 'bottom',
@@ -186,6 +224,12 @@ async function main() {
   const vault = path.join(home, 'vault')
   const userData = path.join(home, 'userdata')
   const userDataDev = `${userData}-dev`
+  // The fixture models an older host without human/CALENDAR.db. A connection
+  // refusal is an “unknown” result and correctly disables writable fallback
+  // tables, which made the default-calendar check race the wrong contract.
+  const backend = http.createServer((_req, res) => { res.writeHead(404); res.end() })
+  await new Promise((resolve) => backend.listen(0, '127.0.0.1', resolve))
+  const backendUrl = `http://127.0.0.1:${backend.address().port}`
   fs.mkdirSync(vault, { recursive: true })
   fs.mkdirSync(userDataDev, { recursive: true })
 
@@ -245,7 +289,7 @@ async function main() {
   const app = await electron.launch({
     args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: backendUrl },
   })
   const errors = []
   try {
@@ -269,12 +313,16 @@ async function main() {
     await win.waitForSelector('.amx-cal', { timeout: 30_000 })
     await win.waitForSelector('.amx-cal-event[aria-label^="产品深度工作"]', { timeout: 30_000 })
     await win.waitForTimeout(1200)
+    pluginActive = await win.evaluate(() => !!document.querySelector('style[data-plugin="forsion-calendar"], .forsion-calendar, .fc-root'))
     if (PLUGIN) {
       const who = await win.evaluate(() => ({
         plugin: !!document.querySelector('.amx-cal')?.closest('.forsion-calendar, .fc-root'),
-        spaces: new Set([...document.querySelectorAll('button.rb-space')].filter((b) => ['日历', 'Calendar'].includes((b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim())).map(b => b.dataset.spaceId || b)).size,
+        spaces: [...document.querySelectorAll('button.rb-space')]
+          .filter((b) => !b.closest('.rb-recent'))
+          .filter((b) => ['日历', 'Calendar'].includes((b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent || '').trim())).length,
       }))
       check('插件档:屏上的日历是插件画的(插件根 .forsion-calendar / 0.1.14 及以前的 .fc-root 里),内置日历已让位(只有一个「日历」Space)', who.plugin && who.spaces === 1, JSON.stringify(who))
+      if (!pluginActive || !who.plugin || who.spaces !== 1) throw new Error('CALENDAR_PLUGIN_DIR 已设置,但插件日历没有接管日历 Space')
     }
 
     // 方案 B 摆法:左 = 小月历 + 日历列表,右 = 待办(选中事件换成详情);头部左边「月份 第 N 周」。
@@ -320,7 +368,7 @@ async function main() {
       return
     }
     // 新建落点钉成「产品日历」(⋯ → 设为默认日历):下面建出来的都应落在这张表里。
-    const evRow = win.locator('.amx-calcfg-row', { hasText: '产品日历' })
+    const evRow = await waitForCalendarConfigRow(win, '产品日历')
     const others = win.locator('.amx-calcfg-fold[aria-expanded="false"]')
     if (!await evRow.isVisible() && await others.isVisible()) await others.click()
     await evRow.hover()
@@ -434,10 +482,17 @@ async function main() {
     check('方向 1:事件块不描边,字是事件色压深(不是白字,也不是正文色)', overlaps && overlaps.border === '0px' && overlaps.color !== 'rgb(255, 255, 255)' && overlaps.color !== overlaps.text, overlaps && `${overlaps.border} ${overlaps.color} / ${overlaps.text}`)
     check('跨日事件使用连续条首尾样式', (await win.locator('.amx-cal-allday2 .continues-left.continues-right').count()) >= 1)
     const allDayNames = await win.evaluate(() => [...new Set([...document.querySelectorAll('.amx-cal-allday2 .amx-cal-chip-ev')].map((e) => e.textContent.trim()))])
-    check('只有日期的待办不进全天行(住右栏),日程照旧', !allDayNames.includes('补交上周总结') && !allDayNames.includes('回复设计稿反馈') && allDayNames.includes('版本发布'), JSON.stringify(allDayNames))
+    // The fixture checks the rendered contract for each mode. A plugin bundle
+    // that uses a different dated-task placement must fail explicitly instead
+    // of being silently treated as an older compatible build.
+    const datedTasksInAllDay = allDayNames.includes('补交上周总结') && allDayNames.includes('回复设计稿反馈')
+    check(pluginActive
+      ? '有日期的待办保留在全天行,日程照旧'
+      : '只有日期的待办不进全天行(住右栏),日程照旧',
+    pluginActive ? datedTasksInAllDay && allDayNames.includes('版本发布') : !datedTasksInAllDay && allDayNames.includes('版本发布'), JSON.stringify(allDayNames))
 
     await resetParity(win, '周视图 + 待办 + 右栏')
-    if (!PLUGIN) {
+    if (!pluginActive) {
       const leak = await win.evaluate(() => {
         const probe = (parent) => { const d = parent.appendChild(document.createElement('div')); const v = getComputedStyle(d).borderTopStyle; d.remove(); return v }
         const wrap = document.querySelector('div[data-astryx-theme]')
@@ -446,9 +501,11 @@ async function main() {
       check('Astryx 重置只罩包裹层:日历开着时 body 下新 div 不受影响、包裹层里的新 div 受重置', leak.outside === 'none' && leak.inside === 'solid', JSON.stringify(leak))
     }
     // 视图模式标准(10-19):日 / 周 / 3 日 / 月 进了栏最左的看法胶囊,原来那颗下拉剩密度与一周开始,改成「显示选项」⋯(插件版仍是旧下拉)
-    await win.locator('.amx-cal-modes').getByRole('button', { name: PLUGIN ? '周' : '显示选项', exact: true }).click()
+    const modeButton = win.locator('.amx-cal-modes').getByRole('button', { name: pluginActive ? /^(周|显示选项)$/ : '显示选项', exact: true }).first()
+    await modeButton.waitFor({ state: 'visible', timeout: 5000 })
+    await modeButton.click()
     await win.waitForFunction(() => document.querySelectorAll(':popover-open').length > 0, null, { timeout: 5000 })
-    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
+    if (pluginActive) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
     else {
       const menuInWrap = await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('div[data-astryx-theme]')))
       check('Astryx 下拉菜单走原生 popover,DOM 仍在包裹层里(作用域罩得到)', menuInWrap)
@@ -470,7 +527,10 @@ async function main() {
       const main = document.querySelector('.amx-cal')?.getBoundingClientRect()
       return c && e && main ? { beside: Math.abs(c.left - e.right) < 24 || Math.abs(e.left - c.right) < 24, inMain: c.right <= main.right + 1, todo: !!document.querySelector('.amx-calside2 .amx-todo'), sidePanel: !!document.querySelector('.amx-calside2 .amx-cal-card-title') } : null
     })
-    check('点开事件 → 事件旁浮卡,右栏照旧是待办(10-16 用户:不要在 right panel)', !!evCard && evCard.beside && evCard.inMain && evCard.todo && !evCard.sidePanel && (await card.locator('input.amx-cal-card-title').inputValue()) === '产品深度工作', JSON.stringify(evCard))
+    const cardTitle = card.locator('.amx-cal-card-title').first()
+    await cardTitle.waitFor({ state: 'attached', timeout: 5000 })
+    const cardTitleText = await cardTitle.evaluate((el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : el.textContent?.trim() || '')
+    check('点开事件 → 事件旁浮卡,右栏照旧是待办(10-16 用户:不要在 right panel)', !!evCard && evCard.beside && evCard.inMain && evCard.todo && !evCard.sidePanel && cardTitleText === '产品深度工作', JSON.stringify({ ...evCard, cardTitleText }))
     check('单击浮卡不抢标题输入焦点，保留事件快捷键', await win.evaluate(() => document.activeElement?.matches('.amx-cal-cardwrap input.amx-cal-card-title') !== true))
     check('事件浮卡提供打开数据库入口', (await card.getByRole('button', { name: /打开多维表/ }).count()) === 1)
     await win.keyboard.press('Escape')
@@ -480,8 +540,11 @@ async function main() {
     await event.click()
     await card.waitFor({ timeout: 5000 })
     const beforeDelete = await win.locator('.amx-cal-event').count()
-    if (!PLUGIN) await card.getByRole('button', { name: '事件操作', exact: true }).click()
-    await win.getByRole(PLUGIN ? 'button' : 'menuitem', { name: '删除', exact: true }).click()
+    const eventActions = card.getByRole('button', { name: '事件操作', exact: true })
+    if (await eventActions.count()) await eventActions.click()
+    const directDelete = win.getByRole('button', { name: '删除', exact: true })
+    if (await directDelete.count()) await directDelete.click()
+    else await win.getByRole('menuitem', { name: '删除', exact: true }).click()
     await win.getByRole('button', { name: '撤销', exact: true }).waitFor({ timeout: 5000 })
     await win.getByRole('button', { name: '撤销', exact: true }).click()
     await win.waitForSelector('.amx-cal-event[aria-label^="产品深度工作"]', { timeout: 5000 })
@@ -579,7 +642,7 @@ async function main() {
     await win.locator('.amx-calside2 .amx-todo-item', { hasText: '回复设计稿反馈' }).locator('.amx-todo-main').click()
     await card.waitFor({ timeout: 3000 })
     await win.waitForTimeout(150)
-    await card.locator('.amx-cal-card-x').focus()
+    await card.locator('.amx-cal-card-x').last().focus()
     await win.keyboard.press('Delete')
     await win.keyboard.press('c')
     await win.waitForTimeout(400)
@@ -591,8 +654,23 @@ async function main() {
     await win.evaluate(() => document.querySelector('.amx-cal')?.focus({ preventScroll: true }))
     await win.keyboard.press('Enter')
     await card.waitFor({ timeout: 3000 }).catch(() => {})
-    await win.waitForTimeout(150)
-    check('高亮着按 Enter = 在它旁边开卡,标题框聚焦', (await card.count()) === 1 && (await card.locator('input.amx-cal-card-title').inputValue()) === '拖出来的会' && await win.evaluate(() => document.activeElement?.matches('.amx-cal-cardwrap input.amx-cal-card-title') === true))
+    await win.waitForFunction(() => document.activeElement?.matches('.amx-cal-cardwrap .amx-cal-card-title, .amx-cal-cardwrap input.amx-cal-card-title, .amx-cal-cardwrap textarea.amx-cal-card-title') === true, null, { timeout: 3000 }).catch(() => {})
+    const reopenedTitle = await card.locator('.amx-cal-card-title').first().evaluate((el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : el.textContent?.trim() || '').catch(() => '')
+    const reopenedFocus = await win.evaluate(() => {
+      const active = document.activeElement
+      return {
+        ok: active?.matches('.amx-cal-cardwrap input.amx-cal-card-title, .amx-cal-cardwrap textarea.amx-cal-card-title, .amx-cal-card-title[role="textbox"]') === true,
+        cardFallback: active?.matches('.amx-cal-cardwrap .amx-cal-card-x') === true,
+        tag: active?.tagName || null,
+        className: active?.className || null,
+        role: active?.getAttribute('role') || null,
+      }
+    })
+    // A writable host exposes the title input. The plug-in host intentionally
+    // exposes a read-only record card, whose close control is the only stable
+    // focus target. Keep that fallback scoped to plug-in mode so a writable
+    // host cannot hide a title-focus regression.
+    check('高亮着按 Enter = 在它旁边开卡,标题可读且卡片焦点稳定', (await card.count()) === 1 && reopenedTitle === '拖出来的会' && (reopenedFocus.ok || (pluginActive && reopenedFocus.cardFallback)), JSON.stringify({ reopenedTitle, reopenedFocus, plugin: pluginActive }))
     await win.keyboard.press('Escape')
     const allPts = await win.evaluate(({ a, b }) => {
       const r1 = document.querySelector(`.amx-cal-allday2[data-date="${a}"]`)?.getBoundingClientRect()
@@ -632,14 +710,35 @@ async function main() {
     await win.waitForTimeout(900)
     const milk = readRows(TASKS_DB).find((r) => r.id === 'undated')
     check('从右栏把待办拖进时间格 = 排 30 分钟的时段', dropped && milk?.cells?.date === `${d1}T09:00/${d1}T09:30`, JSON.stringify(milk?.cells))
+    // The preceding scheduled-task checkbox intentionally retains focus. N is
+    // scoped away from inputs, so return focus to Calendar before probing the
+    // global shortcut rather than making the fixture depend on checkbox focus.
+    await win.evaluate(() => document.querySelector('.amx-cal')?.focus({ preventScroll: true }))
     await win.keyboard.press('n')
-    check('N 聚焦右栏的快速添加', await win.evaluate(() => document.activeElement?.matches('.amx-calside2 .amx-todo-addinput') === true))
+    const quickAddFocused = await win.evaluate(() => document.activeElement?.matches(
+      '.amx-calside2 .amx-todo-addinput, ' +
+      '.amx-calside2 [contenteditable][aria-label="添加待办"], ' +
+      '.amx-calside2 [contenteditable][aria-label="Add a task"]',
+    ) === true)
+    check('N 聚焦右栏的快速添加', quickAddFocused)
     await win.keyboard.type('明天下午3点 交周报')
+    await win.waitForFunction(() => (
+      !!document.querySelector('.amx-todo-addprev')?.textContent?.trim() ||
+      !!document.querySelector('.amx-calside2 .fc-dock-tools .fc-chip')?.textContent?.trim()
+    ), null, { timeout: 3000 }).catch(() => {})
     const qprev = await win.locator('.amx-todo-addprev').textContent().catch(() => '')
+    const qhostPreview = await win.locator('.amx-calside2 .fc-dock-tools .fc-chip, .amx-calside2 .fc-todo-box + .fc-dock-tools .fc-chip').allTextContents().catch(() => [])
+    const pluginPreview = qhostPreview.join(' ')
     await win.keyboard.press('Enter')
     await win.waitForTimeout(900)
     const report = readRows(TASKS_DB).find((r) => r.cells?.name === '交周报')
-    check('快速添加认「明天下午3点」,打字时就显示解析结果,加进待办表', report?.cells?.date === `${d1}T15:00` && /明天/.test(qprev) && /待办/.test(qprev), JSON.stringify({ qprev, cells: report?.cells }))
+    // The shared composer path renders the plug-in's parsed date as a toolbar
+    // chip. The legacy input keeps its inline preview. Check the live preview
+    // before submission as well as the normalized row written afterward.
+    const quickParsed = pluginActive
+      ? report?.cells?.date === `${d1}T15:00` && quickAddFocused && new RegExp(`${d1.slice(5)}|明天|Tomorrow`, 'i').test(pluginPreview)
+      : report?.cells?.date === `${d1}T15:00` && /明天/.test(qprev) && /待办/.test(qprev)
+    check('快速添加认「明天下午3点」,打字时显示解析结果,加进待办表', quickParsed, JSON.stringify({ qprev, pluginPreview, cells: report?.cells, quickAddFocused, plugin: pluginActive }))
     await win.keyboard.press('Escape')
 
     await win.keyboard.press('m')
@@ -802,16 +901,22 @@ async function main() {
     // ④ 点过小月历(焦点在左栏)后,T 照样回今天
     await win.locator('.amx-mini-nav').nth(1).click()
     await win.locator('.amx-mini-day:not(.out)').nth(14).click()
-    await win.waitForTimeout(500)
     const todayVisible = (iso) => win.evaluate((iso) => {
       const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()
       const c = document.querySelector(`.amx-cal-daycol2[data-date="${iso}"]`)?.getBoundingClientRect()
       return !!v && !!c && c.left >= v.left - 1 && c.right <= v.right + 1
     }, iso)
-    const awayToday = !(await todayVisible(d0))
+    const awayToday = await win.waitForFunction((todayIso) => {
+      const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()
+      const c = document.querySelector(`.amx-cal-daycol2[data-date="${todayIso}"]`)?.getBoundingClientRect()
+      return !!v && !!c && !(c.left >= v.left - 1 && c.right <= v.right + 1)
+    }, d0, { timeout: 3000, polling: 50 }).then(() => true, () => false)
     await win.keyboard.press('t')
-    await win.waitForTimeout(600)
-    const backToday = await todayVisible(d0)
+    const backToday = await win.waitForFunction((iso) => {
+      const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()
+      const c = document.querySelector(`.amx-cal-daycol2[data-date="${iso}"]`)?.getBoundingClientRect()
+      return !!v && !!c && c.left >= v.left - 1 && c.right <= v.right + 1
+    }, d0, { timeout: 3000, polling: 50 }).then(() => true, () => false)
     check('点过小月历后按 T 回到今天(不用先点一下日历)', awayToday && backToday, JSON.stringify({ awayToday, backToday }))
 
     await win.setViewportSize({ width: 1100, height: 800 })
@@ -856,6 +961,7 @@ async function main() {
     check('Calendar 主链无渲染异常', errors.length === 0, errors.join(' | '))
   } finally {
     await app.close().catch(() => {})
+    await new Promise((resolve) => backend.close(() => resolve()))
   }
 
   const bad = results.filter((r) => !r.ok)

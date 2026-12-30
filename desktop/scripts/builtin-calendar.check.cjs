@@ -51,12 +51,22 @@ const SNAP = `(() => {
   const names = [...document.querySelectorAll('.rb-space:not(.rb-recent .rb-space)')] // 中间的最近使用是同一个图标的第二份,不算
     .map((b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || '')
   const vis = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getBoundingClientRect().width > 0).length
+  const builtinCalendarButtons = [...document.querySelectorAll('.rb-space[data-space-id="calendar"]')]
+    .filter((e) => !e.closest('.rb-recent'))
   return {
     spaces: names,
-    calIcon: names.filter((n) => n === '日历' || n === 'Calendar').length,
+    calIcon: builtinCalendarButtons.length,
     calView: vis('.amx-cal'),
     active: localStorage.getItem('forsion_tangu_active_space'),
-    launcher: [...document.querySelectorAll('.newtab-card-label')].map((e) => e.textContent),
+    launcher: (() => {
+      const section = [...document.querySelectorAll('.newtab-sec')]
+        .find((e) => ['打开', 'Open'].includes((e.querySelector('.newtab-sec-title')?.textContent || '').trim()))
+      return section
+        ? [...section.querySelectorAll('.newtab-card-label')]
+          .filter((e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' })
+          .map((e) => e.textContent)
+        : []
+    })(),
   }
 })()`
 
@@ -92,52 +102,175 @@ async function boot() {
  *     第 3/7 条因此恒红(与 check:homepage 的 ribbonSpaces 同一个坑)。
  *  点不中就抛:夹具半成品不许混进断言。 */
 async function enterSpace(win, names, id) {
-  const byId = id ? await win.evaluate(`(() => {
-    const b = document.querySelector('.rb-slot[data-id="space:${id}"] .rb-space')
-    if (b) { b.click(); return true }
+  // Runtime builtin toggles update the Space store first and register the
+  // ribbon contribution on the following React commit. Wait for that commit
+  // (and open the overflow once if necessary) instead of assuming 1200 ms is
+  // enough on every Windows load.
+  await win.waitForFunction(({ target, labels }) => {
+    const labelOf = (b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent?.trim() || ''
+    const hit = [...document.querySelectorAll('.rb-space')].some((b) => {
+      if (b.closest('.rb-recent')) return false
+      const slotId = b.closest('.rb-slot')?.getAttribute('data-id') || b.closest('[data-space-id]')?.getAttribute('data-space-id')
+      return (target && (slotId === `space:${target}` || slotId === target)) || labels.includes(labelOf(b))
+    })
+    if (hit) return true
+    const more = document.querySelector('.rb-top .rb-more:not(.is-open)')
+    if (more) more.click()
     return false
-  })()`) : false
+  }, { target: id || '', labels: names }, { timeout: 30_000, polling: 250 }).catch(() => {})
+  const byId = id ? await win.evaluate((target) => {
+    const roots = ['.rb-top', '.rb-home', '.rb-open-top', '.rb-open-home', 'body']
+    const selectors = [
+      `.rb-slot[data-id="space:${target}"] .rb-space`,
+      `.rb-slot[data-space-id="${target}"] .rb-space`,
+      `.rb-space[data-space-id="${target}"]`,
+    ]
+    for (const root of roots) for (const selector of selectors) {
+      const b = document.querySelector(`${root} ${selector}`)
+      if (b && !b.closest('.rb-recent')) { b.click(); return true }
+    }
+    return false
+  }, id) : false
   const byName = (root) => `(() => {
     const b = [...document.querySelectorAll('${root} .rb-space')].find((x) =>
       ${JSON.stringify(names)}.includes(x.getAttribute('aria-label') || x.getAttribute('title') || x.querySelector('.rb-label')?.textContent || ''))
     if (b) { b.click(); return true }
     return false
   })()`
-  let hit = byId || await win.evaluate(byName('.rb-top')) || await win.evaluate(byName('.rb-home'))
+  let hit = byId || await win.evaluate(byName('.rb-top')) || await win.evaluate(byName('.rb-home')) || await win.evaluate(byName('.rb-open-top')) || await win.evaluate(byName('.rb-open-home'))
   if (!hit) {
-    const more = win.locator('.rb-top .rb-more').first()
+    const more = win.locator('.rb-top .rb-more, .rb-open-top .rb-more').first()
     if (await more.count().catch(() => 0)) {
       await more.click() // 「…」= 展开:藏着的就在条上;点中后收起
       await win.waitForTimeout(300)
-      hit = await win.evaluate(byName('.rb-top'))
-      await win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click())
+      hit = await win.evaluate(byName('.rb-top')) || await win.evaluate(byName('.rb-open-top'))
+      if (hit) await win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click())
     }
   }
-  if (!hit) throw new Error(`enterSpace: ribbon 上找不到 ${id || ''} ${JSON.stringify(names)}`)
+  if (id) {
+    let activeReached = false
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const active = await win.evaluate((target) => localStorage.getItem('forsion_tangu_active_space') === target, id)
+      if (active) { activeReached = true; break }
+      if (attempt > 0 || !hit) {
+        const clicked = await win.evaluate(({ target, labels }) => {
+          const labelOf = (b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent?.trim() || ''
+          const visible = (b) => {
+            const rect = b.getBoundingClientRect()
+            const style = getComputedStyle(b)
+            return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && !b.closest('.rb-recent')
+          }
+          const button = [...document.querySelectorAll('.rb-space')].filter(visible).find((b) => {
+            const slotId = b.closest('.rb-slot')?.getAttribute('data-id') || b.closest('[data-space-id]')?.getAttribute('data-space-id') || b.getAttribute('data-space-id')
+            return slotId === `space:${target}` || slotId === target || labels.includes(labelOf(b))
+          })
+          if (!button) return false
+          button.click()
+          return true
+        }, { target: id, labels: names })
+        if (!clicked) {
+          const more = win.locator('[data-rb-more="top"]:visible, .rb-top .rb-more:visible, .rb-open-top .rb-more:visible').first()
+          if (await more.count().catch(() => 0)) await more.click().catch(() => {})
+        }
+      }
+      const reached = await win.waitForFunction((target) => localStorage.getItem('forsion_tangu_active_space') === target, id, { timeout: 3000, polling: 100 })
+        .then(() => true, () => false)
+      if (reached) { activeReached = true; hit = true; break }
+    }
+    if (!activeReached) hit = false
+  }
+  if (!hit) {
+    const diag = await win.evaluate(() => ({
+      spaces: [...document.querySelectorAll('.rb-space')].map((b) => ({
+        label: b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent?.trim() || '',
+        id: b.closest('.rb-slot')?.getAttribute('data-id') || b.getAttribute('data-space-id') || b.closest('[data-space-id]')?.getAttribute('data-space-id') || null,
+        recent: !!b.closest('.rb-recent'),
+      })),
+      active: localStorage.getItem('forsion_tangu_active_space'),
+      pluginStyle: !!document.querySelector('style[data-plugin="forsion-calendar"]'),
+      openTop: !!document.querySelector('.rb-open-top'),
+    }))
+    await win.screenshot({ path: path.join(home, `ribbon-missing-${id || names.join('-')}.png`) }).catch(() => {})
+    throw new Error(`enterSpace: ribbon 上找不到 ${id || ''} ${JSON.stringify(names)} | ${JSON.stringify(diag)}`)
+  }
   await win.waitForTimeout(1800)
   return hit
 }
 const enterCalendar = (win) => enterSpace(win, ['日历', 'Calendar'], 'calendar')
+async function setSidebar(win, side, visible) {
+  const selector = side === 'left' ? '.dv-edge-left' : '.dv-edge-right'
+  const want = String(visible)
+  const visibleStates = () => win.evaluate((sel) => [...document.querySelectorAll(sel)]
+    .filter((element) => {
+      const rect = element.getBoundingClientRect()
+      const style = getComputedStyle(element)
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+    })
+    .map((element) => ({ pressed: element.getAttribute('aria-pressed'), disabled: element.hasAttribute('disabled') })), selector)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const states = await visibleStates()
+    if (states.some((state) => state.pressed === want)) return
+    await win.evaluate(({ sel, expected }) => {
+      const buttons = [...document.querySelectorAll(sel)].filter((element) => {
+        const rect = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+      })
+      const button = buttons.find((element) => element.getAttribute('aria-pressed') !== expected) || buttons[0]
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))
+    }, { sel: selector, expected: want })
+    const changed = await win.waitForFunction(({ sel, expected }) => [...document.querySelectorAll(sel)]
+      .filter((element) => {
+        const rect = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+      })
+      .some((element) => element.getAttribute('aria-pressed') === expected), { sel: selector, expected: want }, { timeout: 1500 })
+      .then(() => true, () => false)
+    if (changed) return
+    await win.waitForTimeout(120)
+  }
+  throw new Error(`sidebar ${side} did not reach ${want} | ${JSON.stringify(await visibleStates())}`)
+}
 /** ribbon 上**全部** Space 名 = 条上 + 主位槽 + 「…」溢出浮层(只数条上会把落进「…」的日历算成「没回来」)。 */
 async function ribbonSpaceNames(win) {
-  const read = (root) => `[...document.querySelectorAll('${root} .rb-space')].map((b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || '')`
-  const shown = [...await win.evaluate(read('.rb-top')), ...await win.evaluate(read('.rb-home'))]
-  const more = win.locator('.rb-top .rb-more').first()
-  if (!(await more.count().catch(() => 0))) return shown
-  await more.click() // 「…」= 展开:上区铺满整条;读完再点一下收起
-  await win.waitForTimeout(300)
-  const all = await win.evaluate(read('.rb-top'))
-  await more.click()
-  await win.waitForTimeout(300)
-  return [...all, ...await win.evaluate(read('.rb-home'))]
+  // The tail is rendered only while the +N flyout is open. Read it through the
+  // same stable DOM path as the real user action, then close the flyout again.
+  const more = win.locator('[data-rb-more="top"]').first()
+  if (await more.count().catch(() => 0)) {
+    const open = await more.getAttribute('aria-expanded').catch(() => null)
+    if (open !== 'true') {
+      await more.click()
+      await win.waitForSelector('.rb-more-fly[data-rb-more-fly="top"]', { state: 'attached', timeout: 5000 }).catch(() => {})
+    }
+  }
+  const names = await win.evaluate(() => [...new Set([...document.querySelectorAll('.rb-space')]
+    .filter((b) => !b.closest('.rb-recent'))
+    .map((b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent?.trim() || '')
+    .filter(Boolean))])
+  if (await more.count().catch(() => 0) && await more.getAttribute('aria-expanded').catch(() => null) === 'true') {
+    await more.click().catch(() => {})
+  }
+  return names
 }
 const calIcons = (names) => names.filter((n) => n === '日历' || n === 'Calendar').length
+const ribbonDebug = (win) => win.evaluate(() => [...document.querySelectorAll('.rb-space')].map((b) => {
+  const r = b.getBoundingClientRect()
+  return {
+    label: b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || b.textContent?.trim() || '',
+    slot: b.closest('.rb-slot')?.getAttribute('data-id') || b.closest('[data-space-id]')?.getAttribute('data-space-id') || null,
+    recent: !!b.closest('.rb-recent'), open: !!b.closest('.rb-open-top'),
+    display: getComputedStyle(b).display, width: Math.round(r.width), height: Math.round(r.height),
+  }
+}))
 
 /** 开启动器并**确认它真的开出来了**:点击失败或没挂载就直接判失败 ——
  *  否则 launcher=[] 会让「入口没了」的断言空跑通过(Codex 评审 medium 抓的假绿)。 */
 async function openLauncher(win) {
   await win.click('.dv-new-tab')
-  await win.waitForSelector('.newtab', { state: 'visible', timeout: 10_000 })
+  // Dockview keeps a hidden New tab view mounted. Waiting on the first
+  // `.newtab` therefore times out even though the visible launcher is ready.
+  await win.locator('.newtab:visible').first().waitFor({ state: 'visible', timeout: 10_000 })
   await win.waitForTimeout(600)
 }
 
@@ -184,7 +317,7 @@ async function main() {
     const onIcons = calIcons(await ribbonSpaceNames(win))
     await enterCalendar(win)
     const on = await win.evaluate(SNAP)
-    check('3 开回来:图标回来且还能进去', onIcons === 1 && on.calView === 1 && on.active === 'calendar', JSON.stringify({ ...on, calIcon: onIcons }))
+    check('3 开回来:图标回来且还能进去', onIcons === 1 && on.calView === 1 && on.active === 'calendar', JSON.stringify({ ...on, calIcon: onIcons, ribbon: onIcons === 1 ? undefined : await ribbonDebug(win) }))
 
     // 5 别的 Space 的**命名布局**里留着日历面板:关插件后切回去不许炸。
     //   造夹具全靠点击(不合成拖拽):Tangu Space → 启动器 → 「日历」卡 = 在主区开一张日历,
@@ -222,7 +355,9 @@ async function main() {
       const cal = m['space:calendar']
       if (!cal) return { ok: false, keys: Object.keys(m) }
       const sideTypes = ['left', 'right'].flatMap((s) => (cal.sidebars?.[s]?.stash || []).map((v) => v.type))
-      const panelTypes = Object.values(cal.dockview?.panels || {}).map((p) => (p.params || {}).__type)
+      const panelTypes = Object.values(cal.dockview?.panels || {})
+        .filter((p) => !p.params?.__loc || p.params.__loc === 'main')
+        .map((p) => (p.params || {}).__type)
       m['space:tangu'] = cal
       localStorage.setItem(KEY, JSON.stringify(m))
       return { ok: true, panelTypes, sideTypes }
@@ -253,13 +388,12 @@ async function main() {
     //   进日历 → 收起两侧(calendar-config / calendar-side 入 stash)→ 切走存档 → 搬进 space:tangu 的槽
     //   → 进 Tangu 关掉主区那张日历 tab → 再切走存档。
     await enterCalendar(win)
-    // ⚠️两侧收起钮的类名不对称:左 = `.dv-edge-toggle`(**没有** .dv-edge-left 这个类,别照抄
-    // newtab-open.check 里那句 `.dv-edge-left` —— 它被 .catch 吞掉了,实际一直是空转)。
+    // 两侧按钮都带明确的边缘类名,优先用它避免误点标签栏里的其他 toggle。
     // 不吞错:选择器变了要当场红,不能悄悄跳过让夹具半成品混过断言。
-    await win.click('.dv-edge-toggle:not(.dv-edge-right)') // 收左栏 → calendar-config 入 stash
-    await win.waitForTimeout(1200)
-    await win.click('.dv-edge-right') // 收右栏 → calendar-side 入 stash
-    await win.waitForTimeout(1200)
+    await setSidebar(win, 'left', true)
+    await setSidebar(win, 'right', true)
+    await setSidebar(win, 'left', false) // 收左栏 → calendar-config 入 stash
+    await setSidebar(win, 'right', false) // 收右栏 → calendar-side 入 stash
     await enterSpace(win, ['笔记', 'Notes'], 'amadeus') // 切走 = saveNamed('space:calendar')
     await win.evaluate(`(() => {
       const KEY = 'tangu2_named_layouts'
@@ -282,7 +416,9 @@ async function main() {
       const m = JSON.parse(localStorage.getItem(KEY) || '{}')
       const cal = m['space:tangu'] // 引擎刚存的:上面那份日历布局、关掉了主区日历之后的样子
       if (!cal) return { ok: false }
-      const panelTypes = Object.values(cal.dockview?.panels || {}).map((p) => (p.params || {}).__type)
+      const panelTypes = Object.values(cal.dockview?.panels || {})
+        .filter((p) => !p.params?.__loc || p.params.__loc === 'main')
+        .map((p) => (p.params || {}).__type)
       const sideTypes = ['left', 'right'].flatMap((s) => (cal.sidebars?.[s]?.stash || []).map((v) => v.type))
       return { ok: true, panelTypes, sideTypes }
     })()`)
@@ -295,14 +431,17 @@ async function main() {
     errs.length = 0
     await enterSpace(win, ['Tangu'], 'tangu')   // applyNamed 成功(活体都在),stash 悄悄带着死视图
     await win.waitForTimeout(1200)
-    await win.click('.dv-edge-right') // ← 展开:stash 里的死视图会被 openView
+    await setSidebar(win, 'right', true) // ← 展开:stash 里的死视图会被 openView
     await win.waitForTimeout(1500)
     const afterExpand = await win.evaluate(`(() => ({
       groups: document.querySelectorAll('.dv-groupview').length,
       spaces: document.querySelectorAll('.rb-space').length,
       // 读 title 而不是 .wb-tab-name:侧栏 tab 只有图标、不渲染名字(死视图正是开在侧栏);未注册视图的标题回落成类型名。
-      deadTabs: [...document.querySelectorAll('.wb-tab')].filter((e) =>
-        ['日历', 'Calendar', '待办清单', 'To-do list', '日历设置', 'Calendar settings', ...${JSON.stringify(CAL_TYPES)}].includes((e.getAttribute('title') || '').trim())).length,
+      deadTabs: [...document.querySelectorAll('.wb-tab')].filter((e) => {
+        const r = e.getBoundingClientRect(), style = getComputedStyle(e)
+        return r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+          && ['日历', 'Calendar', '待办清单', 'To-do list', '日历设置', 'Calendar settings', ...${JSON.stringify(CAL_TYPES)}].includes((e.getAttribute('title') || '').trim())
+      }).length,
     }))()`)
     check(
       '7 折叠侧栏 stash 里的日历视图:关插件后展开侧栏不许开出死视图',
@@ -313,8 +452,8 @@ async function main() {
     await win.waitForTimeout(1000)
 
     // 关着退出 → 重启:启动那条声明式闸(spaces.tsx)也得不注册
-    await win.evaluate(`localStorage.setItem('builtin.calendar.enabled', '0')`)
-    await win.waitForTimeout(400)
+    await win.evaluate(toggle(false))
+    await win.waitForTimeout(800)
     await app.close()
     ;({ app, win } = await boot())
     const restarted = await win.evaluate(SNAP)
