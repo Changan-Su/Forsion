@@ -246,7 +246,9 @@ function executable() {
     await tap(page.locator('[data-store-view="forsion-extend:points"]'))
     await page.locator('[data-fx-page="points"]').locator('.fx-shop-card strong').filter({ hasText: '100 points fixture' }).waitFor()
     await tap(page.locator('[data-store-view="forsion-extend:items"]'))
-    await page.locator('[data-fx-page="items"]').getByText('Quota reset card fixture', { exact: true }).waitFor()
+    // Reset cards use their localized type label, even if the server sends a different product name.
+    const localizedCard = locale.startsWith('zh') ? '超级重置卡' : 'Super reset card'
+    await page.locator('[data-fx-page="items"] .fx-shop-card').getByText(localizedCard, { exact: true }).waitFor()
     assert.equal(await page.locator('[data-fx-page="items"] [data-testid="shop-balance"]').innerText(), '75')
     await geometry('[data-fx-page="items"] .fx-shop-strip', 'store-layout', true)
     await geometry('[data-fx-page="items"]', 'store-content')
