@@ -23,6 +23,7 @@
  * npm run build && node scripts/summary-cards.e2e.cjs
  * 台架上锁:node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="summary-cards" --eta=4 -- node scripts/summary-cards.e2e.cjs
  */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const fs = require('fs')
 const path = require('path')
 const { launch, boot, enterSpace } = require('./lib/uiux-electron.cjs')
@@ -518,7 +519,7 @@ async function main() {
     await win.locator('[data-testid="bg-chip"]').click(); await win.waitForTimeout(1200)
     rs = await rightState()
     check('9 点胶囊:右栏展开到概览,栈出来', rs.open && rs.front === 'tangu-summary' && rs.stack && !rs.chip, rs)
-    await win.locator('.dv-tab:has(.wb-tab--icon:not(.wb-tab--left)):has([data-view-type="workspace"])').first().click(); await win.waitForTimeout(900) // 右栏那颗,不是左栏的
+    await openTanguPanel(win, 'workspace'); await win.waitForTimeout(900)
     rs = await rightState()
     check('9 前台换成「文件」:胶囊回来,栈藏着', rs.front === 'workspace' && !rs.stack && /1 个在后台跑/.test(rs.chip || ''), rs)
     await shot('files-front')

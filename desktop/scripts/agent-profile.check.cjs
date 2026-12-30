@@ -2,6 +2,7 @@
  *  12-19:设缺省 Space 为 Tangu 再重载后渲染线程死循环(100% CPU,evaluate / 截图 / app.close 都不回)—— 根因是对话列直属子节点
  *  HistorianStatus 与正文 ErrorBoundary 同 key(ChatView.tsx 那条 ⚠️),已修;:421 之后断言正文只有一份。
  *  再卡死时取证:`AP_DIAG=<文件> npm run check:agentprofile`(lib/render-loop-diag.cjs:时间线、栈样本、谁在排更新、对话列 DOM 与 fiber)。 */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const electron = require('./lib/launch-electron.cjs')
 const fs = require('fs')
 const os = require('os')
@@ -632,7 +633,7 @@ async function run() {
     await oneChatBody('once HistorianStatus is mounted and polling') // 它在场、ChatView 又重渲过几轮,同 key 的话此时早已叠起来
     assert.equal(await win.locator('.ntf').filter({ hasText: '有新的进化记录候选' }).count(), 0, 'A nomination already present on the first poll is history, not news')
     await panel.locator('.agent-desk-head button').click()
-    await win.locator('.dv-edge-right').click()
+    await openTanguPanel(win, 'tangu-details')
     await win.locator('[data-tangu-details]').waitFor()
     assert.equal(await win.locator('[data-tangu-details]').getByText('团队', { exact: true }).count(), 1)
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Research notes' }).first().click()
@@ -854,7 +855,7 @@ async function run() {
     await win.locator('[data-tangu-details]').getByRole('button', { name: '保存配置', exact: true }).click()
     await win.waitForTimeout(200)
     assert.deepEqual(saved.enabledSkillIds, ['local:research', 'local:web-research', 'local:@aria/translation', 'cloud:writing-assistant'], 'Selected policy keeps shared and cloud skills outside the local catalog')
-    console.log('PASS default right details follows main session; compact skill editing')
+    console.log('PASS right details follows main session; compact skill editing')
     // 记忆与进化并成一个「成长」标签(两张分段卡);原来的两个一级标签不该还在。
     assert.equal(await compact.getByRole('tab', { name: '记忆', exact: true }).count() + await compact.getByRole('tab', { name: '进化', exact: true }).count(), 0)
     const segment = (name) => compact.locator('.profile-segment button').filter({ hasText: name })

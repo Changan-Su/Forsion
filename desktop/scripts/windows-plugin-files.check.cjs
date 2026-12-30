@@ -9,6 +9,7 @@
  * OUT=<folder> keeps a picture of the screen for each failure.
  * Not covered: a second screen, real USB sticks and network drives, Office, browsers, elevated windows.
  */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -280,9 +281,7 @@ async function main() {
     await check('Ctrl-drag a file and a folder from the Files panel to Explorer; Alt works when it is let go before the drop', async () => {
       await win.locator('.rb-space[aria-label="Tangu"]').first().click({ timeout: 15_000 })
       await delay(2500)
-      const edge = win.locator('.dv-edge-right')
-      if ((await edge.getAttribute('aria-pressed')) !== 'true') await edge.click({ timeout: 10_000 })
-      await win.locator('.wb-tab--icon:not(.wb-tab--left)[data-view-type="workspace"]').first().click({ timeout: 10_000 })
+      await openTanguPanel(win, 'workspace')
       const row = (name) => win.locator('.t2sf-row', { hasText: name }).first()
       for (let i = 0; i < 6 && !(await row('sample.txt').isVisible().catch(() => false)); i++) { await win.locator('.t2s-group:has-text("Vault") .t2s-group-toggle').first().click().catch(() => {}); await delay(1000) }
       for (const [name, hold] of [['sample.txt', 'c'], ['Sub', 'c'], ['sample.txt', 'a']]) {

@@ -1,4 +1,5 @@
 /** Party configuration in the real Electron shell; isolated home and a stateful API fixture. */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const electron = require('./lib/launch-electron.cjs')
 const fs = require('fs')
 const os = require('os')
@@ -64,7 +65,7 @@ async function run() {
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
     await win.reload()
     await win.locator('.t2o-row').filter({ hasText: 'Atlas Crew' }).first().click()
-    if (!await win.locator('[data-tangu-details]').isVisible()) await win.locator('.dv-edge-right').click()
+    await openTanguPanel(win, 'tangu-details')
     const panel = win.locator('[data-tangu-details]'), party = panel.locator('[data-team-profile]')
     // 项目会话的右栏是 PROJECT 详情(09-23 合入):配队不再直接铺开,要在「Agents」页点进本会话的
     // 临时配队(executor key = party:<sessionId>)。按 data-* 找,不按显示名。

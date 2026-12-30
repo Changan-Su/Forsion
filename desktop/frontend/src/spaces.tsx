@@ -3,7 +3,7 @@ import { AUTOMATION_WORKSPACE_MODE } from './views/automation/automationListSour
 import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/runtime'
 /** 具体的 Space 定义 + 注册入口。Space = 取代「App」的功能组合(见 engine/types.SpaceDefinition)。
  *  每个 Space 贡献一个 ribbon 顶部图标(可拖动改序,默认排在折叠钮之下、商店之上),点击切换。
- *  Tangu Space = 会话/对话/Agent 管理/主体详情/文件/目录;独立 Agents Space 只给委托管理员。 */
+ *  Tangu Space = 会话/对话/Agent 管理/概览;独立 Agents Space 只给委托管理员。 */
 import { Bot, Inbox, NotebookText, Code2, Workflow, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
@@ -153,18 +153,18 @@ const WS_FILES: PersistedPanel = { type: 'workspace', params: { mode: 'files' } 
 const TANGU_MAIN: PersistedPanel = { type: 'chat', params: { followActive: true, reuseKey: 'primary' } }
 const TANGU_LEFT: PersistedPanel = { type: 'workspace', params: { mode: 'orbits' } }
 
-/** Tangu Space 的侧栏默认:左=工作区(会话);右=概览/Tangu 详情/工作区(文件)/大纲 同组 tab。
- *  右栏这组 = 主区视图没声明 rightCompanions 时用的缺省;对话自己声明的就是同一组(features/tangu.tsx 的 CHAT_RIGHT)。
- *  概览(12-18)排首位:规则按类型认缺省项;老存档的组键是后三项,rightRules.groupChanged 把「组首多一项」当同组 —— 升级不抢前台、收着只改暂存。
- *  手机不注册概览,展开时宿主按已注册的滤掉。 */
+/** 新建标签页保留这些手动入口，创建和重置布局时不打开它们。 */
+const TANGU_OPTIONAL_RIGHT: PersistedPanel[] = [
+  { type: 'tangu-details', params: {} },
+  WS_FILES,
+  { type: 'outline', params: {} },
+]
+
 const TANGU_SIDE_VIEWS: SidebarDefaults = {
   left: [TANGU_LEFT],
-  right: [
-    ...(summaryAvailable() ? [{ type: SUMMARY_VIEW, params: {} }] : []),
-    { type: 'tangu-details', params: {} },
-    WS_FILES,
-    { type: 'outline', params: {} },
-  ],
+  // 手机没有概览，保留右抽屉及其入口。
+  right: summaryAvailable() ? [{ type: SUMMARY_VIEW, params: {} }] : TANGU_OPTIONAL_RIGHT,
+  optionalRight: summaryAvailable() ? TANGU_OPTIONAL_RIGHT : [],
   // 底部面板预置终端(默认折叠,见 build())。终端被禁用 / 非桌面宿主时 getView('terminal') 为空,
   // toggleSidebar 展开路径的 known 过滤会自动跳过 → 退回空停靠区,不会开出一个死面板。
   bottom: [{ type: 'terminal', params: {} }],
@@ -179,12 +179,10 @@ const tanguSpace: SpaceDefinition = {
   // workspaceSource 声明位管(features/tangu.tsx)。
   autoWorkspaceMode: 'orbits',
   sidebarDefaults: TANGU_SIDE_VIEWS,
-  // 固定:主区聊天、左栏会话。右栏不固定(2026-10-20 用户定):右栏跟主区前台视图走(lcl rightRules.ts),
-  // 回到对话 Tangu 详情自己就回来;固定着的话开笔记时右栏 5 个标签、详情还占在最前面。
+  // 右栏跟随主区前台视图，切到笔记等视图时使用各自的右栏。
   pinned: { main: [TANGU_MAIN], left: [TANGU_LEFT] },
   /** 升级用户第一次把 Tangu 的已存布局还原上来:右栏收着就补展开一次、停在概览(stores/summaryHost.ts)。 */
   restored: backfillSummaryOpen,
-  /** 对话(主)→ 工作区(左,会话)→ 右栏(概览 / 详情 / 文件 / 大纲,展开停在概览)。 */
   build() {
     ws().setSidebarDefaults(TANGU_SIDE_VIEWS)
     ws().openView(TANGU_MAIN.type, TANGU_MAIN.params, 'main')

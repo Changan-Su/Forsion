@@ -3,20 +3,19 @@
  * (方案页 docs/ToBeImproved/右栏主视图规则方案_2026-10-20):主视图自带一组右栏视图,排在 Space 规则、用户规则前面。
  *
  *  0 首启(隔离 home = 新装):右栏自己展开,前台概览,不出「概览搬到右栏」提示
- *  1 Tangu,主区对话:右栏 = 概览 / Tangu 详情 / 文件 / 大纲,前台概览
+ *  1 Tangu,主区对话:右栏只有概览
  *  2 对话旁开一篇笔记:右栏换成 对话面板 / 大纲 / 反链 / 关系图,前台对话面板;主区前台仍是笔记(焦点没被拽到右栏)
  *  3 笔记就地换成 PDF:右栏只剩对话面板
- *  4 点回对话标签:右栏换回 概览 / 详情 / 文件 / 大纲,前台概览(换组顶组首)
+ *  4 点回对话标签:右栏只留概览(换组顶组首)
  *  5 右栏收起后切到 PDF:右栏照旧收着;展开看到的是 PDF 那组
  *  6 关掉规则带进来的对话面板再重载:不被补回(存档记着对到的组);负对照:删掉存档里记的组,重载后补回
  *  7 笔记 Space,主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板(不再两个对话并排)
  *  8 配方 Space 右栏写了主区对话 `chat`:按侧栏身份 chat-panel 开出来
- *  9 升级:造一份老存档(组键没有概览、右栏收着、用户关掉了「文件」、没有判定键)重载 → 右栏仍收着,组首多出概览不算换组、
- *    只补概览(「文件」不回来);
- *    对话里出提示,点它展开到概览;重载后不再出
+ *  9 还原旧布局时补展开一次。保留旧布局的详情和大纲，不补文件。之后用户收起，重载仍收起。
  *
  * 需先 npm run build。用法:npm run check:rightrules(截图落 SHOT_DIR,缺省系统临时目录)
  */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const fs = require('fs')
 const path = require('path')
 const { launch, boot, enterSpace, makeReporter, shotDir, sleep } = require('./lib/uiux-electron.cjs')
@@ -70,7 +69,8 @@ const setRight = async (win, open) => {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-const TANGU = ['tangu-summary', 'tangu-details', 'workspace', 'outline']
+const TANGU = ['tangu-summary']
+const AMADEUS_CHAT = ['tangu-summary', 'tangu-details', 'workspace', 'outline']
 const NOTE = ['chat-panel', 'outline', 'amadeus-backlinks', 'amadeus-graph']
 
 async function main() {
@@ -100,8 +100,9 @@ async function main() {
     R.check('0 首启:按新装展开一次并记成用过(done),右栏自己展开、前台概览、不出提示', verdict === 'done' && r.open && r.front === 'tangu-summary' && (await hint()) === 0, `verdict=${verdict} ${JSON.stringify(r)}`)
     await setRight(win, true)
     r = await rightNow(win)
-    R.check('1 Tangu 对话:右栏 = 概览 / 详情 / 文件 / 大纲,前台概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
+    R.check('1 Tangu 对话:右栏只有概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
 
+    await win.screenshot({ path: path.join(SHOTS, '1-tangu-chat.png') })
     await link(win, 'forsion://note/Alpha.md'); await sleep(2200)
     r = await rightNow(win)
     const m2 = await mainFront(win)
@@ -115,7 +116,7 @@ async function main() {
 
     await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="chat"]') }).first().click(); await sleep(1200)
     r = await rightNow(win)
-    R.check('4 回到对话:右栏换回 概览 / 详情 / 文件 / 大纲,前台概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
+    R.check('4 回到对话:右栏只留概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
 
     await setRight(win, false)
     await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="amadeus-pdf"]') }).first().click(); await sleep(1200)
@@ -160,7 +161,7 @@ async function main() {
     R.check('7 笔记 Space 笔记:右栏 = 对话面板 / 大纲 / 反链 / 关系图', same(r.tabs, NOTE), JSON.stringify(r))
     await link(win, 'forsion://open?view=chat'); await sleep(2200)
     r = await rightNow(win)
-    R.check('7 主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板', same(r.tabs, TANGU) && r.front === 'tangu-summary', `${JSON.stringify(r)} main=${await mainFront(win)}`)
+    R.check('7 主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板', same(r.tabs, AMADEUS_CHAT) && r.front === 'tangu-summary', `${JSON.stringify(r)} main=${await mainFront(win)}`)
     await win.screenshot({ path: path.join(SHOTS, '7-amadeus-chat.png') })
 
     const entered = await enterSpace(win, RECIPE.id); await sleep(1500)
@@ -173,18 +174,17 @@ async function main() {
     await enterSpace(win, 'tangu'); await sleep(1200)
     await win.locator('.t2s-srow[data-sel-id="fx-p1"]').first().click(); await sleep(1200)
     await setRight(win, true)
-    await win.locator('.dv-tab:has(.wb-tab--icon:not(.wb-tab--left)):has([data-view-type="outline"])').first().click(); await sleep(600)
+    await openTanguPanel(win, 'outline')
     await setRight(win, false); await sleep(1500)
     const aged = await win.evaluate(() => {
       let n = 0
       for (const k of Object.keys(localStorage).filter((x) => x.startsWith('tangu2_layout'))) {
         let b; try { b = JSON.parse(localStorage.getItem(k)) } catch { continue }
         const rr = b?.sidebars?.right
-        if (!rr || typeof rr.rule !== 'string' || !rr.rule.startsWith('tangu-summary|')) continue
-        rr.rule = rr.rule.slice('tangu-summary|'.length)
-        // 老布局里没有概览;用户还关掉过「文件」(升级不许把它补回来)。暂存和停放在 Dockview JSON 里的面板都去掉
-        const drop = (t) => t === 'tangu-summary' || t === 'workspace'
-        rr.stash = (rr.stash || []).filter((v) => !drop(v.type))
+        if (b.space !== 'tangu' || rr?.rule !== 'tangu-summary') continue
+        rr.rule = 'tangu-details|workspace|outline'
+        rr.stash = [{ type: 'tangu-details', params: { __by: 'rule' } }, ...rr.stash.filter(v => v.type === 'outline')]
+        const drop = (t) => t === 'tangu-summary'
         const dv = b.dockview || {}
         const gone = new Set(Object.entries(dv.panels || {}).filter(([, p]) => p?.params?.__loc === 'right' && drop(p?.params?.__type)).map(([id]) => id))
         for (const id of gone) delete dv.panels[id]
@@ -207,14 +207,25 @@ async function main() {
     await reload()
     r = await rightNow(win)
     const keys = await win.evaluate(() => ({ moved: localStorage.getItem('forsion.summaryMoved.v1'), opened: localStorage.getItem('forsion.summaryOpened.v1') }))
-    // 暂存里新多的概览展开后落在组首(reconcileParkedSidebar 按暂存的位置接回,不排到末尾)
-    R.check('9 升级:收着的右栏补展开一次,前台概览且排第一;用户关掉的「文件」没被补回来', aged > 0 && r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), `aged=${aged} ${JSON.stringify(r)}`)
+    R.check('9 升级:收着的右栏补展开一次,保留原有的详情和大纲', aged > 0 && r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), `aged=${aged} ${JSON.stringify(r)}`)
     R.check('9 升级:补展开记成 done,搬家提示不再出', keys.opened === 'done' && keys.moved === 'done' && (await hint()) === 0, `${JSON.stringify(keys)} hint=${await hint()}`)
     await win.screenshot({ path: path.join(SHOTS, '9-upgrade-backfill.png') })
     await setRight(win, false); await sleep(1500)
     await reload()
     r = await rightNow(win)
     R.check('9 补展开之后用户收起:重载不再展开', !r.open && (await hint()) === 0, JSON.stringify(r))
+    await setRight(win, true)
+    await openTanguPanel(win, 'workspace')
+    await win.locator('.dv-tab:has([data-view-type="chat"])').first().click()
+    await sleep(800)
+    await openTanguPanel(win, 'tangu-details')
+    await reload()
+    r = await rightNow(win)
+    R.check('10 手动添加文件、选中详情后重载，保留全部标签', (await mainFront(win)) === 'chat' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline', 'workspace']), JSON.stringify(r))
+  } catch (err) {
+    console.error('Right panel:', await rightNow(win))
+    await win.screenshot({ path: path.join(SHOTS, 'failure.png') })
+    throw err
   } finally {
     await ctx.close()
   }

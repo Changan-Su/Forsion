@@ -16,6 +16,7 @@
  *
  * Build first (npm run build), then: npm run e2e:dragout
  */
+const openTanguPanel = require('./lib/tangu-panel.cjs')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -58,9 +59,7 @@ async function main() {
 
     await win.locator('.rb-space[aria-label="Tangu"]').first().click({ timeout: 15_000 })
     await sleep(2500)
-    const right = win.locator('.dv-edge-right')
-    if ((await right.getAttribute('aria-pressed')) !== 'true') await right.click({ timeout: 10_000 })
-    await win.locator('.wb-tab--icon:not(.wb-tab--left)[data-view-type="workspace"]').first().click({ timeout: 10_000 })
+    await openTanguPanel(win, 'workspace')
     const row = win.locator('.t2sf-row.t2sf-file', { hasText: 'sample.txt' }).first()
     for (let i = 0; i < 6 && !(await row.isVisible().catch(() => false)); i++) {
       await win.locator('.t2s-group:has-text("Vault") .t2s-group-toggle').first().click().catch(() => {})

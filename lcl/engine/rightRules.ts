@@ -26,6 +26,7 @@ const TRANSIENT_MAIN = new Set(['launcher', 'home', 'sidebar-empty'])
 export interface RightRef {
   id: string
   type: string
+  params?: Record<string, unknown>
   /** 参数里带 RULE_PARAM = RULE_TAG。 */
   tagged: boolean
   active: boolean
@@ -149,6 +150,22 @@ export function planRight(args: {
   else if (front && closing.has(front.id)) activate = order[0] ?? null
   if (activate && front && front.type === activate && !closing.has(front.id)) activate = null // 已在前台
   return { open, close: close.map((r) => r.id), activate, order }
+}
+
+/** 默认组末尾的面板改为手动打开。只收掉完整、未改过的旧默认组，保留用户已关闭的项和所选标签。 */
+export function retireRightDefaults(args: Parameters<typeof planRight>[0], formerTail: readonly PersistedPanel[], beforeHead: boolean): RightPlan {
+  const previous = [...args.spaceDefaults, ...formerTail]
+  const untouched = !beforeHead && args.current.length === previous.length && args.current.every((r, i) => {
+    const item = previous[i]
+    const params = Object.entries(r.params ?? {}).filter(([key]) => !key.startsWith('__'))
+    return r.type === item.type && (!r.active || i === 0)
+      && params.length === Object.keys(item.params).length && params.every(([k, v]) => item.params[k] === v)
+  })
+  const defaults = new Set(args.spaceDefaults.map(p => p.type))
+  const optional = new Set(formerTail.map(p => p.type))
+  const current = untouched ? args.current : args.current.map(r => optional.has(r.type) ? { ...r, tagged: false } : r)
+  const group = args.group.filter(p => beforeHead || !defaults.has(p.type) || current.some(r => r.type === p.type))
+  return planRight({ ...args, group, current, spaceDefaults: untouched ? previous : args.spaceDefaults })
 }
 
 /** 按对账结果排出新的一列(两个 store 共用):组里的(留下的那份,或 `opened` 新开的)在前,其余留下的按原顺序跟在后面。
