@@ -18,11 +18,18 @@ function imageWorkerPath(platformName = process.platform) {
   return join(root, 'tangu-agent', 'native', 'image-worker', 'target', 'release', executableName(platformName))
 }
 
-function buildImageWorker({ platformName = process.platform, archName = process.arch } = {}) {
-  if (!existsSync(manifest)) throw new Error(`[fetch-image-worker] Rust manifest missing: ${manifest}`)
+function assertTargetMatchesRunner(platformName, archName) {
   if (platformName !== process.platform) {
     throw new Error(`[fetch-image-worker] cross-platform Rust builds are not supported (${process.platform} -> ${platformName}); run on the destination runner`)
   }
+  if (archName !== process.arch) {
+    throw new Error(`[fetch-image-worker] target architecture ${archName} does not match runner architecture ${process.arch}; run the package on a matching runner`)
+  }
+}
+
+function buildImageWorker({ platformName = process.platform, archName = process.arch } = {}) {
+  if (!existsSync(manifest)) throw new Error(`[fetch-image-worker] Rust manifest missing: ${manifest}`)
+  assertTargetMatchesRunner(platformName, archName)
   console.log(`[fetch-image-worker] cargo build --release (${platformName}:${archName})`)
   execFileSync('cargo', ['build', '--release', '--manifest-path', manifest], { cwd: root, stdio: 'inherit' })
   const output = imageWorkerPath(platformName)
@@ -36,4 +43,4 @@ if (require.main === module) {
   buildImageWorker({ platformName: process.argv[2] || process.platform, archName: process.argv[3] || process.arch })
 }
 
-module.exports = { buildImageWorker, executableName, imageWorkerPath }
+module.exports = { assertTargetMatchesRunner, buildImageWorker, executableName, imageWorkerPath }
