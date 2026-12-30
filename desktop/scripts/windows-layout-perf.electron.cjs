@@ -245,30 +245,36 @@ async function measure(win, refreshHz, name, action, check, { requireTransition 
 }
 
 async function toggleBottom(win, expected) {
-  // The edge button itself stays visible while Dockview animates the panel.
-  // Bypass Playwright's hit-test stability wait and use the state/settled
-  // checks below as the synchronization point.
   const want = String(expected)
-  const visibleState = () => win.evaluate(() => [...document.querySelectorAll('.dv-edge-bottom')]
-    .filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
-    .map((element) => ({ pressed: element.getAttribute('aria-pressed'), disabled: element.hasAttribute('disabled') })))
+  const visibleState = () => win.evaluate(() => {
+    const more = [...document.querySelectorAll('.dv-edge-more')]
+      .find((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+    return more?.getAttribute('data-bottom-open') ?? null
+  })
   for (let attempt = 0; attempt < 4; attempt++) {
     const states = await visibleState()
-    if (states.some((state) => state.pressed === want)) return
-    await win.evaluate((value) => {
-      const buttons = [...document.querySelectorAll('.dv-edge-bottom')]
-        .filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
-      const button = buttons.find((element) => element.getAttribute('aria-pressed') !== value) || buttons[0]
-      button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))
-    }, want)
-    const changed = await win.waitForFunction((value) => [...document.querySelectorAll('.dv-edge-bottom')]
-      .find((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
-      ?.getAttribute('aria-pressed') === value, want, { timeout: 1200 }).then(() => true, () => false)
+    if (states === want) return
+    const more = win.locator('.dv-edge-more:visible').first()
+    await more.click({ noWaitAfter: true })
+    const item = win.locator('[data-act="edge-bottom"]:visible').first()
+    await item.waitFor({ timeout: 1200 })
+    await item.click({ noWaitAfter: true })
+    const changed = await win.waitForFunction((value) => {
+      const more = [...document.querySelectorAll('.dv-edge-more')]
+        .find((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+      return more?.getAttribute('data-bottom-open') === value
+    }, want, { timeout: 1500 }).then(() => true, () => false)
     if (changed) return
     await U.sleep(120)
   }
   throw new Error(`bottom toggle did not reach ${want} | ${JSON.stringify(await visibleState())}`)
 }
+
+const visibleBottomState = (win) => win.evaluate(() => {
+  const more = [...document.querySelectorAll('.dv-edge-more')]
+    .find((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+  return more?.getAttribute('data-bottom-open') ?? null
+})
 
 async function switchSpace(win, id) {
   const switched = await U.enterSpace(win, id, { timeout: 5000 })
@@ -321,11 +327,11 @@ async function main() {
 
     for (let i = 0; i < rounds; i++) {
       results.push(await measure(win, refreshHz, 'bottom-open', () => toggleBottom(win, true), async (before) => {
-        const pressed = await win.locator('.dv-edge-bottom').getAttribute('aria-pressed')
+        const pressed = await visibleBottomState(win)
         return pressed === 'true' && surfaceCheck(win, { mainIds: before.filter((row) => row.loc === 'main').map((row) => row.id), mainViews: new Map(before.filter((row) => row.loc === 'main').map((row) => [row.id, row.viewId])) }, true)
       }))
       results.push(await measure(win, refreshHz, 'bottom-close', () => toggleBottom(win, false), async (before) => {
-        const pressed = await win.locator('.dv-edge-bottom').getAttribute('aria-pressed')
+        const pressed = await visibleBottomState(win)
         return pressed === 'false' && surfaceCheck(win, { mainIds: before.filter((row) => row.loc === 'main').map((row) => row.id), mainViews: new Map(before.filter((row) => row.loc === 'main').map((row) => [row.id, row.viewId])) }, false)
       }))
       for (const id of ['amadeus', 'calendar', 'tangu']) {

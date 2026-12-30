@@ -51,12 +51,22 @@ const SNAP = `(() => {
   const names = [...document.querySelectorAll('.rb-space:not(.rb-recent .rb-space)')] // 中间的最近使用是同一个图标的第二份,不算
     .map((b) => b.getAttribute('aria-label') || b.getAttribute('title') || b.querySelector('.rb-label')?.textContent || '')
   const vis = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getBoundingClientRect().width > 0).length
+  const builtinCalendarButtons = [...document.querySelectorAll('.rb-space[data-space-id="calendar"]')]
+    .filter((e) => !e.closest('.rb-recent'))
   return {
     spaces: names,
-    calIcon: names.filter((n) => n === '日历' || n === 'Calendar').length,
+    calIcon: builtinCalendarButtons.length,
     calView: vis('.amx-cal'),
     active: localStorage.getItem('forsion_tangu_active_space'),
-    launcher: [...document.querySelectorAll('.newtab-card-label')].map((e) => e.textContent),
+    launcher: (() => {
+      const section = [...document.querySelectorAll('.newtab-sec')]
+        .find((e) => ['打开', 'Open'].includes((e.querySelector('.newtab-sec-title')?.textContent || '').trim()))
+      return section
+        ? [...section.querySelectorAll('.newtab-card-label')]
+          .filter((e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' })
+          .map((e) => e.textContent)
+        : []
+    })(),
   }
 })()`
 
@@ -188,7 +198,7 @@ async function enterSpace(win, names, id) {
 }
 const enterCalendar = (win) => enterSpace(win, ['日历', 'Calendar'], 'calendar')
 async function setSidebar(win, side, visible) {
-  const selector = side === 'left' ? '.dv-prefix .dv-edge-toggle' : '.dv-edge-right'
+  const selector = side === 'left' ? '.dv-edge-left' : '.dv-edge-right'
   const want = String(visible)
   const visibleStates = () => win.evaluate((sel) => [...document.querySelectorAll(sel)]
     .filter((element) => {
@@ -378,8 +388,7 @@ async function main() {
     //   进日历 → 收起两侧(calendar-config / calendar-side 入 stash)→ 切走存档 → 搬进 space:tangu 的槽
     //   → 进 Tangu 关掉主区那张日历 tab → 再切走存档。
     await enterCalendar(win)
-    // ⚠️两侧收起钮的类名不对称:左 = `.dv-edge-toggle`(**没有** .dv-edge-left 这个类,别照抄
-    // newtab-open.check 里那句 `.dv-edge-left` —— 它被 .catch 吞掉了,实际一直是空转)。
+    // 两侧按钮都带明确的边缘类名,优先用它避免误点标签栏里的其他 toggle。
     // 不吞错:选择器变了要当场红,不能悄悄跳过让夹具半成品混过断言。
     await setSidebar(win, 'left', true)
     await setSidebar(win, 'right', true)
@@ -443,8 +452,8 @@ async function main() {
     await win.waitForTimeout(1000)
 
     // 关着退出 → 重启:启动那条声明式闸(spaces.tsx)也得不注册
-    await win.evaluate(`localStorage.setItem('builtin.calendar.enabled', '0')`)
-    await win.waitForTimeout(400)
+    await win.evaluate(toggle(false))
+    await win.waitForTimeout(800)
     await app.close()
     ;({ app, win } = await boot())
     const restarted = await win.evaluate(SNAP)
