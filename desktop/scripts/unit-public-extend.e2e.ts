@@ -284,8 +284,9 @@ async function main(): Promise<void> {
     check('③ 付款页在新标签页打开、带一次性票、不带 token', !!pay && pay.pathname === '/pay' && pay.searchParams.get('code') === 'one-time-code' && !payUrl.includes(TOKEN), payUrl || '没有找到购买按钮')
 
     await page.locator('[data-store-view="forsion-extend:items"]').click()
-    await page.waitForTimeout(800)
-    check('② 物品页列出可兑换的东西', (await page.locator('.mk-page').innerText()).includes('额度重置卡'))
+    const resetCard = page.locator('.mk-page .fx-shop-card').getByText('超级重置卡', { exact: true })
+    await resetCard.waitFor()
+    check('② 物品页列出可兑换的超级重置卡', await resetCard.isVisible())
     await shot(page, 'store-items')
     await page.locator('.mk-page .settings-back').first().click()
 
@@ -383,8 +384,8 @@ async function main(): Promise<void> {
       await shot(page, 'penzor-uploaded')
       // 下载:右键那一行 → 下载,落成浏览器下载
       const download = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
-      await page.getByText('方案.pdf').first().click({ button: 'right' })
-      await page.locator('.pz-menu').getByText('下载', { exact: true }).click()
+      await page.locator('.pz-table tr[data-file-row]').filter({ has: page.getByText('方案.pdf', { exact: true }) }).click({ button: 'right' })
+      await page.getByRole('menu').getByRole('menuitem', { name: '下载', exact: true }).click()
       const dl = await download
       const got = dl ? fs.readFileSync((await dl.path())!, 'utf8') : null
       check('⑤ 下载:浏览器下载落成原名、内容对得上', dl?.suggestedFilename() === '方案.pdf' && got === PDF_BYTES, `${dl?.suggestedFilename()} ${JSON.stringify(got)}`)
