@@ -58,8 +58,15 @@ const JSON_PATH = valueOf('json');
 const REPORT_PATH = valueOf('report');
 const RUST_PATH = valueOf('rust', DEFAULT_RUST);
 const TS_MODULE_PATH = valueOf('ts-module');
-const CONCURRENCIES = [...new Set((valueOf('concurrency', '1,2,4,8') || '1,2,4,8')
-  .split(',').map((value) => Number(value.trim())).filter((value) => Number.isSafeInteger(value) && value > 0 && value <= 32))].sort((a, b) => a - b);
+const RAW_CONCURRENCY_ARGUMENT = valueOf('concurrency');
+const CONCURRENCY_ARGUMENT = RAW_CONCURRENCY_ARGUMENT === undefined ? '1,2,4,8' : RAW_CONCURRENCY_ARGUMENT;
+const CONCURRENCY_TOKENS = CONCURRENCY_ARGUMENT.split(',').map((value) => value.trim());
+const CONCURRENCY_VALUES = CONCURRENCY_TOKENS.map((value) => Number(value));
+const CONCURRENCY_INVALID = CONCURRENCY_TOKENS.some((value, index) => !value || !Number.isSafeInteger(CONCURRENCY_VALUES[index]) || CONCURRENCY_VALUES[index] <= 0 || CONCURRENCY_VALUES[index] > 32);
+const CONCURRENCIES = [...new Set(CONCURRENCY_VALUES.filter((value) => Number.isSafeInteger(value) && value > 0 && value <= 32))].sort((a, b) => a - b);
+const CONCURRENCY_ERROR = CONCURRENCY_INVALID || !CONCURRENCIES.length
+  ? `--concurrency must be a comma-separated list of integers from 1 to 32, got ${JSON.stringify(CONCURRENCY_ARGUMENT)}`
+  : null;
 const BACKEND_ONLY = valueOf('backend');
 const SKIP_RUST = has('skip-rust');
 const QUIET = has('quiet');
@@ -502,22 +509,25 @@ async function runRustBackend(cases) {
   }
   const result = { available: true, path: RUST_PATH, cases: {}, measurement: 'child-process OS sampling' };
   const pid = client.child.pid;
-  let peak = readRustProcessStats(pid);
   let activeCasePeak = null;
   let sampleBusy = false;
   const sampleTimer = setInterval(() => {
     if (sampleBusy) return;
     sampleBusy = true;
     void readRustProcessStatsAsync(pid).then((current) => {
-      if (current && (!peak || current.rssBytes > peak.rssBytes)) peak = { ...current };
-      if (current && peak && current.cpuMs > peak.cpuMs) peak.cpuMs = current.cpuMs;
       if (current && activeCasePeak && current.rssBytes > activeCasePeak.rssBytes) activeCasePeak = { ...current };
     }).finally(() => { sampleBusy = false; });
   }, 100);
   try {
     for (const fixture of cases) {
       const payloadBase = { op: 'fit_image', imageBase64: fixture.bytes.toString('base64'), maxEdge: MAX_EDGE, maxPixels: MAX_PIXELS, keepBytes: KEEP_BYTES, minSaving: MIN_SAVING, jpegQuality: JPEG_QUALITY };
+      activeCasePeak = null;
+      client.backpressureWrites = 0;
+      client.drainEvents = 0;
       for (let i = 0; i < WARMUP; i++) await client.request({ ...payloadBase, id: randomUUID() });
+      const warmupBackpressure = { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents };
+      client.backpressureWrites = 0;
+      client.drainEvents = 0;
       const latencies = [];
       const outputs = [];
       const before = readRustProcessStats(pid);
@@ -530,15 +540,15 @@ async function runRustBackend(cases) {
       }
       const after = readRustProcessStats(pid);
       if (after && (!activeCasePeak || after.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...after };
-      if (after && (!peak || after.rssBytes > peak.rssBytes)) peak = { ...after };
       const cpuTotal = before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null;
       const beforeRss = before?.rssBytes ?? null;
       const peakRss = activeCasePeak?.rssBytes ?? after?.rssBytes ?? null;
       result.cases[fixture.id] = {
         input: { mime: fixture.mime, width: fixture.width, height: fixture.height, bytes: fixture.bytes.length, sha256: hash(fixture.bytes) },
         latencyMs: summarize(latencies),
-        cpuMs: { total: cpuTotal, perRun: cpuTotal == null ? null : cpuTotal / ITERATIONS, source: peak?.source || 'unavailable' },
-        rssBytes: { before: beforeRss, after: after?.rssBytes ?? null, observedPeak: peakRss, observedDelta: beforeRss == null || peakRss == null ? null : Math.max(0, peakRss - beforeRss), source: peak?.source || 'unavailable' },
+        cpuMs: { total: cpuTotal, perRun: cpuTotal == null ? null : cpuTotal / ITERATIONS, source: activeCasePeak?.source || 'unavailable' },
+        rssBytes: { before: beforeRss, after: after?.rssBytes ?? null, observedPeak: peakRss, observedDelta: beforeRss == null || peakRss == null ? null : Math.max(0, peakRss - beforeRss), source: activeCasePeak?.source || 'unavailable' },
+        backpressure: { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
         output: summarizeOutputs(outputs),
       };
     }
@@ -582,6 +592,7 @@ async function runTsConcurrency(cases) {
       const latencies = [];
       const outputs = [];
       const beforeRss = process.memoryUsage().rss;
+      const beforeCpu = cpuMsFromUsage(process.resourceUsage());
       const wallStart = performance.now();
       for (let i = 0; i < ITERATIONS; i++) {
         const jobs = Array.from({ length: concurrency }, () => {
@@ -596,6 +607,8 @@ async function runTsConcurrency(cases) {
       }
       const wallMs = performance.now() - wallStart;
       const afterRss = process.memoryUsage().rss;
+      const afterCpu = cpuMsFromUsage(process.resourceUsage());
+      const cpuTotal = Math.max(0, afterCpu - beforeCpu);
       level.cases[fixture.id] = {
         input: { mime: fixture.mime, width: fixture.width, height: fixture.height, bytes: fixture.bytes.length, sha256: hash(fixture.bytes) },
         latencyMs: summarize(latencies),
@@ -605,7 +618,9 @@ async function runTsConcurrency(cases) {
         errors: 0,
         fallbacks: 0,
         fallbackRatio: 0,
+        cpuMs: { total: cpuTotal, perRun: cpuTotal / Math.max(1, outputs.length), source: 'node process resourceUsage around concurrent batch' },
         rssBytes: { before: beforeRss, after: afterRss, observedPeak: Math.max(beforeRss, afterRss), observedDelta: Math.max(0, afterRss - beforeRss), source: 'node memoryUsage before/after snapshots' },
+        backpressure: { writesBlocked: 0, drainEvents: 0, source: 'not applicable to synchronous TypeScript fallback' },
         output: summarizeOutputs(outputs),
       };
     }
@@ -629,22 +644,29 @@ async function runRustConcurrency(cases) {
     }
     const level = { concurrency, cases: {} };
     const pid = client.child.pid;
-    let peak = readRustProcessStats(pid);
+    let activeCasePeak = null;
     const sampleTimer = setInterval(() => {
       const current = readRustProcessStats(pid);
-      if (current && (!peak || current.rssBytes > peak.rssBytes)) peak = { ...current };
+      if (current && (!activeCasePeak || current.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...current };
     }, 50);
     try {
       for (const fixture of cases) {
         const payloadBase = payloadFor(fixture);
+        activeCasePeak = null;
+        client.backpressureWrites = 0;
+        client.drainEvents = 0;
         for (let i = 0; i < WARMUP; i++) {
           await Promise.all(Array.from({ length: concurrency }, () => client.request({ ...payloadBase, id: randomUUID() })));
         }
+        const warmupBackpressure = { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents };
+        client.backpressureWrites = 0;
+        client.drainEvents = 0;
         const latencies = [];
         const outputs = [];
         let errors = 0;
         let fallbacks = 0;
         const before = readRustProcessStats(pid);
+        activeCasePeak = before ? { ...before } : null;
         const wallStart = performance.now();
         for (let i = 0; i < ITERATIONS; i++) {
           const batch = await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -670,7 +692,7 @@ async function runRustConcurrency(cases) {
         }
         const wallMs = performance.now() - wallStart;
         const after = readRustProcessStats(pid);
-        if (after && (!peak || after.rssBytes > peak.rssBytes)) peak = { ...after };
+        if (after && (!activeCasePeak || after.rssBytes > activeCasePeak.rssBytes)) activeCasePeak = { ...after };
         level.cases[fixture.id] = {
           input: { mime: fixture.mime, width: fixture.width, height: fixture.height, bytes: fixture.bytes.length, sha256: hash(fixture.bytes) },
           latencyMs: summarize(latencies),
@@ -680,9 +702,9 @@ async function runRustConcurrency(cases) {
           errors,
           fallbacks,
           fallbackRatio: outputs.length ? fallbacks / outputs.length : 0,
-          cpuMs: { total: before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null, perRun: before && after ? Math.max(0, after.cpuMs - before.cpuMs) / Math.max(1, outputs.length) : null, source: after?.source || peak?.source || 'unavailable' },
-          rssBytes: { before: before?.rssBytes ?? null, after: after?.rssBytes ?? null, observedPeak: peak?.rssBytes ?? null, observedDelta: before?.rssBytes == null || peak?.rssBytes == null ? null : Math.max(0, peak.rssBytes - before.rssBytes), source: peak?.source || 'unavailable' },
-          backpressure: { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents },
+          cpuMs: { total: before && after ? Math.max(0, after.cpuMs - before.cpuMs) : null, perRun: before && after ? Math.max(0, after.cpuMs - before.cpuMs) / Math.max(1, outputs.length) : null, source: after?.source || activeCasePeak?.source || 'unavailable' },
+          rssBytes: { before: before?.rssBytes ?? null, after: after?.rssBytes ?? null, observedPeak: activeCasePeak?.rssBytes ?? null, observedDelta: before?.rssBytes == null || activeCasePeak?.rssBytes == null ? null : Math.max(0, activeCasePeak.rssBytes - before.rssBytes), source: activeCasePeak?.source || 'unavailable' },
+          backpressure: { writesBlocked: client.backpressureWrites, drainEvents: client.drainEvents, warmupWritesBlocked: warmupBackpressure.writesBlocked, warmupDrainEvents: warmupBackpressure.drainEvents, source: 'persistent Rust worker stdin.write/drain observations for measured fixture stage' },
           output: summarizeOutputs(outputs),
         };
       }
@@ -844,14 +866,17 @@ function reportText(data) {
   }
   if (data.concurrency) {
     lines.push('## Persistent concurrency');
-    lines.push('| Backend | Concurrency | Case | p95 ms | throughput req/s | RSS delta | fallback ratio |');
-    lines.push('| --- | ---: | --- | ---: | ---: | ---: | ---: |');
+    lines.push('| Backend | Concurrency | Case | p95 ms | CPU ms/run | throughput req/s | RSS delta | fallback ratio | backpressure |');
+    lines.push('| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const backendName of ['ts', 'rust']) {
       const backend = data.concurrency[backendName];
       for (const [level, levelValue] of Object.entries(backend?.levels || {})) {
         for (const [id, value] of Object.entries(levelValue.cases || {})) {
           const rss = value.rssBytes?.observedDelta == null ? 'n/a' : `${(value.rssBytes.observedDelta / 1024 / 1024).toFixed(1)} MiB`;
-          lines.push(`| ${backendName} | ${level} | ${id} | ${value.latencyMs?.p95?.toFixed(2) ?? 'n/a'} | ${value.throughputRps?.toFixed(2) ?? 'n/a'} | ${rss} | ${((value.fallbackRatio || 0) * 100).toFixed(1)}% |`);
+          const backpressure = value.backpressure
+            ? `${value.backpressure.writesBlocked ?? 0}/${value.backpressure.drainEvents ?? 0} writes/drains`
+            : 'n/a';
+          lines.push(`| ${backendName} | ${level} | ${id} | ${value.latencyMs?.p95?.toFixed(2) ?? 'n/a'} | ${value.cpuMs?.perRun?.toFixed(2) ?? 'n/a'} | ${value.throughputRps?.toFixed(2) ?? 'n/a'} | ${rss} | ${((value.fallbackRatio || 0) * 100).toFixed(1)}% | ${backpressure} |`);
         }
       }
     }
@@ -873,6 +898,7 @@ function reportText(data) {
 }
 
 async function main() {
+  if (CONCURRENCY_ERROR) throw new Error(CONCURRENCY_ERROR);
   const cases = fixtures();
   if (!cases.length) throw new Error(`No fixtures selected${ONLY ? ` for ${ONLY}` : ''}`);
   if (BACKEND_ONLY === 'ts' || BACKEND_ONLY === 'rust') {

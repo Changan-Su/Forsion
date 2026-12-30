@@ -34,11 +34,13 @@ If only the TypeScript baseline is needed, use `--skip-rust`. If `dist/services/
 --quiet              Suppress the Markdown report on stdout
 ```
 
+`--concurrency` is fail-closed. Every item must be an integer from 1 through 32, and an empty or invalid list exits before either backend starts.
+
 ## Output and measurement
 
 The JSON report has schema version 2 and contains one record per backend and fixture. Each persistent record includes input dimensions and hash, wall latency p50/p95/p99, CPU milliseconds per run, observed RSS before/after/observedPeak/observedDelta, fallback counts and output geometry. The comparison section includes p95 speedup and semantic parity.
 
-Each backend runs in a separate child Node process, so the TypeScript and Rust measurements do not share a JIT heap or allocator state. Persistent rows keep one Rust JSONL worker alive. Concurrency rows issue request batches at every level from `--concurrency` and report p95, throughput, CPU, RSS and stdin backpressure observations. The TypeScript fallback is synchronous by design and remains event-loop serialized. Cold-start rows create a new Rust worker for every sample and include process startup plus the first request.
+Each backend runs in a separate child Node process, so the TypeScript and Rust measurements do not share a JIT heap or allocator state. Persistent rows keep one Rust JSONL worker alive. Concurrency rows issue request batches at every level from `--concurrency` and report p95, throughput, CPU, RSS and stdin backpressure observations. The TypeScript fallback is synchronous by design and remains event-loop serialized. Its backpressure fields are explicitly marked not applicable. Rust RSS and backpressure counters reset after each fixture's warmup, with warmup counts recorded separately. Cold-start rows create a new Rust worker for every sample and include process startup plus the first request.
 
 TypeScript CPU time comes from the Node process resource usage counters. TypeScript RSS is a case-local before/after `process.memoryUsage().rss` observation. Rust runs as a persistent child process. On Linux the script reads `/proc` and gets the CPU tick rate from `getconf CLK_TCK`, on macOS it uses `ps`, and on Windows it samples `Get-Process` through PowerShell. When a platform cannot expose a counter, the field is `null` and the report identifies the measurement source. RSS fields are observations and do not claim allocator high-water marks because a short-lived allocation can fall between samples.
 
