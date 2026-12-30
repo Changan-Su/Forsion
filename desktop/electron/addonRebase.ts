@@ -39,7 +39,7 @@
  *    (商店重装、载入时的收拾)从不再要作业锁,商店在拿锁之前先 ready()(载入时的收拾也拿文件夹锁),所以不会互等。
  */
 import { randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   addonRebaseIdentity, compareAddonRebase, extendsEntries, samplesChangedCount,
@@ -752,9 +752,11 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       if (current.get(p)?.equals(bytes)) continue
       const out = join(to, ...p.split('/'))
       await mkdir(dirname(out), { recursive: true })
-      const tmp = `${out}.rebase-${randomBytes(4).toString('hex')}.tmp`
+      // 原文件名可能已经达到单段长度上限，换回留底时也要能写临时文件。
+      const tmp = join(dirname(out), `.rebase-${randomBytes(8).toString('hex')}.tmp`)
+      const handle = await open(tmp, 'wx')
       try {
-        await writeFile(tmp, bytes)
+        await handle.writeFile(bytes).finally(() => handle.close())
         await rename(tmp, out)
       } catch (e) {
         await rm(tmp, { force: true }).catch((cleanupError) => o.log(`[addon-rebase] temporary file cleanup deferred: ${msgOf(cleanupError)}`))
@@ -924,7 +926,14 @@ export function createAddonRebase(o: AddonRebaseDeps) {
             await applyFiles(stage, j.source.dir, REBASE_DEV_SKIP)
             // 写完再核一遍:没落成核过的那一份(半新半旧)就当没换成,用留底写回去
             if ((await devDigest(j.source.dir)) !== j.verify.copyDigest) throw new RebaseError('apply', 'the project did not end up matching the checked copy')
-          } catch (e) { await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP).catch(() => {}); throw e } finally { await rm(stage, { recursive: true, force: true }) }
+          } catch (e) {
+            await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP).catch(() => {})
+            throw e
+          } finally {
+            // 暂存文件被占用时仍要把换上结果交给渲染层，成功后它才会重载并复查。
+            await rm(stage, { recursive: true, force: true, maxRetries: 3 })
+              .catch((e) => o.log(`[addon-rebase] job ${j.id}: stage cleanup deferred: ${msgOf(e)}`))
+          }
         } else {
           j.txn = { op: 'swap', at: now() }
           await save(j)

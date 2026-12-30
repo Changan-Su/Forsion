@@ -5,6 +5,7 @@ import { pointInRect, resizeFromEdge, type Rect } from './windowGeometry'
 
 const start = { x: 100, y: 190, width: 350, height: 290 }
 const area = { x: -200, y: 40, width: 950, height: 760 }
+const remaining = { x: area.x + area.width, y: 0, width: 1280, height: 720 }
 const min = { width: 260, height: 160 }
 const max = { width: 640, height: 900 }
 
@@ -62,6 +63,22 @@ describe('Windows Mini free resize surface', () => {
     expect(resize.active()).toBe(false)
     expect(resize.hasRetained()).toBe(false)
     expect(surface.send.mock.lastCall![0].rect).toBeNull()
+  })
+
+  it('discards a pending per-gesture frame when a mixed-DPI display disconnects', () => {
+    const { gesture, envelope, surface, ack } = resizeFixture()
+    expect(gesture.displayChanged(area)).toBe(false)
+    gesture.start(start, envelope, 16, 'nw')
+    const requested = { x: 60, y: 150, width: 390, height: 330 }
+    gesture.request(requested)
+    ack()
+    const stale = surface.send.mock.lastCall![0].id
+    expect(gesture.displayChanged(remaining)).toBe(true)
+    gesture.painted(stale)
+    expect(gesture.active()).toBe(false)
+    expect(surface.setBounds.mock.lastCall![0]).toEqual({ ...requested, x: remaining.x })
+    expect(surface.send.mock.lastCall![0].rect).toBeNull()
+    expect(gesture.displayChanged(remaining)).toBe(false)
   })
 
   it.each([false, true])('brings the card inside a smaller work area, mid-gesture=%s', resizing => {
@@ -659,7 +676,7 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
-  it('paints the final card under the backing when a fast release arrives during opening', async () => {
+  it.each([false, true])('paints the final card after fast release, display disconnected before final paint=%s', async disconnected => {
     vi.useFakeTimers()
     try {
       const { envelope, surface } = resizeFixture()
@@ -696,10 +713,15 @@ describe('Windows Mini free resize surface', () => {
       expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
         viewport: { width: requested.width, height: requested.height } })
       expect(closing).not.toHaveBeenCalled()
+      if (disconnected) {
+        expect(gesture.displayChanged(remaining)).toBe(true)
+        expect(closing).toHaveBeenCalledOnce()
+      }
       gesture.painted(compact)
       await vi.advanceTimersByTimeAsync(48)
       expect(closing).toHaveBeenCalledTimes(1)
       expect(gesture.bounds()).toBeUndefined()
+      expect(surface.setBounds.mock.lastCall![0]).toEqual(disconnected ? { ...requested, x: remaining.x } : requested)
     } finally {
       vi.useRealTimers()
     }

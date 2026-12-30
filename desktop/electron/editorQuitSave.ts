@@ -15,7 +15,7 @@ export interface QuitSaveRenderer {
   once(event: 'destroyed', listener: () => void): unknown
   removeListener(event: 'destroyed', listener: () => void): unknown
 }
-type AckListener = (event: { sender: { id: number } }, requestId: unknown) => void
+type AckListener = (event: { sender: { id: number } }, requestId: unknown, ready?: unknown) => void
 export interface QuitSaveEvents {
   on(channel: string, listener: AckListener): unknown
   removeListener(channel: string, listener: AckListener): unknown
@@ -23,7 +23,7 @@ export interface QuitSaveEvents {
 
 /** Host → renderer: save tabs and pending store changes now. Payload { requestId }. */
 export const QUIT_SAVE_ASK = 'wsfile:quit-save'
-/** Renderer → host: finished trying to save, including on failure. Argument: requestId. */
+/** Renderer → host: save attempts finished. A false result after requestId defers unattended installation. */
 export const QUIT_SAVE_DONE = 'wsfile:quit-saved'
 /** Renderer → host: total open workspace .md tabs plus stores with pending work in this window. */
 export const OPEN_EDITORS = 'wsfile:open-editors'
@@ -58,7 +58,11 @@ export function createEditorQuitSave(deps: { events: QuitSaveEvents; timeoutMs?:
       const settle = (id: number): void => {
         if (pending.delete(id) && !pending.size) finish(true)
       }
-      const onDone: AckListener = (event, received) => { if (received === requestId) settle(event.sender.id) }
+      const onDone: AckListener = (event, received, ready) => {
+        if (received !== requestId || !pending.has(event.sender.id)) return
+        if (install && ready === false) cancel()
+        else settle(event.sender.id)
+      }
       const timer = setTimeout(() => {
         deps.log?.(`[quit-save] ${pending.size} window(s) did not answer within ${timeoutMs}ms; ${install ? 'deferring install' : 'quitting anyway'}`)
         cancel()

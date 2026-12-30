@@ -3,7 +3,7 @@
  * 夹具就是两段脚本真正输出的形状(`<<FSN:base64(JSON):FSN>>`,字段名见 appRefsWin.ts 的解析器)。
  * 真机那半(脚本本身对不对、能不能抢到前台)在 scripts/app-refs-windows.probe.cjs,由 probe-app-refs-windows.yml 跑。
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   PS_NATIVE, PS_SHELL, buildWinIndex, canonWinId, createWinAppRefs, encodeWinId, focusWinWindowFromHotkey, parseWinFocus, parseWinInstalled, parseWinSnapshot,
   resolveWinView, unframe, winAppIdOf, winIdOfAumid, winIdOfExe, type WinAppRefDeps, type WinInstalledRaw,
@@ -303,6 +303,17 @@ describe('buildWinIndex:开始菜单 → 标识', () => {
     expect(index.get('foo%20tool.exe')).toEqual({ id: 'foo%20tool.exe', name: 'Foo Tool', launch: { kind: 'lnk', value: INSTALLED.links[2].lnk }, icon: 'C:\\Program Files\\Foo\\Foo Tool.exe', listed: true })
   })
 
+  it('AppsFolder 只给路径标识时仍检查参数，过滤卸载和命令行入口，优先普通快捷方式', () => {
+    const start = [
+      { name: 'Foo', aumid: '{Programs}\\Foo.exe', target: '', args: '--uninstall' },
+      { name: 'Command', aumid: '{System}\\cmd.exe', target: '', args: '/k setup.cmd' },
+      { name: 'Tool', aumid: '{Programs}\\Foo Tool.exe', target: '', args: '--profile=work' },
+    ]
+    const apps = buildWinIndex({ start, links: [INSTALLED.links[2]], paths: [], errors: [] })
+    expect([...apps.keys()]).toEqual(['foo%20tool.exe'])
+    expect(apps.get('foo%20tool.exe')?.launch).toEqual({ kind: 'lnk', value: INSTALLED.links[2].lnk })
+  })
+
   it('同一个 exe 的几条:不带参数的赢;带参数指向宿主程序的(开发者命令行、网页应用)、卸载程序、不是 exe 的都不进', () => {
     expect(index.get('cmd.exe')).toMatchObject({ name: '命令提示符', launch: { kind: 'aumid', value: INSTALLED.start[9].aumid } })
     for (const id of ['chrome_proxy.exe', 'unins000.exe', 'readme.html', 'applicationframehost.exe']) expect(index.has(id)).toBe(false)
@@ -544,6 +555,18 @@ describe('open', () => {
     expect(f.ops('launch')).toEqual([{ op: 'launch', kind: 'exe', value: 'D:\\Tools\\Adobe Premiere Pro.exe' }])
   })
 
+  it('便携窗口关闭后只重开窗口所属程序，不启动同名的后台程序', async () => {
+    const f = fake()
+    const background = { exe: 'C:\\Service\\Portable.exe', aumid: '', desc: 'Service' }
+    const owner = { exe: 'D:\\Apps\\Portable.exe', aumid: '', desc: 'Portable' }
+    f.state.snapshot = { v: 1, fg: 20, apps: [background, owner], wins: [win(20, 100, 1, 'Document')] }
+    await f.refs.list()
+    f.state.snapshot = { v: 1, fg: 0, apps: [background], wins: [] }
+    f.tick(4_000)
+    expect(await f.refs.open({ kind: 'app', id: 'portable.exe', name: 'Portable' })).toEqual({ ok: true, landed: 'app' })
+    expect(f.ops('launch')).toEqual([{ op: 'launch', kind: 'exe', value: owner.exe }])
+  })
+
   it('只在后台跑、从没有过窗口的进程(系统服务):在跑归在跑,但不能凭一条引用把它启动起来', async () => {
     const f = fake()
     expect((await f.refs.status([{ kind: 'app', id: 'svchost.exe', name: 'x' }]))[0].state).toBe('running')
@@ -617,6 +640,57 @@ describe('open', () => {
     f.state.launch = { ok: true, error: '' }
     expect(await f.refs.open(ref)).toEqual({ ok: true, landed: 'app' })
     expect(f.ops('launch')).toHaveLength(3)
+  })
+
+  it('并发点击共用一次失败结果，随后可立即重试', async () => {
+    const f = fake()
+    const ref = { kind: 'app', id: 'wechat.exe', name: '微信' }
+    f.state.launch = { ok: false, error: 'launch_failed' }
+    const failed = { ok: false, error: 'not_installed' }
+    expect(await Promise.all([f.refs.open(ref), f.refs.open(ref)])).toEqual([failed, failed])
+    expect(f.ops('launch')).toHaveLength(1)
+    f.state.launch = { ok: true }
+    expect(await f.refs.open(ref)).toEqual({ ok: true, landed: 'app' })
+    expect(f.ops('launch')).toHaveLength(2)
+  })
+
+  it('开始菜单扫描用时超过八秒，刚启动成功时再点仍不多开', async () => {
+    const f = fake()
+    const run = f.deps.run
+    f.deps.run = async (...args) => {
+      const out = await run(...args)
+      if (f.calls.at(-1)?.req.op === 'installed') f.tick(9_000)
+      return out
+    }
+    const ref = { kind: 'app', id: 'wechat.exe', name: '微信' }
+    await f.refs.open(ref)
+    await f.refs.open(ref)
+    expect(f.ops('launch')).toHaveLength(1)
+  })
+
+  it.each(['前', '后'])('启动回执%s确认新窗口出现，八秒内关掉再点也能重开', async (when) => {
+    const f = fake()
+    const ref = { kind: 'app', id: 'wechat.exe', name: '微信' }
+    const run = f.deps.run
+    let release!: () => void
+    const reply = new Promise<void>((resolve) => { release = resolve })
+    f.deps.run = async (...args) => {
+      const out = await run(...args)
+      if (f.calls.at(-1)?.req.op === 'launch') await reply
+      return out
+    }
+    const started = f.refs.open(ref)
+    if (when === '后') { release(); await started }
+    else await vi.waitFor(() => expect(f.ops('launch')).toHaveLength(1))
+    f.tick(1_100)
+    f.state.snapshot = { v: 1, fg: 20, apps: [{ exe: INSTALLED.links[1].target }], wins: [win(20, 100, 0, '微信')] }
+    expect((await f.refs.status([ref]))[0].state).toBe('running')
+    release()
+    expect(await started).toEqual({ ok: true, landed: 'app' })
+    f.state.snapshot = SNAPSHOT
+    f.tick(4_000)
+    expect(await f.refs.open(ref)).toEqual({ ok: true, landed: 'app' })
+    expect(f.ops('launch')).toHaveLength(2)
   })
 
   it('渲染层来的文字不进命令行:脚本是常量、走绝对路径的 powershell,数据只在环境变量里,标题根本不出进程', async () => {

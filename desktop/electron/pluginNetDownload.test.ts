@@ -155,6 +155,42 @@ describe('② never overwrites', () => {
     expect(snapshot()).toEqual({ 'note.md': 'mine', 'a.bin': 'data' })
   })
 
+  it('retries a brief Windows file lock without downloading twice', async () => {
+    const transport = vi.fn(fake(() => ({ body: [Buffer.from('data')] })))
+    const rename = vi.fn(fs.rename).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    const { get } = setup(transport, { platform: 'win32', io: { ...noLinks, rename } })
+    expect(await get('New/data.zip')).toMatchObject({ ok: true, bytes: 4 })
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(rename).toHaveBeenCalledTimes(2)
+    expect(snapshot()).toEqual({ 'note.md': 'mine', New: null, 'New/data.zip': 'data' })
+    expect(committed).toEqual([['New/data.zip', 4]])
+  })
+
+  it('never replaces a file written by another program during a Windows lock', async () => {
+    const rename = vi.fn(fs.rename).mockImplementationOnce(async (_from, to) => {
+      await fs.writeFile(to, 'theirs')
+      throw Object.assign(new Error('sharing violation'), { code: 'EPERM' })
+    })
+    const { get } = setup(fake(() => ({ body: [Buffer.from('data')] })), { platform: 'win32', io: { ...noLinks, rename } })
+    expect(await get('New/data.zip')).toMatchObject({ ok: false, code: 'net_exists' })
+    expect(rename).toHaveBeenCalledTimes(1)
+    expect(snapshot()).toEqual({ 'note.md': 'mine', New: null, 'New/data.zip': 'theirs' })
+    expect(committed).toEqual([])
+  })
+
+  it('honours cancellation before retrying a blocked Windows move', async () => {
+    const rename = vi.fn(fs.rename)
+    const { downloads, get } = setup(fake(() => ({ body: [Buffer.from('data')] })), { platform: 'win32', io: { ...noLinks, rename } })
+    rename.mockImplementationOnce(async () => {
+      downloads.cancel(1, 'x')
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    })
+    expect(await get('New/data.zip', { id: 'x' })).toMatchObject({ ok: false, aborted: true })
+    expect(rename).toHaveBeenCalledTimes(1)
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+    expect(committed).toEqual([])
+  })
+
   it('publishes a long Windows path without hard links and refuses a second download', async () => {
     const transport = vi.fn(fake(() => ({ body: [Buffer.from('first')] })))
     const { get } = setup(transport, { platform: 'win32', io: noLinks })
@@ -388,10 +424,8 @@ describe('⑥ concurrency and leftovers', () => {
   it('one that fails while being put in place does not take the folder from under another', async () => {
     let link!: () => void
     const gate = new Promise<void>((r) => { link = r })
-    let first = true
     const io = { link: async (from: string, to: string) => {
-      if (!first) return fs.link(from, to)
-      first = false
+      if (!to.endsWith('one')) return fs.link(from, to)
       await gate
       throw Object.assign(new Error('busy'), { code: 'EBUSY' })
     }, open: async (p: string, flags: string) => { if (p.endsWith('one')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return fs.open(p, flags) } } as unknown as DownloadDeps['io']
@@ -417,6 +451,26 @@ describe('⑥ concurrency and leftovers', () => {
     late.act = () => downloads.cancel(1, 'l')
     expect(await get('late', { id: 'l' })).toMatchObject({ ok: true })
     expect(snapshot()).toEqual({ 'note.md': 'mine', late: 'x' })
+  })
+
+  it('continues sweeping when one stale download is locked', async () => {
+    const old = new Date(Date.now() - DOWNLOAD_STALE_MS - 1000)
+    for (const n of [1, 2]) {
+      const file = path.join(root, `.forsion-download.tmp-1-2-${n}`)
+      writeFileSync(file, 'partial')
+      utimesSync(file, old, old)
+    }
+    const warn = vi.fn()
+    const { downloads } = setup(fake(() => ({})), { platform: 'win32', warn })
+    const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    try {
+      await downloads.sweep(root)
+      expect(remove).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(readdirSync(root)).toHaveLength(2)
+    } finally { remove.mockRestore() }
+    await downloads.sweep(root)
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
   })
 
   it('sweeps only abandoned temporary files', async () => {

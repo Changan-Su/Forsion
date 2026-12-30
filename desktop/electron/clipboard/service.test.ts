@@ -323,6 +323,37 @@ describe('delivery', () => {
     await s.write('pocket', { image: new Uint8Array([1]) }); change({ type: 'image', png: new Uint8Array([9]), width: 4, height: 3, app: null, from: [null] })
     expect(got).toHaveLength(1)
   })
+  it('counts the echo window from the end of a slow Windows file copy', async () => {
+    let at = 1000
+    const { s, got, change } = setup({ platform: 'win32', now: () => at, writeFiles: async () => { at += 6000; return true } })
+    const copied: RawChange = { type: 'files', paths: ['/a', '/b'], app: null, from: [null] }
+    await s.watch(1, 'pocket', { ask: true })
+    expect(await s.write('pocket', { files: copied.paths })).toBe(true)
+    at += 400
+    change(copied)
+    expect(got).toEqual([])
+    change(copied)
+    expect(got).toHaveLength(1)
+    await s.write('pocket', { files: copied.paths })
+    at += 5001
+    change(copied)
+    expect(got).toHaveLength(2)
+  })
+  it('uses the time the watcher noticed an image, even if reading it takes seconds', async () => {
+    let at = 500
+    const { s, got, change } = setup({ platform: 'win32', now: () => at })
+    const image: RawChange = { type: 'image', png: new Uint8Array([9]), width: 4, height: 3, app: null, from: [null] }
+    await s.watch(1, 'pocket', { ask: true })
+    at = 1000
+    expect(await s.write('pocket', { image: image.png })).toBe(true)
+    change(image, 900)
+    expect(got).toHaveLength(1)
+    at = 8000
+    change(image, 1400)
+    expect(got).toHaveLength(1)
+    change(image)
+    expect(got).toHaveLength(2)
+  })
 })
 
 describe('writing and pasting', () => {
@@ -333,6 +364,22 @@ describe('writing and pasting', () => {
     return { started, resume, wait: () => { enter(); return done } }
   }
   const busy = { ok: false, reason: 'failed', copied: false }
+  it('consumes a file echo only once when the Windows helper replies after the watcher', async () => {
+    let at = 1000
+    const gate = pause()
+    const { s, got, change } = setup({ platform: 'win32', now: () => at, writeFiles: async () => { await gate.wait(); return true } })
+    const copied: RawChange = { type: 'files', paths: ['/a'], app: null, from: [null] }
+    await s.watch(1, 'pocket', { ask: true })
+    const writing = s.write('pocket', { files: copied.paths })
+    await gate.started
+    at += 6000
+    change(copied)
+    gate.resume()
+    expect(await writing).toBe(true)
+    expect(got).toEqual([])
+    change(copied)
+    expect(got).toHaveLength(1)
+  })
   it('keeps the main window item until paste finishes and lets Mini retry afterwards', async () => {
     const gate = pause()
     let board = ''
