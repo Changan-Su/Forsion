@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
 const { backendDependencyFilter } = require('../build/backend-dependencies.cjs')
-const { assertTargetMatchesRunner } = require('../build/fetch-image-worker.cjs')
+const { assertTargetMatchesRunner, normalizeArch } = require('../build/fetch-image-worker.cjs')
 const { createFilter } = require('app-builder-lib/out/util/filter.js')
 const { Minimatch } = require('minimatch')
 
@@ -105,6 +105,11 @@ describe('bundled Node npm survives extraResources copy', () => {
 })
 
 describe('Rust image worker build target', () => {
+  it('normalizes Node ARM and electron-builder ARMv7 names to the same target', () => {
+    expect(normalizeArch('arm')).toBe('armv7l')
+    expect(normalizeArch('armv7l')).toBe('armv7l')
+  })
+
   it('fails closed when the requested target architecture differs from the runner', () => {
     expect(() => assertTargetMatchesRunner(process.platform, process.arch)).not.toThrow()
     const otherArch = process.arch === 'x64' ? 'arm64' : 'x64'

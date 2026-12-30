@@ -18,11 +18,19 @@ function imageWorkerPath(platformName = process.platform) {
   return join(root, 'tangu-agent', 'native', 'image-worker', 'target', 'release', executableName(platformName))
 }
 
+function normalizeArch(value) {
+  if (value === 'arm' || value === 'armv7l') return 'armv7l'
+  if (value === 'x64' || value === 'arm64' || value === 'ia32') return value
+  throw new Error(`[fetch-image-worker] unsupported architecture ${value}`)
+}
+
 function assertTargetMatchesRunner(platformName, archName) {
   if (platformName !== process.platform) {
     throw new Error(`[fetch-image-worker] cross-platform Rust builds are not supported (${process.platform} -> ${platformName}); run on the destination runner`)
   }
-  if (archName !== process.arch) {
+  const target = normalizeArch(archName)
+  const runner = normalizeArch(process.arch)
+  if (target !== runner) {
     throw new Error(`[fetch-image-worker] target architecture ${archName} does not match runner architecture ${process.arch}; run the package on a matching runner`)
   }
 }
@@ -43,4 +51,4 @@ if (require.main === module) {
   buildImageWorker({ platformName: process.argv[2] || process.platform, archName: process.argv[3] || process.arch })
 }
 
-module.exports = { assertTargetMatchesRunner, buildImageWorker, executableName, imageWorkerPath }
+module.exports = { assertTargetMatchesRunner, buildImageWorker, executableName, imageWorkerPath, normalizeArch }
