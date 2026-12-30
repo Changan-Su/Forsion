@@ -67,6 +67,8 @@ errors return `ok:false` with an `error` string.
 - JPEG output uses the requested quality, defaulting to 80.
 - Output is returned only when it is no larger than `minSaving` times the input
   size, matching the TypeScript fallback's save threshold.
+- Requests are bounded to a 16 MiB decoded input and a 24 MiB JSONL line. An
+  oversized request returns an error without decoding the image.
 
 ## TypeScript adapter
 
@@ -81,3 +83,9 @@ result runs the existing TypeScript implementation on the original bytes. HEIC
 input remains on the existing HEIC worker path. Explicit environment variables
 remain useful for development and diagnostics, and they are never overwritten by
 the desktop host.
+
+The TypeScript adapter also bounds raw input bytes, limits in-flight requests
+and keeps a finite waiting queue. If any bound is reached, the caller receives
+a fallback signal and the TypeScript implementation remains authoritative. The
+adapter waits for Node's `drain` event before writing more JSONL frames, so a
+slow worker cannot accumulate unbounded stdin data.
