@@ -6,7 +6,7 @@ import { join, sep } from 'node:path'
 import { LOCAL_UNIT_MARKER, parseLocalUnitMarker } from '../shared/localUnits'
 import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
-  localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
+  localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, withLocalUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
   mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit,
   resolveLocalUnitLaunch, registerLocalUnitRun, reserveLocalUnitInstall, localUnitsRunning, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
   localUnitGuard, localUnitRunState, withRegistryLock, localUnitEnvOutside, localUnitEnvFile, parseTanguEnvText,
@@ -578,6 +578,16 @@ describe('拉起别的实例', () => {
       TANGU_CLOUD_URL: 'https://cloud', TANGU_NODE_BIN: '/node', TANGU_BROWSER_EXTENSION_DIR: '/ext',
     })
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', TANGU_HARNESS_QUIET: '1', FORSION_CLIP_ENTRANCE: '0', TANGU_CLOUD_URL: 'https://cloud', TANGU_NODE_BIN: '/node', TANGU_BROWSER_EXTENSION_DIR: '/ext' })
+  })
+
+  it('自己重启:登记的当口环境里没有「这一份」的变量,登记完(出错也)放回去', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/bin', TANGU_HOME: '/unit/home', PI_CU_SOCKET_PATH: '/unit/s' }
+    const before = { ...env }
+    const seen = withLocalUnitSpawnEnv(env, () => ({ ...env }))
+    expect(seen).toEqual({ PATH: '/bin' })
+    expect(env).toEqual(before)
+    expect(() => withLocalUnitSpawnEnv(env, () => { throw new Error('x') })).toThrow('x')
+    expect(env).toEqual(before)
   })
 
   it('参数:appPath + 转交的 --user-data-dir + id / 退出 / 转交的链接', () => {

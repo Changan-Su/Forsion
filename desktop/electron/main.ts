@@ -257,7 +257,7 @@ import { markOwnerExited, markOwnerRunning } from './ownerRun'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
-import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
+import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, withLocalUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, clearRefusedTextKey, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
@@ -585,8 +585,10 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
 /** 退出后自己再起来。只登记,调用方接着退出。组织的 Unit 露着就按原来的位置回来,收着就还在后台(unitCompanion.ts)。 */
 function relaunchApp(): void {
   const args = unitCompanion?.relaunching(process.argv.slice(1))
-  if (args) app.relaunch({ args })
-  else app.relaunch()
+  const relaunch = (): void => { if (args) app.relaunch({ args }); else app.relaunch() }
+  // app.relaunch 当场照抄环境变量。文件夹 Unit 的 TANGU_HOME 指着自己,带过去的话新的那份会认为文件夹和这台电脑自己的数据重叠,拒绝启动
+  if (LOCAL_UNIT) withLocalUnitSpawnEnv(process.env, relaunch)
+  else relaunch()
 }
 ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
   const look = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents ? parseUnitLook(raw) : null

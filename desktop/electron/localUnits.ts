@@ -817,6 +817,12 @@ export function localUnitSpawnEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const [k, v] of Object.entries(env)) if (!SPAWN_ENV_STRIP.test(k)) out[k] = v
   return out
 }
+/** 就地拿掉 localUnitSpawnEnv 会清的那些变量,跑完 run 放回去。给只会照抄 process.env 的调用用(app.relaunch)。 */
+export function withLocalUnitSpawnEnv<T>(env: NodeJS.ProcessEnv, run: () => T): T {
+  const own = Object.entries(env).filter(([k]) => SPAWN_ENV_STRIP.test(k))
+  for (const [k] of own) delete env[k]
+  try { return run() } finally { for (const [k, v] of own) env[k] = v }
+}
 
 /**
  * .env 的读法,和引擎(tanguHome.loadTanguEnv)、桌面(main.ts loadTanguEnvFile)逐字一致:一行一条 KEY=VALUE,空行与 # 开头的跳过,
