@@ -90,6 +90,7 @@ const suites = {
     // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
     'electron/discovery/importer.test.ts',
     'electron/engineRestart.test.ts', 'electron/engineStopReasons.test.ts', 'frontend/src/stores/appStore.connect.test.ts',
+    'frontend/src/stores/appStore.boot.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
     'electron/clipboard/service.test.ts', 'electron/clipboard/watcher.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',

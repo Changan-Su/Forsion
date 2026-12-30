@@ -60,6 +60,9 @@ async function main() {
     const info = runtime = await app.evaluate(({ app }) => ({ packaged: app.isPackaged, version: app.getVersion(), exe: process.execPath, data: app.getPath('userData') }))
     check('runtime is the real installed 2.13.5 executable', info.packaged && info.version === '2.13.5' && path.resolve(info.exe).toLowerCase() === path.resolve(exe).toLowerCase())
     win = await app.firstWindow()
+    // The installed release can announce a newer version while a click is waiting.
+    const closeWhatsNew = win.locator('.wn-backdrop .wn-modal .wn-head').getByRole('button', { name: /^(关闭|Close)$/ })
+    await win.addLocatorHandler(closeWhatsNew, () => closeWhatsNew.click())
     check('actual installed application leaves first-run onboarding', await skipOnboarding(win, 60000))
     const active = () => win.evaluate(() => [...document.querySelectorAll('.wsfile-tab .wsfile-name')].filter(el => el.offsetParent !== null).at(-1)?.textContent || null)
     const titles = () => win.locator('.dv-tab').allTextContents()

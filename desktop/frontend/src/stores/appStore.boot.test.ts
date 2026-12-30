@@ -16,6 +16,7 @@ vi.mock('../services/agentRunService', async (importOriginal) => ({
 }))
 
 const { useApp, BOOT_RETRY_MAX, BOOT_RETRY_MS } = await import('./appStore')
+const { ONBOARDING_DISMISS_KEY, ONBOARDING_VERSION_KEY } = await import('../components/OnboardingWizard')
 await import('../tangu/store/standalone') // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
 const initial = useApp.getState()
 
@@ -38,7 +39,7 @@ function arm(opts: { mode?: 'managed' | 'external'; snapshot?: St['state']; getC
   if (opts.host === false) delete (tangu as Record<string, unknown>).envCheck
   ;(globalThis as any).window = { tangu }
   useApp.setState({ ...initial, tr: (k: string) => k, toast: () => {} }, true)
-  return { broadcast: (st: St) => listeners.forEach((cb) => cb(st)), listeners }
+  return { broadcast: (st: St) => listeners.forEach((cb) => cb(st)), listeners, tangu }
 }
 
 /** 假桥的 getConfig 走 setTimeout(0):fake timers 下必须推一下时钟 boot 才会 resolve。 */
@@ -108,6 +109,56 @@ describe('appStore.boot:ready 广播缺口 + managed 重连', () => {
     void useApp.getState().boot().then(() => { done = true })
     await vi.advanceTimersByTimeAsync(50)
     expect(done).toBe(true)
+  })
+
+  it.each(['authStatus', 'listProviders'])('版本检查先打开首启引导，用户跳过后 %s 才返回也不再打开', async (late) => {
+    const { tangu } = arm({})
+    const saved = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow = vi.fn(async () => { await gate; return late === 'authStatus' ? null : [] })
+    Object.assign(tangu, { appVersion: async () => '1.0.0', [late]: slow })
+    await bootNow()
+    expect(slow).toHaveBeenCalled()
+    expect(useApp.getState().onboarding).toBe(true)
+
+    localStorage.setItem(ONBOARDING_DISMISS_KEY, '1')
+    localStorage.setItem(ONBOARDING_VERSION_KEY, '1.0.0')
+    useApp.getState().setOnboarding(false)
+    release()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(useApp.getState().onboarding).toBe(false)
+    expect(saved.get(ONBOARDING_DISMISS_KEY)).toBe('1')
+    expect(saved.get(ONBOARDING_VERSION_KEY)).toBe('1.0.0')
+  })
+
+  it.each([
+    { loggedIn: false, providers: [], expected: true },
+    { loggedIn: true, providers: [], expected: false },
+    { loggedIn: false, providers: ['configured'], expected: false },
+  ])('桌面首启无版本消息时按账号和直连配置决定是否引导 %o', async ({ loggedIn, providers, expected }) => {
+    const { tangu } = arm({})
+    Object.assign(tangu, { authStatus: async () => ({ loggedIn }), listProviders: async () => providers })
+    await bootNow()
+    expect(useApp.getState().onboarding).toBe(expected)
+  })
+
+  it('等待直连配置期间存储变为不可读时保持引导关闭', async () => {
+    const { tangu } = arm({})
+    let unavailable = false
+    const check = vi.fn(async () => { unavailable = true; return [] })
+    Object.assign(tangu, { listProviders: check })
+    vi.stubGlobal('localStorage', { getItem: (key: string) => {
+      if (key === ONBOARDING_DISMISS_KEY && unavailable) throw new Error('Storage unavailable')
+      return null
+    } })
+    await bootNow()
+    expect(check).toHaveBeenCalled()
+    expect(useApp.getState().onboarding).toBe(false)
   })
 
   it('③ managed:引擎 ready 但首连失败 → 15s 后重连,连上即停', async () => {
