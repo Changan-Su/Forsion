@@ -25,7 +25,8 @@ import { museAvailable, museSpace } from './builtins/muse'
 import { homepageAvailable, homepageSpace } from './builtins/homepage'
 import { imageStudioAvailable, imageStudioSpace } from './builtins/imageStudio'
 import { artificialAvailable, artificialSpace } from './builtins/artificial'
-import { homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
+import { HOME_SLOT_KEY, homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
+import { businessSpace } from './businessPlace'
 import { windowKind } from './windowKind'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 import { artificialInTangu, automationInTangu, resolveSpaceLanding, type LandingPage } from './spaceLanding'
@@ -37,7 +38,7 @@ const app = () => useApp.getState()
 
 /** 「启动时进入的 Space」设置(设置 → Spaces)。值 = HOME_SLOT_SPACE | LAST_EXIT_SPACE | Space id。
  *  **缺省(未设)= HOME_SLOT_SPACE**(2026-08-28 用户要求):启动进 ribbon 主位槽指着的那个 Space
- *  (默认即主页)。⚠️这条**改过两次**:最早是固定 PRODUCT.defaultSpace,2026-08-13 改成
+ *  (默认即主页)。组织的 Unit 例外,缺省进商业版的 Space,见 startsInBusiness。⚠️这条**改过两次**:最早是固定 PRODUCT.defaultSpace,2026-08-13 改成
  *  LAST_EXIT_SPACE,2026-08-28 再改成主位槽。从没动过这项设置的老用户,升级后启动落点会跟着变。
  *  · LAST_EXIT_SPACE:id 不动,布局键原样交给 tryRestoreLayout → 连同上次开着的标签页一起回来。
  *  · 固定某个 Space / 主位槽:冷启动进**那个 Space 自己上次的布局**。
@@ -51,6 +52,16 @@ export function startupSpacePref(): string {
   try { return localStorage.getItem(DEFAULT_SPACE_KEY) || HOME_SLOT_SPACE } catch { return HOME_SLOT_SPACE } // private mode
 }
 
+/**
+ * 组织的 Unit(window.tangu.orgUnit)里,启动缺省进商业版的 Space。
+ * 「启动时进入」和主位槽都没设过才算:设过的,哪怕和缺省一样,都照设的走。读不出来 = 不知道设没设过,按设过处理。
+ * 只读不写。
+ */
+export function startsInBusiness(): boolean {
+  if (window.tangu?.orgUnit !== true || isDelegatedAdmin()) return false
+  try { return localStorage.getItem(DEFAULT_SPACE_KEY) === null && localStorage.getItem(HOME_SLOT_KEY) === null } catch { return false }
+}
+
 /** 安卓壳在系统还原本页时注入(见 mobile AppActivity):进程在后台被杀 / 渲染进程被收后回来,而不是用户新开。 */
 export const launchRestored = (): boolean => (window as { __forsionRestored?: boolean }).__forsionRestored === true
 
@@ -59,6 +70,8 @@ export const launchRestored = (): boolean => (window as { __forsionRestored?: bo
 export function resolveStartupLanding(lastExit: string, restore = launchRestored()) {
   if (isDelegatedAdmin()) return { id: agentsSpace.id, page: null, waitingFor: null }
   const requested = window.tangu?.unitPage && window.tangu.unitLaunchSpace
+  const business = !requested && !restore && startsInBusiness() ? businessSpace() : null
+  if (business) return { id: business, page: null, waitingFor: null }
   const pref = requested || (restore ? LAST_EXIT_SPACE : startupSpacePref())
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)

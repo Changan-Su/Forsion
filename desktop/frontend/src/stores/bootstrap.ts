@@ -11,6 +11,7 @@ import { setUnauthorizedHandler } from '../services/http'
 import { useAttention } from './attentionStore'
 import { openSessionFromApproval } from './attentionOpen'
 import { installTraySessionsReport } from '../trayReport'
+import { afterStartupHold } from '../startupHold'
 
 // 任意请求(含轮询/SSE)返回 401 → 集中触发登录过期处理(在 React 外注册一次)。
 // P1-K6 S2:带上是哪台引擎回的 —— 经 hub 的「我的电脑」回 401 绝不重启本机引擎 / 误登出(appStore.handleAuthExpired)。
@@ -70,11 +71,11 @@ export function useBootstrap(): void {
 
   // 系统通知点击 → 聚焦窗口后回跳 Inbox Space(main 进程 webContents.send('inbox:open'))。
   useEffect(() => {
-    const off = window.tangu?.onInboxOpen?.(() => {
+    const off = window.tangu?.onInboxOpen?.(() => afterStartupHold(() => {
       void import('../views/activity/activity').then(async ({openActivity}) => {
         if (!await openActivity()) setActiveSpace('inbox')
       })
-    })
+    }))
     return () => off?.()
   }, [])
 
@@ -86,7 +87,7 @@ export function useBootstrap(): void {
 
   // P1-K3:远程会话待批的系统通知被点击(主进程 approvalDelivery → approval:open)→ 打开那条会话。仅桌面壳有这个 IPC。
   useEffect(() => {
-    const off = window.tangu?.onApprovalOpen?.(({ sessionId }) => { void openSessionFromApproval(sessionId) })
+    const off = window.tangu?.onApprovalOpen?.(({ sessionId }) => afterStartupHold(() => { void openSessionFromApproval(sessionId) }))
     return () => off?.()
   }, [])
 

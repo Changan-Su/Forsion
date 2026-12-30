@@ -30,7 +30,7 @@ import { useRecentViews } from './recentViews'
 import { planChatRestore, planSpaceSwitch } from './sessionOpenPlan'
 import { registerSpaces, applyStartupLanding } from './spaces'
 import { resolveSpaceLanding } from './spaceLanding'
-import { loadUserSpaces, settleAsyncStartupSpace, parkOnStartupFallback, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
+import { loadUserSpaces, settleAsyncStartupSpace, landOnStartup, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
 import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
 import { installTanguProbe } from './tanguProbe'
@@ -225,7 +225,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void, options:
   if (windowKind() === 'main' && UI_MODE !== 'mobile') {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
-    if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
+    landOnStartup()
   } else if (windowKind() === 'main' && UI_MODE === 'mobile' &&
       (PRODUCT.publicWebHome || resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page || (window.tangu?.unitPage && window.tangu.unitLaunchSpace))) {
     applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
@@ -279,7 +279,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void, options:
   //  · 上次退出的 Space:布局键里本来就是它的现场(tryRestoreLayout 已吃下),只是 registerSpaces() 把
   //    活动 id 归一成了产品默认 → **冷**定位回去(setActiveSpace 会把这份现场 saveNamed 进产品默认的槽
   //    = 归档到别人名下),顺手补该 Space 的侧栏默认/可拖宽画像。
-  if (window.tangu?.spacesList && !delegatedAdmin) void loadUserSpaces().then(settleAsyncStartupSpace).catch(() => {})
+  if (window.tangu?.spacesList && !delegatedAdmin) void loadUserSpaces().then(() => settleAsyncStartupSpace()).catch(() => {})
 
   // 「当前会话」按 Space 分账(2026-08-23):切 Space 时把老 Space 那条存进账本、还原新 Space 上次那条。
   // 不分账的话所有跟随档 chat leaf 共用一个 activeId —— Tangu 主 tab 开的会话会原样出现在 Amadeus 侧栏
