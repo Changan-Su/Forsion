@@ -757,6 +757,7 @@ declare global {
       mobile?: boolean
       /** 手机 App 是哪一种;没给 = 安卓(手机版网页也算安卓)。电脑的系统看 platform。 */
       mobilePlatform?: 'android' | 'ios'
+      socialShare?: import('./services/socialShare').SocialShare
       /** 手机 App:桌面图标能跟随**内置**应用图标(系统只许在安装包自带的图标之间切换);mobile 垫片注入。 */
       launcherIcon?: boolean
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——

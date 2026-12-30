@@ -223,8 +223,8 @@ describe('brain.amadeus.viewPublishes', () => {
     reply(200, { publishes: [{ path: 'Amadeus/x/T.db', viewId: 'v 1', kind: 'form' }] })
     expect(await amadeus!.viewPublishes!('v 1')).toMatchObject([{ path: 'Amadeus/x/T.db', viewId: 'v 1' }])
     expect(seen).toMatchObject([{ method: 'GET', url: '/api/amadeus/view-publishes?viewId=v%201', auth: 'Bearer tok' }])
-    for (const status of [401, 404]) { reply(status, {}); expect(await amadeus!.viewPublishes!('v')).toBeNull() }
-    reply(503, {}); await expect(amadeus!.viewPublishes!('v')).rejects.toThrow()
+    reply(404, {}); expect(await amadeus!.viewPublishes!('v')).toBeNull()
+    for (const status of [401, 503]) { reply(status, {}); await expect(amadeus!.viewPublishes!('v')).rejects.toThrow() }
     reply(200, { ok: true }); await expect(amadeus!.viewPublishes!('v')).rejects.toThrow()
     const n = seen.length; token = ''
     expect(await amadeus!.viewPublishes!('v')).toBeNull(); expect(seen).toHaveLength(n)

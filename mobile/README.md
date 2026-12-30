@@ -58,6 +58,19 @@ cd android && ./gradlew assembleDebug
 
 需本机/CI 具备 Android SDK + JDK 21 + gradle。`android/` 已入库(含深链 intent-filter),CI 直接 build 即可。
 
+### Android 公开链接分享
+
+发布笔记、文件夹、多维表视图或问卷后，在链接旁点「分享卡片」。协作邀请仍能复制或更换链接，不提供卡片入口。系统会在调用对应 SDK 前显示确认框，取消后仍能复制链接。发出后由微信、QQ 决定显示样式，打开分享窗口不能证明对方收到了消息。
+
+| 构建变量 | 对应的 Android 应用 | 渠道 |
+| --- | --- | --- |
+| `FORSION_WECHAT_APP_ID` | [微信开放平台移动应用](https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Share_and_Favorites/Android.html) | 微信好友、朋友圈 |
+| `FORSION_QQ_APP_ID` | [QQ 互联移动应用](https://wiki.connect.qq.com/android_sdk功能列表/) | QQ 好友、QQ 空间 |
+
+只配置公开 AppID，不在客户端放 AppSecret。核对平台登记的 `com.forsion.tangu` 和分发包签名，完成相应隐私披露后，在 Gradle 属性、构建环境或 GitHub Actions 仓库变量中配置并重新打包。每个渠道独立启用，缺少 AppID 时省略对应 SDK 和入口。QQ 的官方压缩包由 Gradle 下载并校验，升级时同步核对版本、文件名和摘要。
+
+先部署[公开分享页](../web/README.md#公开分享卡片)及后端。原生发送仅接受 `ai.forsion.net` 和 `ai2.forsion.net` 下的 HTTPS 公开链接。自托管仍可复制链接。停用发布会阻止继续访问，第三方已缓存的预览可能保留。
+
 ## iOS
 
 页面代码与安卓同一份,`ios/` 只有一层薄壳。改功能改 `src/` 和 `desktop/frontend`,两端一起变;不要在 iOS 另写一份界面。

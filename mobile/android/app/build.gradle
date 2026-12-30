@@ -170,6 +170,7 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+apply from: 'social-share.gradle'
 
 try {
     def servicesJSON = file('google-services.json')

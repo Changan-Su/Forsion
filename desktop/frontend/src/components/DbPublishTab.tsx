@@ -11,6 +11,8 @@ import { fileReferenceKey } from '@amadeus/store/fileIdentity'
 import { shareStopOf } from '../services/desktopShare'
 import type { ShareApi } from '../stores/shareTarget'
 import { SettingsSwitch } from './SettingsPrimitives'
+import { SocialShareButton } from './SocialShareButton'
+import { canSharePublishedLink } from '../services/socialShare'
 import { dbIcon } from '@amadeus/blocks/database/databaseIcons'
 import { viewsOf, type DbView } from '@amadeus-shared/db/schema'
 import { publishKindOf, READ_VIEW_TYPES, viewGuard } from '@amadeus-shared/db/publishView'
@@ -182,7 +184,7 @@ export function DbPublishTab({ collab, path, localPath, viewId, fail, toast }: D
         return (
           <ViewRow key={view.id} view={view} current={view.id === viewId} live={live} busy={busy === view.id}
             tag={block ? t(`dbpub.block.${block}`) : t(kind === 'form' ? 'dbpub.canFill' : 'dbpub.canView')}
-            disabled={!!busy || (!!block && !live)} onToggle={() => toggle(view, live)} onForm={setForm} url={live ? linkOf(live.token) : ''} toast={toast} />
+            disabled={!!busy || (!!block && !live)} onToggle={() => toggle(view, live)} onForm={setForm} canShare={kind === live?.kind} url={live ? linkOf(live.token) : ''} toast={toast} />
         )
       })}
       {state.publishes.filter((p) => p.state !== 'paused' && !viewsOf(db).some((v) => v.id === p.viewId)).map((p) => (
@@ -194,8 +196,9 @@ export function DbPublishTab({ collab, path, localPath, viewId, fail, toast }: D
   )
 }
 
-function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onForm, toast }: {
+function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onForm, toast, canShare }: {
   view: DbView; tag: string; live?: AmadeusViewPublish; current: boolean; disabled: boolean; busy: boolean; url: string; onToggle: () => void
+  canShare?: boolean
   /** 没有 = 视图已经不在,只能关。 */
   onForm?: (live: AmadeusViewPublish, patch: Partial<AmadeusFormSettings>) => Promise<void>; toast: DbPublishTabProps['toast']
 }): React.ReactElement {
@@ -224,6 +227,7 @@ function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onFo
         <>
           <div className="amxc-frow">
             <input className="amxc-input" readOnly value={url} onFocus={(e) => e.target.select()} />
+            {canShare && !disabled && canSharePublishedLink(live) && <SocialShareButton url={url} toast={toast} />}
             <button className="amxc-ic" title={t('dbpub.qr')} aria-label={t('dbpub.qr')} aria-pressed={!!qr} onClick={showQr}><QrCode size={14} /></button>
             <button className="amxc-ic" title={t('dbpub.copy')} aria-label={t('dbpub.copy')} onClick={copy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
           </div>

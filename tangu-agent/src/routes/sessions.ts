@@ -1431,7 +1431,10 @@ router.post('/agent/sessions/:id/table-changes/undo', authMiddleware, async (req
     const ids = tableChangeIds(req.body?.ids);
     if (!ids) return res.status(400).json({ detail: 'ids must be 1-200 change ids' });
     // 不等这一轮跑完:按格比对 + 写锁,和还在改这张表的 Agent 不会互相盖掉。
-    res.json(await undoChanges(req.params.id, ids, libraryOpener(deps().brain.amadeus)));
+    // 会让藏起来的内容重新公开时先回 needs_confirm,一处不写;用户点头后带着那次的 confirm 再来。
+    const { confirm } = req.body;
+    if (confirm !== undefined && (typeof confirm !== 'string' || !/^[0-9a-f]{64}$/.test(confirm))) return res.status(400).json({ detail: 'confirm must be the value of the last reply' });
+    res.json(await undoChanges(req.params.id, ids, libraryOpener(deps().brain.amadeus), confirm ? { confirm } : {}));
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'undo table changes failed' });
   }

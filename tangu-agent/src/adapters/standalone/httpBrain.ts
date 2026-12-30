@@ -791,7 +791,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         const token = amadeusToken();
         if (!token) return null;
         const r = await fetch(`${base}/api/amadeus/view-publishes?viewId=${encodeURIComponent(viewId)}`, { headers: amadeusHeaders(token), signal: reqSignal(opts?.signal) });
-        if (r.status === 401 || r.status === 404) return null;
+        // Signed in and refused (the login has expired) is not «nothing is published».
+        if (r.status === 404) return null;
         if (!r.ok) throw new Error(`amadeus view publishes ${r.status}`);
         const j: any = await r.json();
         if (!Array.isArray(j?.publishes) || j.publishes.some((p: any) => typeof p?.path !== 'string' || typeof p?.viewId !== 'string')) throw new Error('Invalid view publishes response');
