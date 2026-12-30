@@ -13,7 +13,7 @@ import { HostLocaleProvider, setLocaleGlobal, translate } from './i18n'
 import { useApp } from './stores/appStore'
 import { DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, registerSpaces, startupSpacePref } from './spaces'
 import { afterStartupHold, useStartupHold } from './startupHold'
-import { landOnStartup, loadUserSpaces, settleAsyncStartupSpace, STARTUP_HOLD_MS } from './userSpaces'
+import { __resetStartupLanding, landOnStartup, loadUserSpaces, settleAsyncStartupSpace, STARTUP_HOLD_MS } from './userSpaces'
 
 vi.mock('./components/SpaceAppearancePanel', () => ({ SpaceAppearancePanel: () => null }))
 vi.mock('./objects/install', () => ({ installObjectLayer: vi.fn() }))
@@ -44,6 +44,7 @@ beforeEach(async () => {
   usePluginStore.setState({ plugins: [], activeIds: [], lastSetupError: {} })
   registerView({ type: VIEW, displayName: 'Chat', factory: () => null })
   useSpaceStore.setState({ activeSpaceId: 'tangu', spaces: [] })
+  __resetStartupLanding()
   registerSpaces()
   registerSpace({ id: 'other', name: 'Other', sidebarDefaults: { left: [], right: [] }, build: () => {} } as never)
 })

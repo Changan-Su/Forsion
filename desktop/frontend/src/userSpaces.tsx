@@ -118,6 +118,9 @@ export function parkOnStartupFallback(): void {
  *  「启动时进入」那个 Space。 */
 export function dropStartupLanding(): void { asyncStartupSpaceResolved = true }
 
+/** 仅供单测复位:这几样每次启动一份。 */
+export function __resetStartupLanding(): void { asyncStartupSpaceResolved = false; parkedOnFallback = false; pendingRecipeLayouts.clear() }
+
 /** 等商业版的 Space 注册的上限;到点就进平常的落点。 */
 export const STARTUP_HOLD_MS = 4_000
 let endStartupHold: (() => void) | null = null
@@ -151,8 +154,10 @@ function holdForBusiness(): void {
       if (chosen !== parked) adoptSpaceLayoutCold(BOOT_ACTIVE_SPACE_ID, chosen)
       else applyStartupLanding(BOOT_ACTIVE_SPACE_ID)
       const id = useSpaceStore.getState().activeSpaceId
-      // 存档是旧配方的,照新配方摆。布局键里是别的 Space 的 = 它没能归档,这是仅存的一份,不清
-      if (pendingRecipeLayouts.delete(id) && (loadLayout()?.space ?? BOOT_ACTIVE_SPACE_ID) === id) clearLayout()
+      if (pendingRecipeLayouts.delete(id)) { // 存档是旧配方的,照新配方摆
+        deleteNamedLayout(spaceLayoutName(id)) // 上次就退出在它里面时,交接刚把旧布局又归档进来
+        if ((loadLayout()?.space ?? BOOT_ACTIVE_SPACE_ID) === id) clearLayout() // 是别的 Space 的 = 它没能归档,这是仅存的一份,不清
+      }
       applySpaceProfile()
     } finally { useStartupHold.setState({ held: false }) } // 存储写不进去也要把工作区放出来
   }
