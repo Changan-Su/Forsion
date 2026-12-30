@@ -4,10 +4,28 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { persistLargeOutput, formatToolOutput, readToolOutput, toolOutputTokenBudget } from './outputPersist.js';
 import { estimateTokensRough } from '../services/contextBudget.js';
+import { headChars, tailChars } from '../core/util/textCut.js';
 import { paginate, truncateBashOutput } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 let home: string;
 const ctx = { execMode: 'host', runId: 'r-test', userId: 'u', appId: 'tangu', sessionId: 's', contextWindow: 128000 } as ToolContext;
+
+function referenceTakeTokens(text: string, budget: number, tail = false): string {
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (estimateTokensRough(tail ? text.slice(-mid) : text.slice(0, mid)) <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return tail ? tailChars(text, lo) : headChars(text, lo);
+}
+
+function referencePreview(text: string, budget: number): string {
+  const available = Math.max(128, Math.floor(budget * 0.65) - 160);
+  const head = referenceTakeTokens(text, Math.floor(available * 0.7));
+  const tail = referenceTakeTokens(text, Math.floor(available * 0.3), true);
+  return `${head}\n…[omitted ${text.length - head.length - tail.length} of ${text.length} characters]…\n${tail}`;
+}
 beforeEach(async () => { home = await fs.mkdtemp(path.join(tmpdir(), 'spill-test-')); process.env.TANGU_HOME = home; });
 afterEach(async () => { delete process.env.TANGU_HOME; await fs.rm(home, { recursive: true, force: true }); });
 describe('session-scoped tool output spill', () => {
@@ -211,5 +229,33 @@ describe('cuts never split an emoji', () => {
       expect(rebuilt).toBe(full);
     }
     expect(JSON.parse(await readToolOutput(ctx, { id, offset: 1, limit: 1 }))).toMatchObject({ text: '😀', nextOffset: 3 });
+  });
+});
+
+describe('linear preview token cuts', () => {
+  it('matches the legacy binary-search preview for ASCII, CJK, emoji and escape-heavy text', async () => {
+    const small = { ...ctx, contextWindow: 8_000 };
+    const cases = [
+      'ASCII line '.repeat(20_000),
+      '中文日志内容 '.repeat(10_000),
+      'prefix😀middle😀suffix '.repeat(8_000),
+      'FINDING ' + '\u0000'.repeat(20_000),
+      'a😀中\u0000'.repeat(12_000),
+    ];
+    const budget = toolOutputTokenBudget(small);
+    for (const full of cases) {
+      const result = await persistLargeOutput(small, 'linear-preview', full);
+      expect(result.preview).toBe(referencePreview(full, budget));
+    }
+  });
+
+  it('preserves the exact inline/spill boundary', async () => {
+    const small = { ...ctx, contextWindow: 8_000 };
+    const budget = toolOutputTokenBudget(small);
+    const asciiAtBudget = 'a'.repeat(budget * 4);
+    const asciiOverBudget = asciiAtBudget + 'a';
+    expect(estimateTokensRough(asciiAtBudget)).toBe(budget);
+    expect((await persistLargeOutput(small, 'boundary', asciiAtBudget)).path).toBeNull();
+    expect((await persistLargeOutput(small, 'boundary', asciiOverBudget)).path).toBeTruthy();
   });
 });
