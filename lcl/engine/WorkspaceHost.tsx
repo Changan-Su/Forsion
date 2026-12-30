@@ -26,7 +26,8 @@ import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension, type ExtendViewController } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
 import { allViews, getView, subscribeViews } from './viewRegistry'
-import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, setPanelTitle, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
+import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, setPanelTitle, dropAllowed, keepMainOnly, withoutLeafClose, isApplyingWorkspaceLayout } from './dockviewStore'
+import { layoutCoordinator } from './layoutCoordinator'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
 import { isPinned } from './pinnedViews'
@@ -951,6 +952,10 @@ export const WorkspaceHost: React.FC<{
     landOnMainPage() // 冷启动进的是有默认主页的 Space(主页):先看到那一页,不是上次退出时的前台
     // 布局变更:只同步侧栏可见态 + 存盘。跨组变形已由 dropView 显式写 __loc(不再位置反查 reconcile)。
     const syncLayout = (): void => {
+      if (isApplyingWorkspaceLayout()) return
+      // LayoutCoordinator owns the current geometry frame. Keep the lightweight undo
+      // guard, then defer persistence and heavier React work until the frame settles.
+      if (layoutCoordinator(e.api)?.busy) { ws.noteLayoutChange(); return }
       ws.syncPanelState()
       ws.noteLayoutChange() // 重置后第一次改布局结构 → 「撤销」作废(见 dockviewStore.noteLayoutChange)
       captureSideWidths(e.api) // 记住「可自由拖宽」侧栏(如 Coding 对话栏)被拖后的宽度 → 持久
@@ -961,7 +966,12 @@ export const WorkspaceHost: React.FC<{
     // refreshTabs:原生 tab 点击 / addPanel 自动激活 都只发 onDidActivePanelChange,不经 activateLeaf ——
     // 不刷则 mainTabs.active 失真(Amadeus 多标签页的 adopt/activate 依赖它)。refreshTabs 无变化时自 no-op。
     // followActiveTab:激活的标签滚进标签栏可见区(dockview 自带那份漏算间距、也不等标题到位,见 tabReveal.ts)。
-    e.api.onDidActivePanelChange(({ panel }) => { ws.setFocusedLeaf(panel); ws.refreshTabs(); followActiveTab(panel?.group?.element) })
+    e.api.onDidActivePanelChange(({ panel }) => {
+      if (isApplyingWorkspaceLayout()) return
+      ws.setFocusedLeaf(panel)
+      ws.refreshTabs()
+      followActiveTab(panel?.group?.element)
+    })
     const activeType = ((e.api.activePanel?.params ?? {}) as { __type?: string }).__type
     ws.setFocusedLeaf(activeType === 'chat' ? e.api.activePanel : e.api.panels.find((panel) => ((panel.params ?? {}) as { __type?: string }).__type === 'chat'))
     ws.refreshTabs() // 布局恢复/默认构建后 seed 一次初始 active 态
