@@ -3258,7 +3258,7 @@ function SlashMenu({ captureCaret, query, onQuery, left, top, anchorTop, hideKey
 
   return (
     <>
-      <div className="slash-backdrop" onMouseDown={onClose} />
+      <div className="slash-backdrop" onMouseDown={() => onClose()} />
       {/* 按下菜单空白/分组标签/滚动条不夺编辑器焦点:失焦即关(L-04)后,不拦这一下菜单会自己关掉。 */}
       <OverlayAt id={menuId} className={`slash-menu${onQuery ? ' slash-menu--picker' : ''}`} x={left} y={top} anchorTop={anchorTop} style={{ minHeight }}
         onPointerLeave={() => setPreview(null)}

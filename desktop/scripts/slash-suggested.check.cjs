@@ -90,7 +90,7 @@ async function main() {
     // Keep the first dictionary request pending through confirmation, including when there are no literal matches.
     for (const [query, key, outcome] of [
       ['txt', 'Enter', 'text'], ['xmzb', 'Enter', 'report'], ['xmzb', 'Tab', 'report'],
-      ['xmzb', 'Enter', 'cancel'], ['zzzzzzz', 'Enter', 'miss'],
+      ['xmzb', 'Enter', 'cancel'], ['xmzb', 'Enter', 'dismiss'], ['zzzzzzz', 'Enter', 'miss'],
     ]) {
       const page = await open(browser)
       let release, intercepted = false
@@ -120,13 +120,17 @@ async function main() {
         const v = window.__upage.probe.view(), { doc, selection, tr } = v.state
         v.dispatch(tr.setSelection(selection.constructor.create(doc, selection.$from.start())))
       })
+      if (outcome === 'dismiss') {
+        await page.locator('.slash-backdrop').click({ position: { x: 12, y: 12 } })
+        await page.locator('.slash-menu').waitFor({ state: 'detached' })
+      }
       const loaded = page.waitForResponse(dictionary)
       release()
       await (await loaded).finished()
       if (outcome === 'cancel') await page.waitForFunction(() => window.__upage.probe.view().state.selection.$from.parentOffset === 0)
       await page.locator('.slash-menu').waitFor({ state: 'detached' })
       const { text, line } = await state()
-      const result = outcome === 'cancel' ? line === '/xmzb' && !text.includes('REPORT')
+      const result = outcome === 'cancel' || outcome === 'dismiss' ? line === '/xmzb' && !text.includes('REPORT')
         : outcome === 'miss' ? !line && text.includes('/' + query)
           : !text.includes('/' + query) && text.includes('OMEGA') && (outcome === 'text' || text.includes('REPORT'))
       ok(`Cold /${query} + ${key} resolves to ${outcome}`, result, { text, line })
