@@ -6,7 +6,7 @@ import { join, sep } from 'node:path'
 import { LOCAL_UNIT_MARKER, parseLocalUnitMarker } from '../shared/localUnits'
 import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
-  localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
+  localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, withLocalUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
   mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit,
   resolveLocalUnitLaunch, registerLocalUnitRun, reserveLocalUnitInstall, localUnitsRunning, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
   localUnitGuard, localUnitRunState, withRegistryLock, localUnitEnvOutside, localUnitEnvFile, parseTanguEnvText,
@@ -125,6 +125,13 @@ describe('启动参数', () => {
   it('收着窗口起来:参数往返', () => {
     const args = localUnitSpawnArgs({ appArgs: [], unitId: ID(1), background: true })
     expect(parseLocalUnitArgs(args)).toEqual({ present: true, id: ID(1), quit: false, background: true })
+  })
+  it('重启时带着的位置:看不懂的当没有', () => {
+    const back = (v: string) => parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit-place=${v}`]).back
+    expect(back('maximized,-1200,0,900,700')).toEqual({ place: { bounds: { x: -1200, y: 0, width: 900, height: 700 }, state: 'maximized' }, handed: false })
+    expect(back('normal,1,2,900,700,handed')?.handed).toBe(true)
+    expect(parseLocalUnitArgs(['--forsion-unit-place=normal,1,2,900,700']).back).toBeUndefined() // 个人不认
+    for (const bad of ['', 'normal', 'normal,1,2,3,4', 'normal,a,2,900,700', 'normal,,2,900,700', 'gone,1,2,900,700']) expect(back(bad), bad).toBeUndefined()
   })
 })
 
@@ -572,6 +579,16 @@ describe('拉起别的实例', () => {
       TANGU_CLOUD_URL: 'https://cloud', TANGU_NODE_BIN: '/node', TANGU_BROWSER_EXTENSION_DIR: '/ext',
     })
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', TANGU_HARNESS_QUIET: '1', FORSION_CLIP_ENTRANCE: '0', TANGU_CLOUD_URL: 'https://cloud', TANGU_NODE_BIN: '/node', TANGU_BROWSER_EXTENSION_DIR: '/ext' })
+  })
+
+  it('自己重启:登记的当口环境里没有「这一份」的变量,登记完(出错也)放回去', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/bin', TANGU_HOME: '/unit/home', PI_CU_SOCKET_PATH: '/unit/s' }
+    const before = { ...env }
+    const seen = withLocalUnitSpawnEnv(env, () => ({ ...env }))
+    expect(seen).toEqual({ PATH: '/bin' })
+    expect(env).toEqual(before)
+    expect(() => withLocalUnitSpawnEnv(env, () => { throw new Error('x') })).toThrow('x')
+    expect(env).toEqual(before)
   })
 
   it('参数:appPath + 转交的 --user-data-dir + id / 退出 / 转交的链接', () => {

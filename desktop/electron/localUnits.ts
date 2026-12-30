@@ -20,7 +20,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
-  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
+  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_PLACE_ARG, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitRegistry,
   type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
@@ -30,6 +30,7 @@ import { dirIdentity, sameDevIno } from './dirIdentity'
 import { readLocalUnitMarkerState } from './localUnitMarker'
 import { guardConflict, pathRelation, type PathGuard } from './pathOverlap'
 import type { WindowShortcutKind } from './spaceShortcut'
+import { parseUnitWindowPlace, type UnitWindowPlace } from '../shared/unitSwitch'
 
 export { readLocalUnitMarkerState, type LocalUnitMarkerRead } from './localUnitMarker'
 
@@ -133,17 +134,29 @@ export interface LocalUnitArgs {
   id: string | null
   quit: boolean
   background: boolean
+  /** 重启前露着:摆回这里。没带、看不懂 = 没有这一项。 */
+  back?: LocalUnitBack
 }
-/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit` 与 `--forsion-unit-background`;参数里从不带路径。 */
+/** 重启前窗口在哪;handed = 那时的窗口是别的那份原地交过来的(连着个人时,关窗就交回去)。 */
+export interface LocalUnitBack { place: UnitWindowPlace; handed: boolean }
+const parseBack = (v: string): LocalUnitBack | null => {
+  const [state, x, y, width, height, handed] = v.split(',')
+  const n = (s?: string): number => (s && /^-?\d+$/.test(s) ? Number(s) : NaN)
+  const place = parseUnitWindowPlace({ state, bounds: { x: n(x), y: n(y), width: n(width), height: n(height) } })
+  return place && { place, handed: handed === 'handed' }
+}
+/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit`、`--forsion-unit-background` 与 `--forsion-unit-place=…`;这几个参数里从不带路径。 */
 export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   let present = false
   let id: string | null = null
   let quit = false
   let background = false
+  let back: LocalUnitBack | null = null
   for (const a of argv) {
     if (typeof a !== 'string') continue
     if (a === LOCAL_UNIT_QUIT_ARG) { quit = true; continue }
     if (a === LOCAL_UNIT_BACKGROUND_ARG) { background = true; continue }
+    if (a.startsWith(`${LOCAL_UNIT_PLACE_ARG}=`)) { back = parseBack(a.slice(LOCAL_UNIT_PLACE_ARG.length + 1)); continue }
     if (a === LOCAL_UNIT_ARG) { present = true; continue }
     if (a.startsWith(`${LOCAL_UNIT_ARG}=`)) {
       const v = a.slice(LOCAL_UNIT_ARG.length + 1)
@@ -152,7 +165,16 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
       present = true
     }
   }
-  return { present, id: present ? id : null, quit, background }
+  return { present, id: present ? id : null, quit, background, ...(back && present && !background ? { back } : {}) }
+}
+/** 组织的 Unit 自己重启用的参数:原来的照抄,只换「收着起来」和「摆回哪里」这两个。 */
+export function localUnitRelaunchArgs(argv: readonly string[], o: { background: boolean; back?: LocalUnitBack | null }): string[] {
+  const { x, y, width, height } = o.back?.place.bounds ?? {}
+  return [
+    ...argv.filter((a) => a !== LOCAL_UNIT_BACKGROUND_ARG && !a.startsWith(`${LOCAL_UNIT_PLACE_ARG}=`)),
+    ...(o.background ? [LOCAL_UNIT_BACKGROUND_ARG] : []),
+    ...(o.back ? [`${LOCAL_UNIT_PLACE_ARG}=${[o.back.place.state, x, y, width, height, ...(o.back.handed ? ['handed'] : [])].join(',')}`] : []),
+  ]
 }
 
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
@@ -794,6 +816,12 @@ export function localUnitSpawnEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(env)) if (!SPAWN_ENV_STRIP.test(k)) out[k] = v
   return out
+}
+/** 就地拿掉 localUnitSpawnEnv 会清的那些变量,跑完 run 放回去。给只会照抄 process.env 的调用用(app.relaunch)。 */
+export function withLocalUnitSpawnEnv<T>(env: NodeJS.ProcessEnv, run: () => T): T {
+  const own = Object.entries(env).filter(([k]) => SPAWN_ENV_STRIP.test(k))
+  for (const [k] of own) delete env[k]
+  try { return run() } finally { for (const [k, v] of own) env[k] = v }
 }
 
 /**
