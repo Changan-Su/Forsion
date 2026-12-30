@@ -10,11 +10,12 @@
  */
 import React, { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ApprovalAddon, ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { TableApproval, TableCardApproval } from '../../../../tangu-agent/src/contracts/tableChange'
 import { DiffView } from './DiffView'
 import { CardTop, ChoiceDeck, ChoiceRows, type Choice } from './ChoiceRows'
 import { toolDiffText } from './toolDiff'
 import { registerMessages, useI18n } from '../i18n'
-import { alwaysAllowWorks, answeredByText, approvalAddonText, cleanApprovalText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
+import { alwaysAllowWorks, answeredByText, approvalAddonText, cleanApprovalText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, cleanTableText, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
@@ -62,8 +63,8 @@ registerMessages({
     en: "Forsion account: use 1 reset card (the lowest-tier one that works for your current membership) — restores today's and this week's AI quota to 100%. The card is spent.",
   },
   'approval.preview.moveQuota': {
-    zh: 'Forsion 账号：把 AI 额度上限的 {percent}%（不够就转剩下的全部）转到后台额度（Muse 与自动化用），只在当前周期有效。转过去就转不回来。',
-    en: 'Forsion account: move {percent}% of the AI quota limit (or as much as is left) to the background quota (Muse and automations) for the current period. It cannot be moved back.',
+    zh: 'Forsion 账号：把 AI 额度上限的 {percent}%（不够就转剩下的全部）转到后台额度（Super Agent 和自动化使用云端默认后台模型时用），只在当前周期有效。转过去就转不回来。',
+    en: 'Forsion account: move {percent}% of the AI quota limit (or as much as is left) to the background quota (for Super Agents and automations on the cloud default background model) for the current period. It cannot be moved back.',
   },
   'approval.preview.feedback': {
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
@@ -82,6 +83,8 @@ export const wasDecidedHere = (approvalId: string): boolean => decidedHere.has(a
  *  不铸目标(refForSession + capsForRef),没装引擎宿主的单测里也能判。 */
 export const isRemoteApprover = (sessionId?: string): boolean => capsForRef(refForSession(sessionId)).remoteApprover
 import { SPOOF_RE, WIDE_BLANK_RE } from './approvalText'
+import { TableRowsView } from '../views/chat2/TableRowsView'
+import { DesignAsk, designQuestion } from '../views/chat2/TableDesignView'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { useGitApproval } from '../views/chat2/GitToolCard'
 
@@ -125,13 +128,22 @@ export function approvalHead(req: ApprovalRequest, t: Tr): { kind: string; why: 
   const host = browser?.site ? approvalSiteHost(browser.site) : ''
   const hostShort = host.length > 40 ? `…${host.slice(-39)}` : host
   const diff = isBash ? null : toolDiffText(req.name, req.arguments)
-  const kind = t(isBash ? 'approval.kind.run' : browser ? 'approval.kind.site' : diff ? 'approval.kind.write' : 'approval.kind.tool')
+  const kind = t(isBash ? 'approval.kind.run' : req.table ? 'approval.kind.table' : browser ? 'approval.kind.site' : diff ? 'approval.kind.write' : 'approval.kind.tool')
   const reason = approvalReasonText(req.reason, t)
   if (reason) return { kind, why: reason, whyFrom: 'reason', whyAttrs: { className: 'approval-why' } }
   if (browser) return { kind, why: host ? t('approval.site', { host: hostShort }) : t('approval.userTab'), whyFrom: 'site', whyAttrs: { 'data-approval-site': '', ...(host ? { title: host } : {}) } }
   const source = approvalRemoteText(req.remote, t)
   if (source) return { kind, why: source, whyFrom: 'source', whyAttrs: { 'data-approval-remote': '' } }
   return { kind, why: '', whyFrom: '' }
+}
+
+const tableTotal = (a: TableApproval): number => a.counts.added + a.counts.edited + a.counts.deleted
+
+/** 「从「账单」删掉 5 行？」:问话、回执和任务摘要里的「需要批准」都用它。 */
+export function tableQuestion(a: TableCardApproval, t: Tr, ask = true): string {
+  const n = a.action === 'design' ? 0 : tableTotal(a)
+  const what = a.action === 'design' ? designQuestion(a, t) : t(`approval.table.${a.action}${n === 1 ? 'One' : ''}`, { name: cleanTableText(a.name).slice(0, 60), n })
+  return ask ? t('approval.table.ask', { what }) : what
 }
 
 export const ApprovalCard: React.FC<{
@@ -171,6 +183,7 @@ export const ApprovalCard: React.FC<{
   const cmdWideBlank = WIDE_BLANK_RE.test(cmd)
   const resolved = req.status !== 'pending'
   const diff = useMemo(() => (isBash ? null : toolDiffText(req.name, req.arguments)), [isBash, req.name, req.arguments])
+  const table = req.table?.action === 'design' ? undefined : req.table, design = req.table?.action === 'design' ? req.table : undefined
   // git_commit / git_push / git_pull / git_publish:标题与卡身换成结构化的(提交哪些文件、推到哪个站、用谁的账号,现读);读不到照旧显示引擎写的说明
   const git = useGitApproval(req.name, req.arguments, sessionId, !resolved && !remote)
 
@@ -207,6 +220,7 @@ export const ApprovalCard: React.FC<{
   const question = git ? git.title
     : isBash ? t('approval.q.run')
     : browser ? t('approval.q.site')
+    : req.table ? tableQuestion(req.table, t as Tr)
     : path ? t('approval.q.write', { path })
     : t('approval.q.tool', { name: req.name })
 
@@ -275,13 +289,16 @@ export const ApprovalCard: React.FC<{
         <>
           {/* preview 恒显:引擎把越界警示(英文「⚠ Write outside the workspace · 」)与控制面要害(建什么、到点无人值守跑什么)
               拼进这个字符串;本地化的原因走上面的 why 行。旧事件没有 reason 时它仍是唯一的警示载体,diff 只能附加不能替换 */}
-          {(!git || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(req, t as Tr)}</div>}
+          {/* 改多维表:行直接列出来,引擎那份文字说的是同一件事(⚠ 开头的警示照样显示) */}
+          {design && <DesignAsk table={design} />}
+          {table && <TableRowsView rows={table} first={tableTotal(table) > 5 ? 3 : 5} mode="ask" foot={table.overwrites ? <span data-table-overwrites={table.overwrites}>{t(table.overwrites === 1 ? 'approval.table.overwriteOne' : 'approval.table.overwrites', { n: table.overwrites })}</span> : undefined} />}
+          {((!git && !req.table) || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(req, t as Tr)}</div>}
           {git?.body}
           {diff && <div className="approval-diff"><DiffView text={diff} side={false} /></div>}
           {remote && !resolved && approveHere && <div className="approval-why" data-remote-readonly>{t('approval.remoteReadOnly')}</div>}
         </>
       )}
-      {!resolved && !approveHere && <div className="approval-why" data-local-only>{t('approval.localOnly')}</div>}
+      {!resolved && !approveHere && <div className="approval-why" data-local-only>{t(design ? 'approval.table.designLocalOnly' : table ? 'approval.table.localOnly' : 'approval.localOnly')}</div>}
       {!resolved && <ChoiceRows choices={choices} keys="keyboard" className="approval-choices" />}
     </div>
   )

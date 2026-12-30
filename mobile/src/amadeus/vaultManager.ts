@@ -4,6 +4,9 @@
 // 虚拟绝对根 = '/vault'(见 mobileAmadeusBridge)。
 import path from 'path-browserify'
 import { fs, type Dirent } from './fsAdapter'
+import type { TrashEntry } from '@amadeus-shared/ipc'
+import { trashedTable } from '@amadeus-shared/db/trashedTable'
+import { isTrashRecord, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
@@ -115,8 +118,16 @@ export class VaultManager {
     return { pageRel, base }
   }
 
-  async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
+  /** 解析结果要用作表的写回地址时，只有确认缺失才可继续找同名文件。 */
+  async resolveAttachment(pagePath: string, ref: string, opts?: { strict?: boolean }): Promise<string | null> {
     const root = this.requireRoot()
+    // 独立视图和重读把已解析的路径传两遍:这是文件身份,不是引用(桌面 vaultManager 同款)。按原文只认这一个文件,
+    // 不去试页相对或全库同名 —— 那会把另一份文件的路径当成写回地址。
+    if (pagePath && pagePath === ref) {
+      const exact = path.resolve(root, pagePath)
+      const exactRel = path.relative(root, exact)
+      return exactRel.startsWith('..') || path.isAbsolute(exactRel) ? null : exact
+    }
     const r = ref.replace(/^<|>$/g, '').trim()
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
@@ -124,21 +135,17 @@ export class VaultManager {
     if (looksLikePath) {
       const pageDirAbs = path.resolve(root, path.dirname(pagePath))
       abs = path.resolve(pageDirAbs, safeDecode(r))
-      // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):独立白板 / db 视图传的是完整 vault 相对路径,
-      // pagePath = ref 时页相对会双拼目录。
-      try {
-        await fs.access(abs)
-      } catch {
+      // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):笔记里也会写完整 vault 相对路径。
+      const exists = async (candidate: string): Promise<boolean> => {
+        if (opts?.strict) return (await this.statEntry(candidate)) !== null
+        try { await fs.access(candidate); return true } catch { return false }
+      }
+      if (!await exists(abs)) {
         const rootAbs = path.resolve(root, safeDecode(r))
-        try {
-          await fs.access(rootAbs)
-          abs = rootAbs
-        } catch {
-          /* 两处都不存在:保留页相对语义,由调用方按 missing 处理 */
-        }
+        if (await exists(rootAbs)) abs = rootAbs
       }
     } else {
-      const found = await this.findByBasename(root, r)
+      const found = await this.findByBasename(root, r, opts?.strict)
       if (!found) return null
       abs = found
     }
@@ -157,11 +164,15 @@ export class VaultManager {
     return `${stem}-${Date.now().toString(36)}${ext}`
   }
 
-  private async findByBasename(root: string, basename: string): Promise<string | null> {
+  private async findByBasename(root: string, basename: string, strict = false): Promise<string | null> {
     const target = basename.toLowerCase()
     const walk = async (dir: string): Promise<string | null> => {
       let entries: Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return null }
+      try { entries = await fs.readdir(dir, { withFileTypes: true }) }
+      catch (err) {
+        if (strict) throw err
+        return null
+      }
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         const abs = path.join(dir, e.name)
@@ -253,6 +264,15 @@ export class VaultManager {
   // ── 回收站(.trash):desktop vaultManager 同款(扁平存放,撞名加 " (N)",.meta.json 记原位;
   //    点开头目录被扫描/索引天然跳过 → 树/搜索/链接全免疫)。差异:无 watcher → 无 emitMutate。 ──
 
+  /** 改 .trash 的操作排队:账本是整份读改写,自动清理和用户删除同时进行会丢记录。
+   *  所有实例共用一条:切到云库再切回来会新建一个 VaultManager,指的还是同一个目录。 */
+  private static trashQueue: Promise<unknown> = Promise.resolve()
+  private trashOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = VaultManager.trashQueue.then(fn, fn)
+    VaultManager.trashQueue = run.catch(() => {})
+    return run
+  }
+
   private trashDir(): string {
     return path.join(this.requireRoot(), '.trash')
   }
@@ -265,18 +285,22 @@ export class VaultManager {
     return path.join(this.trashDir(), name)
   }
 
+  /** 账本写到一半应用被系统杀掉会留下半份,所以先写一份备份;主文件读不出时读备份。 */
   private async readTrashMeta(): Promise<Record<string, { original: string; deletedAt: number }>> {
-    try {
-      const raw = JSON.parse(await fs.readFile(path.join(this.trashDir(), '.meta.json'), 'utf8')) as unknown
-      return raw && typeof raw === 'object' ? (raw as Record<string, { original: string; deletedAt: number }>) : {}
-    } catch {
-      return {}
+    for (const file of ['.meta.json', '.meta.json.bak']) {
+      try {
+        const raw = JSON.parse(await fs.readFile(path.join(this.trashDir(), file), 'utf8')) as unknown
+        if (raw && typeof raw === 'object') return raw as Record<string, { original: string; deletedAt: number }>
+      } catch { /* 换备份 */ }
     }
+    return {}
   }
 
   private async writeTrashMeta(meta: Record<string, { original: string; deletedAt: number }>): Promise<void> {
     await fs.mkdir(this.trashDir(), { recursive: true })
-    await fs.writeFile(path.join(this.trashDir(), '.meta.json'), `${JSON.stringify(meta, null, 2)}\n`)
+    const text = `${JSON.stringify(meta, null, 2)}\n`
+    await fs.writeFile(path.join(this.trashDir(), '.meta.json.bak'), text)
+    await fs.writeFile(path.join(this.trashDir(), '.meta.json'), text)
   }
 
   /** 撞名找空位:在扩展名前追加 " (N)"。probe 返回 true = 已占用。 */
@@ -290,22 +314,25 @@ export class VaultManager {
   }
 
   /** 移入回收站(文件或文件夹)。 */
-  async trashEntry(rel: string): Promise<void> {
+  trashEntry(rel: string): Promise<void> { return this.trashOp(() => this.performTrashEntry(rel)) }
+
+  private async performTrashEntry(rel: string): Promise<void> {
     const srcAbs = this.resolveInVault(rel)
     if (srcAbs === this.requireRoot()) throw new Error('Refusing to trash the vault root')
     await fs.mkdir(this.trashDir(), { recursive: true })
     const exists = async (n: string): Promise<boolean> => {
       try { await fs.access(this.trashItemAbs(n)); return true } catch { return false }
     }
-    const name = await this.freeName(path.basename(rel), exists)
+    const meta = await this.readTrashMeta()
+    // 账本里还有记录的名字也算占用:沿用旧记录的删除时间会让刚删的提前被清
+    const name = await this.freeName(path.basename(rel), async (n) => Object.hasOwn(meta, n) || exists(n))
     await fs.rename(srcAbs, this.trashItemAbs(name))
     this.lastWritten.delete(srcAbs)
-    const meta = await this.readTrashMeta()
     meta[name] = { original: rel.replace(/\\/g, '/'), deletedAt: Date.now() }
     await this.writeTrashMeta(meta)
   }
 
-  async listTrash(): Promise<Array<{ name: string; original: string; deletedAt: number; dir: boolean }>> {
+  async listTrash(): Promise<TrashEntry[]> {
     let entries: Dirent[]
     try {
       entries = await fs.readdir(this.trashDir(), { withFileTypes: true })
@@ -313,18 +340,20 @@ export class VaultManager {
       return []
     }
     const meta = await this.readTrashMeta()
-    const out: Array<{ name: string; original: string; deletedAt: number; dir: boolean }> = []
+    const out: TrashEntry[] = []
     for (const e of entries) {
-      if (e.name === '.meta.json') continue
+      if (e.name.startsWith('.meta.json')) continue
       // 无 meta 的孤儿(外部塞进来的)也可见可恢复,原位视为 vault 根同名
-      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory() })
+      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory(), ...(await trashedTable(e.name, () => fs.readFile(this.trashItemAbs(e.name), 'utf8'))) })
     }
     out.sort((a, b) => b.deletedAt - a.deletedAt)
     return out
   }
 
   /** 恢复:回 meta 记录的原位(父目录补建);原位被占在文件名后加 " (N)"。返回恢复后的相对路径。 */
-  async restoreTrash(name: string): Promise<string> {
+  restoreTrash(name: string): Promise<string> { return this.trashOp(() => this.performRestoreTrash(name)) }
+
+  private async performRestoreTrash(name: string): Promise<string> {
     const root = this.requireRoot()
     const srcAbs = this.trashItemAbs(name)
     const meta = await this.readTrashMeta()
@@ -344,7 +373,9 @@ export class VaultManager {
   }
 
   /** 彻底删除单条。 */
-  async deleteTrashEntry(name: string): Promise<void> {
+  deleteTrashEntry(name: string): Promise<void> { return this.trashOp(() => this.performDeleteTrashEntry(name)) }
+
+  private async performDeleteTrashEntry(name: string): Promise<void> {
     await fs.rm(this.trashItemAbs(name), { recursive: true, force: true })
     const meta = await this.readTrashMeta()
     if (meta[name]) {
@@ -354,8 +385,36 @@ export class VaultManager {
   }
 
   /** 清空回收站。 */
-  async emptyTrash(): Promise<void> {
+  emptyTrash(): Promise<void> { return this.trashOp(() => this.performEmptyTrash()) }
+
+  private async performEmptyTrash(): Promise<void> {
     await fs.rm(this.trashDir(), { recursive: true, force: true })
+  }
+
+  /** 删掉到期的条目,返回删了几条(同桌面 purgeExpiredTrash):没有删除记录的文件不碰;账本读不出 = 空账本,什么都不删。 */
+  purgeExpiredTrash(readPolicy: () => TrashPolicy | null, now = Date.now()): Promise<number> {
+    return this.trashOp(async () => {
+      const policy = readPolicy()
+      const meta = await this.readTrashMeta()
+      if (!policy?.days || Array.isArray(meta) || !Object.keys(meta).length) return 0
+      const present = new Set<string>(await fs.readdir(this.trashDir()))
+      const expired: string[] = []
+      let changed = false
+      for (const [name, rec] of Object.entries(meta)) {
+        if (!isTrashRecord(rec)) continue
+        // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
+        if (!present.has(name)) { delete meta[name]; changed = true; continue }
+        const at = trashExpiry(rec.deletedAt, policy)
+        if (at === null || now < at || name.startsWith('.meta.json')) continue
+        try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }); expired.push(name) } catch { /* 下一轮再删 */ }
+      }
+      // fsAdapter 的 rm 带 force 时把错误全吞了,删没删成要再看一眼;没删掉的留着记录
+      const left = expired.length ? new Set<string>(await fs.readdir(this.trashDir())) : new Set<string>()
+      const gone = expired.filter((name) => !left.has(name))
+      for (const name of gone) delete meta[name]
+      if (changed || gone.length) await this.writeTrashMeta(meta)
+      return gone.length
+    })
   }
 
   pageIO(pagePath: string): CompilerIO {

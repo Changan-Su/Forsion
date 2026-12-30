@@ -15,6 +15,8 @@ import { rowStatus, type RowStatus } from './sessionTree'
 import { listDmTopicTags, type DmTopicTag } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
+export { dmBubbles } from './dmBubbles'
+
 export { isAgentDm }
 
 export function useIsAgentDm(sessionId: string | null | undefined): boolean {
@@ -140,23 +142,6 @@ export function dmChatTopicsOf(tags: DmTopicTag[], taskTitles: Array<string | nu
   return [...by].map(([name, g]) => ({ id: CHAT_TOPIC_PREFIX + name, title: name, status: '' as RowStatus, at: g.at, createdAt: g.first, older: now - g.at > OLDER_MS }))
 }
 
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
-/** 拆了会改意思的 Markdown:代码块(围栏 / 缩进)、表格(带不带头尾竖线)、标题(# / 下划线式)、引用、链接定义、公式块、HTML 块。 */
-const NO_SPLIT = /```|~~~|\$\$|^\s*\||^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$|^\s{0,3}#{1,6}\s|^\s{0,3}(?:=+|-{2,})\s*$|^\s*>|^\s{0,3}\[[^\]]+\]:|^(?: {4}|\t)\S|^\s*<[a-zA-Z]/m
-/** 私聊里一段正文按空行拆成几个气泡(私聊契约让模型「连发几条 = 空行分开」;方案:一句一条)。
- *  只在纯文字时拆:见 NO_SPLIT,命中就整段留一个气泡;列表项和缩进的续行并回前一个气泡。不拆 = 原样一项。 */
-export function dmBubbles(text: string): string[] {
-  const norm = text.replace(/\r\n?/g, '\n')
-  if (NO_SPLIT.test(norm)) return [text]
-  const out: string[] = []
-  for (const part of norm.split(/\n[ \t]*\n+/)) {
-    if (!part.trim()) continue
-    if (out.length && (LIST_ITEM.test(part) || /^[ \t]/.test(part))) out[out.length - 1] += '\n\n' + part.trim()
-    else out.push(part.trim())
-  }
-  return out.length ? out : [text]
-}
-
 /** 这条回答里过程(思考 + 工具)用了多久:工具事件的起止(重载后还在)跨度,再加思考时长;量不出来 = null。 */
 export function processSpanMs(msg: Pick<UiMessage, 'toolEvents' | 'reasoningMs'>): number | null {
   let start = Infinity
@@ -202,13 +187,13 @@ export function dmTopicsOf(sessionId: string, sessions: SessionRecord[], status:
 }
 
 export function useDmTopics(sessionId: string | null | undefined): DmTopic[] {
-  const sessions = useApp((s) => s.sessions)
-  const running = useApp((s) => s.runningBySession)
-  const unread = useApp((s) => s.unread)
-  const attention = useSessionAttention()
+  const sessions = useApp((s) => sessionId ? s.sessions : null)
+  const running = useApp((s) => sessionId ? s.runningBySession : null)
+  const unread = useApp((s) => sessionId ? s.unread : null)
+  const attention = useSessionAttention(!!sessionId)
   const tags = useDmTags(sessionId)
   return useMemo(() => {
-    if (!sessionId) return []
+    if (!sessionId || !sessions || !running || !unread) return []
     const tasks = dmTopicsOf(sessionId, sessions, (k) => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id)))
     const chat = dmChatTopicsOf(tags, tasks.map((x) => x.title))
     if (!chat.length) return tasks

@@ -53,6 +53,21 @@ describe('openMenu / MenuSurface', () => {
     expect(menuEl()).toBeNull()
   })
 
+  it('要滚动的菜单从选中的那项开始,放得下的照旧从第一项', async () => {
+    const menu = { sections: [{ items: ['3', '4', '20'].map((id) => ({ id, label: id, checked: id === '20', run: () => {} })) }] }
+    m.openMenu({ x: 0, y: 0, menu })
+    await tick()
+    expect(document.activeElement?.textContent).toBe('3')
+    m.closeMenu(); await tick()
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+    const shown = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300)
+    try {
+      m.openMenu({ x: 0, y: 0, menu })
+      await tick()
+      expect(document.activeElement?.textContent).toBe('20')
+    } finally { tall.mockRestore(); shown.mockRestore() }
+  })
+
   it('按下菜单外面、Esc 都关;再开一个会先关掉上一个', async () => {
     const closed = vi.fn()
     m.openMenu({ x: 0, y: 0, onClose: closed, menu: { sections: [{ items: [{ id: 'a', label: 'A', run: () => {} }] }] } })

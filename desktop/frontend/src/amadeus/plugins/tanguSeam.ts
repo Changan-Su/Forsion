@@ -11,15 +11,23 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
+import type { HostFactory } from '../../../../shared/pluginHostChannels'
 import { Fragment, createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
+import type { tableCardTitle, tableUndoNote } from '@tangu/ui/views/chat2/TableChangeCards'
+import type { TableRowsView } from '@tangu/ui/views/chat2/TableRowsView'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
+import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
+import type { WorksPicking } from '@tangu/ui/views/chat2/worksPick'
+import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
+import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { MuseStarter } from '../../types'
+import type { PluginContactBar, PluginContactHero, PluginConversationList, PluginMessageList, PluginProfileCard } from './types'
 
 export interface TanguModelInfo {
   /** 模型 id(引擎侧标识,如 `claude-opus-5`)。 */
@@ -104,6 +112,8 @@ export interface TanguStartChatOptions {
   /** true = 直接送出(只对**插件自己捆绑包里**的 Agent 生效,宿主在 pluginStore 那层把关);
    *  false / 不给 = 只预填进输入框,由用户按回车。 */
   send?: boolean
+  /** Pictures for the input box, checked by pluginStore (shared/chatHandoff.ts). With any, the chat is only drafted. */
+  images?: import('../../../../shared/chatHandoff').ChatHandoffFile[]
   /** Explicit Chat Box selection; applied after Agent defaults and before draft/send. */
   modelId?: string
   thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
@@ -134,11 +144,17 @@ export interface TanguChatMountOptions {
   resolveCwd?: () => string | null
   /** 新建会话时的标题(重连既有会话时不改它)。 */
   title?: string
+  /** 把对话定死在插件自己的一个模式上(2026-12-27+):模式全名的候选(`plugin:<引擎插件>/<模式>`,pluginStore 只拼本包的)。
+   *  给了(哪怕是空数组)就必须是这个模式:引擎清单里一个都没有 → ready 给 ok:false,绝不退成普通对话。 */
+  modes?: string[]
+  /** 每次接上一条会话时调(第一次、重试、另开一条)。 */
+  onSession?: (sessionId: string) => void
 }
 
-/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹)走、不跟着挂载实例走:
+/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹, 模式)走、不跟着挂载实例走:
  *  视图卸了重挂的那一拍里投的引用,新挂上的对话照样接得住。 */
-export const pluginChatType = (o: Pick<TanguChatMountOptions, 'owner' | 'folder'>): string => `plugin-chat:${o.owner}:${o.folder ?? ''}`
+export const pluginChatType = (o: Pick<TanguChatMountOptions, 'owner' | 'folder' | 'modes'>): string =>
+  `plugin-chat:${o.owner}:${o.folder ?? ''}${o.modes ? `#${o.modes[0] ?? ''}` : ''}`
 
 /** `mountComposer` 入参(2026-10-18+,主页插件化 S2)。新对话输入区整块挂进插件的 DOM;建会话、切到 Tangu、发送都由宿主做。 */
 export interface TanguComposerOptions {
@@ -171,6 +187,9 @@ export interface TanguChatMount {
   quote(text: string): void
   /** 把一段文字放进输入框(接在已有草稿后面)并聚焦:不发送,由用户按回车。对话要看得见才落进去。 */
   prefill(text: string): void
+  /** 在原地另开一条(2026-12-27+):同样的 Agent / 文件夹 / 模式,换掉这个位置记住的那条;原来那条还在会话列表里。
+   *  没开成 → ok:false,原来那条照旧显示。 */
+  renew(): Promise<TanguStartChatResult>
   dispose(): void
 }
 
@@ -228,12 +247,42 @@ export interface UsageChatMatch {
   projectName: string | null
 }
 
+/** pluginStore 交给聊天零件的几样宿主能力:插件回调的隔离、文案求值、图标词表、表面归属。 */
+export interface ChatPartsHost {
+  guard<T>(fn: () => T): T | undefined
+  text(v: unknown): string
+  icon(name: unknown): ComponentType<{ size?: string | number; className?: string }> | undefined
+  /** 肯画的头像地址原样返回,别的 = undefined(当没有头像)。 */
+  avatar(url: unknown): string | undefined
+  /** 画在 body 上的那张卡记作本插件的表面;返回撤销。 */
+  mark(el: HTMLElement): () => void
+}
+type ChatPart<V> = { update(next: V): void; dispose(): void }
+/** 插件用的聊天零件。值都是整份(补丁由 pluginStore 先合好、查过形状)。
+ *  `gone`:这次挂载结束时叫一次,不管是谁结束的(后来的挂载接走了同一个 el 也算)。 */
+export interface TanguChatParts {
+  card(anchor: HTMLElement, card: PluginProfileCard, host: ChatPartsHost, on: { /** 开始收了,句柄从这一刻起作废。 */ gone(): void; /** 已经从页面上摘掉。 */ closed(): void }): { update(next: PluginProfileCard): void; close(): void }
+  bar(el: HTMLElement, bar: PluginContactBar, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactBar>
+  hero(el: HTMLElement, hero: PluginContactHero, host: ChatPartsHost, gone: () => void): ChatPart<PluginContactHero>
+  /** frame:挂载那一刻就同步建好的外框和滚动容器(插件当场要用 scroller)。 */
+  list(el: HTMLElement, frame: { wrap: HTMLElement; scroller: HTMLElement }, list: PluginMessageList, host: ChatPartsHost, gone: () => void): ChatPart<PluginMessageList> & { element(id: string): HTMLElement | null }
+  conversations(el: HTMLElement, v: PluginConversationList, host: ChatPartsHost, gone: () => void): ChatPart<PluginConversationList> & { element(id: string): HTMLElement | null }
+}
+
+/** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
+export interface TanguVideoCards {
+  quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
+  takeBoard: typeof takeBoard; boardTurnOf: typeof boardTurnOf; freshVideoTickets: typeof freshVideoTickets
+  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture; mountBar: typeof mountStoryboardBar
+}
 export interface TanguProbe {
   usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
   /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
   createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
   importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
   openSession?(sessionId: string, alive?: () => boolean): Promise<void> | void
+  /** 一条对话的标题(ctx.handoff 起名用),不在列表里、还没起过名 → ''。不随 ctx.tangu 交给插件。 */
+  sessionTitle?(sessionId: string): string
   /** True only when the active engine executes against this host filesystem. */
   hostExecution?(): boolean
   /** hostExecution() 为假时的原因(11-23,插件请求被拒时给开发者留诊断用):
@@ -286,6 +335,13 @@ export interface TanguProbe {
    *  modes = 候选的完整模式 id(只含本包引擎插件名下的),取引擎清单里有的第一个;一个都没有(闸关 / 没登记)→ ok: false。
    *  放行(只许本包的模式)在 pluginStore 那层。 */
   startChatMode?(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult>
+  /** 只在有 Tangu 对话能力的宿主上给;用到时才装。没有 = 不给插件 ctx.media。 */
+  videoCards?(): Promise<TanguVideoCards>
+  /** 聊天零件(ctx.ui.openProfileCard / mountContactBar / mountMessageList / mountConversationList / mountContactHero)。
+   *  只在有 Tangu 对话界面的宿主上给;没有 = 插件的 ctx.ui 上没有这五个方法。 */
+  chatParts?(): Promise<TanguChatParts>
+  /** 本机私聊把一段正文拆成几个气泡的规则(ctx.ui.splitChatText)。当场就要结果,所以不跟 chatParts 一起懒装。 */
+  splitChatText?(text: string): string[]
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
@@ -319,6 +375,9 @@ export interface TanguProbe {
    *  模型:`req.modelId` → 「补全」模型槽(还在目录里)→ 目录 fimModels 第一个 → 都没有 reject `Error('fim_unavailable')`;
    *  引擎 / 云端回 fim_unsupported 也 reject 成 `fim_unavailable`(插件据此落回 `complete`)。只在给得出 `complete` 的宿主上有。 */
   fim?(req: TanguFimRequest, opts?: TanguCompleteOptions): Promise<TanguFimResult>
+  /** 按文字搜图(2026-12-25+):引擎 `/agent/image-search`,图已取回核过,给的是字节不是外链。
+   *  没有能搜图的源 / 引擎太老 → reject `Error('image_search_unavailable')`。 */
+  searchImages?(req: { query: string; count?: number }, opts?: { signal?: AbortSignal }): Promise<TanguFoundImage[]>
   /** 朗读(2026-11-21+):划线条的「朗读」、结果卡里的小喇叭和插件的 `ctx.tts` 都走这一个(全应用一个播放器,和聊天朗读共用)。
    *  只在能配朗读模型的宿主上给(桌面、手机;网页端没有地方配,不给 → 那里不出朗读按钮、插件拿到 `tts_unavailable`)。 */
   tts?: TanguTts
@@ -336,6 +395,20 @@ export interface TanguTts {
   subscribe(cb: () => void): () => void
   /** 打开「设置 → 模型 → 语音」。 */
   openSettings(): void
+}
+
+export interface TanguFoundImage {
+  /** 可直接当文件名用(带扩展名)。 */
+  name: string
+  mime: string
+  /** `data:<mime>;base64,…`,可直接当 `<img src>`。 */
+  dataUrl: string
+  /** 来源网页的标题。 */
+  title: string
+  /** 来源网页,展示时要标出来。 */
+  pageUrl: string
+  site?: string
+  alt?: string
 }
 
 export interface TanguFimRequest {
@@ -419,12 +492,17 @@ export interface TanguAgentSelf {
 /** 宿主交给 Tangu 入口 `activateTangu(host)` 的东西(界面热更新 3b):只放入口 import 不到的宿主私有件,
  *  其余宿主模块照共享模块表直接 import。**宿主内部接缝,不进 `ctx.tangu`**。 */
 export interface TanguHost {
+  /** Read-only Muse model row, shown while the admin manages the model. */
+  MuseManagedModel?: ComponentType<{ control: import('../../types').MuseControlView; label: string }>
   MusePreferences?: ComponentType<{cfg:import('../../types').TanguDesktopConfig;group:'heart'|'activity'|'permissions'|'records';
     modelId:string;enabled?:boolean;localHost?:boolean;onOpenMemory?:()=>void}>
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
-  installProbe(tangu: Pick<TanguProbe, 'askInChat'>): void
+  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards' | 'chatParts' | 'splitChatText'>): void
+  /** 用户按着「开拍」的那一下调,换来给单子签凭证的函数(宿主 hostRuntime.ts 的 claimShootPress)。Tangu 界面只把它留在
+   *  views/chat2/videoTickets.ts 的模块变量里,不进状态、props 和 ctx。外壳太旧时没有。 */
+  takeShootPress?(): HostFactory['signShoot'] | null
 }
 
 let probe: TanguProbe | null = null
@@ -506,7 +584,12 @@ export function readTanguDrafts(): TanguDrafts | null {
 }
 
 /** 小组件的渲染件(小组件第 3 步):卡怎么画在 Tangu 里,宿主的 WidgetHost(卡片区、仪表盘、主页)经这里取。没交 → 画「读不到」占位。 */
-export interface TanguIntelligentUi { IntelligentUi: typeof IntelligentUi; NativeDocument: typeof NativeDocument }
+export interface TanguIntelligentUi {
+  IntelligentUi: typeof IntelligentUi
+  NativeDocument: typeof NativeDocument
+  /** 改动卡的零件:小组件把旧记录搬进多维表之后,用的是和 Agent 改表同一张卡(components/WidgetTable) */
+  tableChange?: { title: typeof tableCardTitle; undoNote: typeof tableUndoNote; Rows: typeof TableRowsView }
+}
 let intelligentUi: TanguIntelligentUi | null = null
 export function setTanguIntelligentUi(p: TanguIntelligentUi | null): void {
   intelligentUi = p
@@ -560,7 +643,7 @@ export type TanguNewChatDispatch = (
 ) => Promise<boolean>
 
 /** 新对话输入区(核心插件化 2e-3,方案第 5 节 9 号接缝 `mountComposer` 的仓内版):Tangu 在激活时交出来,
- *  内置主页直接放 `Composer`,`ctx.tangu.mountComposer` 挂的是 `mount` —— 同一份。**宿主内部接缝**。
+ *  `ctx.tangu.mountComposer` 挂的是 `mount`,画的就是 `Composer`。**宿主内部接缝**。
  *  没交(Tangu 没激活)→ 主页不摆输入区、探针不给 mountComposer。 */
 export interface TanguNewChat {
   Composer: ComponentType<{
@@ -639,6 +722,8 @@ export interface TanguChatViews {
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */
   Preview: ComponentType
+  /** 套在对话的「作品」画布外面,交出画布和输入框、分镜之间的几件事。没交 → 画布照常,只是没有这几件。 */
+  WorksPicking?: typeof WorksPicking
 }
 
 let chatViews: TanguChatViews | null = null

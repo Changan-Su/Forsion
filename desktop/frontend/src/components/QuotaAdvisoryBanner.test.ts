@@ -245,56 +245,22 @@ describe('background quota (Muse / automations)', () => {
     },
   })
 
-  it('takes the single slot when the background bucket runs out, and offers a confirmed move from the main quota', async () => {
-    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
-    ;(window.tangu as any).backendStatus = vi.fn()
-    ;(window.tangu as any).accountBgConvert = vi.fn().mockResolvedValue({
-      status: 200,
-      json: { success: true, quota: bgQuota({ dailyLimit: 25, dailyRemaining: 10, weeklyLimit: 25, weeklyRemaining: 10 }).json },
-    })
-    await mount()
-    const banner = host.querySelector('.t2-quota-advisory')
-    expect(banner?.getAttribute('data-bucket')).toBe('background')
-    expect(host.textContent).toContain('今日后台额度已用尽，Muse 与自动化已暂停')
-    expect(host.textContent).not.toContain('使用重置卡')
-    await act(async () => button('从 AI 额度转入 10%').click())
-    expect((window.tangu as any).accountBgConvert).not.toHaveBeenCalled()
-    await act(async () => button('再次点击确认').click())
-    await tick()
-    expect((window.tangu as any).accountBgConvert).toHaveBeenCalledWith(10, 'chat-banner')
-    expect(onToast).toHaveBeenCalledWith('已从 AI 额度转入 10%，本周期有效')
-    expect(host.querySelector('.t2-quota-advisory')).toBeNull()
-  })
-
-  it('says so when the exhausted bucket is continuing on the main quota', async () => {
-    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota({ autoMain: true })) as any
-    ;(window.tangu as any).backendStatus = vi.fn()
-    await mount()
-    expect(host.textContent).toContain('今日后台额度已用尽，正在用 AI 额度继续')
-  })
-
-  it('a delayed background conversion preserves a later confirmed points setting', async () => {
-    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
-    ;(window.tangu as any).backendStatus = vi.fn()
-    const response = { status: 200, json: { success: true, quota: { ...bgQuota().json, pointsAutoDeduct: true } } }
-    let complete!: (value: typeof response) => void
-    ;(window.tangu as any).accountBgConvert = vi.fn(() => new Promise<typeof response>((resolve) => { complete = resolve }))
-    const onQuota = vi.fn()
-    const off = subscribeAccountQuota(onQuota)
-    try {
+  it('stays out of the chat when the background bucket runs low or runs out', async () => {
+    for (const bg of [{}, { autoMain: true }, { dailyRemaining: 1, dailyUsed: 14 }]) {
+      window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota(bg)) as any
+      ;(window.tangu as any).backendStatus = vi.fn() // 有本机引擎的桌面
       await mount()
-      await act(async () => button('从 AI 额度转入 10%').click())
-      await act(async () => button('再次点击确认').click())
-      confirmPointsWrite(false)
-      await act(async () => complete(response))
-      expect(onQuota).toHaveBeenLastCalledWith(expect.objectContaining({ pointsAutoDeduct: false }))
-    } finally { off() }
+      await act(async () => { publishAccountQuota(bgQuota(bg).json as any) })
+      expect(host.querySelector('.t2-quota-advisory')).toBeNull()
+    }
   })
 
-  it('never shows the background bucket where Muse cannot run (no local engine)', async () => {
-    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
+  it('still warns about the AI quota while the background bucket is exhausted', async () => {
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { ...bgQuota().json, weeklyRemaining: 8 } }) as any
     await mount()
-    expect(host.querySelector('.t2-quota-advisory')).toBeNull()
+    expect(host.querySelector('.t2-quota-advisory')?.getAttribute('data-bucket')).toBe('main')
+    expect(host.textContent).toContain('本周 AI 额度')
+    expect(host.textContent).not.toContain('后台额度')
   })
 })
 

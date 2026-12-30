@@ -26,10 +26,10 @@ export function UploadRing({ value, size, className = '' }: { value: number | nu
   )
 }
 
-export function UploadBar({ value, className = '' }: { value: number | null; className?: string }) {
+export function UploadBar({ value, className = '', label }: { value: number | null; className?: string; label?: string }) {
   const pct = value == null ? 30 : Math.round(Math.min(1, Math.max(0, value)) * 100)
   return (
-    <span className={`lcl-upbar ${className}`} data-indeterminate={value == null ? '' : undefined} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value == null ? undefined : pct}>
+    <span className={`lcl-upbar ${className}`} data-indeterminate={value == null ? '' : undefined} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value == null ? undefined : pct}>
       <i style={{ width: `${pct}%` }} />
     </span>
   )

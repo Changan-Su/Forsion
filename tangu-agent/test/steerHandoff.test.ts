@@ -23,7 +23,7 @@ function call(command: string, opts: { pending?: boolean; runId?: string } = {})
   const sessionId = `S${++seq}`;
   const ctx: any = {
     cwd: os.tmpdir(), sessionId, userId: 'u', appId: 'a', runId: opts.runId || `R${seq}`, toolCallId: `c${seq}`,
-    steerHandoff: { pending: () => pending, claim: () => { claims++; }, onSteer: (cb: () => void) => { cbs.add(cb); return () => cbs.delete(cb); } },
+    steerHandoff: { allowed: () => true, pending: () => pending, claim: () => { claims++; }, onSteer: (cb: () => void) => { cbs.add(cb); return () => cbs.delete(cb); } },
   };
   const out = HOST_TOOLS.run_bash.execute({ command }, ctx) as Promise<string>;
   return {
@@ -154,7 +154,7 @@ describe('run_bash 移交', () => {
     for (const extra of [{ subAgentDepth: 1 }, { ptcRead: true }]) {
       const ctx: any = {
         cwd: os.tmpdir(), sessionId: `S-x${++seq}`, userId: 'u', appId: 'a', runId: 'R-x', toolCallId: 'c-x', ...extra,
-        steerHandoff: { pending: () => true, claim: () => {}, onSteer: () => () => {} },
+        steerHandoff: { allowed: () => true, pending: () => true, claim: () => {}, onSteer: () => () => {} },
       };
       const out = String(await HOST_TOOLS.run_bash.execute({ command: 'sleep 1.3; echo sub-done' }, ctx));
       expect(out).toContain('sub-done');
@@ -196,7 +196,7 @@ describe('结局表', () => {
   it('结局行能被界面解析(行头格式是两边的契约)', () => {
     const p = {
       id: 'bg_x', command: 'npm test --silent', startedAt: 0, endedAt: 47_000, exitCode: 1, status: 'exited',
-      handoff: { runId: 'R', toolCallId: 'call_1', movedAt: 5000, deadlineAt: 5000 + 1_800_000, closed: true },
+      handoff: { reason: 'steer', runId: 'R', toolCallId: 'call_1', movedAt: 5000, deadlineAt: 5000 + 1_800_000, closed: true },
     } as unknown as BackgroundProcess;
     const rows = parseBackgroundUpdate(formatHandoffUpdate([p]));
     expect(rows).toEqual([{ status: 'finished', processId: 'bg_x', callId: 'call_1', command: 'npm test --silent', exitCode: 1 }]);

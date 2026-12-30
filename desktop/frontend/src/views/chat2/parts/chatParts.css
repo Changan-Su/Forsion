@@ -1,0 +1,90 @@
+/* 聊天零件里只有插件用得到的几样:角标、消息列的摆法(间距、名字、浮出的操作、插槽)。
+ * 气泡、时间行、联系人条、会话行、资料卡的样子在 chat2.css / orbits.css / profileCard.css,和本机私聊同一份,这里不重画。 */
+
+/* 没有图片的脸:首字和图标(群、文件夹……)都垫一个灰底圆,和消息行里的头像同色 */
+.cp-icon > svg { width: 46%; height: 46%; }
+:is(.t2-dm-bar, .t2-dm-empty-hero) :is(.cp-icon, .cp-initial) { background: var(--overlay-medium); border-radius: 50%; }
+.pc-hero .cp-icon { background: var(--overlay-light); border-radius: 50%; }
+.cp-face { position: relative; display: inline-flex; flex: none; }
+.cp-corner {
+  position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px; box-sizing: border-box; border-radius: 50%;
+  display: inline-grid; place-items: center; pointer-events: none; background: var(--bg-card); border: var(--border-width) solid var(--border); color: var(--text-muted);
+}
+.cp-corner > svg { width: 9px; height: 9px; }
+.t2-dm-empty-hero .cp-corner, .pc-hero .cp-corner { width: 20px; height: 20px; right: 0; bottom: 0; }
+.t2-dm-empty-hero .cp-corner > svg, .pc-hero .cp-corner > svg { width: 12px; height: 12px; }
+.pc-state[data-tone='warning'] { color: var(--warning); }
+.pc-state[data-tone='warning'] i { background: var(--warning); }
+.t2-dm-bar-avatar:not([role]), .t2-dm-bar-name:not([role]) { cursor: default; }
+.t2-dm-bar-topics[aria-pressed='true'] { background: var(--overlay-medium); color: var(--text); }
+
+/* ── 消息列 ── 滚动容器自己成一个尺寸容器:窄栏那几条规则按插件给的这块地方算,不按整个窗口 */
+.cp-list {
+  position: relative; display: flex; flex-direction: column; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0;
+  container-type: size; --t2-composer-h: 16px; /* 底部留白 = 它 + 8,正好等于底边渐隐的 24 */
+}
+/* 宿主搬进来的那一层不占盒子:.cp-list 直接按插件给的元素量高 */
+.cp-list-host { display: contents; }
+.cp-list .t2-stream-inner { gap: 16px; padding-top: 14px; }
+/* 同一个人连着发的几条贴紧,间距同一条消息里的几个气泡(6px) */
+.cp-list .t2-stream-inner > [data-cp-joined] { margin-top: -10px; }
+.cp-list .t2-stream-inner > .t2-asst { position: relative; contain-intrinsic-block-size: auto 64px; }
+.cp-list .t2-userwrap { position: relative; }
+.cp-list .t2-avatar { background: var(--overlay-medium); color: var(--text-muted); }
+.cp-list .t2-username { display: none; }
+.cp-list .t2-asst[data-names] > .t2-asst-col > .t2-name {
+  display: flex; align-items: center; gap: 6px; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-weight: 400;
+  letter-spacing: 0; text-transform: none; color: var(--text-muted);
+}
+.cp-name, .cp-list .t2-name-hit { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
+.cp-list :is(.t2-asst, .t2-userwrap) > .cp-corner { top: 22px; bottom: auto; }
+.cp-list .t2-asst > .cp-corner { left: 21px; right: auto; }
+.cp-list .t2-userwrap > .cp-corner { right: 0; }
+/* 头像不画的那几种情况,角标跟着不画(与 chat2.css 里收起 .t2-avatar 的三处同一条件) */
+html[data-chat-avatars='off'] .cp-list .cp-corner { display: none; }
+@container (aspect-ratio < 9 / 16) { .cp-list .cp-corner { display: none; } }
+@container (max-width: 520px) { .mb-shell[data-native-chrome] .cp-list .cp-corner { display: none; } }
+
+/* 一条消息的几样东西排成格子:第一行 = 气泡 + 贴在它边上的操作,附件和小字在下面占满整行;触屏上操作自己一行,排在最后。
+ * 一条消息有几个气泡时一行一个,操作跟着最后一个(--cp-last = 它在第几行)。
+ * --cp-acts = 操作占的宽,气泡让出来(最多让一半,再多就折行)。没有气泡时附件坐第一行。 */
+.cp-list :is(.t2-asst-col, .t2-user-col) { flex: 1; max-width: 100%; }
+.cp-bubble { --cp-room: max(50%, calc(100% - var(--cp-acts, 0px))); display: grid; align-self: stretch; width: 100%; min-width: 0; align-items: end; }
+.cp-bubble > * { min-width: 0; }
+.t2-asst-col > .cp-bubble { grid-template-columns: fit-content(min(560px, var(--cp-room))) minmax(0, 1fr); row-gap: 6px; justify-items: start; } /* 560 = 私聊气泡的上限 */
+.t2-user-col > .cp-bubble { grid-template-columns: minmax(0, 1fr) fit-content(min(76%, var(--cp-room))); row-gap: 6px; justify-items: end; }
+.cp-bubble > :is(.cp-below, .cp-foot) { grid-column: 1 / -1; }
+.t2-asst-col > .cp-bubble > .t2-content, .t2-asst-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 1; }
+.t2-user-col > .cp-bubble > .t2-user, .t2-user-col > .cp-bubble[data-bare] > .cp-below { grid-area: 1 / 2; }
+/* 前面几个气泡占满整行、不参与分列:操作才贴着最后一个,不贴着最宽的那个 */
+.t2-asst-col > .cp-bubble > .t2-content[data-more] { grid-column: 1 / -1; max-width: min(560px, var(--cp-room)); }
+.t2-user-col > .cp-bubble > .t2-user[data-more] { grid-column: 1 / -1; max-width: min(76%, var(--cp-room)); }
+.cp-bubble[data-faded] > :is(.t2-content, .t2-user), .cp-bubble[data-faded][data-bare] > .cp-below { opacity: .6; }
+.cp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-slot { white-space: normal; min-width: 0; }
+.cp-bubble > :is(.t2-content, .t2-user) > * + * { margin-top: 6px; }
+.cp-below { max-width: 100%; }
+.cp-foot { overflow-wrap: anywhere; font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.4; color: var(--text-faint, var(--text-muted)); }
+.cp-note { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
+.cp-block { width: 100%; min-width: 0; }
+.cp-actions .t2-iconbtn[data-danger]:hover { color: var(--danger); }
+.cp-actions .t2-iconbtn:disabled { opacity: .45; cursor: default; background: transparent; }
+.cp-actions { flex-wrap: wrap; }
+@media (hover: hover) {
+  .cp-actions { padding: 0 4px 2px; }
+  .t2-asst-col > .cp-bubble > .cp-actions { grid-area: var(--cp-last, 1) / 2; }
+  .t2-user-col > .cp-bubble > .cp-actions { grid-area: var(--cp-last, 1) / 1; justify-content: flex-end; }
+}
+@media (hover: none) {
+  .cp-bubble { --cp-room: 100%; }
+  .cp-bubble > .cp-actions { grid-column: 1 / -1; }
+}
+
+/* ── 会话行 ── */
+.cp-rows { display: flex; flex-direction: column; gap: 1px; }
+/* 没有「⋯」的行,悬停时时间和未读数照旧露着 */
+.cp-rows .t2o-row--dm:not(:has(.t2o-tail)):hover .t2o-meta { visibility: visible; }
+.cp-rows .t2s-dot.running { background: var(--accent-ink); }
+.cp-rows .cp-lead-badge .t2s-dot { top: -1px; bottom: auto; }
+.cp-rows .t2o-row[data-unread] .t2o-name { font-weight: 600; }

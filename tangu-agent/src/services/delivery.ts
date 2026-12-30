@@ -171,7 +171,7 @@ export class DeliveryReview {
       const inflight = inflightFromResult(r);
       if (inflight?.state === 'pending' || r?.parked === true || r?.metadata?.notStarted) return 'not_started';
       if (inflight) return harmlessSideEffect(inflight.sideEffect ?? '') ? 'read_only' : 'unknown';
-      return r?.isError === false && !r?.metadata?.shellTimedOut ? 'verify' : 'unknown';
+      return r?.isError === false && !r?.metadata?.shellTimedOut && !r?.metadata?.shellRunning ? 'verify' : 'unknown';
     });
     this.previous = states.includes('unknown') ? 'unknown' : states.includes('verify') ? 'verify'
       : states.includes('not_started') ? 'not_started' : 'read_only';
@@ -217,7 +217,7 @@ export class DeliveryReview {
   result(result: Pick<ToolResult, 'name' | 'isError' | 'metadata' | 'resolvedToolOrigin'>, sideEffect: string) {
     const { name, metadata, resolvedToolOrigin: origin } = result;
     if (metadata?.credentialReadDenied || metadata?.computerUseRecoveryExhausted) return this.record('denied');
-    if (metadata?.shellTimedOut) return this.record('unknown');
+    if (metadata?.shellTimedOut || metadata?.shellRunning) return this.record('unknown');
     if (name === 'act_ui') {
       const receipt = origin?.source === 'plugin' && origin.pluginId === 'computer-use'
         ? sanitizeComputerUseOutcome(metadata?.computerUse) : undefined;

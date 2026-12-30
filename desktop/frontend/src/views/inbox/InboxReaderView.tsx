@@ -16,6 +16,7 @@ import { APP_VERSION } from '../../changelog'
 import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useInbox, inboxDeleteConfirm, senderOf, parseUtc, type InboxMessage } from '../../stores/inboxStore'
+import { useChannels } from '../../stores/channelsStore'
 import { useWorkspace, setActiveSpace, type Leaf } from '@lcl/engine'
 import { LetterActions } from '../activity/LetterActions'
 import { desktopActivityAvailable } from '../../features/runtime'
@@ -47,6 +48,8 @@ registerMessages({
   'inbox.reader.unread': { zh: '{n} 封未读', en: '{n} unread' },
   'inbox.reader.readLatest': { zh: '阅读最新一封', en: 'Read latest' },
   'inbox.reader.caughtUp': { zh: '没有未读消息', en: "You're all caught up" },
+  'inbox.delivery.failed': { zh: '没送到{channel}，只留在这里', en: 'Not delivered to {channel}. Saved here only.' },
+  'inbox.delivery.unconfirmed': { zh: '不确定有没有送到{channel}', en: 'May not have reached {channel}.' },
 })
 
 /** 主区未选中时的空态 = 「状态 + 动作」(U-10),三种说法(2026-10-25 第四轮 4.1):
@@ -97,6 +100,7 @@ export function chatWithAgent(slug: string) {
 export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; letter?: string; /** 打开了别处(审批会话)之后:动态小窗速览用来收起自己 */ onNavigate?: () => void }) {
   const { t, locale } = useI18n()
   const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
+  const channelStatuses = useChannels((s) => s.channels)
   const agentDefs = useHomeAgentDefs() // 收件箱是本端的(P1-K6:焦点在我的电脑时也按本端的 Agent)
   // 工作区里点开的可能是「已归档」文件夹里的一封 —— 两份都找。
   const selectedId = letter ?? selected
@@ -113,6 +117,9 @@ export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; let
   if (!msg) return <InboxReaderEmpty />
 
   const senderAgent = msg.sender_kind === 'agent' && msg.sender_id ? agentDefs.find((a) => a.slug === msg.sender_id) : null
+  const undelivered = msg.delivery && msg.delivery.status !== 'sent' ? msg.delivery : null
+  const channelKey = `channel.name.${undelivered?.channel}`
+  const channelName = channelStatuses.find((c) => c.kind === undelivered?.channel)?.plugin?.name[locale] ?? (t(channelKey) === channelKey ? undelivered?.channel : t(channelKey))
 
   // 过期态:展示层判断(真正的领取闸在服务端)。
   const expiresAt = parseUtc(msg.expires_at ?? null)
@@ -148,6 +155,7 @@ export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; let
                     {' · '}{expired ? t('inbox.expired') : t('inbox.expiresAt', { d: formatDate(expiresAt, { locale }) })}
                   </span>
                 )}
+                {undelivered && <span className="ibx-expire">{' · '}{t(`inbox.delivery.${undelivered.status}`, { channel: channelName ?? '' })}</span>}
               </span>
             </span>
             <span className="ibx-reader-actions">
@@ -183,7 +191,7 @@ export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; let
           <h1 className="ibx-reader-title">{msg.title}</h1>
         </div>
         <div className="ibx-reader-body">
-          <InboxBody msg={msg} />
+          <InboxBody msg={msg} onNavigate={onNavigate} />
         </div>
         <InboxAttachments msg={msg} expired={expired} />
         {approvalThread && !expired && (

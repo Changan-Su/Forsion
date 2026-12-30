@@ -2,15 +2,18 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { clampAmbientRect, paletteFromRgba } from '../shared/ambientPalette'
 
 /** Only the requesting window's visible page. No desktop capture, disk writes,
- * image IPC, or overlapping captures; hidden/minimized windows cost nothing. */
+ * image IPC, or overlapping captures; hidden/minimized windows cost nothing, and
+ * a background window only samples when the renderer forces it. */
 export function installAmbientPalette(trusted: (event: IpcMainInvokeEvent) => boolean): void {
   const pending = new Set<number>()
   const last = new Map<number, number>()
-  ipcMain.handle('ui:ambientPalette', async (event, raw: unknown) => {
+  ipcMain.handle('ui:ambientPalette', async (event, raw: unknown, force: unknown) => {
     if (!trusted(event)) return null
     const sender = event.sender
     const win = BrowserWindow.fromWebContents(sender)
     if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized() || pending.has(sender.id)) return null
+    // 焦点在内嵌网页里时窗口仍算在前台,所以在这里判,不用页面的 document.hasFocus()
+    if (force !== true && !win.isFocused()) return null
     if (Date.now() - (last.get(sender.id) ?? 0) < 240) return null
     const [width, height] = win.getContentSize()
     const rect = clampAmbientRect(raw, width, height)

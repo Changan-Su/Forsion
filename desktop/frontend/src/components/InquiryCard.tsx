@@ -6,10 +6,12 @@ import React, { useContext, useState } from 'react'
 import { CircleHelp, CheckSquare, Square, SquareDot, Loader2, ClipboardList, ChevronDown, ChevronUp } from 'lucide-react'
 import { CardTop, ChoiceDeck, ChoiceRows, type Choice } from './ChoiceRows'
 import type { InquiryRequest, TodoItem } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { INQUIRY_SKIPPED_ANSWER } from '../../../../tangu-agent/src/contracts/approvalQueue'
 import { Markdown } from './Markdown'
 import { useI18n, registerMessages } from '../i18n'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { useEnterMotion } from './AnimatedUI'
+import { setInquiryText, useInquiryText } from '../views/chat2/inquiryDrafts'
 
 registerMessages({
   'plan.approveGo': { zh: '批准并开始执行', en: 'Approve & start' },
@@ -35,15 +37,20 @@ registerMessages({
 
 export const InquiryCard: React.FC<{
   req: InquiryRequest
+  /** 提问所属的会话。给了它,打了一半的字就存在卡片外,提问被撤回时接到这个会话的草稿末尾(inquiryDrafts)。 */
+  sessionId?: string
   onAnswer: (answer: string) => void
-}> = ({ req, onAnswer }) => {
+}> = ({ req, sessionId, onAnswer }) => {
   const { t } = useI18n()
+  const typed = useInquiryText(req.inquiryId)
   const deck = useContext(ChoiceDeck)
   const pending = req.status === 'pending'
-  // 审批与选择卡观感 A(12-19):选项是同宽的编号行,最后一行就是自由输入(同一个编号,回车发出)。
+  // 审批与选择卡观感 A(12-19):选项是同宽的编号行,接着是自由输入(同一个编号,回车发出)。
   // 借 Comma 的键盘作答照旧:按数字直接选,在选项上直接打字 = 跳进输入行;键位提示常显(触屏不显示)。
   const choices: Choice[] = req.options.map((opt, i) => ({ id: `o${i}`, label: opt, onPick: () => onAnswer(opt) }))
-  choices.push({ id: 'free', input: { placeholder: req.options.length ? t('inquiry.placeholderOrFree') : t('inquiry.placeholderAnswer'), onSubmit: (text) => onAnswer(text) } })
+  choices.push({ id: 'free', input: { placeholder: req.options.length ? t('inquiry.placeholderOrFree') : t('inquiry.placeholderAnswer'), onSubmit: (text) => onAnswer(text), ...(sessionId ? { text: typed, onText: (text: string) => setInquiryText(sessionId, req, text) } : {}) } })
+  // 「跳过」不占数字键:在卡上直接打数字作答时不能误触。计划审阅和只收固定选项的确认(在线库的删除 / 写回)没有这一行。
+  if (req.kind !== 'plan' && req.allowFreeText !== false) choices.push({ id: 'skip', noKey: true, label: t('inquiry.skip'), hint: t('inquiry.skipHint'), onPick: () => onAnswer(INQUIRY_SKIPPED_ANSWER) })
   return (
     <div className={`inquiry-card${pending ? '' : ' resolved'}`}>
       {pending && !deck.inDeck && <CardTop kind={t('deck.kind.inquiry')} />}
@@ -59,7 +66,7 @@ export const InquiryCard: React.FC<{
             {req.question}
           </div>
           <div className="inquiry-resolved">
-            {req.status === 'answered' ? t('inquiry.answered', { answer: req.answer ?? '' }) : t('inquiry.expired')}
+            {req.status === 'answered' && req.answer === INQUIRY_SKIPPED_ANSWER ? t('inquiry.skipped') : req.status === 'answered' ? t('inquiry.answered', { answer: req.answer ?? '' }) : t('inquiry.expired')}
           </div>
         </>
       )}

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
 const { backendDependencyFilter } = require('../build/backend-dependencies.cjs')
+const { assertTargetMatchesRunner, normalizeArch } = require('../build/fetch-image-worker.cjs')
 const { createFilter } = require('app-builder-lib/out/util/filter.js')
 const { Minimatch } = require('minimatch')
 
@@ -100,6 +101,19 @@ describe('bundled Node npm survives extraResources copy', () => {
   it('electron-builder.config.cjs still ships the bundled npm as its own extraResources entry', () => {
     const cfg = readFileSync(join(__dirname, '..', 'electron-builder.config.cjs'), 'utf8')
     expect(cfg).toContain("{ from: 'build/node/node_modules', to: 'node/node_modules' }")
+  })
+})
+
+describe('Rust image worker build target', () => {
+  it('normalizes Node ARM and electron-builder ARMv7 names to the same target', () => {
+    expect(normalizeArch('arm')).toBe('armv7l')
+    expect(normalizeArch('armv7l')).toBe('armv7l')
+  })
+
+  it('fails closed when the requested target architecture differs from the runner', () => {
+    expect(() => assertTargetMatchesRunner(process.platform, process.arch)).not.toThrow()
+    const otherArch = process.arch === 'x64' ? 'arm64' : 'x64'
+    expect(() => assertTargetMatchesRunner(process.platform, otherArch)).toThrow(/does not match runner architecture/)
   })
 })
 

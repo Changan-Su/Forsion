@@ -6,9 +6,11 @@
  * 路由独有的部分(users/me 探针区分 empty / error、contextWindowCap、modelOverridesWritable)仍留在路由。
  */
 import { deps } from '../seams/runtime.js';
+import type { VideoModel } from '../contracts/videoTickets.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { defaultContextWindowCap, effectiveContextWindowInfo, type CtxWindowSource } from './contextBudget.js';
 import { clampThinkingLevel, modelSupportsVision, resolveModelCapability, supportedThinkingLevels, type ModelCapability, type ThinkingLevel } from '../llm/modelCapabilities.js';
+import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 
 export interface CatalogModel {
   id: string;
@@ -42,6 +44,9 @@ export interface ModelCatalog {
   defaultModelId: string | null;
   backgroundModelId: string | null;
   imageModelId: string | null;
+  /** 视频模型(云端的 + 自带 Key 的;不进 models:它们不能聊天)。没接视频服务 / 没登录 / 老云端 = 空。 */
+  videoModels: Array<{ id: string; name: string; provider: string; own?: boolean }>;
+  videoModelId: string | null;
   asrModelId: string | null;
   fileTranscriptionModelId: string | null;
   visionModelId: string | null;
@@ -106,8 +111,10 @@ export function hostedOptions(m: any) {
     thinkingControl: o.thinkingControl, thinkingMode: o.thinkingMode };
 }
 
+export const isUsableVideoModel = (m: VideoModel): boolean => !m.priced || m.priced.length > 0;
+
 /** 列出 profile 可用的全部模型(字段口径见 routes/models.ts 头注)。云端出错不抛,记进 forsion.status。 */
-export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalog> {
+export async function listModelCatalog(profile: AppProfile, { includeVideo = true } = {}): Promise<ModelCatalog> {
   const models: CatalogModel[] = [];
   let forsion: ModelCatalog['forsion'] = { status: 'ok', detail: null };
   let cloud: any[] = [];
@@ -123,6 +130,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let ttsModelId: string | null = null;
   let ttsVoice: string | null = null;
   let fimModels: ModelCatalog['fimModels'] = [];
+  const videos = includeVideo ? deps().brain.videos?.models(AbortSignal.timeout(8_000)).catch(() => null) : null;
   try {
     // 优先按应用过滤(admin 的 project_model_configs);brain 未实现该可选方法 → 回退全局列表。
     const listForProject = deps().brain.models.listModelsForProject;
@@ -153,7 +161,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   for (const m of cloud) {
     if (!m?.id) continue;
     // 只做补全的模型(modelType 'fim')不能聊天:就算老 / 新云端把它混进了 models,也别让下面的兜底把它当 llm 放进聊天菜单。
-    if (m.modelType === 'fim') continue;
+    if (m.modelType === 'fim' || m.modelType === 'video_gen') continue;
     // 已知类型(生图/语音识别)透传,未知归 llm。旧版只透传 image_gen,把 asr 静默拍成 llm。
     const mType = m.modelType === 'image_gen' || m.modelType === 'asr' ? m.modelType : 'llm';
     const win = effectiveContextWindowInfo(m.id, m);
@@ -186,6 +194,10 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     });
   }
 
+  const video = await videos;
+  // 没定价的拍不了,不列出来让人选
+  const videoModels = (video?.models ?? []).filter(isUsableVideoModel).map((m) => ({ id: m.id, name: m.name, provider: m.provider, ...(m.priced ? {} : { own: true }) }));
+
   // 选择器按 id 选用 → 按 id 去重兜底(direct 已前缀化,正常不会撞)。
   const seen = new Set<string>();
   const unique = models.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
@@ -195,6 +207,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     defaultModelId: defaultModelId || profile.defaultModelId || null,
     backgroundModelId,
     imageModelId,
+    videoModels,
+    videoModelId: video?.defaultModelId ?? null,
     asrModelId,
     fileTranscriptionModelId,
     visionModelId,
@@ -263,4 +277,20 @@ export function effectiveThinkingOn(level: ThinkingLevel, supported: ThinkingLev
   if (!supported?.length) return level;
   const levels = Object.fromEntries(supported.map((l) => [l, 1])) as unknown as ModelCapability['levels'];
   return clampThinkingLevel({ levels } as ModelCapability, level);
+}
+
+/**
+ * 请求档在这个已解析的模型上实际按哪一档发(和 payload 构建同一张能力表)。undefined = 档位固定,没有可说的。
+ * 托管模型的 baseUrl 是网关占位,匹配不到 host 规则;真实思考在服务端按 vendor 的 defaultBaseUrl 应用,优先用它。
+ * protocol 必须带上:anthropic-messages 直连的 legacy claude 少了它会报 off 生效,实际却发了预算。
+ */
+export function wireThinkingLevel(level: ThinkingLevel, model: any, at: { baseUrl?: string; modelId: string }): ThinkingLevel | undefined {
+  const hosted = !model?.[DIRECT_MARK];
+  const o = hosted && model?.thinkingOptions;
+  if (o?.thinkingControl === 'fixed') return undefined;
+  if (o?.thinkingLevels?.length) { const mapped = effectiveThinkingOn(level, o.thinkingLevels); return o.thinkingAliases?.[mapped] ?? mapped; }
+  return clampThinkingLevel(resolveModelCapability({
+    thinkingLevels: model?.pluginThinkingLevels, hosted, baseUrl: model?.defaultBaseUrl || at.baseUrl, provider: model?.provider, modelId: at.modelId,
+    protocol: typeof model?.[PROTOCOL_MARK] === 'string' ? model[PROTOCOL_MARK] : undefined,
+  }), level);
 }

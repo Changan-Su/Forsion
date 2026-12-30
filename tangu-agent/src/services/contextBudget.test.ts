@@ -399,3 +399,25 @@ describe('trimOldestToFit — 摘要失败后的最后兜底:从最旧处成段�
   });
 });
 
+
+describe('cuts never split an emoji', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  // Both parities at both ends.
+  const cases = ['', 'a'].flatMap((pre) => ['', 'z'].map((post) => `${pre}${'😀'.repeat(60_000)}${post}`));
+  it('in capped tool results and history messages; the omitted count matches what was cut', () => {
+    for (const s of cases) for (const out of [capToolResult(s), capHistoryContent(s)]) {
+      expect(lone.test(out)).toBe(false);
+      const [head, tail] = out.split(/\n…\[[^\]]*\]…\n/);
+      expect(Number(/omitted (\d+)/.exec(out)![1])).toBe(s.length - head.length - tail.length);
+    }
+  });
+  it('in mechanically compacted messages', () => {
+    for (const s of cases) {
+      const msgs: any[] = Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'tool', content: s }));
+      expect(compactContext(msgs).changed).toBe(true);
+      expect(msgs[10].content.length).toBeLessThan(1000);
+      expect(msgs[15].content.length).toBeLessThan(3000);
+      for (const m of msgs) expect(lone.test(m.content)).toBe(false);
+    }
+  });
+});

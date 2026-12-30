@@ -24,7 +24,6 @@ const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const ENGINE = path.resolve(ROOT, '../tangu-agent/dist/standalone/main.js')
@@ -323,7 +322,6 @@ async function main() {
       prep.map(brief).join(' | '))
     const pluginSwitch = fl.locator(`[data-plugin-settings="${PLUGIN}"] [data-plugin-switch]`).first()
     await pluginSwitch.click()
-    await skipDisableReason(fl)
     const reviewId = saved?.id
     const byPlugin = () => ownRules(fx.home).filter((x) => x.pausedByPlugin).map((x) => x.id).sort().join(',')
     ok = await waitFor(() => { const rs = ownRules(fx.home); return rs.length === 4 && rs.every((x) => x.enabled === false) && byPlugin() === [`plugin:${PLUGIN}:${DIRECT}`, reviewId].sort().join(',') }, 30000, 500)

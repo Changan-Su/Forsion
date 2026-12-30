@@ -23,11 +23,11 @@ export function openSpecial(kind: SpecialKind, wsKey?: string): void {
   if (kind === 'workspace' && wsKey != null) a.setDetailWsKey(wsKey)
   a.setActiveSpecial(kind)
   const leaf = useWorkspace.getState().openView(VIEW_TYPE[kind], {}, 'main')
-  // 喂 per-tab 导航历史。restore 作用于本 leaf 自身(navigateLeaf,不再全局 openSpecial —— 那会跳去别的 tab)。
-  if (leaf) {
+  // agents-detail 由主区标签订阅记历史。工作区的 wsKey 不在标签参数里，需单独记录并在原标签恢复。
+  if (leaf && kind === 'workspace') {
     recordNav(leaf.id, `special:${kind}${wsKey ? `:${wsKey}` : ''}`, () => {
       const a2 = useApp.getState()
-      if (kind === 'workspace' && wsKey != null) a2.setDetailWsKey(wsKey)
+      if (wsKey != null) a2.setDetailWsKey(wsKey)
       a2.setActiveSpecial(kind)
       useWorkspace.getState().navigateLeaf(leaf.id, VIEW_TYPE[kind], {})
     })

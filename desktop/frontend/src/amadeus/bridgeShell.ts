@@ -24,7 +24,7 @@ const localOnly = new Set<PropertyKey>([
   'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
   'vaultCreate', 'vaultRollback', 'vaultFileHashes', 'onlineLandingTrack', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
   'readPluginData', 'peekPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'inspectLocalPlugins', 'openPluginsFolder',
-  'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
+  'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginNetDownload', 'pluginNetDownloadCancel', 'pluginSecrets', 'bundleAgentOwned',
 ])
 
 interface Subscription {
@@ -37,6 +37,8 @@ interface BridgeShell {
   replace(next: AmadeusApi): void
   hold(): () => void
   runLocal<T>(invoke: () => T): T
+  /** Called when a vault switch starts to drain: end long work that must not carry over. Its promise is waited for. */
+  onDrain(stop: () => Promise<unknown>): void
   drain(): Promise<void>
 }
 const shells = new WeakMap<ShellWindow, BridgeShell>()
@@ -52,6 +54,9 @@ export function installBridgeShell(win: ShellWindow): boolean {
   let held = false
   const listeners = new Set<Subscription>()
   const running = new Set<Promise<unknown>>()
+  /** Ids of ctx.net.download calls in flight. They can take many minutes, so a vault switch ends them instead of waiting. */
+  const downloads = new Set<string>()
+  const stops: Array<() => Promise<unknown>> = []
   const owner = (key: PropertyKey) => localOnly.has(key) ? local : impl
   const bind = (entry: Subscription) => {
     const generation = gen
@@ -97,6 +102,13 @@ export function installBridgeShell(win: ShellWindow): boolean {
         const { vaultFolder: _onlineFolder, ...opts } = args[1] as NonNullable<Parameters<NonNullable<AmadeusApi['uninstallPlugin']>>[1]>
         args[1] = opts
       }
+      if (key === 'pluginNetDownload') {
+        const id = args[0] as string
+        return runLocal(() => {
+          downloads.add(id)
+          return Promise.resolve(Reflect.apply(original, bridge, args)).finally(() => { downloads.delete(id) })
+        })
+      }
       return runLocal(() => Reflect.apply(original, bridge, args))
     }
   }
@@ -128,7 +140,12 @@ export function installBridgeShell(win: ShellWindow): boolean {
       held = true
       return () => { held = false }
     },
-    async drain() { await Promise.allSettled([...running]) },
+    onDrain(stop) { stops.push(stop) },
+    async drain() {
+      for (const id of downloads) void local.pluginNetDownloadCancel?.(id, true).catch(() => {}) // each settles once its temporary file is gone
+      const stopped = stops.map((stop) => stop())
+      await Promise.allSettled([...running, ...stopped])
+    },
   })
   return true
 }

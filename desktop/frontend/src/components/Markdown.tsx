@@ -16,7 +16,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { isShellLang, runInTerminal, stripPrompt, type RunResult } from '../builtins/runCommand'
 import { parseFileHref, remarkWiki, resolveAgainst } from './wikiChat'
 import { usePageStore } from '../amadeus/store/pageStore'
-import { chatFileIndex, remarkFileRefs, type ChatFileSource, type ChatFileIndex } from './chatFileRefs'
+import { chatFileIndex, pathWithLabel, remarkFileRefs, type ChatFileSource, type ChatFileIndex } from './chatFileRefs'
 import { ChatFileContext } from './ChatFileReference'
 import { ChatWebLink, ChatWikiLink } from './ChatWikiLink'
 import { ChatLinkWithCard } from './ChatLinkCard'
@@ -63,7 +63,8 @@ const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   const cards = useContext(LinkCardContext)
   const cites = useContext(CiteContext)
   const run = useContext(RunContext)
-  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
+  const files = useContext(ChatFileContext)
+  const cwd = files?.source.cwd ?? run?.cwd
   if (typeof href === 'string' && href.startsWith('#wiki=')) {
     try { return <ChatWikiLink inner={decodeURIComponent(href.slice(6))} /> } catch { return <span>{children}</span> }
   }
@@ -75,20 +76,21 @@ const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   }
   // 指向文件的普通链接(`src/a.ts:42`)→ 走 [[路径#L行]] 那条文件引用:按会话工作目录拼绝对路径,点开跳到那一行(D25)。
   // 没有工作目录的地方(插件说明、更新说明……)只认绝对路径:相对路径拿去库里找,会打开一篇同名的无关笔记
-  const file = typeof href === 'string' ? parseFileHref(href) : null
+  const file = typeof href === 'string' ? parseFileHref(href, files?.localChat) : null
   if (file && (cwd || /^\/|^[A-Za-z]:[\\/]/.test(file.path))) {
     const path = cwd ? resolveAgainst(cwd, file.path) : file.path
     const anchor = file.page ? '#page=' + file.page : file.line ? `#L${file.line}${file.end ? `-L${file.end}` : ''}` : ''
     const label = textOf(children)
     // 链接文字就是地址本身(模型常这么写)时不当别名,引用条照「文件名:行号」显示
-    return <ChatWikiLink inner={`${path}${anchor}${label && label !== href ? `|${label}` : ''}`} />
+    const target = path.includes('#') ? href : path + anchor
+    return <ChatWikiLink inner={label && label !== href ? pathWithLabel(target, label) : target} />
   }
   // 没转成引用条的照缺省清洗(urlTransform 为文件链接放行过,这里收回去)
   return <a href={typeof href === 'string' ? defaultUrlTransform(href) : href} {...rest}>{children}</a>
 }
 
 /** react-markdown 缺省会把 `a.ts:42`、`file://`、`C:\…` 当未知协议清空;只对认得出的文件链接放行,其余照缺省。 */
-const urlTransform = (url: string, key: string): string => defaultUrlTransform(url) || (key === 'href' && parseFileHref(url) ? url : '')
+const urlTransform = (url: string, key: string): string => defaultUrlTransform(url) || (key === 'href' && parseFileHref(url, true) ? url : '')
 
 /** 代码块「运行」的回传口:聊天消息给 onRun(把结果作为用户消息发回会话);别处(工作区文件预览等)不给 = 只跑不回传。 */
 const RunContext = React.createContext<{ onRun?: (r: RunResult) => void; cwd?: string; allowRun: boolean } | undefined>(undefined)
@@ -345,7 +347,7 @@ const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 
   <StreamingContext.Provider value={streaming}>
     <ReactMarkdown
       remarkPlugins={[remarkCachedParse, remarkWiki,
-        ...(files?.pattern ? [() => remarkFileRefs(files)] : []),
+        ...(files?.localChat ? [() => remarkFileRefs(files)] : []),
         ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }],
         ...(prose?.size ? [() => remarkModeProse({ prose, terms, base: offset })] : [])]}
       rehypePlugins={[rehypeCachedKatex, rehypeMathBox]}

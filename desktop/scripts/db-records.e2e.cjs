@@ -25,6 +25,11 @@ const fixture = {
   rows: [{ id: 'r1', cells: { name: 'Research database interactions', state: 'In progress', hours: 8 } }, { id: 'r2', cells: { name: 'Validate keyboard editing', state: 'Planned', hours: 3 } }],
   views: [{ id: 'table', name: 'Table', type: 'table' }, { id: 'list', name: 'List', type: 'list' }],
 }
+if (!visual) {
+  fixture.columns.push({ id: 'memo', name: 'Memo', type: 'text' })
+  fixture.rows[0].cells.memo = 'abc'
+  fixture.rows[1].cells.memo = '12abc'
+}
 if (visual) {
   fixture.version = 2
   fixture.name = '项目记录 · Project records'
@@ -73,6 +78,43 @@ async function boot() {
   await win.waitForSelector('.amx-db [data-db-cell]', { timeout: 30000 })
 }
 
+/** 换过类型的列:点开格子又点别处,盘上的原值不变,换回原类型还在。真菜单、真鼠标、真落盘。 */
+async function untouchedCells() {
+  const table = win.locator('.unified-embed .amx-db').first()
+  const memo = (row) => table.locator(`[data-row="${row}"] [data-db-cell="memo"]`)
+  const stored = () => disk().rows.map((row) => row.cells.memo)
+  const retype = async (type, label, preview = false) => {
+    await table.locator('.amx-db-thbtn').filter({ hasText: 'Memo' }).click()
+    await win.locator('.amx-db-type-trigger').click()
+    await win.locator('.amx-db-type-menu .amx-db-opt').filter({ hasText: new RegExp(`^${label}$`) }).click()
+    // 有格子换不过去时先列出预览,点了才换。
+    if (preview) await win.locator('.amx-db-conv-foot .btn.primary').click()
+    await until(() => disk().columns.find((col) => col.id === 'memo').type === type)
+    await win.keyboard.press('Escape')
+    await win.locator('.amx-db-type-trigger').waitFor({ state: 'detached' })
+  }
+  const leaveByClick = async (row) => {
+    await memo(row).locator('.amx-db-value-display').dblclick()
+    await memo(row).locator('.amx-db-input').waitFor()
+    await win.getByText('Before the database.').click()
+    await memo(row).locator('.amx-db-input').waitFor({ state: 'detached' })
+  }
+  await retype('number', '数字', true)
+  await leaveByClick('r1')
+  await leaveByClick('r2')
+  await win.screenshot({ path: path.join(shots, 'retyped-number.png') })
+  await win.waitForTimeout(1500) // 超过落盘防抖:要断言的是「没有写」,只能等
+  check('opening and leaving retyped cells keeps the stored values', JSON.stringify(stored()) === JSON.stringify(['abc', '12abc']), stored())
+  await retype('text', '文本')
+  check('switching the type back shows the original text', (await memo('r1').innerText()).trim() === 'abc' && (await memo('r2').innerText()).trim() === '12abc', stored())
+  await win.screenshot({ path: path.join(shots, 'retyped-back.png') })
+  await memo('r2').locator('.amx-db-value-display').dblclick()
+  await memo('r2').locator('.amx-db-input').fill('edited')
+  await win.getByText('Before the database.').click()
+  await until(() => stored()[1] === 'edited')
+  check('a real edit is still saved', stored()[0] === 'abc' && stored()[1] === 'edited', stored())
+}
+
 async function visualReview() {
   const errors = []
   const failures = []
@@ -114,7 +156,7 @@ async function visualReview() {
     await win.waitForTimeout(350)
   }
   const cellGeometry = (target) => target.evaluate((el) => {
-    const text = el.querySelector('input, .amx-db-value-text')
+    const text = el.querySelector('.amx-db-input, .amx-db-value-text')
     const row = el.closest('[data-row]')
     const r = el.getBoundingClientRect(), rr = row.getBoundingClientRect(), tr = text.getBoundingClientRect()
     const cs = getComputedStyle(text)
@@ -137,19 +179,37 @@ async function visualReview() {
     })
     verify(`${name}: one cell focus surface`, report.focused && report.layers.length <= 1, report)
   }
+  /** 选中的格:外框由盖在表上的那一层画,格子自己不再描边,键盘归表。 */
+  const selectedSurface = async (target, name) => {
+    const report = await target.evaluate((el) => {
+      const grid = el.closest('.amx-db-scroll'), frames = [...grid.querySelectorAll('.amx-db-selframe:not([hidden])')].map((n) => n.getBoundingClientRect())
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el), near = (a, b) => Math.abs(a - b) <= 1.5
+      return { frames: frames.length, fits: frames.length === 1 && near(frames[0].left, r.left) && near(frames[0].top, r.top) && near(frames[0].width, r.width) && near(frames[0].height, r.height),
+        handle: grid.querySelectorAll('.amx-db-fillhandle:not([hidden])').length, plain: cs.boxShadow === 'none' && cs.outlineStyle === 'none',
+        keys: document.activeElement === grid.querySelector('[data-grid-input]') }
+    })
+    verify(`${name}: one frame around the cell`, report.fits && report.handle === 1 && report.plain && report.keys, report)
+  }
   const checkToolbar = async (label) => {
     const report = await table.locator('.amx-db-viewbar').evaluate((bar) => {
       const db = bar.closest('.amx-db').getBoundingClientRect()
       const nodes = [...bar.querySelectorAll('.amx-db-viewtools > button, .amx-db-viewtools > input')]
+      const expected = [
+        '.amx-db-filterbtn:not(.amx-db-sortbtn)', '.amx-db-sortbtn', 'input.amx-db-search',
+        '[aria-label="open as page"]', '[aria-label="export csv"]', '[aria-label="view settings"]', '.amx-db-newbtn',
+      ]
+      // This fixture embeds an editable table in an owned local vault.
+      if (window.amadeusCollab) expected.push('[data-db-share]')
+      const missing = expected.filter((selector) => !nodes.some((node) => node.matches(selector)))
       const items = nodes.map((node) => {
         const r = node.getBoundingClientRect(), cs = getComputedStyle(node)
         return { name: node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent.trim(),
           visible: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0,
           left: r.left, right: r.right, top: r.top, bottom: r.bottom }
       })
-      return { items, left: db.left, right: Math.min(db.right, innerWidth), bottom: innerHeight, width: db.width }
+      return { items, missing, expected: expected.length, left: db.left, right: Math.min(db.right, innerWidth), bottom: innerHeight, width: db.width }
     })
-    verify(`${label}: toolbar controls remain visible`, report.items.length === 7 && report.items.every((item) =>
+    verify(`${label}: toolbar controls remain visible`, !report.missing.length && report.items.length === report.expected && report.items.every((item) =>
       item.visible && item.left >= report.left - 1 && item.right <= report.right + 1 && item.top >= 0 && item.bottom <= report.bottom + 1), report)
   }
   const checkMenu = async (label) => {
@@ -238,9 +298,9 @@ async function visualReview() {
     sourceCount.countRect?.visible && !sourceCount.overlap, sourceCount)
   await shoot('visual-light-header-hover', true)
   const title = cell('r1', 'name')
-  await title.focus()
+  await title.locator('.amx-db-value-display').click()
   await pause()
-  await focusSurface(title, 'Light selected cell')
+  await selectedSurface(title, 'Light selected cell')
   await shoot('visual-light-selected')
   const before = await cellGeometry(title)
   const typography = await table.evaluate((el) => {
@@ -256,8 +316,8 @@ async function visualReview() {
   verify('Compact Chinese / Latin text stays readable at automatic widths', typography.body.size === 13 &&
     typography.body.line >= typography.body.size * 1.4 && typography.chip.size >= 12 && before.rowHeight <= 34 &&
     typography.names.every((name) => !name.clipped), typography)
-  await title.locator('.amx-db-value-display').click()
-  await title.locator('input').waitFor()
+  await title.locator('.amx-db-value-display').dblclick()
+  await title.locator('.amx-db-input').waitFor()
   await pause()
   const editing = await cellGeometry(title)
   verify('Editing preserves text origin, font and row geometry', Math.abs(before.rowHeight - editing.rowHeight) <= 1 &&
@@ -268,7 +328,7 @@ async function visualReview() {
   await shoot('visual-light-editing')
   await win.keyboard.press('Escape')
 
-  await cell('r1', 'state').locator('.amx-db-cellbtn').click()
+  await cell('r1', 'state').locator('.amx-db-cellbtn').dblclick()
   await checkMenu('Select options')
   const menuType = await win.locator('.amx-db-pop').last().evaluate((el) => {
     const cs = getComputedStyle(el), input = el.querySelector('input'), field = getComputedStyle(input)
@@ -347,7 +407,7 @@ async function visualReview() {
   verify('Record page title is the title column itself, not repeated as a property', !peekTitle.h1 && peekTitle.title && peekTitle.first && !peekTitle.labels.some((l) => l.includes('任务名称')) && peekTitle.size >= 20, peekTitle)
   const prop = win.locator('.amx-db-peek [data-db-cell="name"]')
   await prop.locator('.amx-db-value-display').click()
-  await prop.locator('input').waitFor()
+  await prop.locator('.amx-db-input').waitFor()
   await focusSurface(prop, 'Peek property editor')
   await shoot('visual-light-peek-editing')
   await win.keyboard.press('Escape')
@@ -361,10 +421,10 @@ async function visualReview() {
   const dark = await colors()
   verify('Real theme command updates the palette as well as mode', dark.mode === 'dark' && dark.text !== light.text &&
     (dark.body !== light.body || dark.bg !== light.bg), { light, dark })
-  await title.focus()
-  await focusSurface(title, 'Dark selected cell')
+  await title.locator('.amx-db-value-display').click()
+  await selectedSurface(title, 'Dark selected cell')
   await shoot('visual-dark-selected')
-  await cell('r1', 'state').locator('.amx-db-cellbtn').click()
+  await cell('r1', 'state').locator('.amx-db-cellbtn').dblclick()
   await checkMenu('Dark select options')
   await checkMenuFocus(win.locator('.amx-db-option-search'), 'Dark option search')
   await shoot('visual-dark-select-menu')
@@ -460,6 +520,7 @@ async function main() {
       console.log(`${passed}/${passed} passed. Visual evidence: ${shots}`)
       return
     }
+    await untouchedCells()
     await win.locator('.amx-db-rowopen').first().click()
     await win.waitForSelector('.amx-db-peek-body .ProseMirror', { timeout: 15000 })
     check('table records open in a non-modal side peek', await win.locator('.amx-db-peek').getAttribute('aria-modal') === 'false')

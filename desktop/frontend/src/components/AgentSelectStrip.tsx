@@ -54,13 +54,13 @@ registerMessages({
 })
 
 /**
- * ⌘⇧A / 命令面板「换 Agent」:点开当前看得见的那枚芯片 —— 已开着的优先(再按一次 = 收起),其次焦点所在的输入卡,再次第一枚。
+ * ⌘⇧A / 命令面板「换 Agent」:点开当前看得见的那枚芯片 —— 已开着的优先(再按一次 = 收起),其次焦点所在的输入区(卡和它上方那几排),再次第一枚。
  * 没有芯片(会话已开聊 / Chat 预设)就什么都不做:会话中换人照旧走模式菜单「普通模式 ›」。
- * ponytail: 按 DOM 找芯片,不另设广播;分屏里两张输入卡都空着时焦点不在卡里就取第一张。
+ * ponytail: 按 DOM 找芯片,不另设广播;分屏里两张输入卡都空着时焦点不在输入区里就取第一张。
  */
 export function openAgentPicker(): void {
   const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('.agent-select-strip .compact-chat-picker')).filter((el) => el.getClientRects().length > 0)
-  const card = document.activeElement?.closest('.t2c-card')
+  const card = document.activeElement?.closest('.t2c-inner')
   ;(chips.find((el) => el.getAttribute('aria-expanded') === 'true') ?? chips.find((el) => card?.contains(el)) ?? chips[0])?.click()
 }
 

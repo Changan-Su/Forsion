@@ -142,10 +142,10 @@ async function run(){
     }))
   }
   const compareFrame = async (glass, loc) => {
-    const genesis = await frame('lovable', glass)
+    const base = await frame('base-only', glass) // 没有样式表的 id = base.css 的缺省几何
     const current = await frame('genesis-2', glass)
-    assert(genesis.cards.some(c => c.loc===loc && c.radius==='16px' && c.padding.includes('8px')) &&
-      JSON.stringify(current)===JSON.stringify(genesis), 'Genesis 2.0 matches Genesis cards and resize targets: '+loc+' glass '+glass, {genesis,current})
+    assert(base.cards.some(c => c.loc===loc && c.radius==='16px' && c.padding.includes('8px')) &&
+      JSON.stringify(current)===JSON.stringify(base), 'Genesis 2.0 matches the base cards and resize targets: '+loc+' glass '+glass, {base,current})
   }
   await page.mouse.move(10,10)
   await compareFrame('off','main')
@@ -165,7 +165,7 @@ async function run(){
   }
   await page.setViewportSize({width:1920,height:900})
   await settle()
-  for (const theme of ['lovable','genesis-2']) {
+  for (const theme of ['soft','genesis-2']) {
     await frame(theme,'on')
     const drag = await dragSide('left',32)
     const delta = drag.after[drag.id].w - drag.before[drag.id].w

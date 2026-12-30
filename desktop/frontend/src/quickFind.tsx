@@ -1,3 +1,4 @@
+import { isNotebookPath, notebookName, notebookOfPage } from '@amadeus-shared/notebook'
 import { amadeusAvailable, sessionsAvailable } from './features/runtime'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 /** 全局快速查找(Notion quick-find 式,居中悬浮):按名称模糊搜 笔记 / 文件 / chat 会话,回车打开。
@@ -300,11 +301,13 @@ function QuickFindInner() {
   const allItems = useMemo<Item[]>(() => {
     const notes: Item[] = pages
       .filter((p) => /\.md$/i.test(p))
-      .map((p) => ({ kind: 'note', id: p, title: base(p), sub: dirOf(p), open: (o) => void openNote(p, { ...o, focus: 'body' }) }))
+      .map((p) => ({ kind: 'note', id: p, title: isNotebookPath(p) ? notebookName(p) : base(p), sub: dirOf(p), open: (o) => void openNote(p, { ...o, focus: 'body' }) }))
     const dbItems: Item[] = dbs.map((d) => ({ kind: 'db', id: d.path, title: d.name || base(d.path), sub: dirOf(d.path), open: (o) => openDb(d.path, o) }))
     // 库里的非笔记文件(pdf/图片/画板/插件文件…)。.db 排掉 —— 上面那份带库名,更好认。
+    // 笔记本的页不列:名字是随机短码,找的是那一本
+    const homes = new Set(pages)
     const fileItems: Item[] = files
-      .filter((p) => !/\.db$/i.test(p))
+      .filter((p) => !/\.db$/i.test(p) && !homes.has(notebookOfPage(p)?.notebook ?? ''))
       .map((p) => ({ kind: 'file', id: p, title: fileName(p), sub: dirOf(p), open: (o) => openFile(p, o) }))
     const sess: Item[] = sessions.map((s) => ({
       kind: 'session',

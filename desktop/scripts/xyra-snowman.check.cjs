@@ -6,6 +6,8 @@
 //   ④ 发送:跟标题一起淡出;没发出去且对话仍空着就淡回
 //   ⑤ 减少动态效果:停在静止帧
 //   ⑥ 对话里有消息:不出现;换成别的 Agent、群聊:空对话里照样在
+//   ⑦ 窗口不在前台:停在当前帧,回来从那一帧接着走(一分钟没操作也停,在单测和 probe:footprint counts 里看)
+// 台架窗口不拿焦点,前台由主进程发消息模拟(front):真实切换窗口时系统发不发、发给谁,这里验不到。
 // 用法:npm run check:xyrasnowman(先 npx electron-vite build);SNOW_SHOTS=<目录> 时拍各场景的整窗截图
 const fs = require('fs'), os = require('os'), path = require('path')
 const U = require('./lib/uiux-electron.cjs')
@@ -31,6 +33,24 @@ function inkRows() {
   }
   return rows
 }
+
+const { hashes, HASH } = frameHashes()
+/** 没有草稿时每一帧画面的指纹,下标 = 帧号。 */
+function frameHashes() {
+  const out = path.join(os.tmpdir(), `xyra-frames-${process.pid}.cjs`)
+  require('esbuild').buildSync({ entryPoints: [path.join(U.ROOT, 'frontend/src/views/chat2/xyraSnowmanClock.ts')], bundle: true, format: 'cjs', platform: 'node', outfile: out, logLevel: 'error' })
+  const { ART, paint } = require(out)
+  fs.rmSync(out, { force: true })
+  const HASH = `(d)=>{let h=2166136261;for(let i=0;i<d.length;i++)h=Math.imul(h^d[i],16777619);return h>>>0}`, hash = eval(HASH), buf = new Uint8ClampedArray(ART.W * ART.H * 4)
+  return { HASH, hashes: Array.from({ length: ART.TL }, (_, f) => { paint(buf, { frame: f, snow: f }, false); return hash(buf) }) }
+}
+/** 记下眼前这块画布之后每次被画上的内容;log() 交回记录,并核对还是不是同一块、还在不在屏上。 */
+const watchPuts = (win) => win.evaluate((HASH) => {
+  const cv = [...document.querySelectorAll('.t2-xyra-snowman')].find((e) => e.offsetParent), hash = (0, eval)(HASH), P = CanvasRenderingContext2D.prototype
+  window.__puts = { cv, log: [] }
+  if (!P.__put) { P.__put = P.putImageData; P.putImageData = function (img, ...a) { if (this.canvas === window.__puts?.cv) window.__puts.log.push(hash(img.data)); return P.__put.call(this, img, ...a) } }
+}, HASH)
+const puts = (win) => win.evaluate(() => { const now = [...document.querySelectorAll('.t2-xyra-snowman')].filter((e) => e.offsetParent), p = window.__puts; return { same: !!p.cv && now.length === 1 && now[0] === p.cv, log: p.log.splice(0) } })
 
 const measure = (win, rows) => win.evaluate((rows) => {
   const cv = [...document.querySelectorAll('.t2-xyra-snowman')].find((e) => e.offsetParent)
@@ -96,6 +116,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
   const zoom = async (f) => { await app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(f), f); await sleep(400) }
   const shot = async (n) => { if (SHOTS) await U.captureWindow(app, path.join(SHOTS, `${n}.png`)) }
   const newChat = async () => { await win.getByRole('button', { name: /^(新会话|新对话|New session|New chat)$/i }).first().click(); await sleep(900) }
+  const front = (on) => app.evaluate(({ BrowserWindow }, on) => { const w = BrowserWindow.getAllWindows()[0]; w.isFocused = () => on; w.webContents.send(on ? 'window:focused' : 'window:blurred') }, on)
   const draft = () => win.locator('.composer-anchor .t2c-ta').first()
   const reload = async (set) => {
     await win.evaluate((s) => { for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v) }, set)
@@ -105,6 +126,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
     await newChat()
   }
   try {
+    await front(true)
     await U.boot(app, win, { space: 'tangu', width: 1400, height: 900 })
     // ①
     for (const lang of ['zh', 'en']) {
@@ -144,6 +166,17 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
     // ②
     const a = await pixels(win); await sleep(700)
     check('② 动画在走', a !== null && a !== await pixels(win))
+    await watchPuts(win); await sleep(500)
+    const live = await puts(win)
+    check('⑦ 在前台:一直在画(记录器有读数)', live.same && live.log.length > 2, { same: live.same, n: live.log.length })
+    await front(false); await sleep(300); await puts(win)
+    const p1 = await pixels(win); await sleep(1500)
+    const held7 = await puts(win), p2 = await pixels(win)
+    check('⑦ 不在前台:同一块画布,停着时一次都不画', held7.same && held7.log.length === 0 && p1 !== null && p1 === p2, { same: held7.same, n: held7.log.length })
+    await front(true); await sleep(700)
+    const back = await puts(win)
+    const at = hashes.findIndex((h, f) => f > 1 && h === p1 && back.log.slice(0, 3).every((x, i) => x === hashes[(f + 1 + i) % hashes.length]))
+    check('⑦ 回到前台:从停下的那一帧往下走', back.same && back.log.length >= 3 && at > 1, { same: back.same, n: back.log.length, at })
     const inert = await win.evaluate(() => {
       const e = [...document.querySelectorAll('.t2-xyra-snowman')].find((x) => x.offsetParent), b = e.getBoundingClientRect()
       return e.getAttribute('aria-hidden') === 'true' && document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) !== e
@@ -168,6 +201,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
     await draft().fill('写到一半的话')
     await sleep(29_000)
     await shot('zh-draft-hold')
+    await win.mouse.move(640, 300); await win.mouse.move(660, 300) // fill 不算操作,补一次,别让一分钟的空闲时限落进这一段
     await sleep(6000)
     await shot('zh-draft-hold-6s')
     const nose = () => win.evaluate(() => { // 雪人还立着:雪人中心一列的不透明格数

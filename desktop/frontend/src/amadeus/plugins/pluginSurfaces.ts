@@ -7,12 +7,29 @@
  *  挡不住存心绕过的代码。
  *  没登记的表面(工具结果卡、设置页、嵌入渲染器)第一期不算插件自有,截不了 —— 写进了契约。 */
 
+import { motionSurface } from './pluginMotion'
+
 const owners = new WeakMap<Element, string>()
 
-/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。 */
+/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。
+ *  顺带标成动效表面(motionSurface);撤销登记不摘那个标记。 */
 export function markPluginSurface(el: Element, pluginId: string): () => void {
   owners.set(el, pluginId)
+  motionSurface(el)
   return () => { if (owners.get(el) === pluginId) owners.delete(el) }
+}
+
+/** 插件在 `el` 上挂着的宿主零件。所在的视图 / 对话框 / 弹出层 / 浮层关掉时,宿主照这里替插件收(插件不返回 cleanup 也不留东西)。 */
+const parts = new Set<{ el: Element; dispose: () => void }>()
+export function trackPart(el: Element, dispose: () => void): () => void {
+  const entry = { el, dispose }
+  parts.add(entry)
+  return () => { parts.delete(entry) }
+}
+/** 先点名、后收:插件自己的 cleanup 可能先把 DOM 清空,那时就认不出谁在里面了。用法 = cleanup 之前调它,之后调返回的函数。 */
+export function partsInside(container: Element): () => void {
+  const inside = [...parts].filter((p) => composedContains(container, p.el))
+  return () => { for (const p of inside) p.dispose() }
 }
 
 /** 组合树上的父节点:普通父元素,或 shadow root 的宿主元素。 */

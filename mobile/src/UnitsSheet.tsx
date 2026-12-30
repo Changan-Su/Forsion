@@ -154,7 +154,7 @@ registerMessages({
   'unitm.callerUnsupported': { zh: '服务器版本过旧，暂不支持从手机运行', en: 'The server is too old to run from a phone' },
   'unitm.network': { zh: '暂时连不上 Forsion，请检查网络后重试', en: "Can't reach Forsion right now. Check your connection and try again" },
   'unitm.signedOut': { zh: '登录已失效，请重新登录后再试', en: 'Your sign-in has expired. Sign in again and retry' },
-  'unitm.nativeOnly': { zh: '仅在 Forsion 安卓 App 中可用', en: 'Only available in the Forsion Android app' },
+  'unitm.nativeOnly': { zh: '仅在 Forsion 手机 App 中可用', en: 'Only available in the Forsion mobile app' },
   'unitm.vault': { zh: '智库', en: 'Vault' },
   'unitm.vaultLocalDesc': { zh: '笔记存在这台手机上', en: 'Notes are stored on this phone' },
   'unitm.vaultCloudDesc': { zh: '笔记存在云端，各设备都能打开', en: 'Notes are stored in the cloud for all your devices' },

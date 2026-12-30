@@ -43,7 +43,7 @@ describe('主循环接线', () => {
     expect(loop).toMatch(/const verifyCommand = !modeSpec && /);
   });
   it('起跑:指纹不一致拒、非 host 拒、登记在跑的模式 run 并在收尾撤', () => {
-    expect(loop).toMatch(/storedModeFingerprint !== modeSpec\.fingerprint\) throw new Error\(MODE_UPDATED_DETAIL\)/);
+    expect(loop).toMatch(/storedModeFingerprint !== modeSpec\.fingerprint\) throw new Error\(modeUpdatedDetail\(modeSpec\.id\)\)/);
     expect(loop).toMatch(/agentConfig\.execMode === 'host' && profile\.capabilities\.hostExec\)\) throw/);
     expect(loop).toContain('trackModeRun(runId, modeSpec.plugin');
     expect(loop).toContain('releaseModeRun(runId);');

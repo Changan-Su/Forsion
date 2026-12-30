@@ -20,6 +20,13 @@ describe('formatNumber', () => {
     }
   })
 
+  it('百分比汇总没配格式时带 %、最多一位小数;配了格式就按配的来', () => {
+    expect(formatNumber(100 / 3, { lookupAgg: 'pctchecked' })).toBe('33.3%')
+    expect(formatNumber(50, { lookupAgg: 'pctempty' })).toBe('50%')
+    expect(formatNumber(100 / 3, { lookupAgg: 'pctchecked', precision: 2 })).toBe('33.33')
+    expect(formatNumber(100 / 3, { lookupAgg: 'avg' })).toBe(String(100 / 3))
+  })
+
   it('前缀 + 后缀 + 千分位', () => {
     expect(formatNumber(1234, { precision: 2, unitPrefix: '¥' })).toBe('¥1,234.00')
     expect(formatNumber(1500, { precision: 2, unitPrefix: '¥', unitSuffix: '元' })).toBe('¥1,500.00元')

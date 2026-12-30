@@ -6,6 +6,7 @@ const asar = require('@electron/asar')
 const { execFileSync, spawnSync } = require('node:child_process')
 const crypto = require('node:crypto')
 const os = require('node:os')
+const { smokeImageWorker } = require('./image-worker-packaged.check.cjs')
 
 const desktop = path.resolve(__dirname, '..')
 // Computer Use's release signing team (Apple Developer ID), pinned here rather than read from the CU package: this
@@ -19,7 +20,7 @@ const CU_DESIGNATED = `identifier "${CU_BUNDLE_ID}" and anchor apple generic`
   + ' and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */'
   + ' and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */'
   + ` and certificate leaf[subject.OU] = ${CU_RELEASE_TEAM_ID}`
-// The bundled-plugin list (electron/builtinBundles.json) is the single source: every entry must be pinned, packaged,
+// The bundled-plugin list (electron/builtinBundles.json) is the single source: each included entry must be pinned, packaged,
 // and (for packages with a main-process half) signed with the key pinned in that list. A package missing from
 // extraResources used to ship silently; now it fails here.
 const builtinBundles = require('../electron/builtinBundles.json')
@@ -96,36 +97,8 @@ for (const dir of resources) {
   check(pkg.version === expectedVersion, `App version ${pkg.version} != ${expectedVersion}`)
   check(pkg.forsionBundleExtend === bundleExtend, 'Packaged distribution metadata differs from FORSION_BUNDLE_EXTEND')
   if (!bundleExtend) {
-    check(!fs.existsSync(path.join(dir, 'bundled-plugins', 'extend')), 'NoExtend package contains the Extend bundle')
     check(!asar.listPackage(archive).some((entry) => /(?:^|\/)node_modules\/@forsion\/extend(?:\/|$)/.test(entry.replace(/\\/g, '/'))), 'NoExtend asar contains Extend')
   }
-  const engine = readJson(path.join(dir, 'tangu-server', 'package.json'))
-  const extensionDir = path.join(dir, 'tangu-server', 'browser-extension')
-  check(fs.existsSync(path.join(extensionDir, 'manifest.json')), 'Bundled Chrome extension manifest missing')
-  check(fs.existsSync(path.join(extensionDir, 'background.js')), 'Bundled Chrome extension background script missing')
-  // 扩展本体是 Forsion Clip(npm @forsion/clip):引擎只认 manifest.key 钉死的那个扩展 ID,丢了 key 就连不上
-  check(!!readJson(path.join(extensionDir, 'manifest.json')).key, 'Bundled Chrome extension has no fixed key (Tangu engine only accepts its pinned ID)')
-  check(engine.version === expectedEngineVersion, `Engine version ${engine.version} != ${expectedEngineVersion}`)
-  const host = readJson(path.join(dir, 'tangu-server', 'desktop-host.json'))
-  check(host.version === expectedVersion, `Engine host version ${host.version} != desktop ${expectedVersion}`)
-  // 引擎的 npm 热更新:桌面与终端都经安装包里的启动器拉起引擎,由它在自带的 dist 与下载的新版之间挑。启动器或它的判定
-  // 模块没进包 = 这条通道在这一版里静默不存在;验新版用的公钥编在 signingKey.js 里,必须是一把能解析的 ed25519 公钥。
-  // Tangu 界面半身(界面热更新 4b):打包版从这里求值,缺了它就只能落到编进宿主的那份(最后一道兜底),热更新的界面也不会被换上
-  const luoshu = path.join(dir, 'bundled-plugins', 'forsion-luoshu')
-  for (const file of ['manifest.json', 'main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/tangu-plugin.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) {
-    check(fs.existsSync(path.join(luoshu, file)), 'Luoshu bundle missing ' + file)
-  }
-  const ui = path.join(dir, 'tangu-server', 'ui', 'main.js')
-  check(fs.existsSync(ui) && /\/\/# sourceURL=forsion-core:\/\/tangu\/main\.js\s*$/.test(fs.readFileSync(ui, 'utf8')), 'Tangu UI bundle missing or truncated: tangu-server/ui/main.js')
-  const boot = path.join(dir, 'tangu-server', 'dist', 'boot')
-  for (const file of ['launch.js', 'overlay.js', 'signingKey.js']) {
-    check(fs.existsSync(path.join(boot, file)), `Engine launcher file missing: tangu-server/dist/boot/${file}`)
-  }
-  try {
-    const pem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(fs.readFileSync(path.join(boot, 'signingKey.js'), 'utf8'))
-    check(!!pem && crypto.createPublicKey(pem[0]).asymmetricKeyType === 'ed25519', 'Engine update signing key is not an ed25519 public key')
-  } catch (e) { errors.push(`Engine update signing key unreadable: ${e.message}`) }
-
   const main = readArchive('out/main/main.js')
   check(main.includes('latest-no-extend') === !bundleExtend, 'Main process updater variant differs from FORSION_BUNDLE_EXTEND; rebuild the shell with the same value used for packaging')
   const preload = readArchive('out/preload/preload.mjs')
@@ -143,8 +116,13 @@ for (const dir of resources) {
   // 老桌面上同号正式版就永远换不上去;现在排序已改对,这条照旧守着),
   // 随包那份的 id / 版本对得上,带主进程半身的还要过清单里钉的公钥。
   for (const bundle of builtinBundles) {
-    if (bundle.requiresSpace && !product.spaces.includes(bundle.requiresSpace)) continue
-    if (!bundleExtend && bundle.id === 'forsion-extend') continue
+    const bundleDir = path.join(dir, 'bundled-plugins', bundle.pkg.replace(/^@[^/]+\//, ''))
+    if ((bundle.requires && !product[bundle.requires]) ||
+        (bundle.requiresSpace && !product.spaces.includes(bundle.requiresSpace)) ||
+        (!bundleExtend && bundle.id === 'forsion-extend')) {
+      check(!fs.existsSync(bundleDir), `Unexpected ${bundle.pkg} in ${product.id}: ${bundleDir}`)
+      continue
+    }
     const pinned = pkg.dependencies?.[bundle.pkg] ?? ''
     check(/^\d+\.\d+\.\d+$/.test(pinned), `${bundle.pkg} dependency must be an exact release version, got "${pinned}"`)
     // 宿主删掉某块原生实现后要求的最低包版本(builtinBundles.json minVersion):钉着旧版 = 安装包静默少功能
@@ -152,7 +130,6 @@ for (const dir of resources) {
       const cmp = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0 }
       check(cmp(pinned, bundle.minVersion) >= 0, `${bundle.pkg} pinned ${pinned} is below the ${bundle.minVersion} this desktop requires`)
     }
-    const bundleDir = path.join(dir, 'bundled-plugins', bundle.pkg.replace(/^@[^/]+\//, ''))
     const manifest = readJson(path.join(bundleDir, 'manifest.json'))
     const bundlePkg = readJson(path.join(bundleDir, 'package.json'))
     check(manifest.id === bundle.id, `Packaged ${bundle.pkg} manifest id "${manifest.id}" != ${bundle.id}`)
@@ -181,6 +158,56 @@ for (const dir of resources) {
     }
   } catch { errors.push(`Cannot list ${archive}`) }
   check(renderer.includes('desktopPermissions.title'), 'Permission UI missing from renderer')
+
+  if (product.agentBackend) verifyBackend(dir, readJson)
+  console.log(`Checked packaged content: ${dir}`)
+}
+
+function verifyBackend(dir, readJson) {
+  const engine = readJson(path.join(dir, 'tangu-server', 'package.json'))
+  const imageWorker = path.join(dir, 'tangu-server', 'native', 'image-worker', 'target', 'release', process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker')
+  try {
+    const binary = fs.readFileSync(imageWorker)
+    check(binary.length > 100_000, 'Bundled Rust image worker is unexpectedly small')
+    if (process.platform === 'win32') {
+      check(binary.subarray(0, 2).toString('ascii') === 'MZ', 'Bundled Rust image worker is not a Windows executable')
+    } else if (process.platform === 'linux') {
+      check(binary.subarray(0, 4).toString('ascii') === '\x7fELF', 'Bundled Rust image worker is not an ELF executable')
+      check((fs.statSync(imageWorker).mode & 0o111) !== 0, 'Bundled Rust image worker is not executable')
+    } else {
+      check(['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface'].includes(binary.subarray(0, 4).toString('hex')), 'Bundled Rust image worker is not a Mach-O executable')
+      check((fs.statSync(imageWorker).mode & 0o111) !== 0, 'Bundled Rust image worker is not executable')
+    }
+  } catch { errors.push(`Missing bundled Rust image worker: ${imageWorker}`) }
+  try { smokeImageWorker(dir) } catch (error) { errors.push(`Rust image worker protocol smoke failed: ${error.message}`) }
+  const extensionDir = path.join(dir, 'tangu-server', 'browser-extension')
+  check(fs.existsSync(path.join(extensionDir, 'manifest.json')), 'Bundled Chrome extension manifest missing')
+  check(fs.existsSync(path.join(extensionDir, 'background.js')), 'Bundled Chrome extension background script missing')
+  // 扩展本体是 Forsion Clip(npm @forsion/clip):引擎只认 manifest.key 钉死的那个扩展 ID,丢了 key 就连不上
+  check(!!readJson(path.join(extensionDir, 'manifest.json')).key, 'Bundled Chrome extension has no fixed key (Tangu engine only accepts its pinned ID)')
+  check(engine.version === expectedEngineVersion, `Engine version ${engine.version} != ${expectedEngineVersion}`)
+  const host = readJson(path.join(dir, 'tangu-server', 'desktop-host.json'))
+  check(host.version === expectedVersion, `Engine host version ${host.version} != desktop ${expectedVersion}`)
+  // 引擎的 npm 热更新:桌面与终端都经安装包里的启动器拉起引擎,由它在自带的 dist 与下载的新版之间挑。启动器或它的判定
+  // 模块没进包 = 这条通道在这一版里静默不存在;验新版用的公钥编在 signingKey.js 里,必须是一把能解析的 ed25519 公钥。
+  // Tangu 界面半身(界面热更新 4b):打包版从这里求值,缺了它就只能落到编进宿主的那份(最后一道兜底),热更新的界面也不会被换上
+  const luoshu = path.join(dir, 'bundled-plugins', 'forsion-luoshu')
+  for (const file of ['manifest.json', 'main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/tangu-plugin.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) {
+    check(fs.existsSync(path.join(luoshu, file)), 'Luoshu bundle missing ' + file)
+  }
+  const ui = path.join(dir, 'tangu-server', 'ui', 'main.js')
+  check(fs.existsSync(ui) && /\/\/# sourceURL=forsion-core:\/\/tangu\/main\.js\s*$/.test(fs.readFileSync(ui, 'utf8')), 'Tangu UI bundle missing or truncated: tangu-server/ui/main.js')
+  const boot = path.join(dir, 'tangu-server', 'dist', 'boot')
+  for (const file of ['launch.js', 'overlay.js', 'signingKey.js']) {
+    check(fs.existsSync(path.join(boot, file)), `Engine launcher file missing: tangu-server/dist/boot/${file}`)
+  }
+  for (const file of ['standalone.js', 'LICENSES.txt']) {
+    check(fs.existsSync(path.join(dir, 'tangu-server', 'dist', 'bundle', file)), `Single-file engine missing: tangu-server/dist/bundle/${file}`)
+  }
+  try {
+    const pem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(fs.readFileSync(path.join(boot, 'signingKey.js'), 'utf8'))
+    check(!!pem && crypto.createPublicKey(pem[0]).asymmetricKeyType === 'ed25519', 'Engine update signing key is not an ed25519 public key')
+  } catch (e) { errors.push(`Engine update signing key unreadable: ${e.message}`) }
 
   const cu = path.join(dir, 'bundled-plugins', 'tangu-computer-use')
   check(fs.existsSync(path.join(cu, 'tangu-plugins', 'computer-use', 'dist', 'index.js')), 'CU engine bundle missing')
@@ -245,10 +272,9 @@ for (const dir of resources) {
       check((fs.statSync(file).mode & 0o111) !== 0, 'Linux native helper is not executable')
     } catch { errors.push(`Missing ${file}`) }
   }
-  console.log(`Checked packaged content: ${dir}`)
 }
 if (errors.length) {
   console.error(errors.map((e) => `✗ ${e}`).join('\n'))
   process.exit(1)
 }
-console.log(`Release content verified (${expectedVersion}, ${bundleExtend ? 'default' : 'NoExtend'}): permission UI/IPC, CU bundle, native helpers, engine version`)
+console.log(`Release content verified (${product.id}, ${expectedVersion}, ${bundleExtend ? 'default' : 'NoExtend'})`)

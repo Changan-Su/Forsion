@@ -5,12 +5,12 @@
  *   - 进程退出后保留记录与输出(可读尾巴),完成态记录 30 分钟后由 reaper 清理
  *   - dispose()(模块卸载/进程退出)SIGKILL 所有在跑子进程,防泄漏
  *   - writeStdin/waitForOutput:交互式驱动(write_process_input 工具用),给 stdin 喂输入 + yield 收集新输出
- *   - adoptForegroundProcess:前台 run_bash 跑着时用户插话 → 把**同一个**子进程(不重起,沙箱包装与进程树原样)移交进来,
+ *   - adoptForegroundProcess:前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 把**同一个**子进程(不重起,沙箱包装与进程树原样)移交进来,
  *     带 handoff 标记;结局由 services/steerHandoff.ts 交回会话(借鉴 dsh-superagent 方案第 5 条 A,11-20)
  */
 import type { ChildProcess } from 'node:child_process';
 import type { ToolContext } from './toolTypes.js';
-import { spawnHostShell, hostSandboxEnabled, hostSandboxScopeKey, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { spawnHostShell, isCutoverCommand, hostSandboxEnabled, hostSandboxScopeKey, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
 import { RemoteShellProtectionError } from '../sandbox/remoteShellSeatbelt.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { killProcessTree } from '../utils/boundedProcess.js';
@@ -48,12 +48,16 @@ export interface BackgroundProcess {
   killRequested?: boolean;
   /** 移交进来的前台命令才有(adoptForegroundProcess)。 */
   handoff?: ForegroundHandoff;
+  /** 起它时在线库正在切换、工作副本对它只读(isCutoverCommand)。read_process_output 据此解释写入被拒。 */
+  cutover?: boolean;
   /** 输出打码(移交进来的 run_bash 带着 run 的 secret_env 跑;run 收尾后秘密表已清,这里留着移交那一刻的快照)。读输出一律经 processOutput()。 */
   redact?: (text: string) => string;
 }
 
-/** 前台 run_bash 因用户插话移交进后台(方案 A:只在插话时才移交,平时和原来一样)。 */
+/** 前台 run_bash 移交进后台。 */
 export interface ForegroundHandoff {
+  /** steer = 用户插话;timeout = 到了 run_bash 的时限还在跑。 */
+  reason: 'steer' | 'timeout';
   /** 移交时那一轮。用户停掉这一轮(仍在跑时)→ 一并停它。 */
   runId: string;
   /** 那次 run_bash 调用。 */
@@ -63,6 +67,8 @@ export interface ForegroundHandoff {
   deadlineAt: number;
   /** 到点被停。 */
   timedOut?: boolean;
+  /** Stop also suppresses a result that closed before the run consumed it. */
+  runStopped?: boolean;
   /** 真正收尾(close,或 exit 后管道迟迟不关的兜底)。结局判定与交回都等它。 */
   closed?: boolean;
   /** 结局已经处理过(交进某一轮 / 起了一轮 / 不用交)。同步翻,防两处各交一次。 */
@@ -188,9 +194,8 @@ function append(p: BackgroundProcess, chunk: string): void {
 
 export function startBackgroundProcess(sessionId: string, command: string, cwd: string, ctx?: ToolContext): BackgroundProcess | string {
   if (ctx?.signal?.aborted) return 'Error: background process start aborted';
-  const running = [...procs.values()].filter((p) => p.sessionId === sessionId && p.status === 'running');
-  if (running.length >= MAX_PER_SESSION) {
-    return `Error: 本会话已有 ${running.length} 个后台进程在跑(上限 ${MAX_PER_SESSION});先 kill_process 清理。`;
+  if (!backgroundSlotFree(sessionId)) {
+    return `Error: 本会话已有 ${MAX_PER_SESSION} 个后台进程在跑(上限 ${MAX_PER_SESSION});先 kill_process 清理。`;
   }
   const id = `bg_${Date.now().toString(36)}_${++seq}`;
   let child: ChildProcess;
@@ -217,6 +222,11 @@ export function startBackgroundProcess(sessionId: string, command: string, cwd: 
   ensureReaper();
   emitChange();
   return p;
+}
+
+/** 本会话还能不能再收一个后台进程。到时限移交前先问(插话移交不受上限约束,见 adoptForegroundProcess)。 */
+export function backgroundSlotFree(sessionId: string): boolean {
+  return [...procs.values()].filter((p) => p.sessionId === sessionId && p.status === 'running').length < MAX_PER_SESSION;
 }
 
 function wire(p: BackgroundProcess, child: ChildProcess): void {
@@ -259,14 +269,14 @@ function closeHandoff(p: BackgroundProcess): void {
 }
 
 /**
- * 前台 run_bash 跑着时用户插话 → 把**正在跑的那个子进程**(不重起)登记进后台进程表。
+ * 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 把**正在跑的那个子进程**(不重起)登记进后台进程表。
  * 沙箱包装、进程组 / Windows 进程树都是原来那个;来源 / runId / 沙箱范围 / 远程写保护的标签与 run_background 同口径
- * (急停与 stdin 闸靠它们)。不受每会话 MAX_PER_SESSION 限制:它本来就在跑,拒收 = 继续挡着用户。
+ * (急停与 stdin 闸靠它们)。这里不查每会话 MAX_PER_SESSION:插话移交时拒收 = 继续挡着用户;到时限移交由调用方先问 backgroundSlotFree。
  * output:移交前已收到的输出(stdout 在前、stderr 在后,交错顺序已丢)。
  */
 export function adoptForegroundProcess(o: {
   sessionId: string; command: string; child: ChildProcess; ctx?: ToolContext; cwd: string;
-  output: string; startedAt: number; runId: string; toolCallId: string;
+  output: string; startedAt: number; runId: string; toolCallId: string; reason: ForegroundHandoff['reason'];
   redact?: (text: string) => string; remoteSeatbelt?: boolean;
 }): BackgroundProcess {
   const now = Date.now();
@@ -281,7 +291,8 @@ export function adoptForegroundProcess(o: {
     origin: processOriginOf(o.ctx),
     ...(o.remoteSeatbelt ? { remoteSeatbelt: true } : {}),
     ...(o.redact ? { redact: o.redact } : {}),
-    handoff: { runId: o.runId, toolCallId: o.toolCallId, movedAt: now, deadlineAt: now + handoffMaxMs() },
+    ...(isCutoverCommand(o.child) ? { cutover: true } : {}),
+    handoff: { reason: o.reason, runId: o.runId, toolCallId: o.toolCallId, movedAt: now, deadlineAt: now + handoffMaxMs() },
   };
   if (o.output) append(p, o.output);
   wire(p, o.child);
@@ -303,10 +314,7 @@ export function adoptForegroundProcess(o: {
       if (p.status === 'running') p.status = code === null ? 'killed' : 'exited';
       if (p.exitCode === null) p.exitCode = code;
       p.endedAt = p.endedAt ?? Date.now();
-      try {
-        killTree(child, 'SIGTERM');
-        if (process.platform !== 'win32') setTimeout(() => killTree(child), 3000).unref?.();
-      } catch { /* 组已空 */ }
+      if (!p.handoff?.runStopped) stopTree(child);
       emitChange();
       closeHandoff(p);
     }, EXIT_CLOSE_GRACE_MS);
@@ -318,6 +326,8 @@ export function adoptForegroundProcess(o: {
   const stopTimers = (): void => { clearTimeout(deadline); if (exitTimer) clearTimeout(exitTimer); };
   endListenersOnce(p, stopTimers);
   procs.set(id, p);
+  // The foreground listener is removed one microtask before adoption.
+  if (o.ctx?.signal?.aborted) cancelRunHandoffs(o.runId);
   ensureReaper();
   emitChange();
   return p;
@@ -341,19 +351,46 @@ export function getProcess(sessionId: string, id: string): BackgroundProcess | n
   return p && p.sessionId === sessionId ? p : null;
 }
 
-/** SIGTERM 整组 → 3s 后 SIGKILL(不等它退出;close 事件照常收尾)。 */
-function terminate(p: BackgroundProcess): void {
+const escalations = new WeakMap<ChildProcess, ReturnType<typeof setTimeout>>();
+
+function stopTree(child: ChildProcess, force = false): void {
+  if (force) {
+    clearTimeout(escalations.get(child));
+    escalations.delete(child);
+    return killTree(child);
+  }
+  killTree(child, 'SIGTERM');
+  if (process.platform !== 'win32' && !escalations.has(child)) {
+    const timer = setTimeout(() => {
+      escalations.delete(child);
+      killTree(child);
+    }, 3000);
+    timer.unref?.();
+    escalations.set(child, timer);
+  }
+}
+
+function terminate(p: BackgroundProcess, force = false): void {
   if (!p.child) return;
   p.killRequested = true;
   p.status = 'killed';
   p.endedAt = Date.now();
-  try {
-    killTree(p.child, 'SIGTERM');
-    const child = p.child;
-    if (process.platform !== 'win32') setTimeout(() => killTree(child), 3000).unref?.();
-  } catch {
-    /* 已退出 */
+  stopTree(p.child, force);
+}
+
+export function cancelRunHandoffs(runId: string): void {
+  let changed = false;
+  for (const p of procs.values()) {
+    const h = p.handoff;
+    if (!h || h.runId !== runId || h.runStopped) continue;
+    h.runStopped = h.delivered = true;
+    // A deadline may already have sent SIGTERM while the tree still owns pipes.
+    if (p.child && (!h.closed || escalations.has(p.child))) {
+      terminate(p, true);
+      changed = true;
+    }
   }
+  if (changed) emitChange();
 }
 
 export function killProcess(sessionId: string, id: string): string {

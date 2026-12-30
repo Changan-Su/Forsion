@@ -1,0 +1,25 @@
+/* 多维表改动卡(TableChangeCards.tsx):外框 = .sketch-card(同白板卡、日程卡),行由 TableRowsView 画。 */
+.tcc { padding: 8px 4px 8px; }
+.tcc-head { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px 0 8px; }
+/* 新建了一张表:没有外框,一行字挂在表格卡上方。 */
+.tcc-made > .tcc-head, .tcc-made > .tcc-note { padding-inline: 2px; }
+.tcc-ic { flex: none; color: var(--text-muted); }
+.tcc-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text);
+}
+/* 窄栏里折行:列数、视图数、改了几处不能被截掉。 */
+.tcc-made > .tcc-head > .tcc-title, .tcc[data-setup] > .tcc-head > .tcc-title { white-space: normal; overflow-wrap: anywhere; }
+.tcc-state { flex: none; padding: 0 2px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.tcc-btn {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted);
+  font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
+  transition: background var(--duration-fast, .15s), color var(--duration-fast, .15s);
+}
+.tcc-btn:hover, .tcc-btn:focus-visible { outline: none; background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
+.tcc-btn:disabled { cursor: default; opacity: 0.6; }
+.tcc-note { padding: 2px 8px 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
+.tcc-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding-right: 0; }
+.tcc-line .tcc-btn { margin-inline-start: auto; }
+.tcc .trv-foot { padding-right: 0; }

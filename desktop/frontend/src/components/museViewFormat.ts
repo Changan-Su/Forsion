@@ -2,6 +2,7 @@
  *  从前追踪日程一律带年份(`fmtCalDateYL`),为的是跨年的同月同日分得开;「不是今年才带」同样分得开,第一眼又不被年份占掉。 */
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { formatDate, formatDayTime, formatTime } from '../format/time'
+import { roundQuotaText, type RoundQuota } from './museQuotaPause'
 
 /** 单独成列的时间句首大写(英文 `today 20:00` → `Today 20:00`);中文原样。句中引用别用它。 */
 export const colTime = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
@@ -46,6 +47,7 @@ export function roundTrigger(trigger: string | null, t: Tr, ruleName: (id: strin
   if (!trigger) return ''
   if (trigger === 'manual') return t('musePanel.by.manual')
   if (trigger === 'heartbeat') return t('musePanel.by.heartbeat')
+  if (trigger === 'catchup') return t('quotaPause.round.catchup')
   if (trigger.startsWith('rule:')) {
     const name = ruleName(trigger.slice(5).split('+')[0])
     return name ? t('musePanel.by.rule', { name }) : t('musePanel.by.ruleAny')
@@ -54,8 +56,11 @@ export function roundTrigger(trigger: string | null, t: Tr, ruleName: (id: strin
   return ''
 }
 
-/** 第二行:这一轮做了什么(写了几个文件、提了几条待办,引擎从检查点和待办表数出来,不让模型另写摘要)/ 为什么没做完。 */
-export function roundOutcome(r: { status: string; files: number; todos: number; error: string | null }, t: Tr): string {
+/** 第二行:这一轮做了什么(写了几个文件、提了几条待办,引擎从检查点和待办表数出来,不让模型另写摘要)/ 为什么没做完。
+ *  额度停摆的那几轮写停到几点、补了什么(一类一行)。 */
+export function roundOutcome(r: { status: string; files: number; todos: number; error: string | null } & RoundQuota, t: Tr): string {
+  const quota = roundQuotaText(r, t)
+  if (quota) return quota
   if (r.status === 'failed') return t('musePanel.roundFailed', { e: (r.error || '').slice(0, 120) || '—' })
   if (r.status === 'aborted') return t('musePanel.roundAborted')
   const parts = [

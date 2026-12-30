@@ -29,7 +29,7 @@ export interface AccountQuotaView {
   modelMultiplierCap?: number
   /** 限时开放中、开放给的档位含这个账号的模型(2026-11-15 起;旧服务端没有 = 没有开放)。 */
   modelTrials?: ModelTrialView[]
-  /** 后台额度(Muse / 自动化;2026-09-24 起服务端才下发,旧服务端无此字段)。 */
+  /** 后台额度(Super Agent / 自动化用云端默认后台模型时;2026-09-24 起服务端才下发,旧服务端无此字段)。 */
   background?: BackgroundQuotaView
 }
 
@@ -47,7 +47,7 @@ export interface BackgroundQuotaView {
   weeklyUsed?: number
   weeklyRemaining?: number
   weeklyPercent?: number
-  /** 用尽后改用主额度继续(缺省 false = Muse / 自动化暂停) */
+  /** 用尽后改用主额度继续(缺省 false = 用这个模型的 Super Agent / 自动化暂停) */
   autoMain?: boolean
   modelId?: string | null
 }
@@ -187,26 +187,6 @@ export function quotaAdvisoryFor(quota: AccountQuotaView | null | undefined): Qu
     exhausted: threshold === 0,
     critical: threshold === 0 || threshold === 5,
   }
-}
-
-/**
- * 后台额度提醒:桶生效(有计入模型)且本期真的用过才提醒 —— 从没让 Muse 跑过云端默认模型的人,
- * 不该被一条「后台额度已用尽」吓到(份额被 admin 调成 0 时上限就是 0)。
- */
-export function backgroundAdvisoryFor(quota: AccountQuotaView | null | undefined): QuotaAdvisory | null {
-  const bg = quota?.background
-  if (!bg?.modelId) return null
-  if (!(Number(bg.dailyUsed) > 0 || Number(bg.weeklyUsed) > 0)) return null
-  return quotaAdvisoryFor(bg)
-}
-
-/** 聊天框只有一个提醒位:剩余比例更低的那条赢,打平时主额度优先(那是用户自己的对话)。 */
-export function pickQuotaAdvisory(
-  main: QuotaAdvisory | null,
-  background: QuotaAdvisory | null,
-): { advisory: QuotaAdvisory; bucket: 'main' | 'background' } | null {
-  if (main && (!background || main.remainingPercent <= background.remainingPercent)) return { advisory: main, bucket: 'main' }
-  return background ? { advisory: background, bucket: 'background' } : null
 }
 
 // ── 「用积分继续」开关的读写代数(2026-11-13)──────────────────────────────────────────────

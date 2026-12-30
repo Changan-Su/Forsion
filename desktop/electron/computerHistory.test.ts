@@ -1815,13 +1815,14 @@ describe('ComputerHistoryStore × 加密', () => {
     const { store } = encStore()
     mkdirSync(store.eventsDir, { recursive: true })
     const t = at(2026, 9, 26, 10)
-    store.appendSync([{ t, kind: 'text', app: { name: 'A' }, text: 'bye' }])
+    store.appendSync([{ t, kind: 'text', app: { name: 'A' }, text: 'goodbye-plain-text' }])
     expect(readdirSync(store.eventsDir)).toEqual([])
     await store.loadKey(false)
-    store.appendSync([{ t, kind: 'text', app: { name: 'A' }, text: 'bye' }])
+    store.appendSync([{ t, kind: 'text', app: { name: 'A' }, text: 'goodbye-plain-text' }])
     const raw = readFileSync(path.join(store.eventsDir, '2026-09-26.jsonl'), 'utf8')
-    expect(raw.includes('bye')).toBe(false)
-    expect(lines(path.join(store.eventsDir, '2026-09-26.jsonl')).map((e) => e.text)).toEqual(['bye'])
+    // 找的词要长:密文是随机的 base64,三个字母会碰巧出现
+    expect(raw.includes('goodbye-plain-text')).toBe(false)
+    expect(lines(path.join(store.eventsDir, '2026-09-26.jsonl')).map((e) => e.text)).toEqual(['goodbye-plain-text'])
   })
 
   it('迁移:明文行改写成密文(事件不变、0600、不留 tmp);别的钥匙加的行原样留;再跑一次不动文件', async () => {

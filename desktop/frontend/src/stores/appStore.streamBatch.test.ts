@@ -1,12 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRunEvent } from '../types'
-const service = vi.hoisted(() => ({ subscribe: vi.fn(), stop: vi.fn(), active: vi.fn(), messages: vi.fn(), history: vi.fn() }))
+import { setCallPresence } from '../services/realtimeCall'
+import { speakMessage } from '../services/ttsService'
+vi.mock('../services/ttsService', async (original) => ({
+  ...await original<typeof import('../services/ttsService')>(), speakMessage: vi.fn(),
+}))
+const service = vi.hoisted(() => ({
+  subscribe: vi.fn(), stop: vi.fn(), active: vi.fn(), messages: vi.fn(), history: vi.fn(), page: vi.fn(),
+}))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
   subscribeRunEvents: service.subscribe, abortRunAndWait: service.stop, listActiveRuns: service.active,
 }))
 vi.mock('../services/backendService', async (original) => ({
-  ...await original<typeof import('../services/backendService')>(), listMessages: service.messages, listAllMessages: service.history,
+  ...await original<typeof import('../services/backendService')>(),
+  listMessages: service.messages, listAllMessages: service.history, listHistory: service.page,
 }))
 import { useApp } from './appStore'
 import { abortAllTanguRuns } from '../tangu/store/tanguSlice'
@@ -39,6 +47,24 @@ afterEach(async () => { abortAllTanguRuns(); await Promise.resolve(); useApp.set
 const message = () => useApp.getState().messagesBySession['batch-session'][0]
 
 describe('run subscription batching × real store lifecycle', () => {
+  it.each([
+    ['batch-session', 'chat', 0],
+    ['another-session', 'chat', 1],
+    ['batch-session', 'realtime', 1],
+    [null, 'realtime', 1],
+  ] as const)('avoids duplicate auto-read only for the same chat call (%s, %s)', async (session, mode, count) => {
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key), setItem: storage.set.bind(storage), removeItem: storage.delete.bind(storage),
+    })
+    Object.assign(window, { tangu: { getConfig: async () => ({ ttsModelId: 'voice', ttsAutoSpeak: true }) } })
+    vi.mocked(speakMessage).mockResolvedValue(undefined)
+    setCallPresence(session, mode)
+    emit('done', { content: 'Answer.' })
+    await Promise.resolve()
+    expect(speakMessage).toHaveBeenCalledTimes(count)
+  })
+
   it('settles the exact last delta before done, without leaving timers or corrupting another session', async () => {
     emit('token', { delta: 'A' }); emit('token', { delta: 'B' }); emit('token', { delta: 'C' })
     expect(message().content).toBe('A')
@@ -157,6 +183,92 @@ describe('sequence gap recovery', () => {
     expect(restored).toHaveLength(501)
     expect(restored.at(-1)).toMatchObject({ id: 'row-499', content: '499', status: 'done' })
   })
+  it('discards an unscoped watchdog read that races the second gap', async () => {
+    let stale!: (records: unknown[]) => void, scoped!: (records: unknown[]) => void
+    service.messages.mockImplementationOnce(() => new Promise(resolve => { stale = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { scoped = resolve }))
+    await vi.advanceTimersByTimeAsync(30000)
+    service.subscribe.mock.calls[0][5]()
+    const recovery = recover()
+    await vi.advanceTimersByTimeAsync(1)
+    const later = { id: 'later', role: 'model', content: 'next run' }
+    stale([persisted, later])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(message().status).toBe('streaming')
+    scoped([{ ...persisted, recovery_run_id: 'batch-run' }, { ...later, recovery_run_id: null }])
+    await recovery
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([['a', 'done']])
+  })
+  it('does not mark an earlier reply stopped if the next segment was never written', async () => {
+    service.active.mockResolvedValue([{ id: 'batch-run', status: 'aborted', assistant_message_id: 'a' }])
+    service.messages.mockResolvedValue([{ ...persisted, recovery_run_id: 'batch-run' },
+      { id: 'u', role: 'user', content: 'last steer', recovery_run_id: 'batch-run' },
+    ])
+    await recover()
+    const state = useApp.getState()
+    expect(state.messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([['a', 'done'], ['u', 'done']])
+    expect(state.runningBySession['batch-session']).toBeUndefined()
+  })
+  it('keeps a confirmed steer when a quota failure saved only that message without a boundary', async () => {
+    const sid = 'batch-session'
+    useApp.setState({ steerPendingBySession: { [sid]: [{ id: 'u', text: 'delivered' }] } })
+    service.active.mockResolvedValue([{ id: 'batch-run', status: 'failed', assistant_message_id: 'a' }])
+    service.page.mockResolvedValue({
+      messages: [{ id: 'u', role: 'user', content: 'delivered', recovery_run_id: null }],
+      failedRuns: [{ assistant_message_id: 'a', error: 'token_quota_exceeded' }],
+    })
+    await recover()
+    const state = useApp.getState()
+    expect(service.page).toHaveBeenCalledWith(expect.anything(), sid, 500, undefined, { recoveryRun: 'batch-run' })
+    expect(state.messagesBySession[sid].map(m => [m.id, m.status])).toEqual([['u', 'done'], ['a', 'error']])
+    expect(state.messagesBySession[sid][1].error).toBe('token_quota_exceeded')
+    expect(state.steerRestoreBySession[sid]).toBeUndefined()
+    expect(state.runningBySession[sid]).toBeUndefined()
+  })
+  it('recovers the first team speaker and summary even if the opening placeholder never changed ID locally', async () => {
+    service.messages.mockResolvedValue([
+      { id: 'member', role: 'model', content: 'speaker', recovery_run_id: 'batch-run' },
+      { id: 'summary', role: 'model', content: 'conclusion', recovery_run_id: 'batch-run' },
+    ])
+    await recover()
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([
+      ['member', 'done'], ['summary', 'done'],
+    ])
+  })
+  it('ignores older terminal runs without a saved anchor on legacy engines', async () => {
+    service.active.mockResolvedValue([
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+      { id: 'older', status: 'done', assistant_message_id: 'never-written' },
+    ])
+    service.messages.mockResolvedValue([persisted, { id: 'u', role: 'user', content: 'remote steer' },
+      { id: 'last', role: 'model', content: 'partial' }])
+    await recover()
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([
+      ['a', 'done'], ['u', 'done'], ['last', 'stopped'],
+    ])
+  })
+  it('uses persisted membership even when another run started after the status poll', async () => {
+    const sid = 'batch-session'
+    service.active.mockResolvedValue([{ id: 'batch-run', status: 'aborted', assistant_message_id: 'a' }])
+    service.messages.mockResolvedValue([{ ...persisted, recovery_run_id: 'batch-run' },
+      { id: 'from-other-device', role: 'user', content: 'our steer', recovery_run_id: 'batch-run' },
+      { id: 'ours', role: 'model', content: 'our answer', recovery_run_id: 'batch-run' },
+      { id: 'new', role: 'user', content: 'next question', recovery_run_id: null },
+      { id: 'later', role: 'model', content: 'still running', recovery_run_id: null },
+    ])
+    await recover()
+    expect(service.messages).toHaveBeenCalledWith(expect.anything(), sid, 500, undefined, 'batch-run')
+    expect(useApp.getState().messagesBySession[sid].map(m => [m.id, m.status])).toEqual([
+      ['a', 'done'], ['from-other-device', 'done'], ['ours', 'stopped'],
+    ])
+  })
+  it('does not claim an unrelated assistant row even when there is no intervening user row', async () => {
+    service.messages.mockResolvedValue([{ ...persisted, recovery_run_id: 'batch-run' },
+      { id: 'later', role: 'model', content: 'unrelated', recovery_run_id: null },
+    ])
+    await recover()
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => m.id)).toEqual(['a'])
+  })
   it('does not attribute a later run to the interrupted subscription', async () => {
     service.active.mockResolvedValue([
       { id: 'new-run', status: 'running', assistant_message_id: 'later' },
@@ -168,6 +280,81 @@ describe('sequence gap recovery', () => {
     ])
     await recover()
     expect(useApp.getState().messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([['a', 'stopped']])
+  })
+  it.each(['later', 'not-persisted', null])('keeps a delivered steer before a different run with placeholder %s', async assistantId => {
+    const sid = 'batch-session'
+    useApp.setState({ steerPendingBySession: { [sid]: [
+      { id: 'inserted', text: 'follow-up' }, { id: 'waiting', text: 'still waiting' },
+    ] } })
+    service.active.mockResolvedValue([
+      { id: 'other-run', status: 'running', assistant_message_id: assistantId },
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+    ])
+    service.messages.mockResolvedValue([persisted,
+      { id: 'inserted', role: 'user', content: 'follow-up' },
+      { id: 'other-question', role: 'user', content: 'follow-up' },
+      { id: 'later', role: 'model', content: 'still in progress' },
+    ])
+    await recover()
+    const state = useApp.getState()
+    expect(state.messagesBySession[sid].map(m => [m.id, m.status])).toEqual([['a', 'done'], ['inserted', 'done']])
+    expect(state.steerRestoreBySession[sid]).toBe('still waiting')
+    expect(state.runningBySession[sid]).toBeUndefined()
+  })
+  it('keeps an answer to our confirmed steer when the following run has no saved placeholder', async () => {
+    const sid = 'batch-session'
+    useApp.setState({ steerPendingBySession: { [sid]: [{ id: 'inserted', text: 'follow-up' }] } })
+    service.active.mockResolvedValue([
+      { id: 'other-run', status: 'running', assistant_message_id: 'not-persisted' },
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+    ])
+    service.messages.mockResolvedValue([persisted,
+      { id: 'inserted', role: 'user', content: 'follow-up' },
+      { id: 'a2', role: 'model', content: 'last segment' },
+      { id: 'other-question', role: 'user', content: 'new question' },
+      { id: 'after-boundary', role: 'model', content: 'not ours' },
+    ])
+    await recover()
+    const state = useApp.getState()
+    expect(state.messagesBySession[sid].map(m => [m.id, m.status])).toEqual([
+      ['a', 'done'], ['inserted', 'done'], ['a2', 'stopped'],
+    ])
+    expect(state.steerRestoreBySession[sid]).toBeUndefined()
+  })
+  it('retains a delivered steer when neither the first reply nor a reply to the steer was saved before abort', async () => {
+    const sid = 'batch-session'
+    useApp.setState({ steerPendingBySession: { [sid]: [{ id: 'inserted', text: 'delivered' }] } })
+    service.active.mockResolvedValue([
+      { id: 'other-run', status: 'done', assistant_message_id: 'unwritten' },
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+    ])
+    service.messages.mockResolvedValue([
+      { id: 'inserted', role: 'user', content: 'delivered' },
+      { id: 'other-question', role: 'user', content: 'another turn' },
+      { id: 'later', role: 'model', content: 'a different answer' },
+    ])
+    await recover()
+    const state = useApp.getState()
+    expect(state.messagesBySession[sid].map(m => [m.id, m.status])).toEqual([['inserted', 'done'], ['a', 'stopped']])
+    expect(state.steerRestoreBySession[sid]).toBeUndefined()
+    expect(state.runningBySession[sid]).toBeUndefined()
+  })
+  it('does not use a local-only draft to claim another question', async () => {
+    const sid = 'batch-session'
+    const draft = { id: 'draft', text: 'leave here', localOnly: true }
+    // Keep the queue paused so finishing this run cannot dispatch the draft.
+    useApp.setState({ steerPendingBySession: { [sid]: [draft] }, runControlBySession: { [sid]: { paused: true } } })
+    service.active.mockResolvedValue([
+      { id: 'other-run', status: 'queued', assistant_message_id: null },
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+    ])
+    service.messages.mockResolvedValue([persisted,
+      { id: draft.id, role: 'user', content: draft.text },
+      { id: 'later', role: 'model', content: 'not ours' },
+    ])
+    await recover()
+    expect(useApp.getState().messagesBySession[sid].map(m => m.id)).toEqual(['a'])
+    expect(useApp.getState().steerPendingBySession[sid]).toEqual([draft])
   })
   it('restores delivered files, plans and sketches while retaining runtime fields', async () => {
     useApp.getState().patchMessage('batch-session', 'a', m => ({ ...m, reasoningMs: 123, agentId: 'writer' }))
@@ -256,5 +443,24 @@ describe('sequence gap recovery', () => {
     expect(message().content).toBe('')
     expect(message().toolEvents).toBeUndefined()
     expect(useApp.getState().runningBySession['batch-session']).toBe('another')
+  })
+})
+
+describe('unconfirmed Stop', () => {
+  it.each(['watchdog', 'gap', 'transport'])('allows %s recovery after cancellation fails', async path => {
+    service.stop.mockRejectedValueOnce(new Error('timeout'))
+    expect(await useApp.getState().stop('batch-session')).toBe(false)
+    expect(message().status).toBe('streaming')
+    if (path === 'gap') {
+      service.messages.mockResolvedValue([{ id: 'a', role: 'model', content: 'AB' }])
+      await service.subscribe.mock.calls[0][4]()
+    }
+    if (path === 'watchdog') await vi.advanceTimersByTimeAsync(30000)
+    if (path === 'transport') {
+      reject(new Error('lost stream'))
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    expect(message().status).toBe(path === 'transport' ? 'error' : 'done')
+    expect(useApp.getState().runningBySession['batch-session']).toBeUndefined()
   })
 })

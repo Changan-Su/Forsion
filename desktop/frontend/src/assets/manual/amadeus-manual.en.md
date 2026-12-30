@@ -83,6 +83,7 @@ A vault can hold these kinds of things, and each one is a real file on disk:
 | Note | `.md` |
 | Base (database) | `.db` |
 | Drawing board | `.excalidraw.md` |
+| Notebook | `.notebook.md`, with its pages beside it in `notebook-name.notebook.fd/` |
 | Dashboard | `.dashboard.md` |
 | Sub-note | a `NoteName.fd/` folder next to the note |
 
@@ -356,6 +357,7 @@ With several rows selected, the right-click menu offers exactly two batch action
 | A folder | Right-click blank space → "New folder"; right-click a folder → "New subfolder" | Default name "New folder" |
 | A database | Right-click blank space or a folder → "New base" | `Untitled database.db` |
 | A drawing board | Sidebar "New whiteboard", right-click, command palette | `Untitled whiteboard.excalidraw.md` |
+| A notebook | Right-click "New notebook", command palette | `Untitled notebook.notebook.md` plus the matching `.fd/` |
 | A dashboard | Right-click → "New dashboard", command palette | `Untitled dashboard.dashboard.md` |
 
 - The sidebar's top strip has exactly two buttons: "New note" and "New whiteboard". Folders, bases and dashboards can only be created from a context menu (or the command palette).
@@ -432,6 +434,7 @@ There is no hidden database in the vault. Everything is a file, told apart by it
 |---|---|
 | `.md` | A note |
 | `.excalidraw.md` (and `.excalidraw`) | A drawing board |
+| `.notebook.md` | A handwriting notebook |
 | `.dashboard.md` | A dashboard |
 | `.db` | A database / note view |
 | `Note.fd/` | That note's sub-note folder (hidden in the tree; its contents hang off the note's row) |
@@ -1639,7 +1642,7 @@ The first column is the title column: it cannot be deleted, retyped, hidden or m
 | 「修改时间」 | Re-stamped whenever the row's content actually changes |
 | 「人员」 | A person's name |
 
-Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". An option's colour is derived from its name, so the same name is always the same colour.
+Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". Colours follow the order of the options. To choose one yourself, click the palette icon at the right of an option: red, orange, yellow, green, teal, blue, purple, pink, gray or brown. "Automatic" goes back to the order-based colour.
 
 Attachments: an empty cell shows a paperclip button labelled "Attachment" ("Upload attachments (multiple allowed)"), a filled cell shows a ＋ ("Add another attachment"). Images render as thumbnails, everything else as a filename button that opens in the system app. Each attachment's ✕ is "Remove this attachment (the file stays)" — it drops the reference only, the file stays on disk.
 
@@ -1662,15 +1665,25 @@ A lookup pulls values along a relation:
 
 - "Forward" follows a relation column on this table and reads one column of the linked row.
 - "Reverse" scans the target table for rows pointing back at this row, then aggregates them.
-- There are exactly five aggregates: "First" (the default), "Count", "Sum", "Average", "Join".
+- The aggregate is "First" by default. Click the row under "Aggregate" to change it; the menu lists the ones that suit the target column:
+  - Any column: "Join", "Join unique values", "Count" (cells that are not empty), "Count unique values", "Count empty", "Percent empty", "Percent not empty". On a multi-select column, unique values are counted per tag.
+  - Number columns: "Sum", "Average", "Median", "Min", "Max".
+  - Date columns: "Earliest date", "Latest date". Both ends of a date range take part.
+  - Checkbox columns: "Count checked", "Count unchecked", "Percent checked", "Percent unchecked".
+- Percentages are taken over all linked rows. With no linked rows the cell stays empty.
 - Lookups do not chain — a lookup that targets another lookup column comes out empty. A reverse lookup scans the whole target table per row, so it slows down on big tables.
 - Switch "Purpose" to projection and the column becomes an editable two-way link: it shows the target rows pointing back at this one, the real value still lives only on the target side, and editing here edits that file. This needs the target table to already have a relation column pointing back; otherwise the menu reads "The target table has no Relation column yet (or it is still loading)", and an unfinished setup shows "Needs setup" in the cell.
 
 A formula is a read-only computed column — evaluated, never stored, never written to disk:
 
 - Write the expression in the column menu's "Formula (reference a column as {column name})" section; `Enter` commits, `Shift + Enter` adds a line.
-- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`.
-- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight.
+- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`, plus `ifs now dateAdd dateSubtract dateBetween year month date day hour minute`.
+- `ifs(condition1, value1, condition2, value2, …, default)` returns the value for the first condition that holds.
+- Shift a date: `dateAdd({start}, 7, "days")`, `dateSubtract({due}, 1, "months")`. Units: `years quarters months weeks days hours minutes`. Adding months from the end of a month lands on that month's last day, so January 31 plus one month is February 28 or 29.
+- Time between dates: `dateBetween({due}, now(), "days")` is due minus now, in whole units; it is negative when due is earlier.
+- `year month date day hour minute` read one part of a date; `day` is the weekday, Monday 1 to Sunday 7.
+- These date functions use the start of a date range, and return nothing when the date is empty.
+- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight, `now()` updates every minute.
 
 ```
 if({is done}, "✓", {unit price} * {item count})
@@ -2500,13 +2513,14 @@ The ☰ menu at the top left of a board holds Excalidraw's own items — export,
 |---|---|---|
 | Paper | "Infinite" or A4 / A5 / B4 / B5, then "Portrait" or "Landscape" | This board |
 | Page layout | "Top to bottom" (default) or "Left to right" | This board |
+| Paper style | "Lined", "Grid", "Dotted", "Cornell" or "Blank" in one click; to set the spacing yourself, use "Grid" below | This board |
 | Grid | Spacing for "Horizontal" and "Vertical" lines, plus an "Opacity" slider | This board |
 | Properties panel | "Standard" or "Compact" | All boards |
 | Toolbar | "Reset to default order" | All boards |
 
-Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space.
+Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space. Zooming out stops at one whole page; with two fingers you can pinch further and the page comes back when you let go.
 
-Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
+Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in; one click adds one page and the view moves to it. On touch screens you can also keep pulling past the last page and let go. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
 
 Grid: tick "Horizontal" or "Vertical" and set the spacing (20 px by default), then use "Opacity" for how strong the lines look. The slider is greyed out when both sets of lines are off. Lines that would sit too close together at the current zoom are not drawn at all.
 
@@ -2517,6 +2531,24 @@ The "Toolbar" section is hidden while the order is still the factory one — the
 > [!note] "Properties panel" ships set to "Compact", a narrow strip on the left that folds its groups into popovers. Switch to "Standard" for the full properties island.
 
 > [!note] Paper only holds panning. A stroke started on the page can still be dragged past the page edge.
+
+### Handwriting notebooks
+
+A notebook is a stack of pages you turn one at a time, made for writing with a pen. Right-click an empty spot or a folder and choose "New notebook", or search for it in the command palette. Give it a name, pick a paper ("Lined", "Grid", "Dotted", "Cornell" or "Blank") and a size (A4, A5, B5 or "This screen"), then click "Create".
+
+- Turning pages: swipe sideways, press `←` `→` or `PageUp` `PageDown`, scroll to the end of the page, pause and scroll on, or click the arrows beside the page number. Two fingers and writing never turn a page.
+- Adding pages: on the last page click "Add page", or pull it sideways and let go. An empty last page cannot be pulled into another, and the wheel never adds one.
+- Seeing every page: click the page number. It fills the screen on phones and tablets; on a computer it is the "Pages" tab in the right sidebar. Drag to reorder, duplicate, change the paper or delete there; after deleting, click "Undo" in the notice.
+
+To write a small part of the page enlarged, click "Zoom writing" in the toolbar. A large pad opens at the bottom. Pause on the right and it moves on, "New line" goes one line down, and a full page continues on the next. On a computer the button appears once you have used a pen.
+
+To save a PDF, click "Export as PDF" at the top of "Pages"; on a phone it is also in the "⋯" menu. Each page of the notebook becomes one page of the PDF. Ink, shapes and paper lines stay sharp when you zoom in; text and pictures are bitmaps. You can leave out the paper lines. To export only some pages, tick them with "Select" in "Pages" first, or right-click one page and choose "Export this page as PDF". On a phone the limit is 50 MB at a time.
+
+A whiteboard with paper can become a notebook: choose "Turn into a notebook" in the whiteboard's "⋯" menu. It is cut page by page into a new notebook of the same name beside it, with a number added if the name is taken, and the notebook opens. The whiteboard stays. A canvas without paper cannot be turned into one.
+
+The pen, colour and width are shared by the whole notebook. In the file list a notebook is one row with its page count; renaming, moving and deleting take every page along.
+
+> [!note] Each page is a board file inside `notebook-name.notebook.fd/`, and `.notebook.md` keeps their order. Pages that are in the folder but not in that list appear under "Not in the notebook yet" at the end of "Pages", where you can put them back.
 
 ### Putting a board inside a note
 
@@ -2723,7 +2755,7 @@ In a local session the assistant knows where your vault is, and is told plainly 
 | Boundary | Detail |
 |---|---|
 | What crosses | Read and write over the whole local vault, creating and editing calendar events, your own past sessions |
-| How to turn it on | Automatic in local sessions, as long as the vault directory really exists; a chat started from Home carries the vault too |
+| How to turn it on | Automatic in local sessions, as long as the vault directory really exists |
 | What does not cross | Cloud sessions never touch the local vault; Muse and Historian write nothing into it |
 
 ### Calendar: what actually feeds the grid
@@ -2754,26 +2786,21 @@ Write-back is real: dragging or resizing a note-sourced event rewrites the `@` s
 | How to turn it on | Databases must be added as members and mapped by hand; notes only need the `@` |
 | What does not cross | The synthetic "Notes" calendar cannot be recoloured, hidden or made default; note-sourced events cannot be deleted or duplicated; the dashboard's calendar and to-do cards omit note-sourced items |
 
-### Home: exactly one connection
+### Home: a dashboard
 
-Home is a built-in plugin, registered as the first ribbon slot. Turn it on or off in Settings → "Plugins" → "Built-in plugins" → the "Home" card. It gives you a wallpaper, a clock and greeting, a full Tangu composer, and a shelf of Spaces along the bottom.
+Home is a built-in plugin, registered as the first ribbon slot. Turn it on or off in Settings → "Plugins" → "Built-in plugins" → the "Home" card. It opens "Daily planner", a dashboard with your recent work, the week's events, today's to-dos and a list of your Spaces.
 
-> [!warning]
-> Home shows nothing from your vault — no recent notes, no to-dos, no calendar widget.
-
-- **The composer is the only connection**: it is the real Tangu composer (model, mode, attachments, references, voice, skills, slash commands). Sending switches to the Tangu Space and starts a new conversation; if that session runs on this machine, your vault root is added to the folders the assistant may reach. So asking "look at the weekly report in my vault" straight from Home does work.
-- **It always starts a new session**: it never continues the chat you were last in. The composer is disabled while the backend connection is down.
-- **The shelf is a projection of the ribbon's upper zone**: one order and one set of folders — reorder on the shelf and the ribbon follows, and the other way round. Only the first six tiles show; the rest live behind "All Spaces". Home itself never appears as a tile.
-- **Pinned zone**: dragging a Space onto "Pinned Spaces" adds a Home-only copy that leaves the ribbon order alone; drag it back out to remove it.
-- **Folders**: "New folder" creates one, then drop Spaces onto it. Right-click a folder for "Rename" and "Dissolve folder"; right-click an item inside one for "Move out". Right-click blank background to open or close the "Space organizer".
+- **Cards**: "Edit layout" at the top right lets you move, resize, add and remove cards. Recent notes, to-dos and events come from the current vault.
+- **Other homes** (desktop): the left panel lists your homes. You can add one from a template, use a dashboard from your vault, and star the one to open by default. On the web and on phones, pick a vault dashboard from the menu at the top.
+- **Spaces** (desktop): the section below the cards uses the same order and folders as the ribbon's upper zone — change one and the other follows. "Organize", or ⇧⌘O (Ctrl+Shift+O on Windows) in any Space, opens the "Space organizer": "New folder" creates a folder, then drop Spaces onto it. Right-click a folder for "Rename" and "Dissolve folder"; right-click an item inside one for "Move out".
 - **Home slot**: the centred ribbon cell holds Home by default. Right-click that cell → "Space in the home slot" to swap in any Space; Settings → "Spaces" → "Ribbon home slot" is the same switch.
 - **Startup location**: Settings → "Spaces" → "Startup location" → "Open the app in", three choices — the Space in the home slot (default), the last Space on exit (with its tabs), or a fixed Space. Only the second one restores the tabs you had open.
 
 | Boundary | Detail |
 |---|---|
-| What crosses | Your vault root is attached to the conversation started from Home |
-| How to turn it on | With the Home plugin on and a Tangu Space registered, the composer is simply there |
-| What does not cross | Notes, to-dos and events never reach Home; pinned copies never reach the ribbon |
+| What crosses | Recent notes, to-dos and events from the current vault show on Home |
+| Where a home is kept | Desktop homes are files on this computer; a vault dashboard stays in the vault |
+| What does not cross | On the web and phones, Daily planner is kept on that device; changes to its cards do not reach the computer |
 
 ### Inbox: notes render here, messages never land in the vault
 
@@ -2909,7 +2936,7 @@ The "Built-in plugins" section at the top of the plugin page holds six items tha
 |---|---|---|
 | Browser | Open web pages and local HTML inside the app; the command "Open browser" | The browser view and that command |
 | Terminal | A real terminal inside the app (login shell; vim/top/ssh work); the command "Open terminal" | The terminal view and that command |
-| Home | Home Space: wallpaper, a clock, the full Tangu composer, and an organized shelf for your Spaces | The whole Home Space, taken off the ribbon |
+| Home | Home Space: Daily planner, your other homes, and an organized list of your Spaces | The whole Home Space, taken off the ribbon |
 | Calendar | Calendar Space: aggregates date and to-do properties across your vault, with .ics subscriptions | The whole Calendar Space, along with the to-do list and calendar config |
 | Callouts | Three entries in the "Callouts" group of the `/` menu: "Note callout", "Info callout", "Warning callout", in Obsidian syntax | Those three `/` entries |
 | Word count | The command "Count words", which reports the page's characters and words | That command; the live word count in the status bar is unaffected |

@@ -1,7 +1,7 @@
 ---
 name: Amadeus 笔记格式
 description: 新建、修改、排版或修复 Amadeus Markdown 笔记，处理分栏、画布、frontmatter 及 conflict / recovered 冲突副本前必读。保护原布局和插件属性。
-version: 1.3.0
+version: 1.5.0
 author: Forsion
 category: Forsion
 ---
@@ -13,7 +13,7 @@ category: Forsion
 ## 先辨认文件
 
 - 本机用真实路径和 read_file、edit_file、multi_edit。只有云端线性读写工具时，不能用它们覆盖结构化笔记。可用完整工作副本时保留原始文件。不可绕过工具拒写。
-- 不手写 .mindmap.md、.excalidraw.md、.db。同步冲突先走下文冲突流程。
+- 不手写 .mindmap.md、.excalidraw.md、.db。新建多维表或问卷用 amadeus_create_table，改已有表的列、选项、视图和问卷题目用 amadeus_change_table，加行、改行、删行用 amadeus_add_rows、amadeus_edit_rows、amadeus_delete_rows（先用 load_tools 载入）；没有这些工具时请用户在应用里操作。同步冲突先走下文冲突流程。
 - 无 amadeus_ 前缀属性是素文件。amadeus_schema 为 amadeus.page/4 是结构化文件。更高版本（含带版块的 v5）不手改，交给支持该版本的编辑器。其他带 amadeus_ 键的旧文件保留结构与锚，只改辖域内正文，不迁移。
 - 不删未知属性，不重编号。结构化文件有 layout 或 canvas 才发 schema。被引用的 <!-- a id --> 独占一行，辖域到下一个锚或文件尾。未被引用的锚可能用于跨页链接。改锚、修复布局前读 references/structure.md。
 

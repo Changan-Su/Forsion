@@ -11,6 +11,7 @@
  * ⚠️记录绝不放进 Library/:投稿快照(server isShareable)带走整个 Library。
  * ⚠️按 id 找,name 只用来找;新建撞名不覆盖;改原件带 expectedRev。
  * ⚠️读失败 ≠ 空:manifest / data.db 读不了一律报错,不当「没有」往下走,更不写回。没有 data.db 才是还没记过(或这台设备还没同步到)。
+ * 连着多维表的小组件(contracts/widgetLink.ts):data.db 里多一条 id = link、没有 cells 的行,新记录只进那张表(services/widgetTables.ts)。
  * 写在归属文件夹那把跨进程锁里做完(同步落盘用的同一把):同步刚合进来的行,不会被手里的旧份盖掉。
  * 老同步(agentFileSync)和新同步(Extend contentSync)对这些文件都不用额外适配;删除不靠哪条管线的删除行为,所以是软删除。
  */
@@ -22,6 +23,7 @@ import { assertSyncPath, atomicSyncWrite, readSyncBytes, validSyncSlug } from '.
 import { withMemoryDirectoryLockRetry } from './memoryRepository.js';
 import { parseWidgetPurgeIntents, serializeWidgetPurgeIntents, WIDGET_PURGE_INTENTS, withWidgetPurgeIntent } from '../contracts/humanLibrary.js';
 import type { CellValue, DbFile, DbRow } from './agentSchedule.js';
+import { LINK_COLUMN, LINK_ROW, parseWidgetLink, type MovedMark, type WidgetTableLink } from '../contracts/widgetLink.js';
 
 export const WIDGET_DEF_MAX_BYTES = 256 * 1024;
 /** 同步单文件上限 5 MB,留出两台设备合并后变大的余量。 */
@@ -33,7 +35,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FIELD_RE = /^[\p{L}\p{N}_ -]{1,64}$/u;
 
 /** code / unreadable 给路由分状态码用;给模型看的只有 message。 */
-export type WidgetErrorCode = 'INVALID_ID' | 'NOT_FOUND' | 'TWO_COPIES';
+export type WidgetErrorCode = 'INVALID_ID' | 'NOT_FOUND' | 'TWO_COPIES' | 'LINKED';
 export class WidgetError extends Error {
   constructor(message: string, readonly code?: WidgetErrorCode, readonly unreadable?: number) { super(message); }
 }
@@ -236,7 +238,7 @@ function dataOf(w: WidgetInfo): DataFile {
 function parseData(text: string): DbFile {
   let db: any;
   try { db = JSON.parse(text); } catch { throw new WidgetError('data.db cannot be read; it was left untouched'); }
-  if (!db || !Array.isArray(db.columns) || !Array.isArray(db.rows) || db.rows.some((r: any) => typeof r?.id !== 'string' || !r.cells || typeof r.cells !== 'object')) throw new WidgetError('data.db is not a records file; it was left untouched');
+  if (!db || !Array.isArray(db.columns) || !Array.isArray(db.rows) || db.rows.some((r: any) => typeof r?.id !== 'string' || (r.id !== LINK_ROW && (!r.cells || typeof r.cells !== 'object')))) throw new WidgetError('data.db is not a records file; it was left untouched');
   return db;
 }
 const dataText = (db: DbFile): string => `${JSON.stringify(db, null, 2)}\n`;
@@ -245,9 +247,53 @@ const dataText = (db: DbFile): string => `${JSON.stringify(db, null, 2)}\n`;
 export function readRecords(w: WidgetInfo): { status: 'ok' | 'none'; rows: DbRow[] } {
   const { root, file } = dataOf(w);
   const bytes = readSyncBytes(root, file);
-  return bytes ? { status: 'ok', rows: parseData(bytes.toString('utf8')).rows } : { status: 'none', rows: [] };
+  return bytes ? { status: 'ok', rows: ownRows(parseData(bytes.toString('utf8'))) } : { status: 'none', rows: [] };
 }
 
+// ── 连着多维表 ──
+/** 小组件自己的一条记录;moved = 已经搬进表里、在那边核对过(contracts/widgetLink.ts)。 */
+export type WidgetRecord = DbRow & { moved?: MovedMark };
+type DataDb = Omit<DbFile, 'rows'> & { rows: Array<WidgetRecord & { link?: unknown }> };
+const ownRows = (db: DbFile): DbRow[] => (db.rows as WidgetRecord[]).filter((r) => r.id !== LINK_ROW && !r.moved);
+/** 有连接但这个版本读不懂 → 抛错。绝不能当成没连:那样新记录会悄悄存进私有的那份。 */
+function linkOf(db: DbFile): WidgetTableLink | null {
+  const row = (db as DataDb).rows.find((r) => r.id === LINK_ROW);
+  if (!row) return null;
+  const link = parseWidgetLink(row.link);
+  if (!link) throw new WidgetError('this widget records into a table, and the link to it cannot be read (it may come from a newer app); nothing was recorded', 'LINKED');
+  return link;
+}
+export interface WidgetData { link: WidgetTableLink | null; /** 还在卡里、没搬走的记录。 */ rows: WidgetRecord[]; /** 搬进表里、原件还留着的。 */ moved: WidgetRecord[]; columns: DbFile['columns'] }
+export function readWidgetData(w: WidgetInfo): WidgetData {
+  const { root, file } = dataOf(w);
+  const bytes = readSyncBytes(root, file);
+  if (!bytes) return { link: null, rows: [], moved: [], columns: [] };
+  const db = parseData(bytes.toString('utf8'));
+  const all = (db.rows as WidgetRecord[]).filter((r) => r.id !== LINK_ROW);
+  return { link: linkOf(db), rows: all.filter((r) => !r.moved), moved: all.filter((r) => r.moved), columns: db.columns.filter((c) => c.id !== LINK_COLUMN) };
+}
+/** 改连接、给记录打记号:锁里重读,fn 拿到的是最新的。返回 link = 要存的连接(null = 断开);整个返回 false = 不写。 */
+export async function changeWidgetData(w: WidgetInfo, fn: (data: { link: WidgetTableLink | null; rows: WidgetRecord[] }) => { link: WidgetTableLink | null } | false): Promise<void> {
+  const { root, lock, file } = dataOf(w);
+  await withMemoryDirectoryLockRetry(lock, () => {
+    const bytes = readSyncBytes(root, file);
+    const db = (bytes ? parseData(bytes.toString('utf8')) : { version: 2, name: w.manifest.title, columns: [], rows: [] }) as DataDb;
+    const rows = db.rows.filter((r) => r.id !== LINK_ROW);
+    const next = fn({ link: linkOf(db as DbFile), rows });
+    if (!next) return;
+    const linkRow = next.link ? [{ id: LINK_ROW, link: next.link } as unknown as WidgetRecord] : [];
+    // 占位列一直留着,断开也不拿掉(理由见 contracts/widgetLink.ts)
+    const columns = db.columns.some((c) => c.id === LINK_COLUMN) ? db.columns : [...db.columns, { id: LINK_COLUMN, name: LINK_COLUMN, type: 'text' }];
+    const text = dataText({ ...db, columns, rows: [...linkRow, ...rows] } as DbFile);
+    if (Buffer.byteLength(text) > WIDGET_DATA_MAX_BYTES) throw new WidgetError(`records are full (max ${WIDGET_DATA_MAX_BYTES} bytes); nothing was saved`);
+    atomicSyncWrite(root, file, text);
+  });
+}
+/** Room for a mark on `n` more records? Asked before the table is written: afterwards it would be too late to refuse. */
+export function roomForMarks(w: WidgetInfo, n: number): boolean {
+  const { root, file } = dataOf(w);
+  return (readSyncBytes(root, file)?.length ?? 0) + n * 200 + 2048 <= WIDGET_DATA_MAX_BYTES;
+}
 function validCell(v: unknown): v is CellValue {
   return v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
 }
@@ -268,6 +314,7 @@ export async function setRecord(place: WidgetPlace, id: string, fields: Record<s
   return withMemoryDirectoryLockRetry(lock, () => {
     const bytes = readSyncBytes(root, file);
     const db: DbFile = bytes ? parseData(bytes.toString('utf8')) : { version: 2, name: w.manifest.title, columns: [], rows: [] };
+    if (linkOf(db)) throw new WidgetError('this widget records into a table; nothing was recorded', 'LINKED');
     const rowId = recordId ?? `r_${randomBytes(6).toString('hex')}`;
     const row = db.rows.find((r) => r.id === rowId);
     if (!row && recordId !== undefined) throw new WidgetError(`record ${recordId} not found`);
@@ -287,6 +334,7 @@ export async function deleteRecord(place: WidgetPlace, id: string, recordId: str
     const bytes = readSyncBytes(root, file);
     if (!bytes) return false;
     const db = parseData(bytes.toString('utf8'));
+    if (linkOf(db)) throw new WidgetError('this widget records into a table; nothing was deleted', 'LINKED');
     const rows = db.rows.filter((r) => r.id !== recordId);
     if (rows.length === db.rows.length) return false;
     atomicSyncWrite(root, file, dataText({ ...db, rows }));
@@ -354,7 +402,8 @@ export async function purgeExpiredWidgets(now = Date.now()): Promise<number> {
     for (const name of names(level)) {
       const expired = (w: Located | null): w is Located => !!w?.manifest.deletedAt && now - Date.parse(w.manifest.deletedAt) > TRASH_MS;
       try {
-        if (!expired(load(level, name))) continue;
+        const seen = load(level, name);
+        if (!expired(seen)) continue;
         await withMemoryDirectoryLockRetry(level.lock, () => {
           const w = load(level, name);
           if (!expired(w)) return;

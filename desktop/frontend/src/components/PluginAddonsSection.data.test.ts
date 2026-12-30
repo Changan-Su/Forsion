@@ -449,3 +449,20 @@ it.each(['merge', 'detail-failure'])('I6 settings %s', async (mode) => {
     expect(choices[ID]).toEqual({ tally: true })
   }
 })
+
+it('keeps a settings refusal when offline before the parent detail is available', async () => {
+  choices = { [ID]: { tally: true } }
+  ;(window.tangu as any).marketDetail.mockRejectedValueOnce(Error('offline'))
+  await mount(['tally'])
+  await act(async () => sw('tally').click()); await settle()
+  expect(choices[ID].tally).toBe(false)
+  expect(await records()).toMatchObject([{ want: false, fromSettings: true }])
+  const { replayDataChoices } = await import('../services/marketSubscriptions')
+  cloudFetch.mockResolvedValueOnce({ status: 200, json: { caps: ['grant-patch'], items: [{
+    itemId: ITEM, subscriptionId: 'replacement', dataAccess: { 'p-tally': true },
+    item: { id: ITEM, addon: { parents: [{ id: 'p-tally', packageId: 'tally' }] } },
+  }] } })
+  await act(async () => replayDataChoices(acct))
+  expect(cloudFetch.mock.calls.filter(([req]) => req.method === 'PUT')).toEqual([])
+  expect(await records()).toMatchObject([{ want: false, state: 'review', reason: 'no-instance' }])
+})

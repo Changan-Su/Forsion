@@ -35,22 +35,28 @@
           var glassWin = !!(window.tangu && window.tangu.platform === 'win32');
           var glass = glassRaw === 'off' ? 'off' : glassRaw === 'on' ? 'on' : (glassWin ? 'off' : 'on');
           var flat = localStorage.getItem('forsion_theme_flat') === '1' ? '1' : '0';
-          var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
+          var MIG = { lovable: ['genesis-2', 'genesis2'], echo: ['genesis-2', 'coral'], qbird: ['genesis-2', 'teal'], dreamer: ['soft', 'lavender'], custom: ['genesis-2', 'custom'] };
           var legacy = MIG[localStorage.getItem('forsion_theme_preset')] || null;
           // 退役的设计语言(表同 desktop theme/retiredLanguage.ts,四处一起改):首帧按迁移后的语言画,写回由启动迁移做。
           var RETIRED = { 'genesis-glass': 'genesis-2' };
           var langRaw = localStorage.getItem('forsion_theme_lang');
           if (localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw)) langRaw = RETIRED[langRaw];
+          // Genesis 1.0(lovable)已退役:换成 Genesis 2.0;两根颜色轴都还是经典 cream 的一起换成 genesis2(同 theme/retiredLanguage.ts)。
+          var skinRaw = localStorage.getItem('forsion_theme_skin'), bgRaw = localStorage.getItem('forsion_theme_bg');
+          if (langRaw === 'lovable') {
+            langRaw = 'genesis-2';
+            if ((skinRaw || 'cream') === 'cream' && (bgRaw || 'cream') === 'cream') skinRaw = bgRaw = 'genesis2';
+          }
           // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
-          // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
-          var unchosen = !langRaw && !legacy && (localStorage.getItem('forsion_tangu_onboarding_done') === null || localStorage.getItem('forsion.onboarding.genesis2.v1') !== null);
-          var lang = langRaw || (legacy ? legacy[0] : (unchosen ? 'genesis-2' : 'lovable'));
-          if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';
+          // 存着的语言一律照旧(退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
+          var unchosen = !langRaw && !legacy;
+          var lang = langRaw || (legacy ? legacy[0] : 'genesis-2');
+          if (!/^[a-z0-9-]+$/.test(lang)) lang = 'genesis-2';
           var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2', 'custom'];
-          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
+          var skin = skinRaw || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
           if (SKINS.indexOf(skin) < 0) skin = 'cream';
           // 背景色轴:未设过 = 承接主题色 id(= 拆轴前的整套配色),与 registry.resolveInitialBg 同口径。
-          var bg = localStorage.getItem('forsion_theme_bg') || skin;
+          var bg = bgRaw || skin;
           if (SKINS.indexOf(bg) < 0) bg = skin;
           var root = document.documentElement;
           root.dataset.theme = lang;

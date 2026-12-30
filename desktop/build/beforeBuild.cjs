@@ -11,6 +11,7 @@ const { fetchPython } = require('./fetch-python.cjs');
 const { fetchNode } = require('./fetch-node.cjs');
 const { fetchOffice } = require('./fetch-office.cjs');
 const { fetchGit } = require('./fetch-git.cjs');
+const { buildImageWorker } = require('./fetch-image-worker.cjs');
 
 exports.default = async function beforeBuild(context) {
   const platformName = context.platform.nodeName; // 'darwin' | 'win32' | 'linux'
@@ -25,6 +26,12 @@ exports.default = async function beforeBuild(context) {
   const product = JSON.parse(require('fs').readFileSync(join(__dirname, '..', 'products', `${productId}.json`), 'utf8'));
   if (!product.agentBackend) return true; // 本变体不捆后端 → 不拉内置运行时;true=保留默认依赖处理
   const archName = context.arch;                   // 'x64' | 'arm64' | 'armv7l'
+  // The worker is a release input, not an optional local optimization. Build it
+  // on the destination runner so the packaged executable matches its ABI.
+  buildImageWorker({ platformName, archName });
+  // Single-file engine (tangu-agent/scripts/bundle-engine.mjs), made here so every way of packaging includes one that
+  // matches the dist being copied. The engine still runs without it, only slower to start: release-content.check requires it.
+  require('node:child_process').execFileSync(process.execPath, [join(__dirname, '..', '..', 'tangu-agent', 'scripts', 'bundle-engine.mjs')], { stdio: 'inherit' });
   if (platformName === 'darwin' && archName === 'arm64' && process.env.GITHUB_RUN_ID &&
       process.env.GITHUB_RUN_ATTEMPT && process.env.FORSION_PREPARED_MAC_RUNTIMES ===
       `${process.env.GITHUB_RUN_ID}/${process.env.GITHUB_RUN_ATTEMPT}`) {

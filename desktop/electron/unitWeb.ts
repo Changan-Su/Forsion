@@ -25,12 +25,16 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { extname, normalize, sep } from 'node:path'
 import { readFile, realpath, type FileHandle } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { createGzip } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { IPC } from '../shared/amadeus/ipc'
 import type { VaultFace } from './amadeus/ipc'
 import { PRODUCT, type ProductProfile } from './product'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
+import { SHOOT_PERMIT_HEADER } from '../../tangu-agent/src/contracts/shootPermit'
 import { callerOf, encodeEngineCaller, ENGINE_CALLER_HEADER, gcSeenCallers, UNIT_CALLER_HEADER, verifyProxyCaller, type ProxyCaller, type ProxyOperator, type UnitCaller } from './unitCaller'
 import { baseTierOnly } from './remoteSessionGate' // P1-K4
 import { lockedEngineAllowed, lockedRequestAllowed, REMOTE_LOCKED_BODY, VAULT_RPC_READ } from './remoteLockGate' // P1-K2
@@ -227,8 +231,9 @@ export interface UnitWebDeps {
   routeRequest?: (req: http.IncomingMessage, res: http.ServerResponse) => boolean | Promise<boolean>
   routeUpgrade?: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean
   /** 本机 managed 引擎(未就绪 url=null → /engine 回 503)。token = 本机引擎令牌(TANGU_LOCAL_TOKEN,契约 C2);
-   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。 */
-  getEngine: () => { url: string | null; token: string; remoteMark?: string }
+   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。
+   *  signShoot = 给一张视频单子签开拍凭证(tangu-agent/src/contracts/shootPermit.ts);这台引擎不要凭证就不给。 */
+  getEngine: () => { url: string | null; token: string; remoteMark?: string; signShoot?: (ticketId: string) => string | null }
   /** A successful remote write changed the local workspace session list. */
   onSessionsChanged?: () => void
   /** B 侧原生确认框:展示设备名+6 位码,用户点允许=true。 */
@@ -285,6 +290,8 @@ export interface UnitWebDeps {
     status: (caller: UnitCaller) => RemoteAccessStatus
     request: (caller: UnitCaller) => Promise<RemoteAccessStatus>
   }
+  /** 连接账号云端笔记库(独立 Unit 的 unit.json cloud.vaultConnect,桌面不传 = 404)。只收中转来的账号主人;null = 这会儿没有可问的。 */
+  notesLink?: () => import('../../unit/notesLink').NotesLink | null
   // P1-K2 ── 急停后的远程锁定(remoteSafety.isLocked,同步内存镜像;每请求现查)。缺省 = 未锁(便携 Unit 不传)。
   //   锁定时非本机入口只剩读 + 中止(remoteLockGate.ts);工作区主人(projection local)不受影响。
   remoteLock?: () => boolean
@@ -355,6 +362,7 @@ const MIME: Record<string, string> = {
   '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4',
   '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.md': 'text/markdown; charset=utf-8',
 }
+const GZIP_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.cjs', '.css', '.svg', '.json', '.map', '.txt', '.md', '.xml', '.webmanifest'])
 
 /** 远程下载主机文件的单文件上限(与手机原生中继 UnitRelay.MAX_RESPONSE_BYTES 同档)。超了回 413,不开流。 */
 export const HOST_DOWNLOAD_MAX_BYTES = 256 * 1024 * 1024
@@ -530,6 +538,58 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     res.end(buf)
   }
 
+  const acceptsGzip = (value: string | string[] | undefined): boolean => {
+    if (Array.isArray(value)) value = value.join(',')
+    if (typeof value !== 'string') return false
+    return value.split(',').some((part) => {
+      const [coding, ...params] = part.trim().toLowerCase().split(';')
+      if (coding.trim() !== 'gzip') return false
+      const q = params.find((p) => /^\s*q\s*=/.test(p))
+      return !q || Number(q.replace(/^\s*q\s*=\s*/, '')) > 0
+    })
+  }
+
+  const matchesIfNoneMatch = (value: string | string[] | undefined, etag: string): boolean => {
+    const fields = Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+    return fields.some((field) => field.split(',').some((tag) => {
+      const candidate = tag.trim()
+      if (candidate === '*') return true
+      return (candidate.startsWith('W/') ? candidate.slice(2) : candidate) === etag
+    }))
+  }
+
+  const directResponse = (req: http.IncomingMessage): boolean => {
+    const via = authInfo(req).via
+    return via !== 'tunnel' && via !== 'p2p'
+  }
+
+  const sendPluginManifest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
+    const body = Buffer.from(JSON.stringify({ appVersion: deps.meta.version, plugins: await deps.readPlugins() }))
+    const etag = `"${createHash('sha256').update(body).digest('hex')}"`
+    const direct = directResponse(req)
+    const negotiated = direct && req.method !== 'HEAD' && req.headers.range === undefined
+    const h: Record<string, string | number> = { 'Content-Type': 'application/json' }
+    if (negotiated) {
+      h.ETag = etag
+      h.Vary = 'Accept-Encoding'
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+        res.writeHead(304, { ETag: etag, Vary: 'Accept-Encoding' })
+        res.end()
+        return
+      }
+    }
+    const gzip = negotiated && acceptsGzip(req.headers['accept-encoding'])
+    if (gzip) {
+      h['Content-Encoding'] = 'gzip'
+      res.writeHead(200, h)
+      await pipeline(Readable.from([body]), createGzip(), res).catch(() => {})
+      return
+    }
+    h['Content-Length'] = body.length
+    res.writeHead(200, h)
+    res.end(req.method === 'HEAD' ? undefined : body)
+  }
+
   const readBody = (req: http.IncomingMessage, limit = 64 * 1024): Promise<string> =>
     new Promise((resolve, reject) => {
       let n = 0
@@ -576,6 +636,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     // 模型票同理:只有 visitorEngine.modelTicket 给的那一张;浏览器带来的同名头不在白名单里,带不过去。
     if (visitor !== undefined && modelTicket) headers['x-forsion-model-ticket'] = modelTicket
     const route = path.split('?', 1)[0]
+    // 开拍:登录同一账号的设备(隧道 / P2P)由这里签凭证。局域网配对的和委托管理员不能开拍,不签。
+    const shot = (via === 'tunnel' || via === 'p2p') && !delegated && req.method === 'POST' ? /^\/agent\/video-tickets\/(\w+)\/shoot\/?$/i.exec(route) : null
+    const permit = shot && engine.signShoot?.(shot[1])
+    if (permit) headers[SHOOT_PERMIT_HEADER] = permit
     const changesSessions = via && !delegated && deps.onSessionsChanged && (
       (req.method === 'POST' && startsWorkspaceSession(route)) ||
       (req.method === 'PATCH' && /^\/agent\/sessions\/[^/]+$/i.test(route))
@@ -678,7 +742,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
   }
 
   /** baseHref:index.html 的 <base>;缺省 = 投影的绝对基址(本机 / 局域网来路,与改版前逐字节一致),隧道来路传相对基址。 */
-  const serveStatic = async (res: http.ServerResponse, urlPath: string, baseHref?: string): Promise<void> => {
+  const serveStatic = async (res: http.ServerResponse, urlPath: string, baseHref?: string, method = 'GET', direct = true, acceptEncoding?: string | string[], range = false): Promise<void> => {
     const dist = deps.webDistDir()
     if (!dist) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
@@ -693,9 +757,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     try {
       const [rootReal, fileReal] = await Promise.all([realpath(dist), realpath(`${dist}/${norm}`)])
       if (!fileReal.startsWith(rootReal + sep)) { json(res, 404, { detail: 'not found' }); return }
-      let buf = await readFile(fileReal)
       const ext = extname(norm)
+      let buf: Buffer | undefined
       if (norm === 'index.html') {
+        buf = await readFile(fileReal)
         // 注入 unit 标记 + 元数据:同一份 web 构建两用,web/src/main.tsx 据此在登录跳转之前改装 unitShim。
         const encode = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
         if (deps.projection?.mode === 'public') await deps.visitorEngine?.tasks?.refresh()
@@ -725,7 +790,16 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
           }))
         buf = Buffer.from(html)
       }
-      const h: Record<string, string | number> = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Content-Length': buf.length }
+      const compressibleType = GZIP_EXTENSIONS.has(ext)
+      const compressible = direct && method !== 'HEAD' && !range && compressibleType && acceptsGzip(acceptEncoding)
+      const h: Record<string, string | number> = { 'Content-Type': MIME[ext] || 'application/octet-stream' }
+      if (direct && method !== 'HEAD' && !range && compressibleType) h.Vary = 'Accept-Encoding'
+      if (compressible) {
+        h['Content-Encoding'] = 'gzip'
+      } else {
+        if (!buf) buf = await readFile(fileReal)
+        h['Content-Length'] = buf.length
+      }
       // index(含 SPA 回退)必须每次回源验新:CSP 修复等都烙在注入后的 HTML 里,复用旧页面=修复永不生效。
       // assets/* 带内容 hash,放心长缓存。
       if (norm === 'index.html') h['Cache-Control'] = 'no-cache'
@@ -733,7 +807,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       // Intelligent UI 卡的随包库(build/copy-iui-libs.cjs):卡是无源沙箱 iframe,里面的 module 脚本按 CORS 取
       else if (/^iui-lib[\\/]/.test(norm)) { h['Access-Control-Allow-Origin'] = '*'; h['Cache-Control'] = 'public, max-age=86400' }
       res.writeHead(200, h)
-      res.end(buf)
+      if (method === 'HEAD') { res.end(); return }
+      if (compressible && norm !== 'index.html') await pipeline(createReadStream(fileReal), createGzip(), res).catch(() => {})
+      else if (compressible) await pipeline(Readable.from([buf!]), createGzip(), res).catch(() => {})
+      else res.end(buf!)
     } catch {
       json(res, 404, { detail: 'not found' })
     }
@@ -888,7 +965,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (await deps.account?.handle(path, req, res)) return
       if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { detail: 'Read-only projection' }); return }
       if (path === '/unit/whoami') { json(res, 200, { ok: true, scope: 'shell' }); return }
-      if (path === '/unit/plugins') { json(res, 200, { appVersion: deps.meta.version, plugins: await deps.readPlugins() }); return }
+      if (path === '/unit/plugins') { await sendPluginManifest(req, res); return }
       if (path === '/unit/spaces') { json(res, 200, { spaces: await deps.readSpaces() }); return }
       if (path === '/unit/config') { json(res, 200, { config: {} }); return }
       if (path === '/unit/providers') { json(res, 200, { providers: [] }); return }
@@ -1001,7 +1078,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       // ctx.assets.url 返回 null。要补时在这里加一条只读路由(/unit/plugin-assets/<id>/<版本>/<路径>),
       // 复用 pluginAssetProtocol.ts 的 servePluginAsset(签名、作用域、同版本都在那里),渲染层的资产根换成这条路由。
       if (!authed(req)) { json(res, 401, { detail: '未配对', code: 'UNPAIRED' }); return }
-      json(res, 200, { appVersion: deps.meta.version, plugins: await deps.readPlugins() })
+      await sendPluginManifest(req, res)
       return
     }
     // 只读 Space 配方面(纯数据布局,无 shell 面):设备页 loadUserSpaces 的数据源,缺了它插件 view 无入口。
@@ -1063,6 +1140,31 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
         return
       }
       json(res, 200, path === '/unit/remote-access' ? ra.status(caller) : await ra.request(caller))
+      return
+    }
+    // 连接账号的云端笔记库:会把这里的笔记传上去,所以只认经中转进来的账号主人。带操作者声明的是别人在代管(开关关着也不收)。
+    // ?details=1 才去问云端大小:只有确认窗要。
+    if (path === '/unit/notes-link' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!deps.notesLink) { json(res, 404, { detail: 'Not found' }); return } // 不接住就会落到静态兜底,拿 index.html 回 200
+      const info = authInfo(req)
+      if (!info.ok) { json(res, 401, { detail: 'Not paired', code: 'UNPAIRED' }); return }
+      if (info.via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
+      const rc = resolveCaller(req, info)
+      if (!rc.ok) { json(res, 403, BAD_CALLER_BODY); return }
+      if (rc.operator) { json(res, 403, LOCAL_ONLY_BODY); return }
+      res.setHeader('Cache-Control', 'private, no-store')
+      const link = deps.notesLink()
+      if (req.method === 'GET') {
+        json(res, 200, { link: await link?.status(new URL(url, 'http://x').searchParams.get('details') === '1') ?? null })
+        return
+      }
+      if (lockedNow()) { json(res, 423, REMOTE_LOCKED_BODY); return }
+      // 网页表单发不出 application/json:别的站点借不了主人的登录来点这一下。
+      if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) { json(res, 415, { detail: 'JSON required', code: 'JSON_REQUIRED' }); return }
+      try { if ((JSON.parse(await readBody(req, 1024)) as { action?: unknown } | null)?.action !== 'connect') throw new Error('action') } catch { json(res, 400, { detail: 'bad body', code: 'BAD_BODY' }); return }
+      const result = await link?.connect() ?? { ok: false as const, code: 'UNAVAILABLE' as const }
+      if (result.ok) json(res, 200, { link: result.status })
+      else json(res, result.code === 'UNKNOWN_STATE' ? 409 : 503, { detail: 'The notes could not be connected', code: result.code })
       return
     }
     // /engine 分支的次序由 INTEGRATION §2.3 钉死(K1 → K4 → K2 按此插入,不自行调序):
@@ -1197,7 +1299,8 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { detail: 'method not allowed' }); return }
-    await serveStatic(res, path, deps.projection && authInfo(req).via === 'tunnel' ? relativeBaseHref((req.url || '/').split('?')[0], deps.projection.basePath) : undefined)
+    const staticVia = authInfo(req).via
+    await serveStatic(res, path, deps.projection && staticVia === 'tunnel' ? relativeBaseHref((req.url || '/').split('?')[0], deps.projection.basePath) : undefined, req.method || 'GET', staticVia !== 'tunnel' && staticVia !== 'p2p', req.headers['accept-encoding'], req.headers.range !== undefined)
   }
 
   const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {

@@ -1,4 +1,5 @@
 import { singleColumnKey } from './singleColumnKey'
+import { namedTableForWrite } from './layoutPersist'
 import { navigationSig } from './navigationTarget'
 /**
  * 单列 workspace store：桌面 Dockview store(./dockviewStore)的**单列替身**,住在引擎里。
@@ -52,8 +53,8 @@ function makeId(type: string, existing: Iterable<string>): string {
 
 /* ── 布局持久化 ────────────────────────────────────────────────────────────────
  * 桌面靠 Dockview 的 toJSON/fromJSON,单列这边没有 api —— 三桶 leaf 本身就是纯数据,直接序列化。
- * **不与桌面共用键**:两边的 blob 形状互不兼容,而 layoutPersist 的命名表在写入时会把校验不过的
- * 条目顺手丢掉(同源同 origin 的 web 端可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
+ * **不与桌面共用键**:两边的 blob 形状互不兼容,同名的 Space 槽会互相顶掉(同源同 origin 的 web 端
+ * 可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
  */
 /** 卫星窗(mini 悬浮卡 / detached)按 `?window=` 各自命名空间 —— 与 layoutPersist.computeLayoutKey
  *  同一套语义。不隔离的话:主窗切到 mobile UI 预览时和 mini 卡共用一份存档,两个 realm 各 200ms
@@ -98,9 +99,10 @@ export function clearSingleColumnLayouts(only?: { space: string; mainTypes: read
     const mine = !only || (stamp ? stamp === only.space
       : Array.isArray(main) && main.some((leaf) => only.mainTypes.includes((leaf as { type?: string } | null)?.type ?? '')))
     if (mine) localStorage.removeItem(SC_LAYOUT_KEY)
-    const all = readJSON<Record<string, unknown>>(SC_NAMED_KEY)
-    if (!all) return
-    for (const name of Object.keys(all)) if (only ? name === `space:${only.space}` : name.startsWith('space:')) delete all[name]
+    const all = namedTableForWrite(SC_NAMED_KEY)
+    const drop = Object.keys(all ?? {}).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
+    if (!all || !drop.length) return
+    for (const name of drop) delete all[name]
     localStorage.setItem(SC_NAMED_KEY, JSON.stringify(all))
   } catch { /* 私密模式 */ }
 }
@@ -116,6 +118,11 @@ function writeJSON(key: string, value: unknown): void {
   // 出声再吞:配额满 / 私密模式 / 某个 leaf 的 params 塞了循环引用 —— 任一情形都是「布局从此不再持久化」,
   // 静默失败的话下次只会收到一句「进去又是新页」,查无对证。
   try { localStorage.setItem(key, JSON.stringify(value)) } catch (e) { console.warn('[lcl] 单列布局存盘失败', key, e) }
+}
+/** 往命名表里放一条,其余条目原样留着;表读不出来时不写(见 namedTableForWrite)。 */
+function putNamed(name: string, blob: SCBlob): void {
+  const all = namedTableForWrite(SC_NAMED_KEY)
+  if (all) writeJSON(SC_NAMED_KEY, { ...all, [name]: blob })
 }
 
 function isBlob(v: unknown): v is SCBlob {
@@ -209,7 +216,7 @@ export function adoptSingleColumnLayoutCold(fromId: string, toId: string, active
   const named = (): Record<string, unknown> => readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {}
   const mismatch = owner !== fromId
   const archive = !!cur && (!mismatch || !isBlob(named()[slot]))
-  if (archive) writeJSON(SC_NAMED_KEY, { ...named(), [slot]: cur })
+  if (archive) putNamed(slot, cur)
   if (owner === toId) return
   if (mismatch && owner === activeId) return
   if (archive && JSON.stringify(named()[slot]) !== JSON.stringify(cur)) return
@@ -255,11 +262,11 @@ function applySCBlobNow(stored: unknown): boolean {
     leftActiveId: pick(raw.leftActiveId, left),
     rightActiveId: pick(raw.rightActiveId, right),
     // ponytail: 抽屉开合不还原,冷启动一律收起 —— 单列的侧栏是全屏浮层不是版面的一部分,
-    // 「上次退出时抽屉开着」还原成开着 = 一进 app 先看到侧栏。宽屏并排的左栏除外,见 dockLeftIfWide。
+    // 「上次退出时抽屉开着」还原成开着 = 一进 app 先看到侧栏。宽屏并排的左栏除外,见 openDockedLeft。
     leftVisible: false, rightVisible: false,
     focusedChatLeafId: main.find((r) => r.type === 'chat')?.id ?? null,
   })
-  dockLeftIfWide()
+  openDockedLeft()
   useWorkspace.getState().refreshTabs()
   afterLayout?.()
   return true
@@ -279,9 +286,9 @@ function rebuild<T>(fn: () => T): T {
 /** 宽屏(横屏平板 / 手机)的左栏是与主区并排的版面,不是抽屉:布局整份换新(切 Space / 冷启动还原 / 重置)之后
  *  这个 Space 有左栏视图就展开 —— Host 里「进宽屏左栏默认展开」那条 effect 只在宽窄变化时跑,换 Space 不跑。
  *  走 toggleSidebar:桶空时按 sidebarDefaults 填。须在 afterLayout 之前:一页式 Space(主页)的落点随后会把面板关掉、左栏收回。 */
-function dockLeftIfWide(): void {
+export function openDockedLeft(): void {
   const s = useWorkspace.getState()
-  if (s.wideMode && !s.leftVisible && (s.leftLeaves.length > 0 || s.sidebarDefaults.left.length > 0)) s.toggleSidebar('left')
+  if (s.leftDocked && !s.leftVisible && (s.leftLeaves.length > 0 || s.sidebarDefaults.left.length > 0)) s.toggleSidebar('left')
 }
 
 function snapshot(): SCBlob {
@@ -390,9 +397,11 @@ interface WS {
   getActiveLeaf(): Leaf | null
   getActiveSideLeaf(side: 'left' | 'right'): Leaf | null
   leafById(id: string): Leaf | null
-  /** 宽屏(≥4:3)并排形态标记(Host 按 useWideAspect 同步)。窄屏抽屉=全屏接管,主区导航时自动收回;宽屏 docked 左栏不收。 */
+  /** The landscape chrome uses a Space rail and always shows the main view. */
   wideMode: boolean
-  setWideMode(v: boolean): void
+  /** The wide shell can still use an overlay when the Space rail leaves too little room for two panes. */
+  leftDocked: boolean
+  setWideMode(wide: boolean, dockLeft: boolean): void
   splitActive(direction: 'right' | 'down', paramsOverride?: Record<string, unknown>): Leaf | null
   toggleSidebar(side: 'left' | 'right'): void
   showSideView(side: 'left' | 'right', type: string): void
@@ -426,9 +435,12 @@ export const useWorkspace = create<WS>((set, get) => {
     get params() { return find(rec.id)?.params ?? rec.params },
     // 幂等:标题/参数未变不 set()——桌面版 panel.api.setTitle 天生幂等,移动版若无条件 set 会让
     // 订阅方重渲染→视图再调 setTitle→无限循环(React #185)。
-    setTitle: (t: string) => {
+    setTitle: (title: string | null) => {
       const cur = find(rec.id)
-      if (!cur || cur.title === t) return
+      if (!cur || (title === null && cur.type !== rec.type)) return
+      const def = title === null ? getView(cur.type) : undefined
+      const t = title ?? (def ? label(def.displayName) : cur.title)
+      if (cur.title === t) return
       set((s) => ({ [bucketOf(rec.loc)]: s[bucketOf(rec.loc)].map((r) => r.id === rec.id ? { ...r, title: t } : r) } as Partial<WS>))
       // 让 mainTabs 标题跟随(主视图 tab 条按 mainTabs 渲染)。仅真变更时到这(上面幂等守卫已 return),
       // 且 refreshTabs 只重渲订阅 mainTabs 的 MainTabs、不碰 LeafHost/视图,故不会回激 setTitle 循环。
@@ -458,12 +470,12 @@ export const useWorkspace = create<WS>((set, get) => {
   }
 
   /** 主区导航/激活后自动收抽屉:窄屏抽屉=全屏接管,选中条目即收回(用户拍板);
-   *  宽屏 docked 左栏不收(wideMode 由 Host 同步),右栏恒浮层恒收。 */
+   *  并排左栏不收，悬浮左栏与右栏收起。 */
   const autoCloseDrawers = (): void => {
     if (!rebuilding && !navSpaceSwitching()) mainOpens++
     const s = get()
     const patch: Partial<WS> = {}
-    if (!s.wideMode && s.leftVisible) patch.leftVisible = false
+    if (!s.leftDocked && s.leftVisible) patch.leftVisible = false
     if (s.rightVisible) patch.rightVisible = false
     if (Object.keys(patch).length) set(patch)
   }
@@ -496,6 +508,7 @@ export const useWorkspace = create<WS>((set, get) => {
     leftVisible: false,
     rightVisible: false,
     wideMode: false,
+    leftDocked: false,
     focusedChatLeafId: null,
     chatSurfaces: {},
     sidebarDefaults: { left: [], right: [] },
@@ -568,7 +581,10 @@ export const useWorkspace = create<WS>((set, get) => {
       get().refreshTabs()
     },
     setApi: () => { /* 移动端无 Dockview api，恒 null */ },
-    setWideMode: (v) => set({ wideMode: v }),
+    setWideMode: (wideMode, leftDocked) => {
+      const s = get()
+      if (s.wideMode !== wideMode || s.leftDocked !== leftDocked) set({ wideMode, leftDocked })
+    },
     setDefaultBuilder: (fn) => set({ defaultBuilder: fn }),
     setSidebarDefaults: (d) => set({ sidebarDefaults: d }),
     // Dockview「可拖宽侧栏画像」:单列无侧栏宽度,只认 key —— 它就是屏上布局的归属(同桌面版:画像重设 = 布局从此归这个 Space,
@@ -841,7 +857,7 @@ export const useWorkspace = create<WS>((set, get) => {
       })
       useNav.getState().reset() // 同桌面版:布局重建,旧 leaf id 的历史全失效;须在重建之前,重建时记下的栈底要留着
       get().defaultBuilder?.() // = getActiveSpace().build()（切 Space 时 spaceRegistry 已先切 id）
-      dockLeftIfWide()
+      openDockedLeft()
       // 壳挂上之前(还没有构建器)要的是默认布局:在用的那份是上一个 Space 的(切走时已原样存进它的槽),留着就会被壳还原到
       // 这个 Space 头上。清掉,挂载时落空 → 按它的默认建。只在它确实原样躺在某个槽里时清:存槽失败(配额满)时清掉就是丢了
       // 仅存的一份,宁可让它这一次穿错 Space(Codex 评审)。
@@ -860,9 +876,7 @@ export const useWorkspace = create<WS>((set, get) => {
       // 存它原样,不存空快照(空快照会把冷启动刚归档的现场盖掉)。
       const blob = notLaidOut() ? readJSON<unknown>(SC_LAYOUT_KEY) : snapshot()
       if (!isBlob(blob)) return
-      const all = readJSON<Record<string, SCBlob>>(SC_NAMED_KEY) ?? {}
-      all[name] = blob
-      writeJSON(SC_NAMED_KEY, all)
+      putNamed(name, blob)
     },
     applyNamed(name) {
       return applySCBlob((readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name])
@@ -913,7 +927,7 @@ export const presentDrawerExtension: ExtendViewPresenter = (options, dismiss) =>
   drawerExtensions[side] = lease
   nativeExtendTargets.set(id, element)
   useWorkspace.setState({ [bucket]: [...before[bucket], rec], [activeKey]: id,
-    ...(side === 'left' ? { leftVisible: true, rightVisible: false } : { rightVisible: true, ...(!before.wideMode ? { leftVisible: false } : {}) }) })
+    ...(side === 'left' ? { leftVisible: true, rightVisible: false } : { rightVisible: true, ...(!before.leftDocked ? { leftVisible: false } : {}) }) })
   useWorkspace.getState().refreshTabs()
   unsubscribe = useWorkspace.subscribe((current) => {
     // The drawer was closed, or a navigation / reset replaced its Views: taken with its place, not closed on its own.

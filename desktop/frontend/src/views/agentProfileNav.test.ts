@@ -47,7 +47,7 @@ describe('Agents navigation', () => {
     expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, superCenter: false, creating: true, me: false }, 'main')
   })
 
-  it.each(['evolution', 'memory'] as const)('keeps the %s jump token when reusing the profile', (section) => {
+  it.each(['evolution', 'memory', 'model'] as const)('keeps the %s jump token when reusing the profile', (section) => {
     nav.mainTabs.push(profile)
     openAgentProfile('writer', section)
     expect(nav.space).toHaveBeenCalledWith('tangu')

@@ -24,6 +24,7 @@ function Record({ opts }: { opts: PluginRecordOptions }) {
   const files = usePageStore((s) => s.files)
   const entries = useDbStore((s) => s.entries)
   const folders = useNoteViewStore((s) => s.folders)
+  const vaultOpen = usePageStore((s) => !!s.vaultRoot)
   const db = useMemo(() => getAggDb(opts.path), [opts.path, files, entries, folders]) // eslint-disable-line react-hooks/exhaustive-deps
   const row = db?.rows.find((r) => r.rowId === opts.rowId)
   if (!db || !row) return null // 行被删了 / 换了库:什么都不画
@@ -39,7 +40,7 @@ function Record({ opts }: { opts: PluginRecordOptions }) {
       {body && (
         <section className="plugin-record-body" aria-label={t('pluginrecord.body')} data-empty={row.body?.trim() ? undefined : ''} data-hint={t('pluginrecord.bodyHint')}>
           <Suspense fallback={null}>
-            <BodyEditor key={key} initial={row.body ?? ''} onChange={(value) => setAggBody(db, row.rowId, value)} immediate />
+            <BodyEditor key={key} initial={row.body ?? ''} onChange={(value) => setAggBody(db, row.rowId, value)} immediate vault={vaultOpen && { source: db.path }} />
           </Suspense>
         </section>
       )}

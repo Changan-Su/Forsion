@@ -23,6 +23,8 @@
  *     C5 没有快照、打开挂在半路时网络回来:online 先到、挂住的请求随后才失败 —— 失败后自己补一次,库打开。
  *  负对照 = 这份台架对着修复前的代码(重建 dist)跑,C 必须红;E2E_NEGATIVE=1 只是撤掉故障注入。
  *  E2E_COLD_START=1 单跑首屏：以智库为起始 Space，首次树请求迟到时也要能显示笔记。
+ *  E2E_PROGRESS=1 单跑云文件进度：未知总量的笔记、按目录大小算百分比的 PDF、渲染后移除进度、离开和失败时清掉。
+ *  Web 构建后，在 mobile 运行 E2E_PROGRESS=web npm run e2e:cloudnote，验证已有标签里换篇和切去 PDF。
  *
  * 种子:缺省是内置的几篇;CLOUD_SEED=<json>(`{ path: { kind, content } }`)可换成真实库的导出,只在本机用,别进仓库。
  */
@@ -32,6 +34,7 @@ const path = require('path')
 const http = require('http')
 const crypto = require('crypto')
 const { startPreview } = require('./lib/preview.cjs')
+const { tinyPdf } = require('../../desktop/scripts/lib/tiny-pdf.cjs')
 const { chromium } = (() => {
   try { return require('playwright-core') } catch { /* 借 desktop 的 */ }
   return require(path.resolve(__dirname, '../../desktop/node_modules/playwright-core'))
@@ -40,6 +43,8 @@ const { chromium } = (() => {
 const SHOTS = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'e2e-cloudnote')
 const NEGATIVE = process.env.E2E_NEGATIVE === '1'
 const COLD_START = process.env.E2E_COLD_START === '1'
+const WEB = process.env.E2E_PROGRESS === 'web'
+const PROGRESS_ONLY = WEB || process.env.E2E_PROGRESS === '1'
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
@@ -69,19 +74,29 @@ const BUILTIN_SEED = {
   '离线时被删.md': { kind: 'page', content: '这篇在断网期间被别的设备删掉。\n' },
 }
 
+if (PROGRESS_ONLY) for (const name of ['Slow report.pdf', 'Broken report.pdf']) BUILTIN_SEED[name] = { kind: 'binary', content: tinyPdf(['Cloud PDF loaded successfully.']) }
+
 /** 假云端库 + 限流开关。limit = { file: bool, tree: bool }。 */
 function startFakeCloud(seed) {
   const rows = new Map()
   let changeSeq = 0
   const limit = { file: false, tree: false, net: false, hang: false, firstTreeDelay: COLD_START ? 750 : 0 } // net = 断网:请求根本到不了服务端(页面路由 abort);hang = 挂住不回
-  const hits = { file429: 0, tree429: 0, file200: 0, tree200: 0 }
+  const hits = { left: 0, file429: 0, tree429: 0, file200: 0, tree200: 0 }
   const kindOf = (p) => (/\.md$/i.test(p) ? 'page' : /\.db$/i.test(p) ? 'db' : 'binary')
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
   for (const [p, v] of Object.entries(seed)) {
-    rows.set(p, { kind: v.kind || kindOf(p), body: Buffer.from(v.content == null ? 'x' : String(v.content), 'utf8'), seq: 1 })
+    const body = Buffer.isBuffer(v.content) ? v.content : Buffer.from(String(v.content ?? 'x'), 'utf8')
+    rows.set(p, { kind: v.kind || kindOf(p), body, seq: 1 })
   }
   const srv = http.createServer(async (req, res) => {
     const json = (status, body, headers) => { res.writeHead(status, { 'content-type': 'application/json', ...(headers || {}) }); res.end(JSON.stringify(body)) }
+    // 不声明总量:跨源时浏览器不给页面看 Content-Encoding,线上等同没有,百分比只能来自目录里的大小
+    const streamFile = (body, type) => {
+      res.writeHead(200, { 'content-type': type })
+      res.write(body.subarray(0, Math.floor(body.length / 2)))
+      const rest = setTimeout(() => (limit.cut ? res.destroy() : res.end(body.subarray(Math.floor(body.length / 2)))), limit.cut ? 1500 : 3800)
+      res.once('close', () => { clearTimeout(rest); if (!res.writableEnded && !limit.cut) hits.left++ })
+    }
     // 生产 express-rate-limit(draft-7)回包同形
     const limited = () => json(429, { detail: '请求过于频繁，请稍后再试', code: 'RATE_LIMITED' }, { ratelimit: 'limit=200, remaining=0, reset=20', 'ratelimit-policy': '200;w=60' })
     try {
@@ -89,6 +104,7 @@ function startFakeCloud(seed) {
       for await (const c of req) chunks.push(c)
       const raw = Buffer.concat(chunks)
       const u = new URL(req.url, 'http://fake')
+      if (WEB && u.pathname === '/api/amadeus/libraries') return json(200, { libraries: [{ id: 'default', kind: 'default', vaultId: 'default', prefix: 'Amadeus/', name: 'My Vault' }] })
       if (u.pathname === '/api/amadeus/vaults') return json(200, { vaults: [{ id: 'default', name: 'My Vault', lastChangeSeq: changeSeq, sizeBytes: 0, createdAt: '2026-10-01T00:00:00Z', role: 'owner' }] })
       const m = /^\/api\/amadeus\/vaults\/default\/([a-z-]+)$/.exec(u.pathname)
       const q = (k) => u.searchParams.get(k) || ''
@@ -114,12 +130,20 @@ function startFakeCloud(seed) {
           if (!r) return json(404, { detail: 'file not found' })
           if (r.kind === 'binary') return json(400, { code: 'BINARY', detail: 'binary file: use GET /vaults/:v/asset' })
           hits.file200++
-          return json(200, { path: q('path'), kind: r.kind, content: r.body.toString('utf8'), seq: r.seq, hash: sha(r.body), updatedAt: '2026-10-01T00:00:00Z' })
+          const file = { path: q('path'), kind: r.kind, content: r.body.toString('utf8'), seq: r.seq, hash: sha(r.body), updatedAt: '2026-10-01T00:00:00Z' }
+          if (limit.slowPath === q('path')) return streamFile(Buffer.from(JSON.stringify(file)), 'application/json')
+          return json(200, file)
+        }
+        case 'GET asset': {
+          const r = rows.get(q('ref').replace(/\/$/, ''))
+          if (!r) return json(404, { detail: 'asset not found' })
+          return streamFile(r.body, 'application/pdf')
         }
         case 'PUT file': {
-          // 这台仪器只读:任何写都记下来(点开笔记不该写云端)。
+          // 记录写回。打开笔记不能写入，编辑后只能保存改过的那一篇。
           const b = JSON.parse(raw.toString('utf8') || '{}')
           hits.writes = (hits.writes || []).concat(String(b.path))
+          if (limit.holdWrites) await limit.holdWrites[hits.writes.length - 1]
           const cur = rows.get(b.path)
           if (Number(b.baseSeq) === 0 && cur) return json(409, { code: 'EXISTS', seq: cur.seq, content: cur.body.toString('utf8') })
           const body = Buffer.from(String(b.content ?? ''), 'utf8')
@@ -142,7 +166,7 @@ function startFakeCloud(seed) {
 }
 
 async function main() {
-  const root = path.resolve(__dirname, '..')
+  const root = path.resolve(__dirname, WEB ? '../../web' : '..')
   if (!fs.existsSync(path.join(root, 'dist/index.html'))) {
     console.error('✗ 没有 dist/,先跑 npm run build')
     process.exit(1)
@@ -161,7 +185,12 @@ async function main() {
   try {
     await preview.ready()
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' })
+    const ctx = await browser.newContext(WEB ? { viewport: { width: 1280, height: 820 }, locale: 'zh-CN' }
+      : { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' })
+    if (WEB) await ctx.addInitScript(() => {
+      localStorage.setItem('tangu_locale', 'zh')
+      window.__FORSION_PRODUCT_RUNTIME__ = { id: 'note-test', displayName: 'Forsion', defaultSpace: 'amadeus', spaces: [], nativeFeatures: ['tangu', 'amadeus'], market: false, agentBackend: false, onboarding: false }
+    })
     await ctx.addInitScript((coldStart) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
@@ -174,13 +203,22 @@ async function main() {
     const page = await ctx.newPage()
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(e.message))
+    if (WEB) await page.route('**/*', r => new URL(r.request().url()).origin === new URL(preview.url).origin ? r.continue() : r.abort())
     await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"username":"e2e"}' }))
     await page.route('**/api/**', (r) => r.abort())
+    if (WEB) {
+      await page.route('**/api/auth/me', r => r.fulfill({ json: { username: 'fixture', id: 'note-test' } }))
+      await page.route('**/api/auth/region', r => r.fulfill({ json: { country: 'GB' } }))
+    }
     const hung = []
     const releaseHung = () => { for (const r of hung.splice(0)) r.abort('internetdisconnected').catch(() => {}) }
     await page.route('**/api/amadeus/**', (r) => {
       const u = new URL(r.request().url())
       if (/\/events$/.test(u.pathname)) return r.abort() // SSE:假云端不实现
+      if (WEB && !/\/(libraries|vaults|tree|file|asset)$/.test(u.pathname)) {
+        if (u.pathname.endsWith('/asset-token')) return r.fulfill({ json: { token: 'fixture', ttlSec: 300 } })
+        return r.fulfill({ json: /\/(page-props|tags|search)$/.test(u.pathname) ? [] : {} })
+      }
       if (fake.limit.hang) { hung.push(r); return } // 挂住:不回也不报错,直到 releaseHung
       if (fake.limit.net) { fake.hits.netDropped = (fake.hits.netDropped || 0) + 1; return r.abort('internetdisconnected') }
       return r.continue({ url: `${fake.origin}/api/amadeus${u.pathname.replace(/^.*?\/api\/amadeus/, '')}${u.search}` })
@@ -238,6 +276,15 @@ async function main() {
     /** 树上点开一篇:笔记行 = `.t2s-srow[data-sel-id=<完整路径>]`;不在就逐级展开祖先文件夹行(`.t2s-folder-row`)。
      *  同步库分区(WMOSv11 这种)是分区头、缺省展开,它下面的文件夹行不带分区名。 */
     const openFromTree = async (p) => {
+      if (WEB) {
+        const started = fake.limit.slowPath === p && page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname.endsWith('/file') && url.searchParams.get('path') === p && response.request().method() === 'GET'
+        })
+        const row = page.locator(`.amx-tree .t2s-srow[data-sel-id="${p}"]:visible`).first()
+        await Promise.all([started, row.click()])
+        return
+      }
       await drawerOpen()
       const row = page.locator(`.mb-drawer--left .t2s-srow[data-sel-id="${p.replace(/"/g, '\\"')}"]`)
       const segs = p.split('/')
@@ -253,8 +300,10 @@ async function main() {
     const firstLine = (p) => String(seed[p].content || '').replace(/^---[\s\S]*?\n---\n/, '').split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l.length >= 2 && !/^[!\[<|`>-]/.test(l)) || ''
     const needleOf = (p) => firstLine(p).slice(0, 12)
 
-    await page.goto(preview.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-    await page.waitForTimeout(4000)
+    const url = WEB ? preview.url + '?ui=desktop&vault=default&note=' + encodeURIComponent('根上笔记.md') : preview.url
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    if (WEB) await page.locator('.unified-body .ProseMirror').filter({ hasText: '根上笔记的正文' }).waitFor()
+    else await page.waitForTimeout(4000)
     if (COLD_START) {
       const rootNote = pagesInSeed.find((p) => !p.includes('/'))
       if (!rootNote) throw new Error('Cold-start fixture needs a root-level note')
@@ -264,7 +313,95 @@ async function main() {
       pass('冷启动:首次云端树晚到，仍能直接显示笔记')
       return
     }
-    await enterAmadeus()
+    if (!WEB) await enterAmadeus()
+    if (PROGRESS_ONLY) {
+      const main = WEB ? page : page.locator('.mb-main')
+      const progress = main.locator('.amx-file-open-progress [role="progressbar"]').filter({ visible: true })
+      const slowNote = WEB ? '离线时被删.md' : '根上笔记.md'
+      fake.limit.slowPath = slowNote
+      await openFromTree(slowNote)
+      check(await progress.getAttribute('aria-valuenow', { timeout: 1800 }).catch(() => 'missing') === null,
+        '云端笔记：未声明总量时显示不确定进度')
+      await page.screenshot({ path: path.join(SHOTS, 'note-download.png') })
+      await openFromTree('Slow report.pdf')
+      if (WEB) await page.locator('.pdfa-root [role="progressbar"][aria-valuenow]').waitFor({ timeout: 4000 })
+      check(fake.hits.left === 1, '离开没下完的笔记：请求随即取消', `取消×${fake.hits.left}`)
+      const pdfPercent = await progress.getAttribute('aria-valuenow', { timeout: 1800 }).catch(() => null)
+      check(Number(pdfPercent) >= 49 && Number(pdfPercent) <= 50, '云端 PDF：总量取自文件目录，读到一半显示一半', String(pdfPercent))
+      await page.screenshot({ path: path.join(SHOTS, 'pdf-download.png') })
+      const pdf = main.locator('.pdfa-root canvas').filter({ visible: true }).first()
+      await pdf.waitFor({ timeout: 8000 })
+      check(await progress.count() === 0, '云端 PDF：渲染就绪后清理进度')
+      fake.limit.slowPath = null
+      fake.limit.cut = true
+      await openFromTree('Broken report.pdf')
+      if (WEB) await progress.waitFor({ timeout: 4000 })
+      check(await progress.count() === 1, '下载中断前：进度在')
+      const retry = main.locator('.pdfa-state-err button').filter({ visible: true })
+      await retry.waitFor({ timeout: 8000 })
+      check(await progress.count() === 0, '下载中断：清掉进度，显示失败和重试')
+      await page.screenshot({ path: path.join(SHOTS, 'pdf-failed.png') })
+      fake.limit.cut = false
+      if (WEB) await retry.click()
+      else await tap(retry)
+      await pdf.waitFor({ timeout: 10_000 })
+      check(await progress.count() === 0 && await retry.count() === 0, '重试后正常打开')
+      if (WEB) {
+        check(!(fake.hits.writes || []).length, '只浏览文件没有写入')
+        const previous = '根上笔记.md'
+        const editor = page.locator('.unified-body .ProseMirror')
+        await openFromTree(previous)
+        await editor.filter({ hasText: '根上笔记的正文' }).waitFor()
+        await openFromTree(slowNote)
+        const body = editor.filter({ hasText: '这篇在断网期间被别的设备删掉' })
+        await body.waitFor()
+        const lastPage = () => page.evaluate(() => {
+          const key = Object.keys(localStorage).find(k => k.startsWith('amadeus_last_page:') && k.endsWith(':default'))
+          return key && localStorage.getItem(key)
+        })
+        check(await lastPage() === slowNote, '打开后记住当前笔记')
+        const first = Promise.withResolvers(), final = Promise.withResolvers()
+        fake.limit.holdWrites = [first.promise, final.promise]
+        const nextWrite = () => page.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).pathname.endsWith('/file'))
+        try {
+          await body.click()
+          await page.keyboard.press(process.platform === 'darwin' ? 'Meta+End' : 'Control+End')
+          await Promise.all([nextWrite(), page.keyboard.insertText('先输入第一段')])
+          await page.keyboard.insertText('切回后仍在')
+          fake.limit.slowPath = previous
+          await openFromTree(previous)
+          await progress.waitFor({ timeout: 1800 })
+          await openFromTree(slowNote)
+          const saving = page.getByText('正在等待笔记保存…', { exact: true })
+          await saving.waitFor({ timeout: 3000 })
+          const writingFinal = nextWrite()
+          first.resolve()
+          await writingFinal
+          await page.waitForTimeout(500)
+          check(await saving.isVisible() && !await editor.isVisible(), '第二次保存还没完成时不显示第一段正文')
+          await page.screenshot({ path: path.join(SHOTS, 'note-saving.png') })
+        } finally {
+          first.resolve()
+          final.resolve()
+        }
+        await editor.filter({ hasText: '先输入第一段切回后仍在' }).waitFor({ timeout: 8000 })
+        check(!await page.locator('[data-save="draft"]').count(), '保存完成后读到新正文，没有提示恢复旧草稿')
+        check(fake.hits.writes?.length === 2 && fake.hits.writes.every(p => p === slowNote), '切换前的输入只写到原笔记')
+        check(fake.hits.left === 2 && await lastPage() === slowNote, '切回已编辑的笔记，取消另一篇的读取，保留上次阅读位置')
+        await page.screenshot({ path: path.join(SHOTS, 'note-return.png') })
+
+        await openFromTree(previous)
+        await progress.waitFor({ timeout: 1800 })
+        await page.locator('.amx-tree .t2s-srow[data-sel-id="Slow report.pdf"]:visible').first().click({
+          modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'],
+        })
+        await editor.filter({ hasText: '根上笔记的正文' }).waitFor({ state: 'attached', timeout: 8000 })
+        await pdf.waitFor({ timeout: 8000 })
+        check(await lastPage() === slowNote, '另一个标签在前台时，后台读完的笔记不改变上次阅读位置')
+      }
+      if (fails.length || pageErrors.length) throw new Error(fails.concat(pageErrors).join(' | '))
+      return
+    }
     // ---- A. 不限流 ----
     const sample = (process.env.CLOUD_SEED ? pagesInSeed.filter((p) => needleOf(p)).slice(0, Number(process.env.SAMPLE || 6)) : ['根上笔记.md', 'WMOSv11/同步来的.md'])
     for (const p of sample) {

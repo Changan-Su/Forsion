@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { imageMimeFromBytes } from './imageFormat.js';
 /**
  * 图进模型上下文之前先缩小:最长边 ≤ MAX_EDGE、总像素 ≤ MAX_PIXELS,重新编码成 JPEG。
@@ -19,10 +20,10 @@ import { imageMimeFromBytes } from './imageFormat.js';
  * 认不出 / 解不开的(GIF / WebP / BMP / 损坏文件)、隔行扫描的 PNG、像素多到解码要吃几百 MB 的。
  * 依赖 pngjs + jpeg-js:纯 JS、零传递依赖。引擎还跑在 Windows / Linux worker / Electron 自带的 Node 上,
  * 原生库(sharp)得按平台带预编译包、Electron ABI 另算;没有纯 JS 的 WebP 编码器,所以只出 JPEG。
- * ponytail: 同步跑在主线程。截图 < 150ms;1200 万像素的照片解码 ~200ms、瞬时多占 ~250MB。成了瓶颈再挪进 worker_threads。
  */
 import jpeg from 'jpeg-js';
 import { PNG } from 'pngjs';
+import { createNativeImageWorker, type NativeImageWorker } from './imageShrinkNative.js';
 
 /** 换模型代际 / provider 时要调的就是这两个数(高清档的模型能吃到 2576px / 3.75MP)。 */
 export const MAX_EDGE = 1568;
@@ -32,6 +33,29 @@ export const KEEP_BYTES = 100 * 1024;
 const MIN_SAVING = 0.8; // 重编码后还有原来的八成以上 → 不值得有损,留原图
 const MAX_DECODE_PIXELS = 24_000_000; // RGBA 96MB;再大的原样放行(view_image 另有 5MB 闸)
 const JPEG_QUALITY = 80;
+
+let nativeWorker: NativeImageWorker | undefined;
+
+function abortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  const error = new Error(reason instanceof Error ? reason.message : 'Image operation cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createAbortError(signal);
+}
+
+/** Use a bundled or explicitly configured worker when present. A missing or unhealthy worker stays on TypeScript. */
+function configuredNativeWorker(): NativeImageWorker | undefined {
+  const worker = nativeWorker ??= createNativeImageWorker();
+  return worker.configured ? worker : undefined;
+}
 
 export interface FittedImage {
   buf: Buffer;
@@ -204,9 +228,99 @@ export function fitImageForModel(buf: Buffer, opts: { keepSize?: boolean } = {})
   }
 }
 
+// Keep large decodes serial. Each can use several hundred MB.
+let lastDecode = Promise.resolve();
+export function fitViewedImage(buf: Buffer, signal?: AbortSignal): Promise<FittedImage | null> {
+  signal?.throwIfAborted();
+  const head = buf.length > KEEP_BYTES && readHeader(buf);
+  if (!head || head.width * head.height > MAX_DECODE_PIXELS) return Promise.resolve(null);
+  if (head.width * head.height <= 4_000_000) return Promise.resolve(fitImageForModel(buf));
+  const result = lastDecode.then(async () => {
+    signal?.throwIfAborted();
+    const worker = new Worker(new URL('./imageShrinkWorker.js', import.meta.url), { workerData: buf });
+    const cancel = () => { void worker.terminate(); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      let fit: FittedImage | null = null;
+      // A worker that fails, like a picture that cannot be decoded, leaves the original picture in use.
+      await new Promise<void>((resolve) => {
+        worker.once('message', (value: FittedImage | null) => { fit = value && { ...value, buf: Buffer.from(value.buf) }; });
+        worker.once('error', (error) => console.warn('[image] resize worker failed:', error));
+        worker.once('exit', () => resolve());
+      });
+      signal?.throwIfAborted();
+      return fit;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  });
+  lastDecode = result.then(() => {}, () => {});
+  return result;
+}
+
+function nativeFitIsSafe(fit: FittedImage, input: Buffer, opts: { keepSize?: boolean }): boolean {
+  if (fit.buf.length < 2 || fit.buf[0] !== 0xff || fit.buf[1] !== 0xd8) return false;
+  if (![fit.width, fit.height, fit.fromWidth, fit.fromHeight].every(Number.isSafeInteger)) return false;
+  if ([fit.width, fit.height, fit.fromWidth, fit.fromHeight].some((n) => n <= 0)) return false;
+  if (input.length <= KEEP_BYTES) return false;
+  const source = readHeader(input);
+  const turned = source?.orientation !== undefined && source.orientation >= 5;
+  const expectedFromWidth = source ? (turned ? source.height : source.width) : 0;
+  const expectedFromHeight = source ? (turned ? source.width : source.height) : 0;
+  if (!source || source.kind !== 'png' && source.kind !== 'jpeg'
+    || fit.fromWidth !== expectedFromWidth || fit.fromHeight !== expectedFromHeight) return false;
+  if (fit.fromWidth > MAX_DECODE_PIXELS / fit.fromHeight) return false;
+  if (fit.width > fit.fromWidth || fit.height > fit.fromHeight) return false;
+  const output = readHeader(fit.buf);
+  if (!output || output.kind !== 'jpeg' || output.width !== fit.width || output.height !== fit.height) return false;
+  if (opts.keepSize && (fit.width !== fit.fromWidth || fit.height !== fit.fromHeight)) return false;
+  if (!opts.keepSize && (Math.max(fit.width, fit.height) > MAX_EDGE || fit.width > MAX_PIXELS / fit.height)) return false;
+  return fit.buf.length <= input.length * MIN_SAVING;
+}
+
+/**
+ * Async image fitting used by callers that can await a persistent Rust worker.
+ * The TypeScript implementation remains the source of truth for fallback and
+ * for results that fail the native output contract.
+ */
+export async function fitImageForModelAsync(
+  buf: Buffer,
+  opts: { keepSize?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<FittedImage | null> {
+  throwIfAborted(signal);
+  const worker = configuredNativeWorker();
+  if (!worker) return fitImageForModel(buf, opts);
+  try {
+    const result = await worker.fit(buf, {
+      keepSize: opts.keepSize,
+      maxEdge: MAX_EDGE,
+      maxPixels: MAX_PIXELS,
+      keepBytes: KEEP_BYTES,
+      minSaving: MIN_SAVING,
+      maxDecodePixels: MAX_DECODE_PIXELS,
+      jpegQuality: JPEG_QUALITY,
+    }, signal);
+    throwIfAborted(signal);
+    if (result.kind === 'fitted' && nativeFitIsSafe(result.fit, buf, opts)) return result.fit;
+  } catch (error) {
+    if (signal?.aborted) throw createAbortError(signal);
+    if (abortError(error)) throw error;
+  }
+  const fallback = fitImageForModel(buf, opts);
+  throwIfAborted(signal);
+  return fallback;
+}
+
 export type ImageResize = Pick<FittedImage, 'fromWidth' | 'fromHeight' | 'width' | 'height'>;
 
 export interface ModelImage { url: string; resize?: ImageResize }
+
+function normalizeImageMime(url: string, prefix: string, data: string, buf: Buffer): ModelImage {
+  const mime = imageMimeFromBytes(buf);
+  return mime && !prefix.toLowerCase().startsWith('data:' + mime + ';')
+    ? { url: `data:${mime};base64,${data}` } : { url };
+}
 
 export function fittedImageUrl(fit: FittedImage): ModelImage {
   const { fromWidth, fromHeight, width, height } = fit;
@@ -224,11 +338,24 @@ export function fitImageUrlWithGeometry(url: string): ModelImage {
   const buf = Buffer.from(data, 'base64');
   const fit = fitImageForModel(buf);
   if (fit) return fittedImageUrl(fit);
-  const mime = imageMimeFromBytes(buf);
-  return mime && !m[0].toLowerCase().startsWith('data:' + mime + ';')
-    ? { url: `data:${mime};base64,${data}` } : { url };
+  return normalizeImageMime(url, m[0], data, buf);
+}
+
+export async function fitImageUrlWithGeometryAsync(url: string, signal?: AbortSignal): Promise<ModelImage> {
+  throwIfAborted(signal);
+  const m = /^data:[^,]*;base64,/i.exec(url);
+  if (!m) return { url };
+  const data = url.slice(m[0].length);
+  const buf = Buffer.from(data, 'base64');
+  const fit = await fitImageForModelAsync(buf, {}, signal);
+  throwIfAborted(signal);
+  return fit ? fittedImageUrl(fit) : normalizeImageMime(url, m[0], data, buf);
 }
 
 export function fitImageUrlForModel(url: string): string {
   return fitImageUrlWithGeometry(url).url;
+}
+
+export async function fitImageUrlForModelAsync(url: string, signal?: AbortSignal): Promise<string> {
+  return (await fitImageUrlWithGeometryAsync(url, signal)).url;
 }

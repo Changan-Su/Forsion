@@ -49,3 +49,23 @@ describe('Assistant file references', () => {
     expect(links('main.ts', { toolEvents: [] })).toEqual([])
   })
 })
+
+describe('Windows paths without tool results', () => {
+  const here = { ...source, toolEvents: [] }
+  it('links drive paths and local file URLs without granting hover reads', () => {
+    expect(links('见 C:\\项目\\报告.txt，D:/Work/。另见 file:///C:/My%20Docs/report.pdf#page=2', here))
+      .toEqual(['C:\\项目\\报告.txt', 'D:/Work/', 'C:/My Docs/report.pdf#page=2'])
+    expect(links('打开 `C:\\My Docs\\项目`，或 "D:\\My Docs\\a.ts:4"。', here))
+      .toEqual(['C:\\My Docs\\项目', 'D:\\My Docs\\a.ts#L4'])
+    const index = chatFileIndex(here)
+    const tree = parseMarkdown('Open C:\\Work\\report.txt')
+    remarkFileRefs(index)(tree)
+    expect(JSON.stringify(tree)).toContain(encodeURIComponent('C:\\Work\\report.txt'))
+    expect(index.paths.size).toBe(0)
+  })
+  it('skips code, commands, remote sessions and non-local addresses', () => {
+    for (const opts of [{ local: false }, { execMode: 'sandbox' as const }]) expect(links('C:\\Work\\报告.txt', opts)).toEqual([])
+    expect(links(['cd C:\\Work', 'dir C:\\Work', 'https://example.org/C:/x', 'file://host/C:/x', '\\\\server\\test', 'C:relative',
+      '[C:/Work](https://example.org)', '\x60cat D:/a.txt\x60', '\x60\x60\x60\nC:/Work\n\x60\x60\x60'].join('\n\n'), here)).toEqual([])
+  })
+})

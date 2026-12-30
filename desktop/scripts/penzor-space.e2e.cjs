@@ -44,7 +44,7 @@ function installExtend(home, source = EXTEND) {
   const dest = path.join(home, 'plugins', 'forsion-extend')
   for (const f of ['package.json', ...pkg.files]) {
     fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true })
-    fs.copyFileSync(path.join(source, f), path.join(dest, f))
+    fs.cpSync(path.join(source, f), path.join(dest, f), { recursive: true })
   }
   return pkg.version
 }
@@ -628,13 +628,14 @@ async function main() {
     })
     const fg = await floatGeo()
     check('⑥ 传输卡浮在 Space 层右下:只有一张、不在视图里、没被别的盖住', fg.cards === 1 && fg.scope === 'space' && fg.inShell && !fg.inView && fg.anchor === 'bottom-end' && fg.role === 'panel' && fg.right >= 10 && fg.right <= 14 && fg.onTop && fg.shown, JSON.stringify(fg))
+    // The card collapses after ten idle seconds. Touch it before the round trip so that only Space visibility changes.
+    await win.locator('.pz-txcard').hover()
     await win.locator('.rb-top .rb-slot[data-id^="space:"]:not([data-id="space:forsion-penzor"]) button.rb-btn').first().click()
-    await win.waitForTimeout(600)
+    await win.locator('.pz-txcard').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
     const away = await floatGeo()
     check('⑥ 切到别的 Space:传输卡跟着藏起来(没关,还在传)', away.cards === 1 && !away.shown, JSON.stringify(away))
     await openCloud(win)
-    await win.keyboard.press('Escape') // openCloud 可能展开了 Ribbon 的「+N」浮层,收掉免得留在后面的截图里
-    await win.waitForTimeout(600)
+    await win.locator('.pz-txcard').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
     const backGeo = await floatGeo()
     check('⑥ 切回蓬洲云:传输卡原样出现、云盘还在「我的文件」', backGeo.shown && backGeo.anchor === 'bottom-end' && await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').count() > 0, JSON.stringify(backGeo))
     const ring = await win.evaluate(() => { const r = document.querySelector('.rb .rb-ring'); return r ? r.closest('[aria-label]')?.getAttribute('aria-label') || '?' : '' })

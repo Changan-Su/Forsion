@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const service = vi.hoisted(() => ({ upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
+const service = vi.hoisted(() => ({ ack: vi.fn(), upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
-  checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
+  sendUiAck: service.ack, checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
 }))
 vi.mock('../services/backendService', async (original) => ({
   ...await original<typeof import('../services/backendService')>(),
   uploadWorkspaceFiles:service.upload, branchSession: service.branch, compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
 }))
+vi.mock('../agentCommands', async original => ({
+  ...await original<typeof import('../agentCommands')>(),
+  runAgentCommand: async () => ({ ok: true }),
+  readUiValues: () => ({}),
+}))
+import { bindVoiceStart, voiceStartClient } from '../services/voiceStart'
+import { useChildChat } from './childChatStore'
+import { CASCADE_VOICE_HINT } from '../services/voiceCascadeHint'
 import { useApp } from './appStore'
 import * as targets from '../services/engine/targets'
 import '../tangu/store/standalone' // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
@@ -178,6 +186,41 @@ describe('new topic while a run is active', () => {
     expect(service.steer.mock.calls[1][2]).toEqual({ message: 'ssh port?', attachments: [], newTopic: true })
   })
 
+  // 输入框参数行(composer.make)的设置跟着那一条走
+  const film = { kind: 'video' as const, video: { seconds: 8, ratio: '9:16' } }
+  it('sends the composer settings with a steer and leaves them out when there are none', async () => {
+    await useApp.getState().send('shorter', [], undefined, undefined, undefined, 's', false, true, { make: film })
+    expect(service.steer.mock.calls[0][2]).toMatchObject({ message: 'shorter', make: film })
+    expect(useApp.getState().steerPendingBySession.s[0].make).toEqual(film)
+    await useApp.getState().send('and warmer', [], undefined, undefined, undefined, 's')
+    expect(service.steer.mock.calls[1][2]).not.toHaveProperty('make')
+  })
+
+  it('a queued message runs with the settings it was queued with, also after a failed send', async () => {
+    service.receipt.mockResolvedValueOnce(false)
+    service.start.mockRejectedValueOnce(new Error('offline'))
+    useApp.setState({ steerPendingBySession: { s: [{ id: 'q1', text: 'first', localOnly: true }] } })
+    await useApp.getState().send('a clip', [], undefined, undefined, undefined, 's', false, true, { make: film })
+    useApp.setState((s) => ({ steerPendingBySession: { s: s.steerPendingBySession.s.slice(1) } }))
+    useApp.getState().reduceEvent('s', 'r', { current: 'a' }, { seq: 1, type: 'done', payload: { content: 'ok' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[0][1]).toMatchObject({ message: 'a clip', make: film })
+    await useApp.getState().send('next', [], undefined, undefined, undefined, 's')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[1][1]).toMatchObject({ message: 'a clip', make: film })
+    expect(useApp.getState().messagesBySession.s.find((m) => m.content === 'a clip')?.make).toEqual(film)
+  })
+
+  it('an edited or retried message goes out with its own settings', async () => {
+    useApp.setState({ runningBySession: {}, messagesBySession: { s: [
+      { id: 'u', role: 'user', content: 'a clip', timestamp: 1, status: 'done', make: film }, { id: 'a', role: 'assistant', content: 'here', timestamp: 2, status: 'done' },
+    ] } })
+    service.del.mockResolvedValue({ success: true })
+    void useApp.getState().truncateAndResend(0, 'a longer clip', [], 's')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[0][1]).toMatchObject({ message: 'a longer clip', make: film })
+  })
+
   it('falls back to a plain new run when the run already ended (409)', async () => {
     service.steer.mockResolvedValueOnce({ ok: false, reason: 'not_active' })
     expect(await useApp.getState().send('ssh port?', [], undefined, undefined, undefined, 's', false, true, { newTopic: true })).toBe(true)
@@ -332,4 +375,60 @@ it.each([true,false])('retains input when workspace save fails (running=%s)',asy
   service.upload.mockResolvedValueOnce({success:true,saved:1,total:1,errors:[]})
   expect(await send()).toBe(true)
   expect(running?service.steer:service.start).toHaveBeenCalledTimes(1)
+})
+
+
+it('31 delivers a voice start receipt through the sending window and subscribes it as owner', async () => {
+  useApp.setState({ runningBySession: {} })
+  vi.useRealTimers()
+  const owner = bindVoiceStart('s', async (text, requestId) => {
+    let receipt = ''
+    await useApp.getState().send(text, [], undefined, undefined, undefined, 's', false, false,
+      { requestId, voiceStarted: id => { receipt = id } })
+    return receipt
+  })
+  expect(await voiceStartClient(owner)('hello', 'voice-request-0001')).toBe('next')
+  expect(service.start.mock.calls[0][1]).toMatchObject({ ephemeralHint: CASCADE_VOICE_HINT, voiceCall: true })
+  expect(useApp.getState().subscribeRun).toHaveBeenCalledWith('s', 'next', 'next-a', true)
+  useApp.getState().reduceEvent('s', 'next', { current: 'next-a' }, {
+    seq: 1, type: 'ui_cmd', payload: { id: 'show-settings', ackId: 'voice-ack' },
+  })
+  await vi.waitFor(() => expect(service.ack).toHaveBeenCalledWith(expect.anything(), 'next', 'voice-ack', expect.objectContaining({ ok: true })))
+})
+
+it('32 uses current child model, media defaults and vision policy in chat calls', async () => {
+  const previous = useChildChat.getState()
+  useChildChat.setState({ sessions: { s: { model_id: 'child' } as any } })
+  try {
+    const cfg = { ...initial.cfg, modelId: 'global', imageModelId: 'image', visionModelId: 'vision', visionMode: 'always' as const }
+    useApp.setState({ runningBySession: {}, cfg, desktopConfig: { ...initial.desktopConfig, videoModelId: 'video' } as any })
+    const voice = useApp.getState().voiceRunParams('s', true)
+    expect(voice).toMatchObject({ modelId: 'child', agentConfig: {
+      imageModelId: 'image', videoModelId: 'video', visionModelId: 'vision', visionMode: 'always',
+    } })
+    useChildChat.setState({ sessions: {} })
+    useApp.setState({ cfg: { ...cfg, modelId: 'changed' } })
+    expect(useApp.getState().voiceRunParams('s', true).modelId).toBe('changed')
+  } finally { useChildChat.setState(previous, true) }
+})
+
+it('6 the opener cancels a pending receipt after Mini closes', async () => {
+  vi.useRealTimers()
+  let finish!: (id: string) => void
+  const pending = new Promise<string>(resolve => { finish = resolve })
+  const abort = vi.fn()
+  const channel = bindVoiceStart('late-session', () => pending, abort)
+  const observer = new BroadcastChannel(channel)
+  const closed = new Promise<void>(resolve => {
+    observer.onmessage = ({ data }) => { if (data.closed) resolve() }
+  })
+  try {
+    const start = voiceStartClient(channel)
+    const receipt = start('do this', 'voice-request-0002')
+    start.close?.()
+    await closed
+    finish('late')
+    await receipt
+    expect(abort).toHaveBeenCalledWith('late')
+  } finally { observer.close() }
 })

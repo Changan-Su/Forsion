@@ -1,4 +1,6 @@
 /* Browser surfaces for the same chrome/sheet state used by Android. All colours and type roles are Genesis. */
+/* WebKit on a phone enlarges text by itself in landscape and may keep it enlarged after turning back. */
+html { -webkit-text-size-adjust: 100%; }
 .bmc-chrome { position: fixed; inset: 0; z-index: 35; pointer-events: none; color: var(--text); font-family: var(--font-ui); }
 .bmc-top { position: absolute; top: calc(env(safe-area-inset-top) / var(--uiz, 1)); left: 0; right: 0; display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; }
 .bmc-capsule, .bmc-dock { position: relative; display: flex; align-items: center; gap: 2px; padding: 2px; pointer-events: auto; border-radius: var(--radius-pill); }
@@ -64,15 +66,6 @@ html[data-browser-rail] .mb-shell { left: calc(var(--bmc-rail-w) + env(safe-area
 .bmc-rail { position: absolute; top: 0; bottom: 0; left: 0; box-sizing: border-box; width: calc(var(--bmc-rail-w) + env(safe-area-inset-left) / var(--uiz, 1)); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: calc(env(safe-area-inset-top) / var(--uiz, 1) + 8px) 0 calc(env(safe-area-inset-bottom) / var(--uiz, 1) + 10px) calc(env(safe-area-inset-left) / var(--uiz, 1)); background: var(--bg); border-right: 1px solid var(--border); pointer-events: auto; }
 .bmc-rail-cells { flex: 1 1 0; min-height: 0; align-self: stretch; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .bmc-rail .bmc-destination { flex: none; width: 62px; height: 58px; min-height: 0; border-radius: var(--radius-lg); }
-
-/* The phone home already has a frosted tray. Keep only the dock sampling below it. */
-body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-capsule::before {
-  background: var(--bg-card); border: 0; -webkit-backdrop-filter: none; backdrop-filter: none;
-}
-:root:not([data-glass='off']) body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-dock::before {
-  background: color-mix(in srgb, var(--bg-card) 78%, transparent); border: 0;
-  -webkit-backdrop-filter: blur(14px) saturate(1.35); backdrop-filter: blur(14px) saturate(1.35);
-}
 
 .bmc-track { pointer-events: none; position: absolute; inset: 4px; z-index: -1; }
 .bmc-track::before, .bmc-track::after {

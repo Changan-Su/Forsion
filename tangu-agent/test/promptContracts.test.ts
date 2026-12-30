@@ -25,16 +25,16 @@ describe('responseStyleSection', () => {
     expect(plain).not.toContain('GitHub-flavored');
     // 共同骨架:答案先行 + 跟随用户语言 + 如实汇报
     for (const s of [md, plain]) {
-      expect(s).toContain('Lead with the answer');
+      expect(s).toContain('lead with the answer');
       expect(s).toContain('language the user writes in');
     }
   });
 
   it('进度播报指引只进气泡变体(通道纯文本会话不鼓励碎片旁白)', () => {
-    expect(responseStyleSection(false)).toContain('briefly announce long work');
+    expect(responseStyleSection(false)).toContain('Speak before you act');
     expect(responseStyleSection(false)).toMatch(/exact format, omit all progress text, including before tools/);
     expect(responseStyleSection(true)).not.toContain('omit all progress text');
-    expect(responseStyleSection(true)).not.toContain('briefly announce long work');
+    expect(responseStyleSection(true)).not.toContain('Speak before you act');
   });
 
   it('契约段不进可覆盖的 guidance(per-app 整段替换不得丢契约,由 agentLoop 直接注入)', () => {
@@ -121,8 +121,32 @@ describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与
   it('noPreamble:true 去掉进度播报行,其余骨架不变', async () => {
     const { responseStyleSection } = await import('../src/profiles/promptSections.js');
     const s = responseStyleSection(false, { noPreamble: true });
-    expect(s).not.toContain('briefly announce long work');
-    expect(s).toContain('Lead with the answer');
+    expect(s).not.toContain('Speak before you act');
+    expect(s).toContain('lead with the answer');
     expect(s).toContain('GitHub-flavored');
+  });
+});
+
+describe('sayFirstReminder:贴在用户消息尾部的「先说打算再调工具」', () => {
+  const typed = { message: '帮我核对这六个月的账', foreground: true };
+  it('用户自己发来的普通一句有,并写明两种不说话的例外', async () => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    const s = sayFirstReminder(typed);
+    expect(s).toContain('not written by the user');
+    expect(s).toContain('before your first tool call');
+    expect(s).toContain('more than one quick lookup');
+    expect(s).toContain('only the result or an exact format');
+  });
+  it.each([
+    ['不是用户从输入框发的(后台、自动化、子会话、语音代跑、插件)', { foreground: false }],
+    ['没有新消息的续跑', { message: '  ' }],
+    ['通道会话', { channelSession: true }],
+    ['编码预设', { noPreamble: true }],
+    ['私聊', { directChat: true }],
+    ['群聊成员', { teamMember: true }],
+    ['/skill、/refine、插件模式', { stepsSet: true }],
+  ])('%s 没有', async (_name, turn) => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    expect(sayFirstReminder({ ...typed, ...turn })).toBeNull();
   });
 });

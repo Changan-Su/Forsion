@@ -1,4 +1,4 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
+param([ValidateSet('drag','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
   [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
@@ -88,11 +88,22 @@ public static class MiniNativeInput {
     if(GetForegroundWindow()!=h) throw new Exception("Owned main window did not receive foreground");
   }
   public sealed class Frame {
-    public string phase;
+    internal Rectangle imageCard;
+    public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
+    public long hitOwnerReadNs;
+    public GeometryRead beforeCapture,afterCapture;
+    public long copyStartNs,blitEndNs,flushedNs;
+    public long coverCenterReadNs,coverCenterHit;
+    public int coverCenterX,coverCenterY;
   }
+  public sealed class GeometryRead {
+    public long clientReadNs,originReadNs,regionReadNs,windowReadNs;
+    public int regionKind,regionLeft,regionTop,regionRight,regionBottom,windowLeft,windowTop,windowRight,windowBottom;
+  }
+  static long TimestampNs() { return (long)(Stopwatch.GetTimestamp() * (1000000000.0 / Stopwatch.Frequency)); }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
   static int LightInset(Bitmap bitmap,int x,int y,int dx,int dy) {
     for(int i=0;i<24;i++) if(Light(bitmap.GetPixel(x+i*dx,y+i*dy))) return i;
@@ -122,12 +133,21 @@ public static class MiniNativeInput {
     }
     return count;
   }
-  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion) {
+  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion,GeometryRead trace) {
     var clientBounds=new Rectangle(origin.x,origin.y,client.r,client.b);
     if(!useRegion) return clientBounds;
     Rect region,windowRect;
-    if(GetWindowRgnBox(window,out region)<2) return clientBounds;
+    var regionKind=GetWindowRgnBox(window,out region);
+    if(trace!=null) {
+      trace.regionReadNs=TimestampNs(); trace.regionKind=regionKind;
+      trace.regionLeft=region.l; trace.regionTop=region.t; trace.regionRight=region.r; trace.regionBottom=region.b;
+    }
+    if(regionKind<2) return clientBounds;
     if(!GetWindowRect(window,out windowRect)) throw new Exception("Cannot measure the owned Mini input region");
+    if(trace!=null) {
+      trace.windowReadNs=TimestampNs();
+      trace.windowLeft=windowRect.l; trace.windowTop=windowRect.t; trace.windowRight=windowRect.r; trace.windowBottom=windowRect.b;
+    }
     var crop=new Rectangle(windowRect.l+region.l,windowRect.t+region.t,region.r-region.l,region.b-region.t);
     // Position, client rect and region are separate Win32 reads. A handoff can
     // interleave with them; mark that sample unstable instead of mixing them.
@@ -139,45 +159,130 @@ public static class MiniNativeInput {
     }
     return IntPtr.Zero;
   }
-  static bool CoversCard(IntPtr cover,Rectangle card) {
-    if(cover==IntPtr.Zero) return false;
+  static Rectangle CoverBounds(IntPtr cover) {
+    if(cover==IntPtr.Zero) return Rectangle.Empty;
     Rect size; Point position=new Point();
-    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return false;
-    return Math.Abs(position.x-card.X)<=2&&Math.Abs(position.y-card.Y)<=2&&
-      Math.Abs(position.x+size.r-card.Right)<=2&&Math.Abs(position.y+size.b-card.Bottom)<=2;
+    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return Rectangle.Empty;
+    return new Rectangle(position.x,position.y,size.r,size.b);
   }
-  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
+  // Keep the screen copy in its native format until the drag is over. CopyFromScreen
+  // on a GDI+ bitmap also transfers the pixels to the CPU between the two geometry
+  // reads. A 25–32 ms readback can span an entire pointer step.
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window,IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc,int w,int h);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int x0,int y0,uint rop);
+  [DllImport("gdi32.dll")] static extern bool GdiFlush();
+
+  // GetDC and ReleaseDC must run on the same thread. Keep both contexts on
+  // the recorder thread for one gesture, but retain a separate bitmap per frame.
+  sealed class CaptureContext : IDisposable {
+    public IntPtr screen,dest;
+    public void Open() {
+      screen=GetDC(IntPtr.Zero);
+      if(screen==IntPtr.Zero) throw new Exception("Cannot read the owned backdrop");
+      dest=CreateCompatibleDC(screen);
+      if(dest==IntPtr.Zero) throw new Exception("Cannot create the Mini capture context");
+    }
+    public void Dispose() {
+      try {
+        if(dest!=IntPtr.Zero) { DeleteDC(dest); dest=IntPtr.Zero; }
+      } finally {
+        if(screen!=IntPtr.Zero) { ReleaseDC(IntPtr.Zero,screen); screen=IntPtr.Zero; }
+      }
+    }
+  }
+  sealed class ScreenCopy : SafeHandle {
+    public ScreenCopy() : base(IntPtr.Zero,true) {}
+    public override bool IsInvalid { get { return handle==IntPtr.Zero; } }
+    protected override bool ReleaseHandle() { return DeleteObject(handle); }
+    public void Capture(CaptureContext context,Rectangle clip,Frame frame) {
+      SetHandle(CreateCompatibleBitmap(context.screen,clip.Width,clip.Height));
+      var previous=IsInvalid?IntPtr.Zero:SelectObject(context.dest,handle);
+      if(previous==IntPtr.Zero) throw new Exception("Cannot allocate a Mini frame");
+      try {
+        const uint SRCCOPY=0x00CC0020;
+        if(frame.beforeCapture!=null) frame.copyStartNs=TimestampNs();
+        if(!BitBlt(context.dest,0,0,clip.Width,clip.Height,context.screen,clip.X,clip.Y,SRCCOPY))
+          throw new Exception("Cannot copy the Mini frame");
+        if(frame.beforeCapture!=null) frame.blitEndNs=TimestampNs();
+        if(!GdiFlush()) throw new Exception("Cannot flush the Mini frame");
+        if(frame.beforeCapture!=null) frame.flushedNs=TimestampNs();
+      } finally {
+        if(SelectObject(context.dest,previous)==IntPtr.Zero) {
+          // A selected bitmap cannot be deleted. Drop the DC before Sample disposes it.
+          context.Dispose();
+          throw new Exception("Cannot deselect the Mini frame");
+        }
+      }
+    }
+    public Bitmap Read() { return Image.FromHbitmap(handle); }
+  }
+  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,CaptureContext context,out ScreenCopy image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
-    if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    var beforeCapture=verifyHandoff?new GeometryRead():null;
+    if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    if(beforeCapture!=null) beforeCapture.clientReadNs=TimestampNs();
+    if(!GetCursorPos(out pointer)) throw new Exception("Cannot sample the pointer");
     var origin=Resolve(window,0,0);
-    var card=VisibleBounds(hwnd,origin,client,useRegion);
-    var validGeometry=!card.IsEmpty;
-    if(!validGeometry) card=new Rectangle(origin.x,origin.y,client.r,client.b);
+    if(beforeCapture!=null) beforeCapture.originReadNs=TimestampNs();
+    var nativeCard=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
+    var validGeometry=!nativeCard.IsEmpty;
+    if(!validGeometry) nativeCard=new Rectangle(origin.x,origin.y,client.r,client.b);
     var coverBefore=verifyHandoff?VisibleOwnedCoverAbove(hwnd):IntPtr.Zero;
-    bool coverBeforeMatches=CoversCard(coverBefore,card);
+    var coverRect=CoverBounds(coverBefore);
+    var card=coverRect.IsEmpty?nativeCard:coverRect;
     var frame=new Frame{phase=phase,timeMs=time,x=card.X,y=card.Y,width=card.Width,height=card.Height,
-      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y};
+      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y,beforeCapture=beforeCapture};
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
-    var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
-    var bitmap=new Bitmap(clip.Width,clip.Height);
+    // The cover shows the complete card even when the owner uses a smaller
+    // region. Inspect the owner's extent too, since a stray frame can escape it.
+    var clip=Rectangle.Intersect(Rectangle.Inflate(Rectangle.Union(card,nativeCard),6,6),backdrop);
+    var bitmap=new ScreenCopy();
     try {
-      using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
+      bitmap.Capture(context,clip,frame);
+      var afterCapture=verifyHandoff?new GeometryRead():null;
       Rect next; var nextOrigin=Resolve(window,0,0);
+      if(afterCapture!=null) afterCapture.originReadNs=TimestampNs();
       var haveNext=GetClientRect(hwnd,out next);
+      if(afterCapture!=null) afterCapture.clientReadNs=TimestampNs();
+      var nextCard=haveNext?VisibleBounds(hwnd,nextOrigin,next,useRegion,afterCapture):Rectangle.Empty;
+      frame.afterCapture=afterCapture;
       frame.nextClientWidth=next.r; frame.nextClientHeight=next.b;
       frame.stableGeometry=validGeometry&&haveNext&&next.r==client.r&&next.b==client.b&&
         nextOrigin.x==origin.x&&nextOrigin.y==origin.y&&
-        VisibleBounds(hwnd,nextOrigin,next,useRegion)==card;
+        nextCard==nativeCard;
       if(verifyHandoff) {
         var coverAfter=VisibleOwnedCoverAbove(hwnd);
         frame.coverHwnd=coverAfter.ToInt64();
-        frame.coverMatchesCard=validGeometry&&coverBefore==coverAfter&&coverBeforeMatches&&CoversCard(coverAfter,card);
+        var expandedCover=Rectangle.Inflate(coverRect,2,2);
+        frame.coverMatchesCard=validGeometry&&!coverRect.IsEmpty&&coverBefore==coverAfter&&CoverBounds(coverAfter)==coverRect&&
+          expandedCover.Contains(nativeCard)&&expandedCover.Contains(nextCard)&&!nextCard.IsEmpty;
         frame.stableGeometry=frame.stableGeometry&&coverBefore==coverAfter;
         frame.foreground=GetForegroundWindow().ToInt64();
         var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
         frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        frame.hitOwnerReadNs=TimestampNs();
+        Rect coverSize; var coverOrigin=new Point();
+        if(coverAfter!=IntPtr.Zero&&GetClientRect(coverAfter,out coverSize)&&ClientToScreen(coverAfter,ref coverOrigin)) {
+          coverOrigin.x+=coverSize.r/2; coverOrigin.y+=coverSize.b/2;
+          frame.coverCenterX=coverOrigin.x; frame.coverCenterY=coverOrigin.y;
+          frame.coverCenterHit=GetAncestor(WindowFromPoint(coverOrigin),2).ToInt64();
+          frame.coverCenterReadNs=TimestampNs();
+        }
       }
       card.Offset(-clip.X,-clip.Y);
+      frame.imageCard=card;
+    } catch { bitmap.Dispose(); throw; }
+    image=bitmap;
+    return frame;
+  }
+  static void InspectPixels(Frame frame,Bitmap bitmap) {
+      var card=frame.imageCard;
       frame.clearBackdrop=true;
       for(int y=0;y<bitmap.Height&&frame.clearBackdrop;y++) {
         bool acrossCard=y>=card.Top&&y<card.Bottom;
@@ -201,9 +306,6 @@ public static class MiniNativeInput {
           foreach(int y in new[]{frame.height/4,frame.height/3,frame.height/2,2*frame.height/3,3*frame.height/4})
             if(Light(clientImage.GetPixel(x,y))) frame.lightInterior++;
       }
-    } catch { bitmap.Dispose(); throw; }
-    image=bitmap;
-    return frame;
   }
   sealed class Recorder {
     readonly long window;
@@ -213,7 +315,7 @@ public static class MiniNativeInput {
     readonly bool verifyHandoff;
     readonly Thread thread;
     readonly List<Frame> frames=new List<Frame>();
-    readonly List<Bitmap> images=new List<Bitmap>();
+    readonly List<ScreenCopy> images=new List<ScreenCopy>();
     volatile bool stop;
     public volatile string phase="before";
     Exception failure;
@@ -232,26 +334,46 @@ public static class MiniNativeInput {
     }
     void Capture() {
       var watch=Stopwatch.StartNew();
+      // The slow gesture alone takes 4.33 s including release. Allow six
+      // seconds of frames at the target cadence, bounded even on a stuck drag.
+      const int interval=16, maxFrames=6000/interval;
+      int next=0;
       SetThreadDpiAwarenessContext(new IntPtr(-4));
+      var context=new CaptureContext();
       try {
-        while(!stop && frames.Count<260) {
+        context.Open();
+        while(!stop && frames.Count<maxFrames) {
           int start=(int)watch.ElapsedMilliseconds;
-          Bitmap image;
-          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
+          ScreenCopy image;
+          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,context,out image);
+          sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
           images.Add(image);
-          int delay=16-(int)watch.ElapsedMilliseconds+start;
+          // Schedule from the same clock so timer overshoot does not
+          // accumulate. Drop a missed tick after a longer stall.
+          next+=interval;
+          int now=(int)watch.ElapsedMilliseconds;
+          if(now>next+interval) next=now;
+          int delay=next-now;
           if(delay>0) Thread.Sleep(delay);
         }
       } catch(Exception error) { failure=error; }
+      finally { context.Dispose(); }
     }
     public Frame[] Finish() {
       stop=true;
       if(!thread.Join(2000)) throw new Exception("Mini compositor capture could not stop");
       try {
         if(failure!=null) throw failure;
-        for(int i=0;i<frames.Count;i++) images[i].Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+        // Inspect every original bitmap, including unstable frames. Per-pixel
+        // reads between captures can miss the next native geometry change.
+        for(int i=0;i<frames.Count;i++) {
+          using(var image=images[i].Read()) {
+            InspectPixels(frames[i],image);
+            image.Save(Path.Combine(frameDir,i.ToString("000")+"-"+frames[i].phase+".png"),ImageFormat.Png);
+          }
+        }
         return frames.ToArray();
       } finally { foreach(var image in images) image.Dispose(); }
     }
@@ -273,12 +395,12 @@ public static class MiniNativeInput {
       RequireMiniAtPointer(window);
       Send(2);
       try {
-        Thread.Sleep(quickResize?30:150);
+        Thread.Sleep(quickResize?5:150);
         if(recorder!=null) recorder.phase="drag";
         int steps=quickResize?5:recorder==null?24:40;
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
-          Thread.Sleep(quickResize?15:25);
+          Thread.Sleep(quickResize?12:25);
           // Keep the fast native moves and give the independent recorder
           // time at several distinct intermediate rects before the next burst.
           if(recorder!=null && !quickResize && i<steps && i%4==0) Thread.Sleep(220);
@@ -303,6 +425,10 @@ public static class MiniNativeInput {
     var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(hoverMs);
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
   }
+  public static void Hover(long window,int x,int y) {
+    var point=Resolve(window,x,y);
+    Move(point.x,point.y);
+  }
   public static bool IsForeground(long window) {return GetForegroundWindow()==new IntPtr(window);}
 }
 '@
@@ -324,6 +450,7 @@ if ($Action -eq 'drag') {
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
+if ($Action -eq 'hover') { [MiniNativeInput]::Hover([long]::Parse($Window),$X,$Y) }
 if ($Action -eq 'foreground') { [MiniNativeInput]::IsForeground([long]::Parse($Window)) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))

@@ -8,6 +8,38 @@ const ROOT = path.resolve(__dirname, '..'), temp = fs.mkdtempSync(path.join(os.t
 const shots = path.join(temp, 'screenshots'), results = []
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 function check(name, ok, detail = '') { results.push(!!ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`) }
+// Windows can finish closing the target before Playwright receives the click
+// acknowledgement. Require the button's IPC and a clean close of that exact window.
+async function closeMini(app, page) {
+  const target = await app.browserWindow(page)
+  const trace = await target.evaluateHandle((w) => {
+    const state = { requested: false, closed: false, crashed: false }
+    w.webContents.ipc.once('window:closeSelf', () => { state.requested = true })
+    w.webContents.once('render-process-gone', () => { state.crashed = true })
+    w.once('closed', () => { state.closed = true })
+    return state
+  })
+  try {
+    let earlyClose
+    try {
+      await page.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    } catch (e) {
+      if (!e.message.includes('Target page, context or browser has been closed')) throw e
+      earlyClose = e
+    }
+    let state = await trace.jsonValue()
+    for (let i = 0; i < 100 && (!page.isClosed() || !state.closed); i++) {
+      await pause(50)
+      state = await trace.jsonValue()
+    }
+    if (!state.requested || !state.closed || state.crashed || !page.isClosed()) {
+      throw new Error(`Mini did not close cleanly through its button: ${JSON.stringify(state)}`, { cause: earlyClose })
+    }
+  } finally {
+    await trace.dispose()
+    await target.dispose()
+  }
+}
 async function main() {
   const userData = path.join(temp, 'userdata'), vault = path.join(temp, 'vault'), probe = path.join(temp, 'plugins', 'mini-probe')
   for (const dir of [userData, userData + '-dev', vault, shots, path.join(probe, 'spaces', 'mini-probe')]) fs.mkdirSync(dir, { recursive: true })
@@ -57,8 +89,7 @@ async function main() {
     mini.on('pageerror', (e) => errors.push(`mini: ${e.message}`))
     const firstMini = await miniWith('.mini-tangu [data-session-id="mini-first"]')
     check('two sessions open side by side, each in its own Mini', miniPages().length === 2 && firstMini !== mini)
-    await firstMini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && miniPages().length > 1; i++) await pause(50)
+    await closeMini(app, firstMini)
     check('independent of mobile UI', !mini.url().includes('ui=mobile'))
     check('Mini window never mounts the Forsion startup splash', await mini.locator('#tangu-splash').count() === 0)
     await mini.waitForTimeout(500)
@@ -122,9 +153,14 @@ async function main() {
     await mini.locator('.amx-qf-input').waitFor()
     await mini.keyboard.type('Mini')
     await mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first().waitFor()
-    const qf = await mini.evaluate(() => { const r = document.querySelector('.amx-qf').getBoundingClientRect(); return { left: r.left, right: r.right, vw: innerWidth, top: r.top } })
-    check('Mini search: capsule button opens quick find inside the card', qf.left >= 0 && qf.right <= qf.vw && qf.top >= 40, JSON.stringify(qf))
-    await mini.screenshot({ path: path.join(shots, 'amadeus-search.png') })
+    const card = await mini.locator('.mini-card-shell').boundingBox()
+    const qf = await mini.locator('.amx-qf').boundingBox()
+    check('Mini search: capsule button opens quick find inside the card', qf.x >= card.x && qf.x + qf.width <= card.x + card.width
+      && qf.y >= card.y + 40 && qf.y + qf.height <= card.y + card.height, JSON.stringify({ card, qf }))
+    const row = await mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first().boundingBox()
+    check('Mini search: the preview never covers the list of matches', row.width >= qf.width / 2
+      && row.x >= qf.x && row.x + row.width <= qf.x + qf.width && !await mini.locator('.amx-qf-preview').isVisible(), JSON.stringify(row))
+    await mini.screenshot({ path: path.join(shots, 'amadeus-search.png'), clip: card })
     await mini.keyboard.press('Enter')
     await mini.waitForTimeout(800)
     check('Mini search: picking a note opens it in Mini, panel closes', await mini.locator('.amx-qf').count() === 0 && await mini.locator('.mini-amadeus .amx-pane').count() === 1)
@@ -161,8 +197,7 @@ async function main() {
     await direct.waitForFunction(() => document.querySelector('.mini-probe-mini')?.textContent === 'Item: 99')
     check('plugin can open a direct Mini without a Space, in its own window', direct !== mini
       && await direct.locator('.mini-card-space', { hasText: 'Direct Mini' }).count() === 1 && await mini.locator('.mini-probe-mini').textContent() === 'Item: 42')
-    await direct.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && miniPages().length > 1; i++) await pause(50)
+    await closeMini(app, direct)
     await switchTo('ToDo List')
     check('plugin disposal revokes context', await mini.evaluate(() => { try { window.__miniProbe.oldView.setParams({ itemId: 'stale' }); return false } catch { return window.__miniProbe.disposes === 1 } }))
     await switchTo('Mini 探针')
@@ -294,7 +329,13 @@ async function main() {
       return content.right <= grip.left + 0.1
     }))
     await mini.screenshot({ path: path.join(shots, 'todo-resized.png') })
-    await releaseEdge(); await pause(100)
+    // After resizing on a single display, a work-area change must restore
+    // native card bounds before the following docking and compact-resize tests.
+    await releaseEdge(process.platform === 'win32' ? () => app.evaluate(({ screen }) => {
+      screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['workArea'])
+    }) : undefined)
+    await pause(100)
+    check('work-area changes preserve the resized card', JSON.stringify(shorter) === JSON.stringify(await bounds()))
     // 松手后主进程要忘掉起手位置:此时再来一条不带起手的「拖动」,只能从当前光标重新起算(位移为零)
     await nudge(0, -100); await mini.evaluate(() => window.tangu.miniResize('s')); await pause(100)
     check('releasing ends the resize', JSON.stringify(shorter) === JSON.stringify(await bounds()))
@@ -356,6 +397,18 @@ async function main() {
     const smallest = await bounds()
     check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height,
       JSON.stringify({ atRelease, smallest, layouts: minimumLayouts }))
+    await switchTo('Amadeus')
+    await mini.getByRole('button', { name: '搜索文件', exact: true }).click()
+    await mini.locator('.amx-qf-input').fill('Mini note')
+    const match = mini.locator('.amx-qf-row', { hasText: 'Mini note' }).first()
+    await match.waitFor()
+    check('Mini search: a complete row is visible at the minimum size', await match.evaluate(el => {
+      const row = el.getBoundingClientRect(), list = el.closest('.amx-qf-list').getBoundingClientRect()
+      return row.height > 0 && row.top >= list.top && row.bottom <= list.bottom && el.contains(document.elementFromPoint(row.x + row.width / 2, row.y + row.height / 2))
+    }))
+    await mini.screenshot({ path: path.join(shots, 'amadeus-search-min.png'), clip: await mini.locator('.mini-card-shell').boundingBox() })
+    await match.click()
+    await mini.waitForSelector('.mini-amadeus [data-unified-path="Mini note.md"]')
     await switchTo('Tangu'); await mini.waitForSelector('.mini-tangu .t2c-ta'); await pause(300)
     check('no overflow at the minimum size', await fills() && await mini.evaluate(() => { const root = document.querySelector('.mini-card-shell'); return root.scrollWidth === root.clientWidth }))
     await mini.screenshot({ path: path.join(shots, 'tangu-min.png') })
@@ -369,8 +422,7 @@ async function main() {
     // 多开后位置和大小按实体记:关之前切回 ToDo List,下面重开的同一个实体(calendar)才该沿用这个大小
     await switchTo('ToDo List'); await mini.waitForSelector('.mini-todo .amx-todo'); await pause(300)
     const kept = await bounds()
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-    for (let i = 0; i < 100 && app.windows().some((w) => w.url().includes('window=mini')); i++) await pause(50)
+    await closeMini(app, mini)
     await win.evaluate(() => window.tangu.openMini({ spaceId: 'calendar' }))
     for (let i = 0; i < 200; i++) { mini = app.windows().find((w) => w.url().includes('window=mini')); if (mini) break; await pause(50) }
     mini.on('pageerror', (e) => errors.push(`mini: ${e.message}`))
@@ -381,8 +433,7 @@ async function main() {
     check('reopened card keeps the size the user chose', reopened.width === kept.width && reopened.height === kept.height && kept.width > 260 && kept.height > 160, JSON.stringify({ kept, reopened }))
     const reopenCycles = []
     for (let cycle = 0; cycle < 5; cycle++) {
-      await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
-      for (let i = 0; i < 100 && app.windows().some(w => w.url().includes('window=mini')); i++) await pause(50)
+      await closeMini(app, mini)
       await win.evaluate(() => window.tangu.openMini({ spaceId: 'calendar' }))
       for (let i = 0; i < 200; i++) { mini = app.windows().find(w => w.url().includes('window=mini')); if (mini) break; await pause(50) }
       await mini.waitForSelector('.mini-todo .amx-todo', { timeout: 30000 })
@@ -390,7 +441,7 @@ async function main() {
     }
     check('five close/open cycles never accumulate fractional-DPI size drift', reopenCycles.every(b => b.width === kept.width && b.height === kept.height), JSON.stringify({ kept, reopenCycles }))
     await mini.screenshot({ path: path.join(shots, 'todo-reopened.png') })
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    await closeMini(app, mini)
 
     const directChat = { type: 'chat', params: { sessionId: 'mini-nav-a', followActive: false, miniSurface: true } }
     await win.evaluate((view) => window.tangu.openMini({ view, mainView: { type: 'chat' } }), directChat)
@@ -413,7 +464,7 @@ async function main() {
       return shell.querySelector('.t2-stream').getBoundingClientRect().top === shell.getBoundingClientRect().top
     }))
     await mini.screenshot({ path: path.join(shots, 'tangu-navigation.png') })
-    await mini.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click()
+    await closeMini(app, mini)
     check('no renderer errors', errors.length === 0, JSON.stringify(errors))
     console.log(`SCREENSHOTS ${shots}`)
   } catch (e) {

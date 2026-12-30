@@ -11,6 +11,7 @@ import { parsePatch, applyHunksToContent } from '../applyPatch.js';
 import { resolvePath, withWriteLock } from '../hostExec.js';
 import { forgetRead, noteAgentWrite } from '../readState.js';
 import { checkWritePath } from '../fsPolicy.js';
+import { tableFileRefusal } from '../tableFileGuard.js';
 import { getSessionDir, markSessionDirty } from '../../sandbox/sessionSandbox.js';
 import { readFileRawLocal, writeFileLocal, writeFile, readWorkspaceFileRaw, scopeOf } from '../fileWorkspace.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -121,7 +122,7 @@ export const applyPatchProvider: ToolProvider = {
             try {
               next = applyHunksToContent(cur, op.hunks);
             } catch (e: any) {
-              return `Error: ${e?.message || e}(文件 ${op.path})`;
+              return `Error: ${e?.message || e} (file: ${op.path}; no file in this patch was changed)`;
             }
             const target = op.movePath || op.path;
             writes.set(target, next);
@@ -140,6 +141,8 @@ export const applyPatchProvider: ToolProvider = {
           for (const p of [...writes.keys(), ...deletes]) {
             const guard = checkWritePath(ctx, resolvePath(ctx, p));
             if (guard.hardDeny) return `Error: ${guard.reason}`;
+            const table = tableFileRefusal(ctx, resolvePath(ctx, p), writes.get(p)); // writes 里已是补丁套完的全文,改名后的目标也在
+            if (table) return `Error: ${table}`;
           }
         }
 

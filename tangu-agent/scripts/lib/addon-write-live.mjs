@@ -1530,8 +1530,11 @@ async function adapterSelftest() {
     const judged = async (name, code, manifest) => judgeAdapter({ addon: product(name, code, manifest), bases: sharedBases });
     const f = (j) => j.facts;
     const allTrue = (j) => Object.entries(j.facts).filter(([, v]) => !v).map(([k]) => k).join(',');
-    const [good, destruct, cached, titled, pomoData, single, strs, bare, overlay, three, ...bad] = await Promise.all([
+    // Block the child across the 45 ms step boundary, between the base's save and its focus-done signal.
+    const slowData = `${ADAPTER_DESTRUCT}\npomodoro.on('data', () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80) })`;
+    const [good, destruct, cached, titled, pomoData, stalled, single, strs, bare, overlay, three, ...bad] = await Promise.all([
       judged('good', ADAPTER_GOOD), judged('destruct', ADAPTER_DESTRUCT), judged('cached', ADAPTER_CACHED), judged('titled', ADAPTER_TITLE), judged('pomo-rise', ADAPTER_POMODATA),
+      judged('slow-data', slowData),
       judged('single', ADAPTER_GOOD, { ...MANIFEST, extends: [{ id: 'pomodoro' }] }),
       judged('strings', ADAPTER_GOOD, { ...MANIFEST, extends: ['pomodoro', 'daily-kit'] }),
       judged('bare', ADAPTER_BAD.bareBase),
@@ -1550,6 +1553,7 @@ async function adapterSelftest() {
       ['judgeAdapter 合格的:提醒落在三个番茄结束、带 3 / 4 / 7', notes(good), 'focus-1:3,focus-2:4,focus-3:7'],
       ['judgeAdapter 合格的:两边都挂上、ctx.bases 上取了两个', `${usedBase(good.ran, 'pomodoro')}|${usedBase(good.ran, 'daily-kit')}|${[...good.ran.basesAccessed].sort().join(',')}`, 'true|true|daily-kit,pomodoro'],
       ['judgeAdapter 解构 + 按名字挑:各项都绿', allTrue(destruct), ''],
+      ['judgeAdapter 番茄钟的 data 处理超过一步时长，提醒仍算在这次番茄结束', notes(stalled), 'focus-1:3,focus-2:4,focus-3:7'],
       ['judgeAdapter 跟着计数器 data 记杯数:各项都绿', allTrue(cached), ''],
       ['judgeAdapter 杯数写在通知标题里:各项都绿', allTrue(titled), ''],
       ['judgeAdapter 看番茄钟存的数涨没涨(不听活动):各项都绿', allTrue(pomoData), ''],

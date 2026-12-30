@@ -144,7 +144,7 @@ export const automationListSource: HostListSource = {
     // ⚠️ 只切卜算子:historian 的开关键会被引擎镜像成记忆补记 / 摘要 / 标题三样(那些在 设置 › 记忆)
     const config = sel.kind === 'muse' ? state.specialCfg?.muse : undefined
     return config ? [{ id: 'toggle', label: t(config.enabled ? 'automation.ux.pause' : 'automation.ux.enable'),
-      run() { void mutate(() => saveSpecialConfig(homeTarget(), { muse: { ...config, enabled: !config.enabled } }).then((r) => { museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
+      run() { void mutate(() => saveSpecialConfig(homeTarget(), { muse: { enabled: !config.enabled } }).then((r) => { museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
   },
 }
 

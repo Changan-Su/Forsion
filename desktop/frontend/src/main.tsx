@@ -5,6 +5,7 @@ import './spaceWindowLanding'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
+import { IcsSaveToast } from './amadeusOverlays'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
@@ -75,7 +76,7 @@ if (platform === 'win32') document.documentElement.dataset.platform = 'win'
 let initSeed: string | undefined
 let persistedLang: string | null = null
 try { initSeed = localStorage.getItem('forsion_theme_seed') || undefined } catch { /* private mode */ }
-// 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到 lovable,
+// 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到缺省语言,
 // initThemes 据此把它接回来。
 try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* private mode */ }
 // Tangu 入口:打包版从引擎选中的目录取界面包(界面热更新 4b,coreTangu/load.ts),其余动态 import 编进宿主的那份。
@@ -136,6 +137,7 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
         <ErrorBoundary>
           {!isPreview && kind === 'main' && <SyncFocusCapability />}
           {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : <Root />}
+          {!isPreview && <IcsSaveToast />}
         </ErrorBoundary>
       </HostMotionConfig>
     </LocaleProvider>,

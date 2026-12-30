@@ -3,6 +3,26 @@ import { describe, it, expect } from 'vitest'
 import { chatModeRender, parseChatModeRender, registerChatModeRender } from './chatModes'
 
 describe('registerChatModeRender', () => {
+  it('composer.make:按写的顺序,只收图片和视频,不重复;不认识的当没写', () => {
+    const make = (v: unknown) => parseChatModeRender('studio', { id: 'm', composer: { make: v } })[0].composer
+    expect(make(['picture', 'video'])).toEqual({ make: ['picture', 'video'] })
+    expect(make(['video', 'video', 'sound', 'picture'])).toEqual({ make: ['video', 'picture'] })
+    for (const v of ['picture', [], ['sound'], true]) expect(make(v)).toEqual({})
+  })
+  it('composer.ticket、surround.side:只收认得的写法,视图拼成本插件自己的', () => {
+    const one = (def: object, owner?: string) => parseChatModeRender(['studio', 'eng'], { id: 'm', ...def }, owner)[0]
+    expect(one({ composer: { ticket: 'above' }, surround: { side: { view: 'bench' } } }, 'market-1234')).toMatchObject({ composer: { ticket: 'above' }, surround: { side: { view: 'plugin:market-1234:bench' } } })
+    expect(one({ surround: { side: { view: 'bench' } } }).surround).toEqual({ side: { view: 'plugin:studio:bench' } })
+    expect(one({ composer: { ticket: 'view' } }).composer).toEqual({ ticket: 'view' })
+    const desk = (d: unknown) => one({ surround: { desk: d, side: { view: 'bench' } } }, 'market-1234').surround
+    expect(desk({ canvas: true, storyboard: 'bench', other: 1 })).toEqual({ desk: { canvas: true, storyboard: 'plugin:market-1234:bench' } }) // 有 desk 就不看 side
+    expect(desk({ canvas: true })).toEqual({ desk: { canvas: true } })
+    expect(desk({ canvas: true, storyboard: 'plugin:other:bench' })).toEqual({ desk: { canvas: true } })
+    for (const d of [{}, { canvas: 'yes' }, { storyboard: '../x' }, true]) expect(desk(d)).toEqual({ side: { view: 'plugin:market-1234:bench' } })
+    for (const ticket of ['below', true, 1]) expect(one({ composer: { ticket } }).composer).toEqual({})
+    for (const side of ['bench', {}, { view: 1 }, { view: '' }, { view: 'plugin:other:bench' }, { view: '../x' }]) expect(one({ surround: { side } }).surround).toEqual({})
+  })
+
   it('界面插件 id A + 引擎插件 id B:模式 plugin:B/m 上的卡 plugin:A:x 留着', () => {
     const off = registerChatModeRender(['ui-a', 'eng-b'], { id: 'm', surround: { rail: { cards: ['plugin:ui-a:x', 'plugin:other:y', 'summary'] } }, empty: { card: 'plugin:ui-a:x' } })
     const r = chatModeRender('plugin:eng-b/m')

@@ -37,7 +37,6 @@ const cssFiles = [
   'frontend/src/amadeus-host.css',
   'frontend/src/amadeus/blocks/database/menuSurface.css',
   'frontend/src/amadeus/chrome/pageChrome.css',
-  'frontend/src/theme/themes/lovable/theme.css',
   'frontend/src/theme/themes/genesis-2/theme.css',
   'frontend/src/quickFind.css',
   'frontend/src/findInPage.css',
@@ -128,7 +127,7 @@ async function readShadows(page, ids) {
   await page.setContent(PAGE, { waitUntil: 'load' })
 
   const ids = surfaces.map(([id]) => id)
-  for (const theme of ['lovable', 'soft', 'genesis-2']) {
+  for (const theme of ['soft', 'genesis-2']) {
     for (const mode of ['light', 'dark']) {
       await page.evaluate(({ theme, mode }) => {
         const root = document.documentElement

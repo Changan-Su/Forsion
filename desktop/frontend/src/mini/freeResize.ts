@@ -3,7 +3,7 @@ export function installMiniFreeResize(): () => void {
   let latest = 0
   let restore: (() => void) | undefined
   let styledCard: HTMLElement | undefined
-  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect, right, bottom, viewport }) => {
+  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect, right, bottom, viewport, initial }) => {
     latest = id
     const ackPaint = (card?: HTMLElement): void => {
       const deadline = performance.now() + 400
@@ -39,9 +39,12 @@ export function installMiniFreeResize(): () => void {
       styledCard = card
       const root = document.documentElement.style
       const original = ['left', 'top', 'width', 'height'].map(name => [name, card.style.getPropertyValue(name), card.style.getPropertyPriority(name)])
+      const surface = original.map(([name]) => '--mini-surface-' + name)
       const background = root.getPropertyValue('background'), priority = root.getPropertyPriority('background')
       restore = () => {
         root.setProperty('background', background, priority)
+        delete document.documentElement.dataset.miniSurface
+        for (const name of surface) root.removeProperty(name)
         for (const [name, value, priority] of original) card.style.setProperty(name, value, priority)
       }
     }
@@ -55,6 +58,16 @@ export function installMiniFreeResize(): () => void {
     card.style.height = zoomed(`${rect.height}px`)
     card.style.left = right === undefined ? zoomed(`${rect.x}px`) : fromEdge('100vw', rect.width, right)
     card.style.top = bottom === undefined ? zoomed(`${rect.y}px`) : fromEdge('100vh', rect.height, bottom)
+    document.documentElement.dataset.miniSurface = ''
+    for (const edge of ['left', 'top', 'width', 'height']) {
+      document.documentElement.style.setProperty('--mini-surface-' + edge, card.style.getPropertyValue(edge))
+    }
+    if (initial) {
+      // A hidden Win32 window may not tick animation frames. Tell the host
+      // that CSS has been applied so it can request a compositor frame itself.
+      window.tangu?.miniFreeResizePainted?.(id)
+      return
+    }
     ackPaint(card)
   })
   const releaseLostCapture = (event: PointerEvent): void => {

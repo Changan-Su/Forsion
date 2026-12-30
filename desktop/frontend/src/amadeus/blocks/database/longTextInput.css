@@ -1,0 +1,22 @@
+.amx-db-longtext { display: block; resize: none; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; font: inherit; }
+/* In a table the box opens over the cell it belongs to, so the rows below keep their place. */
+.amx-db .amx-db-cell .amx-db-longtext[data-long], .amx-db .amx-db-cell[data-db-cell] .amx-db-longtext[data-long]:focus {
+  position: absolute;
+  z-index: var(--z-view-float);
+  top: 0;
+  inset-inline-start: 0;
+  width: max(100%, 280px);
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bg-card, var(--bg));
+  outline: var(--focus-ring, 1px) solid var(--sel-line, var(--border));
+  outline-offset: calc(var(--focus-ring, 1px) * -1);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
+}
+.amx-db .amx-db-cell .amx-db-longtext[data-long][data-up], .amx-db .amx-db-cell[data-db-cell] .amx-db-longtext[data-long][data-up]:focus { top: auto; bottom: 0; }
+.amx-db .amx-db-cell:has(.amx-db-longtext[data-long]) { z-index: var(--z-view-float); }
+.amx-db-peek .amx-db-rowed-field[data-coltype='text'] .amx-db-value-text { overflow: visible; overflow-wrap: anywhere; white-space: pre-wrap; text-overflow: clip; }
+
+/* The property name on a record page opens the column menu. */
+.amx-db-peek-properties button.amx-db-rowed-label { max-width: 100%; margin-inline-start: -6px; padding-inline: 6px; border: none; border-radius: var(--radius-xs); background: transparent; font-family: inherit; text-align: start; cursor: pointer; }
+.amx-db-peek-properties button.amx-db-rowed-label:is(:hover, :focus-visible) { background: var(--overlay-light); color: var(--text); }

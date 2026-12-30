@@ -9,6 +9,8 @@ import {
   Download, FileWarning, RefreshCw, WrapText, Code2, Eye, Columns2, AlignJustify,
   ZoomIn, ZoomOut, Maximize, ExternalLink, FolderSearch, Pencil, Clock, NotebookPen,
 } from 'lucide-react'
+import type { WindowBinding } from '../media/windowMove'
+import { useMediaSurface } from '../media/useMediaSurface'
 import type { ViewProps } from '@lcl/engine'
 import { useViewModes, ViewModeSwitch } from '@lcl/engine'
 import { Markdown } from '../components/Markdown'
@@ -58,8 +60,9 @@ async function salvageDraft(path: string, content: string): Promise<boolean> {
  *  中间那些都是**过期时刻**(MediaPlayer 里同款,那份是库内媒体的实现)。
  *  刻意不自动 play:引用条是「带我去那一秒」,不是「开始放」;库内那条走 MediaPlayer 的
  *  goto 会 play —— 那是笔记里点链接的语义,两边不必一致。 */
-const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ src, kind, seek }) => {
+const MediaSeek: React.FC<{ binding: WindowBinding; src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ binding, src, kind, seek }) => {
   const ref = useRef<HTMLMediaElement | null>(null)
+  useMediaSurface(ref, 'file', src, undefined, kind, binding)
   useEffect(() => {
     const el = ref.current
     if (!el || !seek) return
@@ -78,7 +81,7 @@ const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: num
     el.addEventListener('timeupdate', onTime)
     return () => el.removeEventListener('timeupdate', onTime)
   }, [seek?.to])
-  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, src, controls: true, preload: 'metadata' as const }
+  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, controls: true, preload: 'metadata' as const }
   return kind === 'video' ? <video {...common} /> : <audio {...common} />
 }
 
@@ -122,7 +125,7 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   const writingRef = useRef<Promise<SaveResult> | null>(null)
   /** Text put in (or being put in) a sidecar: the unmount after a Reload / quit does not write a second one. Cleared if
    *  that write failed, so a later attempt tries again. */
-  const salvagedRef = useRef<string | null>(null)
+  const salvagedRef = useRef<{ content: string; pending: boolean } | null>(null)
 
   /** One write at a time: each one CASes against the mtime the previous returned (two overlapping writes from this editor
    *  conflict with each other). Registered in pendingWrites synchronously, so a read that starts now waits for it. */
@@ -167,9 +170,11 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
     const content = fm + bodyRef.current
     const wasDirty = dirtyRef.current
     const r = await saveRef.current()
-    if (!wasDirty || !(r.conflict || r.failed) || salvagedRef.current === content) return
-    salvagedRef.current = content
-    if (!(await salvageDraft(path, content)) && salvagedRef.current === content) salvagedRef.current = null
+    if (!wasDirty || !(r.conflict || r.failed) || salvagedRef.current?.content === content) return
+    const draft = { content, pending: true }
+    salvagedRef.current = draft
+    if (await salvageDraft(path, content)) draft.pending = false
+    else if (salvagedRef.current === draft) salvagedRef.current = null
   }
   /** The page is going away (pagehide / beforeunload on a window reload or close): the same, blocking until the host
    *  wrote it, so a reloaded page reads it. No toast (the page is gone); the sidecar sits next to the file. */
@@ -188,9 +193,9 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
       dirtyRef.current = false
       return
     }
-    if (salvagedRef.current === content) return
+    if (salvagedRef.current?.content === content) return
     const s2 = writeSync(salvagePathFor(path), content, undefined, true)
-    if (s2 && !s2.conflict && !s2.error) salvagedRef.current = content // only once it is really there: pagehide retries
+    if (s2 && !s2.conflict && !s2.error) salvagedRef.current = { content, pending: false } // only once it is really there: pagehide retries
   }
   const leaving = useRef(saveBeforeLeaving)
   leaving.current = saveBeforeLeaving
@@ -214,7 +219,12 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   // 编辑器自己的卸载已先把手里那段交出来(PlainMarkdownEditor 的 layout 清理)。登记留到这次保存落定才撤:
   // 它可能排在一笔在途的写后面,这期间退出 / 重载照样要等它、照样走 pagehide。
   useEffect(() => {
-    const off = registerOpenMdEditor({ save: () => leaving.current(), saveSync: () => unloading.current() })
+    const off = registerOpenMdEditor({
+      save: () => leaving.current(),
+      saveSync: () => unloading.current(),
+      unsaved: () => !!writingRef.current || !!salvagedRef.current?.pending ||
+        (dirtyRef.current && salvagedRef.current?.content !== fm + bodyRef.current),
+    })
     return () => { void leaving.current().finally(off) }
   }, [])
   // 宿主的 ⟳:先存后读(见 WsFileView 的 reload)
@@ -487,8 +497,8 @@ function WsFileContent({ leaf }: ViewProps) {
   )
   else if (kind === 'image') body = blobUrl ? <ImageView src={blobUrl} alt={name} view={imgView} setView={setImgView} /> : null
   else if (kind === 'pdf') body = <PdfView bytes={data.bytes} download={target.download} />
-  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek src={blobUrl} kind="video" seek={seek} />}</div>
-  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek src={blobUrl} kind="audio" seek={seek} />}</div>
+  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="video" seek={seek} />}</div>
+  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="audio" seek={seek} />}</div>
   else if (kind === 'markdown') {
     if (mdEditable) body = (
       <MdFileEditor

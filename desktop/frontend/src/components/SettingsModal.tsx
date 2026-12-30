@@ -20,6 +20,7 @@ import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, Rot
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
+import { NotebookScrollSetting } from './NotebookScrollSetting'
 import { openLandingPage } from '../views/tanguPageNav'
 import { getView, useSpaceStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
@@ -34,6 +35,7 @@ import {
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
+import { useChannels } from '../stores/channelsStore'
 import { unreadableSlots } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
@@ -512,13 +514,14 @@ export const SettingsModal: React.FC<{
   // 测试版通道(真源在主进程 config.json 的 updater.beta,这里只是它的镜像;开面板时拉一次)。
   const [betaChannel, setBetaChannel] = useState(false)
   useEffect(() => { void window.tangu?.getUpdateBeta?.().then((v) => setBetaChannel(!!v)) }, [])
-  // 下载来源(updater.source 的镜像)+ 这台电脑探出来的地区(只用来在说明里告诉用户「自动」会走哪边)。
+  // 更新来源(updater.source 的镜像)。
   const [updateSource, setUpdateSource] = useState<'auto' | 'website' | 'github'>('auto')
-  const [updateRegion, setUpdateRegion] = useState<boolean | null>(null)
-  useEffect(() => {
-    void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto'))
-    void window.tangu?.getUpdateRegion?.().then((v) => setUpdateRegion(v ?? null)).catch(() => {})
-  }, [])
+  useEffect(() => { void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto')) }, [])
+  // 两边现在各是什么版本(最近一次检查的):没答上的那边不写,都没有(含老主进程不带这一格)整行不出
+  const sourceVersions = [
+    upd.sourceVersions?.website && `${t('about.update.sourceWebsite')} ${upd.sourceVersions.website}`,
+    upd.sourceVersions?.github && `${t('about.update.sourceGithub')} ${upd.sourceVersions.github}`,
+  ].filter(Boolean).join(' · ')
   // 开发者模式:关于页连点版本号 10 次解锁(持久化);解锁后多出「开发者选项」tab。
   const [devMode, setDevMode] = useState<boolean>(() => {
     try { return localStorage.getItem(DEV_MODE_KEY) === '1' } catch { return false }
@@ -676,7 +679,7 @@ export const SettingsModal: React.FC<{
     ...(pluginSettingsEntries.length ? ([['plugin-settings', t('settings.tab.pluginSettings')]] as Array<[Tab, string]>) : []),
     // Forsion 云端(账号 / 云端地址 / 记忆同步 / 笔记在线同步)整页住在 Extend 的桥键后面:停用或没装 Extend 就没有这一页
     ...(cloudAccount && (isDesktop || extendPages) ? ([['forsion', t('settings.tab.forsionCloud')]] as Array<[Tab, string]>) : []),
-    ...(isDesktop && !!window.amadeus ? ([['notes', t('settings.tab.notes')]] as Array<[Tab, string]>) : []),
+    ...(window.amadeus ? ([['notes', t('settings.tab.notes')]] as Array<[Tab, string]>) : []),
     ...(isDesktop && !!window.amadeus && !!window.remoteSync ? ([['sync', t('settings.tab.sync')]] as Array<[Tab, string]>) : []),
     ['spaces', t('settings.tab.spaces')],
     ['theme', t('settings.tab.theme')],
@@ -1388,7 +1391,7 @@ export const SettingsModal: React.FC<{
     forsion: 'settings.page.forsionCloudDescription',
     general: 'settings.page.generalDescription',
     spaces: 'settings.page.spacesDescription',
-    notes: 'settings.page.notesDescription',
+    ...(isDesktop ? { notes: 'settings.page.notesDescription' } : {}), // 别处只有笔记本滚动方式一项,说的不是它
     sync: 'settings.page.syncDescription',
     theme: 'settings.page.themeDescription',
     shortcuts: 'settings.page.shortcutsDescription',
@@ -1638,12 +1641,18 @@ export const SettingsModal: React.FC<{
 
   // ── 设置搜索(U-15):分类名命中照旧过滤左栏;另按静态索引列出具体设置项,点击直达并闪一下锚点。──
   const navQl = navQuery.trim().toLowerCase()
+  const ownerNoticeEnabled = useChannels(s => s.ownerNoticeEnabled)
+  const agentMessagesEnabled = useChannels(s => s.agentMessagesEnabled)
   const searchEntryVisible = (e: SettingsSearchEntry): boolean => {
+    if (e.id === 'owner-notice' && ownerNoticeEnabled === undefined) return false
+    if (e.id === 'owner-notice-channel' && !ownerNoticeEnabled) return false
+    if (e.id === 'agent-messages' && agentMessagesEnabled === undefined) return false
     // 与导航同一套门控:一级页在本端存在、子页在 subItemsByTab 里,再加面板自身的显示条件。
     if (!tabItems.some(([id]) => id === e.tab)) return false
     const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜
     // 并页后这几块只在桌面画(联网搜索还要引擎报了端点),和旧子页的门控一致
     if (e.id === 'web-search' && !(isDesktop && wsRed)) return false
+    if (e.id === 'update-source' && !window.tangu?.setUpdateSource) return false // 网页版没有应用更新
     if ((e.id === 'model-providers' || e.id === 'masking') && !isDesktop) return false
     if (subKey && !subItemsForTab(e.tab as Tab).some(([k]) => k === subKey)) return false
     return (e.needs ?? []).every((need) => need === 'stored' ? !!stored
@@ -2359,7 +2368,13 @@ export const SettingsModal: React.FC<{
                   </section>
                 )}
 
-                {tab === 'notes' && stored && (
+                {/* 网页和手机上只有笔记本这一项,别的都是电脑端的配置 */}
+                {tab === 'notes' && !isDesktop && (
+                  <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.tab.notes')}>
+                    <div className="settings-control-list"><NotebookScrollSetting /></div>
+                  </SettingsPanel>
+                )}
+                {tab === 'notes' && isDesktop && stored && (
                   <>
                     <SettingsPanel icon={<FolderOpen size={16} />} title={t('settings.notes.storageTitle')} description={t('settings.notes.storageDescription')}>
                       <div className="settings-control-list">
@@ -2413,6 +2428,7 @@ export const SettingsModal: React.FC<{
                     <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.behaviorTitle')} description={t('settings.notes.behaviorDescription')}>
                       <div className="settings-control-list">
                         <NoteNavigationSettings />
+                        <NotebookScrollSetting />
                         <SettingsRow anchor="notes-link-preview" label={t('settings.notes.openLinks')} description={t('settings.notes.openLinksHint')} control={<SettingsSwitch checked={previewLinks} onChange={(on) => { setPreviewLinks(on); setLinkPreviewEnabled(on) }} label={t('settings.notes.openLinks')} />} />
                         <SettingsRow label={t('settings.notes.previewLabel')} description={t('settings.notes.previewHint')} control={<SettingsSwitch checked={stored.notesImportPreview !== false} onChange={(on) => void window.tangu!.setConfig({ notesImportPreview: on }).then(setStored)} label={t('settings.notes.previewLabel')} />} />
                         <SettingsRow label={t('settings.notes.upgradeV4Label')} description={t('settings.notes.upgradeV4Hint')} control={<SettingsSwitch checked={stored.notesUpgradeV4 !== false} onChange={(on) => { setUpgradeV4Enabled(on); void window.tangu!.setConfig({ notesUpgradeV4: on }).then(setStored) }} label={t('settings.notes.upgradeV4Label')} />} />
@@ -3471,8 +3487,8 @@ export const SettingsModal: React.FC<{
                           <FileDown size={12} /> {t('settings.developer.activityExport')}
                         </button>
                       </div>
-                      <SettingsRow fit="inline" label={t('settings.developer.activityEnable')} description={t('settings.developer.activityHint')}
-                        control={<SettingsSwitch checked={stored?.activityLogEnabled !== false} label={t('settings.developer.activityEnable')} onChange={(on) => void window.tangu!.setConfig({ activityLogEnabled: on }).then(setStored)} />} />
+                      {!window.tangu?.modelConfigOnly && <SettingsRow fit="inline" label={t('settings.developer.activityEnable')} description={t('settings.developer.activityHint')}
+                        control={<SettingsSwitch checked={stored?.activityLogEnabled !== false} label={t('settings.developer.activityEnable')} onChange={(on) => void window.tangu!.setConfig({ activityLogEnabled: on }).then(setStored)} />} />}
                     </div>
                     <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activityViewCmd')} description={t('settings.developer.activityViewCmdHint')} control={<SettingsSwitch checked={activityViewCmd} label={t('settings.developer.activityViewCmd')} onChange={(on) => {
@@ -3490,7 +3506,7 @@ export const SettingsModal: React.FC<{
                             setAchievementsEntry(on)
                       }} />} />
                     </div>
-                    <div className="field">
+                    {!window.tangu?.modelConfigOnly && <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activeWindow')} description={t('settings.developer.activeWindowHint')} control={<SettingsSwitch checked={!!stored?.activeWindowEnabled} label={t('settings.developer.activeWindow')} onChange={(on) => {
                             // 真源在主进程配置(默认拒的实现点就在那儿);⌘K 入口同步增删,免 reload。
                             // 主窗那份由**主进程**在 config:set 落盘后推(见 main.ts):这里 .then 里通知的话,
@@ -3498,7 +3514,7 @@ export const SettingsModal: React.FC<{
                             void window.tangu!.setConfig({ activeWindowEnabled: on }).then(setStored)
                             setActiveWindowCommand(on)
                       }} />} />
-                    </div>
+                    </div>}
                     <div className="field">
                       <button
                         className="btn ghost sm"
@@ -3521,7 +3537,7 @@ export const SettingsModal: React.FC<{
                           setAchievementsEntry(false) // 别的窗口由 storage 事件收起
                           // 前台窗口采样必须跟着关:它是主进程配置,唯一能关掉它的 UI 就是这个 tab,
                           // 留着开 = 用户看不见的地方一直在采样,默认拒的信任故事当场破。
-                          void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
+                          if (!window.tangu?.modelConfigOnly) void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
                           setActiveWindowCommand(false)
                           disableDecisionGate() // 同理:开关在这一页,藏起来还开着就一直把原话发云端
                           requestDevCommandsSync() // 两个 localStorage 开关已同步清掉;config 那条由主进程自己推
@@ -3604,8 +3620,8 @@ export const SettingsModal: React.FC<{
                       </div>
                     ) : null}
                     {window.tangu?.setUpdateSource ? (
-                      <div className="field" data-testid="about-update-source">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div className="field" data-testid="about-update-source" data-setting-anchor="update-source">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                           <div style={{ fontWeight: 600 }}>{t('about.update.source')}</div>
                           <span style={{ flex: 1 }} />
                           <div className="seg" role="group" aria-label={t('about.update.source')}>
@@ -3616,8 +3632,9 @@ export const SettingsModal: React.FC<{
                                 aria-pressed={updateSource === v}
                                 className={updateSource === v ? 'active' : ''}
                                 onClick={() => {
-                                  setUpdateSource(v) // 先动 UI:落盘是异步的
-                                  void window.tangu?.setUpdateSource?.(v)
+                                  setUpdateSource(v) // 先动 UI:落盘是异步的;没存上就按存着的值显示
+                                  const reread = () => void window.tangu?.getUpdateSource?.().then(setUpdateSource)
+                                  void window.tangu?.setUpdateSource?.(v).then((r) => { if (!r.ok) reread() }, reread)
                                 }}
                               >
                                 {t(v === 'auto' ? 'about.update.sourceAuto' : v === 'website' ? 'about.update.sourceWebsite' : 'about.update.sourceGithub')}
@@ -3626,7 +3643,7 @@ export const SettingsModal: React.FC<{
                           </div>
                         </div>
                         <div className="hint" style={{ marginTop: 4 }}>{t('about.update.sourceHint')}</div>
-                        {updateRegion !== null && <div className="hint" style={{ marginTop: 2 }}>{t(updateRegion ? 'about.update.regionMainland' : 'about.update.regionAbroad')}</div>}
+                        {sourceVersions && <div className="hint" style={{ marginTop: 2 }}>{t('about.update.sourceNow', { versions: sourceVersions })}</div>}
                       </div>
                     ) : null}
                     {window.tangu?.mobile ? (

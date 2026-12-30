@@ -56,9 +56,9 @@ export function amadeusCutoverToolError(call: ToolCall, ctx: ToolContext): strin
   const name = canonicalToolName(call.function.name);
   const vault = ctx.amadeusVault;
   const status = vault?.kind === 'online' ? lifecycle.writeStatus(vault.ref, ctx.runId) : undefined;
-  if (status && name === 'amadeus_write_note') {
+  if (status && (name === 'amadeus_write_note' || /^amadeus_(add|edit|delete)_rows$/.test(name))) {
     let name: unknown;
-    try { name = JSON.parse(call.function.arguments || '{}')?.path; } catch { /* Invalid calls have no named file. */ }
+    try { const args = JSON.parse(call.function.arguments || '{}'); name = args?.path ?? args?.table; } catch { /* Invalid calls have no named file. */ }
     return `Error: ${vaultSealMessage(false, typeof name === 'string' ? [name] : [], status === 'committed')}`;
   }
   if (ctx.execMode !== 'host' || !WRITE_TOOLS.has(name)) return;

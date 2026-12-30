@@ -20,12 +20,16 @@ import { postMuseDm } from './museDm.js';
 import { ObservationEnableRefused, loadTriggers, updateObservation, upsertTrigger, validateTriggerInput, type MuseTrigger, type TriggerInput } from './museTriggers.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDismissReason } from '../contracts/clientTypes.js';
+import { assertUnmanaged, MuseControlled, withoutManaged } from './museControl.js';
 import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
-import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
+import { AUTO_READ_CATEGORIES, NEEDS_USER, NOT_PAIRING_LETTER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
 import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
+import { offeredBefore } from './storeOffers.js';
+import { musePicks } from './storePicks.js';
+import { storeSuggestionsOn } from './storeSettings.js';
 import { noteMuseIntroAnswered, noteMuseProduced } from './museTelemetry.js';
 
 export type { MuseCardInfo, MuseCardKind };
@@ -117,6 +121,8 @@ export async function postMuseCard(
 export async function recommendBlocked(userId: string, key: string, now = Date.now()): Promise<string | null> {
   const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
   if ((rows || []).some((r) => r.target_key === key)) return 'Error: you already recommended this one; do not bring it up again.';
+  if (key.startsWith('plugin:') && !storeSuggestionsOn()) return 'Error: the user turned plugin suggestions off. Do not bring up plugins.';
+  if (key.startsWith('plugin:') && await offeredBefore(userId, key.slice(7))) return 'Error: they were already offered this one in a conversation; do not bring it up again.';
   if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return 'Error: you already recommended something in the last 7 days. Save this for later.';
   return null;
 }
@@ -127,9 +133,15 @@ export async function recommendHint(userId: string, now = Date.now()): Promise<s
     const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
     if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return '';
     const seen = (rows || []).map((r) => String(r.target_key || '')).filter(Boolean);
+    const plugins = storeSuggestionsOn(), picks = plugins ? await musePicks(userId).catch(() => '') : '';
+    // One way to a plugin at a time: told both to search first and to choose from the list, the model kept weighing the two and sent nothing.
+    const pluginWay = !plugins ? 'Do not suggest plugins: the user turned that off.'
+      : picks ? 'For a plugin, take its id from the store shortlist below and send message_user with card {type:"plugin", plugin_id}. Those entries are already checked against the store, so do not search or inspect them first.'
+      : 'For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}.';
     return '\n\n[Recommendation] You may recommend one thing this week, only if their usage clearly calls for it: a chore they keep doing by hand, a built-in feature they would use and have not turned on. ' +
-      `For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}. For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
-      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '');
+      `${pluginWay} For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
+      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '') +
+      picks;
   } catch {
     return '';
   }
@@ -175,7 +187,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   try {
     const nowUtc = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await query<any[]>(
-      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) LIMIT 300`,
+      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) AND ${NOT_PAIRING_LETTER} LIMIT 300`,
       [userId, nowUtc],
     );
     // 进过清单的信不再计数:简报里看不到,模型就没有由头再提(卡和纯文字私聊一起管住)。不看现在的类别 ——
@@ -184,7 +196,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
     const counts = new Map<InboxCategory, number>();
     for (const r of rows || []) {
       const c = inboxCategory(r);
-      if (cfg.inboxIgnored.includes(c)) continue;
+      if (c === 'quota-pause' || cfg.inboxIgnored.includes(c)) continue;
       if (listedBefore(r, listings, now)) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
     }
@@ -247,7 +259,9 @@ async function applyIntro(userId: string, a: Required<IntroAnswers>): Promise<vo
   if (a.when === 'daytime') patch.activeHours = { start: 9, end: 21 };
   if (a.pace === 'daily') patch.maxDmPerDay = 1;
   if (a.pace === 'free') patch.maxDmPerDay = 0;
-  if (Object.keys(patch).length) updateMuseConfig(() => patch);
+  // 答案里还有别的内容,后台受控的那几项跳过,其余照写
+  const own = withoutManaged(patch);
+  if (Object.keys(own).length) updateMuseConfig(() => own);
   if (a.when === 'open') await rememberForMuse(userId, 'Only reach out to the user while they have Forsion open.');
   if (a.pace === 'as-needed') await rememberForMuse(userId, 'The user wants you to speak up only when something matters.');
   if (a.focus.length) await rememberForMuse(userId, `The user most wants you to keep an eye on: ${a.focus.join(', ')}.`);
@@ -270,7 +284,8 @@ export async function applyOnboardingIntro(userId: string, a: { when?: string; p
   await applyIntro(userId, answers);
   noteMuseIntroAnswered(answers, !!cleanFocusText(a.focusText));
   const minutes = (INTRO_PROACTIVITY as Record<string, number>)[String(a.proactivity || '')];
-  if (minutes) updateMuseConfig(() => ({ heartbeatMinutes: minutes }));
+  const pace = minutes ? withoutManaged({ heartbeatMinutes: minutes }) : {};
+  if (Object.keys(pace).length) updateMuseConfig(() => pace);
   const text = cleanFocusText(a.focusText);
   if (text) await rememberForMuse(userId, `The user also asked you to keep an eye on: ${text}`);
   await ensureMuseOnboarding(false, now);
@@ -574,6 +589,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
     }
     case 'settings': {
       const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
+      const managed = (e: MuseControlled) => ({ ok: false, status: 409, error: e.code, detail: e.message } as const);
       const routine = card.payload.routineProposal;
       const config = card.payload.configProposal;
       if (config && (opts.remote || !configVisible(card.payload)))
@@ -603,6 +619,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
           });
           if (!applied) return gone;
         } catch (e) {
+          if (e instanceof MuseControlled) return managed(e);
           if (!(e instanceof ProposalChanged)) throw e;
           return changed;
         }
@@ -613,6 +630,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});
         try {
           if (!(await settleThen(userId, id, 'done', 'applied', () => {
+            assertUnmanaged(card.payload?.patch || {}); // 卡上的值恰好等于用户原值也不算改成了
             if (wanted.changes.length || card.payload?.patch?.heartbeatMinutes !== undefined) updateMuseConfig(cur => {
               // An older fixed-interval card cannot silently opt out of cloud management.
               if (card.payload?.patch?.heartbeatMinutes !== undefined && cur.heartbeatMode === 'cloud') throw new ProposalChanged();
@@ -620,6 +638,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
             });
           }))) return gone;
         } catch (e) {
+          if (e instanceof MuseControlled) return managed(e);
           if (e instanceof ProposalChanged) return changed;
           throw e;
         }

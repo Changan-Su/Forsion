@@ -2,6 +2,9 @@
  * 工具系统共享类型(从 registry.ts 抽出,供 toolRegistry/builtin providers/hostExec 共用,
  * 避免值模块间的循环依赖——本文件零运行时依赖)。
  */
+import type { ComposerMake } from '../contracts/composerMake.js';
+import type { DbCardParams, TableChange, TableDesign, TableSetupChange } from '../contracts/tableChange.js';
+import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import type { Tool } from '../core/types.js';
 import type { LoadedCustomTool } from './customTools.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
@@ -26,20 +29,25 @@ export interface ToolContext {
   appId: string;
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Revoked immediately on incoming user input, including during a running tool call. */
+  /** User input revokes this signal except for the tool taking the input through its open reader. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
+  /** With userConfirmedCall, for a call that changes a table: what the approval card showed. */
+  approvedChange?: import('../services/tableChanges.js').ApprovedChange;
   runId?: string;
   /** 客户端面标识(input.client,经 routes/runs 白名单:desktop|web|mobile|cli|tui/版本)。
    *  GUI 门禁工具(sketch)据此判定;TUI/通道/自动化/子代理 run 无 tag → 缺省即不可见(default-deny)。 */
   client?: string;
   /** Set by the run ingress after checking the actual socket and remote provenance. */
   localDesktopBrowser?: true;
+  /** Stop and tool deadlines cancel this signal. Cleanup may outlive the caller. */
   signal?: AbortSignal;
-  /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
+  /** 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
   steerHandoff?: {
+    /** 这条 run 此刻还许不许移交(中途被远端插话染色就不许了)。到时限移交前现问。 */
+    allowed(): boolean;
     /** 有用户插话还在排队、模型没读到,且还没有哪条命令因它移交过。 */
     pending(): boolean;
     /** 这条命令因眼下排着的插话移交了:同一批后面的命令不再因它们移交。 */
@@ -128,6 +136,11 @@ export interface ToolContext {
   memoryOff?: boolean;
   /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
   pastSessionsOff?: boolean;
+  /** 这个 run 能查回本会话被压缩的原话(services/sessionLookback.ts)。只由 agentLoop 主循环填:它的上下文就是从这个会话的检查点来的,
+   *  而且隐私门要用的字段都在。缺省 = 不能查,别的上下文(外部引擎的工具桥、插件任务、批准后的补执行)不用各自记得关。 */
+  compactedLookback?: boolean;
+  /** 这个 run 刚压缩过、检查点还在等这次回复落库:此刻查不回刚压缩掉的那段,工具据此如实说(主循环填)。 */
+  compactionUnsaved?: () => boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */
@@ -186,6 +199,12 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** Settings the composer sent with the message being answered (contracts/composerMake.ts): fill what the model leaves out. */
+  make?: ComposerMake;
+  /** 有能搜图的源 → image_search 可见(run 起点定一次,见 services/imageSearch.imageSearchReady)。 */
+  imageSearch?: boolean;
+  /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
+  videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
   visionModelId?: string;
   /**
@@ -239,11 +258,9 @@ export interface ToolContext {
    *  uiSettings:set_ui_setting 的回执会就地刷新 uiSettings,run 中途改成 off 会让「提示段还在催、工具已拒绝」(Codex 10-09)。
    *  缺省(老调用方 / 子代理展开)回落到 uiSettings 现算。 */
   visuals?: 'auto' | 'less' | 'off';
-  /**
-   * 就地刷新 uiSettings 的值(界面动作回执带来的新值)。
-   * ⚠️ registry 给每次工具调用一份 ctx **浅拷贝**(withTimeoutSignal),工具里写 `ctx.uiSettings = …`
-   *    是静默 no-op —— 必须经这条闭包写进 run 级那份(同 unlockTools 的形状)。
-   */
+  /** 本 run 冻结的界面语言(zh / en)。工具定义要按语言变时读它,不读会就地刷新的 uiSettings:run 中途变了,前缀缓存和工具绑定都会失效。 */
+  uiLocale?: string;
+  /** Update the run's settings. Assigning to the tool's context copy has no effect on the run. */
   updateUiSettings?: (values: Record<string, string>) => void;
   /**
    * 发起端(手机)自报的客户端能力(input.clientCapabilities,经 routes/runs normalizeClientCapabilities 消毒;
@@ -261,11 +278,21 @@ export interface ToolContext {
    *    手机那边却可能在稍后照样执行(模型以为失败、实际做了)。
    */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
+  /** 借用当前对话的模型的 run 级原件。只有 executeTool 读它,工具一律看不到(交给工具的是下面的 askModel)。 */
+  toolModel?: import('../services/toolModel.js').ToolModelRun;
+  /** 用当前对话的模型做一次补全,边写边收。只给声明了 capabilities.hostModel 的工具,每次调用一份。 */
+  askModel?: import('../services/toolModel.js').AskModel;
+  /** Internal run handle. Only the executor binds it to a call. */
+  liveInputRun?: import('../services/liveInput.js').LiveInputRun;
+  liveInput?: import('../services/liveInput.js').LiveInput;
+  say?: (text: string) => void;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
   /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
   reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
+  /** 只在执行多维表工具和会连多维表的小组件工具时由 executeTool 挂上:卡片数据(contracts/tableChange.ts)落进 ToolResult.metadata,不进模型那份文字。 */
+  noteTableResult?: (data: { tableChange?: TableChange; tableDesign?: TableDesign | TableSetupChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink }) => void;
   /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
   onNoteRead?: (abs: string, text: string) => void;
   /** Only the native column writer supplies the exact committed text to the checkpoint. */
@@ -273,7 +300,9 @@ export interface ToolContext {
   /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
   onRevisionCommit?: (abs: string, text: string) => Promise<void>;
   shellProbeTimeoutMs?: number;
-  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }
+    /** 命令移交进后台、还没有结果:不算失败,也不能当成已完成的证据。 */
+    | { reason: 'shell_still_running' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -284,7 +313,7 @@ export interface ToolContext {
   /** Images the model can currently see: this run's attachments, else the originals of the latest image-bearing user message
    *  that hydrate sends to the model (gone once a persisted compaction checkpoint covers it; like this run's own attachments,
    *  it survives in-run compaction). Never a model-supplied path or URL. */
-  getImageInputs?: () => ReadonlyArray<{ url: string }>;
+  getImageInputs?: () => ReadonlyArray<{ url: string; name?: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
   /** Image tool outputs in this run only, excluding attachments and persisted history. */
@@ -320,7 +349,10 @@ export interface DisplayFileItem {
   /** 内联数据 URL(data:<mime>;base64,...);用于无工作区路径的小文件。 */
   dataUrl?: string;
   /** 生图工具自己产出的图才打;edit_image 的 previous_outputs 只认带这个标记的(display_file 展示的本机文件不算)。 */
-  source?: 'generate_image' | 'edit_image' | 'recover_image';
+  source?: 'generate_image' | 'edit_image' | 'recover_image' | 'image_search';
+  /** image_search 的图:来源网页与站名,界面标在图旁。 */
+  pageUrl?: string;
+  site?: string;
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
   /** 这份文件没检查过什么(后台任务自己写的一句话,纯文本)。只有私聊处理任务回报那一轮由引擎填,工具不填。 */
@@ -331,6 +363,8 @@ export interface ToolResult {
   toolCallId: string;
   name: string;
   result: string;
+  /** Keep the bounded speech suffix intact when the main output needs a preview. */
+  speechLength?: number;
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
@@ -362,6 +396,12 @@ export interface ToolCapabilities {
   /** 正向声明:允许作为自动化 tool_call 动作(不经 LLM 定参直执行)。缺省 false——
    *  插件工具不声明就不进动作目录(declaredAutomationSafe;内置另有 curated 白名单)。 */
   automationSafe?: boolean;
+  /** 本工具要用当前对话的模型(ctx.askModel)。费用算在这次对话里,图片会发给这个模型。 */
+  hostModel?: boolean;
+  /** Receive text and publish short replies during execution. */
+  liveInput?: boolean;
+  /** Accept an explicit spoken app request as the first live_session call. Normal approval still applies. */
+  directVoice?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 结果不落库:本轮模型拿到全文(tool 消息),而 chat_messages.tool_results / agent_steps.tool_results /

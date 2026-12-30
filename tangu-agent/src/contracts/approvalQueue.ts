@@ -51,17 +51,30 @@ export const APPROVAL_UPDATE_OPEN = '<approval_update>'
 /** 挂起询问的答案回灌行(引擎 agentLoop.INQUIRY_UPDATE_OPEN 开头的 user 行,10-23):对人渲染成一行「你答了…」。 */
 export const INQUIRY_UPDATE_OPEN = '<inquiry_update>'
 
+/** 用户在提问卡上点「跳过」时回传的整句答复:客户端发出,引擎逐字认出后原样交给模型(不贴「User answered」),两边共用这一份。
+ *  旧引擎会当成普通回答转给模型(加「User answered: 」、回灌行标 answered),所以句子本身要说得清楚。
+ *  整句会存进对话历史,改字会让旧记录认不出「已跳过」。 */
+export const INQUIRY_SKIPPED_ANSWER =
+  '[Skipped] The user chose to skip this question. This is neither an answer nor permission. Do not ask it again. ' +
+  'Pick the most sensible option yourself, carry on with the task, and tell the user what you chose. ' +
+  'The exception is anything destructive, irreversible or needing explicit permission: leave that undone and say so.'
+
 /** 按引擎写死的行头 `[answered|no answer] ask_user (call id) — 问题`,其后到收尾那一句之间是交给模型的结果
  *  (`User answered: …` / 系统说明,答案可以有多行)。 */
 export function parseInquiryUpdate(text: string): Array<{ answered: boolean; callId: string; question: string; answer: string }> {
   return [...text.matchAll(/^\[(answered|no answer)\] ask_user \(call ([^)]*)\) — (.*)\n([\s\S]*?)\n(?:That call's result above now holds this\.|\(That call is no longer in your context window\.\))$/gm)]
-    .map((m) => ({ answered: m[1] === 'answered', callId: m[2], question: m[3], answer: m[4].replace(/^User answered: /, '') }))
+    .map((m) => { const answer = m[4].replace(/^User answered: /, ''); return { answered: m[1] === 'answered' && answer !== INQUIRY_SKIPPED_ANSWER, callId: m[2], question: m[3], answer } })
 }
 
-/** 被移交进后台的命令的结局行(引擎 services/steerHandoff.ts 写的 user 行,11-20):前台 run_bash 跑着时用户插话 → 命令移交进
+/** 被移交进后台的命令的结局行(引擎 services/steerHandoff.ts 写的 user 行):前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进
  *  后台进程表,它结束后这一行交回模型。对人渲染成每条命令一行「后台命令已结束 / 到点停了」。行里只有引擎的判定,不带命令输出。 */
 export const BACKGROUND_UPDATE_OPEN = '<background_update>'
 export const BACKGROUND_UPDATE_CLOSE = '</background_update>'
+/** 开头标记后面那句。压缩按它认出引擎写的行(compactionSources),落库的旧行也靠它认,已有的句子只增不改。 */
+export const BACKGROUND_UPDATE_HEADERS = {
+  steer: 'Commands that were moved to the background when the user sent a message have ended:',
+  any: 'Commands that were moved to the background have ended:',
+} as const
 
 export interface BackgroundOutcome {
   status: 'finished' | 'failed' | 'timed_out' | 'stopped'

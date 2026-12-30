@@ -1,5 +1,5 @@
 import type { Box } from '../../amadeus/unified/canvasKit/geometry'
-import { boardItems, imageSize, type ImageBoard, type StudioImage } from './model'
+import { boardItems, COLUMN_GAP, imageSize, isChatBoard, type ImageBoard, type StudioImage } from './model'
 
 export const EDIT_RATIO_PRESETS = ['1:1', '4:5', '5:4', '2:3', '3:2', '16:9', '9:16'] as const
 export const ENGINE_IMAGE_RATIOS = ['1:1', '2:3', '3:2', '16:9', '9:16'] as const
@@ -79,11 +79,16 @@ export function generationBoxes(board: ImageBoard, request: GenerationRequest, p
   const aspect = Math.max(.2, Math.min(5, request.aspect || 1))
   const w = aspect >= 1 ? maxSide : maxSide * aspect
   const h = aspect >= 1 ? maxSide / aspect : maxSide
+  const count = Math.max(1, Math.min(4, Math.round(request.count) || 1))
+  if (isChatBoard(board)) {
+    const top = obstacles.length ? Math.max(...obstacles.map(item => item.y + item.h)) + COLUMN_GAP : 0
+    return Array.from({ length: count }, (_, index) => ({ x: 0, y: top + index * (h + COLUMN_GAP), w, h }))
+  }
   const right = sources.length
     ? Math.max(...sources.map(source => source.x + source.w))
     : obstacles.length ? Math.max(...obstacles.map(item => item.x + item.w)) : -32
   const y = sources.length ? Math.min(...sources.map(source => source.y)) : 0
-  return Array.from({ length: Math.max(1, Math.min(4, Math.round(request.count) || 1)) }, (_, index) => ({
+  return Array.from({ length: count }, (_, index) => ({
     x: right + 32 + index * (w + 32), y, w, h,
   }))
 }

@@ -118,7 +118,7 @@ function executable() {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       await page.waitForTimeout(400)
     }
-    const closeLeft = async () => { const close = page.locator('.mb-drawer--left.open [aria-label="close"]'); if (await close.count()) await tap(close) }
+    const closeLeft = async () => { const close = page.locator('.mb-drawer--left.open :is([aria-label="Close panel"],[aria-label="关闭面板"])'); if (await close.count()) await tap(close) }
     const geometry = async (selector, name, shop = false) => {
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 }); await page.waitForTimeout(150)
@@ -162,7 +162,7 @@ function executable() {
     const bundle = await page.evaluate(async () => (await window.amadeus.listPlugins()).find((p) => p.id === 'forsion-extend'))
     assert(bundle && bundle.locked && bundle.preinstalled && bundle.code.length > 100000, 'actual Extend is loaded from app bundle')
     assert.equal(await page.evaluate(() => typeof window.tangu.cloudInvoke), 'undefined', 'private cloudInvoke is not exposed on host')
-    await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+    await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
     await tap(page.locator('.mb-drawer--left [aria-label="settings"]'))
     await page.locator('[data-settings-tab="forsion"]').waitFor({ timeout: 15000 })
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:account-details' })))
@@ -256,7 +256,7 @@ function executable() {
     await page.evaluate(() => { const a = document.createElement('a'); a.href = 'forsion://space/forsion-penzor'; a.id = 'mobile-extend-link'; a.textContent = 'Open drive'; Object.assign(a.style, { position: 'fixed', top: '300px', left: '20px', zIndex: '99999' }); document.body.appendChild(a) })
     await tap(page.locator('#mobile-extend-link')); await page.evaluate(() => document.getElementById('mobile-extend-link').remove())
     await page.locator('.pz').first().waitFor()
-    await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
+    await tap(page.locator('.mb-topbar :is([aria-label="Left panel"],[aria-label="左侧面板"])'))
     const driveRoot = page.locator('.mb-drawer--left [data-row-key="drive-root"]')
     if ((await driveRoot.getAttribute('aria-expanded')) !== 'true') await tap(driveRoot)
     await tap(page.locator('.mb-drawer--left [data-row-key="app:penzor"]'))
@@ -281,7 +281,7 @@ function executable() {
     assert.equal(fs.readFileSync(target, 'utf8'), 'Legacy account bytes', 'download preserves old-account file bytes')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion.mobile.legacy-note')), 'Preserve local notes and selected vault')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion_token')), 'legacy-account-token')
-    await tap(page.locator('.mb-drawer--right.open [aria-label="close"]'))
+    await tap(page.locator('.mb-drawer--right.open :is([aria-label="Close panel"],[aria-label="关闭面板"])'))
     await geometry('.pz:not(.pz-txfloat)', 'drive-layout') // 0.10 起传输浮条也带 .pz
     await page.screenshot({ path: path.join(shots, 'drive.png') })
     // Feedback, second half: /feedback in the composer and the back key. Both need a fresh load — the composer only takes

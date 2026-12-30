@@ -109,6 +109,8 @@ Chat 的阅读位置按 Space / View / 会话 / 引擎分开记消息 ID、消�
 
 `SpaceFloatLayer` 统一挂载 `LinkPreview`，同一窗口内复用一个临时历史栈，切换 Space 时清理，布局存档不记录。内容复用注册工厂，正常用 `leaf.setParams` 更新参数。需要在离开时确认保存的编辑器可注册 `leaf.preview.beforeLeave`，拒绝时保留当前预览。
 
+在 `desktop` 构建后运行 `npm run e2e:linkpreview`，可验证笔记预览里拖选的文字、高亮是否覆盖选中的各行，以及切换预览时高亮是否清除。
+
 ## 统一打开入口 `workspace.open`(第三期,2026-11-08)
 
 `engine/workspaceOpen.ts`:`workspace.open({ type, params }, { layer, form, key?, title? })`,位置(`layer`)和样子(`form`)分开写。
@@ -139,6 +141,8 @@ Compact desktop/Web Chat Boxes keep trigger widths stable and show a short model
 
 `engine/lineSelection.ts` provides opt-in `mountLineSelection(root, options)`. It paints continuous visual-line bands outside the content DOM while preserving native Selection, focus and clipboard behavior. Chat and watched plugin readers mount it through ViewSelectionBar; Markdown editors also supply composition suspension and pending AI ranges. Dispose the handle with its owning view. Custom selection layers and coarse pointers keep native paint. Regression: `desktop` → `npm run check:selectionlines` at 100% and 110% zoom after a fresh build.
 
+After building `desktop`, run `npm run e2e:linkpreview` to verify the selected text in a note preview, the highlight over each selected line and its removal on navigation.
+
 Objects: `engine/objects.ts` registers object types (identity, cached info, open, execution-time verify) and per-type actions; every action runs through `executeAction` (targets frozen when the menu opens, re-verified before and after confirmation, double-run guarded, failures reported by the host). `engine/objectMenu.tsx` is the shared menu renderer (`openMenu`, web `.ctx-menu` or the Android native sheet) plus `useObjectMenu` / `bindObject`; surfaces pass only `refs`, `place` and place-specific sections. `when` decides listing, not authorization.
 
 Floats are a layer attribute (`engine/floatLayer.ts`, `openFloat`): scope `view` (inside a host element), `space` (over the whole Space, inside `.shell-host` isolation, hidden while another Space is open; `SpaceFloatLayer` in WorkspaceHost and SingleColumnHost) or `window` (body); six anchors; role `panel` or `notice` (stacked, `role=status`). Roles govern behaviour, not stacking. Stacking comes from one token table in `base.css :root` (`--z-view-float` … `--z-palette`); `npm run check:zindex` ratchets literal z-index values. Plugins use `ctx.ui.float`.
@@ -162,3 +166,14 @@ Native Views can subscribe to `ViewProps.layout`; DOM plugins receive `view.getL
 The group header's New tab passes its `groupId`. Space `newPage(target)` callbacks should use `target.open(type, params)` after asynchronous creation: it captures the originating group and revalidates it at open time. Global commands fall back to the last focused main group. Old callbacks remain callable.
 
 Validation: `cd desktop && npm run check:lcl-layout` mounts the real WorkspaceHost/Dockview in a browser; `vitest run ../lcl/engine/layoutCoordinator.test.ts ../lcl/engine/layoutGeometry.test.ts` covers native allocation and persistence. The stable content adapter targets Dockview 7.0.2's `dv-render-overlay` / content reference geometry; run the browser instrument when upgrading Dockview, especially at 110% / 125% zoom.
+
+## 媒体会话
+
+内置 View 从 `@lcl/engine` 使用 `mediaCapabilities` 与 `mediaForOwner`。应用启动时通过 `setMediaHost` 装配实现，未装配时查询返回空数组，获取客户端返回 null。使用每次挂载独有的所有者对象，`client.open(request, element)` 将一个会话交给显示元素，`client.release()` 关闭该所有者的全部会话。再次使用同一元素会先关闭旧会话。订阅时先收到当前状态，时间以毫秒计。能力查询只反映候选，解码和定位还要检查实际状态及可定位区间。
+
+共享运行时和驱动见 `desktop/frontend/src/media`。内置文件引用沿用宿主已解析的资源 URL，不能持久化到布局或作为插件权限。笔记中的 HTTPS MP4、WebM 和 m3u8 嵌入在点击后加载。三类来源都需允许跨域读取，无需凭据且禁止重定向。远程 MP4 在支持 MediaSource 的环境优先按 1 MiB 读取。服务端需支持 Range，允许跨域并暴露 Content-Range。不支持重新分段的 MP4 可以回退到整文件预览。整文件预览和 WebM 限 64 MiB。HLS 使用按需载入的 hls.js 与平台媒体源，要求清单及子资源同源。没有可用驱动时保留原链接。普通插件没有驱动注册权。本阶段不提供插件 API 或跨设备历史。
+
+
+在命令面板选择「打开媒体播放器」可在同一 View 打开本地文件或 HTTPS 视频。清晰度、音轨和字幕以会话状态的 `tracks` 为准。通过 `command({ type: 'select', kind, index })` 切换，`level` 的 -1 恢复自动，`subtitleTrack` 的 -1 关闭字幕。授权拒绝不切驱动。只有宿主提供了同源、带版本和到期时间的解析器时才允许续期，普通链接的 403 直接报告拒绝。
+
+切 Space 时，独立播放器在内存短暂保留会话，最多 3 个，最长两分钟。移动到其他桌面窗口时先准备目标、暂停原播放，再允许目标继续。窗口之间的临时消息不进布局，布局中只包含一次性移交标识。Android 离开前台时暂停，返回后由用户继续。

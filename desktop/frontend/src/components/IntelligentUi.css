@@ -18,7 +18,7 @@
 .intelligent-ui button:where(:not(.iui-app-card *, .t2-suggest-chip, .icon-btn)), .intelligent-ui .iui-actions a { cursor: pointer; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--text); padding: 8px 12px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; }
 .intelligent-ui button:where(:not(.iui-app-card *, .t2-suggest-chip, .icon-btn)):hover, .intelligent-ui .iui-actions a:hover { background: var(--bg-hover); }
 .intelligent-ui button:where(:not(.iui-app-card *)):disabled { opacity: .4; cursor: default; }
-.intelligent-ui :is(button, input, summary, a):focus-visible { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 2px; }
+.intelligent-ui :is(button, input, summary, a):focus-visible { outline: var(--focus-ring) solid var(--accent-ink); outline-offset: 2px; }
 .intelligent-ui p { margin: 8px 0; }
 .intelligent-ui small, .iui-status { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 .intelligent-ui strong { font-weight: 600; }
@@ -49,7 +49,7 @@
 /* The tick is always in the box model and only fades and settles in, so picking and unpicking both animate. */
 .iui-choice label::after { content: ''; position: absolute; top: 13px; right: 12px; width: 14px; height: 14px; background: var(--signal-mark); -webkit-mask: var(--iui-check) center / contain no-repeat; mask: var(--iui-check) center / contain no-repeat; opacity: 0; scale: .6; transition: opacity var(--duration-fast), scale var(--duration-fast) var(--ease-spring); }
 .iui-choice label[data-selected]::after { opacity: 1; scale: 1; }
-.iui-choice label:has(:focus-visible), .iui-pick-card:has(input:focus-visible) { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 2px; }
+.iui-choice label:has(:focus-visible), .iui-pick-card:has(input:focus-visible) { outline: var(--focus-ring) solid var(--accent-ink); outline-offset: 2px; }
 .iui-choice label strong { display: block; padding-right: 22px; }
 .iui-choice small { display: block; margin-top: 4px; text-wrap: pretty; }
 /* Short options without descriptions: one segmented control (same vocabulary as .seg). */
@@ -182,6 +182,20 @@
 .intelligent-ui th { font-weight: 500; color: var(--text-muted); }
 .intelligent-ui :is(th, td)[data-num] { text-align: right; font-variant-numeric: tabular-nums; }
 .iui-table { margin: 0; }
+/* A narrow card: figures, dates, short values and headers never break. Long text gives way: it wraps, or is cut to one line
+ * when the rows are those of the user's table (pressing the row shows all of it). What still does not fit scrolls. */
+@container (max-width: 480px) {
+  .intelligent-ui .iui-table { display: grid; grid-template-columns: var(--iui-cols); width: fit-content; border: solid color-mix(in srgb, var(--border) 55%, transparent); border-width: var(--border-width, 1px) 0 0 var(--border-width, 1px); }
+  .iui-table :is(thead, tbody, tr) { display: contents; }
+  .intelligent-ui .iui-table :is(th, td) { min-width: 0; border-width: 0 var(--border-width, 1px) var(--border-width, 1px) 0; white-space: nowrap; overflow-wrap: normal; }
+  .intelligent-ui .iui-table td[data-wide] { white-space: normal; overflow-wrap: anywhere; }
+  .intelligent-ui .iui-table th[data-wide] { white-space: normal; overflow-wrap: break-word; }
+  .intelligent-ui .iui-table[data-records] tr:not([data-open]) > td[data-wide] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@container (max-width: 320px) {
+  .intelligent-ui .iui-table { font-size: var(--ui-font-meta); }
+  .intelligent-ui .iui-table :is(th, td) { padding: 5px 7px; }
+}
 /* Computed figures (v2 stats): label over value, a hairline above each, no card face (DESIGN: flat answer). */
 .iui-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px 20px; margin: 0; }
 .iui-stats > div { min-width: 0; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
@@ -335,7 +349,7 @@
 .iui-form, .iui-form-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .iui-form { gap: 14px; }
 .iui-form :is(input, select) { width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; font: inherit; color: var(--text); background: var(--bg-card); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-sm); }
-.iui-form select:focus-visible { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 2px; }
+.iui-form select:focus-visible { outline: var(--focus-ring) solid var(--accent-ink); outline-offset: 2px; }
 .iui-form [aria-invalid="true"] { border-color: var(--danger); }
 .intelligent-ui .iui-field-error { color: var(--danger); }
 .iui-chart-basis > a { display: inline-flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; align-items: baseline; }

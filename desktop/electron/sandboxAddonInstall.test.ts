@@ -70,10 +70,9 @@ describe('目标:<plugins>/<id>', () => {
   it('有东西却没清单的目录、悬空软链 → 拒(不知道是什么,不当空位)', async () => {
     const lost = path.join(tmp, 'lost'); mkdirSync(lost); writeFileSync(path.join(lost, 'main.js'), 'x')
     expect(await checkSandboxAddonTarget(lost)).toEqual({ ok: false, error: SANDBOX_ADDON_INSTALL_TARGET_UNREADABLE })
-    if (process.platform !== 'win32') {
-      const dangling = path.join(tmp, 'dangling'); symlinkSync(path.join(tmp, 'gone'), dangling)
-      expect(await checkSandboxAddonTarget(dangling)).toEqual({ ok: false, error: SANDBOX_ADDON_INSTALL_TARGET_UNREADABLE })
-    }
+    const dangling = path.join(tmp, 'dangling')
+    symlinkSync(path.join(tmp, 'gone'), dangling, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await checkSandboxAddonTarget(dangling)).toEqual({ ok: false, error: SANDBOX_ADDON_INSTALL_TARGET_UNREADABLE })
   })
   it('源:selfId 由调用方给(判临时目录时按要装进去的身份),没给才按目录名', async () => {
     const dir = pkg('.kit.installing-ab12', addon(), ['tangu-plugins'])

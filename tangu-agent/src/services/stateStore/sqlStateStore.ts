@@ -6,7 +6,7 @@
  * 事件的 seq/emit/持久化机制仍在 eventBus(appendEventLocal/drainLocal),本实现透传——保留其内存订阅扇出
  * (SSE)与跨重启 seq 播种不动。
  */
-import { query, getOlderThanSql, getDbType, messageTimeOrder } from '../../core/db.js';
+import { query, getOlderThanSql, getDbType, messageTimeOrder, sqliteLikely } from '../../core/db.js';
 import { deps } from '../../seams/runtime.js';
 import { SELF_OWNER } from '../runOwner.js';
 import { appendEventLocal, drainLocal, type AgentEvent } from '../eventBus.js';
@@ -149,11 +149,11 @@ export function createSqlStateStore(): StateStore {
       }
       try { runDoneListener?.(done.runId); } catch { /* 同 updateRunStatus */ }
     },
-    async listActiveRunsBySession(sessionId, userId): Promise<ActiveRunRow[]> {
+    async listActiveRunsBySession(sessionId, userId, runningFirst): Promise<ActiveRunRow[]> {
       return await query<any[]>(
         `SELECT id, status, assistant_message_id FROM agent_runs
-         WHERE session_id = ? AND user_id = ?
-         ORDER BY (status IN ('queued','running')) DESC, updated_at DESC
+         WHERE session_id = ? AND ${sqliteLikely('user_id = ?')}
+         ORDER BY ${runningFirst ? "(status = 'running') DESC, " : ""}(status IN ('queued','running')) DESC, updated_at DESC
          LIMIT 5`,
         [sessionId, userId],
       );

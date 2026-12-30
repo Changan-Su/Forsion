@@ -258,6 +258,7 @@ public class PhoneControlPlugin extends Plugin {
     @PluginMethod
     public void exec(PluginCall call) {
         PhoneVerbs.Command cmd = PhoneVerbs.parseCommand(call.getString("runId"), call.getString("ackId"), call.getString("body"));
+        boolean local = Boolean.TRUE.equals(call.getBoolean("local", false));
         boolean accepted = cmd != null && seenAcks.add(cmd.ackId);
         JSObject r = new JSObject();
         r.put("accepted", accepted);
@@ -267,7 +268,7 @@ public class PhoneControlPlugin extends Plugin {
             return;
         }
         try {
-            pool.execute(() -> run(cmd));
+            pool.execute(() -> run(cmd, local));
         } catch (RuntimeException e) { // 池已关(Activity 销毁中)/ 队列满:不 claim,引擎按 not_picked_up 兑现
             Log.w(TAG, "[phone] exec dropped: " + e.getClass().getSimpleName());
         }
@@ -275,19 +276,23 @@ public class PhoneControlPlugin extends Plugin {
 
     // ───────────────────────────── 指令主流程(池线程) ─────────────────────────────
 
-    private void run(PhoneVerbs.Command cmd) {
-        String apiBase = NativeConfig.apiBase(getContext());
-        if (apiBase == null) return;
-        PhoneClaim wire = new PhoneClaim(getContext(), apiBase, cmd.runId, cmd.ackId);
+    private void run(PhoneVerbs.Command cmd, boolean local) {
+        // 领取之前就记下是谁:排队等执行道期间换了账号的话,这条指令不能拿新账号的身份去要授权。
+        String token = NativeConfig.token(getContext());
+        try (PhoneClaim wire = PhoneClaim.open(getContext(), local, cmd.runId, cmd.ackId)) {
+            if (wire != null) execute(cmd, local, token, wire);
+            else Log.w(TAG, "[phone] claim skipped: " + (local ? "local engine is not running" : "no apiBase") + " (" + cmd.ackId + ")");
+        }
+    }
+
+    private void execute(PhoneVerbs.Command cmd, boolean local, String token, PhoneClaim wire) {
         PhoneClaim.Claimed claimed = wire.claim(PhoneVerbs.sha256Hex(cmd.body));
         if (claimed == null) return; // 伪造 / 重放 / 过期 / 他人的 run:不执行、不回执
-        // 急停要 abort 的是「正在驱动手机的 run」:claim 成功即记,不随单条 op 清掉 —— 用户多半在两步之间(模型思考时)点停止(§9.5)。
-        hands().noteRun(cmd.runId);
         // ⚠️ 锚在成功那次响应的到达时刻,不是第一次发出:丢响应重试时引擎回的是剩余时长(见 PhoneVerbs.localDeadline)。
         long deadline = PhoneVerbs.localDeadline(claimed.receivedAt, claimed.execMs);
         JSONObject result;
         try {
-            result = perform(cmd, deadline, wire, claimed.nonce);
+            result = perform(cmd, local, token, deadline, wire, claimed.nonce);
         } catch (Throwable t) {
             Log.w(TAG, "[phone] " + cmd.op + " failed: " + t.getClass().getSimpleName());
             result = fail("error", "The phone hit an unexpected error (" + t.getClass().getSimpleName() + ").");
@@ -296,10 +301,10 @@ public class PhoneControlPlugin extends Plugin {
     }
 
     /** 返回 null = 不执行也不回执(过了本地期限 / commit 被引擎拒绝:引擎那边已经兑现了超时或 abort)。 */
-    private JSONObject perform(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce) throws Exception {
+    private JSONObject perform(PhoneVerbs.Command cmd, boolean local, String token, long deadline, PhoneClaim wire, String nonce) throws Exception {
         if (!isEnabled()) return disabled();
         // T2 屏幕操作:转交伴随包(不受前台约束,受租约 + 策略约束)。走 lease → commit → run 两段(契约 §9.5)。
-        if (PhoneVerbs.UI_OPS.contains(cmd.op)) return uiOp(cmd, deadline, wire, nonce);
+        if (PhoneVerbs.UI_OPS.contains(cmd.op)) return uiOp(cmd, local, token, deadline, wire, nonce);
         PhoneVerbs.Plan plan;
         try {
             plan = PhoneVerbs.plan(cmd.op, cmd.args, getContext().getPackageName(), ZoneId.systemDefault());
@@ -440,7 +445,7 @@ public class PhoneControlPlugin extends Plugin {
      * 一条 T2 op 的两段流程:lease(判租约,首条弹浮层)→(needsCommit 时)commit → run(执行 + 回新 observation)。
      * ⚠️ 只有主包能 claim / commit;伴随包做浮层与执行。deadline(elapsedRealtime)一并传入,两进程同一时钟。
      */
-    private JSONObject uiOp(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce) throws Exception {
+    private JSONObject uiOp(PhoneVerbs.Command cmd, boolean local, String token, long deadline, PhoneClaim wire, String nonce) throws Exception {
         HandsClient hc = hands();
         switch (hc.state()) {
             case MISSING: return fail("hands_missing", "The companion app (Forsion Hands) is not installed on this phone.");
@@ -457,9 +462,15 @@ public class PhoneControlPlugin extends Plugin {
         try {
             if (!isEnabled()) return disabled();
             if (expired(deadline)) return null;
-            // 账号键(§9.5 / §9.7):伴随包的租约认它,换号后的第一条 T2 op 一定重新弹同意。只给 token 的摘要,不给 token。
-            String acct = PhoneVerbs.leaseKey(NativeConfig.token(getContext()));
+            // 授权键(§9.5 / §9.7):伴随包的租约认它,换号、换对话后的第一条 T2 op 一定重新弹同意。只给摘要,不给 token。
+            // 对话号取自 claim 核过 digest 的 body,不收 JS 单独传的。
+            if (cmd.sessionId == null) return fail("error", "This action did not say which conversation it belongs to.");
+            String acct = PhoneVerbs.leaseKey(token, local, cmd.sessionId);
             if (acct == null) return fail("error", "Forsion is not signed in on this phone.");
+            if (!token.equals(NativeConfig.token(getContext()))) return fail("error", "The signed-in account changed before this could start, so nothing was done.");
+            // 药丸「停止」要 abort 的是拿着授权的那个 run:排到执行道才记(别的对话只是领取了指令不算),
+            // 之后不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止(§9.5)。
+            hc.noteRun(cmd.runId, local);
             // lease 阶段:租约期内直接放行;否则弹浮层等用户(浮层到期自动关 = declined)。
             JSONObject lease = execHands(hc, stage("lease", cmd, deadline, null, null, null).put("acct", acct));
             if (lease == null) return fail("error", "The companion app did not respond.");
@@ -481,10 +492,10 @@ public class PhoneControlPlugin extends Plugin {
             if (res == null) return fail("error", "The companion app did not respond.");
             if (res.optBoolean("expired", false)) return null;
             // 截图回填:伴随包只给 token,字节经管道单独拉,base64 成 data URI(引擎按 image 消毒,上限 2.5MB)。
-            String token = res.optString("image_pending", "");
-            if (!token.isEmpty()) {
+            String shot = res.optString("image_pending", "");
+            if (!shot.isEmpty()) {
                 res.remove("image_pending");
-                byte[] img = hc.readImage(token);
+                byte[] img = hc.readImage(shot);
                 if (img != null) put(res, "image", "data:image/jpeg;base64," + Base64.encodeToString(img, Base64.NO_WRAP));
             }
             return res;

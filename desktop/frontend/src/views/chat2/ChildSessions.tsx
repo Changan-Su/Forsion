@@ -17,6 +17,7 @@ import { useApp } from '../../stores/appStore'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { useChildChat } from '../../stores/childChatStore'
 import { listMessages, retryChildSession, type SavedAside } from '../../services/backendService'
+import { failureWhyKey } from '../../services/engine/messages'
 import { isRunErrorKind, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { inheritChildRows, targetForSession } from '../../services/engine/targets'
 import { openSession, peekSession } from '../../sessionNav'
@@ -25,7 +26,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
 import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
 import { StatusMark } from './AttentionDot'
-import { rowStatus, type RowStatus } from './sessionTree'
+import { rowStatus, sessionRow, type RowStatus } from './sessionTree'
 import { useIsAgentDm } from './dm'
 import { openBtw, useBtw } from './btwStore'
 import { splitRelay } from './btwRelay'
@@ -42,12 +43,6 @@ registerMessages({
   'childs.st.failed': { zh: '失败', en: 'Failed' },
   'childs.retry': { zh: '重试', en: 'Retry' },
   'childs.retryFailed': { zh: '没能重试：{e}', en: 'Couldn’t retry: {e}' },
-  'childs.why.rate_limit': { zh: '被限流', en: 'rate limited' },
-  'childs.why.quota': { zh: '额度或余额用完了', en: 'out of quota or credits' },
-  'childs.why.auth': { zh: '登录失效了', en: 'sign-in expired' },
-  'childs.why.network': { zh: '网络不通', en: 'network error' },
-  'childs.why.context': { zh: '对话太长', en: 'conversation too long' },
-  'childs.why.other': { zh: '出错了', en: 'something went wrong' },
   'childs.upd.failedWhy': { zh: '{title} 失败了：{why}', en: '{title} failed: {why}' },
   'childs.reply': { zh: '去回复', en: 'Reply' },
   'childs.letAnswerMsg.dm': { zh: '后台任务「{title}」在等回答，你替我回答它吧。', en: 'The background task "{title}" is waiting for an answer. Please answer it for me.' },
@@ -123,9 +118,6 @@ function useQueuedRefresh(anyQueued: boolean): void {
     return () => clearInterval(id)
   }, [anyQueued])
 }
-
-/** 子会话失败的原因(一个短语)。 */
-const whyKey = (kind: RunErrorKind | undefined): string => `childs.why.${kind || 'other'}`
 
 /** 父会话里「重试」一个失败的子会话:引擎以主会话的名义再发一轮,做完照常回报。 */
 function useRetryChild(parentId: string | undefined, childId: string): { retry: (e?: React.MouseEvent) => void; busy: boolean } {
@@ -209,7 +201,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
       <span className={`t2-child-state${status === 'wait' ? ' wait' : failed ? ' failed' : ''}`} title={failed ? s.last_failure!.error : undefined}>{ownModel && <ModelChip model={ownModel} />}{t(label)}<StatusMark status={status} inline /></span>
       <span className="t2-child-chev"><ChevronRight size={13} /></span>
       {failed
-        ? <span className="t2-child-sub" title={s.last_failure!.error}>{t(whyKey(s.last_failure!.kind))}</span>
+        ? <span className="t2-child-sub" title={s.last_failure!.error}>{t(failureWhyKey(s.last_failure!.kind))}</span>
         : sub && status !== 'run' && <span className="t2-child-sub">{sub}</span>}
       {failed && (
         <div className="t2-taskcard-actions t2-child-actions">
@@ -289,6 +281,25 @@ function AsideRow({ sessionId, aside }: { sessionId: string; aside: SavedAside }
 }
 
 const NO_ASIDES: SavedAside[] = []
+const NO_BRANCHES: SessionRecord[] = []
+const forks = new WeakMap<SessionRecord[], Map<string, SessionRecord[]>>()
+
+function branchesOf(rows: SessionRecord[], messageId: string): SessionRecord[] {
+  let index = forks.get(rows)
+  if (!index) {
+    index = new Map()
+    for (const row of rows) {
+      const id = row.fork_message_id
+      if (id == null) continue
+      const group = index.get(id)
+      if (group) group.push(row)
+      else index.set(id, [row])
+    }
+    for (const group of index.values()) group.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    forks.set(rows, index)
+  }
+  return index.get(messageId) ?? NO_BRANCHES
+}
 
 /** 一条回答下面「从这里分出 N」:分支(fork_message_id = 这条)、挂在这条上的顺便问、这条开出的子会话。都没有就不画。
  *  ponytail: 分支只认来源会话里的这条消息;在分支里看,分叉前那几条是复制出来的新 id,兄弟分支不挂在它们下面(画布那一步按时间对齐)。 */
@@ -300,19 +311,26 @@ export interface ForkScopeValue { inline: boolean; hideBranches: boolean; host?:
 export const ForkScope = createContext<ForkScopeValue>({ inline: true, hideBranches: false })
 
 export function ForkBlock({ sessionId, messageId, childIds, onSuggest }: { sessionId: string; messageId: string; childIds: string[]; onSuggest?: (text: string) => void }) {
-  const { t } = useI18n()
   const { hideBranches, host, hideKids } = useContext(ForkScope)
-  const sessions = useApp((s) => s.sessions)
+  const branches = useApp((s) => hideBranches ? NO_BRANCHES : branchesOf(s.sessions, messageId))
+  const sessions = useApp((s) => childIds.length ? s.sessions : null)
+  const saved = useBtw((s) => s.saved[sessionId] || NO_ASIDES)
+  useEffect(() => { useBtw.getState().loadSaved(sessionId) }, [sessionId])
+  const asides = saved.filter((a) => a.message_id === messageId)
+  const kids = sessions ? childIds.filter((id) => !hideKids?.has(id)).map((id) => sessionRow(sessions, id)).filter((x): x is SessionRecord => !!x) : []
+  if (!branches.length && !asides.length && !kids.length) return null
+  return <ForkRows {...{ sessionId, branches, asides, kids, host, onSuggest }} />
+}
+
+// 只有真的画出分支行时，才跟踪运行、未读和待批状态。
+function ForkRows({ sessionId, branches, asides, kids, host, onSuggest }: {
+  sessionId: string; branches: SessionRecord[]; asides: SavedAside[]; kids: SessionRecord[]; host?: string; onSuggest?: (text: string) => void
+}) {
+  const { t } = useI18n()
   const running = useApp((s) => s.runningBySession)
   const unread = useApp((s) => s.unread)
   const attention = useSessionAttention()
-  const saved = useBtw((s) => s.saved[sessionId] || NO_ASIDES)
-  useEffect(() => { useBtw.getState().loadSaved(sessionId) }, [sessionId])
-  const branches = hideBranches ? [] : sessions.filter((x) => x.fork_message_id === messageId).sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
-  const asides = saved.filter((a) => a.message_id === messageId)
-  const kids = childIds.filter((id) => !hideKids?.has(id)).map((id) => sessions.find((x) => x.id === id)).filter((x): x is SessionRecord => !!x)
   const n = branches.length + asides.length + kids.length
-  if (!n) return null
   const stOf = (k: SessionRecord): RowStatus => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id))
   const st = kids.map(stOf)
   const waiting = st.filter((x) => x === 'wait').length
@@ -472,7 +490,7 @@ function FailedChildItem({ parentId, row }: { parentId?: string; row: ReturnType
   const { retry, busy } = useRetryChild(parentId, row.id)
   return (
     <span className="t2-child-update-item" data-status="failed" title={row.failure?.error}>
-      {row.failure ? t('childs.upd.failedWhy', { title: row.title, why: t(whyKey(row.failure.kind)) }) : t('childs.upd.failed', { title: row.title })}
+      {row.failure ? t('childs.upd.failedWhy', { title: row.title, why: t(failureWhyKey(row.failure.kind)) }) : t('childs.upd.failed', { title: row.title })}
       {parentId && !running && <button type="button" className="t2-child-update-retry" disabled={busy} data-testid="child-update-retry" onClick={retry}><RotateCcw size={11} /> {t('childs.retry')}</button>}
     </span>
   )

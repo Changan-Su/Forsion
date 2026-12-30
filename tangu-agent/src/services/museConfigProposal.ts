@@ -128,7 +128,7 @@ function localChanges(cur: MuseConfig, key: Key, value: unknown) {
 }
 
 function activityChanges(cur: MuseConfig, key: Key, value: unknown, mod: Super, s: State) {
-  const before = { ...mod.defaults, ...s.profiles.muse, enabled: cur.enabled, model: cur.modelId };
+  const before = { ...mod.preferencesOf(s, 'muse'), enabled: cur.enabled, model: cur.modelId };
   const next = structuredClone(s);
   const target = key === 'repeatHours' ? Number(value) : value;
   if (['discover','exchange','shareFindings','repeatHours'].includes(key) && !before.reading) invalid();
@@ -154,9 +154,9 @@ function build(cur: MuseConfig, source: string, input: Request, mod?: Super, s?:
   if (!changes.length) invalid();
   const profile = s?.profiles.muse;
   const activates = (isActivity && cur.enabled && !profile?.enabled) ||
-    (key === 'enabled' && value === true && !!profile);
-  if (activates && mod) {
-    const active = { ...mod.defaults, ...profile };
+    (key === 'enabled' && value === true);
+  if (activates && mod && s) {
+    const active = mod.preferencesOf(s, 'muse');
     for (const field of ['social', 'share', 'feedRead', 'autoShare'] as const) {
       if (active[field] && !changes.some(c => c.field === field)) changes.push({ field, from: false, to: true });
     }

@@ -25,6 +25,9 @@ function sseLines(events) {
   return events.map((e) => ({ seq: ++seq, type: e.type, payload: e.payload || {}, delay: e.delay || 0 }))
 }
 
+// The override owns the streaming response until it closes.
+const HANDLED = Symbol('stub-handled')
+
 /**
  * 起一个桩后端。返回 { url, seen, queue, close }。
  *  - queue.push(events):给下一次 run 排一份剧本(不排=只回一条 done)
@@ -63,6 +66,9 @@ async function startStubEngine(data = {}) {
     pendingRev: 'stub:0',
     // P1-K3:GET /agent/approvals/stream 的条目(与引擎 routes/approvals.ts wireOf 同形:不含 preview / 参数);pushPrompt / removePrompt 改。
     prompts: data.prompts || [],
+    // 主页仪表盘 owner → 名字 → { text, version };noHomes = 没有这组接口的旧引擎(404)
+    homes: { human: new Map(), muse: new Map() },
+    noHomes: false,
   };
   const promptStreams = new Set(); // 挂着的 /agent/approvals/stream 响应
   let promptSeq = 0;
@@ -79,7 +85,7 @@ async function startStubEngine(data = {}) {
     };
     const scripted = (result) => {
       if (result && result.__buffer) {
-        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream' });
+        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream', ...result.headers });
         res.end(result.__buffer);
         return;
       }
@@ -93,8 +99,28 @@ async function startStubEngine(data = {}) {
 
     // Per-scenario overrides for persisted child sessions and configuration round trips.
     if (typeof data.override === 'function') {
-      const result = await data.override({ path: p, method: req.method, url: u, body });
+      const result = await data.override({ path: p, method: req.method, url: u, body, headers: req.headers, req, res });
+      if (result === HANDLED) return;
       if (result !== undefined) return scripted(result);
+    }
+
+    // 主页仪表盘(引擎 routes/human.ts):存在内存里,版本每写一次加一。不留底稿,所以不带 known / previous。
+    const homeOwner = /^\/agent\/human\/home-dashboards\/(human|muse)$/.exec(p)?.[1];
+    if (homeOwner && !state.noHomes) {
+      const homes = state.homes[homeOwner];
+      const file = (name) => (homes.has(name) ? { text: homes.get(name).text, version: String(homes.get(name).version) } : null);
+      if (req.method === 'PUT') {
+        const b = await body();
+        const now = file(b.name)?.version ?? null;
+        if (b.expected !== null && typeof b.expected === 'object') return json({ detail: 'stub: no bases' }, 400);
+        if (b.expected !== now) return json({ detail: 'stub: home changed' }, 409);
+        homes.set(b.name, { text: b.text, version: Number(now ?? 0) + 1 });
+        return json({ version: file(b.name).version });
+      }
+      const name = u.searchParams.get('name');
+      if (name === null) return json({ names: [...homes.keys()] });
+      if (u.searchParams.has('base')) return json({});
+      return json({ file: u.searchParams.has('previous') ? null : file(name) });
     }
 
     // ── run 生命周期 ──
@@ -314,4 +340,4 @@ async function startStubEngine(data = {}) {
   };
 }
 
-module.exports = { startStubEngine };
+module.exports = { startStubEngine, HANDLED };

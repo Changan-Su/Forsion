@@ -57,4 +57,10 @@ if (new URLSearchParams(location.search).has('plugview')) {
           : Promise.reject(new Error(`ENOENT: ${p}`)),
   })
 }
+// ?notebook:白板和笔记本的 store 在模块加载时就订了外部改动,晚一步装桥它们听不见
+if (new URLSearchParams(location.search).has('notebook')) {
+  const heard = new Set<(p: string) => void>()
+  Object.assign(g.amadeus!, { onExternalChange: (cb: (p: string) => void) => { heard.add(cb); return () => heard.delete(cb) } })
+  Object.assign(window, { __notebookListeners: heard })
+}
 export {}

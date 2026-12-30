@@ -10,7 +10,7 @@
  *   - 「从不遮住」只存值的 HMAC;记录只留类型 / 长度 / 头 4 字符,7 天,只在本机。
  * 与 core/redact.ts 无关:那个是记忆 / 诊断用的单向 [REDACTED],不可逆。
  */
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { LlmError, type ToolCall } from '../core/types.js';
@@ -271,11 +271,92 @@ function remember(value: string, kind: string, ph: string): void {
 const knownFor = (settings: Pick<MaskSettings, 'secrets' | 'personal'>) =>
   [...maskState().known.entries()].filter(([, k]) => (PERSONAL_KINDS.has(k.kind) ? settings.personal : settings.secrets));
 
+/**
+ * 敏感值规则扫描只缓存进程内的结果。缓存键用字符串的 SHA-256 和长度，避免把原文长期放进缓存键；
+ * 位置、设置和白名单版本也在键里，因为 JSON 叶子会按字段名补认密钥，而同一文本在不同位置的豁免不同。
+ */
+export const MASK_SCAN_CACHE_MAX_ENTRIES = 1024;
+export const MASK_SCAN_CACHE_MAX_BYTES = 1024 * 1024;
+type CachedSpan = Pick<Span, 'start' | 'end' | 'kind'>;
+interface MaskScanCacheEntry { spans: CachedSpan[]; bytes: number }
+const maskScanCache = new Map<string, MaskScanCacheEntry>();
+let maskScanCacheBytes = 0;
+let maskScanFullRuleScans = 0;
+let maskScanCacheHits = 0;
+let maskScanInputs: { settings: string; allow: string } | null = null;
+
+/** 白名单文件只存 HMAC 和元数据，这个版本串不包含任何原值。 */
+function allowListVersion(entries: AllowEntry[]): string {
+  const body = entries.map((e) => `${e.hash}\0${e.kind}\0${e.len}\0${e.at}`).sort().join('\n');
+  return createHash('sha256').update(body).digest('hex');
+}
+
+function maskScanKey(text: string, settings: MaskSettings, allowVersion: string, inner: boolean, field?: string): string {
+  const digest = createHash('sha256').update(text).digest('hex');
+  return JSON.stringify([settings.secrets, settings.personal, settings.action, allowVersion, inner ? 'json' : 'text', field ?? null, text.length, Buffer.byteLength(text), digest]);
+}
+
+function syncMaskScanInputs(settings: MaskSettings, allowVersion: string): void {
+  const next = { settings: JSON.stringify([settings.secrets, settings.personal, settings.action]), allow: allowVersion };
+  if (maskScanInputs && (maskScanInputs.settings !== next.settings || maskScanInputs.allow !== next.allow)) {
+    maskScanCache.clear();
+    maskScanCacheBytes = 0;
+  }
+  maskScanInputs = next;
+}
+
+function cacheSpans(spans: Span[], key: string): void {
+  const cached: CachedSpan[] = spans.map(({ start, end, kind }) => ({ start, end, kind }));
+  const bytes = Buffer.byteLength(key) + cached.length * 24;
+  if (bytes > MASK_SCAN_CACHE_MAX_BYTES) return;
+  while (maskScanCache.size >= MASK_SCAN_CACHE_MAX_ENTRIES || maskScanCacheBytes + bytes > MASK_SCAN_CACHE_MAX_BYTES) {
+    const oldest = maskScanCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    const removed = maskScanCache.get(oldest);
+    maskScanCache.delete(oldest);
+    maskScanCacheBytes -= removed?.bytes ?? 0;
+  }
+  maskScanCache.set(key, { spans: cached, bytes });
+  maskScanCacheBytes += bytes;
+}
+
+function ruleSpans(text: string, settings: MaskSettings, allowVersion: string, inner: boolean, field?: string): Span[] {
+  const key = maskScanKey(text, settings, allowVersion, inner, field);
+  const cached = maskScanCache.get(key);
+  if (cached) {
+    maskScanCache.delete(key);
+    maskScanCache.set(key, cached);
+    maskScanCacheHits++;
+    return cached.spans.map((sp) => ({ ...sp, value: text.slice(sp.start, sp.end) }));
+  }
+  maskScanFullRuleScans++;
+  const spans = leafSpans(text, settings, field);
+  cacheSpans(spans, key);
+  return spans;
+}
+
+/** @internal 仅供脱敏回归测试检查缓存是否只扫了新字符串。 */
+export function maskScanCacheStats(): { entries: number; bytes: number; fullRuleScans: number; cacheHits: number } {
+  return { entries: maskScanCache.size, bytes: maskScanCacheBytes, fullRuleScans: maskScanFullRuleScans, cacheHits: maskScanCacheHits };
+}
+
+/** @internal 仅供脱敏回归测试在独立夹具之间清空进程内缓存。 */
+export function resetMaskScanCacheForTests(): void {
+  maskScanCache.clear();
+  maskScanCacheBytes = 0;
+  maskScanFullRuleScans = 0;
+  maskScanCacheHits = 0;
+  maskScanInputs = null;
+}
+
 export interface MaskResult { payload: any; hits: MaskHit[]; map: Map<string, string> }
 
 /** 把整包里的敏感值换成占位符。warn 档只找不换。不改入参(消息对象可能和 agentLoop 的历史共用引用)。 */
 export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
-  const allowSet = new Set(readAllowList().map((e) => e.hash));
+  const allowEntries = readAllowList();
+  const allowSet = new Set(allowEntries.map((e) => e.hash));
+  const allowVersion = allowListVersion(allowEntries);
+  syncMaskScanInputs(settings, allowVersion);
   const allowedMemo = new Map<string, boolean>();
   const allowed = (v: string): boolean => {
     let r = allowedMemo.get(v);
@@ -288,7 +369,7 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
   let replaced = 0;
   /** 整包里每个字符串过一遍 fn。JSON 文本(工具参数 / JSON 结果)按叶子过、改了才重新序列化:占位符对应的总是原值,
    *  不是 JSON 转义后的样子,换回时才对得上。跳过的字段与签过名的块只在 payload 本身的结构上认,不在 JSON 文本里认。 */
-  const each = (v: any, fn: (s: string, field?: string) => string, inner = false, field?: string, root = false): any => {
+  const each = (v: any, fn: (s: string, field?: string, inner?: boolean) => string, inner = false, field?: string, root = false): any => {
     if (typeof v === 'string') {
       if (v.length < 8 || isBlob(v)) return v;
       if (/^\s*[{[]/.test(v)) {
@@ -299,7 +380,7 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
           return replaced > before ? JSON.stringify(leaves) : v;
         }
       }
-      return fn(v, inner ? field : undefined);
+      return fn(v, inner ? field : undefined, inner);
     }
     if (Array.isArray(v)) return v.map((x) => each(x, fn, inner, field));
     if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
@@ -309,10 +390,10 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
     return o;
   };
   /** 整包入口:根上登记过的引擎标记原样留着(ROOT_MARKS)。 */
-  const eachPayload = (v: any, fn: (s: string, field?: string) => string): any => each(v, fn, false, undefined, true);
+  const eachPayload = (v: any, fn: (s: string, field?: string, inner?: boolean) => string): any => each(v, fn, false, undefined, true);
   // 第一遍:只认,不换 —— 认出的值进 known,第二遍整包里原样出现的地方都换(模型回复里复述的密码没有上下文,规则认不出来)
-  eachPayload(payload, (s, field) => {
-    for (const sp of leafSpans(s, settings, field)) {
+  eachPayload(payload, (s, field, inner = false) => {
+    for (const sp of ruleSpans(s, settings, allowVersion, inner, field)) {
       if (allowed(sp.value)) continue;
       const kind = canonicalKind(sp.value, sp.kind);
       remember(sp.value, kind, placeholderFor(kind, sp.value));
@@ -322,8 +403,8 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
   const knownNow = knownFor(settings).filter(([value]) => !allowed(value));
   const byValue = new Map(knownNow);
   const knownRe = knownNow.length ? valuesRe(knownNow.map(([v]) => v)) : null;
-  const out = eachPayload(payload, (s, field) => {
-    const spans = leafSpans(s, settings, field).filter((sp) => !allowed(sp.value)).map((sp) => ({ ...sp, kind: canonicalKind(sp.value, sp.kind) }));
+  const out = eachPayload(payload, (s, field, inner = false) => {
+    const spans = ruleSpans(s, settings, allowVersion, inner, field).filter((sp) => !allowed(sp.value)).map((sp) => ({ ...sp, kind: canonicalKind(sp.value, sp.kind) }));
     if (knownRe) for (const m of s.matchAll(knownRe)) {
       const start = m.index!, end = start + m[0].length;
       if (!spans.some((x) => start < x.end && end > x.start)) spans.push({ start, end, kind: byValue.get(m[0])!.kind, value: m[0] });
@@ -391,17 +472,76 @@ function holdFrom(buf: string): number {
   }
   return buf.length;
 }
-export function createStreamRestorer(map: Map<string, string>) {
+type ToolCallDeltaInput = { id: string; args?: string; argsDelta?: string };
+type ToolCallDeltaState = { raw: string; rawLength: number; rawParts: string[]; hold: string; full: string };
+export function createToolCallDeltaRestorer(
+  map: Map<string, string>,
+  restore: (text: string) => string = (text) => restoreText(text, map, jsonEsc),
+) {
+  const states = new Map<string, ToolCallDeltaState>();
+  return (info: ToolCallDeltaInput): { args: string; argsLen: number; argsDelta: string } => {
+    const state = states.get(info.id) ?? { raw: '', rawLength: 0, rawParts: [], hold: '', full: '' };
+    const previousFull = state.full;
+    const cumulative = typeof info.args === 'string';
+    const inputDelta = info.argsDelta ?? '';
+    let raw = '';
+    if (cumulative) {
+      raw = info.args!;
+    } else if (inputDelta) {
+      if (!state.rawParts.length && state.raw) state.rawParts.push(state.raw);
+      state.rawParts.push(inputDelta);
+      state.rawLength += inputDelta.length;
+    }
+    const previousRaw = cumulative ? (state.rawParts.length ? state.rawParts.join('') : state.raw) : '';
+    // Cumulative frames use the raw prefix to distinguish an append from a replacement. The
+    // append path below then restores only the newly received suffix.
+    const cumulativeAppend = cumulative && raw.length >= state.rawLength
+      && raw.slice(0, state.rawLength) === previousRaw;
+    let full: string;
+    let argsDelta: string;
+    if (cumulative && !cumulativeAppend) {
+      const cut = holdFrom(raw);
+      state.hold = raw.slice(cut);
+      full = restore(raw.slice(0, cut));
+      argsDelta = full.startsWith(previousFull) ? full.slice(previousFull.length) : full;
+    } else {
+      const appended = cumulative ? raw.slice(state.rawLength) : inputDelta;
+      const pending = state.hold + appended;
+      const cut = holdFrom(pending);
+      state.hold = pending.slice(cut);
+      const restored = restore(pending.slice(0, cut));
+      full = state.full + restored;
+      argsDelta = restored;
+    }
+    if (cumulative) {
+      state.raw = raw;
+      state.rawLength = raw.length;
+      state.rawParts = [];
+    }
+    state.full = full;
+    states.set(info.id, state);
+    return { args: full, argsLen: full.length, argsDelta };
+  };
+}
+export function createStreamRestorer(map: Map<string, string>, emit?: StreamOpts['onToken']) {
   let buf = '';
+  const restore = (raw: string): string => {
+    const display = restoreText(raw, map);
+    if (display && emit) {
+      if (raw === display) emit(display);
+      else emit(display, raw);
+    }
+    return display;
+  };
   return {
     push(delta: string): string {
       buf += delta;
       const cut = holdFrom(buf);
       const ready = buf.slice(0, cut);
       buf = buf.slice(cut);
-      return restoreText(ready, map);
+      return restore(ready);
     },
-    flush(): string { const r = restoreText(buf, map); buf = ''; return r; },
+    flush(): string { const r = restore(buf); buf = ''; return r; },
   };
 }
 
@@ -464,32 +604,27 @@ export function withOutboundMasking(llm: LlmBrain, settings: () => MaskSettings 
       // 保留原 payload 的引用:multiBrain 的 TANGU_LLM_DEBUG 按 payload 对象挂标签
       Object.defineProperty(masked.payload, MASKED_FROM, { value: opts.payload, enumerable: false });
       const map = masked.map;
-      const text = createStreamRestorer(map);
+      const text = createStreamRestorer(map, opts.onToken);
       const think = createStreamRestorer(map);
-      const argsSeen = new Map<string, string>();
-      const argsRaw = new Map<string, string>();
+      const restoreToolArgs = createToolCallDeltaRestorer(map);
       const res = await llm.streamProviderCompletion({
         ...opts,
         payload: masked.payload,
-        onToken: opts.onToken && ((d) => { const r = text.push(d); if (r) opts.onToken!(r); }),
+        onToken: opts.onToken && ((d) => { text.push(d); }),
+        onTextPart: opts.onTextPart && (() => { text.flush(); opts.onTextPart!(); }),
         onReasoning: opts.onReasoning && ((d) => { const r = think.push(d); if (r) opts.onReasoning!(r); }),
         onToolCallDelta: opts.onToolCallDelta && ((info) => {
-          // 不信上游一定给累积串:没给就按 id 自己拼 argsDelta(托管帧、插件模型都可能只给片段)
-          const raw = typeof info.args === 'string' ? info.args : (argsRaw.get(info.id) ?? '') + (info.argsDelta ?? '');
-          argsRaw.set(info.id, raw);
-          const full = restoreText(raw.slice(0, holdFrom(raw)), map, jsonEsc);
-          const prev = argsSeen.get(info.id) ?? '';
-          argsSeen.set(info.id, full);
-          opts.onToolCallDelta!({ ...info, args: full, argsLen: full.length, argsDelta: full.startsWith(prev) ? full.slice(prev.length) : full });
+          opts.onToolCallDelta!({ ...info, ...restoreToolArgs(info) });
         }),
       });
-      const tail = text.flush();
-      if (tail) opts.onToken?.(tail);
+      text.flush();
       const tTail = think.flush();
       if (tTail) opts.onReasoning?.(tTail);
+      const content = restoreText(res.content, map);
       return {
         ...res,
-        content: restoreText(res.content, map),
+        content,
+        ...(content !== res.content && { restoredText: true as const }),
         reasoning: restoreText(res.reasoning, map),
         toolCalls: res.toolCalls.map((tc) => restoreToolCall(tc, map)),
       };

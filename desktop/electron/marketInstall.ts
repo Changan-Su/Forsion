@@ -7,6 +7,7 @@ import { createHash } from 'crypto'
 import { access, lstat, mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
+import { forsionAddonProblem, type ForsionAddonManifest } from '../shared/builtinAddon'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { ADDON_AGENTS_REASON, ADDON_ENGINE_ALLOWED_DIRS, ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, addonEngineHalfProblem, addonUsesVersionProblem, declaresExtends, engineHalfDirs, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
@@ -140,7 +141,7 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
     if (type === 'theme' && manifest.id === 'lovable') throw new Error('install: builtin')
     if (protectedIds.has(manifest.id)) throw new Error('install: builtin')
     if (type === 'amadeus-plugin' && file.rel === 'manifest.json') {
-      const problem = addonUsesVersionProblem(manifest)
+      const problem = forsionAddonProblem(manifest) ?? addonUsesVersionProblem(manifest)
       if (problem) throw new Error(`install: ${problem}`)
     }
     assertMarketplaceRequirements(manifest, appVersion, platform)
@@ -303,15 +304,15 @@ export function pluginReadFailed(e: unknown): boolean {
  */
 export async function gateInstalledPlugin(
   dir: string,
-  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  m: ForsionAddonManifest,
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string; strict?: boolean; addonEngine?: boolean },
+  opts: { addons: boolean; selfId?: string; strict?: boolean; addonEngine?: boolean; local?: boolean; rescue?: boolean },
 ): Promise<ReturnType<typeof gateDesktopPlugin>> {
   // 「拓展的工具和技能」开着(只有桌面装载器传):按顶层引擎目录判,只收 tangu-plugins/ 与 skills/ 且 minAppVersion 够高
   if (opts.addonEngine && declaresExtends(m)) {
-    return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engine: { dirs: await engineHalfDirsIn(dir, { strict: opts.strict }) } })
+    return gateDesktopPlugin(m, appVersion, { ...opts, engine: { dirs: await engineHalfDirsIn(dir, { strict: opts.strict }) } })
   }
-  return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir, { strict: opts.strict }) })
+  return gateDesktopPlugin(m, appVersion, { ...opts, engineHalf: declaresExtends(m) && await engineHalfIn(dir, { strict: opts.strict }) })
 }
 
 /**

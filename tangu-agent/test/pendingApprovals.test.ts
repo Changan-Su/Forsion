@@ -97,6 +97,17 @@ describe('pendingApprovals', () => {
     expect(list[0].agent_slug).toBe('muse');
   });
 
+  it('同一条命令换个说明再请求:复用原来那张卡;命令不同才另排一张', async () => {
+    const ask = (args: Record<string, unknown>) => queueApproval({ userId: USER, sessionId: 'S', agentSlug: 'muse', call: call('run_bash', args), preview: `$ ${args.command}`, cwd: work });
+    const a = await ask({ user_note: 'Publish the package', command: 'npm publish' });
+    const b = await ask({ user_note: '再发布一次', command: 'npm publish' });
+    const plain = await ask({ command: 'npm publish' });
+    expect([b.existing, b.id, plain.existing, plain.id]).toEqual([true, a.id, true, a.id]);
+    const other = await ask({ user_note: 'Publish the package', command: 'npm publish --tag next' });
+    expect(other.existing).toBe(false);
+    expect(await countPendingApprovals(USER)).toBe(2);
+  });
+
   it('拒绝:状态 rejected + Muse LOG 留 [approval] 行;重复裁决幂等', async () => {
     const { id } = await queueApproval({ userId: USER, sessionId: 'S', agentSlug: 'muse', call: call('run_bash', { command: 'npm publish' }), preview: '$ npm publish' });
     const r = await decideApproval(id, USER, 'reject', 'user', 'not now');

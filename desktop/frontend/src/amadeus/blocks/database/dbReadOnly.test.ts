@@ -20,7 +20,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { DbFile, DbRow } from '@amadeus-shared/db/schema'
 import type { DbCellMeta } from './DatabaseEmbed'
 
-vi.mock('../../api', () => ({ amadeus: {} }))
+const bridge = vi.hoisted(() => ({ readDatabase: vi.fn(), writeDatabaseCas: vi.fn() }))
+vi.mock('../../api', () => ({ amadeus: bridge }))
 await import('./DatabaseEmbed') // 收集阶段先转译整张模块图(~350 个):放进用例体里,首次转译的耗时算进 5s 用例超时,机器一忙(本机多会话负载 40+)就假红;CI 上一直是绿的
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
@@ -87,6 +88,41 @@ afterEach(async () => {
   useDbStore.setState({ entries: {} })
 })
 
+describe('多维表读取和保存提示', () => {
+  const ready = () => ({ status: 'ok', path: REF, data: memDb(), version: 'v1' })
+
+  it('初次读不到不报缺失，点重试可加载原表', async () => {
+    bridge.readDatabase.mockResolvedValueOnce({ status: 'missing', reason: 'unknown' }).mockResolvedValueOnce(ready())
+    await mount({ target: REF, pagePath: REF })
+    expect(host().textContent).toContain('暂时读不到')
+    expect(host().textContent).not.toContain('缺失')
+    await click(host().querySelector('button')!)
+    expect(dataRows()).toHaveLength(3)
+  })
+
+  it.each([true, false])('readOnly=%s 的嵌入显示同一张表的保存提示，可立即重试', async readOnly => {
+    const { useDbStore } = await import('../../store/dbStore')
+    bridge.readDatabase.mockResolvedValue(ready())
+    bridge.writeDatabaseCas.mockRejectedValue(new Error('write failed'))
+    await mount({ target: REF, pagePath: REF, readOnly })
+    const table = host().querySelector('.amx-db')
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        useDbStore.getState().mutate(REF, d => ({ ...d, name: '待存' }))
+        await vi.advanceTimersByTimeAsync(3500)
+      })
+      const bar = host().querySelector('.mk-notice.is-error[role="alert"]')
+      expect(bar?.textContent).toContain('「待存」的改动还没存上')
+      expect(host().querySelector('.amx-db')).toBe(table)
+      bridge.writeDatabaseCas.mockResolvedValue({ ok: true, version: 'v2' })
+      await click(bar!.querySelector('button')!)
+      expect(useDbStore.getState().entries[REF].version).toBe('v2')
+      expect(host().querySelector('[role="alert"]')).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+})
+
 describe('内存源 / 只读 / 开行接缝', () => {
   it('内存源渲染行列,且**一个字节都不进 dbStore**(entries 恒空 —— 否则切库 gen 一扫就变「文件缺失」)', async () => {
     const { useDbStore } = await import('../../store/dbStore')
@@ -116,7 +152,7 @@ describe('内存源 / 只读 / 开行接缝', () => {
     await mount({ db: memDb(), readOnly: true })
     const gutters = dataRows()[0].querySelectorAll('.amx-db-rowgutter')
     expect(gutters).toHaveLength(1)
-    expect(gutters[0].children).toHaveLength(0) // 拖柄/删除都撤了,格子本身留着
+    expect(gutters[0].querySelectorAll('.amx-db-rowdrag, .amx-db-rowdel')).toHaveLength(0) // 拖柄/删除都撤了,留下勾选(能复制整行)
     // 每行的直接子元素数 = 1(槽位) + 列数 + 1(末位占位),与表头行逐格对齐
     const cols = host().querySelectorAll('.amx-db-hrow .amx-db-th').length
     expect(dataRows()[0].children).toHaveLength(cols + 2)
@@ -364,5 +400,16 @@ describe('选项缺省色(走查续六 6.11 A)', () => {
     expect(opts.map((o) => chipClass(o, opts))).toEqual(['c8', 'c5', 'c3', 'c2', 'c6', 'c1', 'c4', 'c7', 'c0', 'c8'].map((c) => `amx-chip-${c}`))
     expect(chipClass('已完成', ['已完成'])).toBe('amx-chip-c8') // 只看顺序,不认字
     expect(chipClass('不在池里', opts)).toBe(chipClass('不在池里'))
+  })
+  it('自选颜色压过顺序与哈希,没选过的选项不跟着变;认不出的颜色名按没选过处理', async () => {
+    const { chipClass } = await import('./DatabaseEmbed')
+    const { withOptionColor } = await import('./optionColors')
+    const opts = ['a', 'b', 'constructor']
+    const colors = { b: 'brown', a: 'neon', 旧值: 'red' }
+    expect(opts.map((o) => chipClass(o, opts, colors))).toEqual(['amx-chip-c8', 'amx-chip-c10', 'amx-chip-c3'])
+    expect(chipClass('旧值', opts, colors)).toBe('amx-chip-c0')
+    expect(withOptionColor(undefined, 'a', 'teal')).toEqual({ a: 'teal' })
+    expect(withOptionColor({ a: 'teal', b: 'red' }, 'a')).toEqual({ b: 'red' })
+    expect(withOptionColor({ a: 'teal' }, 'a')).toBeUndefined() // 清空后不留空对象
   })
 })

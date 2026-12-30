@@ -6,6 +6,7 @@ import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
+import { isNotebookPath, mergeNotebooks } from '../shared/amadeus/notebook'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { canonRoot,normalizeOwnershipRoots } from './legacySyncOwnership'
@@ -126,6 +127,8 @@ export const MIRROR_RETIRE:Readonly<{version:1}>=Object.freeze({version:1})
  *  Agent 的记忆(和记忆详情)合完再按本机墓碑滤一遍(第一次见面取并集时,别把这台忘掉的事实从对方那份带回来、再传上云)。
  *  details(卡三 §10.1,12-09 起递给 Extend):按格合的日历(human/CALENDAR.db、Agent 的 CALENDAR.db)带 conflicts + baseDropped,别的文件没有。 */
 export function mergeSyncContent(path:string,ours:string,base:string|null,theirs:string,memoryBase?:string):{content:string;conflict:boolean;details?:DbMergeDetails}|null {
+  // 笔记本目录一行一页:两边各自加页、排序在按行合并里会撞在一起,按页合才能都留下。排在最前:库也可能就是 human/Library
+  if(isNotebookPath(path)){const content=mergeNotebooks(ours,base,theirs);if(content!==null)return {content,conflict:false}}
   const agent=parseAgentContentPath(path)
   if(agent){
     // 记忆仓库提交到一半:盘上那份 MEMORY.md 是旧的,照它合出来的会先传上云(落盘那道检查在上传之后)。这一轮先不合,调用方记错、下一轮再来

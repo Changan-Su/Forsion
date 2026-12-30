@@ -21,7 +21,7 @@ import { vaultRouteSide } from '@amadeus/store/vaultKind'
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import { Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone, Users, X } from 'lucide-react'
+import { Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone, TreePalm, Users, X } from 'lucide-react'
 import { SmilePlus, ArrowUpRight } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -29,7 +29,7 @@ import { notifyApp } from '../stores/notificationStore'
 import { askString } from '../amadeus/components/askString'
 import { Webview } from '../builtins/browserView'
 import { BROWSER_PARTITION } from '../../../shared/browser'
-import { registerMessages, translate, useI18n } from '../i18n'
+import { registerMessages, translate, translateFor, useI18n } from '../i18n'
 import { unitWindowId, windowKind } from '../windowKind'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { ipcErrorText } from '../ipcError'
@@ -39,8 +39,10 @@ import { SECRET_STORE_INSECURE, type RemoteSessionsView } from '../../../shared/
 import './remoteSessionsCopy' // P1-K4
 import type { UnitInfo, UnitPairedDevice } from '../types'
 import { accountChip, subscribeAccountChip } from '../services/accountChip'
-import { lanProbeMatches, rememberVia, sharedTargetKey, type UnitVia } from './unitPanelModel'
-import { onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoster'
+import { cloudTargetKey, lanProbeMatches, rememberVia, sharedTargetKey, type UnitVia } from './unitPanelModel'
+import './cloudUnit'
+import { askCloudPage, nudgeCloudPage, watchBackgroundCloudPage, type CloudPage } from './cloudUnitIdle'
+import { onCloudUnitRoster, onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoster'
 import { sharedLabel, type SharedUnit, type UnitSharedLabel } from '../../../shared/sharedUnits'
 import { setPopupsBlocked } from '../stores/popupQueue'
 import { onAccountWillChange } from '../services/accountTransition'
@@ -102,7 +104,8 @@ registerMessages({
   'unit.shared.revoked': { zh: '你已不能进入「{name}」，已回到这台电脑', en: 'You can no longer enter "{name}". Back on this computer' },
 })
 
-export function deviceIcon(u: { icon?: string | null; platform?: string | null; shared?: unknown }, size = 15): React.ReactNode {
+export function deviceIcon(u: { icon?: string | null; platform?: string | null; shared?: unknown; cloud?: boolean }, size = 15): React.ReactNode {
+  if (u.cloud) return <TreePalm size={size} />
   if (u.shared) return <Users size={size} /> // 别人共享过来的:按「一组人的」画,不按设备平台
   if (u.icon) return <span className="unitsw-emoji" aria-hidden>{u.icon}</span>
   if (u.platform === 'android' || u.platform === 'ios') return <Smartphone size={size} />
@@ -132,6 +135,8 @@ export interface UnitRemoteTarget {
   /** 别人共享给当前账号的 Unit:没有 via(不选路、不回落中转、不记通路);加载地址由主进程绑定时给(url 只作身份)。
    *  title = 标题条胶囊上「名字 · 组标题」的组标题。 */
   shared?: { title: UnitSharedLabel }
+  /** 自己的云端 Unit:进法和共享过来的一样(shared 也给),只是「还能不能进」看目录里它自己那一行。 */
+  cloud?: boolean
 }
 /** 回到本机的**唯一**入口(标题条胶囊、失败态按钮、账号面板的「这台电脑」、旧形态点 Ribbon 槽):
  *  先作废还没落地的切换(P2P 打洞的迟到回包 / 迟到的回落会把远程面重新打开,Codex 评审 P1),再把远程面藏起来。
@@ -170,7 +175,7 @@ export function unitSurfaceWhole(): boolean {
 export const REMOTE_ACCOUNT_SELECTORS = ['.rb .ribbon-account', '.rb .account-card'] as const
 const HIDE_REMOTE_ACCOUNT_CSS = `${REMOTE_ACCOUNT_SELECTORS.join(', ')} { visibility: hidden !important; }`
 
-type WebviewEl = HTMLElement & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
+type WebviewEl = HTMLElement & CloudPage & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
 /** pending = 主框架回了错误状态码、还没定是哪种(盖一层空白,不让服务端回的 JSON 露出来)。
  *  waking / wakeFailed / forbidden 只给共享过来的 Unit。 */
 type SurfaceFail = null | 'unreachable' | 'crashed' | 'pending' | 'waking' | 'wakeFailed' | 'forbidden'
@@ -207,6 +212,21 @@ export function openSharedUnit(u: Pick<SharedUnit, 'id' | 'name' | 'icon' | 'pla
   useUnitRemote.getState().open({ key: sharedTargetKey(u.id), name: u.name, icon: u.icon, platform: u.platform, url: u.webUrl ?? `shared:${u.id}`, unitId: u.id, shared: { title: u.shared.group.title } })
 }
 
+/** 进自己的云端 Unit:同一套整窗切换和唤醒,地址也由主进程绑定时给。 */
+export function openCloudUnit(u: { id: string; webUrl: string }): void {
+  routeSeq++
+  useUnitRemote.getState().open({ key: cloudTargetKey(u.id), name: translate('unit.cloud.name'), url: u.webUrl, unitId: u.id, cloud: true,
+    shared: { title: { zh: translateFor('zh', 'unit.cloud.kind'), en: translateFor('en', 'unit.cloud.kind') } } })
+}
+/** 正看着(或保活着)自己的云端 Unit:卸掉页面、回到这台电脑。返回人刚才是不是在里面。 */
+export function dropCloudUnit(): boolean {
+  const { target, active } = useUnitRemote.getState()
+  if (!target?.cloud) return false
+  leaveUnitRemote()
+  useUnitRemote.setState({ target: null, active: false })
+  return active
+}
+
 /** 加载失败:不是中转、这台在线(名册说不准就当在线)→ 出声改走中转;否则交给宿主画失败态。
  *  `from` = 出事的那个目标:目标已经换成别的了就不动(那次失败不归现在这台管)。
  *  ⚠️ 只在远程面**正显示着**时调:它经 runUnitRoute → open() 会把远程面激活,隐藏着的保活页失败了走这里
@@ -238,6 +258,8 @@ export function UnitRemoteSurface(): React.ReactElement | null {
   const okUrl = useRef<string | null>(null)
   /** 保活在暗处时加载失败了:回落留到用户回到这台再做。 */
   const deferredFallback = useRef(false)
+  // 错误页也会发 did-finish-load。同一张 webview 被重新选中时保留主框架的判定。
+  const httpErr = useRef(false)
   /** 共享 Unit 唤醒中:已经自动重载了几次、从什么时候开始等、下一次重载的定时器。
    *  三样都绑在**这一张** webview 上(换 webview 才清):同一台再点一次只是换了 target 对象,webview 没换、也不会重新导航,
    *  定时器要是跟着加载事件的 effect 一起清掉,「正在唤醒」就永远停在那儿。 */
@@ -247,7 +269,8 @@ export function UnitRemoteSurface(): React.ReactElement | null {
   // 中转设备页:主进程只给**绑定过的** webview、只给那台设备自己的路径补登录头(electron/unitAuthScope.ts)。
   // 先挂一张空白页,把它的 webContentsId 和设备 id 报给主进程(主进程自己核名册),绑上了才换成真地址;
   // 重试 / 回落中转 / 换目标都是新的一张 webview,各自重新绑。局域网 / P2P / 手输地址不经这里。
-  const webKey = target ? `${target.url}#${nonce}` : ''
+  // 不同设备可能报同一个局域网地址，不能沿用上一台的页面或回落记录。
+  const webKey = target ? JSON.stringify([target.key, target.url, nonce]) : ''
   const isShared = !!target?.shared
   const needsBind = !!target?.unitId && (target.via === 'tunnel' || isShared) && !!window.tangu?.unitsBindFrame
   // 就绪状态绑在**这一张** webview 上:webKey 一变(换通路 / 重试 / 卸掉)就换一个实例记号。
@@ -292,7 +315,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     bind()
     return () => { cancelled = true; el.removeEventListener('did-attach', bind); el.removeEventListener('dom-ready', bind) }
   }, [instanceKey, needsBind]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setFail(null) }, [target?.url])
+  useEffect(() => { setFail(null) }, [instanceKey])
   // 共享过来的,但这一端没有绑定桥(主进程不给地址):直接画失败态
   useEffect(() => { if (isShared && !window.tangu?.unitsBindFrame) setFail('unreachable') }, [isShared, instanceKey])
   // 正看着(或保活着)的共享 Unit 被撤了(名册里没了 / 不能进了)→ 卸掉页面、退回这台电脑,人在里面时说一句。名册读失败不算被撤。
@@ -300,13 +323,18 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     onSharedRoster((list) => {
       const cur = useUnitRemote.getState()
       const tg = cur.target
-      if (!tg?.shared || !tg.unitId || sharedStillEnterable(list, tg.unitId)) return
+      if (!tg?.shared || tg.cloud || !tg.unitId || sharedStillEnterable(list, tg.unitId)) return
       const wasActive = cur.active
       leaveUnitRemote()
       useUnitRemote.setState({ target: null, active: false })
       if (wasActive) sayUnit(translate('unit.shared.revoked', { name: tg.name }))
     })
-    return () => onSharedRoster(null)
+    onCloudUnitRoster((id, enterable) => {
+      const tg = useUnitRemote.getState().target
+      if (!tg?.cloud || (tg.unitId === id && enterable)) return
+      if (dropCloudUnit()) sayUnit(translate('unit.cloud.left'))
+    })
+    return () => { onSharedRoster(null); onCloudUnitRoster(null) }
   }, [])
   // 人在共享的那台里:窗口重新拿到焦点就复核一次名册(webview 占着焦点时宿主页自己的 focus 不一定来,主进程转告为准)
   useEffect(() => {
@@ -323,7 +351,27 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     useUnitRemote.setState({ target: null, active: false })
     useUnitRoster.getState().clear()
   }), [])
-  useEffect(() => { okUrl.current = null; deferredFallback.current = false }, [target?.url, nonce])
+  useEffect(() => { okUrl.current = null; deferredFallback.current = false; httpErr.current = false }, [instanceKey])
+  // 人切回本机后,自己的云端 Unit 的网页还开着:离开一段时间、那边没任务在跑,就让主进程把这张网页的请求标成后台,那台才睡得了(cloudUnitIdle)。
+  // 网页一直留着;回来先取消标记,再从网页里发一条普通请求把那台叫醒。
+  const cloudPageUrl = target?.cloud && ready ? loadUrl : undefined
+  useEffect(() => {
+    const el = webRef.current
+    const setBackground = window.tangu?.unitsPageBackground
+    if (active || !cloudPageUrl || !el || !setBackground) return
+    let webContentsId: number
+    try { webContentsId = el.getWebContentsId?.() ?? -1 } catch { return }
+    if (webContentsId < 0) return
+    return watchBackgroundCloudPage({
+      ask: () => askCloudPage(el, cloudPageUrl),
+      mark: async (background) => {
+        const done = await setBackground({ webContentsId, background })
+        if (done && !background) nudgeCloudPage(el, cloudPageUrl)
+        return done
+      },
+      alive: () => el.isConnected,
+    })
+  }, [active, cloudPageUrl, instanceKey])
   // 换了一张 webview(换目标 / 重试 / 卸掉):唤醒的计数、起点、定时器跟着清
   useEffect(() => () => {
     if (wakeTimer.current) clearTimeout(wakeTimer.current)
@@ -332,7 +380,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     wakeSince.current = null
   }, [instanceKey])
   // 切进来把键盘直接交给对方页面(不点一下打不了字)。
-  useEffect(() => { if (active) webRef.current?.focus() }, [active, target?.url, nonce])
+  useEffect(() => { if (active) webRef.current?.focus() }, [active, instanceKey])
   // 旧形态:点了本机 ribbon 的视图槽(视图图标 / Space)= 用户要回本机 —— Space 切换语义,自动退场。
   // 胶囊自己与尾部账号/设置不算:它们开的是浮层,盖在远程面之上,关掉还该在设备页里。
   // ⚠️ 10-02 起胶囊住进命令区,自己也在 .rb-slot 里 —— 不排除它,点胶囊想换设备就先被踢回本机(check:unitswitcher 勾选态那条)。
@@ -367,19 +415,35 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     // 同一张已经加载成功的页面,又被用户在设置页明确点了一次:地址没变、webview 不重载,等不来 did-finish-load,就地记。
     if (target.remember && target.unitId && target.via && okUrl.current === target.url) rememberVia(target.unitId, target.via)
     let failed = false
-    /** 共享 Unit 主框架这一次加载回的是错误状态码(did-frame-navigate 先于 did-finish-load 到)。 */
-    let httpErr = false
-    // 绑定之前那张空白页的加载事件不算(见上:中转设备页先挂空白页)
-    const onStart = (): void => { if (readyRef.current) failed = false }
-    // 共享过来的 Unit:主框架回 503 唤醒中 / 403 / 404 / 其它错误码时宿主自己画状态,服务端回的 JSON 不露出来
+    const current = (): boolean => readyRef.current && webRef.current === el && useUnitRemote.getState().target === target
+    const onStart = (): void => { if (current()) failed = false }
+    const connectionFailed = (): void => {
+      failed = true
+      okUrl.current = null
+      if (!useUnitRemote.getState().active) {
+        // 回落会重新激活远程面。保活页等用户回到这台时再回落。
+        deferredFallback.current = true
+        setFail('unreachable')
+        return
+      }
+      if (!fallBackToRelay(target)) setFail('unreachable')
+    }
     const onFrameNav = (e: Event): void => {
-      if (!target.shared || !readyRef.current) return
+      if (!current()) return
       const ev = e as Event & { isMainFrame?: boolean; httpResponseCode?: number; url?: string }
       if (!ev.isMainFrame || ev.url === 'about:blank') return
       const status = typeof ev.httpResponseCode === 'number' ? ev.httpResponseCode : -1
-      httpErr = status >= 400
-      if (!httpErr) { wakeTries.current = 0; wakeSince.current = null; return }
+      if (!target.shared) {
+        // 名册里的设备遇到 5xx 时复用断线处理。手输地址没有可用的中转。
+        httpErr.current = !!target.unitId && !!target.via && status >= 500 && status < 600
+        if (httpErr.current) connectionFailed()
+        return
+      }
+      httpErr.current = status >= 400
+      if (!httpErr.current) { wakeTries.current = 0; wakeSince.current = null; return }
       setFail('pending') // 先盖住:错误回包画出来之前就不让它露
+      // 暂停、停用或不再归这个账号:重读目录,确认进不去就退回这台电脑(onCloudUnitRoster)
+      if (target.cloud && (status === 409 || status === 403 || status === 404)) { setFail('forbidden'); void useUnitRoster.getState().refresh(); return }
       const st = sharedLoadState(status)
       if (st !== 'waking') { setFail(st ?? 'unreachable'); return }
       const timing = wakeTiming()
@@ -398,20 +462,13 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     }
     const onFail = (e: Event): void => {
       const ev = e as Event & { errorCode?: number; isMainFrame?: boolean }
-      if (!readyRef.current || ev.isMainFrame === false || ev.errorCode === -3) return
-      failed = true
-      okUrl.current = null
-      if (!useUnitRemote.getState().active) {
-        // 保活在暗处:只记失败,不回落(回落会把远程面重新激活)。用户回到这台时再回落,见下一个 effect。
-        deferredFallback.current = true
-        setFail('unreachable')
-        return
-      }
-      if (!fallBackToRelay(target)) setFail('unreachable')
+      if (!current() || ev.isMainFrame === false || ev.errorCode === -3) return
+      connectionFailed()
     }
     const onFinish = (): void => {
-      if (failed || httpErr || !readyRef.current) return
+      if (failed || httpErr.current || !current()) return
       try { if ((el as WebviewEl & { getURL?: () => string }).getURL?.() === 'about:blank') return } catch { /* 还没挂上 */ }
+      deferredFallback.current = false
       setFail(null)
       okUrl.current = target.url
       const cur = useUnitRemote.getState().target
@@ -480,7 +537,7 @@ const FAIL_TITLE: Record<Exclude<SurfaceFail, null | 'pending'>, string> = {
 /** 整窗形态的框:顶上一条标题条(正中胶囊 `[图标] 名字 · 我的设备 | 回到这台电脑`;共享过来的 = `名字 · 组标题`)、标题条以下的 body、左下角宿主头像。
  *  主窗的设备页和 Unit 窗共用;onBack 不给 = 胶囊里没有「回到这台电脑」(Unit 窗:关窗就是回来)。 */
 export function UnitFrame({ target, active = true, onBack, children }: {
-  target: Pick<UnitRemoteTarget, 'key' | 'name' | 'icon' | 'platform' | 'shared'>
+  target: Pick<UnitRemoteTarget, 'key' | 'name' | 'icon' | 'platform' | 'shared' | 'cloud'>
   active?: boolean
   onBack?: () => void
   children: React.ReactNode
@@ -509,7 +566,7 @@ export function UnitFrame({ target, active = true, onBack, children }: {
 
 /** 整窗形态左下角:本机用户自己的头像(数据走 services/accountChip 的接缝),右下角叠那台的小图标。
  *  盖在远端账号卡的位置上(Ribbon 折叠态账号槽的几何,见 unitSwitcher.css .unitfr-rail);点它 = 开本机账号面板,锚在这枚头像上。 */
-function UnitFrameAvatar({ target }: { target: Pick<UnitRemoteTarget, 'key' | 'icon' | 'platform' | 'shared'> }): React.ReactElement | null {
+function UnitFrameAvatar({ target }: { target: Pick<UnitRemoteTarget, 'key' | 'icon' | 'platform' | 'shared' | 'cloud'> }): React.ReactElement | null {
   const chip = useSyncExternalStore(subscribeAccountChip, accountChip, accountChip)
   const [imgError, setImgError] = useState(false)
   if (!chip) return null

@@ -8,17 +8,19 @@ import { heartbeatLease } from '../../core/heartbeatContext.js';
  *
  * 「Forsion 只是其中一个 provider」即在此体现:Forsion 是兜底的托管面,直连 provider 与其平级。
  */
-import { imageMimeOf, imageOutputFields, fimUnsupportedError, type FimCompletionOpts, type CloudBrainServices, type BuildPayloadOpts, type StreamOpts, type StreamResult, type ImageGenRequest, type ImageEditRequest, type ImageGenResult, type SpeechRequest, type SpeechResult } from '../../seams/cloudBrain.js';
+import { imageMimeOf, imageOutputFields, fimUnsupportedError, type FimCompletionOpts, type CloudBrainServices, type BuildPayloadOpts, type StreamOpts, type StreamResult, type ImageGenRequest, type ImageEditRequest, type ImageGenResult, type VideosBrain, type SpeechRequest, type SpeechResult } from '../../seams/cloudBrain.js';
 import type { ProviderRegistry } from '../../llm/providerRegistry.js';
 import { freshOAuthCred } from '../../llm/providerOAuth.js';
 import { isAuthExpiredLlmError, isQuotaExhaustedLlmError } from '../../llm/retry.js';
 import { LlmError } from '../../core/types.js';
-import { loadLocalWebSearchConfig, hasLocalSearchProvider, runLocalSearch } from './localSearch.js';
+import { loadLocalWebSearchConfig, hasLocalImageSearch, hasLocalSearchProvider, runLocalSearch, searchLocalImages } from './localSearch.js';
 import { buildOpenAiCompatPayload, tuneOpenAiDirectPayload, streamOpenAiCompat, DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK } from '../../llm/openaiCompat.js';
 import { streamAnthropicMessages } from '../../llm/anthropicMessages.js';
 import { streamOpenAiResponses } from '../../llm/openaiResponses.js';
 import { fetchProviderQuota } from '../../llm/providerQuota.js';
 import { MASKED_FROM } from '../../llm/outboundMask.js';
+import { advanceDirectVideo, cancelDirectVideo, directVideoQuote, videoPreset } from '../../llm/videoDirect.js';
+import type { VideoModel } from '../../contracts/videoTickets.js';
 import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
 
@@ -251,6 +253,57 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
       return call(keyNow());
     }
   };
+  /** 视频分发:`<providerId>/<模型>` 或 videoModelIds 命中 → 用用户自己的 Key 直接找厂商;其余交给云端。 */
+  const multiVideos = (): VideosBrain => {
+    const hosted = httpBrain.videos;
+    const direct = () => registry.list().flatMap((p) => (p.videoModelIds ?? []).flatMap((mid) => {
+      const preset = videoPreset(mid);
+      return preset ? [{ id: `${p.providerId}/${mid}`, provider: p, preset, apiModel: mid }] : [];
+    }));
+    const find = (model: string) => {
+      const listed = direct().find((m) => m.id === model || m.apiModel === model);
+      if (listed) return listed;
+      const p = registry.list().find((x) => model.startsWith(x.providerId + '/'));
+      const apiModel = p ? model.slice(p.providerId.length + 1) : '';
+      const preset = p && videoPreset(apiModel);
+      return p && preset ? { id: model, provider: p, preset, apiModel } : null;
+    };
+    const at = (m: NonNullable<ReturnType<typeof find>>, apiKey?: string) =>
+      ({ baseUrl: m.preset.adapter === 'wan' ? dashScopeApiBase(m.provider.baseUrl) : m.provider.baseUrl, apiKey: apiKey || '', apiModel: m.apiModel });
+    const cloud = (): VideosBrain => { if (!hosted) throw new Error('No video service is connected.'); return hosted; };
+    return {
+      models: async (signal) => {
+        const own: VideoModel[] = direct().map((m) => ({ id: m.id, name: m.preset.name, provider: m.provider.providerId, capabilities: m.preset.capabilities }));
+        try {
+          const r = hosted ? await hosted.models(signal) : { models: [], defaultModelId: null };
+          return { models: [...r.models, ...own], defaultModelId: r.defaultModelId };
+        } catch (error) {
+          if (!own.length) throw error;
+          return { models: own, defaultModelId: null }; // 没登录 / 断网:自带 Key 的照用
+        }
+      },
+      quote: async (params, signal) => {
+        const m = find(params.model);
+        const mine = direct().map((x) => x.id);
+        if (!m) {
+          const q = await cloud().quote(params, signal);
+          return { ...q, options: { ...q.options, model: [...q.options.model, ...mine.map((value) => ({ value, estimate: { source: 'own_key' as const } }))] } };
+        }
+        const q = directVideoQuote(m.preset.capabilities, { ...params, model: m.id }, mine.includes(m.id) ? mine : [...mine, m.id]);
+        // 参数菜单里云端模型那几行的预计:问一次云端,问不到就只列自己的
+        const others = hosted ? await hosted.models(signal).then(async ({ models }) => models.length ? (await hosted.quote({ ...params, model: models[0].id }, signal)).options.model : []).catch(() => []) : [];
+        return { ...q, options: { ...q.options, model: [...others, ...q.options.model] } };
+      },
+      advance: async (req, prior, save) => {
+        const m = find(req.params.model);
+        return m ? withFreshKey(m.provider.providerId, (key) => advanceDirectVideo(m.preset.adapter, at(m, key), req, prior, save)) : cloud().advance(req, prior, save);
+      },
+      cancel: async (req, shoot) => {
+        const m = find(req.params.model);
+        return m ? withFreshKey(m.provider.providerId, (key) => cancelDirectVideo(m.preset.adapter, at(m, key), shoot)) : cloud().cancel(req, shoot);
+      },
+    };
+  };
   return {
     ...httpBrain,
     search: {
@@ -270,12 +323,20 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
           return out;
         }
       },
+      // 搜图:本地 DeepSeek 源在用 → 用户自己的 Key 直搜;否则走云端(云端有没有,由它自己答)。
+      canSearchImages: async () => hasLocalImageSearch(loadLocalWebSearchConfig()) || (await httpBrain.search.canSearchImages?.()) === true,
+      searchImages: async (query, maxResults, context) => {
+        context?.signal?.throwIfAborted();
+        if (hasLocalImageSearch(loadLocalWebSearchConfig())) return searchLocalImages(query, maxResults, context?.signal);
+        if (!httpBrain.search.searchImages) throw new Error('image_search_unavailable');
+        return httpBrain.search.searchImages(query, maxResults, context);
+      },
     },
     models: {
       ...httpBrain.models,
       // 直连 provider 目录(模型选择器/Providers 页用;剥掉 apiKey,baseUrl 仅供 UI 展示)。
       listDirectProviders: () =>
-        registry.list().map((p) => ({ providerId: p.providerId, protocol: p.protocol, baseUrl: p.baseUrl, modelIds: p.modelIds, imageModelIds: p.imageModelIds, ttsModelIds: p.ttsModelIds, noVisionModelIds: p.noVisionModelIds, ...(p.fastTiers ? { fastTiers: p.fastTiers } : {}), ...(p.ultrafastTiers ? { ultrafastTiers: p.ultrafastTiers } : {}) })),
+        registry.list().map((p) => ({ providerId: p.providerId, protocol: p.protocol, baseUrl: p.baseUrl, modelIds: p.modelIds, imageModelIds: p.imageModelIds, videoModelIds: p.videoModelIds, ttsModelIds: p.ttsModelIds, noVisionModelIds: p.noVisionModelIds, ...(p.fastTiers ? { fastTiers: p.fastTiers } : {}), ...(p.ultrafastTiers ? { ultrafastTiers: p.ultrafastTiers } : {}) })),
       hasDirectModel: (modelId: string) => registry.has(modelId),
       providerQuota: async (modelId: string) => {
         const pid = registry.resolve(modelId)?.model.provider;
@@ -312,6 +373,7 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
         return httpBrain.images.generate(req);
       },
     },
+    videos: multiVideos(),
     tts: {
       // 语音合成分发:命中直连 provider 的 TTS 模型(ttsModelIds 或 <providerId>/<model>)→ 直连用户端点;
       // 否则是 Forsion 云端的朗读模型 → 委托 httpBrain(key 住云端,按字符计费)。
@@ -389,8 +451,7 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
           // 仪器:TANGU_LLM_DEBUG=1 时记下这次调用要的档位、夹紧后的档位和实际写进请求的思考字段(发出后再补用量与耗时)。
           // 不传 thinkingLevel = 关思考且不报错,后台调用质量差时先看这一行(docs/direct-model-calls.md)。
           if (process.env.TANGU_LLM_DEBUG === '1') {
-            const sys = (opts.messages as any[]).find((m) => m?.role === 'system')?.content;
-            llmDebug.set(payload, `model=${resolved?.apiModelId || payload.model} tools=${opts.tools?.length || 0} asked=${opts.thinkingLevel ?? '(unset)'} effective=${effective} wire=${JSON.stringify({ reasoning_effort: payload.reasoning_effort, thinking: payload.thinking, reasoning: payload.reasoning, enable_thinking: payload.enable_thinking, service_tier: payload.service_tier, speed: payload.speed })} maxTokens=${opts.maxTokens ?? '(unset)'} system=${JSON.stringify(String(typeof sys === 'string' ? sys : '').slice(0, 48))}`);
+            llmDebug.set(payload, `model=${resolved?.apiModelId || payload.model} tools=${opts.tools?.length || 0} asked=${opts.thinkingLevel ?? '(unset)'} effective=${effective} wire=${JSON.stringify({ reasoning_effort: payload.reasoning_effort, thinking: payload.thinking, reasoning: payload.reasoning, enable_thinking: payload.enable_thinking, service_tier: payload.service_tier, speed: payload.speed })} maxTokens=${opts.maxTokens ?? '(unset)'}`);
           }
           return payload;
         }

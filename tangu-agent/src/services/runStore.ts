@@ -126,7 +126,8 @@ export const listSteps = (runId: string): Promise<StepRow[]> => deps().state.lis
 export const listActiveRunsBySession = (
   sessionId: string,
   userId: string,
-): Promise<ActiveRunRow[]> => deps().state.listActiveRunsBySession(sessionId, userId);
+  runningFirst = false,
+): Promise<ActiveRunRow[]> => deps().state.listActiveRunsBySession(sessionId, userId, runningFirst);
 
 /** 进程重启自愈用：列出仍在飞的 run（须在 failStaleRuns() 之后调用）。 */
 export const listPendingRunsForRecovery = (): Promise<PendingRunRow[]> =>

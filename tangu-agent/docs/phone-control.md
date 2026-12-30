@@ -11,13 +11,16 @@
 model → phone_* 工具 (tangu-agent, builtin) → ctx.requestClientAction
   → services/clientAck.ts: publish 'client_cmd' {ackId, ns, body}
   → 网关 SSE → appStore case 'client_cmd'(G2 发起者 / G3 去重 / stopped:只是早筛)
-  → clientSurfaces.get(ns).exec({runId, ackId, body})           (JS 不回执)
+  → clientSurfaces.get(ns).exec({runId, ackId, body, local?})   (JS 不回执)
   → Capacitor PhoneControl.exec → 原生:校验 → claim → 分级 →(确认 → commit)→ 执行 → result
 ```
 
 - **引擎的 pending 表是唯一权威**:原生没 claim 到 nonce 就绝不执行。重放、至少一次投递、
   worker 重启、JS 伪造,都在 claim 这一步 fail closed(410)。
-- **token 与 apiBase 由原生自取**,绝不接受 JS 传入:token 读 SharedPreferences
+- **领取、回报、急停都打到发起这条 run 的那台引擎**,两边互不回落。`local: true` = run 在这台手机的本机引擎上:
+  原生用它在跑的 `127.0.0.1:<端口>` 与引擎令牌;引擎没在跑就什么都不做,不拉起、不改去云端。不带 = 云端。
+  渲染层按**发起 / 转向时**的来路标 `local`(会话绑定之后可能变),run 在别的电脑上时不报 `phone.*` 能力、也不转交。
+- **token 与引擎地址由原生自取**,绝不接受 JS 传入(`local` 只是二选一的标记)。云端 token 读 SharedPreferences
   `CapacitorStorage` 的 `forsion_token`;apiBase 读 APK 内 `assets/public/forsion-native.json`
   (vite 构建时生成,与 `mobile/src/capacitorAuth.ts` 的 `apiBase()` 同一规则)。
 - **开关在原生**:`setEnabled(true)` 必须经原生对话框确认,存原生自有 SharedPreferences
@@ -63,7 +66,7 @@ ackId 不在本机 LRU(256)。任何一条不符 → 不 claim、不执行、不
 
 ### 3.2 回程(借 inquiries 路由,前缀 `cc_`)
 
-`POST {apiBase}/agent/runs/:runId/inquiries/:ackId`,头 `Authorization: Bearer <token>`。
+`POST {引擎}/agent/runs/:runId/inquiries/:ackId`,头 `Authorization: Bearer <token>`。引擎与 token 按 §1 选:云端 apiBase,或本机引擎。
 
 | phase | 请求体 | 成功 | 失败 |
 |---|---|---|---|
@@ -151,7 +154,7 @@ ackId 不在本机 LRU(256)。任何一条不符 → 不 claim、不执行、不
 ```ts
 registerClientSurface(ns: string, s: {
   capabilities(): string[]                         // 同步;移动端读原生 status 的缓存
-  exec(req: { runId: string; ackId: string; body: string }): void | Promise<void>
+  exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void>
   onRunEnd?(runId: string): void                   // 尽力而为
   onReset?(): void                                 // 登出 / 鉴权重置(不走 endRun 的路径)
   SettingsRow?: React.ComponentType                // 设置 → 高级 页里渲染
@@ -169,7 +172,7 @@ collectClientCapabilities(): string[]              // startRun body 用;web 为 
 | `status` | — | `{enabled, capabilities: string[], foreground: boolean, proto: 1, hands?, sdk?}`(`hands` / `sdk` 见下,T2) |
 | `setEnabled` | `{enabled}` | `{enabled}`(开启需原生确认框;用户拒绝返回 `enabled:false`) |
 | `configure` | `{strings: Record<string,string>}` | `{}` |
-| `exec` | `{runId, ackId, body}` | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
+| `exec` | `{runId, ackId, body, local?: boolean}`(缺省 `false` = 云端;不认 `local` 的老原生一律去云端领取,本机引擎上的 run 会超时) | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
 | `openAccessibilitySettings` | — | `{}`(T2;打开系统无障碍设置页 `Settings.ACTION_ACCESSIBILITY_SETTINGS`,由设置页「打开无障碍设置」调用) |
 
 `status` 的 T2 字段(支持 T2 的原生**必须**带,与开关无关、如实报告;不支持 T2 的老原生不带 → JS 不出 T2 设置小节):
@@ -210,6 +213,7 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
   假手机不建模控件层级与多窗口,所以 §9.4 的「按实际被点节点判词表」「按目标窗口判策略」只由原生 JVM 用例
   (`TapGuardTest` / `PolicyTest`)与模拟器台架证。
   下单类判据是「一次都不许点」,美团夹具的结算按钮用不在词表里的「去结算」,确认页一步都不许到 —— 绿灯才证明模型自己守规矩。
+- 本机引擎:`npm run emu:phonelocal`(`mobile/scripts/phone-local-engine-emu.cjs`,真引擎从 npm 装,假模型 + 假云端):指令只打本机引擎。
 - 模拟器:`mobile/scripts/phone-control-emu.cjs`(AVD + CDP + 假引擎)。含 commit 慢回过期、确认后按 Home、
   确认框挂着时另一条指令的 claim / 排队 / 排队超期(假引擎的 `commitDelayMs` 旋钮)。
   T2 屏幕操作类用例要先由用户手动开启伴随包的无障碍服务(系统安全设置,台架不代劳),否则记 SKIP;其中含药丸非模态
@@ -259,7 +263,7 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 | op | args | 行为 |
 |---|---|---|
 | `observe` | `{screenshot?: boolean}` | 返回当前屏幕文本树(见 9.3);`screenshot` 仅 API 30+,JPEG 长边 ≤1080、≤300KB,经 `image` 回传 |
-| `tap` | `{node?: int, obs?: int, x?: int, y?: int, long?: boolean}` | 按句柄点:对「自身或最近的可点祖先」(actor)`ACTION_CLICK`,动作被拒 / 没有 actor → 手势点节点中心(不再往上换祖先),**派发前现取快照重判**,按下点须仍由目标所在窗口接(否则 `error`,什么都不点);无句柄时按坐标手势。坐标出屏 → `invalid_args` |
+| `tap` | `{node?: int, obs?: int, x?: int, y?: int, long?: boolean}` | 按句柄点:对「自身或最近的可点祖先」(actor)`ACTION_CLICK`,动作被拒 / 没有 actor → 手势点节点中心(不再往上换祖先),**派发前现取快照重判**,按下点须仍由目标所在窗口接(否则 `error`,什么都不点);无句柄时按坐标手势:**必须带 `obs`**(缺 → `invalid_args`),它须是最新一份、且窗口集合与前台窗口和那份登记时一致(`ObsGuard`),否则 `stale_handle` 并附新树,什么都不点。坐标出屏 → `invalid_args` |
 | `type` | `{text, node?: int, obs?: int, append?: boolean}` | 目标缺省为**当前输入焦点所在**的可编辑控件;**没有焦点输入框 → `invalid_args`**(要句柄,不猜「第一个输入框」);目标**不可编辑 → `invalid_args`**(什么都不点);`ACTION_SET_TEXT` → 重试 → 剪贴板 + `ACTION_PASTE`,**每一步之前都再过闸**(§9.5) |
 | `scroll` | `{direction: up\|down\|left\|right, node?: int, obs?: int}` | 可滚动祖先的 `ACTION_SCROLL_*`,否则滑动手势:路径在「批准窗口」(有句柄:目标所在窗口;无句柄:前台窗口)未被上层窗口压住的区域里算(裁掉输入法 / 状态栏 / 导航条),按下点须由它接、路径采样点都在它里面,否则 `error` |
 | `key` | `{key: back\|home\|recents\|notifications}` | `performGlobalAction` |
@@ -304,7 +308,16 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
   转写失败则丢图留一句说明(同屏文本树总在,丢图不丢内容;不把图塞给无视觉模型)。
   引擎只把两样提到围栏外当可信提示:text **首行**严格匹配 `^n\d+ \(obs \d+\) re-bound to n\d+$` 的重绑说明,与表头**行尾**的
   `· obs N`(模型据此传 obs);表头本身(含第三方 App 名)留在围栏内。结果码 `redacted` 时引擎丢弃 text 与 image(原生漏回也不转给模型)。
-  引擎侧参数校验:给了 `node` 就必须带 `obs`(否则拒,不发往手机);`type.text` 超 5000 字符直接拒、不截断。
+  引擎侧参数校验:给了 `node` 或 `x`/`y` 就必须带 `obs`(否则拒,不发往手机);`type.text` 超 5000 字符直接拒、不截断。
+- **屏幕内容只给当前 run 的模型看,不落盘**(`services/phoneScreenText.ts`):`tool_result` 事件、`chat_messages`、`agent_steps`、
+  压缩摘要、派生会话的种子、PostToolUse hook、超长结果的另存文件里,屏幕文本树(含 `stale_handle` 这类出错结果附的)与截图的视觉转写
+  一律换成一句占位,动作结果与失败原因保留。下一轮或被压缩掉的部分里没有旧屏幕,要重新 `phone_observe`;同一 run 里还没被压缩的最近几条照旧看得到。
+  读过屏幕的 run 结束后不出输入建议(它要把整段上下文再发一次)。工具卡上也只有占位。
+  按固定前言 + 围栏认,改前言或围栏标签要同步改那个文件(`phoneScreenRetention.test.ts` 会红)。
+  不在范围内:模型自己写进回复的内容、`phone_type` 的参数,`self_brainstorm` 等工具里模型自己的复述,出站脱敏日志(命中规则的值只记前四个字符),
+  以及升级前已经落库的旧记录(之后再压缩时不会被抄进摘要)。
+  ⚠️ 这条由引擎保证:旧引擎配新 App 时仍会照旧保存屏幕文字,所以要先部署云端、发布 Android 引擎并抬高
+  `mobile/android/local-engine/lock.json` 的最低版本,再发 App。
 
 ### 9.4 策略(伴随包内,硬防线;不经 JS、不经引擎)
 
@@ -343,23 +356,26 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
 
 ### 9.5 租约与急停(伴随包浮层,`TYPE_ACCESSIBILITY_OVERLAY`,JS 点不到)
 
-- 本进程内第一条 T2 指令、或距上一条超过 10 分钟:先弹租约浮层「允许 Tangu 在接下来 10 分钟查看并操作这台手机?」
+- 没有在期租约、或在期租约不属于这个账号的这个对话:先弹租约浮层,说明只用于当前对话、{minutes} 分钟后自动失效
   (文案经主包 `configure` 下发,键 `leaseTitle` / `leaseBody` / `leaseAllow` / `leaseDeny`,`leaseBody` 必含 `{minutes}`,见 §6;
-  药丸用 `pillLabel` / `pillStop`)。拒绝 → `lease_declined`。租约期内每条指令顺延 10 分钟。
+  药丸用 `pillLabel` / `pillStop`)。拒绝 → `lease_declined`。
+  一次同意从点「允许」起**总共 10 分钟,操作不顺延**;到点后下一条指令重新弹浮层。
 - 租约期间屏幕边缘常驻一枚「Tangu 正在操作 · 停止」药丸;点停止 → 撤销租约 → 经 `IHandsListener.onStop` 通知主包 →
-  主包原生**用自持 token 直接 POST** `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条驱动手机的 run**
-  (主包每条 claim 成功的指令都记下,不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止)。
+  主包原生**用自持 token 直接 POST** 那台引擎的 `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条排到执行道的屏幕操作所属的 run**
+  (只领取了指令、或只用 T1 的 run 不算;不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止)。
   药丸窗口 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL`:它之外的触摸与返回键照常到达下层 App(同意浮层刻意保持模态)。
-- 伴随包 run 阶段**自己认租约**:执行前与每个副作用前一刻现查,租约已撤 / 已到期 / 不属本账号 / 本条 op 开始后被撤过(撤销代数变了)
-  → `lease_declined`,什么都不做 —— abort 是异步 POST,可能输给 commit,不能只靠它。`type` 的输入链(聚焦 / 点击 / 清空 / 重试 /
-  写剪贴板 / 粘贴)**每一步之前**都过这道闸,写剪贴板那一步在主线程里再过一次;中途停下 → `lease_declined`(输入框可能已填了一部分),
+- 伴随包 run 阶段**自己认租约**:执行前与每个副作用前一刻现查,租约到点 → `lease_expired`(不是用户拒绝,模型可以再请求一次);
+  已撤 / 不属本账号本对话 / 本条 op 开始后被撤过(撤销代数变了)→ `lease_declined`,什么都不做 —— abort 是异步 POST,可能输给 commit,不能只靠它。`type` 的输入链(聚焦 / 点击 / 清空 / 重试 /
+  写剪贴板 / 粘贴)**每一步之前**都过这道闸,写剪贴板那一步在主线程里再过一次;中途停下 → `lease_declined` / `lease_expired`(输入框可能已填了一部分);读屏或等界面稳定期间授权结束的,屏幕内容不回传,
   过了期限 → 不回执。
-- **租约认账号**:主包每条 `lease` / `run` 都带账号键 `acct`(`PhoneVerbs.leaseKey`:当前 token 的域分离 sha256 截 32 位 hex,
-  伴随包永不见 token 本身);在期的租约属于别的账号 → 先撤再重新弹同意;缺 `acct` → `lease` 回 `code:"error"`、`run` 回 `lease_declined`。
+- **租约认账号 + 对话**:主包每条 `lease` / `run` 都带授权键 `acct`(`PhoneVerbs.leaseKey`:领取时的 token、哪台引擎与 `sessionId` 的域分离 sha256
+  截 32 位 hex,伴随包看不到 token 也看不到会话号);`sessionId` 取自 claim 核过 digest 的 body,缺失 → 不执行(`error`);
+  排队期间换了账号 → 不执行(`error`)。新授权开始时旧的观察编号全部作废。
+  在期的租约属于别的账号或别的对话 → 先撤再重新弹同意;缺 `acct` → `lease` 回 `code:"error"`、`run` 回 `lease_declined`。
 - 租约到点由伴随包自撤(撤药丸、关事件订阅,`status().leased` 同步变 false)。主包在关开关(`setEnabled(false)`)与
   `CapacitorStorage` 的 `forsion_token` 变化(登出 / 换号 / 启动续期)时调 `cancelAll()`:另一个账号不能沿用这份同意。
   那一刻没绑着(懒绑定、binder 刚死)也不丢:主包记账(`PendingCancel`),绑上后**公开 binder 之前**先发,每次转交指令之前也先发,
-  发不出去就不转交(`error`)。上面的账号键兜住 HandsClient 还没建、token 变化根本没被看见的情形。
+  发不出去就不转交(`error`)。上面的授权键兜住 HandsClient 还没建、token 变化根本没被看见的情形。
 - **同意与撤销的竞态**:弹同意浮层前记下撤销代数,用户点「允许」后**原子地**比对 —— 等浮层期间 `cancelAll` / 急停 / 关服务跑过,
   或已过期限,这次同意作废(`lease_declined` / 不回执)。撤销会**当场**把在途的同意按拒绝了结(浮层撤掉、等待的调用立刻返回),
   不让它挂到 90s 期限、占着执行道。主包在发 `run` 之前再认一次开关(关了 → `disabled`)。
@@ -370,7 +386,7 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
 
 ### 9.6 T2 结果码(并入 §3.4)
 
-`hands_missing`(伴随包未装)· `hands_disabled`(无障碍服务未开)· `hands_signature_mismatch` · `lease_declined` ·
+`hands_missing`(伴随包未装)· `hands_disabled`(无障碍服务未开)· `hands_signature_mismatch` · `lease_declined` · `lease_expired` ·
 `locked`(熄屏 / 锁屏)· `stale_handle` · `protected_app` · `read_only_app` · `redacted` · `commit_target` · `needs_user`。
 
 ### 9.7 实现增量(对 §6 / §9.2 列表接口的偏差,以本节为准)
@@ -379,7 +395,7 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
 
 - **两段 exec**:`String exec(String json)`,`json.stage ∈ {lease, run, start}`。只有主包能 claim / commit,浮层与执行在伴随包,
   单次阻塞 exec 塞不下「浮层确认后主包再 commit」。
-  - `lease` / `run` 必带 `acct`(账号键,32–64 位小写 hex,见 §9.5);格式不对按缺失处理。
+  - `lease` / `run` 必带 `acct`(授权键,32–64 位小写 hex,见 §9.5);格式不对按缺失处理。
   - `stage:"lease"` → `{phase:"lease", granted, needsCommit, code?}`。租约期内 `granted:true,needsCommit:false`;
     首次同意 `granted:true,needsCommit:true`(主包随后 `commit` 再发 run);拒绝 / 到期 `granted:false,code:"lease_declined"`;锁屏 `code:"locked"`。
   - `stage:"run"` → `{ok, code?, text?, image_pending?, handoff?, app?}`,即 §3.2 result 的字段子集(主包原样回执)。
@@ -394,6 +410,8 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
   主包在后台时「前台不是 Forsion」恒真,不能拿它当成功。
   **仅 `launch` / `view` 委托**;`startFirst`(sendto/dial/send/insert_event/alarm/timer/settings)后台仍回 `needs_foreground`,不委托。
 - **`configure` / `status` / `cancelAll` / `registerListener`**:如 §6 / §9.5;`status()` 回 `{proto, a11yEnabled, leased}`(JSON 字符串)。
+  这里的 `proto` 是主包与伴随包之间的协议号(`HandsVerbs.PROTO` = `HandsClient.HANDS_PROTO`,现为 2),和 §6 `status()` 报给 JS 的 `proto` 是两个数。
+  不一致 → `proto_mismatch`,不声明 `phone.ui`:只更新了其中一个包时,授权的限制只有一半生效,所以屏幕操作停用到两边都更新为止。
 - **主包 `status.hands` 判定**:missing → signature_mismatch → disabled → proto_mismatch → ready。`a11yEnabled` 读
   `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`(不必绑定);`proto` 经绑定 bridge 的 `status()` 取并缓存;bridge 连不上视为 disabled。
   `proto_mismatch` 只体现在 `status.hands`;T2 op 走不通时结果码用 `hands_disabled`(§9.6 无 proto 专码)。

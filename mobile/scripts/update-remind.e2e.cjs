@@ -9,6 +9,7 @@
  * 断言:
  *   A. 网关报了更高版本 → checkForUpdates 出 available,并自动弹出 What's new 弹窗(.wn-modal;2.13.5 前是「更新」标签页 .changelog-view)
  *   B. 「下载更新」落到网关的安卓下载端点(大陆可达;不是 github.com)
+ *   E. 更新来源(自动 / 官网 / GitHub):只有 GitHub 有新版时谁会提醒、没有 APK 的不算、长期设置存得下并马上重查
  *   C. 负对照:网关报的版本不比装机版本新 → not-available,且不弹页
  *
  * 跑法:npm run build && npm run e2e:update。机制照抄 settings-config.e2e.cjs。
@@ -125,11 +126,11 @@ async function main() {
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
 
     /** 开一页:网关报 `version`,GitHub 一律断网(只验网关这条路,顺便证明 GitHub 不可达也不影响)。 */
-    const open = async (version, { beta = false, github = null } = {}) => {
+    const open = async (version, { beta = false, source, github = null } = {}) => {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
       await ctx.addInitScript(() => { try { localStorage.setItem('forsion_tangu_onboarding_done', '1') } catch { /* ignore */ } })
       await ctx.addInitScript(() => { try { localStorage.setItem('forsion_token', 'e2e-update') } catch { /* ignore */ } })
-      await ctx.addInitScript(beta => { localStorage.setItem('forsion_mobile_config', JSON.stringify({ updater: { beta } })) }, beta)
+      await ctx.addInitScript(updater => { if (!localStorage.getItem('forsion_mobile_config')) localStorage.setItem('forsion_mobile_config', JSON.stringify({ modelId: 'keep-me', updater })) }, { beta, source })
       // 自动弹页每个版本只弹一次(localStorage 记号),每个 ctx 都是新 profile,不会互相干扰。
       const ctxPage = await ctx.newPage()
       await ctxPage.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"username":"e2e"}' }))
@@ -255,6 +256,49 @@ async function main() {
         await page.screenshot({ path: path.join(output, 'revision.png') })
       }
       await ctx.close()
+    }
+
+    // ── E:更新来源。官网还是装机版,GitHub 先有了新版 ──
+    {
+      const gh = 'https://example.test/github.apk'
+      const withApk = { tag_name: 'v' + NEWER, assets: [{ name: `Forsion-${NEWER}-android.apk`, browser_download_url: gh }] }
+      const noApk = { tag_name: 'v' + NEWER, assets: [] }
+      const output = path.join(root, 'outputs/update-version'); fs.mkdirSync(output, { recursive: true })
+      await Promise.all([
+        { name: '自动 · 只有 GitHub 有', github: withApk, popup: true, want: { phase: 'available', version: NEWER, source: 'github', canSwitch: false, sourceVersions: { website: INSTALLED, github: NEWER } } },
+        { name: '官网 · 只有 GitHub 有', source: 'website', github: withApk, popup: false, want: { phase: 'not-available' } },
+        { name: 'GitHub · 只有 GitHub 有', source: 'github', github: withApk, popup: true, want: { phase: 'available', version: NEWER, source: 'github' } },
+        { name: '自动 · GitHub 那版没有 APK', github: noApk, popup: false, want: { phase: 'not-available', sourceVersions: { website: INSTALLED, github: null } } },
+        { name: 'GitHub · 两边都有', website: NEWER, source: 'github', github: withApk, popup: true, want: { phase: 'available', source: 'github', canSwitch: true } },
+        { name: 'GitHub · GitHub 连不上改看官网', website: NEWER, source: 'github', popup: true, want: { phase: 'available', source: 'website' } },
+      ].map(async (c) => {
+        const { ctx, page } = await open(c.website || INSTALLED, c)
+        if (c.popup) await page.locator(WHATS_NEW).first().waitFor({ state: 'attached', timeout: 15_000 }).catch(() => {}) // 六页一起开,启动检查会慢一些
+        const popped = await page.locator(WHATS_NEW).count() > 0
+        const st = await page.evaluate(() => window.tangu.checkForUpdates())
+        const bad = Object.entries(c.want).filter(([k, v]) => JSON.stringify(st[k]) !== JSON.stringify(v)).map(([k]) => k)
+        if (!bad.length && popped === c.popup) pass(`更新来源:${c.name}`, JSON.stringify(st))
+        else fail(`更新来源:${c.name}`, `弹窗 ${popped} 不符的格 ${bad.join(',')} ${JSON.stringify(st)}`)
+        if (c.name.startsWith('自动 · 只有')) {
+          await page.locator('.wn-source small').first().waitFor({ timeout: 5000 }).catch(() => {}) // 手动查那次先回「检查中」
+          const foot = await page.locator('.wn-source').first().innerText()
+          if (/官网还没上传这一版|Not on the website yet/.test(foot)) pass('底栏写明官网还没有这一版', foot.replace(/\n/g, ' '))
+          else fail('底栏写明官网还没有这一版', foot)
+          await page.setViewportSize({ width: 320, height: 568 }); await page.waitForTimeout(300)
+          const wide = await page.locator('.wn-foot').evaluate(el => el.scrollWidth > el.clientWidth + 1)
+          if (wide) fail('320 宽底栏放得下'); else pass('320 宽底栏放得下')
+          await page.screenshot({ path: path.join(output, 'github-only-320.png') })
+          // 换成官网:存下来、别的偏好不动、马上重查成「没有新版」
+          const saved = await page.evaluate(async () => {
+            const r = await window.tangu.setUpdateSource('website')
+            return { r, source: await window.tangu.getUpdateSource(), prefs: JSON.parse(localStorage.getItem('forsion_mobile_config')) }
+          })
+          const next = await page.waitForFunction(() => new Promise(done => { const off = window.tangu.onUpdaterStatus(s => done(s.phase === 'not-available')); setTimeout(off, 0) }), null, { timeout: 8000 }).then(() => true, () => false)
+          if (saved.r.ok && saved.source === 'website' && saved.prefs.updater.beta === false && saved.prefs.modelId === 'keep-me' && next) pass('换来源:存下、不冲掉别的偏好、马上重查')
+          else fail('换来源:存下、不冲掉别的偏好、马上重查', JSON.stringify({ saved, next }))
+        }
+        await ctx.close()
+      }))
     }
 
     // ── D:两个版本源都不可达 —— 必须报错,不许显示成「已是最新版本」 ──

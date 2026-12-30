@@ -4,9 +4,12 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../stores/appStore'
+import { sessionRow } from './sessionTree'
 import { chatModeRender, chatModeRenders, heldModeCards, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
 import type { ModeTerm } from '../../components/modeProse'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+
+export type ModeDesk = NonNullable<NonNullable<ChatModeRender['surround']>['desk']>
 
 export interface ModeRender {
   modeId: string
@@ -15,13 +18,17 @@ export interface ModeRender {
   head: { kind: 'subject'; card: string } | null
   empty: { card: string } | null
   rail: string[] | null
+  /** 进入会话时在右侧打开的视图(完整类型名)。 */
+  side: string | null
+  /** 这条对话放上 Agent Desk 的东西:画布(「作品」)、画分镜的那个视图 */
+  desk: ModeDesk | null
   terms: ChatModeRender['terms'] | null
   /** 输入框:提示语、快捷动作(只往输入框填字,不发送)。 */
   composer: NonNullable<ChatModeRender['composer']> | null
 }
 
 const NONE: ReadonlySet<string> = new Set()
-const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, terms: null, composer: null }
+const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, side: null, desk: null, terms: null, composer: null }
 
 let version = 0
 subscribeChatModeRenders(() => { version++ })
@@ -31,8 +38,8 @@ const snap = () => version
 export function useSessionModeId(sessionId: string | null | undefined): string {
   return useApp((s) => {
     if (!sessionId) return 'task'
-    const row = (s.sessions.find((x) => x.id === sessionId) ?? s.archivedSessions.find((x) => x.id === sessionId)) as ({ mode?: string; agent_config?: unknown } | undefined)
-    return sessionModeId(row, (s.configBySession[sessionId] || row?.agent_config) as never)
+    const row = sessionRow(s.sessions, sessionId) ?? sessionRow(s.archivedSessions, sessionId)
+    return sessionModeId(row, s.configBySession[sessionId] || row?.agent_config)
   })
 }
 
@@ -46,6 +53,8 @@ export function modeRenderOf(modeId: string): ModeRender {
     head: r.surround?.head ?? null,
     empty: r.empty ?? null,
     rail: r.surround?.rail?.cards ?? null,
+    side: r.surround?.side?.view ?? null,
+    desk: r.surround?.desk ?? null,
     terms: r.terms ?? null,
     composer: r.composer ?? null,
   }
@@ -65,10 +74,7 @@ const termCache = new WeakMap<TermsFn, Map<string, readonly ModeTerm[]>>()
 const termFailed = new WeakMap<TermsFn, Set<string>>()
 const termInflight = new WeakMap<TermsFn, Map<string, Promise<void>>>()
 const termListeners = new Set<() => void>()
-let termTick = 0
-const termEmit = (): void => { termTick++; for (const l of [...termListeners]) l() }
 const termSubscribe = (cb: () => void) => { termListeners.add(cb); return () => { termListeners.delete(cb) } }
-const termSnap = () => termTick
 const mapOf = <V,>(m: WeakMap<TermsFn, Map<string, V>>, fn: TermsFn): Map<string, V> => { let x = m.get(fn); if (!x) m.set(fn, x = new Map()); return x }
 
 function cleanTerms(r: unknown): ModeTerm[] {
@@ -89,13 +95,14 @@ function fetchTerms(fn: TermsFn, sessionId: string): void {
     let f = termFailed.get(fn)
     if (!f) termFailed.set(fn, f = new Set())
     f.add(sessionId)
-  }).finally(() => { inflight.delete(sessionId); termEmit() })
+  }).finally(() => { inflight.delete(sessionId); for (const notify of [...termListeners]) notify() })
   inflight.set(sessionId, p)
 }
 
 export function useModeTerms(sessionId: string | null | undefined, render: ModeRender, refreshKey: unknown): readonly ModeTerm[] | null {
   const fn = sessionId && render.prose.has('terms') ? render.terms : null
-  useSyncExternalStore(termSubscribe, termSnap, termSnap)
+  const snapshot = () => fn && sessionId ? termCache.get(fn)?.get(sessionId) ?? null : null
+  const terms = useSyncExternalStore(termSubscribe, snapshot, snapshot)
   const seen = useRef<{ fn: TermsFn; sid: string; refresh: unknown } | null>(null)
   useEffect(() => {
     if (!fn || !sessionId) { seen.current = null; return }
@@ -106,7 +113,7 @@ export function useModeTerms(sessionId: string | null | undefined, render: ModeR
     else if (termCache.get(fn)?.has(sessionId) || termFailed.get(fn)?.has(sessionId)) return
     fetchTerms(fn, sessionId)
   }, [fn, sessionId, refreshKey])
-  return fn && sessionId ? termCache.get(fn)?.get(sessionId) ?? null : null
+  return terms
 }
 
 /** 卡片 key 的主人(`plugin:<pluginId>:<card>` 的 pluginId);不是插件卡 = null。 */

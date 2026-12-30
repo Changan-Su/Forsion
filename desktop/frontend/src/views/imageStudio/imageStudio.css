@@ -208,3 +208,38 @@
 .ims-launch-meta small { color: var(--text-muted); font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); }
 .ims-launch .ims-error { padding-inline: 0; }
 @media (prefers-reduced-motion: reduce) { .ims-launch-card { transition: none; } }
+/* A chat's works on Agent Desk: tools float on the canvas, nothing is docked. */
+.ims-works-tools { top: auto; bottom: 16px; left: 16px; flex-direction: row; gap: 2px; padding: 4px; }
+.ims-works-tools button { padding: 7px; }
+.ims-works-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; padding: 24px; text-align: center; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.ims-works-pick { position: absolute; z-index: var(--z-view-float); box-sizing: border-box; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; padding: 4px; border-radius: var(--radius-md); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow); overflow: auto; animation: ims-works-in var(--duration-fast) var(--ease-surface); }
+.ims-works-pick > button { flex-direction: column; gap: 4px; padding: 7px 10px; font-size: var(--ui-font-caption, 11px); white-space: nowrap; }
+.ims-works-pick > i { width: 1px; margin: 6px 4px; background: var(--border); }
+.ims-works-pick.is-cropping { display: block; width: 280px; padding: 14px; }
+@keyframes ims-works-in { from { opacity: 0; } }
+.ims-works-card { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+.ims-works-card > div { position: absolute; inset: 10px; display: grid; gap: 10px; }
+.ims-works-card figure { margin: 0; min-width: 0; min-height: 0; }
+.ims-works-card svg { display: block; width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) { .ims-works-pick { animation: none; } }
+.ims-works-card figure { position: relative; }
+/* A video on the canvas: its cover, and the controls over it. White on a dark glass reads on any frame, in both themes. */
+.ims-clip { position: absolute; inset: 0; pointer-events: none; }
+.ims-clip > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; pointer-events: none; }
+.ims-clip-face { position: absolute; left: 50%; top: 50%; }
+.ims-stage .ims-clip-play, .ims-stage .ims-clip-bar button { min-height: 0; padding: 0; border: 0; display: grid; place-items: center; color: #fff; }
+.ims-stage .ims-clip-play { width: 40px; height: 40px; border-radius: 50%; background: rgba(15, 20, 26, .52); }
+.ims-clip-play > svg { fill: currentColor; margin-left: 2px; }
+.ims-clip button { pointer-events: auto; cursor: pointer; }
+.ims-stage button.ims-clip-play:hover { background: rgba(15, 20, 26, .7); }
+.ims-stage .ims-clip button:focus-visible { outline: var(--focus-ring) solid #fff; outline-offset: 1px; }
+.ims-clip-foot { position: absolute; left: 0; bottom: 0; box-sizing: border-box; padding: 8px; transform-origin: left bottom; text-align: center; }
+.ims-clip-foot > span { display: inline-block; padding: 2px 8px; border-radius: var(--radius-sm); background: rgba(15, 20, 26, .62); color: #fff; font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); }
+.ims-clip-bar { display: flex; align-items: center; gap: 6px; padding: 12px 6px 4px; background: linear-gradient(transparent, rgba(15, 20, 26, .72)); color: #fff; pointer-events: auto; cursor: default; }
+.ims-stage .ims-clip-bar button { flex: none; width: 26px; height: 26px; border-radius: var(--radius-sm); background: transparent; }
+.ims-stage .ims-clip-bar button:hover { background: rgba(255, 255, 255, .18); }
+.ims-clip-bar > input { flex: 1; min-width: 0; height: 14px; margin: 0; accent-color: #fff; }
+.ims-clip-bar > span { flex: none; padding: 0; background: none; font-variant-numeric: tabular-nums; }
+.ims-clip-bar > i { flex: 1; }
+.ims-clip-mark { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; display: grid; place-items: center; border-radius: 50%; background: rgba(15, 20, 26, .58); color: #fff; }
+.ims-clip-mark > svg, .ims-works-card .ims-clip-mark > svg { width: 10px; height: 10px; fill: currentColor; margin-left: 1px; }

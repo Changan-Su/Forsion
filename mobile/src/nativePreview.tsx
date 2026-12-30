@@ -104,7 +104,7 @@ function Preview() {
   const [selection, setSelection] = useState(evidence.chat)
   const views = usePluginStore(s => s.views)
   const active = usePluginStore(s => s.activeIds.includes(plugin.id))
-  useEffect(() => { applyTheme('lovable', 'teal', 'cream', mode); document.documentElement.style.colorScheme = mode }, [mode])
+  useEffect(() => { applyTheme('genesis-2', 'teal', 'cream', mode); document.documentElement.style.colorScheme = mode }, [mode])
   useEffect(() => {
     ;(window as unknown as { __nativePreview: unknown }).__nativePreview = {
       evidence, setTab, setMode,

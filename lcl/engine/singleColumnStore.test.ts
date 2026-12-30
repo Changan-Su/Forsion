@@ -4,7 +4,7 @@
  * Space 都是一张新页**,用户实报「移动端进去每次都是 new 的页面」。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useWorkspace, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
+import { useWorkspace, adoptSingleColumnLayoutCold, clearSingleColumnLayouts, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
 import { beginNavSpace, finishNavSpace } from './navStore'
 import { registerView } from './viewRegistry'
 
@@ -12,7 +12,7 @@ const EMPTY = {
   mainLeaves: [], leftLeaves: [], rightLeaves: [],
   activeMainId: null, leftActiveId: null, rightActiveId: null,
   leftVisible: false, rightVisible: false, focusedChatLeafId: null,
-  wideMode: false, sidebarDefaults: { left: [], right: [] }, defaultBuilder: null,
+  wideMode: false, leftDocked: false, sidebarDefaults: { left: [], right: [] }, defaultBuilder: null,
 }
 
 beforeEach(() => {
@@ -169,7 +169,7 @@ describe('原地换视图(replaceViewsOfType,插件 ctx.replaceView 的单列半
 describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左栏视图就展开', () => {
   const FILES = { left: [{ type: 'files', params: {} }], right: [] }
   it('切 Space 落空走默认(resetLayout):宽屏展开并按缺省填;窄屏照旧收起;没有左栏视图不开空栏', () => {
-    useWorkspace.setState({ wideMode: true, sidebarDefaults: FILES })
+    useWorkspace.setState({ wideMode: true, leftDocked: true, sidebarDefaults: FILES })
     useWorkspace.getState().setDefaultBuilder(() => useWorkspace.getState().openView('chat', {}, 'main'))
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(true)
@@ -179,7 +179,7 @@ describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左�
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(false)
 
-    useWorkspace.setState({ ...EMPTY, wideMode: true })
+    useWorkspace.setState({ ...EMPTY, wideMode: true, leftDocked: true })
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(false)
   })
@@ -187,13 +187,24 @@ describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左�
   it('冷启动还原 / 切回存过的 Space(applySCBlob):宽屏展开,且先于 afterLayout(一页式 Space 的落点要能再收回)', () => {
     seed()
     useWorkspace.getState().saveCurrent()
-    useWorkspace.setState({ ...EMPTY, wideMode: true })
+    useWorkspace.setState({ ...EMPTY, wideMode: true, leftDocked: true })
     let seen: boolean | null = null
     setAfterLayoutHook(() => { seen = useWorkspace.getState().leftVisible })
     try { expect(restoreSingleColumnLayout()).toBe(true) } finally { setAfterLayoutHook(null) }
     expect(useWorkspace.getState().leftVisible).toBe(true)
     expect(useWorkspace.getState().leftLeaves.map((r) => r.type)).toEqual(['files'])
     expect(seen).toBe(true)
+  })
+
+  it('a narrow landscape overlay closes after a selection without replacing the selected leaf', () => {
+    seed()
+    const ws = useWorkspace.getState()
+    const active = ws.activeMainId!
+    ws.setWideMode(true, false)
+    ws.toggleSidebar('left')
+    expect(useWorkspace.getState().leftVisible).toBe(true)
+    ws.activateLeaf(active)
+    expect(useWorkspace.getState()).toMatchObject({ wideMode: true, activeMainId: active, leftVisible: false })
   })
 })
 
@@ -230,5 +241,48 @@ describe('mainOpenCount:只数人点开的', () => {
     const n0 = mainOpenCount()
     expect(restoreSingleColumnLayout()).toBe(true)
     expect(mainOpenCount()).toBe(n0)
+  })
+})
+
+describe('单列命名表的写回', () => {
+  const NAMED = 'lcl_sc_named_layouts_v1'
+  const CURRENT = 'lcl_sc_layout_v1'
+  const BACKUP = `lcl_layout_backup:${NAMED}`
+
+  it('原文读不出来:存、冷启动归档、重置都不写原键,原文留底', () => {
+    const broken = '{"space:a":{"v":1'
+    localStorage.setItem(NAMED, broken)
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(BACKUP)).toBe(broken)
+
+    useWorkspace.getState().saveCurrent()
+    const current = localStorage.getItem(CURRENT)
+    expect(current).toBeTruthy()
+    adoptSingleColumnLayoutCold('b', 'c', 'b')
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(CURRENT)).toBe(current) // 归档没落盘,仅存的这份不动
+
+    clearSingleColumnLayouts()
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(BACKUP)).toBe(broken)
+  })
+
+  it('键不存在:正常保存,不留底', () => {
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    expect(JSON.parse(localStorage.getItem(NAMED)!)['space:b'].main).toHaveLength(2)
+    expect(localStorage.getItem(BACKUP)).toBeNull()
+  })
+
+  it('认不出的条目:存另一条之后它还原样在表里', () => {
+    const odd = { v: 9, extra: [1, 2] }
+    localStorage.setItem(NAMED, JSON.stringify({ 'space:odd': odd }))
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    const table = JSON.parse(localStorage.getItem(NAMED)!)
+    expect(table['space:odd']).toEqual(odd)
+    expect(table['space:b'].main).toHaveLength(2)
   })
 })

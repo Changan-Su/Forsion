@@ -1,6 +1,6 @@
 /**
- * 手机 App 登录前那一屏(手机首次引导做法 A 的第 0 屏):说清这是什么、登录后还要选几样,主按钮去网页登录。
- * 只在原生壳没登录时由 mobileShim 动态 import 挂到 #root;登录回跳后整页 reload,这一屏随之丢掉,不需要自己收。
+ * 手机 App 登录前那一屏(手机首次引导做法 A 的第 0 屏):说清这是什么、登录后还要选几样,主按钮升起登录半屏(没有就开浏览器登录页)。
+ * 只在原生壳没登录时由 mobileShim 动态 import 挂到 #root;登录成功后整页 reload,这一屏随之丢掉,不需要自己收。
  *
  * 这时还没有 window.tangu、没有引擎、没有 app store,所以这里只带最少的几样:
  * - 样式:layers.css(层序必须第一份)、base.css(token、.btn)、homepage.css(纸面星轨)、onboarding3.css(引导外壳);
@@ -18,6 +18,7 @@ import '@/components/onboarding/onboarding3.css'
 import './signInWelcome.css'
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Capacitor } from '@capacitor/core'
 import { ArrowRight, Loader2 } from 'lucide-react'
 import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
 import { applyTheme } from '@/theme/loader'
@@ -51,9 +52,12 @@ registerMessages({
 const REARM_MS = 4000
 
 export interface SignInWelcomeProps {
-  /** 走过引导的人:不列「登录后再选几样」,只给标题和登录按钮;登录页已经在开,按钮先锁着。 */
+  /** 走过引导的人:不列「登录后再选几样」,只给标题和登录按钮。 */
   returning: boolean
-  onSignIn: () => void | Promise<void>
+  /** 一打开就登录,不等人按。 */
+  auto?: boolean
+  /** 回 'sheet' = 登录半屏已经升起来盖在上面,按钮不用再锁。 */
+  onSignIn: () => unknown
   /** App 回到前台时回调(原生壳给;没给 = 只靠 visibilitychange 和定时放回)。返回取消订阅。 */
   onResume?: (cb: () => void) => () => void
 }
@@ -61,14 +65,15 @@ export interface SignInWelcomeProps {
 const TODO: Array<[string, string]> = [
   ['phoneguide.welcome.where', 'phoneguide.welcome.whereDesc'],
   ['phoneguide.welcome.look', 'phoneguide.welcome.lookDesc'],
-  ['phoneguide.welcome.perms', 'phoneguide.welcome.permsDesc'],
+  // iOS 的向导没有「想让它做哪些事」这一步(phoneGuide/caps.ts 的能力都要安卓的原生插件),这里就不预告
+  ...(Capacitor.getPlatform() === 'ios' ? [] : [['phoneguide.welcome.perms', 'phoneguide.welcome.permsDesc'] as [string, string]]),
 ]
 
-export function SignInWelcome({ returning, onSignIn, onResume }: SignInWelcomeProps): React.ReactElement {
+export function SignInWelcome({ returning, auto = false, onSignIn, onResume }: SignInWelcomeProps): React.ReactElement {
   const { t } = useI18n()
   const still = useReducedMotionPref()
-  // 登录页打开的那一会儿锁住按钮,防连点开出两个登录页。回头客进来时登录页已经在开,一开始就锁着。
-  const [busy, setBusy] = useState(returning)
+  // 登录页打开的那一会儿锁住按钮,防连点开出两个登录页。一打开就自动登录的,一开始就锁着。
+  const [busy, setBusy] = useState(auto)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
 
@@ -82,11 +87,11 @@ export function SignInWelcome({ returning, onSignIn, onResume }: SignInWelcomePr
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVis); off?.() }
   }, [busy, onResume])
 
-  const signIn = async (): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    try { await onSignIn() } catch (err) { console.error('[tangu-mobile] sign-in open failed:', err) }
+  const open = async (): Promise<void> => {
+    try { if (await onSignIn() === 'sheet' && alive.current) setBusy(false) } catch (err) { console.error('[tangu-mobile] sign-in open failed:', err) }
   }
+  const signIn = (): void => { if (!busy) { setBusy(true); void open() } }
+  useEffect(() => { if (auto) void open() }, []) // 只在挂上时登一次
 
   return <div className="ob-shell ob-flow ob3" data-step="signin" data-mode={returning ? 'returning' : 'full'}>
     <div className="ob3-paper" aria-hidden="true"><div className="hp-wallpaper-art"><HomeWallpaperArt preset="orbit" hour={12} minute={0} still={still} /></div></div>
@@ -118,7 +123,7 @@ export function SignInWelcome({ returning, onSignIn, onResume }: SignInWelcomePr
       <div className="ob3-foot-in narrow">
         <span aria-hidden="true" />
         <span className="ob3-foot-hint" />
-        <button type="button" className="btn primary" data-ob-primary="" disabled={busy} aria-busy={busy || undefined} onClick={() => void signIn()}>
+        <button type="button" className="btn primary" data-ob-primary="" disabled={busy} aria-busy={busy || undefined} onClick={signIn}>
           {t(returning ? 'phoneguide.welcome.signin' : 'phoneguide.welcome.primary')}
           {busy ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
         </button>

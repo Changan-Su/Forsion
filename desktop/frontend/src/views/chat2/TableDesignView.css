@@ -1,0 +1,24 @@
+/* 改表的逐条清单(TableDesignView.tsx):聊天改动卡与审批卡共用。表格、选项芯片用 TableRowsView.css 的。 */
+.tdl, .tdl-ask { container-type: inline-size; min-width: 0; font-size: var(--ui-font-meta, 12px); }
+.tdl-list, .tdl-facts { margin: 0; padding: 0; list-style: none; }
+.tdl-line { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; line-height: 20px; color: var(--text); }
+.tdl-line + .tdl-line { border-top: 1px solid var(--overlay-light); }
+.tdl-ic { flex: none; height: 20px; color: var(--text-muted); }
+.tdl-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.tdl-text { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.tdl-text .trv-chip { margin-inline-end: 2px; white-space: normal; }
+.tdl-note { flex: none; max-width: 50%; color: var(--text-muted); overflow-wrap: anywhere; text-align: end; }
+.tdl-open { flex: 1 0 100%; color: var(--text-muted); overflow-wrap: anywhere; }
+.tdl-old { color: var(--text-muted); }
+.trv-chip.tdl-old { opacity: 0.6; }
+.tdl-arrow, .tdl-muted { color: var(--text-muted); }
+.trv-table td.tdl-head { width: 34%; }
+.tdl-ask .tdl { margin-bottom: 8px; }
+.tdl-facts { padding: 0 8px 8px; }
+.tdl-facts li { display: flex; align-items: flex-start; gap: 8px; line-height: 20px; color: var(--text); overflow-wrap: anywhere; }
+.tdl-facts li > span { min-width: 0; }
+/* 窄处:右边的说明折到下一行。 */
+@container (max-width: 420px) {
+  .tdl-text, .tdl-note { flex: 1 0 100%; }
+  .tdl-note { max-width: none; text-align: start; }
+}

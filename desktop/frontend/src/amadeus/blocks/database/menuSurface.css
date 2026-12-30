@@ -266,3 +266,32 @@
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-check { gap: 4px; }
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-check > svg { width: 14px; height: 14px; }
 .amx-db-pop:not(.amx-coverpick) .amx-db-opt-danger > .amx-db-glyph { color: inherit; }
+
+.amx-db-pop .amx-db-opt-swatch { flex: none; width: 16px; height: 16px; border: var(--border-width) solid var(--border); border-radius: var(--radius-xs); }
+
+/* View settings: layout tiles. Selected = tinted fill, no frame. Four per row (TILES_PER_ROW). */
+.amx-db-pop:not(.amx-coverpick):has(> .amx-db-pop-input):has(> .amx-db-layouts > button) { width: calc(var(--menu-select-width) + var(--menu-item-pad-inline) * 5); }
+.amx-db-layouts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--menu-shell-padding); padding: var(--menu-shell-padding); }
+.amx-db-layouts > button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--menu-item-pad-block);
+  min-width: 0;
+  height: 60px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: 400 var(--db-meta-size)/var(--db-meta-line-height) var(--font-ui);
+  cursor: pointer;
+  transition: background-color var(--duration-instant) var(--ease-surface), color var(--duration-instant) var(--ease-surface);
+}
+.amx-db-layouts > button svg { width: 18px; height: 18px; }
+.amx-db-layouts > button:is(:hover, :focus-visible) { background: var(--menu-hover); color: var(--text); }
+.amx-db-layouts > button[aria-pressed='true'] { background: var(--accent-tint); color: var(--text); font-weight: 500; }
+.amx-db-layouts > button[aria-pressed='true'] svg { color: var(--accent-ink); }
+.amx-db-layouts > button:focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: calc(-1 * var(--focus-ring)); }
+@media (prefers-reduced-motion: reduce) { .amx-db-layouts > button { transition: none; } }

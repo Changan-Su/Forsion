@@ -122,7 +122,7 @@ registerMessages({
   'ob3.muse.modelNotBg': { zh: '{model} 不计入后台额度，用的是 AI 额度', en: '{model} doesn’t count toward the background quota and uses your AI quota' },
   'ob3.quota.title': { zh: '额度怎么算', en: 'How quota works' },
   'ob3.quota.main': { zh: 'AI 额度：账号每天、每周能用的量，聊天和大多数任务都从这里扣。', en: 'AI quota: what your account can use each day and week. Chats and most tasks draw from it.' },
-  'ob3.quota.bg': { zh: '后台额度：Forsion 账号额外赠送，相当于 AI 额度的 {share}%（每天、每周各一份），只在{muse}和自动化用 {model} 时扣。', en: 'Background quota: Forsion accounts get an extra {share}% of the AI quota, daily and weekly. It’s used only when {muse} and automations run on {model}.' },
+  'ob3.quota.bg': { zh: '后台额度：Forsion 账号额外赠送，相当于 AI 额度的 {share}%（每天、每周各一份），只在 Super Agent（含{muse}）和自动化用 {model} 时扣。', en: 'Background quota: Forsion accounts get an extra {share}% of the AI quota, daily and weekly. It’s used only when Super Agents (including {muse}) and automations run on {model}.' },
   'ob3.quota.more': { zh: '不够用时，可以「从 AI 额度转入」一部分，或打开「用完后改用 AI 额度继续」，都在 Forsion 云端 › 额度与积分。', en: 'Running low? Use “Move from AI quota”, or turn on “Continue with AI quota when used up”. Both are in Forsion Cloud › Quota & points.' },
   'ob3.quota.other': { zh: '{muse}用别的模型时，直接扣 AI 额度。', en: 'When {muse} uses another model, it draws on your AI quota directly.' },
   'ob3.muse.modelCloudOption': { zh: '跟随云端', en: 'Follow the cloud' },

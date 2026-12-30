@@ -20,6 +20,7 @@ import { SyncRecordRows, openSyncRecords } from './SyncRecordList'
 
 type Differs = Extract<SyncReviewItem, { kind: 'differs' }>
 type Deletes = Extract<SyncReviewItem, { kind: 'deletes' }>
+type Decide = Extract<SyncReviewItem, { kind: 'decide' }>
 
 const MB = 1024 * 1024
 export function bytesText(n: number): string {
@@ -68,7 +69,12 @@ function ReviewSection({ view, root }: { view: VaultSyncView; root: string | nul
   const named = differs.filter((d) => !isPlaceholderReview(d))
   const v2Held = differs.some((d) => d.ref.feed.startsWith('vault:'))
   const deletes = [...view.review.filter((r): r is Deletes => r.kind === 'deletes'), ...view.elsewhere.deletes.filter((d) => d.accountWide)]
-  const n = differs.length + deletes.reduce((a, d) => a + d.count, 0)
+  const decide = view.review.filter((r): r is Decide => r.kind === 'decide')
+  const toDecide = decide.flatMap((d) => {
+    const there = view.target !== 'penzor'
+    return ([['moved', d.files ? d.moved : 0], ['missing', d.files ? d.missing : 0], [there ? 'goneThere' : 'gone', d.files ? d.cloudGone : 0], ['newcomers', d.newcomers]] as const).filter(([, c]) => c > 0)
+  })
+  const n = differs.length + deletes.reduce((a, d) => a + d.count, 0) + decide.reduce((a, d) => a + d.count, 0)
   if (!n) return null
   // 展开时按引擎分组交给 HeldSyncNotice(binding / shareKey 原样带回去)
   const groups = [...new Set(differs.map((d) => d.ref.feed))].map((feed) => ({ feed, status: legacy[feed] })).filter((g) => g.status?.held?.length)
@@ -90,6 +96,21 @@ function ReviewSection({ view, root }: { view: VaultSyncView; root: string | nul
       {all && groups.map((g) => (
         <HeldSyncNotice key={g.feed} binding={g.status!.binding ?? null} shareKey={g.status!.shareKey ?? null} held={g.status!.held!} open compact />
       ))}
+      {toDecide.map(([k, c]) => (
+        <div key={k} className="vsp-item" data-vsp-decide={k}>
+          <AlertCircle size={13} aria-hidden="true" className="tone-warning" />
+          <span className="vsp-item-name">{t(`vsync.panel.${k}`, { n: c })}</span>
+          <button type="button" className="vsp-link" onClick={() => openSyncSettings(root)}>{t('vsync.panel.decideGo')}</button>
+        </div>
+      ))}
+      {/* 没在跑的库只报得出个数,分不出类 */}
+      {decide.length > 0 && !toDecide.length && (
+        <div className="vsp-item" data-vsp-decide="total">
+          <AlertCircle size={13} aria-hidden="true" className="tone-warning" />
+          <span className="vsp-item-name">{t('vsync.reviewFiles', { n: decide.reduce((a, d) => a + d.count, 0) })}</span>
+          <button type="button" className="vsp-link" onClick={() => openSyncSettings(root)}>{t('vsync.panel.decideGo')}</button>
+        </div>
+      )}
       {deletes.map((d, i) => (
         <div key={`del:${d.ref.feed}:${i}`} className="vsp-item">
           <AlertCircle size={13} aria-hidden="true" className="tone-warning" />

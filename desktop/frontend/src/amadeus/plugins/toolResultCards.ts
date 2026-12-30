@@ -18,7 +18,7 @@ import type { AmadeusPlugin, ToolLabel, ToolLabelCall, ToolResultRendererContrib
 import type { ToolEvent } from '../../types'
 import { listPlugins } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
-import { claimWidget, widgetAsRenderer, type OwnedWidget, type WidgetClaim } from './widgetFaces'
+import { claimTableCard, claimWidget, widgetAsRenderer, type OwnedWidget, type WidgetClaim } from './widgetFaces'
 
 interface OwnedRenderer { pluginId: string; item: ToolResultRendererContribution }
 /** widget = 这张是插件自绘组件(ctx.registerWidget)认领的:item 是包成结果卡片的那一层,widget 带引用键与参数(固定入口用)。 */
@@ -129,6 +129,15 @@ function cardOf(renderers: readonly OwnedRenderer[], widgets: readonly OwnedWidg
   const hit = claimToolCard(renderers, plugins, byEngine, ev.name, { official, args })
   if (!hit && (renderers.some((r) => r.item.tool === ev.name) || widgets.some((x) => x.item.tools?.some((b) => b.tool === ev.name)))) kickStale()
   return hit
+}
+
+/** 查询多维表的结果 → 表格卡(宿主自带的组件,见 widgetFaces.claimTableCard)。 */
+export function useTableClaim(tool: string, raw: unknown): ToolCardClaim | undefined {
+  const widgets = usePluginStore((s) => s.widgetFaces)
+  return useMemo(() => {
+    const w = claimTableCard(widgets, raw)
+    return w && { pluginId: w.pluginId, item: widgetAsRenderer(w, tool), widget: w }
+  }, [widgets, raw, tool])
 }
 
 /** 有人想认领却没认上(引擎半身比桌面半身晚激活):按 STALE_GAP_MS 节流补拉名单。 */

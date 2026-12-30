@@ -11,7 +11,7 @@ beforeEach(() => {
   useRibbonStore.setState({ items: [], order: ['space:home', 'space:tangu', 'space:amadeus', 'space:calendar'], bottomOrder: [], folders: [], commandItems: [], commandIcons: {} })
 })
 
-// 内置主页与 ctx.spaces.shelf 共用的那两条不变式(主页插件化 S3 把它们从 HomepageView 搬出来)
+// 主页的 Space 一节与 ctx.spaces.shelf 共用的两条不变式
 describe('收纳架 = Ribbon 上区的另一个投影', () => {
   it('架上不画主页自己,但顺序里它还占着第一格', () => {
     const { tiles, topIds } = shelfTiles(useSpaceStore.getState().spaces, order(), folders(), 'home')

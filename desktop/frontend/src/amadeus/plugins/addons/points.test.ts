@@ -4,6 +4,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import type { PluginContext } from '../types'
+import type { PluginAddonBase } from './types'
 import { installedPluginFields } from '@amadeus-shared/pluginSource'
 import { setLocaleGlobal } from '../../../i18n'
 import { PLUGIN_VIEW_HOST_ATTR, clearPluginViewModes } from '../pluginViewModes'
@@ -23,7 +24,10 @@ const { addonFaults, resetAddonFaultsForTest } = await import('./attribution')
 const { ADDON_STEP_TIMEOUT_MS } = await import('./commands')
 const { resetMenuAddonsForTest } = await import('./menu')
 const globals = globalThis as typeof globalThis & { __pointCtx: Record<string, PluginContext>; IS_REACT_ACT_ENVIRONMENT?: boolean }
-const contexts = globals.__pointCtx = {} as Record<string, PluginContext>
+const contexts = globals.__pointCtx = {} as Record<string, PluginContext & {
+  base: PluginAddonBase
+  bases: Record<string, PluginAddonBase>
+}>
 const state = () => usePluginStore.getState()
 const BOARD = 'sample-board'
 const ADDON = 'sample-board-addon'
@@ -631,7 +635,9 @@ it('isolates the same runtime identities in two renderer module graphs', async (
   const detach = second.addonViewMounted(BOARD, 'board', root)
   cleanup.push(() => { detach(); scope.close(); owner.close(); flags.setAddonsEnabledForTest(undefined) })
   ctx.ext!.mount('toolbar', root)
-  createAddonBase({ addonId: ADDON, base: { id: BOARD, packageId: BOARD, version: '1' }, scope }).point('toolbar').add(button('Two'))
+  const base = createAddonBase({ addonId: ADDON, base: { id: BOARD, packageId: BOARD, version: '1' }, scope })
+  if (base.ui) throw new Error('Expected a plugin base')
+  base.point('toolbar').add(button('Two'))
   expect(a.target.textContent).toBe('One')
   expect(root.textContent).toBe('Two')
   expect(actualAddonHits(ADDON)).toHaveLength(1)

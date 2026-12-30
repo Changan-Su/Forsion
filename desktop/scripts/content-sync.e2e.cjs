@@ -1,5 +1,6 @@
 /** Extend 同步管理方案：独立构建 × 隔离 home × 本机假云端 × 桩引擎。
- * SCN=human [HUMAN_ROW_EXPECT=absent]：设置 › 同步「我的资料」行；默认 rules 自 11-28 起已过时（完整模式移除了 sync-home 行）。
+ * SCN=human [HUMAN_ROW_EXPECT=absent] 检查设置 › 同步里的「我的资料」，完整模式默认运行这组。
+ * SCN=sealed 检查兼容版同步页上锁住的 Agents 和插件。SCN=rules 检查锁定前的逐项同步。
  * 2026-11-05 Agent 逐个选：「Agents 与记忆」只是分组标题，只列真 Agent（slug 合法且有 config.toml），新建的默认不同步，卜算子锁住。
  * SCN=firstrun AGENTS_FIXTURE=<一份 agents/ 拷贝> [AGENT_PICKS=a,b]：走首登卡片，逐个勾两个 Agent → 开始同步 → 再新建一个 →
  * 核对云端只出现勾的那两个；夹具里的 .cloudsync-* 授权 / 影子拷进来前剥掉。
@@ -15,9 +16,8 @@ const http = require('http')
 
 let ROOT = path.resolve(process.env.GENESIS_DESKTOP||path.join(__dirname,'..'))
 let EXTEND = process.env.EXTEND_PKG?path.resolve(process.env.EXTEND_PKG):null
-const RAW = process.env.SYNC_EVIDENCE || '/tmp/forsion-content-sync-evidence'
+const RAW = process.env.SYNC_EVIDENCE || path.join(os.tmpdir(), 'forsion-content-sync-evidence')
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(',')) : null
-const SCN = process.env.SCN || 'rules'
 const AGENT_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
 const electron = require(path.join(ROOT, 'scripts/lib/launch-electron.cjs'))
 const { startStubEngine } = require(path.join(ROOT, 'scripts/lib/stub-engine.cjs'))
@@ -30,7 +30,7 @@ function installExtend(home) {
   const dest = path.join(home, 'plugins', 'forsion-extend')
   for (const f of ['package.json', ...pkg.files]) {
     fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true })
-    fs.copyFileSync(path.join(EXTEND, f), path.join(dest, f))
+    fs.cpSync(path.join(EXTEND, f), path.join(dest, f), { recursive: true })
   }
 }
 
@@ -122,7 +122,10 @@ function startFakeCloud() {
 
 async function main(){
  if(!ROOT||!EXTEND)throw Error('Set GENESIS_DESKTOP and EXTEND_PKG to built isolated checkouts')
- const fixture=await require(path.join(ROOT,'scripts/lib/penzor-fixture.cjs')).preparePenzorFixture(ROOT,EXTEND);ROOT=fixture.app;EXTEND=fixture.extend
+ const {preparePenzorFixture,contentSyncScenario}=require(path.join(ROOT,'scripts/lib/penzor-fixture.cjs'))
+ const SCN=contentSyncScenario(fs.readFileSync(path.join(EXTEND,'dist/desktop.mjs'),'utf8'),fs.readFileSync(path.join(EXTEND,'dist/main.js'),'utf8'),process.env.SCN)
+ console.log('Content sync scenario',SCN)
+ const fixture=await preparePenzorFixture(ROOT,EXTEND);ROOT=fixture.app;EXTEND=fixture.extend
  fs.mkdirSync(RAW,{recursive:true});const cloud=await startFakeCloud(),home=fs.mkdtempSync(path.join(os.tmpdir(),'forsion-sync-ui-')),vault=path.join(home,'Vault'),workspace=path.join(home,'Workspace'),userData=path.join(home,'userdata')
  fs.mkdirSync(vault);fs.mkdirSync(workspace);fs.mkdirSync(path.join(home,'tangu/human'),{recursive:true})
  const agentsDir=path.join(home,'tangu/agents'),put=(rel,text)=>{fs.mkdirSync(path.dirname(path.join(agentsDir,rel)),{recursive:true});fs.writeFileSync(path.join(agentsDir,rel),text)}
@@ -149,6 +152,23 @@ async function main(){
   const btn=win.locator('.rb [aria-label="蓬洲云"]').first();if(!await btn.count())await win.locator('.rb-more[data-rb-more="top"]').click();await btn.click();await win.waitForSelector('.pz-total')
   // 2026-10-23 起同步页是「分类清单」(方案 2):第一次打开四类摆成所有设备共用,展开 Agents 逐个改「和谁共用」;规则表收进「···」→「高级」
   await win.locator('[data-row-key="sync-home"]').first().click();await win.waitForSelector('.pz-cs',{timeout:20000})
+  if(SCN==='sealed'){
+   const sync=win.locator('.pz-cs')
+   await sync.locator('[data-sealed="agents"]').waitFor({timeout:20000})
+   const state=await win.evaluate(()=>window.tangu.cloudInvoke('penzor:sync:get'))
+   check('legacy sync responds through the private IPC',state?.ok&&state.value?.running===false)
+   for(const id of ['agents','plugins']){
+    const row=sync.locator(`[data-sealed="${id}"]`)
+    check(`${id} locked with no switch`,await row.isVisible()&&await row.locator('.pz-cs-lock').isVisible()&&await row.getByRole('switch').count()===0)
+   }
+   for(const name of ['笔记','我的资料']){
+    const toggle=sync.getByRole('switch',{name,exact:true})
+    check(`${name} initially off`,await toggle.isVisible()&&await toggle.getAttribute('aria-checked')==='false')
+   }
+   await win.screenshot({path:path.join(RAW,'sealed.png')})
+   fs.writeFileSync(path.join(RAW,'result.json'),JSON.stringify({checks,scenario:SCN},null,2))
+   return
+  }
   check('category list loads through actual private IPC',await win.locator('.pz-cs .pz-sync-row [role=switch]').count()>=3)
   // 11-05 Agent 逐个选:分组标题不带开关、一个都没选;只列真 Agent;卜算子锁住
   const child=(n)=>win.locator(`.pz-cs-child[data-agent="${n}"]`)

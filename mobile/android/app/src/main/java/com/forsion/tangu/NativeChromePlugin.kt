@@ -136,7 +136,7 @@ class NativeChromePlugin : Plugin() {
         val parsed = try { ChromeState.parse(call.data) } catch (e: Exception) {
             call.reject("Invalid chrome state", "INVALID_STATE"); return
         }
-        activity.runOnUiThread {
+        activity.runOnUiThread { still {
             attach()
             dockChange(state.value, parsed)
             state.value = parsed
@@ -146,8 +146,13 @@ class NativeChromePlugin : Plugin() {
             }
             layout()
             call.resolve()
-        }
+        } }
     }
+
+    /** The system-driven page switch (see NativeSlidePlugin). It displaces the bars and the WebView. */
+    private val slide get() = bridge.getPlugin("NativeSlide")?.instance as? NativeSlidePlugin
+    /** Now, or once they are back in place: a bar that changes on the way would report where it is passing through. */
+    private fun still(block: () -> Unit) { slide?.whenStill(block) ?: block() }
 
     /** `{ banner: {...} | null }`: the notification banner on screen (see NativeBanner.kt). */
     @PluginMethod
@@ -298,16 +303,20 @@ class NativeChromePlugin : Plugin() {
     private fun railPx(): Int = (NATIVE_RAIL_WIDTH.value * activity.resources.displayMetrics.density).roundToInt()
 
     /**
-     * The page's wide line (lcl SingleColumnHost WIDE_QUERY: aspect ≥ 4:3 and ≥ 520dp wide — keep the numbers equal),
-     * judged on the whole window (the WebView's parent) minus the side cutouts: the rail does not change it.
+     * The page's wide line (lcl SingleColumnHost WIDE_QUERY: aspect ≥ 6:5 and ≥ 520dp wide — keep the numbers equal),
+     * judged on the whole window minus the side cutouts. The rail and the IME leave its bounds unchanged.
      */
     private fun wideWindow(): Boolean {
         val parent = bridge.webView?.parent as? View ?: return wide
         if (parent.width <= 0 || parent.height <= 0) return wide
         val density = activity.resources.displayMetrics.density
-        val w = (parent.width - insets.value.left - insets.value.right) / density
-        val h = parent.height / density
-        wide = w >= 520f && w * 3f >= h * 4f
+        val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.windowManager.currentWindowMetrics.bounds else null
+        val width = bounds?.width() ?: parent.width
+        // Older Android has no window metrics. The configuration height excludes system bars but still includes IME space.
+        val height = bounds?.height() ?: maxOf(parent.height, (activity.resources.configuration.screenHeightDp * density).roundToInt())
+        val w = (width - insets.value.left - insets.value.right) / density
+        val h = height / density
+        wide = w >= 520f && w * 5f >= h * 6f
         return wide
     }
 
@@ -315,11 +324,12 @@ class NativeChromePlugin : Plugin() {
      * Does this state change take the dock away or bring it back, and is that one to play? Not with the keyboard up
      * (where the system resizes the window the dock would ride up on it) and not without the frosted page behind it
      * (a strip's WebView is laid out around the dock at once); those stay a cut, as does the first state of all.
+     * A cut as well while the system slides the whole page: the dock leaves and arrives with the page it belongs to.
      */
     private fun dockChange(before: ChromeState?, after: ChromeState) {
         if (before == null || before.spaceBar == after.spaceBar) return
         val floats = if (after.spaceBar) after.floating else before.floating
-        dockMotion = if (!floats || imeVisible || wideWindow()) null else if (after.spaceBar) "in" else "out"
+        dockMotion = if (!floats || imeVisible || wideWindow() || slide?.active == true) null else if (after.spaceBar) "in" else "out"
     }
 
     private fun dockSettled() {
@@ -389,7 +399,9 @@ class NativeChromePlugin : Plugin() {
         scheduleLayoutReport()
     }
 
-    private fun onPlate(id: String, bounds: Rect?) {
+    private fun onPlate(id: String, measured: Rect?) {
+        val shift = (if (id == "dock") spaceBar else bar)?.translationX ?: 0f // see NativeSlidePlugin; 0 at rest
+        val bounds = measured?.translate(-shift, 0f)
         if (plates[id] == bounds) return
         if (bounds == null) plates.remove(id) else plates[id] = bounds
         scheduleLayoutReport()
@@ -413,7 +425,7 @@ class NativeChromePlugin : Plugin() {
         val floating = floating()
         val density = activity.resources.displayMetrics.density
         val i = insets.value
-        val origin = IntArray(2).also { webView.getLocationInWindow(it) }
+        val origin = IntArray(2).also { webView.getLocationInWindow(it); it[0] -= webView.translationX.roundToInt() }
         fun dp(px: Float) = Math.round(px / density * 100f) / 100.0
         val data = JSObject()
         data.put("floating", floating)

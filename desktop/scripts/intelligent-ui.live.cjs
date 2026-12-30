@@ -1,12 +1,13 @@
 /** Ordinary user journeys: compiled Electron -> real standalone -> the model the harness was given.
  * Run through live-harness --only intelligentusers; no stub, route fulfillment or document injection.
- * Setup creates empty sessions only. Every model request originates from an actual composer/button.
+ * Setup creates empty sessions only. Each run starts at the composer or a card button.
  * The first five journeys are the fixed acceptance set. --intelligent-random <seed>:<slot> instead draws
  * one journey of each kind (pick / list / compare) from the whole pool; two slots never share a journey. */
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict')
 const electron = require('./lib/launch-electron.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
 const openedPage = require('./lib/opened-page.cjs')
+const { recordUsageEvent, interactionUsage } = require('./lib/intelligent-ui-probes.cjs')
 const ROOT = path.resolve(__dirname, '..')
 const OUT = process.env.TANGU_IUI_OUT, base = process.env.TANGU_BACKEND_URL, token = process.env.TANGU_IUI_TOKEN
 const MODEL = process.env.TANGU_IUI_MODEL, workspace = process.env.TANGU_IUI_WORKSPACE
@@ -79,7 +80,7 @@ function inspectionCoverage(ev) {
 }
 async function observeRun(runId) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 300000)
-  const evidence = { runId, calls: [], results: [], content: '', done: false, usages: [], tools: [], statuses: [] }
+  const evidence = { runId, calls: [], results: [], content: '', done: false, usages: [], tools: [], statuses: [], eventCount: 0, sequenceGap: false }
   try {
     const r = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal })
     assert.ok(r.ok && r.body, 'Real engine event stream opens')
@@ -94,7 +95,7 @@ async function observeRun(runId) {
           const e = JSON.parse(line.slice(5)), p = e.payload || {}
           if (e.type === 'tool_call') { evidence.calls.push(p); evidence.tools.push(p.name) }
           if (e.type === 'tool_result') evidence.results.push({ id: p.id, name: p.name, isError: !!p.isError, success: parse(p.result)?.success, result: String(p.result || '').slice(0, 16000) })
-          if (e.type === 'usage') evidence.usages.push(p)
+          recordUsageEvent(evidence, e)
           if (e.type === 'approval_request' || e.type === 'inquiry_request') evidence.statuses.push({ type: e.type, payload: p })
           if (e.type === 'done') { evidence.done = true; evidence.content = p.content || ''; return evidence }
           if (e.type === 'error') { evidence.error = p.error; return evidence }
@@ -123,12 +124,14 @@ async function main() {
   const report = { model: MODEL, transport: 'real Electron composer and native actions', draw, startedAt: new Date().toISOString(), results: [] }
   const save = () => fs.writeFileSync(path.join(OUT, 'intelligent-users-evidence.json'), JSON.stringify(report, null, 2))
   let app, win
-  const requests = [], pageErrors = []
+  const pageErrors = []
+  const isRunPost = request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/agent/runs')
+  let runPosts = 0
   try {
     app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: path.join(home, 'shell'), TANGU_BACKEND_URL: base } })
     win = await app.firstWindow(); win.setDefaultTimeout(20000)
     win.on('pageerror', e => pageErrors.push(String(e)))
-    win.on('request', r => { if (r.method() === 'POST' && /\/agent\/runs$/.test(r.url())) requests.push(r.postDataJSON()) })
+    win.on('request', r => { if (isRunPost(r)) runPosts++ })
     await win.waitForSelector('#root')
     await win.evaluate(() => { localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_theme_pref', 'light'); localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('builtin.browser.inAppLinks', '1') })
     await win.reload(); await win.waitForTimeout(1800)
@@ -145,7 +148,7 @@ async function main() {
       await win.locator('.t2c-ta').first().waitFor()
     }
     async function turn(c, result, prompt, click) {
-      const t0 = Date.now(), response = win.waitForResponse(r => /\/agent\/runs$/.test(r.url()) && r.request().method() === 'POST', { timeout: 30000 })
+      const t0 = Date.now(), response = win.waitForResponse(r => isRunPost(r.request()), { timeout: 30000 })
       if (click) await click()
       else { const ta = win.locator('.t2c-ta').first(); await ta.fill(prompt); await ta.press('Enter') }
       const res = await response, req = res.request().postDataJSON()
@@ -171,6 +174,7 @@ async function main() {
     // The composer floats over the bottom of the stream; bring a target to the middle before clicking it.
     const center = async target => { await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' })); await win.waitForTimeout(150) }
     for (const c of cases) {
+      const startPosts = runPosts
       const t0 = Date.now(), r = { key: c.key, name: c.name, prompt: c.prompt, ok: false, turns: [], checks: [], sessionId: c.sid }
       report.results.push(r); console.log(`START ${c.key}`); save()
       const check = (label, value) => { r.checks.push({ label, ok: !!value }); assert.ok(value, label) }
@@ -181,7 +185,8 @@ async function main() {
         check('普通提问产生可操作的原生回答', docs.length > 0 && await ui.count() > 0)
         check('原生文档完整呈现', await ui.getAttribute('data-complete') === 'true')
         await screenshot(c, 'initial', ui)
-        const before = requests.length
+        const before = runPosts
+        check('首次提问只发起一次运行请求', before === startPosts + 1)
         // What the model looked up is judged after everything else: a model that skipped it must not hide how the answer rendered.
         let last = () => {}
         if (c.key === 'user-dinner') {
@@ -238,8 +243,9 @@ async function main() {
           }
           const ticked = [await tickNext(), await tickNext()]
           r.ticked = ticked
+          check('勾选两项没有发起运行请求', runPosts === before)
           const next = await turn(c, r, '接着安排剩下的复习，明天只有20分钟。')
-          check('续问只发起一次模型请求', requests.length === before + 1)
+          check('续问只发起一次运行请求', runPosts === before + 1)
           const sent = (next.req.ui_state || []).find(s => s.documentId === originalId)
           r.sentState = sent || null
           const sentDone = sent ? sent.checklists.flatMap(l => l.items.filter(i => i.done).map(i => i.label)) : []
@@ -298,6 +304,7 @@ async function main() {
           const tickRef = ref
           const tickBlock = await remaining.first().evaluate(el => el.closest('[data-block-id]')?.dataset.blockId)
           const newlyTicked = await tickNext(remaining)
+          check('勾选下一项没有发起运行请求', runPosts === before + 1)
           // A follow-up either sends immediately or puts a draft in the composer. Ignore copy and local commands.
           const composeTitle = '放进输入框，改好再发'
           const followUp = async card => {
@@ -343,10 +350,10 @@ async function main() {
             await action.click()
             const filledBy = Date.now() + 3000
             while (Date.now() < filledBy && await draft.inputValue() !== prompt) await sleep(100)
-            check(`${targetName}将追问原文填入输入框且未自动发送`, await draft.inputValue() === prompt && requests.length === before + 1)
+            check(`${targetName}将追问原文填入输入框且未自动发送`, await draft.inputValue() === prompt && runPosts === before + 1)
           }
           const asked = await turn(c, r, null, () => draft ? draft.press('Enter') : action.click())
-          check('卡内追问真实进入新模型轮次', requests.length === before + 2)
+          check('卡内追问只发起一次运行请求', runPosts === before + 2)
           if (draft) {
             // Receipts identify cards, not items. Only count ticks in the matching request from that same turn.
             const receivedTick = (turn, card, label, blockId) => {
@@ -416,7 +423,7 @@ async function main() {
           check('点击来源实际打开官方网页', openedPage.ok(r.openedSource))
           await open(c)
         }
-        if (c.key !== 'user-study') check('本地操作没有触发模型请求', requests.length === before)
+        if (c.key !== 'user-study') check('本地操作没有发起运行请求', runPosts === before)
         // Rendering contract on what a real model actually wrote, whatever shape that took.
         r.look = await win.locator('.intelligent-ui[data-complete="true"]').evaluateAll(els => els.map(el => ({
           title: getComputedStyle(el.querySelector('.iui-title')).fontSize,
@@ -440,9 +447,11 @@ async function main() {
         await screenshot(c, 'interacted')
         last()
         r.messages = (await api(`/agent/sessions/${c.sid}/messages`)).messages
+        check('每个运行请求都对应一个不同的运行', runPosts - startPosts === r.turns.length && new Set(r.turns.map(t => t.runId)).size === r.turns.length)
         r.ok = true
       } catch (e) { r.error = String(e.stack || e); await win.screenshot({ path: path.join(shots, `${c.key}-failure.png`) }).catch(() => {}) }
       r.ms = Date.now() - t0
+      r.interactionUsage = interactionUsage(r.turns, runPosts - startPosts)
       r.detail = r.error || r.checks.map(x => x.label).join('；')
       r.toolCalls = r.turns.flatMap(t => t.tools)
       r.output = r.turns.map((t, i) => `用户第${i + 1}轮：${t.prompt}\n模型：${t.content}\n界面：${t.documents.map(d => JSON.stringify(d)).join('\n')}`).join('\n\n')

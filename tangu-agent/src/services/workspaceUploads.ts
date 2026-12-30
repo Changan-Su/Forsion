@@ -38,6 +38,13 @@ export function noteWorkspaceUpload(sessionId: string, absPath: string, opts: { 
   while (pending.size > MAX_SESSIONS) pending.delete(pending.keys().next().value as string);
 }
 
+/** Attached in this conversation and not part of a message yet. */
+export const isWorkspaceUpload = (sessionId: string, absPath: string): boolean => pending.get(sessionId)?.some((u) => u.path === absPath) ?? false;
+
+export function hasWorkspaceUploads(sessionId: string, remote: boolean): boolean {
+  return pending.get(sessionId)?.some(u => u.remote === remote) ?? false;
+}
+
 /** 取走某会话尚未报给模型、且与本 run 同来源的上传(取完即清;别的来源的留着)。 */
 export function takeWorkspaceUploads(sessionId: string, opts: { remote: boolean }): string[] {
   const list = pending.get(sessionId);

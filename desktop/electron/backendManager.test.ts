@@ -8,9 +8,10 @@
  * 现在 getToken() 与 auth.json 无关,续期怎么改都不漂。
  */
 import { describe, it, expect, vi } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { refuseShoot, requireShootPermits, setShootKey } from '../../tangu-agent/src/services/shootPermit'
 
 const H = vi.hoisted(() => ({ dir: '' }))
 H.dir = mkdtempSync(join(tmpdir(), 'forsion-bm-'))
@@ -28,7 +29,8 @@ vi.mock('./forsionAuth', async (importOriginal) => {
   return { ...real, loadTanguCreds: vi.fn(real.loadTanguCreds) }
 })
 
-const { BackendManager, injectEngineLang, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
+const { BackendManager, HEALTH_TIMEOUT_MS, injectEngineLang, resolveBundledImageWorker, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
+const { app } = await import('electron')
 const { loadTanguCreds } = await import('./forsionAuth')
 
 const writeAuth = (token: string): void =>
@@ -123,6 +125,27 @@ describe('BackendManager channel client attribution', () => {
   })
 })
 
+describe('Bundled Rust image worker discovery', () => {
+  it('resolves the installed resources path', () => {
+    const resources = join(H.dir, 'resources')
+    const name = process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker'
+    const binary = join(resources, 'tangu-server', 'native', 'image-worker', 'target', 'release', name)
+    mkdirSync(join(resources, 'tangu-server', 'native', 'image-worker', 'target', 'release'), { recursive: true })
+    writeFileSync(binary, 'worker-fixture')
+    const oldPackaged = app.isPackaged
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
+    try {
+      Object.defineProperty(app, 'isPackaged', { value: true, configurable: true, writable: true })
+      Object.defineProperty(process, 'resourcesPath', { value: resources, configurable: true })
+      expect(resolveBundledImageWorker()).toBe(binary)
+    } finally {
+      Object.defineProperty(app, 'isPackaged', { value: oldPackaged, configurable: true, writable: true })
+      if (descriptor) Object.defineProperty(process, 'resourcesPath', descriptor)
+      else delete (process as unknown as { resourcesPath?: string }).resourcesPath
+    }
+  })
+})
+
 describe('injectEngineLang(引擎界面语言注入)', () => {
   const run = (env: NodeJS.ProcessEnv, locale = 'zh-CN'): NodeJS.ProcessEnv => {
     const e = { ...env }
@@ -176,8 +199,10 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
     writeFileSync(entry, [
       "const fs = require('node:fs')",
       `const out = ${JSON.stringify(out)}`,
-      "const st = { pid: process.pid, flag: process.env.FORSION_HOST_STDIN ?? null, envHasKey: Object.values(process.env).some((v) => typeof v === 'string' && v.includes('ab'.repeat(32))), lines: [] }",
-      "const save = () => fs.writeFileSync(out, JSON.stringify(st))",
+      "const st = { pid: process.pid, flag: process.env.FORSION_HOST_STDIN ?? null, envHasKey: Object.values(process.env).some((v) => typeof v === 'string' && v.includes('ab'.repeat(32))), secrets: [...Object.values(process.env), ...process.argv].join('\\n'), lines: [] }",
+      // 先写临时文件再改名：测试进程每 30 毫秒读一次这个文件，原地覆盖时会读到写了一半的 JSON。
+      // Windows 上目标文件正被读时改名可能被拒，这时退回原地覆盖。
+      "const save = () => { const data = JSON.stringify(st); fs.writeFileSync(out + '.tmp', data); try { fs.renameSync(out + '.tmp', out) } catch { fs.writeFileSync(out, data) } }",
       "save()",
       "let buf = ''",
       "process.stdin.setEncoding('utf8')",
@@ -187,30 +212,39 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
     ].join('\n'), 'utf8')
     vi.spyOn(BackendManager, 'resolveEntry').mockReturnValue(entry)
     process.env.TANGU_NODE_BIN = process.execPath
-    const read = () => JSON.parse(readFileSync(out, 'utf8')) as { pid: number; flag: string | null; envHasKey: boolean; lines: string[] }
+    const read = () => JSON.parse(readFileSync(out, 'utf8')) as { pid: number; flag: string | null; envHasKey: boolean; secrets: string; lines: string[] }
+    const shootKeyIn = (lines: string[]) => /^\{"shootKey":"([0-9a-f]{64})"\}$/.exec(lines[0])![1]
     const waitLines = async (n: number) => { for (let i = 0; i < 100 && read().lines.length < n; i++) await new Promise((r) => setTimeout(r, 30)); return read() }
     const KEY = 'ab'.repeat(32)
     const m = new BackendManager()
     await m.start({ cloudUrl: '', sandbox: 'none' })
     try {
-      const first = read()
+      const first = await waitLines(1)
       expect(first.flag).toBe('1')
-      expect(first.lines).toEqual([])
+      const claim = { kind: 'press' as const, id: 'vt_1', rev: 2, quoteId: 'q' }
+      requireShootPermits() // 用引擎真的那份来验
+      const verifies = (lines: string[], permit: string | null) => setShootKey(shootKeyIn(lines)) && refuseShoot({}, claim, permit) === null
+      const early = m.signShoot(claim)
+      expect(first.lines).toHaveLength(1)
+      expect(verifies(first.lines, m.signShoot(claim))).toBe(true)
       m.setComputerHistoryKey(KEY)
-      const live = await waitLines(1)
+      const live = await waitLines(2)
       expect(live.pid).toBe(first.pid) // 同一个引擎进程:没有为交钥匙重起
-      expect(live.lines).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
+      expect(live.lines.slice(1)).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
       m.setComputerHistoryKey(KEY) // 同一把不重复发
       await new Promise((r) => setTimeout(r, 100))
-      expect(read().lines).toHaveLength(1)
+      expect(read().lines).toHaveLength(2)
       await m.start({ cloudUrl: '', sandbox: 'none' }) // 重新拉起(设置变更 / 崩溃重启)
-      const again = await waitLines(1)
+      const again = await waitLines(2)
       expect(again.pid).not.toBe(first.pid)
-      expect(again.lines).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
+      expect(again.lines.slice(1)).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
       expect(again.envHasKey).toBe(false)
+      expect([verifies(again.lines, early), verifies(again.lines, m.signShoot(claim))], '开拍凭证的钥匙每次拉起都换').toEqual([false, true])
+      expect(again.secrets).not.toContain(shootKeyIn(again.lines))
     } finally {
       await m.stop()
     }
+    expect(m.signShoot({ kind: 'relay', id: 'vt_1' }), '引擎停了就不签').toBeNull()
   }, 20_000)
 })
 
@@ -518,13 +552,16 @@ describe('按这一份的身份补的引擎环境', () => {
       FORSION_DEFAULT_CALENDAR: '/somewhere/else/Calendar.db', TANGU_TOKEN_FILE: '/u/.forsion/token', TANGU_DATA_DIR: '/units/A/home/tangu/state.db',
       FORSION_AMADEUS_VAULT: '', TANGU_CLOUD_URL: 'https://x',
     }
-    engineRoleEnv(a, '/units/A')
+    engineRoleEnv(a, '/units/A', true)
     expect(a.TANGU_BROWSER_EXTENSION).toBe('0')
     // 指向本文件夹外的文件丢掉(日历随后由宿主重算);本文件夹里的、空串(= 关)、整机通用的照留
     expect(a).toEqual({ TANGU_BROWSER_EXTENSION: '0', TANGU_DATA_DIR: '/units/A/home/tangu/state.db', FORSION_AMADEUS_VAULT: '', TANGU_CLOUD_URL: 'https://x' })
     const b: NodeJS.ProcessEnv = { TANGU_TOKEN_FILE: '/u/.forsion/token' }
-    engineRoleEnv(b, null)
+    engineRoleEnv(b, null, true)
     expect(b).toEqual({ TANGU_TOKEN_FILE: '/u/.forsion/token' }) // 默认那台不动
+    const c: NodeJS.ProcessEnv = { FORSION_ACCOUNT_SYNC: 'on' }
+    engineRoleEnv(c, '/units/A', false)
+    expect(c.FORSION_ACCOUNT_SYNC).toBe('off')
   })
 
   it('默认日历:家目录与工作区同进同退才给(默认那台 / 台架 / 文件夹 Unit 都对;一真一假不给)', async () => {
@@ -536,4 +573,48 @@ describe('按这一份的身份补的引擎环境', () => {
     expect(defaultCalendarFor({ ...m, home: '/tmp/h', workspace: '/u/Forsion' })).toBeNull()
     expect(defaultCalendarFor({ ...m, home: '/u/.forsion', workspace: '/tmp/w' })).toBeNull()
   })
+})
+
+describe('waiting for a slow engine', () => {
+  // Answers /health after `delayMs` and appends its pid on every spawn.
+  const slowEngine = (name: string, delayMs: number): { entry: string; spawns: () => number } => {
+    const entry = join(H.dir, `${name}.cjs`)
+    const pids = join(H.dir, `${name}.pids`)
+    writeFileSync(entry, [
+      `require('fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n')`,
+      "const port = Number(process.argv[process.argv.indexOf('--port') + 1])",
+      `setTimeout(() => require('http').createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end('{"ok":true}') }).listen(port, '127.0.0.1'), ${delayMs})`,
+    ].join('\n'), 'utf8')
+    return { entry, spawns: () => (existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').length : 0) }
+  }
+  const start = async (entry: string, healthTimeoutMs?: number) => {
+    vi.spyOn(BackendManager, 'resolveEntry').mockReturnValue(entry)
+    vi.spyOn(BackendManager, 'resolveLaunch').mockReturnValue([entry])
+    const m = new BackendManager()
+    if (healthTimeoutMs) m.healthTimeoutMs = healthTimeoutMs
+    await m.start({ cloudUrl: '', sandbox: 'none' }, 'engine_restart')
+    return m
+  }
+
+  it('the limit leaves room for the engine to wait out one MCP connection (30s) and still load', () => {
+    expect(HEALTH_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000)
+  })
+
+  it('an engine that is slow but within the limit is not killed and respawned', async () => {
+    const eng = slowEngine('slow-ok', 1500)
+    const m = await start(eng.entry)
+    try {
+      expect(m.getStatus().state).toBe('ready')
+      expect(eng.spawns()).toBe(1)
+    } finally { await m.stop() }
+  }, 30_000)
+
+  it('an engine that never answers is still given up on after three tries', async () => {
+    const eng = slowEngine('hung', 600_000)
+    const m = await start(eng.entry, 700)
+    try {
+      expect(m.getStatus().state).toBe('crashed')
+      expect(eng.spawns()).toBe(3)
+    } finally { await m.stop() }
+  }, 30_000)
 })

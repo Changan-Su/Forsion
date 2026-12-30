@@ -200,7 +200,7 @@ function stillOpen(sessionId: string, leafIds: string[]): void {
 /** 标签 → Human Desk 上的一样东西:只收有文件的标签(笔记、工作区文件、PDF、图片……);对话、启动器、网页这些不是「你在做的那一样」。 */
 function tabItem(view: ViewRef): DeskItem | null {
   const params = (view.params ?? {}) as Record<string, unknown>
-  for (const k of ['notePath', 'drawingPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const) {
+  for (const k of ['notePath', 'drawingPath', 'notebookPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const) {
     const v = params[k]
     if (typeof v !== 'string' || !v) continue
     const abs = tabAbs(v, usePageStore.getState().vaultRoot)

@@ -9,12 +9,14 @@
  *  2. onExternalChange(桌面=watcher/引擎拉回,web=SSE)→ 元素级合并进打开中的画布(appliers);
  *  3. persist 写前预读:文件被别的端改过 → mergeScenes 后再写,不盲盖。 */
 import { create } from 'zustand'
-import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
+import { fileReferenceKey, newFileIdentity, publishFileEntry, refreshCachedFiles } from './fileIdentity'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
-import { mergeScenes, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
+import { mergeScenes, type SceneElement, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
+import { isElectronHost } from '../unified/writeSafety'
+import { registerQuitSave } from '../../views/openMdEditors'
 import { onNotePathGone, usePageStore } from './pageStore'
 
 export interface DrawEntry {
@@ -48,6 +50,9 @@ interface DrawStoreState {
   flush(ref: string): Promise<void>
   /** strict is the account-switch barrier: unresolved writes must reject. */
   flushAll(strict?: boolean): Promise<void>
+  /** 把一份画板从内存里放掉(笔记本翻远了的页)。path = 完整的库内路径。还开着、还有没写完的、
+   *  或有笔记按别的引用嵌着它时什么都不做:那些地方手里的条目不会再自己载入。 */
+  release(path: string): void
   /** 改纸张/网格:写 frontmatter,**不碰 Drawing 段**。
    *  收的是**增量**而不是整份快照:面板连点两下(先改纸张、紧接着开网格)时,第二下手里的 settings
    *  还是没落盘的旧值,传整份就会把第一下带回去。增量落在「刚读到的盘面」上合并,两下都留得住。 */
@@ -132,7 +137,7 @@ async function applyExternal(rawPath: string): Promise<void> {
     seen.add(ref)
     if (!e.path || e.path.replace(/\\/g, '/') !== p) continue
     if (e.status !== 'ok') {
-      void s.reload(p, p) // corrupt/missing 的文件被外部修好了 → 直接重读
+      await s.reload(p, p) // 损坏的文件也占一个补读名额，等它读完再看下一个
       continue
     }
     try {
@@ -163,6 +168,14 @@ async function applyExternal(rawPath: string): Promise<void> {
  *  按**解析出的 path** 排队而非 ref:同一份画板可能被独立视图(全路径)与笔记内嵌(`![[X]]` 原文)
  *  两个 ref 同时打开。ponytail: 进程内串行足够(写的是本机文件);跨进程/跨端的竞态仍靠 persist 的读-合并-写。 */
 const writeChain = new Map<string, Promise<unknown>>()
+const inkHolders = new Set<() => void>()
+const quitSaveChanged = registerQuitSave({
+  // 上下滚动的画布只需交一次笔。交完仍挂着的画布不触发重试。
+  unsaved: (retry) => inkDrafts.size > 0 || pendingScene.size > 0 || pendingSettings.size > 0 ||
+    saveTimers.size > 0 || writeChain.size > 0 || (!retry && inkHolders.size > 0),
+  save: () => useDrawStore.getState().flushAll(),
+})
+
 function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   const key = useDrawStore.getState().entries[ref]?.path ?? ref
   const prev = writeChain.get(key) ?? Promise.resolve()
@@ -171,8 +184,11 @@ function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   const run = prev.then(guarded, guarded) // Retired-root queued work cannot start against a new root.
   const tail = run.catch(() => {})
   writeChain.set(key, tail)
+  quitSaveChanged()
   void tail.then(() => {
-    if (writeChain.get(key) === tail) writeChain.delete(key)
+    if (writeChain.get(key) !== tail) return
+    writeChain.delete(key)
+    quitSaveChanged()
   })
   return run
 }
@@ -181,6 +197,7 @@ function rememberScene(ref: string, json: string): boolean {
   if (lastSceneJson.get(ref) === json || pendingScene.get(ref) === json) return false
   pendingScene.set(ref, json)
   sceneRevisions.set(ref, (sceneRevisions.get(ref) ?? 0) + 1)
+  quitSaveChanged()
   return true
 }
 
@@ -189,6 +206,7 @@ function captureInk(ref: string): void {
   if (!draft) return
   rememberScene(ref, draft.read())
   inkDrafts.delete(ref)
+  quitSaveChanged()
 }
 
 const persist = (ref: string): Promise<void> => { ref = identityOf(ref); return serialize(ref, () => persistNow(ref)) }
@@ -335,6 +353,12 @@ function uncommittedFields(queued: Record<string, unknown> = {}, written: Record
   return Object.fromEntries(Object.entries(queued).filter(([key, value]) => written[key] !== value))
 }
 
+function withSettings(source: string, patch: Partial<BoardSettings>): string {
+  const { tools, ...paper } = patch
+  const board = Object.keys(paper).length ? writeBoard(source, { ...readBoard(source), ...paper }) : source
+  return tools ? withToolChanges(board, tools) : board
+}
+
 async function persistSettings(ref: string): Promise<void> {
   const gen = generation
   const patch = pendingSettings.get(ref)
@@ -348,15 +372,14 @@ async function persistSettings(ref: string): Promise<void> {
       const parsed = parseDrawing(fresh.source)
       const scene = parsed ? tryParseScene(parsed.sceneJson) : null
       if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
-      const { tools, ...paper } = patch
-      const board = Object.keys(paper).length ? writeBoard(fresh.source, { ...readBoard(fresh.source), ...paper }) : fresh.source
-      const source = tools ? withToolChanges(board, tools) : board
+      const source = withSettings(fresh.source, patch)
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
       const queued = pendingSettings.get(ref)
       if (queued === patch) pendingSettings.delete(ref)
       else if (queued) {
+        const { tools, ...paper } = patch
         const { tools: queuedTools, ...queuedPaper } = queued
         const rest = uncommittedFields(queuedPaper, paper)
         const toolChanges = uncommittedFields(queuedTools, tools)
@@ -382,6 +405,58 @@ async function persistSettings(ref: string): Promise<void> {
 function scheduleFlush(ref: string): void {
   clearTimeout(saveTimers.get(ref))
   saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
+  quitSaveChanged()
+}
+
+/** 写在这一页上、但那一刻它没有画布的笔(笔记本上下滚动):接在它已有的内容后面。
+ *  当场进「待写」,从此和画布自己画的一笔一样走落盘、合并、退出前冲刷;挂着的画布(睡着的、还在装的)同一刻收到,
+ *  不然它们下次整份存场景会把这几笔冲掉。同一个 id 给两次只算一次。返回 false = 这份文件没读进来或不能写,笔没有收下。 */
+export function appendInk(ref: string, ink: readonly SceneElement[]): boolean {
+  ref = identityOf(ref)
+  if (useDrawStore.getState().entries[ref]?.status !== 'ok') return false
+  const scene = useDrawStore.getState().seedFor(ref)
+  if (!scene) return false
+  const have = new Set((scene.elements ?? []).map((e) => e.id))
+  // index 是另一块画布编的,在这里没有意义;空着 = 排在最后,引擎载入时补上
+  const fresh = ink.filter((e) => !have.has(e.id)).map((e) => ({ ...e, index: null }))
+  if (!fresh.length) return true
+  const next = { ...scene, elements: [...(scene.elements ?? []), ...fresh] }
+  rememberScene(ref, JSON.stringify(next))
+  fanoutRemote(ref, next)
+  void useDrawStore.getState().flush(ref)
+  return true
+}
+
+/** 手里可能还攥着没交的笔的画布(笔记本上下滚动时写在图片页上的)。`handOver` 当场经 appendInk 全交出来。返回注销。 */
+export function registerInkHolder(handOver: () => void): () => void {
+  inkHolders.add(handOver)
+  quitSaveChanged()
+  return () => { if (inkHolders.delete(handOver)) quitSaveChanged() }
+}
+/** 要读、关、删页文件之前先叫一声:没交的笔这时才进「待写」。 */
+export function collectInk(): void {
+  for (const handOver of [...inkHolders]) {
+    try { handOver() } catch { /* 一块画布出错不挡别的画布 */ }
+  }
+}
+
+/** flush 之后还有没写进盘的改动(盘写不了、文件被占着)。 */
+export function drawingUnsaved(ref: string): boolean {
+  ref = identityOf(ref)
+  captureInk(ref)
+  return pendingScene.has(ref) || pendingSettings.has(ref)
+}
+
+const holds = new Map<string, number>()
+/** 有画布挂着这份文件。画布从挂上到注册 applier 之间要等引擎装好,这段时间 release 也不能把它放掉。返回松手。 */
+export function holdDrawing(ref: string): () => void {
+  ref = identityOf(ref)
+  holds.set(ref, (holds.get(ref) ?? 0) + 1)
+  return () => {
+    const left = (holds.get(ref) ?? 1) - 1
+    if (left) holds.set(ref, left)
+    else holds.delete(ref)
+  }
 }
 
 export const useDrawStore = create<DrawStoreState>((set, get) => ({
@@ -405,6 +480,8 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     try {
       const r = await amadeus.readDrawing(pagePath, ref)
       if (gen !== generation) return
+      // 文件在补读期间挪走、删掉或已经修好，旧结果不能再接管它的引用。
+      if (pagePath === ref && previous?.path === ref && get().entries[key] !== previous) return
       if (r.status === 'ok') {
         const existing = Object.values(get().entries).find(e => e.path === r.path && e.identity)
         if (reuse && existing) entry = existing
@@ -433,7 +510,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
       inkDrafts.set(ref, { owner, read: scene })
     } else {
       inkDrafts.delete(ref)
-      if (!rememberScene(ref, scene)) return
+      if (!rememberScene(ref, scene)) { quitSaveChanged(); return }
     }
     scheduleFlush(ref)
   },
@@ -455,19 +532,24 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
   async flush(ref) {
     ref = identityOf(ref)
     const t = saveTimers.get(ref)
+    // 只看过的画布卸载时也会 flush。没有待写内容就不占写队列。
+    if (!t && !inkDrafts.has(ref) && !pendingScene.has(ref) && !pendingSettings.has(ref)
+      && !writeChain.has(get().entries[ref]?.path ?? ref)) return
     if (t) {
       clearTimeout(t)
       saveTimers.delete(ref)
     }
     await persist(ref)
-    await serialize(ref, () => persistSettings(ref))
+    if (pendingSettings.has(ref)) await serialize(ref, () => persistSettings(ref))
   },
 
   async flushAll(strict = false) {
+    collectInk()
     // Timers are removed before asynchronous IO starts. Wait for the path queues
     // as well, including scene/settings writes already in progress.
     for (const t of saveTimers.values()) clearTimeout(t)
     saveTimers.clear()
+    quitSaveChanged()
     await Promise.all([...writeChain.values()])
     const refs = new Set([...pendingScene.keys(), ...inkDrafts.keys()])
     await Promise.all([...refs].map((r) => persist(r)))
@@ -480,6 +562,18 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     }
   },
 
+  release(path) {
+    const e = get().entries[path]
+    if (!e || e.status === 'loading') return
+    const ref = e.identity ?? path
+    if (holds.has(ref) || appliers.has(ref) || inkDrafts.has(ref) || pendingScene.has(ref) || pendingSettings.has(ref) || saveTimers.has(ref) || writeChain.has(path)) return
+    const keys = Object.entries(get().entries).filter(([, x]) => x === e).map(([key]) => key)
+    if (keys.some((key) => key !== path && key !== ref)) return
+    sceneRevisions.delete(ref)
+    lastSceneJson.delete(ref)
+    set((s) => ({ entries: Object.fromEntries(Object.entries(s.entries).filter(([key]) => !keys.includes(key))) }))
+  },
+
   toolsFor(ref) {
     ref = identityOf(ref)
     return { ...get().entries[ref]?.settings.tools, ...pendingSettings.get(ref)?.tools }
@@ -489,6 +583,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     ref = identityOf(ref)
     const pending = pendingSettings.get(ref)
     pendingSettings.set(ref, { ...pending, ...patch, ...(patch.tools ? { tools: { ...pending?.tools, ...patch.tools } } : {}) })
+    quitSaveChanged()
     if (patch.tools) scheduleFlush(ref)
     else await get().flush(ref)
   },
@@ -499,6 +594,11 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
 amadeus?.onExternalChange?.((p) => {
   // amadeus 也可能整个 undefined(web harness/无桥环境),方法级 ?. 拦不住
   void applyExternal(p)
+})
+
+amadeus?.onStructureChange?.((reason) => {
+  if (reason !== 'replay-gap') return
+  void refreshCachedFiles(useDrawStore.getState, applyExternal)
 })
 
 // 树上挪走 / 删除之后:同 dbStore —— 白板写同样缺文件即新建。挪走 → 条目改指,还挂着旧引用的画布接着画
@@ -517,6 +617,7 @@ onNotePathGone((from, kind, to) => {
       pendingSettings.delete(ref)
       lastSceneJson.delete(ref)
     }
+    quitSaveChanged()
   }
   useDrawStore.setState((s) => {
     const entries = { ...s.entries }
@@ -532,9 +633,39 @@ onNotePathGone((from, kind, to) => {
   })
 })
 
-// 退出前 best-effort 冲刷(与 dbStore/pageStore 同级的既有丢尾窗口,尽力缩小)。
+// 只有本地桌面桥能在关窗时当场把写入交给主进程核对原文指纹。在线库的桥要先预读，关窗时这一笔仍可能丢失。
+// 其他宿主可能直接覆盖文件。
+// 直接写不确认落盘。关窗若被取消,仍由 flushAll 等待写队列、合并和收尾。
+function writeOnUnload(): void {
+  if (!isElectronHost()) return
+  // 图片页的笔交给 appendInk 才进入 pendingScene。它排队的预读不影响本次写入用的原文指纹。
+  collectInk()
+  const { entries } = useDrawStore.getState()
+  const refs = new Set([...inkDrafts.keys(), ...pendingScene.keys(), ...pendingSettings.keys()])
+  for (const ref of refs) {
+    const entry = entries[ref]
+    if (entry?.status !== 'ok' || !entry.path || !entry.source) continue
+    try {
+      const draft = inkDrafts.get(ref)?.read()
+      const scene = draft !== undefined && draft !== lastSceneJson.get(ref) ? draft : pendingScene.get(ref)
+      const patch = pendingSettings.get(ref)
+      if (scene === undefined && !patch) continue
+      if (scene !== undefined && !tryParseScene(scene)) continue
+      const next = scene === undefined ? entry.source : withSceneJson(entry.source, scene)
+      if (!next) continue
+      const source = patch ? withSettings(next, patch) : next
+      if (source !== entry.source) {
+        void amadeus.writeDrawing(entry.path, source, textFingerprint(entry.source)).catch(() => {})
+      }
+    } catch { /* 一份画板取不到快照不挡其他画板 */ }
+  }
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => { void useDrawStore.getState().flushAll() })
+  window.addEventListener('beforeunload', () => {
+    writeOnUnload()
+    void useDrawStore.getState().flushAll().catch(() => {})
+  })
 }
 
 
@@ -542,7 +673,7 @@ if (typeof window !== 'undefined') {
 // refs, so retaining either scenes or deduplication baselines across roots would
 // show A’s same-named drawing in B and merge A’s elements into B on the next edit.
 usePageStore.subscribe((next, previous) => {
-  if (next.vaultRoot === previous.vaultRoot) return
+  if (next.vaultRoot === previous.vaultRoot && next.onlineVault?.account === previous.onlineVault?.account) return
   ++generation
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
@@ -552,5 +683,6 @@ usePageStore.subscribe((next, previous) => {
   pendingSettings.clear()
   lastSceneJson.clear()
   appliers.clear()
+  quitSaveChanged()
   useDrawStore.setState({ entries: {}, gen: generation })
 })

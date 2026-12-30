@@ -242,7 +242,7 @@ const scratchOf = new Map<string, string>(); // runId → 目录
 /** 临时目录已经交给脚本用户的运行 → 交给了谁(交过之后脚本拥有这棵树,可能把里面的目录换成软链:不再以 root 去改它)。 */
 const handedScratch = new Map<string, ScriptUser>();
 const SCRATCH_SUBDIRS = ['home', 'tmp', 'cache'];
-function runScratch(account: string, runId: string): string {
+export function runScratch(account: string, runId: string): string {
   const safe = runId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'run';
   const parent = path.join(accountHome(account), SCRATCH_DIR);
   try { if (!lstatSync(parent).isDirectory()) rmSync(parent, { force: true }); } catch { /* 还没有 */ }

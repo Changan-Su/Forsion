@@ -32,6 +32,7 @@ const factory = {
     return {
       close() { live = false; env.close() },
       pluginStorage: guarded(env.issued), readPluginData: guarded(env.read),
+      sites: guarded(async () => ({ ok: false, failure: { reason: 'network' } })),
       writePluginData: guarded(env.write), peekPluginData: guarded(env.peek),
     }
   },
@@ -39,7 +40,7 @@ const factory = {
   watch: vi.fn(),
 } as unknown as HostFactory
 Object.assign(window, { takePluginHost: () => factory })
-const { usePluginStore } = await import('./pluginStore')
+const { usePluginStore, pluginFootprint } = await import('./pluginStore')
 const { setAddonsEnabledForTest } = await import('./addons/flag')
 const { getDevRecord } = await import('./devRecords')
 const store = usePluginStore.getState
@@ -137,6 +138,26 @@ it('keeps dynamic getters, optional absence, shallow freeze and the explicit cop
   expect(copy.host!.ui.viewLocations).toBe(locations)
 })
 
+it('forgets a video mount when another player takes its container', async () => {
+  const id = 'one'
+  env.sources = [plugin(id, [], { userSites: true })]
+  await store().loadExternal()
+  const box = document.createElement('div')
+  const mount = contexts.get(id)!.ui!.mountVideoPlayer!
+  const mounts = () => pluginFootprint(id).effects.filter(e => e.label === 'videoPlayer')
+  const onError = vi.fn()
+  const first = mount(box, { source: { found: 'first' }, onError })
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce())
+  const second = mount(box, { source: { found: 'second' }, onError })
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2))
+  expect(mounts()).toHaveLength(1)
+  await expect(first.capture!()).rejects.toMatchObject({ code: 'player_no_frame' })
+  first.dispose()
+  expect(mounts()).toHaveLength(1)
+  second.dispose()
+  expect(mounts()).toHaveLength(0)
+})
+
 it('uses the issued storage bridge and revokes the scope on disable', async () => {
   env.sources = [plugin('notes')]
   await store().loadExternal()
@@ -175,8 +196,9 @@ it('uses the same activation for JSON and both delegated data paths', async () =
   await ctx.saveData!({ demo: true })
   expect(env.read).toHaveBeenCalledWith('reader')
   expect(env.write).toHaveBeenCalledWith('reader', '{"demo":true}')
-  await ctx.base!.data.read()
-  await ctx.base!.storage.readText('a')
+  if (!ctx.base || ctx.base.ui) throw new Error('Expected a plugin base')
+  await ctx.base.data.read()
+  await ctx.base.storage.readText('a')
   expect(env.peek).toHaveBeenCalledWith('notes', 'reader')
   expect(env.issued).toHaveBeenCalledWith({ addon: 'reader', id: 'notes', op: 'readText', path: 'a' })
 })
@@ -216,6 +238,7 @@ it.each(['data', 'storage'] as const)('preserves disposed for %s while waiting f
   await store().loadExternal()
   const read = () => {
     const base = contexts.get('reader')!.base!
+    if (base.ui) throw new Error('Expected a plugin base')
     return kind === 'data' ? base.data.read() : base.storage.readText('a')
   }
   const disposed = async (pending: Promise<unknown>) => {
@@ -251,12 +274,12 @@ it('releases the old activation on reload and unload', async () => {
   expect(env.untrack).toHaveBeenCalledTimes(2)
 })
 
-it('covers all 74 top-level capabilities, including members unavailable in this window', () => {
+it('covers all 79 top-level capabilities, including members unavailable in this window', () => {
   const keys = Object.values(hostMembers).flat()
   type Missing = Exclude<keyof PluginContext, typeof keys[number] | 'ui' | 'host' | 'base' | 'bases' | 'ext' | 'internals'>
   const exhaustive: Record<Missing, never> = {}
   expect(Object.keys(exhaustive)).toHaveLength(0)
-  expect(new Set(keys).size + 1).toBe(74)
+  expect(new Set(keys).size + 1).toBe(79)
   const ctx = Object.fromEntries(keys.map(key => [key, vi.fn()])) as unknown as PluginContext
   ctx.app = Object.fromEntries([...appSignals, 'runCommand'].map(key => [key, vi.fn()])) as unknown as PluginContext['app']
   ctx.ui = { contextMenu: vi.fn(), mountChatBox: vi.fn() } as unknown as PluginContext['ui']

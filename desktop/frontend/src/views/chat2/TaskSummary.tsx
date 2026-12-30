@@ -31,13 +31,14 @@ import { ChatWebLink } from '../../components/ChatWikiLink'
 import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs, withHumanDeskSlot } from './summaryPrefs'
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
-import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+import { motionSurface, useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
 import { currentPlatform } from '../../services/platform'
+import { tableQuestion } from '../../components/ApprovalCard'
 import { BgRow, PROCESS_CAP } from './BackgroundProcs'
 import { useChangesCard } from './changeTrail'
 import { ChangeScopeSeg, ChangesCardBody } from './ChangesCard'
@@ -300,6 +301,7 @@ function PluginCard({ entry, sessionId, cwd, state, setState, open, onToggle, bo
     let alive = true
     let off: void | (() => void)
     try {
+      motionSurface(el)
       off = entry.mount(el, {
         sessionId,
         cwd,
@@ -483,7 +485,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
       >
         {teamStatus}
         {elapsed >= 30_000 && <div className="t2-tsum-sub">{t('tsum.elapsed', { t: fmtDur(elapsed) })}</div>}
-        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{toolVerb(act, f.action!, t)}{act.sentence ? null : ` ${act.target}`}</div>}
+        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{act.note || `${toolVerb(act, f.action!, t)}${act.sentence ? '' : ` ${act.target}`}`}</div>}
         {editing && onShowEditing && (
           <button className="t2-tsum-edit" title={`${t('tsum.editingTip')}:${editing.path}`} onClick={() => onShowEditing(editing.path)}>
             <Pencil size={11} />
@@ -501,7 +503,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
         {f.attention.length > 0 && (
           <button className="t2-tsum-attn" onClick={onJumpToAttention}>
             {f.attention[0].kind === 'approval'
-              ? t('tsum.attention.approval', { name: f.attention[0].text })
+              ? t('tsum.attention.approval', { name: f.attention[0].table ? tableQuestion(f.attention[0].table, t as (k: string, v?: Record<string, unknown>) => string, false) : f.attention[0].text })
               : t('tsum.attention.inquiry')}
             {f.attention.length > 1 && <span className="t2-tsum-count">+{f.attention.length - 1}</span>}
           </button>

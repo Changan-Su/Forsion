@@ -54,7 +54,7 @@ function moveMenuFocus(e: KeyboardEvent<HTMLDivElement>): void {
   items[next]?.focus()
 }
 
-export function ModelSelect({ onOpen, followNote, followBlocked, models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn', catalogStatus, namingCatalog }: {
+export function ModelSelect({ onOpen, autoOpen, followNote, followBlocked, models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn', catalogStatus, namingCatalog }: {
   models: ModelInfo[]
   /** 空串 = 未选择(跟随默认槽)。 */
   value: string
@@ -63,6 +63,8 @@ export function ModelSelect({ onOpen, followNote, followBlocked, models, value, 
   /** 空选实际落到的模型(admin 的 app 级默认槽、资料页「跟随默认」的那一个);有值时空选显示成「跟随… · 某模型」。 */
   cloudDefaultId?: string | null
   onOpen?: () => void
+  /** 从别处跳过来就要展开菜单(停摆提醒里的「换后台模型」):真的那一刻展开一次并调 onOpen,调用方在那里收回它。 */
+  autoOpen?: boolean
   followNote?: React.ReactNode
   followBlocked?: boolean
   disabled?: boolean
@@ -144,6 +146,7 @@ export function ModelSelect({ onOpen, followNote, followBlocked, models, value, 
     document.addEventListener('keydown', onKey, true)
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true) }
   }, [open])
+  useEffect(() => { if (autoOpen && !disabled) { btnRef.current?.scrollIntoView({ block: 'nearest' }); onOpen?.(); setOpen(true) } }, [autoOpen, disabled]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (disabled) { if (menuRef.current?.contains(document.activeElement)) btnRef.current?.focus(); setOpen(false) } }, [disabled])
 
   const status: CatalogStatus = catalogStatus ?? (models.length ? 'ready' : 'loading')

@@ -323,7 +323,8 @@ export function textToolCallIssue(
     if (!isPlainObject(args)) return `The arguments for "${raw}" must be a JSON object.`;
     const schema = (isPlainObject(def.function.parameters) ? def.function.parameters : {}) as JsonSchemaLite;
     const props = isPlainObject(schema.properties) ? schema.properties : {};
-    const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string') : [];
+    // run_bash 的 user_note 只给人看,漏了照跑(hostExec.ts),不为它退回重试。
+    const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string' && !(k === 'user_note' && def.function?.name === 'run_bash')) : [];
     for (const key of required) {
       if (!(key in args) || args[key] === undefined) return `The call to "${raw}" is missing the required argument "${key}".`;
     }

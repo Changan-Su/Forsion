@@ -31,6 +31,8 @@ export interface LoadPickedDeps {
   /** `content://…` → WebView 能 fetch 的地址(Capacitor.convertFileSrc)。 */
   toUrl(uri: string): string
   fetch(url: string): Promise<Response>
+  /** 不是 `content://` 文档的来源(iOS 的分享):地址的开头,和「换算后的地址还指着这个文档」的判断。缺省 = Android 的内容提供方。 */
+  source?: { prefix: string; stays(uri: string, url: string): boolean }
   limits?: { maxFiles?: number; maxFileBytes?: number; maxTotalBytes?: number }
 }
 
@@ -55,9 +57,9 @@ export function staysInItsProvider(uri: string, url: string): boolean {
 /** 文档的名字是提供方报的,往后会被当成文件名用:只取末段,去掉控制字符。 */
 const leafName = (name: string): string => (name.split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'file'
 
-const isDoc = (v: unknown): v is PickedDoc => {
+const isDoc = (v: unknown, prefix: string): v is PickedDoc => {
   const d = v as PickedDoc | null
-  return !!d && typeof d === 'object' && typeof d.name === 'string' && typeof d.uri === 'string' && d.uri.startsWith('content://')
+  return !!d && typeof d === 'object' && typeof d.name === 'string' && typeof d.uri === 'string' && d.uri.startsWith(prefix)
 }
 
 /** 流式读完一个响应体;超过 budget 字节 → 取消读取并返回 null(已读的块随即丢弃)。 */
@@ -83,11 +85,12 @@ export async function loadPickedFiles(docs: unknown, deps: LoadPickedDeps): Prom
   const maxFiles = deps.limits?.maxFiles ?? PICK_MAX_FILES
   const maxFile = deps.limits?.maxFileBytes ?? PICK_MAX_FILE_BYTES
   const maxTotal = deps.limits?.maxTotalBytes ?? PICK_MAX_TOTAL_BYTES
+  const { prefix, stays } = deps.source ?? { prefix: 'content://', stays: staysInItsProvider }
   const files: File[] = []
   const skipped: string[] = []
   let total = 0
   for (const doc of Array.isArray(docs) ? docs : []) {
-    if (!isDoc(doc)) continue
+    if (!isDoc(doc, prefix)) continue
     const budget = Math.min(maxFile, maxTotal - total)
     const reported = typeof doc.size === 'number' && doc.size >= 0 ? doc.size : null
     if (files.length >= maxFiles || budget <= 0 || (reported !== null && reported > budget)) {
@@ -97,7 +100,7 @@ export async function loadPickedFiles(docs: unknown, deps: LoadPickedDeps): Prom
     let chunks: Uint8Array<ArrayBuffer>[] | null = null
     try {
       const url = deps.toUrl(doc.uri)
-      const res = staysInItsProvider(doc.uri, url) ? await deps.fetch(url) : null
+      const res = stays(doc.uri, url) ? await deps.fetch(url) : null
       chunks = res?.ok ? await readCapped(res, budget) : null
     } catch {
       chunks = null // 提供方读失败 / 授权已失效:这一个跳过,其余照常

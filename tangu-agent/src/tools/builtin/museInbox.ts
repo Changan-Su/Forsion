@@ -6,7 +6,7 @@
 import { query } from '../../core/db.js';
 import { MUSE_AGENT_SLUG } from '../../agents/agentRegistry.js';
 import type { ToolProvider } from '../toolRegistry.js';
-import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment } from '../../services/inboxCategory.js';
+import { AUTO_READ_CATEGORIES, NEEDS_USER, NOT_PAIRING_LETTER, inboxCategory, unclaimedAttachment } from '../../services/inboxCategory.js';
 import { loadSpecialAgentsConfig } from '../../services/specialAgentsConfig.js';
 import { inboxListings, listedBefore } from '../../services/inboxListed.js';
 import { ledger } from '../../services/telemetryLedger.js';
@@ -14,7 +14,7 @@ import { ledger } from '../../services/telemetryLedger.js';
 const nowUtc = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
 const COLS = 'id, title, body, sender_kind, sender_id, thread, attachments, expires_at, read_at, read_by, broadcast_kind, created_at';
 const stamp = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : String(v).slice(0, 19));
-const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)`;
+const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) AND ${NOT_PAIRING_LETTER}`;
 const isMuse = (ctx: { agentSlug?: string; subAgentDepth?: number }): boolean => ctx.agentSlug === MUSE_AGENT_SLUG && !((ctx.subAgentDepth || 0) >= 1);
 
 /** listed:要动手的信已经进过清单(inboxListed.ts),模型据此别再提;读不出清单记录就不标(当不知道,不当没提过也不当提过)。 */
@@ -56,7 +56,7 @@ export const museInboxProvider: ToolProvider = {
         const limit = Math.floor(Math.min(Math.max(1, Number(args.limit) || 30), 50));
         // 没提过的排前面再截:提过的未读一多,不能把新到的挤出这一页(工具没有翻页,Codex 12-06)
         const rows = await query<any[]>(`SELECT ${COLS} FROM inbox_messages WHERE ${visible} AND read_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 300`, [ctx.userId, now]);
-        const all = (rows || []).map((r) => brief(r, listings));
+        const all = (rows || []).filter((r) => inboxCategory(r) !== 'quota-pause').map((r) => brief(r, listings));
         const unread = [...all.filter((u) => !u.alreadyListed), ...all.filter((u) => u.alreadyListed)].slice(0, limit);
         return JSON.stringify({ unread, note: unread.some((u) => u.alreadyListed) ? `${note} ${LISTED_NOTE}` : note });
       },
@@ -89,6 +89,9 @@ export const museInboxProvider: ToolProvider = {
           if (!read) {
             if (r.read_by !== 'muse') { refused.push(`${r.id}: you did not mark this one`); continue; }
             await query(`UPDATE inbox_messages SET read_at = NULL, read_by = NULL WHERE id = ? AND user_id = ? AND read_by = 'muse'`, [r.id, ctx.userId]); // 这期间用户可能已经自己读了
+          } else if (cat === 'quota-pause') {
+            refused.push(`${r.id}: this notice is for the user; leave it`);
+            continue;
           } else if (NEEDS_USER.has(cat)) {
             refused.push(`${r.id}: ${cat} needs the user's own action; list it for them instead`);
             continue;

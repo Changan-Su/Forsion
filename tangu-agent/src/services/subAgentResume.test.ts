@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { summaryReply } from '../../test/summaryReply.js';
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
@@ -38,6 +39,8 @@ const GRANTED = 'a0000000-0000-4000-8000-000000000007';
 const profile = createTanguProfile({ sandboxMode: 'none' });
 let home: string;
 let requests: any[];
+let resolved: string[];
+let modelId: string;
 let script: Array<(o?: any) => any>;
 let model: Record<string, unknown>;
 let events: Array<{ type: string; payload: any }>;
@@ -60,13 +63,13 @@ const rowsOf = (id: string) => query<any[]>('SELECT id, role, content FROM chat_
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-subresume-'));
   process.env.TANGU_HOME = home;
-  requests = []; script = []; events = []; model = { provider: 'test', name: 'test' };
+  requests = []; resolved = []; modelId = 'm'; script = []; events = []; model = { provider: 'test', name: 'test' };
   const sqlite = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db = sqlite.db;
   sqlite.db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const llm: any = {
-    resolveModelAndKey: async () => ({ model, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
-    buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey }),
+    resolveModelAndKey: async (id: string) => (resolved.push(id), { model, apiKey: 'k', baseUrl: 'b', apiModelId: modelId }),
+    buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), cacheKey: o.cacheKey, thinkingLevel: o.thinkingLevel }),
     streamProviderCompletion: async (o: any) => {
       requests.push(o.payload);
       const step = script.shift();
@@ -194,6 +197,36 @@ describe('delegate resume', () => {
     expect(requests).toEqual([]);
   }, 20_000);
 
+  it('续用固定在第一次的模型和思考档:父会话换了模型也不跟;model / thinkingLevel 与 resume 同传都拒', async () => {
+    script = [() => reply('first'), () => reply('second')];
+    const first = await execute({ task: 'a', thinkingLevel: 'low' }, ctxOf());
+    const id = /\[subagent id: ([0-9a-f]{8})/.exec(first)![1];
+    expect(first).toContain('[ran on: m1 · thinking low]');
+    // 用户在子会话里自己换过模型和档位:不影响续用
+    await query(`UPDATE chat_sessions SET model_id = 'm3', agent_config = json_set(agent_config, '$.thinkingLevel', 'max') WHERE kind = 'delegate'`);
+    const later = { ...ctxOf(), modelId: 'm2', thinkingLevel: 'high' } as ToolContext;
+    expect(await execute({ task: 'b', resume: id }, later)).toContain('[ran on: m1 · thinking low]');
+    expect(requests.map((r) => r.thinkingLevel)).toEqual(['low', 'low']);
+    expect(resolved).toEqual(['m1', 'm1']);
+    expect(await execute({ task: 'b', resume: id, model: 'm2' }, later)).toMatch(/model cannot be combined with resume/);
+    expect(await execute({ task: 'b', resume: id, thinkingLevel: 'high' }, later)).toMatch(/thinkingLevel cannot be combined with resume/);
+  }, 20_000);
+
+  it('模型已停用、服务端改用别的:回报写实际用的那个', async () => {
+    script = [(o: any) => { o.onNotice?.({ kind: 'model_fallback', from: 'm1', to: 'm9' }); return reply('done'); }];
+    expect(await execute({ task: 'a' }, ctxOf())).toContain('[ran on: m9 · thinking medium] m1 has been turned off, so the server used m9.');
+  }, 20_000);
+
+  it('模型没有请求的那一档:回报和界面写实际发的档,续用仍按请求档', async () => {
+    model = { provider: 'codex', name: 'x', __tangu_direct: true, __tangu_protocol: 'openai-responses', defaultBaseUrl: 'https://chatgpt.com/backend-api/codex' };
+    modelId = 'gpt-5.6-luna';
+    script = [() => reply('first')];
+    expect(await execute({ task: 'a', thinkingLevel: 'minimal' }, ctxOf())).toContain('· thinking low]');
+    expect(events.find((e) => e.type === 'subagent' && e.payload.phase === 'start')?.payload.thinking).toBe('low');
+    const [row] = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE kind = 'delegate'`);
+    expect(JSON.parse(row.agent_config).delegateThinking).toBe('minimal');
+  }, 20_000);
+
   it('授予按当前口径重验:父代理已失去的工具续不了,还在的原样沿用', async () => {
     await insertDelegate(GRANTED, { subAgentGrants: ['manage_agent'] });
     const denied = await execute({ task: 'x', resume: GRANTED }, ctxOf()); // sandbox 形态下 manage_agent 不可达
@@ -250,7 +283,7 @@ describe('delegate resume', () => {
     const older = 'past '.repeat(7_000); // First row fits the summary input without truncation.
     const bulk = 'word '.repeat(19_000); // 单行不超历史硬帽,否则回放时已被截断、到不了压缩线
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('u', ?, 'user', 'old task', 1), ('a', ?, 'model', ?, 2), ('u2', ?, 'user', 'second task', 3), ('a2', ?, 'model', ?, 4), ('u3', ?, 'user', 'third task', 5), ('a3', ?, 'model', 'third answer', 6)`, [CHILD, CHILD, older, CHILD, CHILD, bulk, CHILD, CHILD]);
-    script = [() => reply('SUMMARY-OF-OLD-WORK with enough text'), () => reply('ok')];
+    script = [() => reply(summaryReply('SUMMARY-OF-OLD-WORK with enough text')), () => reply('ok')];
     expect(await execute({ task: 'next', resume: CHILD }, ctxOf())).toContain('ok');
     expect(requests).toHaveLength(2);
     const wire = requests[1].messages as any[];
@@ -267,7 +300,7 @@ describe('delegate resume', () => {
       await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'user', ?, ?), (?, ?, 'model', ?, ?)`,
         [`u${i}`, CHILD, `question ${i}`, i * 2 + 1, `a${i}`, CHILD, i === 0 ? 'THE-OLDEST-FINDING' : `answer ${i}`, i * 2 + 2]);
     }
-    script = [() => reply('SUMMARY keeps THE-OLDEST-FINDING for later'), () => reply('ok')];
+    script = [() => reply(summaryReply('SUMMARY keeps THE-OLDEST-FINDING for later')), () => reply('ok')];
     expect(await execute({ task: 'next', resume: CHILD }, ctxOf())).toContain('ok');
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[0].messages), '摘要的输入里有最老那行').toContain('THE-OLDEST-FINDING');

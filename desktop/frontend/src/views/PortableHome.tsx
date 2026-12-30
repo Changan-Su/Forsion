@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
-import { getView } from '@lcl/engine'
+import { getView, useNativeChromeSpaces } from '@lcl/engine'
 import { usePageStore, disposePageStoreScope, pageStoreFor } from '@amadeus/store/pageStore'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
@@ -7,6 +7,8 @@ import { compile } from '@amadeus-shared/compiler/compile'
 import { useI18n } from '../i18n'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { decodeHome, homeTemplate, vaultHomes } from './homeFile'
+import { useHomeSearch } from './homeContinue'
+import { setHomeEditHandler } from './homeWidgets'
 import './homeWorkspace.css'
 
 const VaultHome = lazy(() => import('./VaultHome'))
@@ -47,31 +49,31 @@ function LocalToday({ storage, picker }: { storage: string; picker: ReactNode })
   return (
     <div className="home-grid">
       {failed && <p role="alert">{t('homeFiles.localFailure')}</p>}
-      <div>{scope ? <Surface scope={scope} dashPath={path} locked toolbarStart={picker} /> : picker}</div>
+      <div>{scope ? <Surface scope={scope} dashPath={path} locked onEditRequest={setHomeEditHandler} toolbarStart={picker} /> : picker}</div>
     </div>
   )
 }
 
-export default function PortableHome({ account, children }: { account: string; children: ReactNode }) {
+export default function PortableHome({ account }: { account: string }) {
+  // 手机顶栏的搜索胶囊(对话、笔记、文件)
+  useHomeSearch(useNativeChromeSpaces())
   const identity = usePageStore(vaultScopeKey)
   useEffect(() => {
     if (getView('amadeus-editor')) ensureAmadeusReady()
   }, [])
   const storage = 'forsion.home.portable.' + JSON.stringify([account, identity])
-  return (
-    <Picker key={storage} storage={storage}>
-      {children}
-    </Picker>
-  )
+  return <Picker key={storage} storage={storage} />
 }
-function Picker({ storage, children }: { storage: string; children: ReactNode }) {
+function Picker({ storage }: { storage: string }) {
   const { t } = useI18n()
   const files = usePageStore((s) => s.files)
   const pages = usePageStore((s) => s.pages)
   const paths = useMemo(() => vaultHomes(files, pages), [files, pages])
   const [value, choose] = useState(() => {
     try {
-      return localStorage.getItem(storage) || 'today'
+      const saved = localStorage.getItem(storage)
+      // 'classic' = the removed classic home
+      return !saved || saved === 'classic' ? 'today' : saved
     } catch {
       return 'today'
     }
@@ -94,8 +96,7 @@ function Picker({ storage, children }: { storage: string; children: ReactNode })
       }}
     >
       <option value="today">{t('homeFiles.portableToday')}</option>
-      <option value="classic">{t('homeFiles.portableClassic')}</option>
-      {value !== 'today' && value !== 'classic' && !paths.includes(value) && (
+      {value !== 'today' && !paths.includes(value) && (
         <option disabled value={value}>
           {t('homeFiles.missingVault')}
         </option>
@@ -112,9 +113,7 @@ function Picker({ storage, children }: { storage: string; children: ReactNode })
       {value !== 'today' && picker}
       {failed && <p role="alert">{t('homeFiles.localFailure')}</p>}
       <div className="home-content">
-        {value === 'classic' ? (
-          children
-        ) : value === 'today' ? (
+        {value === 'today' ? (
           <LocalToday picker={picker} storage={storage + '.layout'} />
         ) : (
           <Suspense fallback={null}>

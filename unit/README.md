@@ -41,6 +41,9 @@ Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确�
 设备凭据只有 Unit 主进程读（每次换票前按路径重读，托管方轮换时整份替换文件），不进引擎环境；引擎另收 `TANGU_CLOUD_URL` 和 `TANGU_SCRIPT_ISOLATION=required`（插件脚本换非特权用户跑，读不到这份凭据）。不配就不换票、不开脚本隔离。
 脚本用户要一路穿过数据目录走到自己的账号文件夹：Unit 自己建的 `plugins/` 和 `plugins/<引擎>/` 会给其他人「穿过」（o+x，不能列出），这两层里其余的东西对其他人一律关掉；引擎把自己的根和 `accounts/` 收成只能穿过，根里其余的（`session-owners.db*`、`.env`…）只给引擎自己。数据目录和它的上级归部署方，哪一层别人穿不过，Unit 启动时会点名报出来（不开就跑不了脚本）；部署方给数据目录开了穿过，直接放在里面的文件就能按名字够到，所以数据目录里的文件自己要关好，设备凭据也不能放在 `plugins/` 下（Unit 会拒绝启动）。
 
+配了设备凭据的还可以加 `"accountSandbox": {}`：账号服务那边选中的账号各有一台自己的远程沙箱。这些账号的 `workspace` 和 `uploads` 搬到沙箱的 `/work`，命令、文件工具和文件面板都在那里；本机这两个文件夹只在第一次打开时拷进去，之后不再读写，看文件、做备份别认它们。Agent、技能、记忆和对话仍在本机的账号文件夹。状态看 `GET /agent/account-sandbox`，提前打开用 `POST /agent/account-sandbox/open`。引擎通过一个只听本机的中转去要（`TANGU_ACCOUNT_SANDBOX_URL` / `TANGU_ACCOUNT_SANDBOX_TOKEN`，引擎读完就从环境里删掉），
+Unit 加上设备凭据和「24 小时内本人登录过」的证明；文件由沙箱和文件存储直传。不配，或者账号没被选中，一切照旧。
+
 配了设备凭据的还可以再加 `"backup": {}`（可调 `intervalMinutes` 缺省 15、`idleMinutes` 缺省 2、`coldAfterDays` 缺省 90），按账号备份到账号服务的备份接口：
 Unit 签地址、搬字节（凭据只在它手里），引擎只做要用到账号库的那几步（一致副本、回灌、清本机），走另一枚只给宿主的口令 `TANGU_HOST_CONTROL_TOKEN`，访客的口令打不开，`<base>/engine/_host*` 一律 404。
 访客用过之后闲 `idleMinutes`、或一直在用每 `intervalMinutes`，Unit 让引擎做一份副本（没变就不传），向 `POST /api/units/backups` 要一次性上传地址、原样流过去、再登记；失败保住上一个恢复点。
@@ -74,6 +77,13 @@ The script user has to pass through every folder down to its account folder: the
 and `accounts/` pass-through only and everything else in its root (`session-owners.db*`, `.env`…) to itself. The data folder and its
 parents belong to the deployment; the Unit names any of them others cannot pass. Once others can pass the data folder, files directly
 in it can be reached by name, so keep them closed; the device credential must not sit under `plugins/` (the Unit refuses to start).
+`visitorEngine.accountSandbox: {}` (requires the device credential) gives accounts chosen on the account server a remote sandbox of their own.
+The `workspace` and `uploads` of such an account move to `/work` in the sandbox: commands, file tools and the file panel work there. The two
+folders on this machine are copied in when the sandbox is first opened and are out of date from then on, so do not inspect or back them up as the
+account's files. Agents, skills, memory and conversations stay in the account's folder here. `GET /agent/account-sandbox` tells the state, `POST
+/agent/account-sandbox/open` opens it ahead of use. The engine asks for it through a relay that listens on this machine only (`TANGU_ACCOUNT_SANDBOX_URL` and
+`TANGU_ACCOUNT_SANDBOX_TOKEN`); the Unit adds the device credential, and a proof that the visitor signed in here within the last 24 hours. Files
+travel between the sandbox and the file storage directly. Without the setting, and for every other account, nothing changes.
 With the device credential, `visitorEngine.backup` (`{}` or `{ intervalMinutes: 15, idleMinutes: 2, coldAfterDays: 90 }`) backs every visitor's
 account up through the account server's backup service. The Unit signs and moves the bytes; the engine only snapshots, restores and removes local
 copies, behind a second, host-only credential (`TANGU_HOST_CONTROL_TOKEN`) that visitors' requests never carry (`<base>/engine/_host*` is 404).
@@ -161,9 +171,17 @@ Credentials, the relay pairing and sync state live in `data/cloud/` with mode 06
 
 **Note sync**: a Unit has one vault, so it can mirror exactly one account. The first account to sign in binds it, provided the vault is empty (hidden files count as content, only `.DS_Store` does not) or `unit.json` sets `"cloud": { "syncVault": true }`. Existing notes are never uploaded silently. Without a binding, sync goes to a private mirror under `data/cloud`, which the Web UI and the engine do not see; the same applies to any later account, so one account's notes never reach another's cloud. To unbind, stop the Unit and delete `data/cloud/vault-account.json`.
 
+**先问再连笔记**（缺省关）：`"cloud": { "vaultConnect": "ask" }` 打开后，登录不再绑定智库，也不发任何笔记请求。账号主人经中转打开这台 Unit 的网页，在笔记首页或左栏底部点「连接我的笔记」，才绑定并开始双向同步。连接前已有的文件会合进去，同名但内容不同的两份都留着。已经绑定过的智库照常同步。这个字段写了但不认识的值也按 `ask` 处理，这时 `syncVault` 不起作用。`data/cloud/vault-account.json` 读不出来，或者记的是别的账号、别的文件夹时，不同步、不改写，也不让连接。局域网、直连、代管的管理员和网页成员都不能查看或连接。
+
+**Ask before connecting notes** (off by default): with `"cloud": { "vaultConnect": "ask" }`, signing in neither binds the vault nor sends any note request. The account owner opens this Unit's page through the relay and chooses "Connect my notes" on the notes home or at the bottom of the side rail; only then is the vault bound and synced both ways. Files already here are merged in, and where a name matches but the content differs, both copies are kept. A vault that is already bound keeps syncing. An unknown value counts as `ask`, and `syncVault` has no effect while the field is set. If `data/cloud/vault-account.json` cannot be read, or names another account or folder, nothing is synced, rewritten or connected. LAN devices, direct connections, delegated admins and member pages can neither read this state nor connect.
+
 **设备中转**：登录后默认打开，`"cloud": { "relay": false }` 关闭。中转来的请求算另一台设备，不算工作区主人：引擎只放基础档并盖远端标记，不可逆删除只许本机。进程恢复（SIGCONT，或定时器迟到）和网络地址变化时立刻重连并重启同步，不等 45 秒看门狗。目前经中转能用 `/unit`、`/vault`、`/engine` 这些接口。经中转打开网页时，`index.html` 的 `<base>` 按请求深度给相对地址（本机与局域网仍是绝对的 `basePath`），资源能经中转找回这台设备；网页里的登录态由打开它的那一端负责。
 
 **Device relay**: on once signed in; `"cloud": { "relay": false }` turns it off. A relayed request is another device, not the workspace owner: the engine allows only the base tier and marks it as remote, and irreversible deletes stay local. When the process resumes (SIGCONT or a late timer) or the network address changes, the Unit redials and restarts sync at once rather than waiting for the 45-second watchdog. Through the relay the `/unit`, `/vault` and `/engine` interfaces work. A page opened through the relay gets a relative `<base>` in `index.html` that follows the request depth (local and LAN requests keep the absolute `basePath`), so its assets resolve back to this Unit through the relay; signing the page in is up to whoever opens it.
+
+**经中转发起会话**（缺省关）：`"cloud": { "relayedSessions": true }` 打开后，能经中转进入这台 Unit 的人可以新建会话、发消息、起任务。桌面端放开这一档之前会在本机屏幕上问一次；这个开关给没有屏幕、只从中转进的 Unit 用。接口允许清单、远端标记和审批上限照旧，只许本机的操作仍然不放。启动时从 `unit.json` 读一次。
+
+**Relayed sessions** (off by default): with `"cloud": { "relayedSessions": true }`, whoever can reach this Unit through the relay may create sessions, send messages and start tasks. A desktop asks on its own screen before allowing this; the switch is for a Unit that has no screen and is only reached through the relay. The route allow-list, the remote mark and the approval ceiling still apply, and device-only actions stay refused. Read once from `unit.json` at start.
 
 **委托管理员**（缺省关）：`"cloud": { "delegatedAdmin": true }` 打开后，这台 Unit 在中转的能力声明里报 `delegated-admin`，并接收中转签发的操作者声明。带 `role: admin` 声明的中转请求只能管 Agent：名册与人设、建 / 改 / 删、头像、按 Agent 启停技能、查看与删除 Agent 日程，加上网页外壳的几条只读接口与静态资源；其余一律 403（GET 也算），包括新建或修改日程（到点无人值守地运行）、会话与消息、记忆、笔记库、Hooks、MCP、审批规则、插件、`/unit/config` 的写和同步。改 Agent 的审批档照本机引擎的远端审批上限（引擎配置 `remote.maxApprovalMode`，缺省 `auto-edit`）钳，`custom` 不收。每次写在 Unit 的日志里留一行 `delegated admin write`（操作者、方法、路径、结果码、时刻，不含请求体）。开关只在启动时读；关着时操作者声明一律无视，中转请求照上面的普通档走。
 
@@ -268,6 +286,10 @@ npx vitest run electron/unitCli.test.ts
 
 `node unit/verify-local.mjs --qbird /absolute/path/bluebird` verifies the built release in a temporary directory, including installation, real local notes, plugin and engine lifecycle, and restart persistence. It needs no commercial backend or database. `--serve` retains an isolated preview. Use a Node runtime matching the package's native modules; `UNIT_SQLITE_PACKAGE` can select the same locked SQLite version built for the target ABI.
 
+
+`scripts/unit-boot-stall/bench.sh` 在 1 核、320 MB 的容器里跑一台真实 Unit，配一份生成的 821 个文件的笔记库，量页面经中转加载的时间、主进程占用；`verify` 子命令逐文件核对同步结果。用法见脚本开头。
+
+`scripts/unit-boot-stall/bench.sh` runs a real Unit on 1 core and 320 MB with a generated 821-file vault. It measures page loads through the relay and main-process load; the `verify` command compares every synced file. Usage is at the top of the script.
 
 ## 管理 MCP 与 Unit 运维任务
 

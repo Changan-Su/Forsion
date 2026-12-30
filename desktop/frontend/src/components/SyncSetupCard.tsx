@@ -7,6 +7,7 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
  * 2026-11-27 智库同步统一方案第 0 步:快照里 sealed 的那几类(Agents 与记忆、插件)画成锁住的一行,写「暂不同步」、没有勾,
  * 不进新同步的建议配置,开始同步也不碰它们的开关。
  */
+import { accountSyncDisabled } from '../services/accountSyncOff'
 import { Fragment, useEffect, useState, useSyncExternalStore } from 'react'
 import { Bot, NotebookPen, Puzzle, RefreshCw, UserRound } from 'lucide-react'
 import { PenzorIcon } from '../amadeus/components/icons'
@@ -114,6 +115,7 @@ function openPenzor(): void {
 /** 智库同步第 2 步:完整模式画只有「智库」一行的新卡(开始同步 = 去设置 › 同步那一行,在那里比一下、出汇总卡再确认);其余照旧。 */
 export function SyncSetupHost(): React.JSX.Element | null {
   const full = useSyncMode((m) => m.mode === 'full')
+  if (accountSyncDisabled()) return null
   return full ? <SyncSetupV2Card /> : <LegacySyncSetupHost />
 }
 

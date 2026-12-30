@@ -36,7 +36,7 @@ export async function captureFrontWindow(given?: AppRef, booting = false): Promi
   }
   // 截图和找落点一起跑:窗口就在那儿,截得越早越是按下那一刻的样子
   const image = ref.kind === 'window' ? window.tangu?.appRefs?.snapshot?.(ref).catch(() => null) : undefined
-  const target = cards().find((el) => el.contains(active)) ?? await cardOrNewSession(booting)
+  const target = cards().find((el) => (el.closest('.t2c-inner') ?? el).contains(active)) ?? await cardOrNewSession(booting)
   target?.dispatchEvent(new CustomEvent<AppRefDelivery>(APPREF_EVENT, { detail: { ref, image } }))
 }
 

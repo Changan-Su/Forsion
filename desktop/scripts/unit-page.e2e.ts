@@ -183,16 +183,20 @@ async function main(): Promise<void> {
     check('index 注入 unit 标记', home.includes('__FORSION_UNIT_PAGE__') && home.includes('e2e-inst'))
 
     // 2 配对流:卡片 + 6 位码上屏(非安全上下文 —— T1 的真实语境)
+    let pairRequests = 0
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/unit/pair/request') pairRequests++
+    })
     await page.goto(pageBase, { waitUntil: 'domcontentloaded' })
     const secureCtx = await page.evaluate(() => window.isSecureContext)
     check('页面运行于非安全上下文(T1 真实语境)', secureCtx === false)
-    await page.waitForFunction(() => document.body.textContent?.includes('确认'), null, { timeout: 20000 })
-    const codeShown = await page.evaluate(() => /\d{6}/.exec(document.body.textContent || '')?.[0] ?? '')
+    const codeShown = await page.locator('#up-code:visible').innerText({ timeout: 20000 })
     check('配对卡展示 6 位码', /^\d{6}$/.test(codeShown))
 
     // 3 自动允许后真渲染层挂载(Ribbon 出现)
     await page.waitForSelector('.rb', { timeout: 45000 })
-    check('配对码两侧一致(B 侧弹窗收到同码)', pairCode === codeShown, `A=${codeShown} B=${pairCode}`)
+    check('首次访问发起一次配对请求', pairRequests === 1)
+    check('配对码两侧一致(B 侧弹窗收到同码)', pairCode === codeShown)
     check('配对通过后真渲染层挂载(.rb)', true)
     check('B 侧留下配对记录(hash 存储)', paired.length === 1 && !!paired[0].tokenHash)
 
@@ -263,10 +267,10 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(SHOT_DIR, 'unit-page-booted.png') })
 
     // 8 刷新免配对直进(令牌按 instanceId 落 localStorage)
+    const pairRequestsBeforeReload = pairRequests
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.rb', { timeout: 45000 })
-    const askedAgain = await page.evaluate(() => document.body.textContent?.includes('配对码') ?? false)
-    check('刷新后免配对直进', !askedAgain)
+    check('刷新后免配对直进', pairRequests === pairRequestsBeforeReload)
 
     // 9 手机形态装 Mobile 壳(2026-08-25 用户拍板移动端对齐):index 内联脚本按
     //   `(pointer: coarse) and (max-width: 820px)` 自动写 lcl.uiMode → unit 分支装
@@ -285,21 +289,22 @@ async function main(): Promise<void> {
     check('手机形态(coarse+窄):设备页装 Mobile 壳(.mb-shell)', true)
     check('手机形态:无桌面 Ribbon(.rb)', !mobileState.rb)
     check('设备页无 unitsList 桥(互联入口不套娃)', !mobileState.unitsBridge)
-    // 9b 手机形态下对方插件同样装载并出图:插件 Space 落在移动壳的左抽屉脚部空间条
-    //    (桌面是 Ribbon)。⚠️必须查页面侧痕迹,数服务端下发数是假绿(本仪器栽过)。
-    await mpage.click('[aria-label="left panel"]')
+    await mpage.waitForTimeout(400)
+    await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile.png') })
+
+    // 9b 服务端下发了配方，手机壳也可能没显示。插件 Space 在「应用」页的「常用」或「全部」里。
+    await mpage.locator('.bmc-dock [data-space="@apps"]').click()
+    const spaceName = mpage.locator('.mb-phonepage[data-phone-page="apps"] .pp-tile[data-space="demo-space"]')
+      .getByText('远程演示空间', { exact: true })
     let spaceOnMobile = false
     for (let i = 0; i < 20 && !spaceOnMobile; i++) {
       await mpage.waitForTimeout(500)
-      spaceOnMobile = await mpage.evaluate(() =>
-        [...document.querySelectorAll('.mb-spacebar .mb-tab-label')].some((el) => (el.textContent || '').includes('远程演示空间')))
+      spaceOnMobile = await spaceName.isVisible()
     }
-    check('手机形态:对方插件 Space 上移动壳空间条(页面侧痕迹)', spaceOnMobile)
+    check('手机形态下「应用」页显示对方插件的「远程演示空间」', spaceOnMobile)
+    if (spaceOnMobile) await spaceName.scrollIntoViewIfNeeded()
     await mpage.waitForTimeout(600)
     await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile-spaces.png') })
-    await mpage.keyboard.press('Escape').catch(() => {})
-    await mpage.waitForTimeout(400)
-    await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile.png') })
     await mpage.close()
 
     // 10 设备页审批卡(Codex 终审 F#2):引擎对远端拒收改参数(400 REMOTE_ARGS_OVERRIDE_FORBIDDEN)、「总允许」降成单次。

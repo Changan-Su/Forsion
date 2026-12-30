@@ -13,11 +13,12 @@
  *     涉及它的两条断言按存在性门控(HAS_GUIDE):本机照跑,CI 显式 skip,不静默混过去。
  * 只查「提到没提到」,不查措辞 —— 这是漂移探针,不是文风警察。
  */
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
-const HERE = path.dirname(new URL(import.meta.url).pathname)
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TYPES = path.resolve(HERE, 'types.ts')
 const SKILL = path.resolve(HERE, '../../../../../tangu-agent/skills/forsion-plugin/SKILL.md')
 const parent = path.resolve(HERE, '../../../../../..')

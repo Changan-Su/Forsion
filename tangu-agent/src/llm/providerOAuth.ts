@@ -8,7 +8,9 @@
  *
  * Codex/OpenAI 订阅在此登录,推理由 openaiResponses.ts 适配原生 Responses API。
  */
-import http from 'node:http';
+import { LoginFailure, loginMessages, withLoginCallback } from './providerLoginCallback.js';
+import { readFileSync, lstatSync } from 'node:fs';
+import { providerAuthFile } from '../core/tanguHome.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DirectProvider, DirectProviderProtocol } from './providerRegistry.js';
 import { buildGrokBuildHeaders } from './grokBuildCompat.js';
@@ -145,7 +147,7 @@ export async function fetchProviderModels(p: OAuthProvider, accessToken: string,
  * (10-25 实测 0.159.2 目录九个模型都有;Codex CLI 的 /fast 即请求体 `service_tier: "priority"`,`fast` / `flex` 后端 400)。
  * fastTiers 只收 id=priority 的那条,值是说明原文(「1.5x speed」/「2x speed, increased usage」),界面据此显示与翻译。
  */
-export async function fetchProviderCatalog(p: OAuthProvider, accessToken: string, accountId?: string): Promise<{ ids: string[]; fastTiers: Record<string, string> } | null> {
+export async function fetchProviderCatalog(p: OAuthProvider, accessToken: string, accountId?: string, request: LoginRequest = fetch): Promise<{ ids: string[]; fastTiers: Record<string, string> } | null> {
   try {
     const base = p.baseUrl.replace(/\/+$/, '');
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
@@ -159,7 +161,7 @@ export async function fetchProviderCatalog(p: OAuthProvider, accessToken: string
       url = `${base}/models`; // OpenAI 兼容
       if (accountId) headers['chatgpt-account-id'] = accountId;
     }
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+    const res = await request(url, { headers, signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const j: any = await res.json();
     const arr: any[] = Array.isArray(j) ? j : Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []; // Codex 实测 { models: [...] }
@@ -182,32 +184,20 @@ export async function fetchProviderCatalog(p: OAuthProvider, accessToken: string
   }
 }
 
+type LoginRequest = (url: string, init: RequestInit) => Promise<Response>;
+interface LoginOptions {
+  credentialFile?: string;
+  request?: LoginRequest;
+  locale?: 'zh' | 'en';
+}
+
 /** 跑完整 loopback+PKCE 登录,返回并落盘 OAuthTokens。 */
-export async function providerOAuthLogin(p: OAuthProvider): Promise<OAuthTokens> {
+export async function providerOAuthLogin(p: OAuthProvider, options: LoginOptions = {}): Promise<OAuthTokens> {
   const { authorize, token } = await resolveEndpoints(p);
   const { verifier, challenge } = pkce();
   const state = randomBytes(16).toString('hex');
   const nonce = randomBytes(16).toString('hex');
   const redirectUri = `http://${p.redirectHost}:${p.redirectPort}${p.redirectPath}`;
-
-  const codePromise = new Promise<string>((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const u = new URL(req.url || '', redirectUri);
-      if (u.pathname !== p.redirectPath) { res.writeHead(404); res.end(); return; }
-      const code = u.searchParams.get('code');
-      const st = u.searchParams.get('state');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><meta charset=utf-8><body style="font-family:system-ui;display:grid;place-items:center;height:100vh"><h2>✓ 已登录,回到终端即可</h2></body>');
-      server.close();
-      if (st !== state) return reject(new Error('state 不匹配(疑似 CSRF)'));
-      if (!code) return reject(new Error('回调未带 code'));
-      resolve(code);
-    });
-    server.on('error', reject);
-    server.listen(p.redirectPort, p.redirectHost);
-    // 5 分钟超时
-    setTimeout(() => { try { server.close(); } catch { /* */ } reject(new Error('登录超时')); }, 5 * 60 * 1000).unref?.();
-  });
 
   const authParams = new URLSearchParams({
     response_type: 'code',
@@ -222,19 +212,35 @@ export async function providerOAuthLogin(p: OAuthProvider): Promise<OAuthTokens>
   for (const [k, v] of Object.entries(p.extraAuthParams || {})) authParams.set(k, v);
   const authUrl = `${authorize}?${authParams.toString()}`;
 
-  console.log(`\n  \x1b[36m在浏览器打开此链接登录 ${p.id}\x1b[0m(已尝试自动打开):`);
-  console.log(`  ${authUrl}\n`);
-  console.log('\x1b[2m  等待浏览器回调…\x1b[0m');
-  openBrowser(authUrl);
+  const text = loginMessages[options.locale ?? 'zh'];
+  const request = options.request ?? fetch;
+  return withLoginCallback(p, state, text, () => {
+    if (!options.credentialFile) {
+      console.log(`\n  \x1b[36m在浏览器打开此链接登录 ${p.id}\x1b[0m(已尝试自动打开):`);
+      console.log(`  ${authUrl}\n`);
+      console.log('\x1b[2m  等待浏览器回调…\x1b[0m');
+    }
+    openBrowser(authUrl);
+  }, async code => {
+    const response = await request(token, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: p.clientId, redirect_uri: redirectUri }).toString(),
+    }).catch(() => { throw new LoginFailure('network', text); });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new LoginFailure('exchange', text, response.status);
+    }
+    const tok: any = await response.json().catch(() => null);
+    if (typeof tok?.access_token !== 'string' || !tok.access_token.trim()) throw new LoginFailure('exchange', text);
 
-  const code = await codePromise;
-  const tok: any = await fetch(token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: p.clientId, redirect_uri: redirectUri }).toString(),
-  }).then((r) => r.json());
-  if (!tok.access_token) throw new Error('token 交换失败: ' + JSON.stringify(tok).slice(0, 200));
+    const creds = await loginCredentials(p, token, tok, request);
+    try { saveProviderCred(p.id, creds, options.credentialFile); } catch { throw new LoginFailure('save', text); }
+    return creds;
+  });
+}
 
+async function loginCredentials(p: OAuthProvider, token: string, tok: any, request: LoginRequest): Promise<OAuthTokens> {
   const expiresIn = Number(tok.expires_in ?? p.tokenTtlSeconds ?? 0);
   const creds: OAuthTokens = {
     access_token: tok.access_token,
@@ -250,14 +256,13 @@ export async function providerOAuthLogin(p: OAuthProvider): Promise<OAuthTokens>
     if (acct) creds.account_id = acct;
   }
   // 登录即问 /models 拿真实模型列表(失败则后续 load 时再懒补;再不行回退硬编提示)。
-  const catalog = await fetchProviderCatalog(p, creds.access_token, creds.account_id);
+  const catalog = await fetchProviderCatalog(p, creds.access_token, creds.account_id, request);
   if (catalog) {
     creds.modelIds = normalizeProviderModelIds(p.id, catalog.ids);
     creds.modelIdsAt = Date.now();
     creds.fastTiers = catalog.fastTiers;
     if (p.id === 'codex') creds.modelIdsClientVersion = CODEX_MODELS_CLIENT_VERSION;
   }
-  saveProviderCred(p.id, creds);
   return creds;
 }
 
@@ -324,6 +329,37 @@ function normalizeProviderModelIds(providerId: string, modelIds?: string[]): str
   return Array.from(new Set(modelIds.map((id) => id === 'grok-build-0.1' ? 'grok-build' : id)));
 }
 
+function subscriptionProvider(cfg: OAuthProvider, tok: OAuthTokens): DirectProvider {
+  const ids = normalizeProviderModelIds(cfg.id, tok.modelIds);
+  return {
+    providerId: cfg.id, baseUrl: cfg.baseUrl, protocol: cfg.protocol, oauth: true,
+    apiKey: tok.access_token, accountId: tok.account_id,
+    modelIds: ids?.length ? ids : cfg.modelIds,
+    ...(tok.fastTiers ? { fastTiers: tok.fastTiers } : {}),
+  };
+}
+
+/** Reload is read-only. Use the saved catalog and let the usual request path renew tokens. */
+export function readSubscriptionProviders(): DirectProvider[] {
+  const path = providerAuthFile();
+  let store: Record<string, OAuthTokens>;
+  try {
+    store = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return [];
+    throw new Error('Cannot read subscription providers');
+  }
+  if (!store || typeof store !== 'object' || Array.isArray(store)) throw new Error('Invalid subscription providers');
+  const providers: DirectProvider[] = [];
+  for (const [id, tok] of Object.entries(store)) {
+    if (!Object.hasOwn(OAUTH_PROVIDERS, id)) continue;
+    if (typeof tok?.access_token !== 'string' || !tok.access_token.trim() ||
+        (tok.modelIds !== undefined && !Array.isArray(tok.modelIds))) throw new Error('Invalid subscription provider');
+    providers.push(subscriptionProvider(OAUTH_PROVIDERS[id], tok));
+  }
+  return providers;
+}
+
 /** 读出所有已登录的 OAuth provider,过期(120s skew)则刷新并回写,转成 DirectProvider 接进 registry。 */
 export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
   const store = loadProviderCreds();
@@ -333,7 +369,7 @@ export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
     // 认不出的 provider 一律跳过(**不删凭证,只是不装载**)。protocol 只存在于 cfg 里,凭证文件里没有 ——
     // 少了 cfg 就会默默按 'openai' 兼容协议去打人家的原生端点,变成一个「在模型列表里、点了就 404」的
     // 幽灵 provider。删掉的 claude 条目要靠这一步才真正对老装机生效。
-    if (!cfg) continue;
+    if (!Object.hasOwn(OAUTH_PROVIDERS, id)) continue;
     let tok = t;
     if (tok.expires_at && tok.expires_at < Date.now() + 120_000) {
       // 与取用时同一条续期(freshOAuthCred):续完在锁内比对盘上此刻的记录才写。以前这里续完整条写回 —— 续期是一次网络往返,
@@ -385,17 +421,7 @@ export async function loadOAuthDirectProviders(): Promise<DirectProvider[]> {
       if (!onDisk) continue;
       tok = onDisk;
     }
-    const effectiveModelIds = normalizeProviderModelIds(id, tok.modelIds);
-    out.push({
-      providerId: id,
-      baseUrl: cfg.baseUrl,
-      apiKey: tok.access_token,
-      oauth: true,
-      protocol: cfg.protocol,
-      accountId: tok.account_id,
-      modelIds: effectiveModelIds?.length ? effectiveModelIds : cfg.modelIds, // 实拉优先,回退提示
-      ...(tok.fastTiers ? { fastTiers: tok.fastTiers } : {}),
-    });
+    out.push(subscriptionProvider(cfg, tok));
   }
   return out;
 }

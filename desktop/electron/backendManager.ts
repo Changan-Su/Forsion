@@ -6,7 +6,7 @@
  *     TANGU_TOKEN = forsion_token,只用于引擎调云端(未登录则不传,引擎自己回退 auth.json);
  *     TANGU_REMOTE_MARK_SECRET = 远端来源标记密钥(unitWeb 盖 x-forsion-remote-mark,引擎验,契约 C1)。
  *     三者都走 env,不上进程列表。
- *   - /health 轮询就绪(300ms × 20s 超时)
+ *   - /health 轮询就绪(每 300ms 一次,上限 HEALTH_TIMEOUT_MS)
  *   - stdout/stderr 环形缓冲 200 行(设置页可查看)
  *   - 意外退出指数退避自动重启(≤3 次),计划内关闭先给引擎 5s 落盘再强杀
  *   - 停引擎前先把「为什么停」原子写进 <TANGU_HOME>/shutdown-intent.json(中断任务续跑方案 B,contracts/shutdownIntent.ts):
@@ -30,10 +30,20 @@ import { amadeusConfigPath } from './amadeus/settings'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_ENV, COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { REMOTE_LOCK_FILE, REMOTE_LOCK_FILE_ENV } from '../shared/remoteSafety' // P1-K2
 import { composeEnginePath, pathKeyOf, withBundledGit } from './envPath'
+import type { ShootClaim } from '../../tangu-agent/src/contracts/shootPermit'
+import { signShootPermit } from './shootPermit'
 import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-agent/src/contracts/shutdownIntent'
-import { isFolderUnit } from './hostRole'
+import { accountSyncAllowed, isFolderUnit } from './hostRole'
 import { FOLDER_UNIT_PATH_ENV } from './localUnits'
 import { pathRelation } from './pathOverlap'
+
+/**
+ * How long a live engine process may take to answer /health before it is killed and started over on another port.
+ * It must stay above the engine's own 30s limit for one MCP connection plus a slow module load: killing an engine that
+ * is still starting throws its progress away, and on a busy machine every retry fails the same way. A process that
+ * exits early (port taken, bad config) is noticed at once and does not wait for this.
+ */
+export const HEALTH_TIMEOUT_MS = 60_000
 
 export type BackendState = 'stopped' | 'starting' | 'ready' | 'crashed'
 
@@ -71,6 +81,7 @@ export interface EngineOverlayControl {
 
 export interface ManagedBackendSettings {
   cloudUrl: string
+  requireSavedProviders?: boolean
   modelId?: string
   sandbox: 'auto' | 'docker' | 'none'
   browserEnabled?: boolean
@@ -159,6 +170,19 @@ export function resolveOfficeKit(): string | null {
   return existsSync(entry) ? entry : null
 }
 
+/** Rust image worker: packaged under the engine root, development builds next to tangu-agent. */
+export function resolveBundledImageWorker(): string | null {
+  const name = process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker'
+  const roots = app.isPackaged
+    ? [join(process.resourcesPath, 'tangu-server')]
+    : [join(__dirname, '..', '..', '..', 'tangu-agent'), join(__dirname, '..', '..', 'tangu-agent')]
+  for (const root of roots) {
+    const binary = join(root, 'native', 'image-worker', 'target', 'release', name)
+    if (existsSync(binary)) return binary
+  }
+  return null
+}
+
 export interface BackendStatus {
   state: BackendState
   url: string | null
@@ -188,9 +212,11 @@ export function defaultCalendarFor(o: { home: string; workspace: string; machine
  * 按这一份的身份补的引擎环境变量(folderDir = 文件夹 Unit 的文件夹;默认那台 / 插件沙箱 = null):
  *  · 文件夹 Unit 不开 Forsion Clip / 浏览器扩展桥(47654 / 47655 是默认那台的);
  *  · 指向文件的几个变量(日历镜像、令牌文件、数据库、笔记库……)必须落在本文件夹里,不在就丢掉(空串 = 关,照留),
- *    日历随后由宿主按这一份重新算。
+ *    日历随后由宿主按这一份重新算;
+ *  · 不参加账号同步的那份(hostRole.accountSyncAllowed 为 false)设 FORSION_ACCOUNT_SYNC=off。引擎读自己的 .env 时不覆盖已有变量,盖不掉它。
  */
-export function engineRoleEnv(env: NodeJS.ProcessEnv, folderDir: string | null): void {
+export function engineRoleEnv(env: NodeJS.ProcessEnv, folderDir: string | null, accountSync: boolean): void {
+  if (!accountSync) env.FORSION_ACCOUNT_SYNC = 'off'
   if (folderDir === null) return
   env.TANGU_BROWSER_EXTENSION = '0'
   for (const k of FOLDER_UNIT_PATH_ENV) {
@@ -218,6 +244,7 @@ export class BackendManager {
   private lastError: string | null = null
   private logs: string[] = []
   private restartCount = 0
+  private readyAt = 0
   private stopping = false
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   /** 拉起链的代号:stop() 一律 +1,拉起链每个 await 之后核对,不一致就放弃 —— 被作废的链绝不再 spawn。 */
@@ -237,11 +264,16 @@ export class BackendManager {
   /** 最近一次就绪时引擎在 /health 里报的版本号;没报 = null。 */
   private healthVersion: string | null = null
   private healthHostShutdown = false
+  private healthProviderReload = false
+  /** Overridden in tests only. */
+  healthTimeoutMs = HEALTH_TIMEOUT_MS
   /** 本机引擎令牌(TANGU_LOCAL_TOKEN):每个 App 进程(= 每次启动)一枚,引擎重启沿用 —— 渲染层缓存的
    *  cfg.token 跨 ensureBackend 重启照样有效。与 forsion_token 无关,auth.json 续期 / 换号都不动它。 */
   private readonly localEngineToken = randomBytes(32).toString('hex')
   /** 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET):同样每次启动一枚,只在主进程与引擎之间。 */
   private readonly remoteMark = randomBytes(32).toString('hex')
+  /** 开拍凭证的钥匙(tangu-agent/src/contracts/shootPermit.ts)。每次拉起引擎换一把,同样只经 stdin 交。 */
+  private shootKey: Buffer | null = null
   /** 电脑历史数据钥匙(hex)。经 stdin 私有通道交给引擎:每次拉起时发一次,钥匙后到(引导里才打开电脑历史)就当场补发 ——
    *  不走 env(要换就得重起引擎,会断掉在跑的会话;env 还会出现在 ps 里),不走 HTTP(本机令牌渲染层 / 设备页反代也有)。 */
   private computerHistoryKeyHex: string | null = null
@@ -277,6 +309,37 @@ export class BackendManager {
       stdin.write(`${JSON.stringify(msg)}\n`)
       return true
     } catch { return false }
+  }
+
+  /** A successful pipe write does not mean the engine installed the new table. */
+  async reloadProviders(): Promise<boolean> {
+    const child = this.child
+    const output = child?.stdout
+    if (!child || !output || !this.healthProviderReload || this.state !== 'ready') return false
+    const id = randomBytes(16).toString('hex')
+    const prefix = `\nTANGU_PROVIDERS ${id} `
+    return new Promise<boolean>((resolve) => {
+      let tail = ''
+      const finish = (ok: boolean) => {
+        clearTimeout(timer)
+        output.off('data', read)
+        child.off('exit', fail)
+        child.stdin?.off('error', fail)
+        resolve(ok)
+      }
+      const fail = () => finish(false)
+      const read = (chunk: Buffer) => {
+        const text = tail + String(chunk)
+        if (text.includes(prefix + 'ok\n')) finish(true)
+        else if (text.includes(prefix + 'failed\n')) fail()
+        else tail = text.slice(-(prefix.length + 'failed'.length))
+      }
+      const timer = setTimeout(fail, 2000)
+      output.on('data', read)
+      child.once('exit', fail)
+      child.stdin?.once('error', fail)
+      if (!this.sendHostMessage(child, { reloadProviders: id })) fail()
+    })
   }
 
   onStatus(cb: (st: BackendStatus) => void): () => void {
@@ -334,6 +397,11 @@ export class BackendManager {
   /** unitWeb 盖 x-forsion-remote-mark 用的密钥(与 spawn 时的 TANGU_REMOTE_MARK_SECRET 同一枚)。 */
   remoteMarkSecret(): string {
     return this.remoteMark
+  }
+
+  /** 签一张开拍凭证。托管引擎没在跑 = null。签出来的不能经普通 IPC 或 HTTP 回包给出去。 */
+  signShoot(claim: ShootClaim): string | null {
+    return this.state === 'ready' && this.shootKey ? signShootPermit(this.shootKey, claim) : null
   }
 
   /** 实时 forsion_token(~/.forsion/auth.json,登录态唯一真源);未登录 = null。只用于引擎调云端(TANGU_TOKEN)。 */
@@ -481,8 +549,10 @@ export class BackendManager {
       env.TANGU_HOME = tanguDataDir() // 三重保险之③:软链被删也不分脑(引擎私有数据在 tangu/ 子目录;auth/config/activity 引擎经 forsionSharedDir 落父目录=共享域)
       env.TANGU_LOCAL_TOKEN = this.localEngineToken
       env.TANGU_REMOTE_MARK_SECRET = this.remoteMark
-      // stdin 是主进程独占的私有通道(电脑历史钥匙,见 setComputerHistoryKey);引擎读完这个开关就从自己的 env 删掉
+      // stdin 是主进程独占的私有通道(电脑历史和开拍凭证的钥匙,见 sendHostMessage);引擎读完这个开关就从自己的 env 删掉
       env.FORSION_HOST_STDIN = '1'
+      if (s.requireSavedProviders) env.FORSION_REQUIRE_SAVED_PROVIDERS = '1'
+      else delete env.FORSION_REQUIRE_SAVED_PROVIDERS
       const cloudToken = this.cloudToken()
       env.TANGU_TOKEN = cloudToken ?? ''
       // 渲染层直接起的 run 会在请求体自报 desktop/<版本>;微信/TG/QQ 则由引擎后台起 run,
@@ -504,7 +574,14 @@ export class BackendManager {
       env.TANGU_BROWSER_EXTENSION_PORT = app.isPackaged ? '47654' : (process.env.TANGU_BROWSER_EXTENSION_PORT || '47655')
       // 扩展本体是 Forsion Clip(npm @forsion/clip):安装包里在 tangu-server/browser-extension(引擎自己找得到),dev 指到依赖里那份
       if (!app.isPackaged) env.TANGU_BROWSER_EXTENSION_DIR = clipSourceDir()
-      engineRoleEnv(env, isFolderUnit() ? dirname(forsionHomeDir()) : null) // 文件夹 Unit 的 home = <文件夹>/home
+      // Installed desktop builds ship a platform-matched Rust image worker. Keep
+      // explicit operator overrides intact, and leave the engine's TypeScript
+      // fallback in charge when the binary is absent or fails at runtime.
+      const imageWorker = resolveBundledImageWorker()
+      if (imageWorker && !env.TANGU_IMAGE_WORKER?.trim() && !env.FORSION_IMAGE_WORKER?.trim()) {
+        env.TANGU_IMAGE_WORKER = imageWorker
+      }
+      engineRoleEnv(env, isFolderUnit() ? dirname(forsionHomeDir()) : null, accountSyncAllowed()) // 文件夹 Unit 的 home = <文件夹>/home
       // 通道(微信/Telegram/QQ)配置改由引擎直接读 config.json channels/wechat 段,不再经 env 注入
       //(旧 TANGU_WECHAT_* env 会压过 config,新设置页写 /agent/channels 后热生效,无需重启后端)。
       // 让后端的微信远程会话落到桌面默认工作区(host 执行 cwd);兜底 ~/Tangu。
@@ -578,10 +655,13 @@ export class BackendManager {
         windowsHide: true,
       })
       child.stdin?.on('error', () => { /* 引擎退出后写 = EPIPE,忽略(下次拉起重发) */ })
+      this.shootKey = randomBytes(32)
+      this.sendHostMessage(child, { shootKey: this.shootKey.toString('hex') })
       if (this.computerHistoryKeyHex) this.sendHostMessage(child, { computerHistoryKey: this.computerHistoryKeyHex })
       this.spawnedEntry = entry
       this.spawnedAt = Date.now()
       this.healthHostShutdown = false
+      this.healthProviderReload = false
       this.child = child
       child.stdout?.on('data', (d) => this.pushLog(String(d)))
       child.stderr?.on('data', (d) => this.pushLog(String(d)))
@@ -591,7 +671,7 @@ export class BackendManager {
       if (gen !== this.gen) return // 等待期间被 stop() 作废:子进程已归 stop() 收尾
       // 答过 /health 又在这之前退了(onExit 在 starting 期不排重启)→ 不能标 ready,按失败换端口重来
       if (ok && this.child === child && child.exitCode === null && child.signalCode === null) {
-        this.restartCount = 0
+        this.readyAt = Date.now()
         // 实际跑起来的是哪一版,以引擎自己报的为准:拉起前的判断是「启动器会挑中谁」,而启动器可能在重试之间
         // 把新版记成坏的、退回了别的。报的是自带引擎的版本 = 跑的是自带的(桌面与引擎已各自编号,别再和 App 版本比:
         // 2.13.7 带的是引擎 2.13.8,比 App 版本会把退回自带误记成「在跑热更新 2.13.8」)。
@@ -614,23 +694,24 @@ export class BackendManager {
   }
 
   private async waitHealthy(child: ChildProcess, gen: number): Promise<boolean> {
-    const deadline = Date.now() + 20_000
+    const deadline = Date.now() + this.healthTimeoutMs
     while (Date.now() < deadline) {
       if (child.exitCode !== null || child.signalCode !== null || gen !== this.gen) return false
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1000) })
         if (r.ok) {
-          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown }) => b, () => undefined)
+          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown; hostProviderReload?: unknown }) => b, () => undefined)
           if (this.child !== child || gen !== this.gen) return false
           const version = health?.version
           this.healthVersion = typeof version === 'string' && version ? version : null
           this.healthHostShutdown = health?.hostShutdown === true
+          this.healthProviderReload = health?.hostProviderReload === true
           return true
         }
       } catch { /* not yet */ }
       await delay(300)
     }
-    this.lastError = '后端 20s 内未就绪'
+    this.lastError = `后端 ${Math.round(this.healthTimeoutMs / 1000)}s 内未就绪`
     return false
   }
 
@@ -647,9 +728,10 @@ export class BackendManager {
     // 还在 spawnOnce 的就绪等待里:它自己会换端口重试。这里再排一次重启 = 两条 spawn 链并行,
     // 后起的顶掉 this.child,先起的那个成了没人管的孤儿引擎(2.11.2 反馈日志里 5 行启动对 1 行退出就是它)。
     if (this.state === 'starting') return
-    // 就绪之后又意外退出(每次就绪都会把重启额度清零,所以「能起来、一用就崩」的引擎会一直重启下去):
-    // 跑的若是热更新的那一版,同一次 App 运行里第 3 次就停用它,下面这次重启退回去。
-    if (this.overlayVersion && ++this.overlayExits >= 3) this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)
+    // 健康检查通过时 MCP 可能还在连接。稳定运行满一个健康检查周期，或实际退回另一版，才重新给重启额度。
+    if (Date.now() - this.readyAt >= HEALTH_TIMEOUT_MS) this.restartCount = 0
+    if (this.overlayVersion && ++this.overlayExits >= 3 &&
+        this.demoteOverlay(`exited 3 times after becoming ready (last: code=${code} signal=${signal})`)) this.restartCount = 0
     this.scheduleRestart()
   }
 

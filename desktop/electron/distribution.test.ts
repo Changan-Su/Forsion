@@ -24,11 +24,12 @@ cpSync(join(desktop, '../tangu-agent/package-lock.json'), join(fixture, 'tangu-a
 writeFileSync(join(app, 'unit-web-dist/index.html'), '')
 afterAll(() => rmSync(fixture, { recursive: true, force: true }))
 
-function config(value?: string) {
+function config(value?: string, product?: string) {
   const env = { ...process.env }
   // Generated NSIS template overrides belong to this fixture and are removed by afterAll.
   env.TMPDIR = env.TEMP = env.TMP = fixture
-  delete env.FORSION_PRODUCT
+  if (product) env.FORSION_PRODUCT = product
+  else delete env.FORSION_PRODUCT
   delete env.FORSION_BUNDLE_EXTEND
   if (value !== undefined) env.FORSION_BUNDLE_EXTEND = value
   return JSON.parse(execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require("./electron-builder.config.cjs")))'], { cwd: app, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString())
@@ -41,6 +42,12 @@ describe('desktop distributions', () => {
     expect(c.publish.channel).toBe('latest')
     expect(c.extraMetadata.forsionBundleExtend).toBe(true)
     expect(c.extraResources.some((r: { to: string }) => r.to === 'bundled-plugins/extend')).toBe(true)
+    expect(c.extraResources).toContainEqual(expect.objectContaining({ from: 'node_modules/@forsion/media', to: 'bundled-plugins/media' }))
+    expect(c.extraResources).toContainEqual(expect.objectContaining({
+      from: '../tangu-agent/native/image-worker/target/release',
+      to: 'tangu-server/native/image-worker/target/release',
+    }))
+    expect(c.files).toContain('!node_modules/@forsion/media/**')
     // Each subprocess produces its own NSIS include filename; only the PID is intentionally different.
     const include = expect.stringMatching(/[/\\]\.installer-forsion-\d+\.generated\.nsh$/)
     expect(c.nsis.include).toEqual(include)
@@ -55,8 +62,18 @@ describe('desktop distributions', () => {
     const resources = c.extraResources.map((r: { to: string }) => r.to)
     expect(resources).not.toContain('bundled-plugins/extend')
     expect(resources).toContain('bundled-plugins/tangu-computer-use')
+    expect(resources).toContain('bundled-plugins/media')
     expect(resources).toContain('tangu-server/dist')
+    expect(resources).toContain('tangu-server/native/image-worker/target/release')
     expect(c.files).toContain('!node_modules/@forsion/extend/**')
+  })
+
+  it.each(['basic', 'amadeus'])('%s has no agent backend and excludes Media from resources and asar', (product) => {
+    const c = config(undefined, product)
+    const resources = c.extraResources.map((r: { to: string }) => r.to)
+    expect(resources).not.toContain('tangu-server/dist')
+    expect(resources).not.toContain('bundled-plugins/media')
+    expect(c.files).toContain('!node_modules/@forsion/media/**')
   })
 
   it('rejects misspelled variant values instead of silently shipping the default', () => {

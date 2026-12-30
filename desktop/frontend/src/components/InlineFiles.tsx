@@ -1,8 +1,8 @@
 import { creationTools } from './creationTools'
 export { creationTools }
 export type { Creation, CreationEntry, Mark } from './creationEntry'
-export { CreationContext, localChatImage, useCreationEntry } from './creationEntry'
-import { localChatImage, useCreationEntry } from './creationEntry'
+export { CreationContext, DeskLook, localChatImage, useCreationEntry, WorksContext, type WorksEntry } from './creationEntry'
+import { localChatImage, useCreationEntry, useWorksEntry, type CreationEntry, type WorksEntry } from './creationEntry'
 import { useCanvasEntry } from '../useCanvasEntry'
 /**
  * 对话区内联文件:agent 经 display_file / generate_image / 表情包展示给用户的文件。
@@ -16,7 +16,7 @@ import { useCanvasEntry } from '../useCanvasEntry'
  *   看图器的列表按缩略图收(主图不标 data-viewable,免得同一张收两次)。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { Images, CornerDownRight, PenLine, RefreshCw } from 'lucide-react'
+import { ExternalLink, Images, CornerDownRight, PenLine, RefreshCw } from 'lucide-react'
 import type { DisplayFile, TanguDesktopConfig } from '../types'
 import type { PreviewTarget, PreviewData } from './WorkspaceFilePreview'
 import { b64ToBytes, iconForFile, mimeForExt, previewKindFor } from '../services/fileKinds'
@@ -32,12 +32,25 @@ import { saveResponseAs } from '../services/nativeDownload'
 export type ExecMode = 'host' | 'sandbox' | undefined
 
 export function imageSourceKey(f: DisplayFile) {
+  if (f.source === 'image_search') return 'delivery.imageWeb'
   return f.source === 'generate_image' || f.source === 'edit_image' || f.source === 'recover_image'
     ? 'delivery.imageTool' : 'delivery.imageUnknown'
 }
 
+/** 网上搜来的图旁边标来源网页;地址是引擎从搜索结果抄来的,只认 http(s)。 */
+function ImageOrigin({ f }: { f: DisplayFile }) {
+  const { t } = useI18n()
+  if (!f.pageUrl || !/^https?:\/\//i.test(f.pageUrl)) return null
+  let host = ''
+  try { host = new URL(f.pageUrl).hostname.replace(/^www\./i, '') } catch { return null }
+  return <button type="button" className="inline-set-link inline-set-origin" title={f.pageUrl} aria-label={t('inlineSet.openPage', { site: f.site || host })}
+    onClick={() => { void (window.tangu?.openExternal?.(f.pageUrl!) ?? window.open(f.pageUrl, '_blank', 'noopener')) }}><ExternalLink size={12} /><span>{f.site || host}</span></button>
+}
+
 registerMessages({
   'delivery.imageTool': { zh: '来自图像工具', en: 'From an image tool' },
+  'delivery.imageWeb': { zh: '来自网页', en: 'From the web' },
+  'inlineSet.openPage': { zh: '打开来源网页：{site}', en: 'Open source page: {site}' },
   'delivery.imageUnknown': { zh: '图片文件 · 来源未核实', en: 'Image file · Source unverified' },
   'inlineSet.markup': { zh: '标注修改', en: 'Mark up' },
   'inlineSet.useThis': { zh: '用这张继续', en: 'Continue with this' },
@@ -109,6 +122,7 @@ const InlineMedia: React.FC<{
 }> = ({ f, cfg, sessionId, execMode, kind, onClick }) => {
   const [visible, setVisible] = useState(false)
   const entry = useCreationEntry(sessionId)
+  const works = useWorksEntry(sessionId)
   const canvasEnabled = useCanvasEntry()
   const mediaRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -131,13 +145,23 @@ const InlineMedia: React.FC<{
     </div>
   )
   if (!imageSrc) return null
-  // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」
-  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: entry?.images } })} />
-    <div style={{ fontSize: 'var(--ui-font-caption)', color: 'var(--text-muted)' }}>{translate(imageSourceKey(f))}
-      {entry && canvasEnabled && localChatImage(imageSrc) && <button type="button" className="inline-set-link" onClick={() => void entry.images([{ src: imageSrc, name: f.name }], 0)}><Images size={12} />{translate('viewer.canvas')}</button>}
+  // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」。作品放在 Desk 上的模式里,点图是去「作品」里选中它
+  const viewable = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: works ? worksEdit(works, f) : entry?.images } })
+  const toWorks = (el: HTMLImageElement): void => { void works?.open(f).then((there) => { if (!there) openImageViewer(el) }) }
+  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewable} {...(works?.has(f) ? {
+    onClick: (e: React.MouseEvent<HTMLImageElement>) => { e.preventDefault(); toWorks(e.currentTarget) },
+    onKeyDown: (e: React.KeyboardEvent<HTMLImageElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toWorks(e.currentTarget) } },
+  } : {})} />
+    <div style={{ fontSize: 'var(--ui-font-caption)', color: 'var(--text-muted)' }}>{translate(imageSourceKey(f))}<ImageOrigin f={f} />
+      {entry && !works && canvasEnabled && localChatImage(imageSrc) && <button type="button" className="inline-set-link" onClick={() => void entry.images([{ src: imageSrc, name: f.name }], 0)}><Images size={12} />{translate('viewer.canvas')}</button>}
     </div>
   </div>
 }
+
+/** 作品放在 Desk 上的模式里,看图器的「在画布中编辑」:是作品就去「作品」里选中它;不是作品、或已从画布拿掉的,照旧在图像工作室里打开。 */
+const worksEdit = (works: WorksEntry, f: DisplayFile): NonNullable<CreationEntry['images']> | undefined => works.has(f)
+  ? async (picked) => await works.open(f) || (await import('../views/imageStudio/fromChat')).editChatImages(works.sid, picked)
+  : undefined
 
 /** 媒体字节 → 可用的 src:dataUrl / 沙箱下载地址直接用,host 文件读出来转 blob URL(卸载时回收)。want = 现在就要(音视频进视口才取)。 */
 export function useMediaSrc(f: DisplayFile, cfg: TanguDesktopConfig, sessionId: string, execMode: ExecMode, kind: 'image' | 'video' | 'audio', want: boolean) {
@@ -183,10 +207,11 @@ const SetThumb: React.FC<{
   onSrc: (src: string | null, failed: boolean) => void; onPick: () => void; onOpenTab: () => void; imgRef: (el: HTMLImageElement | null) => void
 }> = ({ f, cfg, sessionId, execMode, on, n, onSrc, onPick, onOpenTab, imgRef }) => {
   const entry = useCreationEntry(sessionId)
+  const works = useWorksEntry(sessionId)
   const { src, failed, setFailed } = useMediaSrc(f, cfg, sessionId, execMode, 'image', true)
   useEffect(() => { onSrc(failed ? null : src, failed) }, [src, failed]) // eslint-disable-line react-hooks/exhaustive-deps
   if (failed) return null // 上面那层改画成文件卡
-  const view = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onOpenTab }, edit: { sessionId, canvas: entry?.images } })
+  const view = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onOpenTab }, edit: { sessionId, canvas: works ? worksEdit(works, f) : entry?.images } })
   return (
     <button type="button" className={`inline-set-thumb${on ? ' is-on' : ''}`} aria-pressed={on} aria-label={translate('inlineSet.pick', { n })} title={f.name} onClick={onPick}>
       {src && !failed
@@ -204,6 +229,7 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
   // 选中项 / 字节 / 读失败都按文件认(不按序号):流式里第 3 张晚到,选中的第 2 张不跳、已读出的 blob 不重读
   const canvasEnabled = useCanvasEntry()
   const entry = useCreationEntry(sessionId)
+  const works = useWorksEntry(sessionId)
   const [selKey, setSelKey] = useState<string | null>(null)
   const [srcs, setSrcs] = useState<Record<string, string | null>>({})
   const [bad, setBad] = useState<Record<string, boolean>>({})
@@ -217,6 +243,8 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
     const el = thumbs.current.get(curKey)
     if (el) openImageViewer(el, { markup, flyEl: mainRef.current ?? undefined })
   }
+  /** 作品放在 Desk 上的模式里,点图是去「作品」里选中它;不在作品里的(网上搜来的、已从画布拿掉的)照旧看图。 */
+  const press = (): void => { if (works) void works.open(f).then((there) => { if (!there) view() }); else view() }
   // 带上这组第一张的名字:同一会话里几组张数一样时,模型分得清是哪一组
   const more = (): void => { void useApp.getState().send(translate('inlineSet.moreMsg', { count: files.length, name: files[0].name }), [], undefined, undefined, undefined, sessionId) }
   return (
@@ -226,7 +254,7 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
         <div className="inline-set-main">
           {mainSrc
             ? <img ref={mainRef} src={mainSrc} alt={f.name} title={f.name} draggable={false} role="button" tabIndex={0}
-                onClick={() => view()} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); view() } }} />
+                onClick={press} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); press() } }} />
             : <span className="inline-set-main-empty" />}
           {mainSrc && !/\.gif$/i.test(f.name) && (
             <button type="button" className="inline-set-act" onClick={() => view(true)}><PenLine size={13} /><span>{translate('inlineSet.markup')}</span></button>
@@ -249,15 +277,16 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
       <div className="inline-set-meta">
         <span className="inline-set-count">{good.indexOf(f) + 1} / {good.length}</span>
         <span className="inline-set-name" title={f.name}>{f.name}</span>
+        <ImageOrigin f={f} />
         {mainSrc && !/\.gif$/i.test(f.name) && (
           <button type="button" className="inline-set-link" onClick={() => void continueWithImage(mainSrc, f.name, sessionId)}><CornerDownRight size={12} />{translate('inlineSet.useThis')}</button>
         )}
-        {canvasEnabled && (!window.tangu?.mobile || entry) && good.length > 0 && good.every(x => !srcs[fileKey(x)] || localChatImage(srcs[fileKey(x)]!)) && <button type="button" className="inline-set-link" disabled={good.some(x=>!srcs[fileKey(x)])} onClick={() => {
+        {!works && canvasEnabled && (!window.tangu?.mobile || entry) && good.length > 0 && good.every(x => !srcs[fileKey(x)] || localChatImage(srcs[fileKey(x)]!)) && <button type="button" className="inline-set-link" disabled={good.some(x=>!srcs[fileKey(x)])} onClick={() => {
           const inputs = good.map(x => ({ name: x.name, src: srcs[fileKey(x)]! }))
           if (entry) void entry.images(inputs, good.indexOf(f))
           else void import('../views/imageStudio/fromChat').then(m => m.editChatImages(sessionId, inputs))
         }}><Images size={12}/>{translate('viewer.canvas')}</button>}
-        <button type="button" className="inline-set-link" onClick={more}><RefreshCw size={12} />{translate('inlineSet.more', { count: files.length })}</button>
+        {f.source !== 'image_search' && <button type="button" className="inline-set-link" onClick={more}><RefreshCw size={12} />{translate('inlineSet.more', { count: files.length })}</button>}
       </div>
       {files.map((x) => (bad[fileKey(x)] ? <FileCard key={fileKey(x)} f={x} onClick={() => open(x)} /> : null))}
     </div>
@@ -280,12 +309,14 @@ export const InlineFiles: React.FC<{
 }> = ({ files, cfg, sessionId, execMode, onOpenPreview }) => {
   if (!files.length) return null
   const open = (f: DisplayFile) => onOpenPreview?.(targetFor(f, cfg, sessionId, execMode))
-  // 只给生图工具的产出成组:display_file 展示的截图、表情包照旧逐张排(它们没有「再来 N 张」可言)
+  // 只给生图工具的产出和网上搜来的图成组(各自一组):display_file 展示的截图、表情包照旧逐张排(它们没有「再来 N 张」可言)
   const images = files.filter((f) => imageSourceKey(f) === 'delivery.imageTool' && previewKindFor(f.mime || '', f.name) === 'image')
-  const rest = images.length >= 2 ? files.filter((f) => !images.includes(f)) : files
+  const found = files.filter((f) => f.source === 'image_search' && previewKindFor(f.mime || '', f.name) === 'image')
+  const sets = [images, found].filter((g) => g.length >= 2)
+  const rest = files.filter((f) => !sets.some((g) => g.includes(f)))
   return (
     <div className="inline-file-grid">
-      {images.length >= 2 && <ImageSet files={images} cfg={cfg} sessionId={sessionId} execMode={execMode} open={open} />}
+      {sets.map((g) => <ImageSet key={g[0].source === 'image_search' ? 'web' : 'tool'} files={g} cfg={cfg} sessionId={sessionId} execMode={execMode} open={open} />)}
       {rest.map((f, i) => {
         const kind = previewKindFor(f.mime || '', f.name)
         if (kind === 'image' || kind === 'video' || kind === 'audio') {

@@ -25,6 +25,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
 }))
 vi.mock('../forsionHome', () => ({
+  tanguDataDir: () => path.join(env.root, 'tangu-data'),
   isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
 }))
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
@@ -61,7 +62,7 @@ beforeEach(async () => {
   await writeConfig({ localVault: local, lastVault: local })
   const { registerIpc } = await import('./ipc')
   IPC = (await import('@amadeus-shared/ipc')).IPC
-  runtime = registerIpc(() => null)
+  runtime = registerIpc(() => true, () => null)
   await invoke(IPC.restoreVault)
   remote = []
   runtime.vaultFace.onEvent((channel, payload) => { remote.push({ channel, payload }) })
@@ -72,6 +73,79 @@ afterEach(async () => {
   vi.restoreAllMocks()
   await fs.chmod(path.join(local, 'Locked'), 0o755).catch(() => {})
   await fs.rm(env.root, { recursive: true, force: true })
+})
+
+// Fail only the next read of the table. A second read must see the real bytes.
+function failRead(code: string) {
+  const original = fs.readFile
+  const spy = vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+    if (file === path.join(local, 'Work.db')) {
+      spy.mockRestore()
+      throw Object.assign(new Error(code), { code })
+    }
+    return original(file, options)
+  })
+}
+
+it.each(['EIO', 'EACCES', 'EBUSY'])('ordinary CAS refuses %s under the lock without writing or notifying', async code => {
+  await put('Work.db', table('Work'))
+  const before = await read('Work.db')
+  await put('Work.db', withRow(before.data, 'external'))
+  const external = await read('Work.db')
+  const file = path.join(local, 'Work.db')
+  const bytes = await fs.readFile(file)
+  const save = () => invoke(IPC.dbWriteCas, 'Work.db', withRow(before.data, 'local'), before.version)
+  failRead(code)
+  expect.soft(await save()).toEqual({ ok: false, version: '' })
+  expect.soft(await fs.readFile(file)).toEqual(bytes)
+  expect.soft(env.sent).toEqual([])
+  expect.soft(remote).toEqual([])
+  expect(await save()).toEqual({ ok: false, version: external.version })
+  expect(await fs.readFile(file)).toEqual(bytes)
+})
+
+it.each(['missing', 'empty'])('ordinary CAS can write a %s file without a matching ticket', async state => {
+  if (state === 'empty') await put('Work.db', '')
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', table('Work'), 'old')).toMatchObject({ ok: true })
+  expect((await disk('Work.db'))?.name).toBe('Work')
+})
+
+it('ordinary CAS compares even malformed nonempty text by version', async () => {
+  await put('Work.db', '{')
+  const conflict = await invoke(IPC.dbWriteCas, 'Work.db', table('Work'), 'old')
+  expect(conflict).toEqual({ ok: false, version: expect.stringMatching(/.+/) })
+  expect(await fs.readFile(path.join(local, 'Work.db'), 'utf8')).toBe('{')
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', table('Work'), conflict.version)).toMatchObject({ ok: true })
+})
+
+it.each([undefined, 'T2'])('plain write with tableId=%s rejects a failed read without writing or notifying', async tableId => {
+  await put('Work.db', table('Work', 'T1'))
+  const file = path.join(local, 'Work.db')
+  const bytes = await fs.readFile(file)
+  failRead('EACCES')
+  await expect(invoke(IPC.dbWrite, 'Work.db', table('Edited', tableId))).rejects.toMatchObject({ code: 'EACCES' })
+  expect(await fs.readFile(file)).toEqual(bytes)
+  expect(env.sent).toEqual([])
+  expect(remote).toEqual([])
+})
+
+it('a read distinguishes an I/O error from ENOENT after resolving the same reference', async () => {
+  await put('Work.db', table('Work'))
+  failRead('EIO')
+  expect(await invoke(IPC.dbRead, '', 'Work.db')).toEqual({ status: 'missing', reason: 'unknown' })
+  failRead('ENOENT')
+  expect(await invoke(IPC.dbRead, '', 'Work.db')).toStrictEqual({ status: 'missing' })
+})
+
+it('bound CAS refuses an unreadable table even with matching id and version', async () => {
+  await put('Work.db', table('Work', 'T1'))
+  const before = await read('Work.db')
+  failRead('EBUSY')
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', withRow(before.data, 'local'), before.version, { table: 'T1' }))
+    .toEqual({ ok: false, version: '', table: 'unreadable' })
+  expect((await disk('Work.db'))?.rows).toEqual([])
+  expect(remote).toEqual([])
+  expect(env.sent).toEqual([])
 })
 
 it('a bound CAS sent right after a rename waits for it and finds no file at the old path: missing, nothing recreated', async () => {

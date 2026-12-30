@@ -18,13 +18,13 @@ import {
   ChevronRight, Search, Code2, Eye, Star, StarOff, Paperclip, FileDown, FileImage,
   Database, FileText, Share2, Cloud, CloudOff, Pin, PenTool, Upload, LayoutDashboard,
   RefreshCw, FolderInput, Scissors, ClipboardPaste, CopyPlus, FileInput, ListChecks, Undo2, Redo2, ChevronsDown, Frame, ListIndentDecrease, ListIndentIncrease, Copy, Monitor, FolderSync, FolderMinus,
-  ArrowLeft, Globe2, Link2, LogOut, Users,
+  ArrowLeft, Globe2, Link2, LogOut, Notebook, Users,
 } from 'lucide-react'
 import { useApp } from './stores/appStore'
 import { useVisualTheme as useTheme } from './stores/themeStore'
 import { requestLink } from '@amadeus/lib/linkRequest'
 import { flushNoteForReplace, isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
-import { retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
+import { closingSavesFor, retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
 import { treeRefBlocks } from '@amadeus/unified/treeRefDrop'
 import { appendPageRow } from '@amadeus/unified/turnPageLinks'
 import { ReadingModeButton, type ReadingModeControl } from '@amadeus/unified/ReadingSurface'
@@ -40,6 +40,8 @@ import { PAGE_TOGGLE_ICON, PageStyleMenuItems, pageStyleAttrs, pageStyleEntries,
 import { editorModeOf, useUiOverlay } from './amadeusOverlayStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { amadeus } from '@amadeus/api'
+import { CloudFileOpenProgress, downloadPercent, type FileOpenProgress } from '@amadeus/components/CloudFileOpenProgress'
+import { currentPlatform } from './services/platform'
 import { OnlineVaultNotice } from './components/OnlineVaultNotice'
 import { LocalVaultButton } from './amadeusVaultMenu'
 import { UnifiedPage, type UnifiedHistory } from '@amadeus/unified/UnifiedPage'
@@ -47,6 +49,7 @@ import { SEG_SLOT } from '@amadeus/unified/CanvasModeSeg'
 import { NoteFloatingToc } from '@amadeus/unified/NoteFloatingToc'
 import { NoteCover, CoverPicker, IconPicker, randomEmoji, useActiveCover, UNTITLED_RE } from '@amadeus/chrome/pageChrome'
 import { readVerdict, routeNote, type RouteDecision } from '@amadeus/unified/router'
+import { beginNoteSwitchTiming, markNoteSwitchTiming, type NoteSwitchTiming } from '@amadeus/unified/noteSwitchTiming'
 import { upgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { cursorFromSource, setModeCursor, sourceOffsetFor, takeModeCursor } from '@amadeus/lib/modeCursor'
 import { importToPage, importToFolder, pasteImagesToPage, filesFromHostPaths, folderUploadKey, useFolderUploads } from './amadeusImport'
@@ -56,14 +59,17 @@ import { ensureAmadeusReady } from './amadeusPlugins'
 import { AmadeusPropertiesPanel } from './amadeusProperties'
 import { useAmadeusPrefs } from './amadeusPrefs'
 import type { TrashEntry } from '@amadeus-shared/ipc'
+import { TRASH_DAY_CHOICES, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
+import { SelectField } from './components/SelectField'
 import type { AmadeusSyncStatus } from './types'
-import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, openSearch } from './amadeusNav'
+import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, createNotebook, openSearch, trackWebNoteRead } from './amadeusNav'
 import { openTutorial } from './amadeusTutorial'
 import { canUploadToNote } from './amadeusNoteBar'
 import { printClone } from '@amadeus/lib/printClone'
 import { openManual } from './amadeusManual'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isNotebookPath, notebookName, notebookOfPage } from '@amadeus-shared/notebook'
 import { REF_MIME, PATHS_MIME, setChatRefDrag } from './components/chatDragRef'
 import { newTabOf, useItemSelect, useSelectionFollowsActive } from './views/itemSelect'
 import { AmadeusSearchView, AmadeusTagsView, useSearchSeed } from './amadeusPanels'
@@ -82,6 +88,7 @@ import { recordNav, getView, useWorkspace, useSpaceStore, activeMainPanel, Skele
 import { useNoteOutline } from '@amadeus/lib/activeNote'
 import { isCoarsePointer } from './touch'
 import type { ViewProps } from '@lcl/engine'
+import { ShareTables } from '@amadeus/blocks/database/EmbeddedDatabase'
 import { PageView, focusBody } from '@amadeus/components/PageView'
 // 移动端块面板的清单与落点(与桌面 slash 菜单同一份真源,见 MarkdownBlock)。
 import { useAllSlashItems, getFocusedBlockApply, type SlashItem } from '@amadeus/blocks/markdown/MarkdownBlock'
@@ -89,8 +96,10 @@ import { withSuggestedGroup } from '@amadeus/blocks/markdown/slashSuggested'
 import { hrefKind } from '@amadeus/blocks/markdown/linkHref'
 import { CloudVaultPanel, OnlineVaultSwitcher, useOnlineVaultLibraries } from './components/CloudVaultPanel'
 import { PresenceDots } from './components/PresenceDots'
+import { NotesLinkCard, NotesLinkRow } from './components/NotesLink'
 import { ShareCard } from './components/ShareCard'
 import { ShareStatus } from './components/ShareStatus'
+import { useCanShare } from './stores/shareTarget'
 import { tipProps, tipT, fsTipLines, type TipLines } from './hoverTip'
 import { useEntrySync, ensureEntrySyncSubscribed, isSyncedEntry, cloudPathFor, localPathFor } from './stores/entrySyncStore'
 import { receivedShareOnlineTarget } from './amadeus/openReceivedShare'
@@ -138,6 +147,7 @@ registerMessages({
   'treeMenu.refresh': { zh: '刷新', en: 'Refresh' },
   'amxv.upload.retry': { zh: '重试', en: 'Retry' },
   'amxv.upload.remove': { zh: '移除', en: 'Remove' },
+  'amxv.notebookPages': { zh: '{n} 页', en: '{n} pages' },
   'amxv.newBaseFailed': { zh: '新建多维表失败：{e}', en: 'Could not create the database: {e}' },
   'amxv.copyFailed': { zh: '复制失败：{e}', en: 'Copy failed: {e}' },
   'amxv.fileCreatorFailed': { zh: '「{label}」失败：{e}', en: '“{label}” failed: {e}' },
@@ -149,6 +159,14 @@ registerMessages({
   'amxv.trash.origin': { zh: '原位置：{path}', en: 'Original location: {path}' },
   'amxv.trash.restore': { zh: '恢复', en: 'Restore' },
   'amxv.trash.confirmDelete': { zh: '彻底删除「{name}」？不可恢复。', en: 'Permanently delete “{name}”? This cannot be undone.' },
+  'amxv.trash.autoClean': { zh: '自动清理', en: 'Automatic cleanup' },
+  'amxv.trash.autoHint': { zh: '到期后彻底删除，不能恢复。这台设备上的所有本机智库都按这个设置。', en: 'Expired items are deleted permanently. This applies to every local vault on this device.' },
+  'amxv.trash.afterDays': { zh: '删除 {n} 天后', en: '{n} days after deletion' },
+  'amxv.trash.never': { zh: '从不', en: 'Never' },
+  'amxv.trash.daysLeft': { zh: '还剩 {n} 天', en: '{n} days left' },
+  'amxv.trash.dayLeft': { zh: '还剩 1 天', en: '1 day left' },
+  'amxv.trash.expiring': { zh: '即将清理', en: 'Clearing soon' },
+  'amxv.trash.saveFailed': { zh: '没能保存自动清理的设置', en: 'Could not save the cleanup setting' },
   'amxv.trash.emptyHint': { zh: '回收站是空的。', en: 'The trash is empty.' },
 
   'amxv.missing.title': { zh: '当前库里没有这篇笔记', en: 'This note is not in the current vault' },
@@ -432,6 +450,7 @@ const dbBaseName = (p: string): string => (p.split(/[\\/]/).pop() || p).replace(
 function TrashSection() {
   const { t } = useI18n()
   const [items, setItems] = useState<TrashEntry[] | null>(null)
+  const [policy, setPolicy] = useState<TrashPolicy | null>(null)
   const [open, setOpen] = useState(false)
   const has = !!amadeus.listTrash
   const refresh = (): void => {
@@ -445,6 +464,20 @@ function TrashSection() {
     return amadeus.onStructureChange(() => refresh()) // 删除入站/恢复出站 → 计数保鲜
   }, [has])
   if (!has) return null
+  // 设置读不出、或这个库不自动清(在线库、云镜像):不画这一项
+  const refreshPolicy = (): void => {
+    if (!amadeus.getTrashPolicy) return setPolicy(null)
+    void amadeus.getTrashPolicy().then(setPolicy, () => setPolicy(null))
+  }
+  const changeDays = (days: number): void => {
+    void amadeus.setTrashDays?.(days).then(setPolicy, () => useApp.getState().toast(t('amxv.trash.saveFailed'), true))
+  }
+  const left = (it: TrashEntry): string | null => {
+    const at = policy && trashExpiry(it.deletedAt, policy)
+    if (!at) return null
+    const days = Math.ceil((at - Date.now()) / 864e5)
+    return days > 1 ? t('amxv.trash.daysLeft', { n: days }) : days === 1 ? t('amxv.trash.dayLeft') : t('amxv.trash.expiring')
+  }
   const n = items?.length ?? 0
   const dirOfOrig = (o: string): string => {
     const i = o.replace(/\\/g, '/').lastIndexOf('/')
@@ -452,7 +485,7 @@ function TrashSection() {
   }
   return (
     <>
-      <button className="t2s-special amx-trash-entry" onClick={() => { refresh(); setOpen(true) }} title={t('amxv.trash.entryTip')}>
+      <button className="t2s-special amx-trash-entry" onClick={() => { refresh(); refreshPolicy(); setOpen(true) }} title={t('amxv.trash.entryTip')}>
         <span className="t2s-special-ic"><Trash2 /></span>
         <span className="t2s-special-title">{t('amxv.trash.title')}{n > 0 ? ` (${n})` : ''}</span>
       </button>
@@ -472,6 +505,14 @@ function TrashSection() {
                 </button>
               )}
             </div>
+            {policy && (
+              <div className="amx-trash-auto">
+                <span className="amx-trash-auto-copy">{t('amxv.trash.autoClean')}<small>{t('amxv.trash.autoHint')}</small></span>
+                <SelectField size="sm" field="trash-days" ariaLabel={t('amxv.trash.autoClean')} value={String(policy.days)}
+                  options={TRASH_DAY_CHOICES.map((d) => ({ value: String(d), label: d ? t('amxv.trash.afterDays', { n: d }) : t('amxv.trash.never') }))}
+                  onChange={(v) => changeDays(Number(v))} />
+              </div>
+            )}
             <div className="amx-trash-list">
               {(items ?? []).map((it) => (
                 <div key={it.name} className="amx-trash-row">
@@ -480,6 +521,7 @@ function TrashSection() {
                     {it.original.split('/').pop() ?? it.name}
                     <span className="amx-trash-orig">{dirOfOrig(it.original)}</span>
                   </span>
+                  {left(it) && <span className="amx-trash-left">{left(it)}</span>}
                   <button
                     className="amx-trash-act"
                     onClick={() => {
@@ -598,7 +640,7 @@ function SharedByMeSection() {
   useEffect(() => {
     if (!collab?.listAllShares) return
     const load = (): void => {
-      void collab.listAllShares().then((r) => { setShares(r.pageShares.filter((s) => !s.expired).sort(byExpiry)); setPubs(r.publishes) }).catch(() => {})
+      void collab.listAllShares().then((r) => { setShares(r.pageShares.filter((s) => !s.expired).sort(byExpiry)); setPubs(r.publishes.filter((p, i, all) => all.findIndex((x) => x.vaultId === p.vaultId && x.path === p.path) === i)) }).catch(() => {})
     }
     load()
     window.addEventListener('amadeus:shares-changed', load)
@@ -620,7 +662,7 @@ function SharedByMeSection() {
   const row = (key: string, icon: ReactNode, path: string, vaultId: string, meta: string, warn = false): ReactNode => (
     <button key={key} className="t2s-special" onClick={(ev) => open(vaultId, path, ev)}>
       <span className="t2s-special-ic">{icon}</span>
-      <span className="t2s-special-title">{baseName(path)}</span>
+      <span className="t2s-special-title">{isDbPath(path) ? dbBaseName(path) : baseName(path)}</span>
       <span className={`amx-share-meta${warn ? ' is-warn' : ''}`}>{meta}</span>
     </button>
   )
@@ -954,6 +996,7 @@ export function AmadeusPagesView() {
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultKind = usePageStore(vaultKindOf)
   const onlineVault = usePageStore((s) => s.onlineVault)
+  const canShare = useCanShare()
   const vaultLoading = usePageStore((s) => s.vaultLoading)
   const vaultRestoreError = usePageStore((s) => s.vaultRestoreError) // 设置文件读不了:空态提示换成那句话(仓库级,哪个面板都一样)
   // 智库同步第 2 步完整模式:右键入口改去设置 › 同步、旧的「云同步」分区不画(契约 §3.10);v2 状态变了菜单文案跟着变
@@ -1006,7 +1049,12 @@ export function AmadeusPagesView() {
     return out
   }, [recentViews, prefsRecents, pages, files])
   // 画板在 files 里,不在 pages 里:两个库管理器都把它挡在页面之外(当页面解析会被改写)。pages 一并看只为不依赖这条分法。
-  const boards = useMemo(() => [...new Set([...files, ...pages])].filter(isDrawingPath).sort((a, b) => baseName(a).localeCompare(baseName(b))), [pages, files])
+  // 笔记本和白板列在一起;它的页不单列(目录文件没了的那些页照常列,不然就再也找不到了)。
+  const boards = useMemo(() => [...new Set([...files, ...pages])].filter((p) => {
+    if (isNotebookPath(p)) return true
+    const home = isDrawingPath(p) && notebookOfPage(p)
+    return isDrawingPath(p) && !(home && pages.includes(home.notebook))
+  }).sort((a, b) => baseName(a).localeCompare(baseName(b))), [pages, files])
   // 没选过档位时:有最近打开的就从「最近」起,否则直接给树(新装的手机上「最近」是空的)
   const phoneTab: NotesPhoneTab = savedTab ?? (recentList.length ? 'recent' : 'tree')
   // 没开库时这几档都无从谈起:只剩「打开智库」的提示与末尾两行(胶囊也不画)
@@ -1137,6 +1185,7 @@ export function AmadeusPagesView() {
     </div>
   )
   const [menu, setMenu] = useState<Ctx | null>(null)
+  const [shareFile, setShareFile] = useState<{ path: string; x: number; y: number } | null>(null)
   const [move, setMove] = useState<ReturnType<typeof useNoteClipboard.getState>['clip']>(null)
   // 本地侧 <Vault名> 分区:树就在里面 → **唯一默认展开**的分区(用户点名);手动折叠仍会被记住。
   const [vaultOpen, toggleVault] = useSectionOpen('vault', true)
@@ -1190,6 +1239,12 @@ export function AmadeusPagesView() {
 
   const q = query.trim().toLowerCase()
   // 嵌套树:文件夹在前、字母序,空文件夹可见;笔记之外的所有文件(附件/.db/…)也进树,Obsidian 语义。
+  /** 每本笔记本几页(按页文件夹里的文件数,不逐本去读目录)。 */
+  const bookPages = useMemo(() => {
+    const out = new Map<string, number>()
+    for (const f of files) { const home = notebookOfPage(f); if (home) out.set(home.notebook, (out.get(home.notebook) ?? 0) + 1) }
+    return out
+  }, [files])
   // mergeFdNotes:X.fd 文件夹隐藏、孩子挂上 X.md 节点(Notion「笔记即文件夹」);孤儿 .fd 保持普通文件夹。
   const tree = useMemo(() => mergeFdNotes(buildTree([...pages, ...files], folders)), [pages, files, folders])
   const matches = useMemo(
@@ -1469,6 +1524,12 @@ export function AmadeusPagesView() {
       if (rel && parent) setExpanded((prev) => new Set([...prev, ...prefixesOf(parent)]))
     })
   }
+  const newNotebook = (parent: string): void => {
+    setMenu(null)
+    void createNotebook(parent).then((rel) => {
+      if (rel && parent) setExpanded((prev) => new Set([...prev, ...prefixesOf(parent)]))
+    })
+  }
   /** 新建仪表盘(.dashboard.md):同上,创建流程在 amadeusNav.createDashboard。 */
   const newDashboard = (parent: string): void => {
     setMenu(null)
@@ -1545,6 +1606,7 @@ export function AmadeusPagesView() {
     { id: 'new-folder', label: t(folder ? 'amxv.menu.newSubfolder' : 'amadeus.new.folder'), icon: <FolderPlus size={13} />, run: () => { void newFolder(folder) } },
     { id: 'new-database', label: t('amadeus.new.database'), icon: <Database size={13} />, run: () => { void newBase(folder) } },
     { id: 'new-drawing', label: t('amadeus.new.drawing'), icon: <PenTool size={13} />, run: () => newDrawing(folder) },
+    { id: 'new-notebook', label: t('amadeus.new.notebook'), icon: <Notebook size={13} />, run: () => newNotebook(folder) },
     { id: 'new-dashboard', label: t('amadeus.new.dashboard'), icon: <LayoutDashboard size={13} />, run: () => newDashboard(folder) },
     ...pluginFileCreators.map((o): SheetMenuItem => ({
       id: `creator:${o.item.id}`, label: o.item.label,
@@ -1612,8 +1674,8 @@ export function AmadeusPagesView() {
     })
     if (!onlineVault && window.amadeusCollab) actions.push({
       id: 'publish', label: t('amxv.menu.publishFolder'), icon: <Share2 size={13} />, run: () => {
-        // 完整模式下本机库的旧注册前缀不可信:v2 的发布接上之前不发,说清楚
-        if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.v2Later')); return }
+        // 云端那个文件夹里可能有这台电脑没有同步的文件,整个发布会一起公开;旧注册前缀在完整模式下也不可信
+        if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.folder')); return }
         const cloudPath = cloudPathFor(entryVaults, vaultRoot, vaultKind, f)
         if (!cloudPath) { openCloudSyncDialog(f, 'folder'); return }
         void window.amadeusCollab!.createPublish('subtree', cloudPath)
@@ -1688,9 +1750,11 @@ export function AmadeusPagesView() {
     const many = !!paths && paths.length > 1
     const refs = (many ? paths : [path]).map(noteRef)
     const k = fileKind(path)
+    const at = { x: e.clientX, y: e.clientY }
     const here: SheetMenuItem[] = many ? [] : [
-      ...(k === 'page' ? [{ id: 'new-child', label: t('amadeus.new.childNote'), icon: <SquarePen size={13} />, run: () => newChild(path) }] : []),
+      ...(k === 'page' && !isNotebookPath(path) ? [{ id: 'new-child', label: t('amadeus.new.childNote'), icon: <SquarePen size={13} />, run: () => newChild(path) }] : []),
       ...(k === 'page' || k === 'db' ? [{ id: 'rename', label: t('amxv.menu.rename'), icon: <Pencil size={13} />, run: () => startRename(path) }] : []),
+      ...(k === 'db' && canShare ? [{ id: 'share', label: t('amxv.shareOrPublish'), icon: <Share2 size={13} />, run: () => setShareFile({ path, x: at.x, y: at.y }) }] : []),
     ]
     const objectMenu = buildObjectMenu({
       refs,
@@ -1708,14 +1772,15 @@ export function AmadeusPagesView() {
     const organize = take('note.duplicate', 'note.star', 'new-child')
     if (canTransfer(vaultRoot)) organize.unshift(moveItem(refs.map(r => r.id)))
     const reveal = take('note.reveal')
-    const primary = [...common, ...modes, ...edits, ...organize, ...links, ...reveal]
+    const share = take('share')
+    const primary = [...share, ...common, ...modes, ...edits, ...organize, ...links, ...reveal]
     const more = rows.filter(it => !primary.includes(it) && !it.danger)
     const group = (id: string, label: string, icon: ReactNode, items: SheetMenuItem[]): SheetMenuItem[] =>
       items.length < 2 ? items : [{ id, label, icon, children: [{ items }] }]
     objectMenu.sections = [
       { items: [...common, ...group('open-with', t('objects.file.openGroup'), <FolderOpen size={13} />, modes)] },
       { items: [...edits, ...group('organize', t('treeMenu.organize'), <FolderInput size={13} />, organize)] },
-      { items: [...reveal, ...group('links', t('objects.file.copyGroup'), <Copy size={13} />, links),
+      { items: [...share, ...reveal, ...group('links', t('objects.file.copyGroup'), <Copy size={13} />, links),
         ...group('more', t('treeMenu.more'), <MoreHorizontal size={13} />, more)] },
       { items: rows.filter(it => it.danger) },
     ]
@@ -1731,7 +1796,8 @@ export function AmadeusPagesView() {
     const ft = !isDraw && !isDash ? findFileType(pluginFileTypes, path) : undefined
     const isNote = !isDraw && !isDash && !ft && isNotePath(path)
     const isPage = isNote || isDash
-    const LeadIcon = isDbPath(path) ? Database : isDraw ? PenTool : isDash ? LayoutDashboard : isNote ? FileText : isImagePath(path) ? FileImage : Paperclip
+    const isBook = isNote && isNotebookPath(path)
+    const LeadIcon = isDbPath(path) ? Database : isDraw ? PenTool : isDash ? LayoutDashboard : isBook ? Notebook : isNote ? FileText : isImagePath(path) ? FileImage : Paperclip
     const starred = starredPaths.includes(path)
     const actions: SwipeAction[] = [
       ...(isPage ? [
@@ -1764,8 +1830,10 @@ export function AmadeusPagesView() {
             />
           ) : (
             <span className="t2s-srow-text">
-              <span className="t2s-srow-title">{ft ? fileTypeBaseName(path, ft.extensions) : isDraw ? baseName(path).replace(/\.excalidraw$/i, '') : isNote ? baseName(path) : isDbPath(path) ? dbBaseName(path) : path.split(/[\\/]/).pop()}</span>
-              {parentOf(path) && <span className="t2s-srow-sub">{parentOf(path)}</span>}
+              <span className="t2s-srow-title">{ft ? fileTypeBaseName(path, ft.extensions) : isDraw ? baseName(path).replace(/\.excalidraw$/i, '') : isBook ? notebookName(path) : isNote ? baseName(path) : isDbPath(path) ? dbBaseName(path) : path.split(/[\\/]/).pop()}</span>
+              {isBook
+                ? <span className="t2s-srow-sub">{[t('amxv.notebookPages', { n: String(bookPages.get(path) ?? 0) }), parentOf(path)].filter(Boolean).join(' · ')}</span>
+                : parentOf(path) && <span className="t2s-srow-sub">{parentOf(path)}</span>}
             </span>
           )}
         </SidebarRow>
@@ -1781,8 +1849,9 @@ export function AmadeusPagesView() {
     // 插件文件类型(如 .mindmap.md):磁盘是 .md 但归插件管,先于「笔记」判定,免进 openNote 被 compiler 改写=毁档。
     const ft = !isDraw && !isDash ? findFileType(pluginFileTypes, path) : undefined
     const isNote = !isDraw && !isDash && !ft && isNotePath(path)
+    const isBook = isNote && isNotebookPath(path)
     // 无 emoji 时的类型兜底图标(md 笔记也有 —— 用户要求)。尺寸由 CSS .t2s-lead-icon 定,勿传 size。
-    const LeadIcon = isDbPath(path) ? Database : isDraw ? PenTool : isDash ? LayoutDashboard : isNote ? FileText : isImagePath(path) ? FileImage : Paperclip
+    const LeadIcon = isDbPath(path) ? Database : isDraw ? PenTool : isDash ? LayoutDashboard : isBook ? Notebook : isNote ? FileText : isImagePath(path) ? FileImage : Paperclip
     return (
     <SidebarRow
       key={path}
@@ -1866,14 +1935,15 @@ export function AmadeusPagesView() {
         />
       ) : (
         <span className="t2s-srow-title">
-          {ft ? fileTypeBaseName(path, ft.extensions) : isNote || isDraw ? baseName(path) : isDbPath(path) ? dbBaseName(path) : path.split(/[\\/]/).pop()}
+          {ft ? fileTypeBaseName(path, ft.extensions) : isBook ? notebookName(path) : isNote || isDraw ? baseName(path) : isDbPath(path) ? dbBaseName(path) : path.split(/[\\/]/).pop()}
         </span>
       )}
       {/* 行尾顺序:… 在左、+ 在右(同文件夹头);+ 仅笔记有(附件/.db 没有 .fd)。 */}
       <span className="t2s-srow-menu" onClick={(e) => openFileMenu(e, path)}>
         <MoreHorizontal size={14} />
       </span>
-      {isNote && (
+      {isBook && <span className="t2s-count" title={t('amxv.notebookPages', { n: String(bookPages.get(path) ?? 0) })}>{bookPages.get(path) ?? 0}</span>}
+      {isNote && !isBook && (
         <span className="t2s-srow-menu" title={t('amadeus.new.childNote')} onClick={(e) => { e.stopPropagation(); newChild(path) }}>
           <Plus size={14} />
         </span>
@@ -2039,6 +2109,7 @@ export function AmadeusPagesView() {
           <span className="t2s-special-title">{t('amxpanel.searchHead')}</span>
         </button>
       )}
+      <NotesLinkRow />
       <TrashSection />
       {onlineCollab ? <OnlineVaultSwitcher collab={onlineCollab} vaultRoot={vaultRoot} libraries={onlineLibraries} fallbackName={foreignLabel}
         mobile={window.tangu?.mobile === true} open={onlineVaultOpen} onOpenChange={setOnlineVaultOpen} />
@@ -2172,6 +2243,7 @@ export function AmadeusPagesView() {
       {menu && webTreeMenu && <MenuSurface x={menu.x} y={menu.y} menu={treeMenu(menu)}
         returnFocus={Date.now() - lastContextTarget.at < 1000 ? lastContextTarget.el : document.activeElement}
         onClose={() => setMenu(null)} />}
+      {shareFile && <ShareCard path={shareFile.path} anchor={shareFile} onClose={() => setShareFile(null)} />}
 
       {cloudPanel && <CloudVaultPanel onClose={() => setCloudPanel(false)} />}
     </div>
@@ -2698,6 +2770,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // 云同步按钮(图钉右侧,仅桌面本地侧):点亮=本笔记已是显式同步条目;点击开启走关联勾选弹窗,再点关闭。
   const vaultKind = usePageStore(vaultKindOf)
   const onlineVault = usePageStore((s) => s.onlineVault)
+  const canShare = useCanShare()
   useEntrySync((s) => s.vaults) // 订阅注册表变更驱动重渲(isSyncedEntry 读 getState)
   useEffect(() => { ensureEntrySyncSubscribed() }, [])
   const canEntrySync = !!window.amadeusSync?.entrySyncEnable && vaultKind === 'local'
@@ -2766,8 +2839,10 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // UnifiedPage(统一实例),v3 标记文件 → 下面的 PageView 老路。分类必须**先于** effect ①:
   // 外来 md 一旦进了 pageStore,首次防抖保存就会把它改写成 v3(注 amadeus_page+标记)= 毁档类。
   // route 以 forPath 配对防陈旧:快速切换笔记时,旧文件的分类绝不套在新路径上。
-  const [route, setRoute] = useState<{ forPath: string; decision: RouteDecision; root: string | null; unreadable?: boolean } | null>(null)
+  const [route, setRoute] = useState<{ forPath: string; decision: RouteDecision; root: string | null; unreadable?: boolean; switchTiming?: NoteSwitchTiming } | null>(null)
   const [retryTick, setRetryTick] = useState(0)
+  const cloudPreview = vaultKind === 'online' && currentPlatform() !== 'desktop'
+  const [openProgress, setOpenProgress] = useState<FileOpenProgress>(null)
   /** 已按真实内容(读到了字节)定过案的路径 + 定案时的库根。库根**回填**(null→同一根)靠它挡住二次读,
    *  免得重挂编辑器;库根**换了**(Local↔Cloud、换 vault)则必须重验 —— 同一相对路径在另一棵树里多半
    *  不存在(`X.md` vs `<云名>/X.md`),继续挂着旧库的编辑器 = 它的下一次写盘落进新库。 */
@@ -2813,11 +2888,37 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     // 库根换了(Local↔Cloud / 换 vault):先退休旧根上这篇的实例 —— 同一相对路径两侧都有时判定仍是 unified,
     // 不退休的话旧实例继续活着,它下一次写盘就把旧库正文落进新库的同名文件(Codex 终审 P0)。
     if (done && done.path === notePath) retireUnifiedPath(notePath)
+    const switchTiming = leaf.preview ? undefined : beginNoteSwitchTiming(notePath)
+    const request = new AbortController()
+    setOpenProgress(null)
+    const webNote = cloudPreview && currentPlatform() === 'web' && !leaf.preview
+    const finishRead = webNote ? trackWebNoteRead(leaf.id, notePath) : undefined
+    if (webNote) {
+      // If the user returns before the next read finishes, reopen the saved text.
+      // The previous route still holds the version from before the last edit.
+      routedFor.current = null
+      setRoute(null)
+    } else if (cloudPreview) setRoute((previous) => previous?.unreadable ? null : previous)
     let alive = true
     void (async () => {
+      const saving = webNote && closingSavesFor(vaultRoot, notePath)
+      if (saving) {
+        setOpenProgress('saving')
+        await saving
+        if (!alive) return
+      }
       // 读出错(网络 / 限流 / 超时)与「读回 null = 没有这个文件」分开记:出错一律不判 missing(见 readVerdict)。
       let failed = false
-      const read = (): Promise<string | null> => amadeus.readTextFile(notePath).then(
+      const read = (): Promise<string | null> => amadeus.readTextFile(notePath, cloudPreview ? {
+        signal: request.signal,
+        rememberOpened: webNote ? () => {
+          const ws = useWorkspace.getState()
+          const active = ws.api ? activeMainPanel(ws.api) : ws.getActiveLeaf()
+          const current = ws.leafById(leaf.id)
+          return alive && active?.id === leaf.id && current?.type === 'amadeus-editor' && current.params.notePath === notePath
+        } : undefined,
+        onProgress: (received, total) => { if (alive) setOpenProgress(downloadPercent(received, total)) },
+      } : undefined).then(
         (r) => { failed = false; return r },
         () => { failed = true; return null },
       )
@@ -2837,7 +2938,9 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         raw = await read()
       }
       if (!alive) return
+      markNoteSwitchTiming(switchTiming, 'routeRead')
       const decision = routeNote(notePath, raw, upgradeV4Enabled(), new Date().toISOString())
+      if (cloudPreview && decision.editor === 'block') setOpenProgress('preparing')
       if (readVerdict({ raw, failed }, myPs().pages.includes(notePath)) === 'unreadable') {
         // 读出错,或名册里有却读不到 = 瞬时读失败(IPC 未就位 / 网络 / 限流 / 权限),不是「不存在」:不退休任何实例
         // (别的标签可能正编辑着这篇)、不占位成 missing,给一个重试按钮(网络恢复时也自动重试一次)。
@@ -2854,11 +2957,11 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
       } else {
         routedFor.current = { path: notePath, root: myPs().vaultRoot }
       }
-      setRoute({ forPath: notePath, decision, root: myPs().vaultRoot })
-    })()
-    return () => { alive = false }
+      setRoute({ forPath: notePath, decision, root: myPs().vaultRoot, switchTiming })
+    })().finally(finishRead)
+    return () => { alive = false; request.abort(); finishRead?.() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notePath, vaultRoot, noteKnown, retryTick, ownership])
+  }, [notePath, vaultRoot, noteKnown, retryTick, ownership, cloudPreview])
   const routed = ownership === 'note' && route && route.forPath === notePath ? route.decision : null
   const unifiedRoute = routed?.editor === 'unified' ? routed : null
   const subpath = leaf.params.wikiSubpath
@@ -2903,7 +3006,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         return
       }
       const decision = routeNote(notePath, r.raw, upgradeV4Enabled(), new Date().toISOString())
-      if (decision.editor === 'unified') setRoute((cur) => (cur && cur.forPath === notePath ? { ...cur, decision } : cur))
+      if (decision.editor === 'unified') setRoute((cur) => (cur && cur.forPath === notePath ? { ...cur, decision, switchTiming: undefined } : cur))
       setLockApplied({ path: notePath, on: lockWanted })
     })()
     return () => { alive = false }
@@ -3166,7 +3269,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               经 uiOverlay 交出来 —— 与旁边那颗可视/源码的路子一致。标记在 CanvasModeSeg(harness 共用)。 */}
           <span className={SEG_SLOT} />
           {readingMode && <ReadingModeButton control={readingMode} />}
-          {!onlineVault && window.amadeusCollab && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
+          {canShare && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
           {/* 置顶图钉:写 amadeusPrefs(每 vault localStorage),侧边栏「置顶」分区同步点亮。 */}
           <button
             className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}
@@ -3201,7 +3304,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
             </button>
           )}
           {!onlineVault && window.amadeusCollab && <PresenceDots />}
-          {!onlineVault && window.amadeusCollab && (
+          {canShare && (
             <button
               className="amx-mode-btn"
               title={t('amxv.shareOrPublish')}
@@ -3268,7 +3371,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         </OverlayAt>
       )}
       {historyFor && <PageHistoryHost path={historyFor} locked={historyFor === notePath && lockOn} onClose={() => setHistoryFor(null)} />}
-      {!onlineVault && shareCard && barPath && (
+      {canShare && shareCard && barPath && (
         <ShareCard path={barPath} anchor={shareCard} onClose={() => { setShareCard(null); setShareVer((v) => v + 1) }} />
       )}
       {isCoarsePointer() && readingMode?.on && <div className="amx-toolbar amx-vhead amx-reading-mobile-head">
@@ -3300,6 +3403,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           path={notePath}
           initial={unifiedRoute.initial}
           diskRaw={unifiedRoute.diskRaw}
+          switchTiming={route?.switchTiming}
           onCanvasMode={setCanvasSeg}
           historyRef={unifiedHistRef}
           filesRef={unifiedFilesRef}
@@ -3330,7 +3434,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           </div>
         </div>
       ) : loadingNote ? (
-        <Skeleton variant="document" />
+        cloudPreview ? <div className="amx-welcome"><CloudFileOpenProgress progress={openProgress} /></div> : <Skeleton variant="document" />
       ) : !activePage ? (
         notePath && loadError ? (
           <div className="amx-welcome">
@@ -3361,6 +3465,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               <button className="amx-welcome-btn" onClick={() => void myPs().openVault()}><FolderOpen size={16} /> {t('amxv.welcome.openVaultFolder')}</button>
             )}
           </div>
+          <NotesLinkCard />
           <ul className="amx-welcome-tips">
             <li><span className="amx-kbd">[[</span> {t('amxv.welcome.tip1')}</li>
             <li><Paperclip size={14} /> {t('amxv.welcome.tip2')}</li>
@@ -3374,7 +3479,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         <>
           <NoteCover />
           <div className="amx-doc"><NoteTitle /><AmadeusPropertiesPanel /></div>
-          <PageView bare />
+          <ShareTables.Provider value><PageView bare /></ShareTables.Provider>
         </>
       )}
     </EditorScope>
@@ -3403,7 +3508,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           ...(unifiedRoute && canPageHistory() ? [{ id: 'history', icon: <HistoryIcon size={16} />, label: t('pghist.menu'), run: () => setHistoryFor(barPath!) }] : []),
           ...pageStyleSheetActions(pageEntries),
           { id: 'pin', icon: <Pin size={16} />, label: pinned ? t('amxv.unpin') : t('amxv.pin'), on: pinned, run: () => useAmadeusPrefs.getState().togglePin(barPath!) },
-          ...(!onlineVault && window.amadeusCollab ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
+          ...(canShare ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
           // 宿主做不了的两件不出键(G2-13:移动本地库上都是 no-op 死键),判据单源 amadeus/lib/hostCaps。
           ...(unifiedRoute ? [{ id: 'copymd', icon: <Copy size={16} />, label: t('amxv.menu.copyMd'), run: () => void copyMarkdown() }] : []),
           ...(canExportPdf() ? [{ id: 'pdf', icon: <FileDown size={16} />, label: t('amxv.menu.exportPdf'), run: () => void exportPdf() }] : []),

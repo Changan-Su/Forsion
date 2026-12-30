@@ -13,7 +13,8 @@ import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { TanguDesktopConfig } from '../types'
 import { useI18n } from '../i18n'
 import { PluginLogo } from './PluginLogo'
-import { ReasonSwitch, reportEnginePluginToggle, type LifecycleReason } from './PluginReasons'
+import { SettingsSwitch } from './SettingsPrimitives'
+import { reportEnginePluginToggle } from './PluginReasons'
 import { homeTarget } from '../services/engine/targets'
 import { announcePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { dependentsOf, unmetDependencies } from '@amadeus/plugins/pluginDeps'
@@ -67,12 +68,12 @@ export const PluginsTab: React.FC<{
   const runningDependents = (p: PluginInfo): PluginInfo[] =>
     dependentsOf(p.id, nodes).map((n) => byId(n.id)!).filter((x) => x && running(x))
 
-  const toggle = async (p: PluginInfo, reason?: LifecycleReason): Promise<void> => {
+  const toggle = async (p: PluginInfo): Promise<void> => {
     const deps = p.enabled ? runningDependents(p) : []
     if (deps.length && !window.confirm(t('settings.plugins.disableDependents', { name: nm(p), list: deps.map(nm).join(sep) }))) return
     try {
       await setPluginEnabled(homeTarget(), p.id, !p.enabled)
-      reportEnginePluginToggle(p, !p.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补上引擎插件开关的漏报)
+      reportEnginePluginToggle(p, !p.enabled) // 匿名遥测 plugin_lifecycle(v3 补上引擎插件开关的漏报)
       refreshAfterChange()
     } catch { /* ignore */ }
   }
@@ -194,7 +195,7 @@ export const PluginsTab: React.FC<{
               const blocked = !p.enabled && missingFor(p).length > 0 // 关着、前置又没齐 → 开不了
               return (
                 <span title={blocked ? t('settings.plugins.needsDepsToEnable', { list: missingFor(p).map(label).join(sep) }) : undefined}>
-                  <ReasonSwitch checked={p.enabled} disabled={blocked} label={nm(p)} onChange={(_on, reason) => void toggle(p, reason)} />
+                  <SettingsSwitch checked={p.enabled} disabled={blocked} label={nm(p)} onChange={() => void toggle(p)} />
                 </span>
               )
             })()}

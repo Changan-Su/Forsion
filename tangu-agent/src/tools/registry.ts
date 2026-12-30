@@ -6,7 +6,9 @@ import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { assertAccountStorage, markAccountUsageDirty, StorageLimitError } from '../services/accountStorage.js';
-import { MULTI_ACCOUNT_STORAGE_TOOLS, MULTI_ACCOUNT_TOOL_ALLOWLIST } from './multiAccountTools.js';
+import { MULTI_ACCOUNT_STORAGE_TOOLS, multiAccountToolAllowed } from './multiAccountTools.js';
+import { inAccountSandbox } from '../accountSandbox/gate.js';
+import { writesInSandbox } from '../accountSandbox/paths.js';
 import { readOnlyCodeProvider } from './builtin/readOnlyCode.js';
 /**
  * 工具系统门面(G3 拆分后)。工具实现按域拆在 builtin/* 各 provider,经 toolRegistry 自注册;
@@ -19,7 +21,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, outsideStrictList, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -58,11 +60,18 @@ import { museSpaceToolProvider } from './builtin/museSpaceTool.js';
 import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
+import { videoProvider } from './builtin/videoTools.js';
+import { storyboardProvider } from './builtin/storyboardTool.js';
 import { imageGenProvider } from './builtin/imageTools.js';
+import { imageSearchProvider } from './builtin/imageSearch.js';
 import { agentMailProvider } from './builtin/agentMail.js';
+import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
+import { savesTable, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
+import { WIDGET_LINK_TOOLS, type DbCardParams, type TableChange, type TableDesign, TableSetupChange } from '../contracts/tableChange.js';
+import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import { readActivityProvider } from './builtin/readActivity.js';
 import { readComputerHistoryProvider } from './builtin/readComputerHistory.js';
 import { readSessionProvider } from './builtin/readSession.js';
@@ -96,9 +105,12 @@ import { loadToolsProvider } from './builtin/loadTools.js';
 import { appendActivityLine } from '../services/userActivity.js';
 import { recordExclusiveCreate, recordPostWrite, snapshotBeforeWrite } from '../services/checkpoints.js';
 import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
+import { toolWait } from './toolWait.js';
 import { withWriteLock } from './writeLock.js';
 import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
+import { makeAskModel } from '../services/toolModel.js';
+import { bindLiveInput } from '../services/liveInput.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 import { WEB_SOURCE_TOOLS } from './webSources.js';
 import { usableToolDefinition } from './toolDefinitionValidation.js';
@@ -168,22 +180,6 @@ export function getToolCapabilities(raw: string, ctx: ToolContext): ToolCapabili
   if (impl) return mergeCapabilities(name, impl);
   // custom/MCP 工具副作用不可知，默认不并发。
   return { ...SERIAL_TOOL_CAPABILITIES };
-}
-
-function withTimeoutSignal(ctx: ToolContext, timeoutMs?: number): { scopedCtx: ToolContext; cleanup: () => void } {
-  if (!timeoutMs || timeoutMs <= 0) return { scopedCtx: ctx, cleanup: () => {} };
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  const onAbort = (): void => ac.abort(ctx.signal?.reason);
-  if (ctx.signal?.aborted) onAbort();
-  else ctx.signal?.addEventListener('abort', onAbort, { once: true });
-  return {
-    scopedCtx: { ...ctx, signal: ac.signal },
-    cleanup: () => {
-      clearTimeout(timer);
-      ctx.signal?.removeEventListener('abort', onAbort);
-    },
-  };
 }
 
 // ── 内置 provider 注册。顺序 = 原 TOOLS 字面量字段顺序(get_datetime → remember/log_event/read_log
@@ -316,7 +312,10 @@ interface ToolBinding {
   source: object;
   signature: string;
   execute?: ToolDef['execute'];
+  /** 自动化授权只认与执行函数同一次解析得到的声明。 */
+  automation?: { provider: ToolProvider; capabilities?: ToolDef['capabilities'] };
   guarded: boolean;
+  directVoice?: boolean;
 }
 export interface ToolStep {
   definitions: Tool[];
@@ -336,7 +335,8 @@ const bindingSignature = (definition: Tool, tool?: ToolDef) =>
 export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, ToolBinding>): Tool[] {
   const hasSkills = !!(ctx.enabledSkillIds && ctx.enabledSkillIds.length);
   const sources = bindings && new Map<string, ToolProvider>();
-  const tools = resolveTools(currentProfile(ctx), ctx, undefined, undefined, sources);
+  const owners = bindings && new Map<string, ToolPluginOwner>();
+  const tools = resolveTools(currentProfile(ctx), ctx, undefined, owners, sources);
   // deferred 按需装载(P0-2,借 pi deferred-tools):defer 标记的工具默认不进 defs(系统提示只留
   // 目录一行),load_tools 解锁后**追加在内置 defs 末尾**——immediate 前缀字节不动,缓存只在解锁
   // 那一刻断一次。系统驱动的 run(Muse/自动化)全量可见不吃这套;无 unlockTools 回调的调用方
@@ -412,8 +412,14 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     const source = provider ?? ctx.customTools?.get(name) ?? ctx.mcpTools?.get(name);
     if (!source) continue;
     const caps = mergeCapabilities(name, tool);
+    const owner = owners?.get(name);
+    const directVoice = name === 'live_session' && owner?.registered && !owner.addon && owner.ownerPlugin === 'computer-use'
+      && tool?.mode === 'host' && isComputerUseTool(tool) && caps.directVoice === true && caps.liveInput === true
+      && caps.hostModel === true && caps.approval === 'command' && caps.sideEffect === 'system' && caps.parallel === false;
     bindings.set(name, {
+      ...(directVoice && { directVoice }),
       source, signature: bindingSignature(definition, tool), execute: tool?.execute,
+      ...(ctx.automationOrigin && provider && { automation: { provider, capabilities: tool?.capabilities } }),
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
     });
   }
@@ -559,7 +565,7 @@ export const NOT_STARTED = {
   undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
-type DispatchBlock = Exclude<NotStartedReason, 'progress'>;
+type DispatchBlock = Exclude<NotStartedReason, 'progress' | 'command_running'>;
 
 /** Re-resolve through the live visibility gates. A newly unlocked tool, another
  * registration of the same name or a changed schema cannot inherit the old call. */
@@ -582,14 +588,18 @@ class BeforeToolStart extends Error {
 }
 
 /** 执行一个工具调用。先查（按模式/profile 过滤的）内置，再查本 run 的自定义工具；未知工具返回 isError。 */
-export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
+export function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
+  // Not every call comes from a task that has already settled where the account's files are (automation, a late approval).
+  return inAccountSandbox(() => executeToolHere(call, ctx, step));
+}
+async function executeToolHere(call: ToolCall, ctx: ToolContext, step?: ToolStep): Promise<ToolResult> {
   ctx.signal?.throwIfAborted();
   // Legacy/internal callers still receive the trusted policy before executing a covered tool.
   if (ctx.execMode === 'host' && !ctx.hostSandbox) ctx = { ...ctx, hostSandbox: resolveHostSandboxPolicy() };
   const name = canonicalToolName(call.function.name);
   // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
-  if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
-  if (ctx.toolsStrict && !ctx.toolsList?.includes(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
+  if (isMultiAccount() && !multiAccountToolAllowed(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
+  if (outsideStrictList(ctx, name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
   // 硬调」那条路(defs 不是能力边界)。按归一后的名字判,旧别名 muse_watch 两种拼写都覆盖;
@@ -624,7 +634,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
 
   // 多账号模式:往账号文件夹里写东西的工具先看磁盘上限(services/accountStorage.ts);超了不执行,告诉模型怎么回事。
-  if (isMultiAccount() && MULTI_ACCOUNT_STORAGE_TOOLS.has(name)) {
+  if (isMultiAccount() && MULTI_ACCOUNT_STORAGE_TOOLS.has(name) && !writesInSandbox(name, args, ctx.cwd)) {
     const id = requireAccountId('executeTool storage');
     try {
       await assertAccountStorage(id, incomingBytes(args));
@@ -637,6 +647,10 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
 
   // A nested invocation cannot inherit another call's reporter.
   if (ctx.reportComputerUseOutcome) ctx = { ...ctx, reportComputerUseOutcome: undefined };
+  const toolModel = ctx.toolModel;
+  if (toolModel || ctx.askModel) ctx = { ...ctx, toolModel: undefined, askModel: undefined };
+  const liveRun = ctx.liveInputRun;
+  if (liveRun || ctx.liveInput || ctx.say) ctx = { ...ctx, liveInputRun: undefined, liveInput: undefined, say: undefined };
   const trackOrigin = name === 'act_ui';
   const owners = trackOrigin ? new Map<string, ToolPluginOwner>() : undefined;
   const origins = trackOrigin ? new Map<string, 'plugin' | 'core'>() : undefined;
@@ -666,18 +680,28 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     const cutoverError = amadeusCutoverToolError(canonicalCall, ctx);
     if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
-    const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
-    const cleanup = timed.cleanup;
+    const timed = toolWait(ctx, caps);
+    const ended = new AbortController();
+    const callSignal = timed.scopedCtx.signal ? AbortSignal.any([timed.scopedCtx.signal, ended.signal]) : ended.signal;
+    const live = liveRun && caps.liveInput === true ? bindLiveInput(liveRun, call.id, callSignal, ctx.userTurnSignal, typeof caps.persistPlaceholder === 'string') : undefined;
+    const withSpeech = (result: string) => {
+      const suffix = live?.suffix();
+      return suffix ? { result: result + suffix, speechLength: suffix.length } : { result };
+    };
     // 客户端原生动作按工具收窄:没声明 clientCapability 的工具拿不到 requestClientAction,声明了的只能发自己的 ns
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
+    let tableResult: { tableChange?: TableChange; tableDesign?: TableDesign | TableSetupChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let shellRunning = false;
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
+      ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, callSignal, live?.modelTurn) } : {}),
+      ...(live && { liveInput: live.liveInput, say: live.say, userTurnSignal: live.userTurnSignal }),
       ...(name === 'multi_edit' && args.note_revision != null ? {
         onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
       } : {}),
@@ -685,6 +709,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
           shellTimedOut ||= !!failure.timedOut;
+        } else if (failure.reason === 'shell_still_running') {
+          shellRunning = true;
         } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
@@ -699,7 +725,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       if (reportOpen && !boundCtx.signal?.aborted && !reportedOutcome) reportedOutcome = sanitizeComputerUseOutcome(receipt);
     };
     const scopedCtx: ToolContext = computerUseOwner ? { ...boundCtx, reportComputerUseOutcome }
-      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
+      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } }
+      : TABLE_CARD_TOOLS.has(name) || WIDGET_LINK_TOOLS.has(name) ? { ...boundCtx, noteTableResult: (d) => { tableResult = d; } } : boundCtx;
     const executionMetadata = (other?: ToolResult['metadata']): Pick<ToolResult, 'metadata' | 'resolvedToolOrigin'> => {
       const metadata = computerUseOwner && reportedOutcome && !scopedCtx.signal?.aborted && !ctx.userTurnSignal?.aborted
         ? { ...other, computerUse: reportedOutcome } : other;
@@ -711,14 +738,11 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // 写锁可重入(见 writeLock.ts),所以工具自己内部那层 withWriteLock 变成直通,不会死锁。
     // 只有写类工具进锁:读类工具没必要排队(判据与 snapshotForCheckpoint 内的门禁同一份)。
     const changesWork = !!ctx.amadeusWorkAccess && (WRITE_TOOLS.has(name) || name === 'run_bash');
-    const needsLock = changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
-    const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn) : fn());
-    // 抛出路径已在锁内撤销过时置回 null,免得外层 catch 再撤一次(第二次撤会拿「已恢复」的现状
-    // 当 pre-image 比对,把本该删掉的新建文件误判成用户改过)。
-    let undoSnapshot: (() => Promise<void>) | null = null;
-    try {
+    const needsLock = !impl.elsewhere && (changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId);
+    const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn, scopedCtx.signal) : fn());
+    const run = async () => {
       await prepareAmadeusTool(scopedCtx, canonicalCall, args);
-      const text = await inLock(async () => {
+      return inLock(async () => {
         // 排队等写锁时也可能被停;尚未开始的工具不得在稍后拿锁时复活。
         scopedCtx.signal?.throwIfAborted();
         if (step?.signal?.aborted && (binding?.guarded || ctx.userConfirmedCall)) throw new BeforeToolStart('steered');
@@ -734,8 +758,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             if (targets.has(abs)) await recordExclusiveCreate(ctx.sessionId, ctx.runId!, abs, text).catch(() => {});
           };
         }
-        const undo = restricted || revisions ? null : await snapshotForCheckpoint(name, call, ctx);
-        undoSnapshot = undo;
+        const undo = restricted || revisions || impl.elsewhere ? null : await snapshotForCheckpoint(name, call, ctx);
         try {
           scopedCtx.signal?.throwIfAborted();
           const execute = async () => {
@@ -744,12 +767,16 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             if (block) throw new BeforeToolStart(block);
             reportOpen = true;
             try { return String(await (binding?.execute ?? impl.execute)(args, scopedCtx)); }
-            finally { reportOpen = false; }
+            finally {
+              reportOpen = false;
+              if (live) ended.abort(new Error('The tool call has ended.'));
+            }
           };
           const out = changesWork ? await ctx.amadeusWork!.track(execute,
             name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
             result => !shellExitFailed && !result.startsWith('Error:'))
             : await execute();
+          if (timed.detached()) return out;
           if (undo && out.startsWith('Error')) await undo();
           else if (undo) {
             const targets = writeTargetsAbs(call, ctx);
@@ -759,35 +786,40 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
           return out;
         } catch (err) {
           // A container may still be mutating its mount. Do not rollback into it or hide this as a tool timeout.
-          if (err instanceof DockerCleanupError) { undoSnapshot = null; throw err; }
+          if (err instanceof DockerCleanupError || timed.detached()) throw err;
           if (undo) await undo(); // 撤销也留在锁内:它是写盘
-          undoSnapshot = null;
           throw err;
         }
       });
+    };
+    try {
+      const text = await timed.wait(run);
       if (!ctx.amadeusWorkAccess) logAgentEdit(name, args, ctx, text);
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
       const isError = shellTimedOut || text.startsWith('Error:');
-      if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
+      if (!isError && (name === 'amadeus_write_note' || savesTable(name))) ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
-        : !isError && webSources?.length ? { sources: webSources } : undefined;
-      return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
+        : shellRunning ? { shellRunning: true as const }
+        : !isError && webSources?.length ? { sources: webSources }
+        : !isError && tableResult ? tableResult : undefined;
+      return { toolCallId: call.id, name, ...withSpeech(text), isError, ...executionMetadata(metadata) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
-      if (undoSnapshot) await (undoSnapshot as () => Promise<void>)();
+      if (timed.detached()) ctx.signal?.throwIfAborted();
       if (e instanceof BeforeToolStart) return notStarted(e.reason);
       if (scopedCtx.signal?.aborted && !ctx.signal?.aborted) {
-        return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true, ...executionMetadata() };
+        return { toolCallId: call.id, name, ...withSpeech(`Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`), isError: true, ...executionMetadata() };
       }
       if (isComputerUseTool(impl) && e?.code === 'computer_use_recovery_exhausted') {
-        return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
+        return { toolCallId: call.id, name, ...withSpeech(`Error: ${e.message}`), isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
       }
-      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...executionMetadata() };
+      return { toolCallId: call.id, name, ...withSpeech(`Error: ${e?.message || e}`), isError: true, ...executionMetadata() };
     } finally {
-      cleanup();
+      ended.abort(new Error('The tool call has ended.'));
+      if (live) await live.settle();
     }
   }
 
@@ -795,12 +827,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};
+    const timed = toolWait(ctx);
     try {
-      const result = await executeCustomTool(custom, args, ctx);
+      const result = await timed.wait(() => executeCustomTool(custom, args, timed.scopedCtx));
       const isError = typeof result === 'string' && result.startsWith('Error:');
       return { toolCallId: call.id, name, result: String(result), isError, ...origin };
     } catch (e: any) {
-      if (e instanceof DockerCleanupError) throw e;
+      if (e instanceof DockerCleanupError || timed.detached()) throw e;
       return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...origin };
     }
   }
@@ -809,7 +842,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   // 结果是第三方内容:文本已在 manager 圈进不可信围栏;图片经 collectImage 回灌并带不可信前言(M6)。
   const mcpTool = externalOk ? ctx.mcpTools?.get(name) : undefined;
   if (mcpTool && usableToolDefinition(mcpTool.definition, `mcp:${mcpTool.serverName}`, mcpTool.name) && deps().mcp) {
-    const r = await deps().mcp!.callTool(mcpTool, args, ctx.signal);
+    const timed = toolWait(ctx);
+    const r = await timed.wait(() => deps().mcp!.callTool(mcpTool, args, ctx.signal));
     return { toolCallId: call.id, name, result: mcpResultForModel(r, mcpTool, ctx.collectImage), isError: r.isError, ...(trackOrigin ? { resolvedToolOrigin: { source: 'mcp' } } : {}) };
   }
 
@@ -870,6 +904,7 @@ function editDistance(a: string, b: string): number {
 
 registerToolProvider(intelligentUiProvider); // Native document renderer, explicit client capability.
 registerToolProvider(childSessionsProvider); // host-only:start_session + send_to_session(deferred)(父子会话;append 末尾,保前缀缓存)
+registerToolProvider(workspaceToolsProvider); // host-only, only in runs of a workspace task
 registerToolProvider(museStartersProvider); // Muse 的新对话开场建议;仅 ctx.muse 且 muse.chatStarters 开着可见(append 末尾,保前缀缓存)
 registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代理与远程除外):muse_space 读 / 改今日简报布局、建自己的小组件(append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(homeToolProvider);
@@ -879,3 +914,7 @@ registerToolProvider(readOnlyCodeProvider);
 registerToolProvider(readToolOutputProvider);
 registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)
 registerToolProvider(documentRevisionProvider);
+registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)
+registerToolProvider(imageSearchProvider); // both:image_search 按文字搜图,有能搜图的源才可见(deferred;append 末尾,保前缀缓存)
+registerToolProvider(storyboardProvider); // 仅点了名的官方插件模式:edit_storyboard 改分镜的次序和引用,不拍(append 末尾,普通 run 不可见)
+registerToolProvider(tablesProvider); // host-only:多维表 找表 / 查 / 加 / 改 / 删行(整组按需装载;append 末尾,保前缀缓存)

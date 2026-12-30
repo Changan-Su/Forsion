@@ -22,6 +22,7 @@ import { listAgents, getAgent, saveAgent, deleteAgent, isValidSlug } from '../ag
 import { agentsDir } from '../core/tanguHome.js';
 import { discoverPlugins } from '../plugins/loader.js';
 import { loadSpecialAgentsConfig, saveSpecialAgentsConfig } from '../services/specialAgentsConfig.js';
+import { withoutManaged } from '../services/museControl.js';
 import { resolveApproval, type ApprovalDecision } from '../services/approvals.js';
 import { isThinkingLevel, THINKING_LEVELS } from '../llm/modelCapabilities.js';
 import { APPROVAL_MODE_META, APPROVAL_MODE_IDS, type ApprovalModeId } from '../core/commandCatalog.js';
@@ -987,7 +988,7 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
         const arg = rest.trim();
         if (arg === 'on' || arg === 'off') {
           if (arg === 'on' && !c.modelId && !cfgRef.current.model) { notice('先 /model 选模型再开启', 'warn'); return; }
-          saveSpecialAgentsConfig({ muse: { ...c, enabled: arg === 'on', modelId: c.modelId || cfgRef.current.model } });
+          saveSpecialAgentsConfig({ muse: withoutManaged({ ...c, enabled: arg === 'on', modelId: c.modelId || cfgRef.current.model }) });
           notice(`Muse 已${arg === 'on' ? '开启' : '关闭'}（重启或下个巡检周期生效）`, 'success');
           return;
         }

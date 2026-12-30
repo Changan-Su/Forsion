@@ -681,10 +681,10 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 .dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-enabled {
   cursor: row-resize;
 }
-/* 侧栏 sash 由 LayoutCoordinator 自己拖(指针捕获):拖动中整页保持缩放光标、不选中文字,鼠标划过正文 / iframe 也不变 */
-html[data-lcl-sash-drag], html[data-lcl-sash-drag] * { user-select: none !important; -webkit-user-select: none !important; }
-html[data-lcl-sash-drag='col'], html[data-lcl-sash-drag='col'] * { cursor: col-resize !important; }
-html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-resize !important; }
+/* 捕获成功后指针始终落在分隔条上。只有捕获失败时才给整页设置光标和选区保护。 */
+.dv-sash[data-lcl-dragging], html[data-lcl-sash-fallback], html[data-lcl-sash-fallback] * { user-select: none !important; -webkit-user-select: none !important; }
+html[data-lcl-sash-drag='col'] .dv-sash[data-lcl-dragging], html[data-lcl-sash-fallback='col'], html[data-lcl-sash-fallback='col'] * { cursor: col-resize !important; }
+html[data-lcl-sash-drag='row'] .dv-sash[data-lcl-dragging], html[data-lcl-sash-fallback='row'], html[data-lcl-sash-fallback='row'] * { cursor: row-resize !important; }
 /* tick 刻度:垂直于分界线的短把手,单例 fixed 定位跟随鼠标(JS 只改 left/top 与 show/h 类) */
 .lcl-sash-tick {
   position: fixed;
@@ -944,7 +944,9 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 /* ===== uiux-c(09-25 UI/UX 评审)追加块:放文件末尾,同特异性覆盖在前面规则之后生效 ===== */
 /* U-06:右上角浮钮组压着的那条标签头(WorkspaceHost 按几何打 .dv-under-edge)让出浮钮组的宽度,
    避免浮钮挡住右栏标签。 */
-.dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-edge { padding-right: var(--dv-edge-actions-w, 0px); }
+@property --dv-header-edge-inset { syntax: '*'; inherits: false; }
+@property --dv-left-edge-inset { syntax: '*'; inherits: false; }
+.dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-edge { padding-right: var(--dv-header-edge-inset, var(--dv-edge-actions-w, 0px)); }
 /* U-06:左右栏折叠钮与底部面板钮一样用颜色表达开合(aria-pressed 同步给读屏)。 */
 .dv-edge-toggle.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
 
@@ -1163,7 +1165,8 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   border-bottom-right-radius: calc(var(--radius-lg, 16px) * (1 - var(--lcl-join)));
 }
 .dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] {
-  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px)) 0;
+  /* 收至零宽时，右侧留白也要跟着收完，否则内边距会撑住最后几像素。 */
+  padding: 0 min(var(--lcl-card-inset, 8px), var(--lcl-panel-w)) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px)) 0;
 }
 .dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] > .dv-react-part {
   box-sizing: border-box; overflow: hidden; background: var(--bg);

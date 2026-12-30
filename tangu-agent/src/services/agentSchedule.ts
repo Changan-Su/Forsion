@@ -359,6 +359,18 @@ export function markEntryFired(slug: string, rowId: string, at = new Date(), exp
   });
 }
 
+/** 把一次触发退回(额度用完、什么都没做的那一轮,museQuota.ts):lastRun 是那次写下的、条目没被改过,才还原成 prior。 */
+export function restoreEntryRun(slug: string, rowId: string, prior: string, firedAt: string, same: (e: ScheduleEntry) => boolean): Promise<void> {
+  return mutate(slug, (db) => {
+    const row = db?.rows.find((r) => r.id === rowId);
+    const current = db && entriesOf(db).find((e) => e.id === rowId);
+    // 起跑后断电、由 pendingMuseEntries 补写的 lastRun 会比 firedAt 晚:一轮没收尾就不会有下一轮,晚于 firedAt 的也是它写的。
+    if (!db || !row || !current || !same(current) || !(Date.parse(current.lastRun) >= Date.parse(firedAt))) return { value: undefined };
+    row.cells.lastRun = prior;
+    return { write: db, value: undefined };
+  });
+}
+
 // ── 到期判定(纯函数,测试注入 now) ────────────────────────────────────────────
 
 export function parseRepeat(s: string): number | null {

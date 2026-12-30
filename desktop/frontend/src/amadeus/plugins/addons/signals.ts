@@ -7,7 +7,7 @@
  * 两处调用点(都在 host.ts 经开关转到这里):
  *  · ctx 建好后(`tapBaseContext`):**每个**插件的 ctx 都过一遍 —— 原插件先起,拓展后到,所以要在原插件起来那一刻
  *    就把它的 `saveData` / `activity.log` / `achievements.track` 换成「做成了顺手报一声」的版本(就地换成员)。
- *  · `ctx.app.writeFile`(`tapAppWrite`):写文件那一路。这一层在 ctx 建好之前造,那一次装载的活性在 `tapBaseContext` 里补上。
+ *  · `ctx.app.writeFile` 和 `ctx.app.writeFileScoped`(`tapAppWrite`):写文件那一路。这一层在 ctx 建好之前造,那一次装载的活性在 `tapBaseContext` 里补上。
  *
  * ⚠️ 原插件的写入语义一点不能变(检查:听的人抛错 / 很慢,原插件那次写入的结果不变、不变慢):
  *  · 这一刻没有拓展在听这一路(挂接表里没有状态 ok 的这一路):原样调、原样返回,和不包一样(同一个返回值)。
@@ -17,7 +17,7 @@
  *    (挂了失败那一支,原插件没 await 的写入失败就从遥测 / 出错归因里消失了)。代价:返回的不是同一个 promise 对象、晚一个微任务落定。
  *  · 通知排进宏任务(setTimeout)再发:原插件 await 之后的那段先跑完;听的人同步卡住也只卡在那之后。收信人按发信那一刻的挂接表查
  *    (中间被撤 / 熔断的就不发),每个回调都经 attribution.ts 调,抛错 / 拒绝记到拓展头上,不外抛。
- *  · 「做成了」按各路自己的口径判:写文件 = 那一次装载还活着且写入落定(停用后 ctx.app 变哑、写入当场「成功」却没写);
+ *  · 「做成了」按各路自己的口径判:写文件 = 那一次装载还活着且写入落定、没有回 false(writeFileScoped 被拒写时回 false;停用后 ctx.app 变哑、写入当场「成功」却没写);
  *    存数据 = 有写盘的桥且落定(saveData 不看活性,旧实例的续体也真写盘);活动 = 活着 + 有桥 + 事件名合法 + detail 过得了 IPC
  *    (主进程丢掉的不报);成就 = 它自己那份计数确实涨了(停用、n ≤ 0、封顶、委托管理员都不涨;同步重入时各报各涨的那一截)。
  *  · 不替原插件多调任何东西(12-05 Codex 复核):判活动时只看纯数据(属性全是数据属性、没有 getter / 函数 / 类实例),看不清的宁可不报;
@@ -44,7 +44,7 @@ export type AddonSignalRoute =
   | 'achievement'
   /** `ctx.saveData(…)` 落盘成功。 */
   | 'data'
-  /** `ctx.app.writeFile(path, …)` 落盘成功;名字 = 库内路径(可以写 glob,如 `'file:**\/*.deck.md'`)。 */
+  /** `ctx.app.writeFile(path, …)` 或 `writeFileScoped(path, …)` 落盘成功;名字 = 库内路径(可以写 glob,如 `'file:**\/*.deck.md'`)。 */
   | 'file'
 
 const ROUTES: readonly AddonSignalRoute[] = ['activity', 'achievement', 'data', 'file']
@@ -187,14 +187,14 @@ export function createSignalsMembers(env: AddonFacadeEnv): AddonSignalsMembers {
 // ── 原插件那一侧 ─────────────────────────────────────────────────────────────────
 
 /** 在返回值上只挂成功那一支(`.then` 只取一次);挂不上就原样交回。成功那一支里排通知,排不上也照样交回原值。 */
-function observeFulfilled<R>(out: R, onFulfilled: () => void): R {
+function observeFulfilled<R>(out: R, onFulfilled: (value: unknown) => void): R {
   if (!out || (typeof out !== 'object' && typeof out !== 'function')) return out
   let then: unknown
   try { then = (out as { then?: unknown }).then } catch { return out }
   if (typeof then !== 'function') return out
   try {
     return (then as (f: (v: unknown) => unknown) => unknown).call(out, (v: unknown) => {
-      try { onFulfilled() } catch { /* 通知排不上不改原插件的结果 */ }
+      try { onFulfilled(v) } catch { /* 通知排不上不改原插件的结果 */ }
       return v
     }) as R
   } catch {
@@ -224,6 +224,7 @@ function tapAsync<A extends unknown[], R>(
   fn: (...args: A) => R,
   gate: () => boolean,
   describe: (args: A) => Partial<AddonSignalEvent>,
+  done: (value: unknown) => boolean = () => true,
 ): (...args: A) => R {
   return shaped(fn, {
     tapped(this: unknown, ...args: A): R {
@@ -234,25 +235,25 @@ function tapAsync<A extends unknown[], R>(
       const out = fn.apply(this, args)
       if (!info) return out
       const facts = info
-      return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now(), ...(cause ? { cause } : {}) }))
+      return observeFulfilled(out, (v) => { if (done(v)) emit(baseId, { ...facts, route, at: Date.now(), ...(cause ? { cause } : {}) }) })
     },
   }.tapped)
 }
 
-/** `ctx.app.writeFile` 包装 → 它那一次装载的活性(tapBaseContext 里补上;补不上就当没写成,不报)。 */
+/** `ctx.app.writeFile` / `writeFileScoped` 包装 → 它那一次装载的活性(tapBaseContext 里补上;补不上就当没写成,不报)。 */
 const writeLiveness = new WeakMap<object, { alive?: () => boolean }>()
 
-/** `ctx.app.writeFile` 那一处:落盘成功后报 'file'(名字 = 规整后的库内路径)。开关开着时恒包一层(拓展后到,造 ctx 时还不知道有没有人听)。 */
-export function tapAppWrite<F extends (path: string, text: string) => Promise<void>>(pluginId: string, write: F): F {
+/** `ctx.app.writeFile` / `writeFileScoped` 那一处:落盘成功后报 'file'(名字 = 规整后的库内路径);回 false = 没写,不报。开关开着时恒包一层(拓展后到,造 ctx 时还不知道有没有人听)。 */
+export function tapAppWrite<F extends (path: string, text: string, ...rest: never[]) => Promise<unknown>>(pluginId: string, write: F): F {
   const slot: { alive?: () => boolean } = {}
-  const tapped = tapAsync(pluginId, 'file', write as (path: string, text: string) => Promise<void>,
+  const tapped = tapAsync(pluginId, 'file', write as unknown as (path: string, text: string) => Promise<unknown>,
     () => slot.alive?.() === true,
     ([p]) => {
       if (typeof p !== 'string') throw new TypeError('not a path') // 不报
       return { name: normalizeVaultPath(p) }
-    })
+    }, (v) => v !== false)
   writeLiveness.set(tapped, slot)
-  return tapped as F
+  return tapped as unknown as F
 }
 
 /** 活动日志主进程那边的事件名规则(electron/activityLog.ts 的 EVENT_RE,和引擎同款):不合法的整条丢掉,丢掉的不报。 */
@@ -314,13 +315,15 @@ function acceptActivity(pluginId: string, event: unknown, detail: unknown): { na
 
 /**
  * ctx 建好后那一处(每个插件都过):把原插件经宿主「做成了」的事接出来。就地换 `saveData` / `activity.log` /
- * `achievements.track` 三个成员,补上 `ctx.app.writeFile` 那一层的活性。成员不在(宿主没给)就不换。
+ * `achievements.track` 三个成员,补上 `ctx.app.writeFile` / `writeFileScoped` 那一层的活性。成员不在(宿主没给)就不换。
  */
 export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: EffectScope): void {
   const alive = (): boolean => scope.alive()
-  const app = ctx.app as { writeFile?: unknown } | undefined
-  const slot = app && typeof app.writeFile === 'function' ? writeLiveness.get(app.writeFile) : undefined
-  if (slot) slot.alive = alive
+  const app = ctx.app as { writeFile?: unknown; writeFileScoped?: unknown } | undefined
+  for (const write of [app?.writeFile, app?.writeFileScoped]) {
+    const slot = typeof write === 'function' ? writeLiveness.get(write) : undefined
+    if (slot) slot.alive = alive
+  }
 
   const c = ctx as unknown as Record<string, unknown>
   const save = c.saveData

@@ -44,7 +44,20 @@ export const ADDON_FEATURE_KEYS = [
 ] as const
 export type AddonFeatures = Record<typeof ADDON_FEATURE_KEYS[number], boolean>
 
-/** Stored preferences stay independent, so turning a prerequisite off never overwrites a choice. */
+/**
+ * 桌面缺省值:一个布尔偏好读出来算什么。`shell` 读不到(undefined)→ 关,不拿缺省顶替;没写过这个键 → 缺省;
+ * 写过的只认字面量 true,用户关掉的保持关着。
+ */
+export function preferenceOr(shell: Readonly<Record<string, unknown>> | undefined, key: string, fallback: boolean): boolean {
+  if (!shell) return false
+  return shell[key] === undefined ? fallback : shell[key] === true
+}
+
+/**
+ * 四项里只有稳定位置(`pluginAddonPointsEnabled`)在桌面缺省开,缺省值由 main.ts 的 loadConfig 经 preferenceOr 补;
+ * 这里只认字面量 true,没写就是关。
+ * Stored preferences stay independent, so turning a prerequisite off never overwrites a choice.
+ */
 export function readAddonFeatures(config?: Partial<AddonFeatures> | null): AddonFeatures {
   return {
     pluginAddonPointsEnabled: config?.pluginAddonPointsEnabled === true,

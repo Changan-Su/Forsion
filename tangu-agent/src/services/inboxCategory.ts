@@ -2,7 +2,7 @@
  * 收件箱信的类别(Muse 读 / 标已读共用,纯函数)。全从现有字段推:正文里的审批围栏、没领的附件、反馈线程、发件人。
  * 官方信按服务端广播的 kind 分;other 与老服务端没这个字段的信都算 official(只提醒,不自动标)。
  */
-export type InboxCategory = 'approval' | 'reward' | 'feedback' | 'muse' | 'automation' | 'agent' | 'system' | 'official' | 'update' | 'store' | 'maintenance' | 'promo';
+export type InboxCategory = 'approval' | 'reward' | 'feedback' | 'muse' | 'automation' | 'agent' | 'system' | 'official' | 'update' | 'store' | 'maintenance' | 'promo' | 'quota-pause';
 
 /** 服务端广播的类型(GET /api/brain/inbox/broadcasts 的 kind,server 与 Genesis 的约定,别改名)。 */
 const BROADCAST_KINDS = ['update', 'store', 'maintenance', 'promo'] as const;
@@ -13,6 +13,11 @@ export const broadcastKind = (v: unknown): string => ((BROADCAST_KINDS as readon
 export const NEEDS_USER: ReadonlySet<InboxCategory> = new Set(['approval', 'reward', 'feedback']);
 /** 用户点过「好」才能自动标的类别。promo 和其余官方信只提醒,不在这里。 */
 export const AUTO_READ_CATEGORIES: readonly InboxCategory[] = ['muse', 'update', 'store', 'maintenance'];
+
+/** Sender of the letter that carries a channel pairing code. Whoever reads the code can claim the channel, so only the local desktop may show it. */
+export const PAIRING_SENDER = 'channel-pairing';
+/** SQL condition that hides those letters from remote callers and from Muse. */
+export const NOT_PAIRING_LETTER = `NOT (sender_kind = 'system' AND COALESCE(sender_id, '') = '${PAIRING_SENDER}')`;
 
 export interface InboxRow { sender_kind?: string | null; sender_id?: string | null; thread?: unknown; attachments?: unknown; body?: string | null; broadcast_kind?: string | null }
 
@@ -45,6 +50,8 @@ export function inboxCategory(r: InboxRow): InboxCategory {
     return kind === 'other' ? 'official' : kind as InboxCategory;
   }
   if (r.sender_kind === 'system') return 'system';
+  // 后台额度用完的那封信(museQuota.ts):引擎替卜算子说的,给用户看;卜算子自己不提、不标、不列进清单
+  if (r.sender_kind === 'agent' && threadKind(r.thread) === 'quota-pause') return 'quota-pause';
   const id = String(r.sender_id || '');
   if (id === 'muse') return 'muse';
   return id.startsWith('automation:') ? 'automation' : 'agent';

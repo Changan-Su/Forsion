@@ -435,6 +435,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
   type PlacementFailure = Parameters<typeof contentFailText>[0] | 'unavailable'
   const [results, setResults] = useState<{ list: RunResult[]; undoFailed: string[]; placementFailures: Map<string, PlacementFailure> } | null>(null)
   const alive = useRef(true)
+  const reviewHost = useRef<HTMLDivElement>(null)
   useEffect(() => () => { alive.current = false }, [])
   useEscape(() => { if (!busy) onClose() })
   // which entries are the user's own: not known is not "none" (their own would be subscribed and installed)
@@ -489,6 +490,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
 
   const go = async (): Promise<void> => {
     setBusy(true); setError(null)
+    const cancelled = new Error('original installation cancelled')
     try {
       const visibleGrants = addonDataChoicesState()
       const placedFolders: string[] = []
@@ -498,8 +500,14 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
         // S9: the skip list goes only to a server that said so for this account and says so again now (an older server:
         // no extra request, as before). Either read failing = not known: nothing is subscribed, the card stays (try again)
         ...(mode === 'all' ? { takesSkip: async () => ((await collectionSubsKnown(account)) === false ? false : collectionSubsNow()) } : {}),
-        installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
-        install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
+        installBase: async (card) => {
+          const result = await store.install(card, reviewHost.current, 'base')
+          // Stop before the one click. Older servers subscribe every entry before skipped ones can be taken off.
+          if (result.cancelled) throw cancelled
+          return result
+        },
+        plugins: () => usePluginStore.getState().plugins,
+        install: (card) => store.install(card, reviewHost.current, 'addon'), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
         // C3: the card's data choice, per original, for each code add-on this run subscribed: here first, then on the account
         ...(switchOn ? { saveDataAccess: async (card) => {
@@ -517,6 +525,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
           const c = { account, itemId: card.id, slug, parents, data, mode: 'collection' as const, caps, digest: card.digest,
+            epoch: visibleGrants.status === 'ok' ? visibleGrants.epochs?.[slug] ?? 0 : 0,
             seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} }
           await whileBindingGrant(card.id, async () => {
             const saved = await confirmGrant(c).catch(() => { throw new DataChoiceNotSavedError() })
@@ -576,7 +585,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       await store.refresh()
       onDone()
     } catch (e) {
-      if (alive.current) setError({ cause: e })
+      if (alive.current && e !== cancelled) setError({ cause: e })
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -634,6 +643,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
         {!!results?.undoFailed.length && <p className="mk-addon-confirm-note is-block" data-collection-confirm-note="undo-failed">{t('market.coll.out.undoFailed', { names: results.undoFailed.map((id) => nameOf(plan.entries.find((e) => e.addonId === id) ?? { addonId: id, card: null })).join(locale === 'zh' ? '、' : ', ') })}</p>}
         {!results && mineFailed && <p role="alert" className="mk-addon-confirm-note is-block" data-collection-confirm-note="mine-failed">{t('market.coll.sub.mineFail')}</p>}
         {!!error && <p role="alert" className="mk-addon-confirm-note is-block" data-addon-confirm-note="error">{error}</p>}
+        <div ref={reviewHost} className="mk-addon-review" />
         <div className="un-foot">
           <span className="un-note">{t('market.coll.sub.foot')}</span>
           <div className="dialog-actions">

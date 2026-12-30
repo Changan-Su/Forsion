@@ -52,7 +52,7 @@ export interface FloatingTocOptions {
   label?: string
   /** Hide until this many usable entries exist. Defaults to 2. */
   minItems?: number
-  /** Hide when the scroll surface is narrower than this many CSS pixels. Defaults to 520. */
+  /** Hide at or below this width in CSS pixels. Defaults to 520. Set to 0 to disable the width limit. */
   hideBelow?: number
   /** Space left above a target after navigation and the active-section probe line. */
   topOffset?: number
@@ -65,7 +65,8 @@ export interface FloatingTocProps extends FloatingTocOptions {
   contentRoot?: FloatingTocElementSource
   /** Optional explicit invalidation; MutationObserver already covers ordinary DOM/text changes
    *  (the first change after a quiet spell rescans on the next frame, later ones at most every 500 ms;
-   *  changes inside `[data-lcl-toc-ignore]` subtrees, e.g. lazily mounted code or embeds, never do). */
+   *  changes inside `[data-lcl-toc-ignore]` subtrees, e.g. lazily mounted code or embeds, never do).
+   *  A narrow column suspends both explicit and automatic scans. Widening reads the latest DOM. */
   scanTrigger?: unknown
   /** Height of sticky chrome covering the top of the scroll container (read at use time), added to
    *  `topOffset` for both the jump target and the active-section line. Pass a stable function. */
@@ -208,7 +209,8 @@ export function FloatingToc({
   const [items, setItems] = useState<ResolvedItem[]>([])
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [phase, setPhase] = useState<'closed' | 'open' | 'closing'>('closed')
-  const [tooNarrow, setTooNarrow] = useState(false)
+  // Wait for the first width measurement before walking a potentially long document.
+  const [tooNarrow, setTooNarrow] = useState(hideBelow > 0)
   const [railMax, setRailMax] = useState(0)
   const hoverTimer = useRef<number | null>(null)
   const hovered = useRef(false)
@@ -264,12 +266,40 @@ export function FloatingToc({
     return list
   }, [contentRoot, itemFromElement, scrollContainer, selector])
 
-  const scan = useCallback(() => {
-    const list = collect()
-    setItems((prev) => (list ? (sameItems(prev, list) ? prev : list) : (prev.length ? [] : prev)))
-  }, [collect])
+  // Measure the source before changing the rail, so its ticks and marker commit together.
+  const scanned = useRef<ResolvedItem[]>([])
+  const sync = useCallback(() => {
+    const root = resolveElement(scrollContainer)
+    const list = scanned.current
+    if (!root || !(list.length >= Math.max(1, minItems))) {
+      setActiveKey(null)
+      return
+    }
+    const line = root.getBoundingClientRect().top + topOffset + (topInset?.(root) ?? 0) + 1
+    let active = list[0]
+    for (const item of list) {
+      if (!item.target.isConnected || !root.contains(item.target)) continue
+      if (measurable(item.target).getBoundingClientRect().top <= line) active = item
+      else break
+    }
+    setActiveKey(active.key)
+  }, [minItems, scrollContainer, topInset, topOffset])
+
+  const lastSync = useRef(sync)
+  const scan = useCallback((list = collect() ?? []) => {
+    if (lastSync.current === sync && sameItems(scanned.current, list)) return
+    lastSync.current = sync
+    scanned.current = list
+    sync()
+    setItems(list)
+  }, [collect, sync])
 
   useEffect(() => {
+    if (tooNarrow) {
+      // Drop detached headings and skip scanTrigger while narrow. Widening scans the current DOM once.
+      scan([])
+      return
+    }
     scan()
     const scroller = resolveElement(scrollContainer)
     const root = resolveElement(contentRoot) ?? scroller
@@ -293,12 +323,11 @@ export function FloatingToc({
       window.clearTimeout(timer)
       observer.disconnect()
     }
-  }, [contentRoot, scan, scanTrigger, scrollContainer])
+  }, [contentRoot, scan, scanTrigger, scrollContainer, tooNarrow])
 
   // `data-lcl-ftoc` tells the surface's CSS the gutter is needed. It tracks the width only, not whether there are
   // headings yet: the text must not shift when a second heading appears.
-  // A microtask, because the scroll container is often an ancestor whose ref attaches after this layout effect runs;
-  // it still lands before the first paint, so the text does not jump sideways on mount.
+  // The scroll container is often an ancestor whose ref attaches after this layout effect runs.
   useLayoutEffect(() => {
     let stop = (): void => {}
     let live = true
@@ -308,12 +337,17 @@ export function FloatingToc({
       const measure = (): void => {
         const narrow = hideBelow > 0 && root.getBoundingClientRect().width <= hideBelow
         setTooNarrow(narrow)
-        if (narrow) root.removeAttribute('data-lcl-ftoc')
-        else root.setAttribute('data-lcl-ftoc', side)
+        if (narrow) {
+          root.removeAttribute('data-lcl-ftoc')
+          return
+        }
         setRailMax(Math.min(window.innerHeight / zoomOf(root) * 0.44, root.clientHeight - 32))
+        if (root.getAttribute('data-lcl-ftoc') !== side) root.setAttribute('data-lcl-ftoc', side)
       }
-      measure()
       const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+      // The first observer delivery reserves the gutter before paint without forcing layout of the incoming
+      // conversation in this microtask. A rail with no width limit renders immediately and needs its height now.
+      if (!observer || hideBelow <= 0) measure()
       observer?.observe(root)
       stop = () => {
         observer?.disconnect()
@@ -326,48 +360,35 @@ export function FloatingToc({
     }
   }, [hideBelow, scrollContainer, side])
 
+  const visible = items.length >= Math.max(1, minItems) && !tooNarrow
   // A scroll listener is more reliable than an IntersectionObserver here: headings between probe
   // bands still retain the preceding section, and it works for nested positioned editor blocks.
   useEffect(() => {
     const root = resolveElement(scrollContainer)
-    if (!root || !items.length) {
-      setActiveKey(null)
-      return
-    }
+    if (!root || !visible) return
     let frame = 0
-    const sync = (): void => {
-      frame = 0
-      const line = root.getBoundingClientRect().top + topOffset + (topInset?.(root) ?? 0) + 1
-      let active = items[0]
-      for (const item of items) {
-        if (!item.target.isConnected || !root.contains(item.target)) continue
-        if (measurable(item.target).getBoundingClientRect().top <= line) active = item
-        else break
-      }
-      setActiveKey(active?.key ?? null)
-    }
     const schedule = (): void => {
-      if (!frame) frame = requestAnimationFrame(sync)
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; sync() })
     }
     const wake = (): void => {
       navRef.current?.classList.add('awake')
       window.clearTimeout(idleTimer.current)
       idleTimer.current = window.setTimeout(() => navRef.current?.classList.remove('awake'), IDLE_AFTER)
     }
-    sync()
     root.addEventListener('scroll', wake, { passive: true })
     root.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
     return () => {
       cancelAnimationFrame(frame)
-      window.clearTimeout(idleTimer.current)
       root.removeEventListener('scroll', wake)
       root.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
     }
-  }, [items, scrollContainer, topOffset, topInset])
+  }, [items, scrollContainer, sync, visible])
 
   useEffect(() => () => {
+    // A heading rescan renews the scroll listener, but the existing rail still needs to dim.
+    window.clearTimeout(idleTimer.current)
     if (hoverTimer.current != null) window.clearTimeout(hoverTimer.current)
     droplet.current?.cancel()
   }, [])
@@ -375,21 +396,24 @@ export function FloatingToc({
   const jumpTo = useCallback((item: ResolvedItem) => {
     const root = resolveElement(scrollContainer)
     if (!root) return
+    let selected = item
     if (item.onSelect) {
       try { item.onSelect() } catch (error) { console.error('[lcl] FloatingToc navigation failed', error) }
     } else {
       // Rescans are spaced (SCAN_SPACING_MS), so an editor may have redrawn this heading since: take the
       // current node at the same position (or with the same text and level) instead of the detached one.
-      let target: HTMLElement | undefined = item.target
-      if (!target.isConnected) {
+      if (!item.target.isConnected) {
         const fresh = collect() ?? []
         const at = fresh[items.indexOf(item)]
-        target = (at?.text === item.text ? at : fresh.find((x) => x.text === item.text && x.level === item.level))?.target
-        scan()
+        scan(fresh)
+        const match = at?.text === item.text ? at : fresh.find((x) => x.text === item.text && x.level === item.level)
+        if (!match) return
+        selected = match
       }
-      if (target && root.contains(target)) scrollToElement(root, target, topOffset + (topInset?.(root) ?? 0))
+      if (!root.contains(selected.target)) return
+      scrollToElement(root, selected.target, topOffset + (topInset?.(root) ?? 0))
     }
-    setActiveKey(item.key)
+    setActiveKey(selected.key)
   }, [collect, items, scan, scrollContainer, topOffset, topInset])
 
   const clearHoverTimer = (): void => {
@@ -412,9 +436,9 @@ export function FloatingToc({
     })
   }, [])
 
-  const visible = items.length >= Math.max(1, minItems) && !tooNarrow
   // Only the ticks fade out as a ghost: a clone of the panel would lose its running clip and show whole.
-  useExitGhost(railRef, visible)
+  // Reading animations while switching conversations would lay out the new messages immediately.
+  useExitGhost(railRef, visible, 'next-frame')
 
   useEffect(() => {
     if (visible) return

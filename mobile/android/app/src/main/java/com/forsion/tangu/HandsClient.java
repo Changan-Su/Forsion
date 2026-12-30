@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * ⚠️ 租约是伴随包进程内状态、跨 run 延续:登出 / 换号(CapacitorStorage 的 forsion_token 变了)与关开关时必须撤掉,
  *    否则另一个账号 10 分钟内的 run 会沿用这份同意、跳过浮层(09-26 评审)。两道:
  *    ① 撤销没绑上时不丢:记账(PendingCancel),绑上后**公开 binder 之前**先还,每次转交指令前也先还(二轮评审 P1);
- *    ② 每条 lease / run 都带账号键(PhoneVerbs.leaseKey,token 摘要,不是 token),伴随包的租约认它 —— 就算 ① 的那发
+ *    ② 每条 lease / run 都带授权键(PhoneVerbs.leaseKey,「账号 + 对话」的摘要,不是 token),伴随包的租约认它 —— 就算 ① 的那发
  *       因为 HandsClient 还没建(tokenWatch 没挂上)而根本没发出,换了账号的第一条 T2 op 也一定重新弹同意。
  */
 final class HandsClient {
@@ -39,6 +39,9 @@ final class HandsClient {
     static final String HANDS_PKG = "com.forsion.tangu.hands";
     private static final String BRIDGE = HANDS_PKG + ".HandsBridgeService";
     private static final String A11Y_COMPONENT = HANDS_PKG + "/" + HANDS_PKG + ".HandsAccessibilityService";
+
+    /** 伴随包 HandsVerbs.PROTO 的对应值。与报给 JS 的 PhoneControlPlugin.PROTO 是两回事,各自升。 */
+    static final int HANDS_PROTO = 2;
 
     /** 与 §6 status.hands 的取值一一对应。 */
     enum State { MISSING, SIGNATURE_MISMATCH, DISABLED, PROTO_MISMATCH, READY }
@@ -48,10 +51,21 @@ final class HandsClient {
     private volatile Integer cachedProto;
     private volatile String configureJson; // 最近一次 T2 文案(绑定成功后补推)
     /**
-     * 最近一条驱动手机的 run(急停 abort 用)。claim 成功即记,**不随单条 op 清掉**:用户多半在两步之间(模型思考时)点停止,
+     * 最近一条驱动手机的 run(急停 abort 用)。屏幕操作排到执行道时记,**不随单条 op 清掉**:用户多半在两步之间(模型思考时)点停止,
      * 按「只在 op 执行中才有」的旧口径那时拿不到 run、abort 根本不发(09-26 评审 P1)。对已结束的 run 发 abort 无害。
      */
-    private volatile String driverRunId;
+    private volatile Driver driver;
+    /** run 与它所在的引擎要一起记:急停必须打到发起它的那台引擎。 */
+    private static final class Driver {
+        final String runId;
+        final boolean local;
+
+        Driver(String runId, boolean local) {
+            this.runId = runId;
+            this.local = local;
+        }
+    }
+
     private CountDownLatch bindLatch;
     /** 欠伴随包的 cancelAll(没绑上时记账,绑上 / 转交前先还)。 */
     private final PhoneVerbs.PendingCancel pendingCancel = new PhoneVerbs.PendingCancel();
@@ -79,7 +93,7 @@ final class HandsClient {
         if (!a11yEnabled()) return State.DISABLED;
         Integer proto = ensureProto();
         if (proto == null) return State.DISABLED; // 装了、无障碍开了,但 bridge 连不上 = 当前不可用
-        if (proto != PhoneControlPlugin.PROTO) return State.PROTO_MISMATCH;
+        if (proto != HANDS_PROTO) return State.PROTO_MISMATCH;
         return State.READY;
     }
 
@@ -158,8 +172,8 @@ final class HandsClient {
     private final IHandsListener listener = new IHandsListener.Stub() {
         @Override
         public void onStop() {
-            String run = driverRunId;
-            driverRunId = null;
+            Driver run = driver;
+            driver = null;
             if (run != null) abortRun(run);
         }
     };
@@ -292,9 +306,9 @@ final class HandsClient {
         }
     }
 
-    /** 记下正在驱动手机的 run(每条 claim 成功的指令都记;见 driverRunId)。 */
-    void noteRun(String runId) {
-        driverRunId = runId;
+    /** 记下正在驱动手机的 run(见 driver)。 */
+    void noteRun(String runId, boolean local) {
+        driver = new Driver(runId, local);
     }
 
     /**
@@ -302,17 +316,18 @@ final class HandsClient {
      * 与每次转交指令之前先还(09-26 二轮评审 P1:原来没绑上就直接 return,这发撤销就丢了)。
      */
     void cancelAll() {
-        driverRunId = null;
+        driver = null;
         pendingCancel.owe();
         IHands b = binder;
         if (b != null && !pendingCancel.settle(() -> sendCancel(b))) dropBinder();
     }
 
     /** 急停:药丸「停止」→ onStop → 用主包自持 token 直接 abort(不经 JS,契约 §9.5)。 */
-    private void abortRun(String runId) {
+    private void abortRun(Driver run) {
         new Thread(() -> {
-            String apiBase = NativeConfig.apiBase(ctx);
-            if (apiBase != null) PhoneClaim.abort(ctx, apiBase, runId);
+            try (PhoneClaim wire = PhoneClaim.open(ctx, run.local, run.runId, null)) {
+                if (wire != null) wire.abort();
+            }
         }, "hands-abort").start();
     }
 }

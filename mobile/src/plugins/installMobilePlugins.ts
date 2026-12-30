@@ -11,7 +11,7 @@
  */
 import { registerMessages, translate } from '@/i18n'
 import { APP_VERSION } from '@/changelog'
-import { capacitorPluginFs, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
+import { capacitorPluginFs, hasCoreUpdates, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
 import { createPluginHost, type MobilePluginHost } from './pluginHost'
 import type { PluginFs } from './pluginFs'
 import { createFetchDownload, createMobileMarket, type MobileMarket } from './mobileMarket'
@@ -39,6 +39,10 @@ registerMessages({
   'mobilemarket.unsupportedPlatform': {
     zh: '这个插件不支持安卓手机，无法安装到手机上',
     en: 'This plugin doesn’t support Android and can’t be installed on a phone',
+  },
+  'mobilemarket.unsupportedIos': {
+    zh: '这个插件不支持 iPhone 和 iPad，无法安装',
+    en: 'This plugin doesn’t support iPhone or iPad and can’t be installed',
   },
   'mobilemarket.incompatibleVersion': {
     zh: '这个插件要求 Forsion 版本 {req}，当前是 {current}，无法安装',
@@ -90,6 +94,7 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const market = createMobileMarket({
     fs,
     appVersion: () => APP_VERSION,
+    platform: window.tangu?.mobilePlatform,
     cloudApiBase: opts.cloudApiBase,
     fetch: (input, init) => window.fetch(input, init),
     // 真机:原生下载(不吃 CORS、流式落盘、字节上限在传输中强制);浏览器台架 / dev 预览:fetch(下载主机得给 CORS,同样读到上限即停)。
@@ -107,7 +112,7 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const devRegistry = isDebuggableAndroid() ? loopbackRegistry() : null
   const core = createCoreUpdater({
     fs, bundles: coreBundles, appVersion: version, download,
-    enabled: hasNativeMarketDownload() && (!isDebuggableAndroid() || !!devRegistry),
+    enabled: hasCoreUpdates() && (!isDebuggableAndroid() || !!devRegistry),
     registries: async () => devRegistry ? [devRegistry] : registryOrder(await mirror()),
     fetch: (url, init) => window.fetch(url, init),
   })

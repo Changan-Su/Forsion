@@ -34,6 +34,7 @@ vi.mock('../amadeus/api', () => ({
 
 ;(window as unknown as { tangu: unknown }).tangu = { sandbox: { self: { pluginId: 'next', name: 'next', version: '0.1.0', dir: '/sandbox/pkg/next' }, changed: () => {} } }
 const { usePluginStore } = await import('../amadeus/plugins/pluginStore')
+const { usePageStore } = await import('../amadeus/store/pageStore')
 const { setAddonsEnabledForTest } = await import('../amadeus/plugins/addons/flag')
 const { installSandboxHook, setAddonCheckSettleMsForTest } = await import('./sandboxWindow')
 
@@ -151,6 +152,17 @@ describe('deep trial in the sample renderer', () => {
     expect(await run({ ...request, target: { ...request.target, version: '2.0.0' } })).toBeNull()
   })
 
+  it('rejects untrusted trial data calls before touching storage', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'trial-storage-'))
+    try {
+      registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, root, 'reading', () => false)
+      await expect(invoke(IPC.pluginDataRead, 'reading')).rejects.toThrow('forbidden')
+      await expect(invoke(IPC.pluginDataWrite, 'reading', '{}')).rejects.toThrow('forbidden')
+      await expect(invoke(IPC.pluginStorage, { id: 'reading', op: 'write', path: 'row.txt', data: 'bad' })).rejects.toThrow('forbidden')
+      expect(existsSync(join(root, 'storage'))).toBe(false)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('isolates saveData and storage per side and rejects vault writes without touching the original', async () => {
     const root = mkdtempSync(join(tmpdir(), 'trial-storage-'))
     const home = join(root, 'original')
@@ -175,7 +187,7 @@ describe('deep trial in the sample renderer', () => {
         const dir = join(root, side)
         mkdirSync(dir)
         env.handlers.clear()
-        registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, dir, 'reading')
+        registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, dir, 'reading', () => true)
         const { run, request } = await fixture(setup, side)
         const n = side === 'before' ? 10 : 11
         expect(await run(request)).toEqual({ declarationHash: request.declarationHash, side, values: [n] })
@@ -192,6 +204,87 @@ describe('deep trial in the sample renderer', () => {
   })
 })
 
+describe('sample commands during startup', () => {
+  const bridge = window.tangu!.sandbox!
+  const resident = bridge.self
+  const { vaultRoot, vaultLoading, vaultSurface } = usePageStore.getState()
+  const write = vi.fn(async () => {
+    if (!usePageStore.getState().vaultRoot) throw Error('No vault is open')
+  })
+
+  beforeEach(async () => {
+    bridge.self = { ...resident, samples: { baseData: false } }
+    installSandboxHook()
+    usePageStore.setState({ vaultRoot: null, vaultLoading: true, vaultSurface: 'local' })
+    env.handlers.set(IPC.writeTextFile, write)
+    env.sources = [
+      src('flashcards', `ctx.registerCommand({ id: 'review', title: 'Review', run: async () => {
+        await ctx.app.writeFile('next.json', '{}')
+        return 'saved'
+      } })`),
+      LATE(1),
+    ]
+    await st().loadExternal()
+    await until(() => st().commands.some(c => c.item.id === 'late'))
+    expect(st().activeIds).toContain('next')
+  })
+  afterEach(() => {
+    bridge.self = resident
+    usePageStore.setState({ vaultRoot, vaultLoading, vaultSurface })
+    env.handlers.delete(IPC.writeTextFile)
+    write.mockClear()
+  })
+
+  it('waits for the sample vault even when both plugins have finished setup', async () => {
+    const pending = hook().command('review', {}, false, 3000)
+    await new Promise(r => setTimeout(r, 30))
+    expect(write).not.toHaveBeenCalled()
+    usePageStore.setState({ vaultRoot: '/sample/vault', vaultLoading: false })
+    expect(await pending).toEqual({ ok: true, result: { kind: 'value', value: 'saved' } })
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  it('never writes when the vault opens between the deadline and a late poll', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = hook().command('review', {}, false, 150)
+      await vi.advanceTimersByTimeAsync(175)
+      usePageStore.setState({ vaultRoot: '/sample/vault', vaultLoading: false })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await pending).toMatchObject({ ok: false, setupPending: true })
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not bypass startup checks when there is no time left to wait', async () => {
+    expect(await hook().command('review', {}, false, 0)).toMatchObject({ ok: false, setupPending: true })
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['failed', 'disabled'])('does not dispatch the base command when the add-on is %s', async state => {
+    const pending = hook().command('review', {}, false, 3000)
+    if (state === 'disabled') usePluginStore.setState({ activeIds: st().activeIds.filter(id => id !== 'next') })
+    else usePluginStore.setState({ lastSetupError: { next: 'setup rejected' } })
+    expect(st().commands.some(c => c.pluginId === 'flashcards' && c.item.id === 'review')).toBe(true)
+    usePageStore.setState({ vaultRoot: '/sample/vault', vaultLoading: false })
+    expect(await pending).toMatchObject({ ok: false, infra: true })
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { vaultRoot: null, vaultLoading: false, vaultSurface: 'local' },
+    { vaultRoot: '/sample/vault', vaultLoading: true, vaultSurface: 'local' },
+    { vaultRoot: 'cloud://example/library', vaultLoading: false, vaultSurface: 'online' },
+  ] as const)('does not run a step without a ready local vault (%j)', async state => {
+    usePageStore.setState(state)
+    expect(await hook().command('review', {}, false, 150)).toMatchObject({ ok: false, setupPending: true })
+    usePageStore.setState({ vaultRoot: '/sample/vault', vaultLoading: false, vaultSurface: 'local' })
+    expect(write).not.toHaveBeenCalled()
+  })
+})
+
 describe('样例的一步:先等 setup 落定', () => {
   it('拓展 async setup 还没登记命令:不带 settleMs 当场说没有;带 settleMs 等它落定再跑', async () => {
     env.sources = [BASE, LATE(400)]
@@ -202,11 +295,20 @@ describe('样例的一步:先等 setup 落定', () => {
     expect(await hook().command('late', {}, false, 5000)).toEqual({ ok: true, result: { kind: 'value', value: { days: 1 } } })
   })
 
-  it('等到上限还没落定 → setupPending(不说成「没有这条命令」)', async () => {
-    env.sources = [BASE, LATE(5000)]
-    void st().loadExternal()
-    await until(() => st().activeIds.includes('next'))
-    expect(await hook().command('late', {}, false, 300)).toMatchObject({ ok: false, setupPending: true })
+  it.each([false, true])('reports unfinished setup at the deadline (sample %s)', async sample => {
+    const bridge = window.tangu!.sandbox!
+    const resident = bridge.self
+    try {
+      if (sample) bridge.self = { ...resident, samples: { baseData: false } }
+      env.sources = [BASE, LATE(5000)]
+      void st().loadExternal()
+      await until(() => st().activeIds.includes('next'))
+      expect(await hook().command('late', {}, false, 300)).toMatchObject({
+        ok: false, setupPending: true, error: expect.stringMatching(/still setting up/),
+      })
+    } finally {
+      bridge.self = resident
+    }
   })
 })
 

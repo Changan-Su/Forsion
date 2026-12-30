@@ -99,8 +99,9 @@
 @media (hover: hover) {
   :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead-chev,
   :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead-chev { opacity: 0.7; }
-  :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead > :has(~ .t2s-lead-chev),
-  :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead > :has(~ .t2s-lead-chev) { opacity: 0; }
+  /* 限定图标、表情和图片，避免悬停时浏览器把任意子树都列入重算。 */
+  :is(.t2s-side, .t2sw-plug) .t2s-srow:hover .t2s-lead > :where(svg, span, img):has(~ .t2s-lead-chev),
+  :is(.t2s-side, .t2sw-plug) .t2s-folder-row:hover .t2s-lead > :where(svg, span, img):has(~ .t2s-lead-chev) { opacity: 0; }
 }
 :is(.t2s-side, .t2sw-plug) .t2s-chev { transition: transform var(--collapse-duration) var(--collapse-ease); } /* 与 AnimatedCollapse 同一份(8.10) */
 :is(.t2s-side, .t2sw-plug) .t2s-chev.open { transform: rotate(90deg); }
@@ -491,6 +492,7 @@
   background: var(--danger); color: var(--on-danger);
   font-size: var(--ui-font-caption, 11px); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
 }
+.t2s-st-count.is-muted { background: var(--overlay-medium); color: var(--text-muted); } /* 免打扰的会话 */
 .t2s-st-count::before { content: none; }
 @media (prefers-reduced-motion: reduce) { .t2s-st.run > i { animation: none; opacity: 0.7; } }
 /* 主会话行尾的子会话个数(点一下收起 / 展开,触屏没有 hover 箭头时靠它) */
@@ -794,3 +796,16 @@
   transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
 }
 .t2o-plus:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }
+
+/* In landscape the same list is either docked or shown over the main view. Keep its touch dimensions in both. */
+@media (pointer: coarse) {
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) :is(.t2s-srow, .t2s-group-toggle, .t2s-special) {
+    min-height: 44px;
+  }
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) :is(.t2s-srow-menu, .t2s-group-add) {
+    width: 32px;
+    height: 32px;
+    opacity: 0.75;
+  }
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) .t2s-srow-menu::after { inset: -3px; }
+}

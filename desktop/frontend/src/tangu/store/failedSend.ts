@@ -3,6 +3,7 @@
  * startRun / steer 没成的那条不再只弹一条提示、字退回输入框,而是落在会话末尾一条淡掉的气泡,底下「没发出去:原因 · 丢弃 · 重试」。
  */
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { ComposerMake } from '../../../../../tangu-agent/src/contracts/composerMake'
 
 /** offline = 没拿到状态码(网络断了 / 超时 / 引擎没起):请求可能已经到了引擎,重试前得先查一遍。 */
 export type FailReason = 'offline' | 'quota' | 'refused'
@@ -16,6 +17,8 @@ export interface FailedSend {
   id: string
   text: string
   attachments: Attachment[]
+  /** 发出时输入框参数行的设置;重试用它,不取当下的 */
+  make?: ComposerMake
   /** 没传上去的工作区文件(传上去了的不重传) */
   workspaceFiles?: Attachment[]
   skillIds?: string[]

@@ -20,7 +20,10 @@ import { currentRunAmadeusVault, currentStandIn, type StandInDomain } from '../s
 import { readAmadeusVault, type RunAmadeusVault } from '../core/amadeusVault.js';
 import { isLibraryMemoryRel, MEMORY_DETAIL_DIR } from '../contracts/memoryLayers.js';
 import type { NormalAgentDef } from '../agents/agentRegistry.js';
+import { isGitName, workspaceToolAllowed, WORKSPACE_TOOLS } from '../workspace/runs.js';
+import { workspaceCopiesDir } from '../sandbox/workspaceSandbox.js';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { sandboxPlace } from '../accountSandbox/paths.js';
 
 export type { StandInDomain };
 
@@ -78,8 +81,9 @@ export const STANDIN_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
 /** 这件工具分身能不能看见 / 调用。isBuiltin = 引擎全局 provider(含插件的);fromPlugin + ownerPlugin = 插件 provider 与它的插件 id。 */
 export function standInToolDenied(dom: StandInDomain | undefined, name: string, src: { isBuiltin: boolean; fromPlugin: boolean; ownerPlugin?: string }): boolean {
   if (!dom) return false;
-  if (src.fromPlugin) return !(dom.channelOwner && src.ownerPlugin === dom.channelOwner);
+  if (src.fromPlugin) return dom.workspace?.role === 'work' || !(dom.channelOwner && src.ownerPlugin === dom.channelOwner);
   if (!src.isBuiltin) return true; // app / 自定义工具
+  if (dom.workspace && (dom.workspace.role === 'work' || WORKSPACE_TOOLS.has(name))) return !workspaceToolAllowed(dom.workspace, name);
   return !STANDIN_BUILTIN_TOOLS.has(name);
 }
 
@@ -143,11 +147,32 @@ function skillRoot(abs: string, dom: StandInDomain): boolean {
   return [skillsDir(), packageSkills(), packageAgentSkills(dom.bodySlug), path.join(agentsDir(), dom.bodySlug, 'skills')].some((r) => insidePlain(abs, r));
 }
 
+const guardedRoots = (): string[] => [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
+/**
+ * The background run of a workspace task has one root: the folder of the task. Not the stand-in's own folder, the files shared with it or any
+ * skill folder: whoever asked for the work could otherwise read them, or leave instructions there for every later conversation.
+ * undefined = not such a run, the rules of the stand-in apply.
+ */
+function workDenied(dom: StandInDomain, abs: string, write: boolean): string | null | undefined {
+  const w = dom.workspace;
+  if (w?.role !== 'work') return undefined;
+  if (w.closed) return 'Access denied: this workspace task has ended.';
+  if (w.remote) return 'Access denied: this task works on another computer and opens no files of this one. Use the workspace_ tools.';
+  const denied = `Access denied: ${abs} is outside the folder of this task. Only ${w.root} is available here.`;
+  if (!w.root || !insidePlain(abs, w.root)) return denied;
+  if (write && forms(abs).some((f) => path.relative(f === path.resolve(abs) ? path.resolve(w.root) : real(w.root), f).split(/[\\/]/).some(isGitName))) return 'Access denied: the .git folder cannot be changed here.';
+  // The copy lies inside the engine home, which is closed as a whole; this opens exactly that folder. The owner's own folder may contain closed ones.
+  if (w.git) return path.dirname(path.dirname(real(w.root))) === real(workspaceCopiesDir()) ? null : denied;
+  return guardedRoots().some((root) => within(abs, root)) || withinForsionDomains(abs) ? denied : null;
+}
+
 /** 分身读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function standInReadDenied(dom: StandInDomain | undefined, abs: string): string | null {
   const acct = accountReadDenied(abs); // 多账号模式的账号域先于分身域:分身也出不了自己账号的文件夹
   if (acct) return acct;
   if (!dom) return null;
+  const work = workDenied(dom, abs, false);
+  if (work !== undefined) return work;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: ${abs} is outside what this stand-in can read. You are answering in a conversation other people can read, so you only have your own folder (${own}), the working directory and the files the user shared with you.`;
@@ -167,6 +192,8 @@ export function standInWriteDenied(dom: StandInDomain | undefined, abs: string):
   const acct = accountWriteDenied(abs);
   if (acct) return acct;
   if (!dom) return null;
+  const work = workDenied(dom, abs, true);
+  if (work !== undefined) return work;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: a stand-in can only write inside its own folder (${own}) and the working directory; ${abs} is outside them.`;
@@ -183,10 +210,10 @@ export function standInSearchDenied(dom: StandInDomain | undefined, baseDir: str
   if (!dom) return null;
   const direct = standInReadDenied(dom, baseDir);
   if (direct) return direct;
+  if (dom.workspace?.role === 'work' && dom.workspace.git) return null; // the copy holds nothing closed
   const own = path.join(agentsDir(), dom.slug);
-  if (insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
-  const guarded = [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
-  if (guarded.some((g) => within(g, baseDir))) return `Access denied: searching ${baseDir} would reach folders this stand-in cannot read (other agents, the user's own files or notes). Search a narrower folder inside the working directory.`;
+  if (dom.workspace?.role !== 'work' && insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
+  if (guardedRoots().some((g) => within(g, baseDir))) return `Access denied: searching ${baseDir} would reach folders this stand-in cannot read (other agents, the user's own files or notes). Search a narrower folder inside the working directory.`;
   return null;
 }
 
@@ -206,9 +233,21 @@ export function currentAccountRoot(): string {
 
 const packageAgentSkillsRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'agent-skills');
 
+/** The account's files are in its own sandbox, or it is not known whether they are: the folders they came from are out of date
+ *  and must not be used. Judged before anything looks at the disk; the second form catches links and other spellings. */
+function movedToSandbox(abs: string): string | null {
+  const place = sandboxPlace(abs);
+  if (!place) return null;
+  const moved = 'Access denied: the files of this account are not on this machine.';
+  if ('box' in place) return moved;
+  return segmentsUnder(abs, currentAccountRoot()).some((s) => s[0] === 'workspace' || s[0] === 'uploads') ? moved : null;
+}
+
 /** 账号读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function accountReadDenied(abs: string): string | null {
   if (!isMultiAccount()) return null;
+  const elsewhere = movedToSandbox(abs);
+  if (elsewhere) return elsewhere;
   const root = currentAccountRoot();
   if (accountClockFile(abs, root)) return 'Access denied: use the automation editor to access account rules.';
   if (insidePlain(abs, root)) return null;
@@ -238,7 +277,9 @@ function accountClockFile(abs: string, root: string): boolean {
     (s[2] === 'triggers.json' || s[2]?.startsWith('.triggers.json.tmp-')));
 }
 export function accountWriteDenied(abs: string): string | null {
-  if (!isMultiAccount()) return null;
+  return isMultiAccount() ? movedToSandbox(abs) ?? outsideAccount(abs) : null;
+}
+function outsideAccount(abs: string): string | null {
   const root = currentAccountRoot();
   const segs = segmentsUnder(abs, root);
   if (accountClockFile(abs, root)) return 'Access denied: account rules require user approval.';
@@ -246,6 +287,7 @@ export function accountWriteDenied(abs: string): string | null {
   if (segs.some((s) => s[0] === '.scratch')) return 'Access denied: that folder holds temporary files of plugin scripts and cannot be written.';
   // 账号自己的库文件(services/accountStorage.ts 不把 -wal / -shm / -journal 算进磁盘上限):文件工具不许碰
   if (segs.some((s) => s.length === 1 && ACCOUNT_DB_FILES.has(s[0]))) return 'Access denied: that is the account database and cannot be written with file tools.';
+  if (segs.some((s) => s.length === 1 && s[0].startsWith('account-sandbox.json'))) return 'Access denied: the engine keeps its record of the cloud computer there.';
   if (insidePlain(abs, root)) return null;
   return `Access denied: you can only write inside your account folder (${root}); ${abs} is outside it.`;
 }
@@ -254,5 +296,5 @@ export function accountWriteDenied(abs: string): string | null {
 export function accountCwdDenied(dir: unknown): string | null {
   if (!isMultiAccount() || dir == null || dir === '') return null;
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'Working directories must be absolute paths inside your account folder.';
-  return accountWriteDenied(dir);
+  return outsideAccount(dir);
 }

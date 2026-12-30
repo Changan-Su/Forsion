@@ -26,9 +26,13 @@ import { hasNativeFeature, tanguProbeAvailable } from './runtime'
 import { quoteInChatPanel } from '../views/chat2/chatPanelQuote'
 import { SessionTabIcon } from '../components/SessionIcon'
 import { chatEngineOf } from '../tangu/agentEngine'
-import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost } from '../amadeus/plugins/tanguSeam'
+import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguChatParts, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
 import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
+import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
+import { TableRowsView } from '../views/chat2/TableRowsView'
 import { inboxTasks } from '../views/chat2/inboxTasks'
+import { WorksPicking } from '../views/chat2/worksPick'
+import { installShootPress } from '../views/chat2/videoTickets'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
 import { fillStarter, openSource } from '../views/chat2/MuseStarters'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -133,8 +137,19 @@ const splitChat = (): void => {
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
 import { installMusePreferences } from '../tangu/musePreferences'
+import { dmBubbles } from '../views/chat2/dmBubbles'
+/** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
+async function videoCards(): Promise<TanguVideoCards> {
+  const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets }, { mountPluginVideo, mountStoryboardBar }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
+  return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, takeBoard, boardTurnOf, freshVideoTickets, mount: mountPluginVideo, mountPicture: mountPluginPicture, mountBar: mountStoryboardBar }
+}
+
+/** 插件用的聊天零件(资料卡、联系人条、消息列、会话行、空状态头),和本机私聊同一份,用到时再装。 */
+const chatParts = (): Promise<TanguChatParts> => import('../views/chat2/parts/pluginChatParts').then((m) => m.pluginChatParts)
+
 export function activateTangu(host: TanguHost): void {
   installMusePreferences(host)
+  installShootPress(host)
   // store 半身先装(不看档案:宿主的连接 / 换号流程也读写会话字段,automation-only 档案同样要)
   host.installSlice(TANGU_SLICE)
   // 宿主外壳用的界面件(旁聊、文件树、特殊视图;3d):以前是宿主静态 import 的,任何档案都有 —— 同样不看档案
@@ -150,7 +165,7 @@ export function activateTangu(host: TanguHost): void {
   registerTanguViews()
   if (tanguProbeAvailable()) {
     // 编辑器「问 Tangu」只在注册了 chat-panel 的宿主上给(与 registerTanguViews 同一个谓词)
-    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel } : {})
+    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards, chatParts, splitChatText: dmBubbles } : {})
   }
   registerTanguCommands()
   // 「到时提醒我」的定时器只在主窗跑(installEngine 每个窗口都走一遍;外观预览窗也是 main,带 #preview)
@@ -185,7 +200,11 @@ export function registerTanguCommands(): void {
     keywords: 'chat panel side conversation 侧栏 对话 面板',
     run: () => ws().showSideView('right', 'chat-panel'),
   })
-  addCommand({ id: 'stop-run', title: () => app().tr('command.stop'), keywords: 'stop 停止', run: async () => { await app().stop() } })
+  addCommand({ id: 'stop-run', title: () => app().tr('command.stop'), keywords: 'stop 停止', run: async () => {
+    const leaf = ws().getActiveLeaf()
+    const pinned = leaf && ['chat', 'chat-panel', 'activity-chat', 'mini-tangu'].includes(leaf.type) && leaf.params.followActive === false
+    await app().stop(pinned ? (typeof leaf.params.sessionId === 'string' ? leaf.params.sessionId : null) : app().activeId)
+  } })
   addCommand({ id: 'compact', title: () => app().tr('command.compact'), keywords: 'compact 压缩', run: () => void app().compact() })
   addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage() })
 }
@@ -201,7 +220,7 @@ export function registerTanguViews(): void {
   setTanguInboxTasks(inboxTasks)
   setTanguPrefs({ chatAvatars: { get: isChatAvatarsOn, set: setChatAvatarsOn }, promptSuggest: { get: isPromptSuggestOn, set: setPromptSuggest } })
   setTanguNewChat({ Composer: NewChatComposer, send: sendFromNewChat, startCall: startNewChatCall, mount: mountNewChatComposer, blank: blankNewChat })
-  setTanguIntelligentUi({ IntelligentUi, NativeDocument }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
+  setTanguIntelligentUi({ IntelligentUi, NativeDocument, tableChange: { title: tableCardTitle, undoNote: tableUndoNote, Rows: TableRowsView } }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
   setTanguDrafts({
     fillBlank: (key, text, account) => {
       stopInboxDraftAccounts ??= watchInboxDraftAccounts(useApp)
@@ -233,7 +252,7 @@ export function registerTanguViews(): void {
   })
   setTanguSidebarModes({ Orbits: OrbitsView, Sessions: SessionsView, Agents: () => <AgentsSidebar><AgentsRosterView /></AgentsSidebar>, Automation: AutomationSidebar })
   setTanguChatOutline(TocView) // 「大纲」视图在主区是对话时画会话目录
-  setTanguChatViews({ Chat: ChatView, Preview: ChatPreview, OperationPreview: PreviewBody }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
+  setTanguChatViews({ Chat: ChatView, Preview: ChatPreview, OperationPreview: PreviewBody, WorksPicking }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
   // chat 可关闭(浏览器式):关掉主区最后一个 view → 显示「新建标签页」启动器(见 workspaceStore.closeLeaf)。
   // workspaceSource: 'orbits' = 自动档翻转的**声明位**(方案 §3.7-7):主区是 chat 时左栏自动落新版会话侧栏,
   // 不动 workspaceMode.ts 的硬规则;右栏恒 files 不受它管。

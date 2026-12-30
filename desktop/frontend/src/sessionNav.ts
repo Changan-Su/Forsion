@@ -181,6 +181,14 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
   retire(stale) // 接任的聊天已经在了,空白的老主聊天这才退位
 }
 
+/** 插件开一段对话(ctx.tangu.openSession):主区已有标签正显示它就切过去,没有才新开一个标签。 */
+export function showSession(id: string): void {
+  const primary = mainPrimaryChat()
+  if (primary && useApp.getState().activeId === id && windowKind() === 'main' && !mainOpensBeside()) { useWorkspace.getState().activateLeaf(primary.id); return }
+  const pinned = panelsOf().some((p) => { const q = paramsOf(p); return q.__type === 'chat' && q.__loc === 'main' && q.followActive === false && q.sessionId === id })
+  openSession(id, { newTab: !pinned })
+}
+
 /** 显式另开空白聊天,保留当前标签。 */
 export function openNewChatTab(): void {
   const app = useApp.getState()
@@ -213,6 +221,16 @@ export function openNewChat(): void {
     return
   }
   ws.openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+}
+
+/** 从一条会话开出空白的任务对话,留在它的项目里。插件模式建会话时定死,输入框模式菜单的「任务」在那种会话里走这里。 */
+export function openTaskChat(sessionId: string): void {
+  const app = useApp.getState()
+  const from = app.sessions.find((x) => x.id === sessionId)
+  app.setSessionMode('work')
+  openNewChat()
+  const path = from?.project_path
+  if (path) app.setNewChatWs({ key: path, name: from.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path })
 }
 
 /** 私聊(Agent 轨道的单人形态)的统一入口 —— 侧栏私聊行 / 引擎行、Agent 选择器的「私聊」都只认这一扇门。

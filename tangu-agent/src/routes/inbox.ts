@@ -26,6 +26,7 @@ import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { pullBroadcastsOnce } from '../services/inboxPull.js';
+import { NOT_PAIRING_LETTER } from '../services/inboxCategory.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
 
 const router = Router();
@@ -43,7 +44,7 @@ const nowUtc = (): string => new Date().toISOString().slice(0, 19).replace('T', 
 const ts = (v: any): string | null =>
   v == null ? null : v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : String(v).slice(0, 19);
 
-const COLS = 'id, title, body, title_en, body_en, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, attachments, expires_at, thread, created_at';
+const COLS = 'id, title, body, title_en, body_en, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, attachments, expires_at, thread, delivery, created_at';
 
 /** 插件拓展提议(服务端 market/services/proposals.ts threadOf;第 3 期 C5)。桌面据此画「提议卡」:谁提的、给哪个插件、
  *  拓展名、挂在哪几处、一句话,以及作者的推荐 / 做进下一版 / 婉拒。卡上的按钮都按 proposalId 打服务端的提议 API(服务端再认人),
@@ -75,7 +76,8 @@ type Thread =
   | { kind: 'feedback'; ticketId: string; event?: string }
   | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
   | AddonProposalThread
-  | AddonPointSuggestion;
+  | AddonPointSuggestion
+  | { kind: 'quota-pause'; pauseId: string };
 
 /** 上限照服务端(proposals.ts / addons.ts):说明 4000、作者的话 1000、拓展名 100(一行)、插件名 255(商店条目名)、版本号 64、提议人附的挂接清单 256 项 × 16 个字段。 */
 export const ADDON_PROPOSAL_MESSAGE_MAX = 4000;
@@ -182,7 +184,12 @@ export function parseAddonProposalThread(p: unknown): AddonProposalThread | null
  *  形状只认 {kind:'feedback', ticketId:<uuid>}(客户端据此挂回复框、按 ticketId 打反馈 API)、market-comment、
  *  addon-proposal、addon-point-suggestion(逐项核),别的一律当无线程。 */
 function parseThread(r: any): Thread | null {
-  if (r.sender_kind !== 'server' || !r.thread) return null;
+  if (!r.thread) return null;
+  if (r.sender_kind === 'agent') {
+    // 引擎自己写的那一种:后台额度用完(services/museQuota.ts)。inbox_send 工具带不进 thread。
+    try { const p = JSON.parse(String(r.thread)); return p?.kind === 'quota-pause' && /^[0-9a-f-]{36}$/.test(p.pauseId || '') ? { kind: 'quota-pause', pauseId: p.pauseId } : null; } catch { return null; }
+  }
+  if (r.sender_kind !== 'server') return null;
   try {
     const p = JSON.parse(String(r.thread));
     if (p?.kind === 'market-comment' && /^[a-zA-Z0-9_-]{1,128}$/.test(p.itemId || '') && /^[a-zA-Z0-9_-]{1,128}$/.test(p.commentId || '')) return { kind: 'market-comment', itemId: p.itemId, commentId: p.commentId, itemName: String(p.itemName || '').slice(0, 200) };
@@ -206,6 +213,15 @@ function serialize(r: any) {
       }
     } catch { /* 脏行防御 */ }
   }
+  let delivery: { channel: string; status: 'sent' | 'failed' | 'unconfirmed' } | null = null;
+  if (r.delivery) {
+    try {
+      const p = JSON.parse(String(r.delivery));
+      if (p && typeof p.channel === 'string' && ['sent', 'failed', 'unconfirmed'].includes(p.status)) {
+        delivery = { channel: p.channel, status: p.status };
+      }
+    } catch { /* malformed receipt is omitted */ }
+  }
   return {
     id: r.id,
     title: r.title,
@@ -220,6 +236,7 @@ function serialize(r: any) {
     read_by: r.read_by ?? null,
     archived_at: ts(r.archived_at),
     attachments,
+    delivery,
     expires_at: ts(r.expires_at),
     created_at: ts(r.created_at),
   };
@@ -265,11 +282,12 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 50), 200));
     const offset = Math.floor(Math.max(0, Number(req.query.offset) || 0));
     const now = nowUtc();
+    const shown = parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : '';
     // Combined views read headers only. Never archive or download letter bodies on passive display.
     if (req.query.projection === 'headers') {
       const rows = await query<any[]>(`SELECT id,title,title_en,sender_kind,sender_id,origin_broadcast_id,read_at,created_at
         FROM inbox_messages WHERE user_id=? AND deleted_at IS NULL AND archived_at IS NULL
-        AND (deliver_at IS NULL OR deliver_at<=?) AND (expires_at IS NULL OR expires_at>?)
+        AND (deliver_at IS NULL OR deliver_at<=?) AND (expires_at IS NULL OR expires_at>?)${shown}
         ORDER BY created_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}`, [userId,now,now]);
       return res.json({messages: rows.map(serialize)});
     }
@@ -288,6 +306,7 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
       order = `created_at DESC, id DESC`;
       params = [userId, now];
     }
+    where += shown;
     const rows = await query<any[]>(
       `SELECT ${COLS} FROM inbox_messages WHERE ${where} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`,
       params,
@@ -311,17 +330,19 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
     const userId = req.user!.userId;
     const now = nowUtc();
     await archiveExpired(userId, now); // 15s 轮询顺手扫:过期件不用等用户开列表就消失于未读
-    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)`;
+    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}`;
     const cntRows = await query<any[]>(
       `SELECT COUNT(*) AS n FROM inbox_messages WHERE ${visible} AND read_at IS NULL`,
       [userId, now],
     );
     // latestId 含已读:read-all 之后前端仍能靠它感知新消息到达。
     const latestRows = await query<any[]>(
-      `SELECT id FROM inbox_messages WHERE ${visible} ORDER BY created_at DESC, id DESC LIMIT 1`,
+      `SELECT id, created_at FROM inbox_messages WHERE ${visible} ORDER BY created_at DESC, id DESC LIMIT 1`,
       [userId, now],
     );
-    res.json({ count: Number(cntRows?.[0]?.n) || 0, latestId: latestRows?.[0]?.id || null });
+    // revision:有一封发出后改写过,列表要重拉。latestAt:同一封信改写后重新排到最前、变回未读,id 没变,靠它再提醒一次。
+    const revised = await query<any[]>(`SELECT MAX(revised_at) AS at FROM inbox_messages WHERE user_id = ?`, [userId]);
+    res.json({ count: Number(cntRows?.[0]?.n) || 0, latestId: latestRows?.[0]?.id || null, latestAt: ts(latestRows?.[0]?.created_at), ...(revised?.[0]?.at ? { revision: ts(revised[0].at) } : {}) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'unread-count failed' });
   }

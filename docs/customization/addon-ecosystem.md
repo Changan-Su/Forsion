@@ -82,7 +82,7 @@ try {
 
 ## 开关关闭时
 
-桌面端在启动时读取开关。以下四项缺省关闭，都依赖插件拓展总开关 `pluginAddonsEnabled`。商店的两项开关也缺省关闭，都依赖 `feature_market_addons_enabled`。
+桌面端在启动时读取开关。以下四项都依赖插件拓展总开关 `pluginAddonsEnabled`。`pluginAddonPointsEnabled` 缺省打开，用户关掉的保持关闭；另外三项缺省关闭。商店的两项开关也缺省关闭，都依赖 `feature_market_addons_enabled`。
 
 | 开关 | 关闭时的行为 |
 | --- | --- |

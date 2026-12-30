@@ -23,6 +23,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AddonManifestOverlay, ExternalPluginSource } from '@amadeus-shared/ipc'
 import type { PluginContext } from '../types'
+import type { PluginAddonBase } from './types'
 import type { AddonCommandControl, AddonReplaceStep } from './commands'
 
 const env = vi.hoisted(() => ({
@@ -66,7 +67,8 @@ const EID = `amadeus:${EXT}:${CMD}`
 const OPEN = `amadeus:${EXT}:open`
 
 type Ran = { via: string; a?: unknown }
-type G = { __ran: Ran[]; __ctx: Record<string, PluginContext>; __onAddon?: (ctx: PluginContext) => void }
+type CommandContext = PluginContext & { base: PluginAddonBase }
+type G = { __ran: Ran[]; __ctx: Record<string, CommandContext>; __onAddon?: (ctx: CommandContext) => void }
 const g = globalThis as unknown as G
 const st = () => usePluginStore.getState()
 const flush = async (): Promise<void> => { for (let i = 0; i < 40; i++) await Promise.resolve() }

@@ -82,7 +82,7 @@ The desktop app cannot verify store reviews for internal changes, so it cannot e
 
 ## When switches are off
 
-Desktop reads the switches at startup. The four desktop switches below default to off and require `pluginAddonsEnabled`. Both store switches also default to off and require `feature_market_addons_enabled`.
+Desktop reads the switches at startup. The four desktop switches below require `pluginAddonsEnabled`. `pluginAddonPointsEnabled` defaults to on and stays off for users who turned it off; the other three default to off. Both store switches also default to off and require `feature_market_addons_enabled`.
 
 | Switch | Behavior when off |
 | --- | --- |

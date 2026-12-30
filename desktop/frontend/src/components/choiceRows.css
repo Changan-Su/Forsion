@@ -42,6 +42,17 @@
 .cr.is-chosen-any .cr-row:not(.is-chosen) { opacity: 0.4; }
 .cr.is-locked .cr-row { cursor: default; }
 .cr.is-locked .cr-row:hover { background: transparent; }
+/* 一排按钮(任务卡):第一项最右、实心;其余只有字,悬停出淡底。DOM 里第一项在前,Tab 先到主按钮 */
+.cr--bar > .cr-rows { flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-start; gap: 4px 6px; margin: 0; }
+.cr--bar .cr-row {
+  width: auto; min-height: 28px; padding: 0 11px; border-radius: var(--radius-pill, 999px);
+  font-size: var(--ui-font-meta, 12px); color: var(--text); white-space: nowrap;
+  transition: opacity var(--duration-fast) var(--ease-calm), background-color var(--duration-fast) var(--ease-surface);
+}
+.cr--bar .cr-row[data-choice='muse'] { color: var(--text-muted); }
+.cr--bar .cr-row.is-primary { padding: 0 16px; background: var(--action-fill); color: var(--on-action); font-weight: 500; }
+.cr--bar .cr-row.is-primary:hover, .cr--bar.is-locked .cr-row.is-primary:hover { background: var(--action-fill-hover); }
+.cr--bar .cr-row:focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: 2px; }
 /* 键位提示行 */
 .cr-keys {
   display: flex; align-items: center; gap: 12px; margin-top: 8px; min-width: 0; overflow: hidden; white-space: nowrap;
@@ -71,6 +82,7 @@
 }
 @media (hover: none) {
   .cr-row { min-height: 44px; }
+  .cr--bar .cr-row { min-height: 36px; }
   .cr-kbd, .cr-keys { display: none; }
-  .cr-row:hover { background: transparent; }
+  .cr-row:not(.is-primary):hover { background: transparent; }
 }

@@ -24,6 +24,8 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { relayedSessions } from './relayedSessions'
+import { vaultConnectOf } from './notesLink'
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { memberUi } from './memberUi'
@@ -34,6 +36,7 @@ import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
+import { accountSandboxSettings, createAccountSandboxRelay } from './accountSandboxRelay'
 export { loadPackages } from './packages'
 
 export interface PluginInstallation { path: string; enabled?: boolean; publish?: boolean; config?: Record<string, unknown>; env?: Record<string, string> }
@@ -44,8 +47,12 @@ export interface UnitConfig {
   workspace?: { mode: 'local'; path?: string }
   /** relay defaults on once signed in; syncVault also publishes an existing, non-empty vault to the first account.
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
-   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps. */
-  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean }
+   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps.
+   *  relayedSessions (default off): the signed-in account may start and continue Agent sessions through the relay. Desktops ask on
+   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay.
+   *  vaultConnect 'ask': signing in does not touch the account's cloud notes; the owner connects them from the page, once, through
+   *  the relay. Any other value counts as 'ask'. Absent = the vault binds at sign-in. */
+  cloud?: { relay?: boolean; syncVault?: boolean; vaultConnect?: 'ask'; delegatedAdmin?: boolean; relayedSessions?: boolean }
   /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
    *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
    *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
@@ -60,8 +67,10 @@ export interface UnitConfig {
    *  (`{ unitId, unitSecret, gen }`). Set, the Unit gets each visitor a model ticket from the remoteAccount server and the
    *  engine runs plugin scripts isolated from it (see modelTickets.ts). Requires remoteAccount.
    *  backup: back each visitor's account up through the account server's backup service and bring it back when they return
-   *  (visitorBackups.ts: { intervalMinutes?: 15, idleMinutes?: 2, coldAfterDays?: 90 }). Requires deviceCredential. */
-  visitorEngine?: { plugin: string; deviceCredential?: string; backup?: Record<string, unknown> }
+   *  (visitorBackups.ts: { intervalMinutes?: 15, idleMinutes?: 2, coldAfterDays?: 90 }). Requires deviceCredential.
+   *  accountSandbox: {} lets the engine ask the account server for a remote sandbox for the accounts that have one there
+   *  (accountSandboxRelay.ts). Requires deviceCredential. */
+  visitorEngine?: { plugin: string; deviceCredential?: string; backup?: Record<string, unknown>; accountSandbox?: Record<string, unknown> }
 }
 
 /** Same rule as the engine's multi-account mode. No case folding: ids that differ only in case are refused, not merged. */
@@ -93,6 +102,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
   // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
   if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const vaultConnect = vaultConnectOf(config.cloud)
   const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
@@ -124,6 +134,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const backup = config.visitorEngine?.backup === undefined ? undefined : backupSettings(config.visitorEngine.backup)
   if (backup && !deviceCredentialFile) throw new Error('visitorEngine.backup requires visitorEngine.deviceCredential')
   let visitorBackups: VisitorBackups | undefined
+  // Remote sandboxes for the accounts the account server allows one: the engine asks through this relay.
+  const accountSandbox = config.visitorEngine?.accountSandbox === undefined ? undefined : accountSandboxSettings(config.visitorEngine.accountSandbox)
+  if (accountSandbox && (!deviceCredentialFile || !remoteAccountConfig || !modelTickets)) throw new Error('visitorEngine.accountSandbox requires visitorEngine.deviceCredential')
+  const sandboxRelay = accountSandbox ? await createAccountSandboxRelay({ origin: remoteAccountConfig!.origin, credential: () => modelTickets!.credential() }) : undefined
   const workspaceDir = resolve(config.workspace?.path || resolve(dataDir, 'workspace'))
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
@@ -263,7 +277,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         // Scripts run as a separate user that has to reach its account folder below this engine's folder.
         if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
-          ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
+          ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}),
+            ...(sandboxRelay ? { accountSandbox: { url: sandboxRelay.url, token: sandboxRelay.token } } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
         if (!runtime || typeof runtime.close !== 'function') throw new Error('Invalid local runtime')
         if (visitorEngineHost && (!runtime.engine || runtime.vault || runtime.account)) throw new Error('A visitor engine runtime must provide an engine and nothing else')
@@ -273,7 +288,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       }
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
-          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
+          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vaultConnect, vault: () => runtimeVault(), engine: () => runtimeEngine(),
           capsFeatures: () => [
             ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
             ...(members ? [MEMBER_ACCESS_FEATURE] : []),
@@ -523,8 +538,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     ...(modelTickets ? { modelTicket: async (bearer: string, account: string, signal: AbortSignal) =>
       accountProvider()?.account === remoteAccount ? modelTickets.ticketFor(account, bearer, signal) : null } : {}),
     // Before the request reaches the engine: an account that is not there is restored (or admitted when it never had a backup).
-    ...(backup ? { prepare: async (bearer: string, account: string, signal: AbortSignal) => {
+    ...(backup || sandboxRelay ? { prepare: async (bearer: string, account: string, signal: AbortSignal) => {
       if (accountProvider()?.account !== remoteAccount) return { status: 503, code: 'ACCOUNT_UNAVAILABLE', detail: 'Account service unavailable' }
+      sandboxRelay?.seen(account, bearer)
+      if (!backup) return null
       return visitorBackups ? visitorBackups.prepare(account, bearer, signal) : { status: 503, code: 'ENGINE_STARTING', detail: 'Starting; try again in a moment' }
     } } : {}) } : undefined,
     meta: { instanceId: config.instanceId, name: config.name, version: config.version },
@@ -551,6 +568,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (!endpoint || (visitorEnginePlugin && endpoint.multiAccount !== true)) return { url: null, token: '' }
       return endpoint
     },
+    ...(local && config.cloud?.relayedSessions === true ? { remoteAccess: relayedSessions } : {}),
+    // A Unit that serves members has more than one person behind the relay, so it never offers this.
+    ...(local && vaultConnect && !managementOptions.memberAuthority ? { notesLink: () => [...records.values()].find((r) => usable(r) && r.runtime?.notes)?.runtime?.notes ?? null } : {}),
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),
@@ -689,6 +709,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       closing = true
       await web.close()
       await visitorBackups?.close().catch(() => {})
+      await sandboxRelay?.close().catch(() => {})
       await Promise.all(mountedEntries.map(({ web }) => web.close()))
       const errors: unknown[] = []
       for (const id of [...ordered].reverse()) { try { await deactivate(id, true) } catch (error) { errors.push(error) } }

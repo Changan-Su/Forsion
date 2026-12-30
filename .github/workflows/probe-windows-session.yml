@@ -1,0 +1,90 @@
+name: Windows session and frame timing
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Compare local history, window motion, or both
+        type: choice
+        options: [history, motion, both]
+        default: history
+      baseline:
+        description: Earlier commit on main (40 hex digits), empty for a single build
+        type: string
+      candidate:
+        description: Newer commit on main (40 hex digits), empty for the dispatch commit
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 100
+    env:
+      BASELINE: ${{ inputs.baseline }}
+      CANDIDATE: ${{ inputs.candidate || github.sha }}
+      SUITE: ${{ inputs.suite }}
+      FPS_SUMMARY: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Prepare isolated production builds and use the same probes for both
+        run: |
+          $revisions = @{ B = $env:CANDIDATE }
+          if ($env:BASELINE) { $revisions.A = $env:BASELINE }
+          foreach ($label in $revisions.Keys) {
+            $revision = $revisions[$label]
+            if ($revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected a full commit ID' }
+            git merge-base --is-ancestor $revision HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'Revision must already be in main' }
+            $root = Join-Path $env:RUNNER_TEMP "session-$label"
+            git worktree add -q --detach $root $revision
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "BUILD $label $revision"
+            foreach ($package in @('tangu-agent','desktop')) {
+              npm ci --prefix "$root/$package" --no-audit --no-fund
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            foreach ($package in @('tangu-agent','desktop')) {
+              npm run build --prefix "$root/$package"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            foreach ($script in @('check-fps.cjs','motion-fps.probe.cjs','local-session-switch.probe.cjs','lib/session-switch-fixture.cjs','lib/fps-sample.cjs','lib/fps-trace.cjs','lib/uiux-electron.cjs')) {
+              Copy-Item "desktop/scripts/$script" "$root/desktop/scripts/$script" -Force
+            }
+          }
+      - name: Check each window on the same display and reverse build order
+        run: |
+          $order = if ($env:BASELINE) { @('A','B','B','A') } else { @('B') }
+          $i = 0
+          foreach ($label in $order) {
+            $i++
+            Write-Host "SAMPLE $i $label $env:SUITE"
+            $env:SHOT_DIR = Join-Path $env:GITHUB_WORKSPACE "evidence/$i-$label"
+            Push-Location "$env:RUNNER_TEMP/session-$label/desktop"
+            if ($env:SUITE -ne 'motion') {
+              node scripts/local-session-switch.probe.cjs --reps=3
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            if ($env:SUITE -ne 'history') {
+              node scripts/check-fps.cjs --configs=default --msgs=80 --reps=3 --zoom=1.1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              node scripts/motion-fps.probe.cjs --reps=4 --zoom=1.1 --only=ribbon,mode,model,activity --msgs=80 --reverse
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: session-windows
+          path: evidence/**/*.png
+          if-no-files-found: warn

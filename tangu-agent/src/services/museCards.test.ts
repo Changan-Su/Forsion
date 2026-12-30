@@ -29,6 +29,7 @@ vi.mock('../core/db.js', async () => {
   h.db.exec(`CREATE TABLE chat_sessions (id TEXT, user_id TEXT)`);
   h.db.exec(`CREATE TABLE chat_messages (id TEXT, session_id TEXT, content TEXT, origin TEXT)`);
   h.db.exec(`CREATE TABLE muse_cards (id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, target_key TEXT, payload TEXT, status TEXT DEFAULT 'pending', result TEXT, created_at BIGINT, decided_at BIGINT)`);
+  h.db.exec(`CREATE TABLE store_offers (user_id TEXT, item_id TEXT, session_id TEXT, status TEXT, created_at BIGINT, decided_at BIGINT)`);
   h.db.exec(`CREATE TABLE muse_todos (id TEXT, user_id TEXT, status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
   return { query: async (sql: string, params: any[] = []) => { const st = h.db.prepare(sql); return st.reader ? st.all(...params) : (st.run(...params), []); } };
 });
@@ -68,6 +69,9 @@ import { ledger } from './telemetryLedger.js';
 import { configProposal, configVisible } from './museConfigProposal.js';
 import { routineProposal } from './museRoutineProposal.js';
 import { cloudProposal } from './museCloudProposal.js';
+const store = vi.hoisted(() => ({ on: true, picks: '' }));
+vi.mock('./storeSettings.js', () => ({ storeSuggestionsOn: () => store.on }));
+vi.mock('./storePicks.js', () => ({ musePicks: async () => store.picks }));
 import { applyOnboardingIntro, cleanFocusText, decideMuseCard, getMuseCard, inboxAskBlocked, inboxListBlocked, inboxListItems, inboxHint, listMuseCards, pickMuseSettings, postIntroCard, postMuseCard, postSummaryCard, proposalStats, recommendBlocked, recommendHint, recordMessageFeedback } from './museCards.js';
 
 const DAY = 86_400_000;
@@ -117,6 +121,16 @@ describe('推荐闸', () => {
     await postMuseCard('u', plugin());
     expect(await recommendHint('u')).toBe('');
     expect(await recommendHint('u', Date.now() + 8 * DAY)).toContain('plugin:better-pdf');
+  });
+  it('简报带上每周名单;关了插件推荐就不带,也不许再推插件,内置功能照旧', async () => {
+    store.picks = '\n[Store shortlist] - minutes | x';
+    const on = await recommendHint('u'); expect(on).toContain('[Store shortlist]'); expect(on).not.toContain('search_marketplace');
+    store.on = false;
+    const off = await recommendHint('u');
+    expect(off).not.toContain('[Store shortlist]'); expect(off).not.toContain('search_marketplace'); expect(off).toContain('type:"feature"');
+    expect(await recommendBlocked('u', 'plugin:better-pdf')).toMatch(/turned plugin suggestions off/);
+    expect(await recommendBlocked('u', 'feature:sync')).toBeNull();
+    store.on = true; store.picks = '';
   });
 });
 

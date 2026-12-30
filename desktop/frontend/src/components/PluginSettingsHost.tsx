@@ -10,6 +10,7 @@
  *  - 列表页(左栏「另外 N 个…」):全部有设置的插件 + 筛选。
  * 插件不许仿 `.settings-*` 宿主样式(作者手册写明);这里的零件都是宿主自己的。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import React, { useEffect, useReducer, useRef, useState } from 'react'
 import { ArrowRight, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
@@ -37,8 +38,8 @@ import { PluginFeatureCheck } from './LocalPluginCheck'
 import { PluginAutomationGroup } from './PluginAutomationGroup'
 import { PluginSettingsPage } from './PluginSettingsPage'
 import { SettingsPage } from './SettingsPage'
-import { SettingsPanel, SettingsRow } from './SettingsPrimitives'
-import { ReasonSwitch, reportEnginePluginToggle, type LifecycleReason } from './PluginReasons'
+import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
+import { reportEnginePluginToggle } from './PluginReasons'
 import { panelToast } from './PanelNotice'
 import { forsionSettingsGroup, settingsViewGroups } from './pluginSettingsSchema'
 import { matchPluginSettingsEntry, type PluginSettingsEntry } from './pluginSettingsNav'
@@ -175,6 +176,7 @@ function writeSetting(pluginId: string, def: SettingContribution, next: string):
 /** registerSettingsView 的面板挂进自定义块:mount 抛错就清空;收尾抛错只记一行,块里不留残渣。 */
 const mountView = (pluginId: string, def: SettingsViewContribution) => (el: HTMLElement): (() => void) => {
   let off: unknown
+  motionSurface(el)
   try { off = def.mount(el) } catch (e) {
     console.error(`[amadeus] 插件 ${pluginId} 的设置面板 mount 抛错`, e)
     el.textContent = ''
@@ -281,14 +283,14 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
   const running = (x: PluginInfo): boolean => x.active ?? x.enabled
   const self = nodes.find((n) => n.id === pl.id)
   const missing = !pl.enabled && self ? unmetDependencies(self, nodes, (id) => { const q = byId(id); return !!q && running(q) }, (id) => !!byId(id)?.enabled) : []
-  const flip = async (reason?: LifecycleReason): Promise<void> => {
+  const flip = async (): Promise<void> => {
     const deps = pl.enabled ? dependentsOf(pl.id, nodes).map((n) => byId(n.id)).filter((x): x is PluginInfo => !!x && running(x)) : []
     if (deps.length && !window.confirm(t('settings.plugins.disableDependents', { name: nm(pl), list: deps.map(nm).join(t('common.listSep')) }))) return
     setBusy(true)
     try {
       await setPluginEnabled(homeTarget(), pl.id, !pl.enabled)
       announcePluginRuntimeChanged()
-      reportEnginePluginToggle(pl, !pl.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补漏)
+      reportEnginePluginToggle(pl, !pl.enabled) // 匿名遥测 plugin_lifecycle(v3 补漏)
       onReload()
     } catch (e) { panelToast(e instanceof Error ? e.message : String(e), true) } finally { setBusy(false) }
   }
@@ -296,7 +298,7 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
   const identity = (
     <PluginIdentityCard pluginId={pl.id} logo={<PluginLogo url={pl.iconUrl} size={40} />} name={nm(pl)}
       meta={pluginMetaLine(t, pl.version, enginePluginSource(pl))}
-      toggle={bundleOwned ? undefined : <ReasonSwitch data-plugin-switch="" checked={pl.enabled} disabled={busy || !canFlip && !pl.enabled} label={nm(pl)} onChange={(_on, reason) => void flip(reason)} />} />
+      toggle={bundleOwned ? undefined : <SettingsSwitch data-plugin-switch="" checked={pl.enabled} disabled={busy || !canFlip && !pl.enabled} label={nm(pl)} onChange={() => void flip()} />} />
   )
   return (
     <div className="plugin-settings-host" data-plugin-settings={`engine:${pl.id}`}>

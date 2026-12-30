@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { drainHumanSync, runAgentFilesSync } from '../src/services/agentFileSync.js';
-import { agentSyncScope, contentSyncOwnership, setAgentSyncDefault, setAgentSyncPermission, setContentSyncOwnership } from '../src/services/cloudSyncAccount.js';
+import { agentSyncScope, contentSyncOwnership, registerAgentSyncIdentity, settingsAccountKey, setAgentSyncDefault, setAgentSyncPermission, setContentSyncOwnership } from '../src/services/cloudSyncAccount.js';
 import { listAgents, saveAgent } from '../src/agents/agentRegistry.js';
 import { readHuman, writeHuman } from '../src/agents/humanStore.js';
 import { markHumanLibrary, mirrorLegacyHuman } from '../src/agents/humanFolder.js';
@@ -113,6 +113,12 @@ function failNextCalendarPut(cloud: ReturnType<typeof fakeCloud>, landed: boolea
   return () => late();
 }
 
+const settingsCloud = (): AgentFilesBrain => {
+  const cloud = {} as AgentFilesBrain;
+  registerAgentSyncIdentity(cloud, 'https://cloud.test', `h.${Buffer.from(JSON.stringify({ userId: 'u' })).toString('base64url')}.s`);
+  return cloud;
+};
+
 let made: Array<ReturnType<typeof device>> = [];
 const prevHome = process.env.TANGU_HOME;
 beforeEach(() => { made = []; });
@@ -123,6 +129,36 @@ afterEach(() => {
   for (const d of made) rmSync(d.root, { recursive: true, force: true });
 });
 const two = () => { const a = device('a'); const b = device('b'); made.push(a, b); return [a, b] as const; };
+
+describe('a host that keeps this engine out of account sync (FORSION_ACCOUNT_SYNC=off)', () => {
+  afterEach(() => { delete process.env.FORSION_ACCOUNT_SYNC; });
+  it('same account, both switches on: nothing crosses in either direction, and it does once the variable is gone', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const personal = device('personal'); const org = device('org'); made.push(personal, org);
+    writeFileSync(join(personal.home, 'USER.md'), 'PERSONAL-MARK');
+    await personal.enroll(cloud);
+    await personal.sync(cloud);
+    expect(cloudText(cloud, '__human__', 'MEMORY.md')).toBe('PERSONAL-MARK');
+    const before = JSON.stringify([...cloud._rows]);
+
+    writeFileSync(join(org.home, 'USER.md'), 'ORG-MARK');
+    await org.enroll(cloud); // consent recorded for this account: the variable has to win over it
+    process.env.FORSION_ACCOUNT_SYNC = 'off';
+    org.use();
+    const r = await runAgentFilesSync(cloud, 'u');
+    expect(r).toMatchObject({ pushed: 0, pulled: 0, deleted: 0 });
+    expect(JSON.stringify([...cloud._rows])).toBe(before);
+    expect(readFileSync(join(org.home, 'USER.md'), 'utf8')).toBe('ORG-MARK');
+    expect(existsSync(join(org.home, 'agents', 'agent-personal'))).toBe(false);
+    expect(agentSyncScope(cloud, 'u')).toBeNull();
+    expect(settingsAccountKey(settingsCloud(), 'u')).toMatch(/./); // the local per-account settings folder is not sync
+
+    delete process.env.FORSION_ACCOUNT_SYNC; // control: the same setup does mix the two
+    await org.sync(cloud);
+    expect(org.human('MEMORY.md')).toContain('PERSONAL-MARK');
+    expect(cloudText(cloud, '__human__', 'MEMORY.md')).toContain('ORG-MARK');
+  });
+});
 
 describe('human/ in the cloud — two devices', () => {
   it('one edits the calendar, the other MEMORY.md (and both edit both), offline, then merge without losing a line', async () => {

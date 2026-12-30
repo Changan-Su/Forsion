@@ -202,6 +202,21 @@ it('shows working sign-in and sign-out actions for a minimal Unit without unavai
   expect(window.tangu!.forsionLogout).toHaveBeenCalledOnce()
 })
 
+it('treats a closed sign-in dialog as no change: no telemetry, no reconnect, the account comes back', async () => {
+  const { track } = await import('../achievements/store')
+  vi.mocked(track).mockClear()
+  window.tangu!.forsionLogin = vi.fn().mockResolvedValue({ ok: false, cancelled: true, cloudUrl: 'https://example.test' })
+  await mount()
+  await click('Alice')
+  await tick()
+  await click('登录其他账号')
+  await tick()
+  expect(window.tangu!.forsionLogin).toHaveBeenCalledOnce()
+  expect(track).not.toHaveBeenCalledWith('account.login')
+  expect(onToast).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('Alice')
+})
+
 const QUOTA = { dailyLimit: 1000, dailyRemaining: 4, dailyPercent: 99.6, weeklyLimit: 1000, weeklyRemaining: 725, weeklyPercent: 27.5, weeklyResetAt: '2026-10-05', resetCards: 2 }
 
 // 09-29:额度详情与用卡回到菜单(09-28 曾收进设置页,用户要回)。收起一行摘要,点开看各项、用卡、升级、去「额度与积分」。
@@ -521,6 +536,26 @@ it('local Units: inside a folder Unit the avatar carries that Unit\'s icon in it
   await tick()
   const badge = host.querySelector('.account-card [data-local-badge] .unitfr-badge')
   expect(badge?.textContent).toBe('🧪')
+})
+
+it('local Units: the avatar carries a dot while an organization has something unread, and drops it once read', async () => {
+  const { resetLocalUnitsForTest, useLocalUnits } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  const acme = { id: 'acme', name: 'Acme', icon: '', path: '/u/Acme', displayPath: '~/Acme', state: 'running', current: false, org: { id: 'o', accountId: 'a' } }
+  let units: unknown[] = [{ ...acme, unread: 2 }]
+  window.tangu!.localUnits = {
+    list: vi.fn(async () => ({ self: { kind: 'default' }, units, registry: 'ok', defaultParent: '/u', defaultParentDisplay: '~' })),
+    onChanged: vi.fn(() => () => {}),
+  } as any
+  await mount()
+  await tick()
+  const card = host.querySelector<HTMLElement>('.account-card')!
+  expect(card.querySelector('[data-org-unread]')).toBeTruthy()
+  expect(card.getAttribute('aria-label')).toContain('组织里有未读')
+  units = [acme]
+  await act(async () => { await useLocalUnits.getState().refresh() })
+  expect(card.querySelector('[data-org-unread]')).toBeNull()
+  expect(card.getAttribute('aria-label') ?? '').not.toContain('组织里有未读')
 })
 
 it('native sheet: the host rows are the last section, sign out closes the account section right above them (order ②)', async () => {

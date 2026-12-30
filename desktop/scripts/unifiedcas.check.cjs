@@ -1318,7 +1318,12 @@ async function groupT(browser) {
     await s.close()
   }
 
-  // T6:两个窗口同源(共享 localStorage)、同一篇、槽位号相同。B 的写一直在路上(它失焦存下的草稿就留在格子里)
+  await sharedDraftWhileWriting(browser, seed, false)
+  await sharedDraftWhileWriting(browser, seed, true)
+}
+
+// 两个同源标签同时编辑同一篇。B 的写一直在路上，分别在 A 已保存和 A 仍占用草稿槽时失焦。
+async function sharedDraftWhileWriting(browser, seed, occupied) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1200, height: 1100 } })
   const a = await open(browser, seed, '', context)
   const b = await open(browser, seed, '', context)
@@ -1327,27 +1332,33 @@ async function groupT(browser) {
   await recordDrafts(b)
   const focus = [await a.evaluate(() => document.hasFocus()), await b.evaluate(() => document.hasFocus())]
   await b.evaluate(() => { window.__upage.casDelayMs = 60000 })
+  if (occupied) await a.evaluate(() => { window.__upage.casDelayMs = 2000 })
   await caretAfter(a, 0, '第一段。')
   // A 连打到自己存够两跳为止(第二跳盖的是自己那份)。按结果等、不按时长:机器忙时一跳的耗时变长,节拍会自己放宽。
   const aStart = Date.now()
   do await a.keyboard.type('aaaaa', { delay: 80 })
   while ((await draftLog(a)).filter((d) => d.op === 'set').length < 2 && Date.now() - aStart < 40000)
+  const previous = (await draftLog(a)).filter(d => d.op === 'set').at(-1)
+  if (!occupied) await a.waitForFunction(k => localStorage.getItem(k) == null, previous.key, { timeout: 10000 })
   await caretAfter(b, 0, '第一段。')
   await b.keyboard.type('BBB')
   await b.evaluate(() => window.dispatchEvent(new Event('blur')))
   const bDraft = (await draftLog(b)).find((d) => d.op === 'set' && d.text.includes('BBB'))
+  const original = await b.evaluate(k => localStorage.getItem(k), previous.key)
+  const kept = occupied ? bDraft?.key !== previous.key && original === previous.raw : bDraft?.key === previous.key
   await caretAfter(a, 0, 'aaa')
   await a.keyboard.type('c'.repeat(40), { delay: 80 }) // ≈ 3.2s:A 的节拍至少再到点一次
   await wait(2500)
   const aSets = (await draftLog(a)).filter((d) => d.op === 'set')
-  const cell = await a.evaluate(() => { const k = Object.keys(localStorage).find((x) => x.startsWith('amadeus.unsavedDraft:')); return k ? localStorage.getItem(k) : null })
+  const cell = bDraft && await a.evaluate(k => localStorage.getItem(k), bDraft.key)
   const bAt = bDraft?.at ?? Infinity
   const aBefore = aSets.filter((d) => d.at < bAt).length
-  const aAfter = aSets.filter((d) => d.at > bAt).length
+  const aAfter = aSets.filter((d) => d.at > bAt && (!occupied || d.key === bDraft?.key)).length
   const cellText = cell ? JSON.parse(cell).text : null // B 自己的节拍可能用同样的字再存一遍(时间戳不同),按正文比
-  record('T6 另一个窗口刚存下的更新的草稿在格子里:本窗连打节拍跳过、不盖掉它(格子空 / 是自己那份时照常存)',
-    focus.every(Boolean) && aBefore >= 2 && !!bDraft && aAfter === 0 && cellText === bDraft.text,
-    JSON.stringify({ focus, aBefore, aAfter, bStored: bDraft?.text ?? null, cell: cellText }))
+  record(occupied ? 'T6b A 的草稿还在时 B 失焦，A 保留原字节，B 单独存稿且不被 A 后续连打覆盖'
+    : 'T6 B 用 A 保存后空出的同一槽，A 再次连打不能抢回该槽',
+    focus.every(Boolean) && aBefore >= 2 && !!bDraft && kept && aAfter === 0 && cellText === bDraft.text,
+    JSON.stringify({ focus, aBefore, aAfter, kept, bStored: bDraft?.text ?? null, cell: cellText }))
   await context.close()
 }
 

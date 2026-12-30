@@ -3,7 +3,7 @@
  * 全套只有这几种:已同步 · 2 分钟前 / 正在核对 / 正在同步 132 / 475 / 10 篇等你定 / 同步出错 / 离线 · 3 个改动没同步 / 已暂停 / 只在这台,
  * 外加「没登录，没在同步」。放不下整句时用 short(淡勾 / 进度圈 + 百分比 / 圆点 + 篇数 / 红点),整句进悬停提示和面板。
  */
-import type { SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
+import type { FollowedMove, SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 import { registerMessages, translate } from '../i18n'
 import '../components/syncSettingsMessages'
@@ -20,6 +20,10 @@ registerMessages({
   'vsync.syncing': { zh: '正在同步', en: 'Syncing' },
   'vsync.review': { zh: '{n} 篇等你定', en: '{n} to review' },
   'vsync.reviewItems': { zh: '{n} 项等你定', en: '{n} to review' },
+  'vsync.reviewFiles': { zh: '{n} 个文件等你定', en: '{n} files to review' },
+  'vsync.reviewFiles.one': { zh: '{n} 个文件等你定', en: '{n} file to review' },
+  'vsync.withAside': { zh: '{text} · 放着 {n} 个', en: '{text} · {n} set aside' },
+  'vsync.asideDeletes': { zh: '放着的时候，以后在这台删的文件也会先来问你', en: 'While they’re set aside, files you delete here will also wait for your answer' },
   'vsync.error': { zh: '同步出错', en: 'Sync error' },
   'vsync.offline': { zh: '离线 · {n} 个改动没同步', en: 'Offline · {n} changes not synced' },
   'vsync.offlinePlain': { zh: '离线', en: 'Offline' },
@@ -104,6 +108,12 @@ registerMessages({
   'vsync.panel.collapse': { zh: '收起', en: 'Collapse' },
   'vsync.panel.deletes': { zh: '拦下了 {n} 个删除', en: '{n} deletions held back' },
   'vsync.panel.deletesAccount': { zh: '账号里一共拦下了 {n} 个删除', en: '{n} deletions held back across the account' },
+  'vsync.panel.moved': { zh: '移走了 {n} 个文件', en: '{n} files moved' },
+  'vsync.panel.missing': { zh: '本机找不到了 {n} 个文件', en: '{n} files not found on this computer' },
+  'vsync.panel.gone': { zh: '云端没有了 {n} 个文件', en: '{n} files gone from the cloud' },
+  'vsync.panel.goneThere': { zh: '那边没有了 {n} 个文件', en: '{n} files gone from the other side' },
+  'vsync.panel.newcomers': { zh: '{n} 个旧名字换了内容，要不要同步', en: '{n} old names now hold something else' },
+  'vsync.panel.decideGo': { zh: '去处理…', en: 'Review…' },
   'vsync.panel.deletesGo': { zh: '去确认…', en: 'Review…' },
   'vsync.panel.round': { zh: '这一轮', en: 'This round' },
   'vsync.panel.checkingDots': { zh: '正在核对…', en: 'Checking…' },
@@ -131,6 +141,11 @@ registerMessages({
   'vsync.rec.deletedLocal': { zh: '删这台 {n}', en: '{n} deleted here' },
   'vsync.rec.held': { zh: '放着 {n}', en: '{n} set aside' },
   'vsync.rec.failed': { zh: '{n} 个没同步上', en: '{n} not synced' },
+  'vsync.rec.aside': { zh: '放着 {n} 个', en: '{n} set aside' },
+  'vsync.rec.noTransfer': { zh: '没有传输', en: 'Nothing transferred' },
+  'vsync.rec.followedHead': { zh: '改了名或换了位置', en: 'Renamed or moved' },
+  'vsync.rec.followed': { zh: '{from} → {to} · {n} 个文件', en: '{from} → {to} · {n} files' },
+  'vsync.rec.followedMore': { zh: '还有 {n} 处', en: '{n} more' },
   'vsync.rec.idle': { zh: '没有变化', en: 'No changes' },
   'vsync.rec.first': { zh: '第一次同步', en: 'First sync' },
   'vsync.rec.took': { zh: '用时 {d}', en: 'took {d}' },
@@ -144,6 +159,12 @@ registerMessages({
   'vsync.ntf.error': { zh: '{name}同步出错：{e}', en: 'Sync error for {name}: {e}' },
   'vsync.ntf.failed': { zh: '{path} 没同步上：{reason}', en: '{path} didn’t sync: {reason}' },
   'vsync.ntf.failedMore': { zh: '{path} 等 {more} 个文件没同步上：{reason}', en: '{path} and {more} more didn’t sync: {reason}' },
+  'vsync.ntf.followed': { zh: '云端也改好位置了', en: 'Moved in the cloud too' },
+  'vsync.ntf.followedText': { zh: '「{from}」→「{to}」，一共 {n} 个文件。{how}继续同步。', en: '“{from}” → “{to}”, {n} files in total. {how}Syncing continues.' },
+  'vsync.ntf.followedNone': { zh: '都没有重新上传，', en: 'Nothing was uploaded again. ' },
+  'vsync.ntf.followedSome': { zh: '改过的 {n} 个传了新内容，其余没有重新上传，', en: '{n} edited files were uploaded, the rest weren’t. ' },
+  'vsync.ntf.followedFailed': { zh: '有 {n} 个没成，去设置里看看。', en: '{n} didn’t go through; check Settings. ' },
+  'vsync.ntf.records': { zh: '看同步记录', en: 'Sync history' },
   'vsync.ntf.review': { zh: '{name}有 {n} 项等你定', en: '{n} to review in {name}' },
   // 全部记录
   'vsync.all.title': { zh: '同步记录', en: 'Sync history' },
@@ -274,7 +295,8 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
     case 'review': {
       const n = vaultReviewCount(view)
       const onlyNotes = view.review.every((r) => r.kind === 'differs')
-      return { text: t(onlyNotes ? 'vsync.review' : 'vsync.reviewItems', { n }), short: { kind: 'dot', n }, tone: 'warning' }
+      const onlyFiles = view.review.every((r) => r.kind === 'decide' && r.files)
+      return { text: t(onlyNotes ? 'vsync.review' : onlyFiles ? (n === 1 ? 'vsync.reviewFiles.one' : 'vsync.reviewFiles') : 'vsync.reviewItems', { n }), short: { kind: 'dot', n }, tone: 'warning' }
     }
     case 'error': return { text: t('vsync.error'), short: { kind: 'error' }, tone: 'danger' }
     case 'offline': {
@@ -285,7 +307,7 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
     case 'on': return { text: t('vsync.on'), short: { kind: 'text', text: t('vsync.on') }, tone: 'muted' }
     default: {
       const text = view.lastSyncAt ? t('vsync.synced', { ago: agoText(view.lastSyncAt, now, t) }) : t('vsync.syncedPlain')
-      return { text, short: { kind: 'check' }, tone: 'muted' }
+      return { text: view.setAside ? t('vsync.withAside', { text, n: view.setAside.count }) : text, short: { kind: 'check' }, tone: 'muted' }
     }
   }
 }
@@ -293,7 +315,8 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
 /** 悬停提示:整句 · 范围 → 去处(没有范围 / 去处时只给整句)。 */
 export function vaultSyncTip(view: VaultSyncView, words: VaultSyncWords, t: T = tr): string {
   if (view.state === 'off' || view.state === 'signed-out' || !view.scope) return words.text
-  return t('vsync.tip', { text: words.text, scope: scopeText(view.scope, t), target: targetName(view.target, t) })
+  const tip = t('vsync.tip', { text: words.text, scope: scopeText(view.scope, t), target: targetName(view.target, t) })
+  return view.setAside?.blocksDeletes ? `${tip} · ${t('vsync.asideDeletes')}` : tip
 }
 
 /** 一轮用了多久(记录里「第一次同步 · 上传 471 · 用时 1 分 06 秒」那一段;不到 1 秒不写)。 */
@@ -313,7 +336,10 @@ export function recordSummary(r: SyncRoundRecord, t: T = tr): string {
   ]
   for (const [k, key] of counts) { const n = r[k] as number; if (n > 0) parts.push(t(key, { n })) }
   if (r.failedCount > 0) parts.push(t('vsync.rec.failed', { n: r.failedCount }))
-  if (!parts.length || (parts.length === 1 && r.first)) parts.push(t('vsync.rec.idle'))
+  const idle = !parts.length || (parts.length === 1 && !!r.first)
+  const waiting = r.pending?.total ?? 0
+  if (idle) parts.push(t(waiting > 0 ? 'vsync.rec.noTransfer' : 'vsync.rec.idle'))
+  if (waiting > 0) parts.push(waiting > r.pending!.aside ? t(waiting === 1 ? 'vsync.reviewFiles.one' : 'vsync.reviewFiles', { n: waiting }) : t('vsync.rec.aside', { n: waiting }))
   if (r.first && r.finishedAt - r.startedAt >= 1000) parts.push(t('vsync.rec.took', { d: durationText(r.finishedAt - r.startedAt, t) }))
   if (!r.completed) parts.push(t('vsync.rec.stopped'))
   return parts.join(' · ')
@@ -325,4 +351,19 @@ export function recordFeedLabel(r: SyncRoundRecord, t: T = tr): string {
     : r.feed.startsWith('legacy:share:') ? t('vsync.rec.share')
       : (r.vault?.split(/[\\/]/).filter(Boolean).pop() ?? t('vsync.rec.mirror'))
   return t('vsync.rec.feed', { name, target: targetName(r.target, t) })
+}
+
+/** 一处移动给人看的两头:页面不带 .md;只改了名的只写名字,换了文件夹的写整条路径。 */
+export function movePlaces(m: Pick<FollowedMove, 'from' | 'to' | 'kind'>): { from: string; to: string } {
+  const plain = (p: string): string => (m.kind === 'page' ? p.replace(/\.md$/i, '') : p.replace(/\/+$/, ''))
+  const from = plain(m.from), to = plain(m.to)
+  const dir = (p: string): string => p.slice(0, p.lastIndexOf('/') + 1)
+  return dir(from) === dir(to) ? { from: from.slice(dir(from).length), to: to.slice(dir(to).length) } : { from, to }
+}
+
+/** 应用内改名、云端自动跟过去以后那条通知的正文。 */
+export function followedText(m: FollowedMove, t: T = tr): string {
+  const how = m.failed > 0 ? t('vsync.ntf.followedFailed', { n: m.failed })
+    : m.reuploaded > 0 ? t('vsync.ntf.followedSome', { n: m.reuploaded }) : t('vsync.ntf.followedNone')
+  return t('vsync.ntf.followedText', { ...movePlaces(m), n: m.files, how })
 }

@@ -3,6 +3,7 @@
  * SSE 用 fetch + ReadableStream(EventSource 不能带 Bearer);seq 去重 + 断线重连 + fromSeq 续传。
  * 复刻 apps/Forsion-AI-Studio/client/services/cloudAgentService.ts 的成熟模式。
  */
+import type { ComposerMake } from '../../../../tangu-agent/src/contracts/composerMake'
 import type { AgentConfig, AgentRunEvent, Attachment, StartRunResult } from '../types'
 import { APP_VERSION } from '../changelog'
 import { registerMessages, translate } from '../i18n'
@@ -156,6 +157,33 @@ export async function checkRunReceipt(t: EngineTarget, sessionId: string, reques
   } catch { return null }
 }
 
+// The same deadline covers authentication, response headers and reading the body.
+async function voiceRequest<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException('Voice request timed out', 'TimeoutError')
+      reject(error)
+      ac.abort(error)
+    }, 10_000)
+  })
+  try { return await Promise.race([send(ac.signal), timeout]) }
+  finally { clearTimeout(timer) }
+}
+
+export function abortVoiceStart(t: EngineTarget, sessionId: string, requestId: string): Promise<boolean> {
+  return voiceRequest(async signal => {
+    const r = await engineRequest(t, '/agent/runs/voice-start/abort', {
+      method: 'POST', keepalive: true, signal,
+      body: JSON.stringify({ session_id: sessionId, client_request_id: requestId }),
+    })
+    if (!r.ok) return false
+    const result = await r.json()
+    return result.settled === true && result.status === 'aborted'
+  })
+}
+
 export async function startRun(
   t: EngineTarget,
   params: {
@@ -170,15 +198,24 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
+    ephemeralHint?: string
+    voiceCall?: boolean
+    /** 输入框参数行(图片 / 视频)发出时的设置;只有声明了 composer.make 的模式才有。 */
+    make?: ComposerMake
   },
+  signal?: AbortSignal,
 ): Promise<StartRunResult> {
+  if (params.voiceCall && !signal) return voiceRequest(s => startRun(t, params, s))
   const platform = currentPlatform()
   // Never delay submission for discovery. A late capability applies to the next run.
   const cached = useTodoAddSupport.getState()
   const cloudTodos = t.via === 'cloud' && cached.status === 'ready' && !!cached.scope && cached.scope === todoCloudScope(params.sessionId)
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
+  // 手机指令由原生领取,原生只够得着本机引擎和云端;run 在别的电脑上时报了能力也没人能领,工具只会超时。
+  const capabilities = collectClientCapabilities().filter((c) => !c.startsWith('phone.') || t.via === 'phone' || t.via === 'cloud')
   const r = await engineRequest(t, '/agent/runs', {
+    ...(signal && { signal }),
     method: 'POST',
     body: JSON.stringify({
       session_id: params.sessionId,
@@ -199,12 +236,15 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
+      client_capabilities: [...capabilities, MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
+      ...(params.voiceCall && { voice_call: true }),
+      ...(params.ephemeralHint ? { ephemeral_hint: params.ephemeralHint } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
+      ...(params.make ? { make: params.make } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文
@@ -212,22 +252,23 @@ export async function startRun(
   return r.json()
 }
 
-async function requestAbort(t: EngineTarget, runId: string): Promise<{ settled?: boolean; status?: string }> {
+async function requestAbort(t: EngineTarget, runId: string, keepalive = false): Promise<{ settled?: boolean; status?: string }> {
   // 超时覆盖读取 body 的全过程,不只等 HTTP 响应头。
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(new DOMException('Stop request timed out', 'TimeoutError')), 5000)
   try {
     const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/abort`, {
-    method: 'POST',
-    signal: ac.signal,
+      method: 'POST',
+      signal: ac.signal,
+      ...(keepalive ? { keepalive: true } : {}),
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
     return await r.json()
   } finally { clearTimeout(timer) }
 }
 
-export async function abortRun(t: EngineTarget, runId: string): Promise<void> {
-  await requestAbort(t, runId)
+export async function abortRun(t: EngineTarget, runId: string, keepalive = false): Promise<void> {
+  await requestAbort(t, runId, keepalive)
 }
 
 /** Skips one idle summary only. The operation id prevents cancelling a later summary. */
@@ -273,16 +314,38 @@ export async function abortRunAndWait(t: EngineTarget, runId: string, sessionId:
 export async function steerRun(
   t: EngineTarget,
   runId: string,
-  params: { message: string; attachments?: Attachment[]; newTopic?: boolean },
-): Promise<{ ok: boolean; reason?: string; userMessageId?: string }> {
+  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake; voiceCall?: boolean; readerId?: string; utteranceId?: string },
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; reason?: string; userMessageId?: string; delivered?: 'tool'; receiptUnknown?: boolean }> {
+  if (params.voiceCall && !signal) return voiceRequest(s => steerRun(t, runId, params, s))
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
-    method: 'POST',
-    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}) }),
+    method: 'POST', ...(signal && { signal }),
+    body: JSON.stringify({ ...(params.voiceCall && { voice_call: true, readerId: params.readerId, utteranceId: params.utteranceId }), message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
   })
-  if (r.status === 409) return { ok: false, reason: 'not_active' }
+  if (r.status === 409) {
+    if (params.voiceCall && (await r.json().catch(() => null))?.reason !== 'not_active') throw new Error('Steering refused')
+    return { ok: false, reason: 'not_active' }
+  }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
-  const j = await r.json().catch(() => ({}))
-  return { ok: true, userMessageId: j.userMessageId }
+  const j = await r.json().catch(() => null)
+  // A successful POST must not be resent if its receipt was unreadable.
+  if (!j || typeof j !== 'object' || Array.isArray(j) ||
+      (params.voiceCall && (j.ok !== true || typeof j.userMessageId !== 'string' || !j.userMessageId))) {
+    return { ok: true, receiptUnknown: true }
+  }
+  return { ok: true, userMessageId: j.userMessageId, ...(j.delivered === 'tool' ? { delivered: 'tool' as const } : {}) }
+}
+
+export interface DraftAddress { readerId: string; utteranceId: string; withdraw?: boolean }
+export async function sendRunPartial(t: EngineTarget, runId: string, text: string, seq: number, address: DraftAddress): Promise<boolean | undefined> {
+  try {
+    const response = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/partial`, {
+      method: 'POST', body: JSON.stringify({ text, seq, ...address }), ...(address.withdraw && { keepalive: true }), signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) return
+    const result = await response.json()
+    return typeof result?.accepted === 'boolean' ? result.accepted : undefined
+  } catch { return undefined }
 }
 
 /** Wake queued input in the SAME run. Old engines may reject flush; never fall back to abort. */
@@ -319,11 +382,12 @@ export async function cancelSteer(
 export async function listActiveRuns(
   t: EngineTarget,
   sessionId: string,
-): Promise<Array<{ id: string; status: string; assistant_message_id: string | null }>> {
+  voice = false,
+): Promise<Array<{ id: string; status: string; lastSeq?: number; readerId?: string; session_id?: string; sessionId?: string; assistant_message_id: string | null }>> {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(new DOMException('Run status request timed out', 'TimeoutError')), 5000)
   try {
-    const r = await engineRequest(t, `/agent/runs?session_id=${encodeURIComponent(sessionId)}`, {
+    const r = await engineRequest(t, `/agent/runs?session_id=${encodeURIComponent(sessionId)}${voice ? '&voice=1' : ''}`, {
       signal: ac.signal,
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
@@ -506,9 +570,10 @@ export async function subscribeRunEvents(
   onReplay?: () => void,
   /** Notify live-only effects before a retry can deliver buffered events. */
   onReconnect?: () => void,
+  fromSeq = 0,
 ): Promise<void> {
   const unit = t.via === 'unit'
-  let lastSeq = 0, gaps = 0
+  let lastSeq = fromSeq, gaps = 0
   let firstConnection = true
   let failures = 0
   const MAX = 6

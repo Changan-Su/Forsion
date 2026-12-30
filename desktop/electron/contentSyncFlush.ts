@@ -14,11 +14,13 @@ export function createContentFlush(deps: { focused(): boolean; log?(m: string): 
   const hooks = new Set<FlushHook>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let quitDone = false
+  let sealed = false
   let inflight: Promise<'done' | 'timeout'> | null = null
   const stopTimer = () => { if (timer) { clearTimeout(timer); timer = null } }
   /** 挨个叫;插件那边抛错 / 给了坏值都当没事(不能因为插件坏了就退不出去)。 */
   const call = (reason: FlushReason): Promise<void>[] => {
     const out: Promise<void>[] = []
+    if (sealed) return out
     for (const h of hooks) {
       try {
         const p = h(reason)
@@ -56,6 +58,8 @@ export function createContentFlush(deps: { focused(): boolean; log?(m: string): 
       }).finally(() => { inflight = null })
       return inflight
     },
+    /** 这次运行到退出为止都不再推(组织的 Unit 被锁:没推上去的留在本机,重新加入后照常同步)。 */
+    seal(): void { sealed = true; stopTimer() },
     /** 重启 / 装更新没成:下次退出再冲一次。 */
     reset(): void { quitDone = false; inflight = null },
   }

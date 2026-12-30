@@ -40,7 +40,7 @@ registerMessages({
   'gallery.actions': { zh: '按钮菜单、锚定浮层与确认', en: 'Menus, anchored panels and confirmations' },
   'gallery.views': { zh: '视图标题、工具和模式切换', en: 'View headings, tools and view modes' },
   'gallery.text': { zh: '正文、编辑与划线操作', en: 'Reading, editing and selection actions' },
-  'gallery.chat': { zh: '对话输入与模型选择', en: 'Chat input and model selection' },
+  'gallery.chat': { zh: '对话输入、模型选择、消息列与资料卡', en: 'Chat input, model selection, message lists and profile cards' },
   'gallery.special': { zh: '记录、白板与网页', en: 'Records, boards and web content' },
   'gallery.optional': { zh: '以下接口需要对应的宿主能力和业务数据。使用前请检查 ctx.ui 上是否存在该方法。', en: 'These APIs need host support and view data. Check each method on ctx.ui before use.' },
   'gallery.paper': { zh: '整理本周阅读笔记', en: 'Organize this week’s reading notes' },
@@ -163,7 +163,7 @@ function Examples() {
         actions: ['contextMenu', 'popover', 'confirm', 'openDialog'],
         views: ['setViewHead', 'setViewModes', 'mountSettingsPage', 'mountToolIsland'],
         text: ['mountMarkdown', 'mountMarkdownEditor', 'mountSelectionBar', 'mountFloatingToc'],
-        chat: ['mountChatBox', 'mountModelPicker'],
+        chat: ['mountChatBox', 'mountModelPicker', 'mountMessageList', 'splitChatText', 'mountConversationList', 'mountContactBar', 'mountContactHero', 'openProfileCard'],
         special: ['mountRecord', 'mountBoard', 'mountWebCard', 'mountWebSurface'],
       }).map(([section, methods]) => <React.Fragment key={section}>
         <dt>{t(`gallery.${section}`)}</dt>

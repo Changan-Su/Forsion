@@ -70,6 +70,16 @@ export function saneSize(cols: unknown, rows: unknown): { cols: number; rows: nu
 
 const sessions = new Map<string, { proc: PtyProc; wc: WebContents }>()
 const watched = new WeakSet<WebContents>()
+let closed = false
+
+/** 结束全部终端,之后也不再开新的(组织的 Unit 被锁、正在退出)。 */
+export function closeTerminals(): void {
+  closed = true
+  for (const [id, s] of sessions) {
+    try { s.proc.kill() } catch { /* 已退出 */ }
+    sessions.delete(id)
+  }
+}
 let seq = 0
 
 function killOwnedBy(wc: WebContents): void {
@@ -100,7 +110,7 @@ export function registerPtyIpc(isTrusted: TrustCheck): void {
   ipcMain.handle('pty:spawn', (e, opts: { cols?: number; rows?: number; cwd?: string; cmd?: string } = {}) => {
     // ⚠️创建也要鉴权,不能只在 write/resize 上按会话归属校验:归属只防「偷别人的会话」,
     // 防不住「任何拿到 ipcRenderer 的上下文自己开一个登录 shell」。
-    if (!isTrusted(e)) return { error: 'forbidden' }
+    if (!isTrusted(e) || closed) return { error: 'forbidden' }
     const pty = loadPty()
     if (!pty) return { error: '终端不可用:node-pty 未安装成功(Linux 需 python3 + make + g++ 后重装依赖)' }
     const { file, args: base } = defaultShell(process.platform, process.env)

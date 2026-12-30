@@ -19,6 +19,9 @@ registerMessages({
   // 插件桌面小窗(2026-11-26,pluginDesktopWindow.ts):画到 Forsion 外面、盖在别的应用上,第一次用时还会再问
   'settings.amadeusPlugins.capDesktopWindow': { zh: '在桌面上显示浮在其他应用上面的小窗', en: 'show small windows on your desktop, above other apps' },
   'settings.amadeusPlugins.capStage': { zh: '另起一份隔离的 Forsion 来演示、截图和录屏', en: 'start a separate, isolated copy of Forsion for demos, screenshots and recordings' },
+  // 剪贴板(electron/clipboard/service.ts):第一次开始记录时还会再问
+  'settings.amadeusPlugins.capClipboard': { zh: '记录你在任何应用里复制的内容', en: 'record what you copy in any app' },
+  'settings.amadeusPlugins.capPasteToApp': { zh: '把内容粘到你刚才在用的应用', en: 'paste into the app you were just using' },
   // 内部口子(2026-11-16+,amadeus/plugins/pluginInternals.ts):两级轻重不同,用户启用前有权知道
   'settings.amadeusPlugins.capInternals': { zh: '读取 Forsion 的内部状态', en: 'read Forsion internals' },
   'settings.amadeusPlugins.capInternalsRaw': { zh: '直接操作 Forsion 的内部对象', en: 'work on Forsion internals directly' },
@@ -32,6 +35,8 @@ export const CAP_LABELS: Array<[PluginCapability, string]> = [
   ['spaces', 'settings.amadeusPlugins.capSpaces'],
   ['agentImport', 'settings.amadeusPlugins.capAgentImport'],
   ['activeWindow', 'settings.amadeusPlugins.capActiveWindow'],
+  ['clipboard', 'settings.amadeusPlugins.capClipboard'],
+  ['pasteToApp', 'settings.amadeusPlugins.capPasteToApp'],
   ['stage', 'settings.amadeusPlugins.capStage'],
   ['desktopWindow', 'settings.amadeusPlugins.capDesktopWindow'],
   ['internals', 'settings.amadeusPlugins.capInternals'],

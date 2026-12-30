@@ -625,6 +625,18 @@ function builtinDefaultsFor(slug: string): BuiltinDefaults | null {
   return a ? { version: a.version, systemPrompt: a.systemPrompt, soul: a.soul || '', description: a.description || '' } : null;
 }
 
+/**
+ * 这个 slug 现在是不是随包的那位,而不是用户起了同名的自建 agent。xyra 删不掉、Muse 由引擎按 slug 认,占不了名;
+ * 其余几位删掉后名字会空出来,看目录里的内置基线:只有写过出厂文本的目录才有,自建和保存都不写它。
+ * 基线没有或读不出来 = 不知道,按自建算。
+ */
+export async function isShippedAgent(slug: string): Promise<boolean> {
+  if (slug === DEFAULT_AGENT_SLUG || slug === MUSE_AGENT_SLUG) return true;
+  if (!builtinDefaultsFor(slug)) return false;
+  const base = await readBuiltinBaseline(path.join(agentsDir(), slug));
+  return base.state === 'ok' && !!base.baseline.systemPrompt;
+}
+
 /** 骨架刚写下出厂文本的那几项记进基线。记的是**真正的**出厂常量:Muse 首次播种时 config.toml 里可能是用户的旧自定义
  *  (legacyPrompt),它不是出厂文本,绝不能当基线 —— 否则下次升级会被判成「没改过」盖掉。基线读不出来就不写。 */
 async function recordScaffoldBaseline(slug: string, wrote: { config: boolean; soul: boolean }): Promise<void> {

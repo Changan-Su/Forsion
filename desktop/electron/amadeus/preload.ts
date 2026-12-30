@@ -145,6 +145,8 @@ const api: AmadeusApi = {
   restoreTrash: (name) => ipcRenderer.invoke(IPC.restoreTrash, name),
   deleteTrashEntry: (name) => ipcRenderer.invoke(IPC.deleteTrashEntry, name),
   emptyTrash: () => ipcRenderer.invoke(IPC.emptyTrash),
+  getTrashPolicy: () => ipcRenderer.invoke(IPC.trashPolicy),
+  setTrashDays: (days) => ipcRenderer.invoke(IPC.setTrashDays, days),
   listPageHistory: (pagePath) => ipcRenderer.invoke(IPC.listPageHistory, pagePath),
   readPageHistory: (pagePath, id) => ipcRenderer.invoke(IPC.readPageHistory, pagePath, id),
   restorePageHistory: (pagePath, id, base) => ipcRenderer.invoke(IPC.restorePageHistory, pagePath, id, base),
@@ -200,6 +202,11 @@ const api: AmadeusApi = {
   trashRestore: (id) => ipcRenderer.invoke(IPC.trashRestore, id),
   bundleAgentOwned: (pluginId, slug) => ipcRenderer.invoke(IPC.bundleAgentOwned, pluginId, slug),
   pluginNetRequest: (pluginId, url, init) => ipcRenderer.invoke(IPC.pluginNetRequest, pluginId, url, init),
+  pluginNetDownload: (id, pluginId, url, path, init, onProgress) => {
+    const off = onProgress && subscribe<{ id: string; bytes: number; total: number | null }>(IPC.pluginNetDownloadProgress, (p) => { if (p.id === id) onProgress({ bytes: p.bytes, total: p.total }) })
+    return ipcRenderer.invoke(IPC.pluginNetDownload, id, pluginId, url, path, init).finally(() => off?.())
+  },
+  pluginNetDownloadCancel: (id, vaultSwitch) => ipcRenderer.invoke(IPC.pluginNetDownloadCancel, id, vaultSwitch === true),
   pluginSecrets: (op, pluginId, key, value) => ipcRenderer.invoke(IPC.pluginSecrets, op, pluginId, key, value),
   revealInFileManager: (targetPath) => ipcRenderer.invoke(IPC.revealInFileManager, targetPath),
   readDatabase: (pagePath, ref) => ipcRenderer.invoke(IPC.dbRead, pagePath, ref),
@@ -279,6 +286,8 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   setShareItem: (id: string, path: string, included: boolean) => collabCall('setShareItem', id, path, included),
   sharedWithMe: () => collabCall('sharedWithMe'),
   leaveShare: (id: string, vaultId?: string) => collabCall('leaveShare', id, vaultId),
+  // 下面三个地址是同步拼的,用这份缓存;启动以后才登录、换了服务器时靠它重取
+  linkBase: async () => (linkBase = String((await collabCall('linkBase')) ?? '')),
   inviteUrl: (token: string) => `${linkBase}/invite/${token}`,
   publishes: () => collabCall('publishes'),
   listAllShares: () => collabCall('listAllShares'),
@@ -287,6 +296,17 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   revokePublishIn: (vaultId: string, token: string) => collabCall('revokePublishIn', vaultId, token),
   revokePageShareIn: (vaultId: string, id: string) => collabCall('revokePageShareIn', vaultId, id),
   publishUrl: (token: string) => `${linkBase}/share/${token}`,
+  viewPublishes: (path: string) => collabCall('viewPublishes', path),
+  publishView: (path: string, viewId: string, guard?: string) => collabCall('publishView', path, viewId, guard),
+  revokeViewPublish: (token: string, vaultId?: string) => collabCall('revokeViewPublish', token, vaultId),
+  updateViewPublish: (token: string, patch: Record<string, unknown>, vaultId?: string) => collabCall('updateViewPublish', token, patch, vaultId),
+  publishesOfView: (viewId: string) => collabCall('publishesOfView', viewId),
+  pendingResponses: () => collabCall('pendingResponses'),
+  setFormWriter: (writer: unknown) => collabCall('setFormWriter', writer),
+  claimResponses: (target: unknown, device: string) => collabCall('claimResponses', target, device),
+  readCloudTable: (target: unknown) => collabCall('readCloudTable', target),
+  writeCloudTable: (target: unknown, content: string, base: unknown) => collabCall('writeCloudTable', target, content, base),
+  ackResponses: (ids: string[]) => collabCall('ackResponses', ids),
   heartbeat: (page: string | null) => {
     void collabCall('heartbeat', page)
     if (!hbTimer) hbTimer = setInterval(() => void collabCall('heartbeat', page), 30_000)
@@ -305,7 +325,7 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   myUserId: () => cachedUserId,
 })
 
-// linkBase / userId:preload 加载时一次性取(登录态变化重启 app 生效;sync 面同款语义)。
+// userId:preload 加载时一次性取(登录态变化重启 app 生效;sync 面同款语义)。linkBase 加载时先取一次,分享动作发请求前再取。
 let linkBase = ''
 let cachedUserId: string | null = null
 let hbTimer: ReturnType<typeof setInterval> | null = null

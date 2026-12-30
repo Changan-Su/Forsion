@@ -211,7 +211,7 @@ describe('restore on this device', () => {
   it('the account changes while the list is read: that list is not used', async () => {
     const e = env({ items: [sub('a1')] })
     const list = e.list
-    e.list = async () => { const l = await list(); e.bump(); return l }
+    e.list = async account => { const l = await list(account); e.bump(); return l }
     expect(await restoreSubscriptions(e)).toBeNull()
     expect(e.installs).toEqual([])
   })

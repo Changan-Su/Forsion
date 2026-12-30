@@ -8,6 +8,7 @@
  *   ?held=2 / ?state=paused&paused=ledger-lost / ?deletes=2 / ?recovery=result&restored=2&skipped=1 / ?recovery=error
  *   &conflicts=2 / &cancelSave / &recovery=list / &nokinds(老 Extend:get() 不带 kinds)/ &lang=en / &dark / &w=<卡宽>(缺省 760)/
  *   &mode=compat(get() 回 compat,整页画桩出来的旧界面 [data-harness-legacy])/ &legacyStop=1(penzor:sync:status 报旧同步已停,store.legacyStop = {n1, delivered})。
+ *   ?decide=<all|one|many|occupied|gone|newcomer|parked|working|failed|blocked|latched>(移走 / 找不到的文件,sync/v2/decideFixture.ts)/ &slow(决定收下了但一直没动静)/ &target=folder(去处是本地文件夹)。
  * window.__syncHarness:calls = 发出的写通道(setEnabled / setBindingCadence / run);engine = 打到引擎的路径。
  * 跑法:npm run check:synchumanrow(自起 vite);--shot=<目录> 出 5 种状态 × 中英 × 亮暗的图。
  */
@@ -22,11 +23,12 @@ import { useVaultSyncRaw, type LegacyStopLite } from './sync/vaultSyncStore'
 import { installEngineHost } from './services/engine/targets'
 import type { TanguDesktopConfig } from './types'
 import type { BindingView, HumanKindView, RecoveryEventView, VaultSyncGet } from './sync/v2/types'
+import { DECIDE_SCENES, countsOf, fakeDecide } from './sync/v2/decideFixture'
 import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 store 半身;排在打桩 import 之后
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 installEngineHost({ cfg: () => ({ backendUrl: BACKEND, token: 'stub' } as TanguDesktopConfig), desktopConfig: () => ({ mode: 'managed' }) })
@@ -51,6 +53,12 @@ const binding: BindingView = {
   status: { phase: 'idle', lastSyncAt: now - 60_000, pendingChanges: 0, held: 0, deletesPending: 0, failures: 0 },
   lastRound: null, cadence: { setting: null, effective: { kind: 'interval', seconds: 300 } },
 } as BindingView
+
+const decide = DECIDE_SCENES[params.get('decide') ?? '']?.() ?? null
+const decideFake = decide && fakeDecide(decide, params.has('slow'))
+if (params.get('target') === 'folder') binding.target = { kind: 'remote', targetId: 'f-1', backend: 'folder', label: 'Backup', dir: '/Backup/Notes', direction: 'both', conditionalWrites: true } as BindingView['target']
+// 每次现算:假引擎会改 decide。旧字段照给(新界面不许拿它再画一遍)
+const statusBinding = () => !decide ? binding : { ...binding, status: { ...binding.status, deletesPending: 3, toDecide: countsOf(decide) }, review: { decide: structuredClone(decide), deletes: { count: 3, latched: true, token: 'old-token', items: [{ path: 'Travel/map.png', side: 'cloud' }] } } }
 
 const state = (['running', 'off', 'paused', 'waiting'] as const).find((s) => s === params.get('state')) ?? 'running'
 const ask = params.get('ask')
@@ -91,7 +99,7 @@ const human: HumanKindView = {
 }
 
 const data: VaultSyncGet = {
-  version: 2, mode: 'full', cadence: { kind: 'interval', minutes: 5 }, device: { id: 'dev', name: 'Test MacBook' },
+  version: 2, mode: 'full', ...(decide ? { decideV1: true as const } : {}), cadence: { kind: 'interval', minutes: 5 }, device: { id: 'dev', name: 'Test MacBook' },
   cadenceV2: { default: { kind: 'interval', seconds: 300 }, penzorFloor: { seconds: 60, source: 'server' }, remoteFloorSeconds: 60, minSeconds: 10, maxSeconds: 86400 },
   bindings: [binding], localVaults: [{ root: ROOT, name: 'Notes', bindingId: 'b-1' }], cloudVaults: [{ id: 'v-1', name: 'Notes', kind: 'own', devices: 1 }],
   serverCaps: { vaults: true, realMove: false }, sealed: { agents: true, plugins: true }, takeover: [], recoveryCount: recovery === 'error' ? null : events.length,
@@ -107,7 +115,9 @@ const cloudInvoke = async (channel: string, arg?: unknown): Promise<unknown> => 
     case 'penzor:sync:status':
       if (!legacyStop) throw new Error(`not a Forsion Extend channel: ${channel}`)
       return { ok: true, value: { legacyStop: { state: 'legacy-disabled', ...legacyStop } } }
-    case 'vaultsync:status': return { ok: true, value: { mode: 'full', bindings: [binding] } }
+    case 'vaultsync:status': return { ok: true, value: { mode: 'full', ...(decide ? { decideV1: true } : {}), bindings: [statusBinding()] } }
+    case 'vaultsync:decide:list': if (decideFake) return { ok: true, value: decideFake.list(arg as Parameters<typeof decideFake.list>[0]) }; break
+    case 'vaultsync:decide:apply': if (decideFake) { harness.calls.push({ channel, arg }); return { ok: true, value: decideFake.apply(arg as Parameters<typeof decideFake.apply>[0]) } }; break
     case 'vaultsync:libraries': return { ok: true, value: { list: { generatedAt: new Date(now).toISOString(), libraries: [] }, fetchedAt: now, stale: false } }
     case 'vaultsync:recovery:list': return { ok: true, value: (arg as { includeHuman?: boolean })?.includeHuman ? events : [] }
     case 'vaultsync:recovery:restore': {
@@ -120,8 +130,8 @@ const cloudInvoke = async (channel: string, arg?: unknown): Promise<unknown> => 
     }
     case 'vaultsync:resolveName': return { ok: true, value: { candidates: [] } }
     case 'penzor:device': return { ok: true, name: 'Test MacBook' }
-    default: throw new Error(`not a Forsion Extend channel: ${channel}`)
   }
+  throw new Error(`not a Forsion Extend channel: ${channel}`)
 }
 window.tangu = {
   cloudInvoke,

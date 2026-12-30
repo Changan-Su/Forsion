@@ -9,6 +9,7 @@ import { tanguHome } from '../core/tanguHome.js';
 import { estimateTokensRough, capToolResult } from '../services/contextBudget.js';
 import type { ToolCapabilities, ToolContext } from './toolTypes.js';
 import { webContentNote } from './webFence.js';
+import { headChars, pageLength, tailChars } from '../core/util/textCut.js';
 
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -21,14 +22,23 @@ export function toolOutputTokenBudget(ctx: Pick<ToolContext, 'contextWindow'>): 
   const window = Number(ctx.contextWindow);
   return Math.max(512, Math.min(8500, Math.floor((Number.isFinite(window) && window > 0 ? window : 200_000) * 0.05)));
 }
+// estimateTokensRough counts UTF-16 code units. Scan until the first over-budget cut instead of re-slicing binary-search candidates.
 function takeTokens(text: string, budget: number, tail = false): string {
-  let lo = 0, hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTokensRough(tail ? text.slice(-mid) : text.slice(0, mid)) <= budget) lo = mid;
-    else hi = mid - 1;
+  let ascii = 0;
+  let length = 0;
+  if (tail) {
+    for (let index = text.length - 1; index >= 0; index--, length++) {
+      if (text.charCodeAt(index) < 128) ascii++;
+      if (Math.ceil(ascii / 4) + (length + 1 - ascii) > budget) break;
+    }
+    const allowed = length < text.length ? length : text.length;
+    return tailChars(text, allowed);
   }
-  return tail ? (lo ? text.slice(-lo) : '') : text.slice(0, lo);
+  for (; length < text.length; length++) {
+    if (text.charCodeAt(length) < 128) ascii++;
+    if (Math.ceil(ascii / 4) + (length + 1 - ascii) > budget) break;
+  }
+  return headChars(text, length);
 }
 function makePreview(text: string, budget: number): string {
   const available = Math.max(128, Math.floor(budget * 0.65) - 160);
@@ -129,9 +139,9 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
       const lineStart = cursor > 0 ? full.lastIndexOf('\n', cursor - 1) + 1 : 0;
       if (full.slice(lineStart, stop).includes(contains)) {
         if (chars + line.length > limit && matches.length) break;
-        const length = fitLength(Math.min(line.length, limit - chars), n => JSON.stringify({
+        const length = pageLength(line, 0, fitLength(Math.min(line.length, limit - chars), n => JSON.stringify({
           id, totalChars: full.length, ...note, matches: [...matches, { offset: cursor, text: line.slice(0, n) }], nextOffset: cursor + n,
-        }));
+        })));
         if (!length) break;
         matches.push({ offset: cursor, text: line.slice(0, length) });
         chars += length;
@@ -141,9 +151,9 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
     }
     return JSON.stringify({ id, totalChars: full.length, ...note, matches, nextOffset: cursor < full.length ? cursor : null });
   }
-  const length = fitLength(Math.min(limit, Math.max(0, full.length - offset)), n => JSON.stringify({
+  const length = pageLength(full, offset, fitLength(Math.min(limit, Math.max(0, full.length - offset)), n => JSON.stringify({
     id, totalChars: full.length, ...note, offset, nextOffset: offset + n, text: full.slice(offset, offset + n),
-  }));
+  })));
   const text = full.slice(offset, offset + length);
   return JSON.stringify({ id, totalChars: full.length, ...note, offset, nextOffset: offset + text.length < full.length ? offset + text.length : null, text });
 }

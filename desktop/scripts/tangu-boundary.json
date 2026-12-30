@@ -47,6 +47,7 @@
       "desktop/frontend/src/components/TargetHealthNotice.tsx",
       "desktop/frontend/src/components/TeamEditor.tsx",
       "desktop/frontend/src/components/MaskedValues.tsx",
+      "desktop/frontend/src/components/DelegateModel.tsx",
       "desktop/frontend/src/components/ToolGroup.tsx",
       "desktop/frontend/src/components/VoiceBubble.tsx",
       "desktop/frontend/src/components/WorkspaceDetailView.tsx",
@@ -94,7 +95,8 @@
       "desktop/frontend/src/views/sessionMode.ts",
       "desktop/frontend/src/views/teamProfile.css",
       "desktop/frontend/src/views/teamProfileMessages.ts",
-      "desktop/frontend/src/views/teamProfileState.ts"
+      "desktop/frontend/src/views/teamProfileState.ts",
+      "desktop/frontend/src/views/useSessionHistory.ts"
     ]
   },
   "entries": [
@@ -188,6 +190,7 @@
       "desktop/frontend/src/components/chatbox/index.tsx",
       "desktop/frontend/src/components/intelligentUiCommands.ts",
       "desktop/frontend/src/components/modeProse.ts",
+      "desktop/frontend/src/components/museQuotaPause.tsx",
       "desktop/frontend/src/components/phoneList.tsx",
       "desktop/frontend/src/components/selectionBar/ViewSelectionBar.tsx",
       "desktop/frontend/src/components/thinkingLabel.ts",
@@ -225,6 +228,8 @@
       "desktop/frontend/src/services/selfUpdates.ts",
       "desktop/frontend/src/services/ttsService.ts",
       "desktop/frontend/src/services/uploads.ts",
+      "desktop/frontend/src/services/voiceCascadeHint.ts",
+      "desktop/frontend/src/services/voiceStart.ts",
       "desktop/frontend/src/services/widgetClient.ts",
       "desktop/frontend/src/services/widgetPlaces.ts",
       "desktop/frontend/src/sessionNav.ts",
@@ -263,6 +268,7 @@
       "desktop/frontend/src/views/tanguPageNav.ts",
       "desktop/frontend/src/views/wsFileNav.ts",
       "desktop/frontend/src/windowKind.ts",
+      "desktop/shared/amadeus/db/numberFormat.ts",
       "desktop/shared/amadeus/excalidraw/format.ts",
       "desktop/shared/appRefs.ts",
       "lcl/components/index.ts",

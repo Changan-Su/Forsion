@@ -12,6 +12,7 @@
  * 能力闸门),云端形态下 pending 恒空 → 本路由只会回 410,无新攻击面。
  */
 import { Router } from 'express';
+import { onNoticeSettingsChange } from '../channels/config.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { getRunForUser } from '../services/runStore.js';
 import { resolveApproval, approvalLocalOnly, customRules, APPROVAL_LOCAL_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
@@ -25,12 +26,8 @@ import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, 
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
 import { resolveRenderReceipt } from '../services/renderReceipts.js';
-import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
-
-/** 远端回执落到插件模式会话的 run 上:统一准入按「远端」判(拒绝原因;内置模式放行 = null)。 */
-async function remoteModeDenied(run: { session_id?: unknown }): Promise<string | null> {
-  return modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'remote');
-}
+import { remoteModeDenied } from '../services/remotePromptPolicy.js';
+import { registerPresenceSink } from '../services/presenceQuery.js';
 
 const router = Router();
 
@@ -134,13 +131,13 @@ router.get('/agent/approvals/pending', authMiddleware, async (req, res) => {
 function wireOf(p: PendingPrompt): Record<string, unknown> {
   return {
     id: p.id, kind: p.kind, runId: p.runId, sessionId: p.sessionId, sessionTitle: p.sessionTitle, tool: p.tool,
-    localOnly: p.localOnly, remote: p.remote, createdAt: new Date(p.createdAt).toISOString(),
+    localOnly: p.localOnly, remote: p.remote, ...(p.channel ? { channel: p.channel } : {}), createdAt: new Date(p.createdAt).toISOString(),
   };
 }
 
 //   GET /agent/approvals/stream → text/event-stream
 // 本机专用(桌面主进程订阅远程 run 的待批弹系统通知):unitWeb 允许清单之外的第二道 —— 带 x-forsion-remote 一律 403。
-// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?};15s 一次 `: hb`。
+// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?} / ownerNoticeChanged(提醒设置变了,不带 rev);15s 一次 `: hb`。
 router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
   if (!localOnly()) return res.status(404).json({ detail: 'not available in this deployment' });
   if (parseRemoteOrigin(req.headers)) return res.status(403).json({ code: 'LOCAL_ONLY', detail: 'This feed is only available on the computer running the engine.' });
@@ -155,14 +152,18 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     if (ended || res.writableEnded) return;
     try { res.write(s); (res as any).flush?.(); } catch { /* socket closed */ }
   };
+  const offPresence = registerPresenceSink((frame) => safeWrite(`data: ${JSON.stringify(frame)}\n\n`));
   const unsub = onPromptChange((c) => {
     safeWrite(`data: ${JSON.stringify(c.type === 'added' ? { type: 'added', rev: c.rev, item: wireOf(c.item) } : c)}\n\n`);
   });
+  const offNotice = onNoticeSettingsChange(() => safeWrite('data: {"type":"ownerNoticeChanged"}\n\n'));
   const heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15_000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
   req.on('close', () => {
     ended = true;
     unsub();
+    offNotice();
+    offPresence();
     clearInterval(heartbeat);
   });
   safeWrite(': open\n\n');

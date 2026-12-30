@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MdMark } from '@amadeus-shared/mdMarks'
 import { pendingReminders, remindKey, takeFreshNominations } from './notificationWiring'
 
-vi.mock('./notificationStore', () => ({ notifyApp: vi.fn() }))
+vi.mock('./notificationStore', async (original) => ({ ...(await original<object>()), notifyApp: vi.fn() }))
 vi.mock('../amadeus/store/mdMarkStore', () => ({
   useMdMarkStore: { getState: () => ({ marks: [], load: async () => {} }), subscribe: () => () => {} },
 }))
@@ -102,10 +102,16 @@ describe('agent 会话结束提醒', () => {
     useApp.setState({ runningBySession: { s2: 'r2' }, messagesBySession: { s2: [streaming('a2')] } } as any)
     useApp.setState({ runningBySession: {}, messagesBySession: { s2: [{ ...streaming('a2'), status: 'done' }] } } as any)
     expect(notifyApp).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(notifyApp).mock.calls[0][0]).toMatchObject({ level: 'success', durationMs: 5000, action: { label: 'ntf.view' }, os: { id: 'done:s2' } })
 
     // 正选中的会话:窗口在前台(结果就在眼前)不报;窗口失焦 / 不可见时照报
-    const doc = { focus: true, vis: 'visible' }
-    ;(globalThis as any).document = { hasFocus: () => doc.focus, get visibilityState() { return doc.vis } }
+    const doc = { focus: true, vis: 'visible', shown: [] as string[] }
+    ;(globalThis as any).document = {
+      hasFocus: () => doc.focus, get visibilityState() { return doc.vis },
+      querySelectorAll: (q: string) => doc.shown.filter((id) => q.includes(`"${id}"`)).map(() => ({ closest: () => null, getClientRects: () => [1] })),
+    }
+    ;(globalThis as any).CSS = { escape: (x: string) => x }
+    ;(globalThis as any).getComputedStyle = () => ({ visibility: 'visible' })
     const runActive = (sid: string) => {
       useApp.setState({ activeId: sid, runningBySession: { [sid]: 'r' }, messagesBySession: { [sid]: [streaming(`m-${sid}`)] } } as any)
       useApp.setState({ runningBySession: {}, messagesBySession: { [sid]: [{ ...streaming(`m-${sid}`), status: 'done' }] } } as any)
@@ -118,7 +124,22 @@ describe('agent 会话结束提醒', () => {
     doc.focus = true; doc.vis = 'hidden'
     runActive('s5')
     expect(notifyApp).toHaveBeenCalledTimes(3)
+    // 没选中、但正显示在别处(插件视图里挂的对话、分屏):窗口在前台不报,失焦照报
+    doc.vis = 'visible'; doc.shown = ['s6', 's7']
+    const runElsewhere = (sid: string) => {
+      useApp.setState({ activeId: 'main', runningBySession: { [sid]: 'r' }, messagesBySession: { [sid]: [streaming(`m-${sid}`)] } } as any)
+      useApp.setState({ runningBySession: {}, messagesBySession: { [sid]: [{ ...streaming(`m-${sid}`), status: 'done' }] } } as any)
+    }
+    runElsewhere('s6')
+    expect(notifyApp).toHaveBeenCalledTimes(3)
+    runElsewhere('s8') // 不在屏幕上
+    expect(notifyApp).toHaveBeenCalledTimes(4)
+    doc.focus = false
+    runElsewhere('s7')
+    expect(notifyApp).toHaveBeenCalledTimes(5)
     delete (globalThis as any).document
+    delete (globalThis as any).CSS
+    delete (globalThis as any).getComputedStyle
     delete (globalThis as any).window
   })
 })

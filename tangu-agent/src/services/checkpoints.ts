@@ -491,11 +491,15 @@ export async function removeSessionCheckpoints(sessionId: string): Promise<void>
   await fs.rm(sessionDir(sessionId), { recursive: true, force: true }).catch(() => {});
 }
 
+/** Folder in a session's checkpoints that holds tableStore.ts's undo records instead of a run. */
+export const TABLE_JOURNALS = 'tables';
+
 /** 超出保留数 → 删最旧的创建记录(旧 manifest 回落 at)。 */
 async function prune(sessionId: string): Promise<void> {
   let runIds: string[];
   try {
-    runIds = await fs.readdir(sessionDir(sessionId));
+    // The undo records of table changes live beside the runs (tableStore.ts); they are not a run and never the oldest one.
+    runIds = (await fs.readdir(sessionDir(sessionId))).filter((x) => x !== TABLE_JOURNALS);
   } catch {
     return;
   }

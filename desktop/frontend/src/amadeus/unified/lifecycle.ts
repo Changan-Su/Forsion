@@ -5,10 +5,16 @@
  *  - flushUnifiedScopes():换库/全局落盘前,所有 unified 实例待写先落地(pageStore.flushAllScopes 调)。
  *  - retireUnifiedPath(path):该路径(或其子树)的 unified 实例全部退休 —— 此后任何写盘一律跳过。
  *    删除/改名/移动的发起方在动文件**之前**调它。
- *  零依赖(被 pageStore 反向 import,不许在这里 import pageStore/UnifiedPage,否则模块环)。 */
+ *  pageStore 依赖本模块，这里不能反向导入 pageStore 或 UnifiedPage。 */
+import { registerQuitSave } from '../../views/openMdEditors'
 
 export interface UnifiedPipeHandle {
   path: string
+  /** 只同步保留本机草稿，不进入文件保存流程。只读实例不提供。 */
+  stashOnQuit?: () => void
+  draftMoved?: (event: { root: string; from: string; to: string }) => void
+  /** 退休早于卸载，其他生命周期操作仍需原句柄。 */
+  retirement?: AbortSignal
   /** strict=true must reject write failures and drain all pending edits before retiring. */
   flush: (strict?: boolean) => Promise<void>
   /** 停写。movedTo = 这篇是被**挪走 / 改名**到了那里(删除 / 切号时不给):实例据此把还没落盘的字存成新路径的草稿
@@ -69,6 +75,7 @@ export interface UnifiedPipeHandle {
   owner?: object
   /** 所属 leaf(PageScopeCtx 的值;不在任何面板里 = null)。openNote 据此把「已开着这篇」落到最近用过的那个标签。 */
   scope?: string | null
+  readonly draftSlot?: string | null
   /** 最近一次被用户用到的时刻(焦点 / 指针进入本实例,或所属 leaf 成为活动面板);0 = 从未。
    *  同篇多开时按路径的操作(插模板 / 大纲 / 跳转 / 拖入 / fm 补丁)都落到它最大的那个(评审 G1-02)。 */
   lastActive?: () => number
@@ -91,6 +98,23 @@ export interface ReplyAnchor {
 }
 
 const handles = new Set<UnifiedPipeHandle>()
+// An editor can unmount with a final write queued behind one already in progress.
+// Keep the whole chain visible to a new reader of the same note until it settles.
+const closingSaves = new Set<{ root: string | null; path: string; saved: Promise<void> }>()
+
+export function trackClosingSave(root: string | null, path: string, saved: Promise<void>): void {
+  const entry = { root, path, saved }
+  closingSaves.add(entry)
+  const remove = (): void => { closingSaves.delete(entry) }
+  void saved.then(remove, remove)
+}
+
+export function closingSavesFor(root: string | null, path: string) {
+  const pending = [...closingSaves].filter(s => s.root === root && s.path === path)
+  return pending.length ? Promise.allSettled(pending.map(s => s.saved)) : null
+}
+
+let stopDraftMoves: (() => void) | undefined
 
 // 实例集合的版本号:只读面板(大纲/字数)靠它知道「实例挂上来了/走了」。登记发生在 effect 里,
 // 比面板首渲染晚 —— 没有这一声,打开 v4 笔记时大纲会一直停在「没有标题」直到下一次保存。
@@ -110,9 +134,24 @@ export function subscribeUnified(f: () => void): () => void {
 
 export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
   handles.add(h)
+  if (!stopDraftMoves && h.draftMoved && typeof window !== 'undefined') {
+    stopDraftMoves = window.tangu?.onNoteDraftMoved?.(event => {
+      for (const handle of handles) handle.draftMoved?.(event)
+    })
+  }
+  // 退出可能早于编辑器上报第一击。每个实例只参加首轮，异常由握手逐个隔离。
+  const changed = h.stashOnQuit && registerQuitSave({
+    quitOnly: true,
+    unsaved: retry => !retry && handles.has(h) && !h.retirement?.aborted,
+    save: async () => { h.stashOnQuit?.() },
+  })
+  if (changed) h.retirement?.addEventListener('abort', changed, { once: true })
   bumpGen()
   return () => {
     handles.delete(h)
+    if (!handles.size) { stopDraftMoves?.(); stopDraftMoves = undefined }
+    if (changed) h.retirement?.removeEventListener('abort', changed)
+    changed?.()
     bumpGen()
   }
 }
@@ -227,7 +266,7 @@ export function unifiedPaths(): string[] {
 
 /** path 上是否有属于 scope 这个 leaf(null = 不在面板里)的活实例。草稿分槽认领孤槽时判「那一格的主人还在」(G1-02 返修)。 */
 export function unifiedScopeLive(path: string, scope: string | null): boolean {
-  for (const h of handles) if (h.path === path && (h.scope ?? null) === scope) return true
+  for (const h of handles) if (h.path === path && ((h.scope ?? null) === scope || h.draftSlot === scope)) return true
   return false
 }
 

@@ -8,6 +8,7 @@
  *   引擎那半没有的模式,界面那半登记了也不出现在菜单里;界面那半没登记的,按宿主缺省画(文稿、完整输入区)。
  */
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { vocabIcon, type VocabIcon } from '../amadeus/plugins/pluginIcon'
 
 export type BuiltinModeId = 'task' | 'direct' | 'team'
 
@@ -25,6 +26,23 @@ export interface EnginePluginMode {
   facing: Array<'project' | 'none'>
   off: string[]
   contract: string
+  /** 引擎按安装包签名判的。老引擎没有这两个字段 = 不是官方、没有名单。 */
+  official?: boolean
+  grant?: ModeGrant
+}
+
+/** 一份声明给了什么:实际能用的工具和审批上限。会话里存着用户点头的那份(agent_config.modeGrant)。 */
+export interface ModeGrant { host: string[]; own: string[]; approvalCeiling: string }
+
+/** 新版本比 `had` 多了哪些工具、审批上限是不是更松。`had` 读不出(老会话没存过)→ known: false,列出新版本的全部。 */
+export function modeAdditions(had: unknown, mode: EnginePluginMode): { known: boolean; tools: string[]; ceiling: string | null } {
+  const now = mode.grant ?? { host: mode.tools.host, own: mode.tools.own, approvalCeiling: mode.approvalCeiling }
+  const h = had as Partial<ModeGrant> | null | undefined
+  const names = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === 'string')
+  const known = !!h && names(h.host) && names(h.own) && (h.approvalCeiling === 'readonly' || h.approvalCeiling === 'auto-edit')
+  const before = new Set(known ? [...h.host!, ...h.own!] : [])
+  const looser = !known || (now.approvalCeiling === 'auto-edit' && h!.approvalCeiling !== 'auto-edit')
+  return { known, tools: [...now.host, ...now.own].filter((x) => !before.has(x)), ceiling: looser ? now.approvalCeiling : null }
 }
 
 type Text = { zh: string; en: string }
@@ -35,8 +53,14 @@ export interface ChatModeRender {
   views?: Array<'document'>
   process?: 'inline' | 'folded'
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
-  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }> }
-  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] } }
+  /** 这条对话还没拍的生成单放哪。'above' = 输入区上方,不进对话末尾的卡片堆;'view' = 你的视图正摆着单子
+   *  (ctx.media.mountVideo)时对话里不重复出,视图没开着、没露出来时照常进卡片堆。 */
+  /** `make`(2.15.17+):宿主在输入框上方画图片 / 视频参数行,第一个是缺省的那一类;设置随消息带给引擎,补进生图、拍视频的工具。 */
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view'; make?: Array<'picture' | 'video'> }
+  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string }
+    /** 这条对话的东西放上 Agent Desk。canvas = 这条对话的画布(「作品」);storyboard = 你画分镜的那个视图,
+     *  params.sessionId = 这条对话。写了它就不看 side。 */
+    desk?: { canvas?: true; storyboard?: string } }
   empty?: { card: string }
   /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
   terms?: (sessionId: string) => Promise<Array<{ term: string; def?: string }>>
@@ -126,6 +150,9 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     if (Array.isArray(c.quick)) body.composer.quick = c.quick
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
+    if (c.ticket === 'above' || c.ticket === 'view') body.composer.ticket = c.ticket
+    const make = Array.isArray(c.make) ? [...new Set<'picture' | 'video'>(c.make.filter((k: unknown) => k === 'picture' || k === 'video'))] : []
+    if (make.length) body.composer.make = make
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {
@@ -136,6 +163,14 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
       ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6).map(rehome) } : {}),
     }
   }
+  // 只写自己视图的短名,宿主拼成 plugin:<生效插件 id>:<视图>:点不到别家的,也点不到宿主的视图
+  const ownView = (view: unknown): string | null => typeof view === 'string' && /^[A-Za-z0-9][\w.-]{0,63}$/.test(view) ? `plugin:${cardOwner ?? names[0]}:${view}` : null
+  if (body.surround && sr.desk && typeof sr.desk === 'object') {
+    const storyboard = ownView(sr.desk.storyboard)
+    if (sr.desk.canvas === true || storyboard) body.surround.desk = { ...(sr.desk.canvas === true ? { canvas: true as const } : {}), ...(storyboard ? { storyboard } : {}) }
+  }
+  const side = body.surround && !body.surround.desk && sr.side && typeof sr.side === 'object' ? ownView(sr.side.view) : null
+  if (side) body.surround!.side = { view: side }
   if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []
   for (const plugin of names) {
@@ -199,6 +234,9 @@ export function registerChatModeRender(owners: string | readonly string[], def: 
 export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {
   return renders.get(modeId)
 }
+
+/** 模式的图标(图标词表里的名字);没写、不认识的名字 = undefined。 */
+export const chatModeIcon = (modeId: string): VocabIcon | undefined => vocabIcon(renders.get(modeId)?.icon)
 
 /** 全部已登记的渲染声明(快照)。 */
 export function chatModeRenders(): Array<ChatModeRender & { plugin: string }> {

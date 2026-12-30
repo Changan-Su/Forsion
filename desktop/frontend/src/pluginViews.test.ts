@@ -8,6 +8,8 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PluginViewHost, errorLine } from './pluginViews'
+import { HostLocaleProvider, setLocaleGlobal } from './i18n'
+import type { PluginViewContext } from '@amadeus/plugins/types'
 import type { ViewContribution } from '@amadeus/plugins/types'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -74,5 +76,46 @@ describe('PluginViewHost 挂载失败卡', () => {
     expect(errorLine('plain')).toBe('plain')
     expect(errorLine(undefined)).toBe('')
     expect(errorLine('x'.repeat(300))).toHaveLength(200)
+  })
+})
+
+describe('view.setTitle', () => {
+  const draw = (def: ViewContribution, setTitle: (t: string | null) => void): void => {
+    if (!root) { box = document.body.appendChild(document.createElement('div')); root = createRoot(box) }
+    const leaf = { id: 'leaf-1', type: 'plugin:p:v', params: {}, setParams: vi.fn(), close: vi.fn(), setTitle }
+    act(() => root!.render(h(HostLocaleProvider, null, h(PluginViewHost as never, { def, pluginId: 'p', leaf, params: {} }))))
+  }
+  const view = (mount: (el: HTMLElement, v: PluginViewContext) => void): ViewContribution => ({ id: 'v', title: 'V', mount } as unknown as ViewContribution)
+
+  it('改名、跟语言、传空退回;收掉后再叫就抛,标题也退回', () => {
+    const setTitle = vi.fn()
+    let ctx!: PluginViewContext
+    draw(view((_el, v) => { ctx = v }), setTitle)
+    expect(setTitle).not.toHaveBeenCalled() // 没改过名的视图,宿主不碰标签
+    ctx.setTitle!({ zh: '发布会', en: 'Launch' })
+    expect(setTitle).toHaveBeenLastCalledWith('发布会')
+    try {
+      act(() => setLocaleGlobal('en'))
+      expect(setTitle).toHaveBeenLastCalledWith('Launch')
+    } finally { act(() => setLocaleGlobal('zh')) }
+    ctx.setTitle!(null)
+    expect(setTitle).toHaveBeenLastCalledWith(null)
+    ctx.setTitle!('  ')
+    expect(setTitle).toHaveBeenLastCalledWith(null)
+    expect(() => ctx.setTitle!(3 as never)).toThrow(TypeError)
+    ctx.setTitle!('A')
+    act(() => root!.unmount()); root = null
+    expect(setTitle).toHaveBeenLastCalledWith(null)
+    expect(() => ctx.setTitle!('B')).toThrow('disposed')
+  })
+
+  it('插件换了新代码、挂载失败:旧名字不留下', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const setTitle = vi.fn()
+    draw(view((_el, v) => v.setTitle!('A')), setTitle)
+    draw(view(() => {}), setTitle)
+    expect(setTitle.mock.calls).toEqual([['A'], [null]])
+    draw(view((_el, v) => { v.setTitle!('C'); throw new Error('x') }), setTitle)
+    expect(setTitle).toHaveBeenLastCalledWith(null)
   })
 })

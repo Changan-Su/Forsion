@@ -2,10 +2,11 @@
  *  - 智库同步(读状态源,syncNotices.ts):进出错 / 一轮多了没传上的文件 / 有了等你定才弹,说清哪个库、哪个文件;一轮跑完弹完成(事件默认关)
  *  - remotesync:一轮结束按报告弹完成/失败/冲突
  *  - agent 会话:runningBySession 键消失 = run 结束;当前正看的会话不打扰,后台会话才提醒
+ *  - 本机任务停下来等用户(只有桌面壳有这条流):waitingNotify.ts
  *  - 笔记正文 `@remind:2026-09-01T09:00`:到点弹一条,点「查看」跳回那篇笔记
  *  收件箱新消息在 inboxStore 轮询处就地接线(检测逻辑在那边)。文案走 appStore.tr(bootstrap 注入)。 */
 import { useApp } from './appStore'
-import { notifyApp, useNotifications } from './notificationStore'
+import { notifyApp, openOsNotice, useNotifications, windowInFront } from './notificationStore'
 import { ipcErrorText } from '../ipcError'
 import { useMdMarkStore } from '../amadeus/store/mdMarkStore'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -15,13 +16,15 @@ import type { MdMark } from '@amadeus-shared/mdMarks'
 import type { SyncFeedReport } from '../../../shared/vaultSync'
 import { translate } from '../i18n'
 import { claimLegacyStopNotice, ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { newLegacyStopMemo, takeFollowed, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
 import { isFullSync } from '../sync/v2/mode'
+import type { StatusBindingExtras } from '../sync/v2/feed'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
-import { failureCodeKey, failureText } from '../sync/vaultSyncText'
+import { failureCodeKey, failureText, followedText } from '../sync/vaultSyncText'
 import { openPenzorSync, penzorSyncReady } from '../services/syncSetup'
 import { checkQuotaAlerts } from './quotaAlerts'
+import { sessionOnScreen } from './childChatStore'
 
 /** 已弹过的提醒(localStorage:key → 弹出时刻)。key **不含行号** —— 行号会随编辑上下漂,
  *  用「路径 + 提醒时刻 + 文本」才认得出是同一条。7 天前的条目每次启动顺手清掉。 */
@@ -70,8 +73,6 @@ export function takeFreshNominations<T extends { id: string; action: string }>(a
 }
 
 const tr = (k: string, vars?: Record<string, string | number>): string => useApp.getState().tr(k, vars)
-/** 窗口在前台(有焦点且可见);和 notificationStore 判「在后台」的口径一致。没有 document(测试 / 非浏览器)当在前台。 */
-const windowInFront = (): boolean => typeof document === 'undefined' || (document.hasFocus() && document.visibilityState !== 'hidden')
 
 function syncRoundErrorText(error: string, errorCode?: string): string {
   const hint = errorCode === 'server' ? 'vsync.code.server' : errorCode === 'busy' ? 'vsync.code.fileBusy' : failureCodeKey(errorCode)
@@ -151,7 +152,21 @@ export function installNotificationWiring(): void {
     }, isFullSync)
   }
   onLegacyStop()
+  // 应用内改名、云端已经自动跟过去的:只告知,点开是同步记录
+  const followedSeen = new Set<string>(), openedAt = Date.now()
+  const onFollowed = (): void => {
+    const v2 = useVaultSyncRaw.getState().v2
+    if (!v2?.decideV1) return
+    const moves = v2.bindings.flatMap((b) => (b as StatusBindingExtras).review?.decide?.followed ?? [])
+    for (const m of takeFollowed(followedSeen, moves, openedAt)) {
+      notifyApp({
+        event: 'sync.moved', level: 'success', title: translate('vsync.ntf.followed'), text: followedText(m), dedupeKey: `sync.moved:${m.id}`,
+        action: { label: translate('vsync.ntf.records'), run: () => { void import('../sync/SyncRecordList').then((x) => x.openSyncRecords()) } },
+      })
+    }
+  }
   useVaultSyncRaw.subscribe((st, prev) => {
+    if (st.v2 !== prev.v2) onFollowed()
     // A binding's first status and its retry can both arrive without a content update.
     const v2Only = st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot
     if (!v2Only || st.v2 !== prev.v2) onFeeds(v2Only)
@@ -232,7 +247,8 @@ export function installNotificationWiring(): void {
       if (s.runningBySession[sid]) continue
       // 正看着的会话,结果就在眼前 —— 但只在窗口确实在前台时算「正看着」:发完任务就切去别的应用,这个会话仍是选中的,
       // 不报的话它跑完时应用内、系统都没有任何提醒(用户实报「任务完成没有系统通知」)。在后台照常报,notifyApp 会跟发系统通知。
-      if (sid === s.activeId && windowInFront()) continue
+      // 挂在插件视图、分屏或小窗里的对话不是主区选中的那条,同样算「正看着」
+      if (windowInFront() && (sid === s.activeId || (typeof document !== 'undefined' && sessionOnScreen(sid)))) continue
       const msgs = s.messagesBySession[sid] || []
       const last = [...msgs].reverse().find((m) => m.role === 'assistant')
       if (last?.status !== 'done' && last?.status !== 'error') continue
@@ -241,9 +257,16 @@ export function installNotificationWiring(): void {
       notifyApp({
         event: 'agent.done', level: failed ? 'error' : 'success',
         text: tr(failed ? 'ntf.agentFail' : 'ntf.agentDone', { name: sess?.title || 'Agent' }),
+        ...(failed ? {} : { durationMs: 5000 }), // 有按钮,多留一会儿够把鼠标移过去
+        action: { label: tr('ntf.view'), run: () => { void import('./attentionOpen').then((m) => m.viewSession(sid)) } },
+        os: { id: `done:${sid}`, open: () => { void import('./attentionOpen').then((m) => m.openSessionFromApproval(sid)) } },
       })
     }
   })
+
+  // D. 任务停下来等用户批准或回答;点系统通知打开对应的会话。两样都只有桌面壳有。
+  window.tangu?.onNoticeClick?.(openOsNotice)
+  if (window.tangu?.onWaitingPrompt) void import('./waitingNotify').then((m) => m.installWaitingNotify())
 
   // F. 额度提醒(stores/quotaAlerts.ts,缺省关):不另起轮询 —— 拿到 / 换了模型目录、窗口回到前台、一轮 run 结束(C 段)时
   //    各判一次;引擎按来源缓存 5 分钟,checkQuotaAlerts 自己再限 60s 一次。

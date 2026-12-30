@@ -1036,7 +1036,6 @@ it('phone: local marks unreadable = unknown → no phone guide is assumed, nothi
   } finally { get.mockRestore() }
   await next()
   expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_REV_KEY)).toBeNull()
-  expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_SUGGEST_KEY)).toBeNull()
 })
 
 it('phone: only one place to run → no "where"; the theme screen is the phone variant', async () => {
@@ -1084,7 +1083,7 @@ it('phone: a screen label wins, is reset on leaving; commit false stays without 
   expect(props.onFinish).toHaveBeenCalledTimes(1)
 })
 
-it('phone: resumes at the screen it was killed on; finishing writes both keys, the rev and the suggestion mark', async () => {
+it('phone: resumes at the screen it was killed on; finishing writes both keys and the rev', async () => {
   localStorage.setItem(phoneGuideMod.PHONE_GUIDE_STEP_KEY, 'perms')
   phoneHost()
   await render()
@@ -1096,11 +1095,10 @@ it('phone: resumes at the screen it was killed on; finishing writes both keys, t
   expect(localStorage.getItem(ONBOARDING_DISMISS_KEY)).toBe('1')
   expect(localStorage.getItem(ONBOARDING_VERSION_KEY)).toBe('2.14.0')
   expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_REV_KEY)).toBe(String(phoneGuideMod.PHONE_GUIDE_REV))
-  expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_SUGGEST_KEY)).toBe('1')
   expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_STEP_KEY)).toBeNull()
 })
 
-it('phone update: an existing user sees only the new screen, no dots / skip, and no home suggestions', async () => {
+it('phone update: an existing user sees only the new screen, no dots / skip', async () => {
   localStorage.setItem(ONBOARDING_DISMISS_KEY, '1')
   localStorage.setItem(ONBOARDING_VERSION_KEY, '2.13.7')
   phoneHost()
@@ -1114,7 +1112,6 @@ it('phone update: an existing user sees only the new screen, no dots / skip, and
   await next()
   expect(props.onFinish).toHaveBeenCalledTimes(1)
   expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_REV_KEY)).toBe(String(phoneGuideMod.PHONE_GUIDE_REV))
-  expect(localStorage.getItem(phoneGuideMod.PHONE_GUIDE_SUGGEST_KEY)).toBeNull()
 })
 
 it('phone: skipping a full guide still records the rev', async () => {

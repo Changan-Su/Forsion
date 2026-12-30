@@ -4,9 +4,28 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { persistLargeOutput, formatToolOutput, readToolOutput, toolOutputTokenBudget } from './outputPersist.js';
 import { estimateTokensRough } from '../services/contextBudget.js';
+import { headChars, tailChars } from '../core/util/textCut.js';
+import { paginate, truncateBashOutput } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 let home: string;
 const ctx = { execMode: 'host', runId: 'r-test', userId: 'u', appId: 'tangu', sessionId: 's', contextWindow: 128000 } as ToolContext;
+
+function referenceTakeTokens(text: string, budget: number, tail = false): string {
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (estimateTokensRough(tail ? text.slice(-mid) : text.slice(0, mid)) <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return tail ? tailChars(text, lo) : headChars(text, lo);
+}
+
+function referencePreview(text: string, budget: number): string {
+  const available = Math.max(128, Math.floor(budget * 0.65) - 160);
+  const head = referenceTakeTokens(text, Math.floor(available * 0.7));
+  const tail = referenceTakeTokens(text, Math.floor(available * 0.3), true);
+  return `${head}\n…[omitted ${text.length - head.length - tail.length} of ${text.length} characters]…\n${tail}`;
+}
 beforeEach(async () => { home = await fs.mkdtemp(path.join(tmpdir(), 'spill-test-')); process.env.TANGU_HOME = home; });
 afterEach(async () => { delete process.env.TANGU_HOME; await fs.rm(home, { recursive: true, force: true }); });
 describe('session-scoped tool output spill', () => {
@@ -171,4 +190,72 @@ it('spilled web content keeps its untrusted note on the preview and on every pag
   // 不是网页内容的落盘结果不带这句
   const plain = await persistLargeOutput(small, 'unit', 'data\n'.repeat(3000));
   expect(JSON.parse(await readToolOutput(small, { id: plain.id, offset: 0, limit: 100 })).note).toBeUndefined();
+});
+
+describe('cuts never split an emoji', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  // Both parities at both ends: the head cut depends on the prefix, the tail cut on the suffix.
+  const cases = ['', 'a'].flatMap(pre => ['', 'z'].map(post => `${pre}${'😀'.repeat(30_000)}${post}`));
+  it('in the stored preview, with or without a readable artifact', async () => {
+    for (const contextWindow of [128_000, 100_020, 60_000]) for (const full of cases) {
+      const c = { ...ctx, contextWindow };
+      const { preview } = await persistLargeOutput(c, 'unit', full);
+      expect(lone.test(preview)).toBe(false);
+      const [head, tail] = preview.split(/\n…\[omitted \d+ of \d+ characters\]…\n/);
+      expect(Number(/omitted (\d+)/.exec(preview)![1])).toBe(full.length - head.length - tail.length);
+      expect(lone.test(await formatToolOutput({ ...c, canReadToolOutput: false }, 'unit', full))).toBe(false);
+    }
+  });
+  it('in command output and read_file pages', async () => {
+    for (const full of cases) {
+      const out = await truncateBashOutput(full);
+      expect(lone.test(out)).toBe(false);
+      const [head, tail] = out.split(/\n…\[[^\]]*\]…\n/);
+      expect(Number(/…\[(\d+) chars omitted/.exec(out)![1])).toBe(full.length - head.length - tail.length);
+      expect(lone.test(paginate(full))).toBe(false);
+    }
+  });
+  it('in read_tool_output pages, which still advance at limit 1 and rebuild the text', async () => {
+    const full = `a${'😀b'.repeat(8000)}`;
+    const { id } = await persistLargeOutput(ctx, 'unit', full);
+    for (const extra of [{}, { contains: '😀' }]) {
+      let offset: number | null = 0, rebuilt = '', pages = 0;
+      while (offset !== null && pages++ < 200) {
+        const page = JSON.parse(await readToolOutput(ctx, { id, offset, limit: 701, ...extra }));
+        const text = page.text ?? page.matches.map((m: any) => m.text).join('');
+        expect(lone.test(text)).toBe(false);
+        rebuilt += text; offset = page.nextOffset;
+      }
+      expect(rebuilt).toBe(full);
+    }
+    expect(JSON.parse(await readToolOutput(ctx, { id, offset: 1, limit: 1 }))).toMatchObject({ text: '😀', nextOffset: 3 });
+  });
+});
+
+describe('linear preview token cuts', () => {
+  it('matches the legacy binary-search preview for ASCII, CJK, emoji and escape-heavy text', async () => {
+    const small = { ...ctx, contextWindow: 8_000 };
+    const cases = [
+      'ASCII line '.repeat(20_000),
+      '中文日志内容 '.repeat(10_000),
+      'prefix😀middle😀suffix '.repeat(8_000),
+      'FINDING ' + '\u0000'.repeat(20_000),
+      'a😀中\u0000'.repeat(12_000),
+    ];
+    const budget = toolOutputTokenBudget(small);
+    for (const full of cases) {
+      const result = await persistLargeOutput(small, 'linear-preview', full);
+      expect(result.preview).toBe(referencePreview(full, budget));
+    }
+  });
+
+  it('preserves the exact inline/spill boundary', async () => {
+    const small = { ...ctx, contextWindow: 8_000 };
+    const budget = toolOutputTokenBudget(small);
+    const asciiAtBudget = 'a'.repeat(budget * 4);
+    const asciiOverBudget = asciiAtBudget + 'a';
+    expect(estimateTokensRough(asciiAtBudget)).toBe(budget);
+    expect((await persistLargeOutput(small, 'boundary', asciiAtBudget)).path).toBeNull();
+    expect((await persistLargeOutput(small, 'boundary', asciiOverBudget)).path).toBeTruthy();
+  });
 });

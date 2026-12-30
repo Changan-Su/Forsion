@@ -40,6 +40,7 @@ async function main() {
       const json = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
       if (p === '/auth/me' || p === '/brain/users/me') return json({ userId: 'note-test', username: 'note-test', tokenValid: true })
       if (p === '/auth/region') return json({ country: 'GB' })
+      if (p === '/amadeus/libraries') return json({ libraries: [{ id: 'default', kind: 'default', vaultId: 'default', prefix: 'Amadeus/', name: 'Cloud fixture' }] })
       if (p === '/amadeus/vaults') return json({ vaults: [{ id: 'default', name: 'Cloud fixture', lastChangeSeq: seq }] })
       if (p === '/amadeus/vaults/default/tree') return json({ pages: [...blobs.keys()], folders: [], files: [], entries: [...blobs.values()].map(({path, kind, seq}) => ({path, kind, seq})), seq })
       if (p === '/amadeus/vaults/default/replace-candidates' && method === 'POST') {

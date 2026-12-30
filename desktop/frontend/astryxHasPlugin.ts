@@ -16,7 +16,9 @@ export function rewriteAstryxHas(css: string): string {
   })
   // 升级 astryx 换了形状(没被上面改到)就让构建红,别悄悄把整页重算带回来。
   if (/:where\([^{}]*:has\(/.test(out)) throw new Error('[astryxHasPlugin] astryx.css has an ancestor-:has rule this rewrite does not cover; see frontend/astryxHasPlugin.ts')
-  return out
+  // .x:where(.marker:hover *) 会让无关消息内的每个元素都参与悬停重算。
+  // 把同一祖先条件移到目标类前面。保留 :where / :is 和重复类名的特异性。
+  return out.replace(/(?<=^|[\s{}])(\.[\w-]+(?:\.[\w-]+)*):(where|is)\(((?:\.[\w-]+|th):(?:hover|focus-visible|focus-within|last-child)) \*\)/g, ':$2($3) $1')
 }
 
 export function astryxHasFix() {

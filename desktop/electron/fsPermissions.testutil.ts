@@ -8,7 +8,7 @@ export function denyFixtureReads(target: string): () => void {
     chmodSync(target, 0o000)
     return () => chmodSync(target, original.mode & 0o7777)
   }
-  const account = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true })
+  const account = execFileSync(`${process.env.SystemRoot}\\System32\\whoami.exe`, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true })
   const sid = account.match(/\bS-1-[\d-]+\b/)?.[0]
   if (!sid) throw new Error('Could not determine the Windows test account SID')
   const rights = original.isDirectory() ? '(OI)(CI)(RX)' : '(RX)'

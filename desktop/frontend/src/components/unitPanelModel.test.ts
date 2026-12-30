@@ -209,7 +209,7 @@ describe('local Units: the "This computer" group (localPanelGroup / unitPanelMod
   })
 
   it('a failed list() reads as unreadable (even before any snapshot), keeping the last known self', () => {
-    expect(localPanelGroup(null, true, false)).toEqual({ inFolder: false, rows: [], unreadable: true })
+    expect(localPanelGroup(null, true, false)).toEqual({ inFolder: false, rows: [], orgs: [], unreadable: true })
     const self = { kind: 'folder' as const, id: 'lab', name: 'Lab', icon: '', path: '/p/lab', displayPath: '~/p/lab' }
     const g = localPanelGroup(snap({ self }), true, false)
     expect(g.unreadable).toBe(true)
@@ -232,7 +232,7 @@ describe('local Units: the "This computer" group (localPanelGroup / unitPanelMod
 
   it('no local Units on this host (no snapshot, no failure) → empty group, "This computer" behaves as before', () => {
     const m = unitPanelModel(base)
-    expect(m.local).toEqual({ inFolder: false, rows: [], unreadable: false })
+    expect(m.local).toEqual({ inFolder: false, rows: [], orgs: [], unreadable: false })
     expect(m.localCurrent).toBe(true)
   })
 })

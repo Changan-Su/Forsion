@@ -31,17 +31,29 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 850))
     check('onboarding exited', await skipOnboarding(page))
     await page.evaluate(() => {
-      for (const [key, value] of Object.entries({ forsion_default_space: 'tangu', forsion_theme_lang: 'lovable', forsion_theme_skin: 'teal', forsion_theme_bg: 'cream', forsion_theme_pref: 'light', forsion_glass: 'on' })) localStorage.setItem(key, value)
+      for (const [key, value] of Object.entries({ forsion_default_space: 'tangu', forsion_theme_lang: 'genesis-2', forsion_theme_skin: 'teal', forsion_theme_bg: 'cream', forsion_theme_pref: 'light', forsion_glass: 'on' })) localStorage.setItem(key, value)
       localStorage.removeItem('forsion_theme_forced_scheme')
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('.rb-space').first().waitFor()
-    await waitAxes(page, { theme: 'lovable', skin: 'teal', bg: 'cream', mode: 'light' })
+    await waitAxes(page, { theme: 'genesis-2', skin: 'teal', bg: 'cream', mode: 'light' })
     check('unconfigured Space inherits global', true)
     await page.locator('.shell').waitFor()
     await page.locator('#tangu-splash').waitFor({ state: 'detached' })
     await waitAxes(page, { ambient: 'on', glass: 'on' })
-    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--space-ambient-top'))
+    await page.waitForFunction(() => document.querySelector('.shell').style.getPropertyValue('--space-ambient-top') ||
+      document.documentElement.style.getPropertyValue('--space-ambient-top'))
+    check('sampled colours reach the glow without restyling the document or paper', await page.evaluate(() => {
+      const shell = document.querySelector('.shell')
+      const glow = getComputedStyle(shell, '::before')
+      const content = getComputedStyle(shell.querySelector('.shell-work'))
+      return ['top', 'middle', 'bottom'].every(band => {
+        const name = '--space-ambient-' + band
+        return !document.documentElement.style.getPropertyValue(name) && shell.style.getPropertyValue(name)
+          && glow.getPropertyValue(name) === getComputedStyle(shell).getPropertyValue(name)
+          && content.getPropertyValue(name) === 'rgba(0, 0, 0, 0)'
+      })
+    }))
     const layer = await page.evaluate(() => ({
       root: getComputedStyle(document.documentElement).transitionProperty,
       rootDuration: getComputedStyle(document.documentElement).transitionDuration,
@@ -74,10 +86,10 @@ async function main() {
     check('explicit off survives reload and stops sampling', await page.evaluate(() =>
       document.documentElement.dataset.ambient === 'off' &&
       getComputedStyle(document.querySelector('.shell'), '::before').content === 'none' &&
-      !document.documentElement.style.getPropertyValue('--space-ambient-top')))
+      !document.querySelector('.shell').style.getPropertyValue('--space-ambient-top')))
     await tint.click()
     await waitAxes(page, { ambient: 'on' })
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('.shell'), '::before').content !== 'none' && document.documentElement.style.getPropertyValue('--space-ambient-top'))
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.shell'), '::before').content !== 'none' && document.querySelector('.shell').style.getPropertyValue('--space-ambient-top'))
     check('settings switch turns content tint on in the main window', await tint.getAttribute('aria-checked') === 'true')
     await tint.scrollIntoViewIfNeeded()
     await settings.screenshot({ path: path.join(shots, 'settings-tint-zh.png') })
@@ -90,13 +102,13 @@ async function main() {
     check('settings window updates only selected Space', (await axes(settings)).mode === 'light')
     await settings.getByLabel('设计语言', { exact: true }).selectOption('soft')
     await waitAxes(page, { theme: 'soft' })
-    await settings.getByLabel('设计语言', { exact: true }).selectOption('lovable')
-    await waitAxes(page, { theme: 'lovable' })
+    await settings.getByLabel('设计语言', { exact: true }).selectOption('')
+    await waitAxes(page, { theme: 'genesis-2' })
     check('per-Space design language switches', true)
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
     const saved = await page.evaluate(() => ({ skin: localStorage.getItem('forsion_theme_skin'), bg: localStorage.getItem('forsion_theme_bg'), mode: localStorage.getItem('forsion_theme_pref') }))
     check('global preferences untouched', saved.skin === 'teal' && saved.bg === 'cream' && saved.mode === 'light', saved)
-    await page.locator('[data-id="space:inbox"] .rb-space').click()
+    await page.locator('[data-id="space:amadeus"] .rb-space').click()
     await waitAxes(page, { skin: 'teal', bg: 'cream', mode: 'light' })
     await page.locator('[data-id="space:tangu"] .rb-space').click()
     await waitAxes(page, { skin: 'coral', bg: 'lavender', mode: 'dark' })
@@ -116,6 +128,8 @@ async function main() {
     await waitAxes(page, { mode: 'dark' })
     check('Ribbon mode toggle affects the local override', await page.evaluate(() => localStorage.getItem('forsion_theme_pref') === 'light'))
     await page.screenshot({ path: path.join(shots, 'genesis-dark.png') })
+    // The settings window has the focus here and a background window does not follow its content: treat the main one as focused.
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('window=floating')).isFocused = () => true })
     // Local fixture in the real composited page; no changes to user files or stores.
     await page.evaluate(() => {
       const paper = [...document.querySelectorAll('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"] > .dv-react-part, .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container > .dv-react-part')].sort((a,b) => b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0]
@@ -125,13 +139,13 @@ async function main() {
       fixture.innerHTML = '<div style="height:100%;background:#1464d2;color:white;padding:56px;box-sizing:border-box;font:32px var(--font-ui)">Ocean<br><small>Visible content · scroll to change palette</small></div><div style="height:100%;background:#dd4828;color:white;padding:56px;box-sizing:border-box;font:32px var(--font-ui)">Sunset</div>'
       paper.style.position = 'relative'; paper.appendChild(fixture)
     })
-    const rgb = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--space-ambient-top'))
-    await page.waitForFunction(() => { const c = getComputedStyle(document.documentElement).getPropertyValue('--space-ambient-top').match(/[\d.]+/g)?.map(Number); return c && c[2] > c[0] + 60 }, null, { timeout: 12000 })
+    const rgb = () => page.evaluate(() => getComputedStyle(document.querySelector('.shell'), '::before').getPropertyValue('--space-ambient-top'))
+    await page.waitForFunction(() => { const c = getComputedStyle(document.querySelector('.shell'), '::before').getPropertyValue('--space-ambient-top').match(/[\d.]+/g)?.map(Number); return c && c[2] > c[0] + 60 }, null, { timeout: 12000 })
     check('composited blue content reaches ambient palette', true, await rgb())
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(shots, 'ambient-blue-dark.png') })
     await page.evaluate(() => { const f = document.querySelector('#ambient-fixture'); f.scrollTop = f.clientHeight })
-    await page.waitForFunction(() => { const c = getComputedStyle(document.documentElement).getPropertyValue('--space-ambient-top').match(/[\d.]+/g)?.map(Number); return c && c[0] > c[2] + 60 }, null, { timeout: 12000 })
+    await page.waitForFunction(() => { const c = getComputedStyle(document.querySelector('.shell'), '::before').getPropertyValue('--space-ambient-top').match(/[\d.]+/g)?.map(Number); return c && c[0] > c[2] + 60 }, null, { timeout: 12000 })
     check('scroll changes the real palette from blue to warm red', true, await rgb())
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(shots, 'ambient-red-dark.png') })
@@ -145,7 +159,7 @@ async function main() {
     await settings.getByRole('button', { name: '恢复全局外观', exact: true }).click()
     await waitAxes(page, { skin: 'teal', bg: 'cream', mode: 'light' })
     check('reset immediately restores global appearance', true)
-    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--space-ambient-top').startsWith('#'))
+    await page.waitForFunction(() => document.querySelector('.shell').style.getPropertyValue('--space-ambient-top').startsWith('#'))
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(shots, 'ambient-red-light.png') })
     await page.evaluate(() => document.querySelector('#ambient-fixture')?.remove())
@@ -174,7 +188,7 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('.rb-space').first().waitFor()
     await waitAxes(page, { skin: 'cream', bg: 'cream', mode: 'dark' })
-    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--space-ambient-top'))
+    await page.waitForFunction(() => document.querySelector('.shell').style.getPropertyValue('--space-ambient-top'))
     await page.waitForTimeout(900)
     const spot = await page.evaluate(() => {
       const top = document.querySelector('.rb-top').getBoundingClientRect(), bottom = document.querySelector('.rb-bottom').getBoundingClientRect()
@@ -193,7 +207,7 @@ async function main() {
     await page.locator('.shell').waitFor()
     await page.locator('#tangu-splash').waitFor({ state: 'detached' })
     await page.waitForTimeout(1600)
-    const off = await page.evaluate(() => ({ glass: document.documentElement.dataset.glass, pseudo: getComputedStyle(document.querySelector('.shell'), '::before').content, palette: document.documentElement.style.getPropertyValue('--space-ambient-top') }))
+    const off = await page.evaluate(() => ({ glass: document.documentElement.dataset.glass, pseudo: getComputedStyle(document.querySelector('.shell'), '::before').content, palette: document.querySelector('.shell').style.getPropertyValue('--space-ambient-top') }))
     check('glass off removes material and sampling', off.glass === 'off' && off.pseudo === 'none' && !off.palette, off)
     check('no runtime errors', errors.length === 0, errors)
     console.log('SHOTS', shots)

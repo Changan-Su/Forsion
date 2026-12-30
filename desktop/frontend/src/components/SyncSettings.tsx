@@ -7,6 +7,7 @@
  *            打开同步 / 扩大范围时页底出汇总卡(3B 内容 + 2B 主按钮「开始同步，不一样的留较新的」)。
  * 数据与动作一律经 sync/v2/client.ts(两层回复:外层 {ok,value|error},内层软失败 {error})。
  */
+import { accountSyncDisabled } from '../services/accountSyncOff'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Lock, RefreshCw, UserRound } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
@@ -43,9 +44,10 @@ import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
 import type { SyncTargetSummary } from '../types'
 import type {
-  BindingScope, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
+  BindingScope, BindingStatusView, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
   VaultSyncGet, VaultSyncPreview, LibrariesValue,
 } from '../sync/v2/types'
+import { DecideReview } from '../sync/v2/DecideReview'
 import { DeleteReview, saveHumanOriginal, ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
 import './syncSettingsMessages'
 import './syncSettings.css'
@@ -159,7 +161,20 @@ function refreshHumanStatus(): void {
 
 /** 门控:哪一种都不比今天少东西(compat / 老 Extend 原样给今天的 UI)。 */
 /** legacy = 今天的整页(compat / 老 Extend / Extend 停用时画);drive = 完整模式下「同步到网盘（原来的方式）」卡里的那份。 */
-export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
+export function SyncSettings(props: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
+  return accountSyncDisabled() ? <AccountSyncOffPage /> : <AccountSyncSettings {...props} />
+}
+
+function AccountSyncOffPage() {
+  const { t } = useI18n()
+  return (
+    <div className="ssync-page" data-ssync-mode="disabled">
+      <div className="ssync-off" role="status"><b>{t('ssync.disabled.title')}</b><p>{t('ssync.disabled.desc')}</p></div>
+    </div>
+  )
+}
+
+function AccountSyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
   const legacyStop = useVaultSyncRaw((s) => s.legacyStop)
@@ -786,6 +801,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           <VaultRow key={r.root} row={r} binding={bindingOf(r.root)} data={data} names={names[r.root]} message={msg[r.root]}
             busy={busy || pending?.root === r.root} expanded={expanded === r.root} entries={r.current && entries?.root === r.root ? entries : null}
             v2={v2?.bindings.find((x) => x.id === bindingOf(r.root)?.id) as StatusBindingExtras | undefined}
+            decideV1={(v2 ?? data).decideV1 === true}
             onExpand={() => setExpanded((e) => (e === r.root ? null : r.root))}
             onToggle={async (on) => {
               const b = bindingOf(r.root)
@@ -1107,7 +1123,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
   )
 }
 
-function VaultRow({ row, binding: b, data, names, message, busy, expanded, entries, v2, onExpand, onToggle, onScope, onPair, onNewVault, reload, say, onRecovery, targets, auth, onTarget, onAddFolder, onConnect, onAuthCancel, onAuthCode, onOpenDrive, onReupload, onRepoint }: {
+function VaultRow({ row, binding: b, data, names, message, busy, expanded, entries, v2, decideV1, onExpand, onToggle, onScope, onPair, onNewVault, reload, say, onRecovery, targets, auth, onTarget, onAddFolder, onConnect, onAuthCancel, onAuthCode, onOpenDrive, onReupload, onRepoint }: {
   row: { root: string; name: string; display: string; current: boolean; exists: boolean }
   binding: BindingView | undefined
   data: VaultSyncGet
@@ -1116,7 +1132,9 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   busy: boolean
   expanded: boolean
   entries: { items: ScopeItem[] | null; failed?: boolean } | null
-  v2: StatusBindingExtras | undefined
+  v2: (StatusBindingExtras & { status?: BindingStatusView }) | undefined
+  /** status 带 decideV1:画 DecideReview;没有就画「拦下了 N 个删除」 */
+  decideV1: boolean
   onExpand: () => void
   onToggle: (on: boolean) => Promise<void>
   onScope: (b: BindingView, next: BindingScope, added: ScopeItem[]) => void
@@ -1340,7 +1358,11 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
         <HandoverCard bindingId={b.id} items={b.scope.mode === 'some' ? b.scope.items.length : 1} cadence={effectiveCadenceOf(b, data)} card={b.takeoverCard} remoteLabel={b.target.kind === 'remote' ? b.target.label : undefined} onDismissed={() => void reload()} />
       )}
       {b && on && heldCount > 0 && <HeldReview bindingId={b.id} count={heldCount} items={held} token={v2?.review?.differsToken} direction={b.target.kind === 'remote' ? b.target.direction : undefined} onDone={() => { onRecovery(); void reload() }} />}
-      {b && on && (b.status.deletesPending > 0 || deletes) && (
+      {b && on && decideV1 && (
+        <DecideReview bindingId={b.id} name={row.name} decide={v2?.review?.decide ?? null} waiting={v2?.status?.toDecide ? v2.status.toDecide.total + v2.status.toDecide.newcomers : 0} remote={b.target.kind === 'remote'} busy={busy}
+          onUnlatch={deletes ? () => void act(() => vaultSync.deletesAbandon(b.id, deletes.token)) : null} onChanged={() => void reload()} />
+      )}
+      {b && on && !decideV1 && (b.status.deletesPending > 0 || deletes) && (
         <DeleteReview busy={busy} count={deletes?.count ?? b.status.deletesPending} deletes={deletes}
           onChoose={(remove, token) => void act(() => remove ? vaultSync.deletesConfirm(b.id, token) : vaultSync.deletesAbandon(b.id, token))} />
       )}

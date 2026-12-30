@@ -48,7 +48,7 @@ interface AttentionState {
   byTarget: Record<string, TargetAttention>
   dm: Record<string, DmAttention>
   /** 只确认实际显示过的消息；以引擎回执为准，不用全局 activeId 推断已读。 */
-  markRead(sessionId: string, messageId: string): void
+  markRead(sessionId: string, messageId: string): void | Promise<void>
   /** 装轮询(幂等,可重复调用 —— StrictMode 双 effect 只装一份);返回卸载。 */
   install(): () => void
   refresh(targetKey?: string): Promise<void>
@@ -111,14 +111,15 @@ export const useAttention = create<AttentionState>((set, get) => ({
     readAttemptAt.set(attemptKey, Date.now())
     // 等你不在本地先熄:引擎说了算(Muse 后台待批、回报没送回的子会话读了也留着;老引擎不回 awaiting = 没清)。
     reading.add(sessionId)
-    void engineFetch(targetForSession(sessionId), `/agent/sessions/${encodeURIComponent(sessionId)}/read`, { method: 'POST', body: JSON.stringify({ messageId }), headers: { 'Content-Type': 'application/json' } }, { timeoutMs: REQUEST_TIMEOUT_MS })
+    return engineFetch(targetForSession(sessionId), `/agent/sessions/${encodeURIComponent(sessionId)}/read`, { method: 'POST', body: JSON.stringify({ messageId }), headers: { 'Content-Type': 'application/json' } }, { timeoutMs: REQUEST_TIMEOUT_MS })
       .then(async (r) => {
         const j = r.ok ? await r.json().catch(() => null) as { awaiting?: unknown; unread?: unknown } | null : null
         if (j?.unread === false && j.awaiting === false) acknowledged.set(sessionId, messageId)
         // Only the engine can acknowledge the observed watermark; a newer arrival stays unread.
         if (j?.unread === false && get().dm[sessionId] === cur) set((s) => ({ dm: { ...s.dm, [sessionId]: { ...s.dm[sessionId], unread: false, count: 0 } } }))
         if (j?.awaiting !== false) return
-        useApp.setState((s) => ({ sessions: s.sessions.map((x) => (x.id === sessionId && x.awaiting_user ? { ...x, awaiting_user: false } : x)) }))
+        useApp.setState((s) => ({ sessions: s.sessions.map((x) => (x.id === sessionId && x.awaiting_user
+          && (!x.last_question || x.last_question.id === messageId) ? { ...x, awaiting_user: false } : x)) }))
         if (get().dm[sessionId]?.awaiting) void get().refresh('home') // 私聊的等你来自轮询,重拉一次(待批那路照样亮)
       })
       .catch(() => {})
@@ -218,7 +219,7 @@ export const useAttention = create<AttentionState>((set, get) => ({
   },
 }))
 
-/** 主动消息按消息签名通知；待批状态单独通知。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
+/** 主动消息按消息签名通知；待批状态单独通知。awaiting 只来自收尾问句和 Muse 的后台待批;私聊跑到一半停在审批 / 提问上不在里面,由 waitingNotify 报。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
 function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, DmAttention>, previousSig: Record<string, string>, sig: Record<string, string>): void {
   const st = useApp.getState()
   for (const [id, d] of Object.entries(next)) {
@@ -238,6 +239,7 @@ function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, 
       urgent: newWait || undefined, // 它停着在等人:手机上不受节流
       title: x.title || '', text: st.tr(newWait ? 'ntf.dmWaiting' : 'ntf.dmMessage'),
       action: { label: st.tr('ntf.view'), reply: newMessage && card ? open : undefined, run: open },
+      os: { id: `dm:${id}`, open: () => { void import('./attentionOpen').then((m) => m.openSessionFromApproval(id)) } },
     })
   }
 }
@@ -303,11 +305,22 @@ export function localAttentionSignature(s: { messagesBySession: Record<string, U
   return parts.sort().join('|')
 }
 
+// 同一次通知里，侧栏、会话和概览读到同一份快照。下一次通知须重新核对待批状态。
+const signatures = new WeakMap<Parameters<typeof localAttentionSignature>[0], string>()
+function signature(state: Parameters<typeof localAttentionSignature>[0]): string {
+  const previous = signatures.get(state)
+  if (previous !== undefined) return previous
+  const value = localAttentionSignature(state)
+  signatures.set(state, value)
+  return value
+}
+
 /** 会话列表用:会话 id → { n, localOnly }(索引 × 本地派生,见 mergeAttention)。只在计数真变了时才给新 Map。 */
-export function useSessionAttention(): Map<string, { n: number; localOnly: boolean }> {
-  const byTarget = useAttention((s) => s.byTarget)
-  const sig = useApp(localAttentionSignature)
+export function useSessionAttention(enabled = true): Map<string, { n: number; localOnly: boolean }> {
+  const byTarget = useAttention((s) => enabled ? s.byTarget : null)
+  const sig = useApp((s) => enabled ? signature(s) : '')
   return useMemo(() => {
+    if (!byTarget) return new Map()
     const st = useApp.getState()
     return mergeAttention(attentionIndex(byTarget), st.messagesBySession, st.runningBySession)
     // sig 是本地那半的变化信号(读的是 getState 的现值)
@@ -341,8 +354,8 @@ const soloOf = (c: { soloAgentSlug?: string; soloEngineId?: string } | null | un
  * enabled=false 时选择器直接回空串,不为每颗 Space 按钮扫一遍会话。
  */
 export function useSoloStatus(enabled = true): Map<string, RowStatus> {
-  const dm = useAttention((s) => s.dm)
-  const attention = useSessionAttention()
+  const dm = useAttention((s) => enabled ? s.dm : null)
+  const attention = useSessionAttention(enabled)
   const sig = useApp((s) => {
     if (!enabled) return ''
     const parts: string[] = []
@@ -357,7 +370,7 @@ export function useSoloStatus(enabled = true): Map<string, RowStatus> {
   })
   return useMemo(() => {
     const out = new Map<string, RowStatus>()
-    if (!sig) return out
+    if (!sig || !dm) return out
     const st = useApp.getState()
     const tasks = dmTaskParents(st.sessions, st.configBySession)
     const fromTasks = new Map<string, RowStatus>()

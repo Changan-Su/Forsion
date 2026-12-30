@@ -369,7 +369,7 @@ function AddonsList({ item, onOpen, store, switcher }: { item: { id: string; nam
 /** What the Store hands the subscribe controls: its own install path, its install records and its navigation. */
 export interface AddonStore {
   /** Install a Store card through the Store's normal path, quietly (the caller says the result; a failure is said by the Store). */
-  install: (card: MarketCard) => Promise<{ ok: boolean }>
+  install: (card: MarketCard, reviewHost: HTMLElement | null, role: 'base' | 'addon') => Promise<{ ok: boolean; cancelled?: boolean }>
   /** The Store's install record for an install slug (a Forsion plugin), if it is installed here. */
   installed: (slug: string) => InstalledItem | undefined
   /** Re-read the install records after a change. */
@@ -563,6 +563,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const alive = useRef(true)
+  const reviewHost = useRef<HTMLDivElement>(null)
   useEffect(() => () => { alive.current = false }, [])
   useEscape(() => { if (!busy) onClose() })
   const parents = parentsOf(card)
@@ -617,7 +618,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const read = await readMissingBases(reviewOnly ? [] : missing, appVersion)
       if (!read.ok) throw new Error(read.problem === 'incompatible' ? t('market.subs.baseIncompatible', { name: read.name }) : t('market.subs.baseStoreOld', { name: read.name, version: read.version, need: read.need }))
       for (const base of read.cards) {
-        if (!(await store.install(base)).ok) return // the Store said why; nothing subscribed
+        if (!(await store.install(base, reviewHost.current, 'base')).ok) return // the Store said why; nothing subscribed
       }
       const now = usePluginStore.getState().plugins
       const still = parents.find((p) => baseState(p, now) !== null)
@@ -635,6 +636,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
       const decision = data && slug && Object.keys(data).length
         ? { account, itemId: card.id, slug, parents, data, mode, subscription, initialData, caps,
+            epoch: visibleGrants.status === 'ok' ? visibleGrants.epochs?.[slug] ?? 0 : 0,
             seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} } : null
       const saved = decision ? await confirmGrant(decision).catch(() => {
         throw new Error(t('market.subs.saveFailed'))
@@ -666,7 +668,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
         return
       }
       let here = !!store.installed(card.installSlug)
-      if (!here) here = (await store.install(card)).ok
+      if (!here) here = (await store.install(card, reviewHost.current, 'addon')).ok
       if (here) markInstalledHere(account, card.id)
       panelToast(t(here ? 'market.subs.done' : 'market.subs.doneNotHere', { name: card.name }), !here)
       onDone()
@@ -710,6 +712,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
             <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => { onClose(); store.openSettings(ADDONS_SETTING) }}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
           {blockers.map((x) => <p key={x} className="mk-addon-confirm-note is-block" data-addon-confirm-note="blocked">{x}</p>)}
           {!!error && <p role="alert" className="mk-addon-confirm-note is-block" data-addon-confirm-note="error">{error}</p>}
+          <div ref={reviewHost} className="mk-addon-review" />
           <div className="un-foot">
             <span className="un-note">{t(content ? 'market.content.foot' : 'market.subs.foot')}</span>
             <div className="dialog-actions">
@@ -774,7 +777,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     let alive = true
     // a data choice that did not reach the account before goes first, so the list (and an "Install here" card) shows it.
     // Nothing noted, or "Plugin add-ons" off: no request at all (the list is asked as before)
-    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions()).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
+    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions(addonsEnabled() ? account : undefined)).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
       // the server switch went off (a remembered "on" was stale): nothing here, collections included
@@ -835,6 +838,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
       try {
         if (await currentAccount() !== account) throw new Error(t('market.subs.accountMoved'))
         await confirmGrant({ account, itemId: s.itemId, slug, mode: 'removedParent', subscription: s,
+          epoch: grants.status === 'ok' ? grants.epochs?.[slug] ?? 0 : 0,
           seen: grants.status === 'ok' ? grants.gens?.[slug] ?? {} : {},
           parents: [{ id, packageId: pkg }], data: { [pkg]: false } })
       } catch (error) { panelToast(ipcErrorText(error), true) }

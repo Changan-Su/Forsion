@@ -40,7 +40,9 @@ import { registerAgentSyncIdentity } from '../../services/cloudSyncAccount.js';
 import { assertToolDefinitions } from '../../tools/toolDefinitionValidation.js';
 import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
+import { hostedBackgroundAgent } from '../../core/version.js';
 import { hostedImages } from './hostedImages.js';
+import { hostedVideos } from './hostedVideos.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
@@ -252,6 +254,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     }
     return (await r.json()) as T;
   }
+
+  let imageSearchKnown: { token: string; ok: boolean; until: number } | undefined;
 
   async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(), signal: reqSignal(signal) })
@@ -467,7 +471,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // hot-updates without the desktop shell, and an older shell's card install rejects src_ ids. No host (CLI, cloud
       // node) = no local install path = not listed. Read per call so a host restart is the only thing that changes it.
       list: async (signal) => (await getJson<{ items: unknown[] }>(
-        process.env.TANGU_MARKET_COLLECTED === '1' ? '/api/market/items?include=collected' : '/api/market/items', signal))?.items || [],
+        `/api/market/items?include=${process.env.TANGU_MARKET_COLLECTED === '1' ? 'collected,storefront' : 'storefront'}`, signal))?.items || [],
       searchSkillsSh: async (query, signal) => process.env.TANGU_MARKET_COLLECTED === '1'
         ? (await getJson<{ items: unknown[] }>(`/api/market/skills-sh?q=${encodeURIComponent(query)}`, signal))?.items || [] : [],
       resolveSkillsSh: async (repo, skill, signal) => {
@@ -485,10 +489,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // F1:只造惰性描述符,不发网络请求 —— 真正的上传在 streamProviderCompletion 里发生一次。
       // ⚠️ `...rest` 整体展开是契约(见 httpBrain.client.test.ts):改成逐字段挑选,client/cacheKey 等
       // 会静默消失且没有任何东西变红。signal 摘掉:AbortSignal 进 JSON.stringify 会变成 {} 白送上云。
+      // agentId 也摘掉:服务端不读,统计用的 agent 标识只经 backgroundAgent(提示词正文里的 slug 不归这里管)。
       buildProviderPayload: async (opts: BuildPayloadOpts) => {
         assertToolDefinitions(opts.tools, 'managed payload');
-        const { signal: _signal, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
-        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest };
+        const { signal: _signal, agentId: _agentId, backgroundAgent: slug, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
+        const backgroundAgent = hostedBackgroundAgent(opts.client, slug);
+        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest, ...(backgroundAgent ? { backgroundAgent } : {}) };
       },
       streamProviderCompletion,
       fimCompletion,
@@ -558,6 +564,17 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         query, maxResults, modelId: context?.modelId, appId: context?.appId,
         client: context?.client,
       }, context?.signal, 60000),
+      searchImages: async (query, maxResults, context) => postJson('/api/brain/search/images', { query, maxResults }, context?.signal, 30000),
+      // 每个 run 起点都问,所以记 5 分钟;失败(没登录 / 断网)只记 30 秒。老云端没有这条路由,getJson 回 null = 没有。
+      canSearchImages: async () => {
+        const token = authHeaders().Authorization ?? '';
+        if (imageSearchKnown && imageSearchKnown.token === token && imageSearchKnown.until > Date.now()) return imageSearchKnown.ok;
+        let ok = false;
+        let ttl = 30_000;
+        try { ok = (await getJson<{ images?: boolean } | null>('/api/brain/search/capabilities'))?.images === true; ttl = 300_000; } catch { /* 当没有 */ }
+        imageSearchKnown = { token, ok, until: Date.now() + ttl };
+        return ok;
+      },
     },
     models: {
       // 列出云端 admin 配的可用模型(供 TUI 的 /model 浏览);失败降级空列表(不阻断)。
@@ -675,6 +692,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       }),
     },
     images: hostedImages(base, authHeaders),
+    videos: hostedVideos(base, authHeaders),
     // 收件箱广播拉取:旧云端无此路由 → getJson 404 回 null → [](inboxPull 静默降级)。
     // created_at 是服务端 to_char 微秒原文,原样返回给调用方做游标,不做任何时区换算。
     inbox: {
@@ -769,6 +787,16 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       ...amadeusNotes('default'),
       accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
       library: onlineAmadeusLibrary,
+      viewPublishes: async (viewId, opts) => {
+        const token = amadeusToken();
+        if (!token) return null;
+        const r = await fetch(`${base}/api/amadeus/view-publishes?viewId=${encodeURIComponent(viewId)}`, { headers: amadeusHeaders(token), signal: reqSignal(opts?.signal) });
+        if (r.status === 401 || r.status === 404) return null;
+        if (!r.ok) throw new Error(`amadeus view publishes ${r.status}`);
+        const j: any = await r.json();
+        if (!Array.isArray(j?.publishes) || j.publishes.some((p: any) => typeof p?.path !== 'string' || typeof p?.viewId !== 'string')) throw new Error('Invalid view publishes response');
+        return j.publishes;
+      },
       readHumanCalendar: async (opts) => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal(opts?.signal) });
         // 401/403/404 = 旧云端(没这条路由、派发票没登记):worker 先于 server 上线那段窗口,退回库里的日历。422 = 文件坏了,同本机跳过

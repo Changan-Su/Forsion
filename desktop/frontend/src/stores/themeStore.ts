@@ -1,20 +1,22 @@
 /**
- * 主题 store(语言 lovable|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
+ * 主题 store(语言 genesis-2|soft|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
  * cream/coral/teal/lavender/zhi/custom 这张表,各取一半 token)。
  * 包 theme/loader.applyTheme(已 FOUC 安全 + 自持久化)。Shell 据 mode/lang 派生 dark/soft。
  * glass 只是 documentElement 上的 data 属性(+localStorage),对齐 App.tsx 的 onGlassChange。
  * 磁盘主题(~/.tangu/themes)经 initThemes/reloadThemes 异步合并进 registry,themesVersion 触发 UI 重渲染。
  */
 import { create } from 'zustand'
+import { shallow } from 'zustand/vanilla/shallow'
 import { track } from '../achievements/store'
 import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../theme/loader'
 import {
   resolveInitialLang, resolveInitialSkin, resolveInitialBg, resolveInitialEffectiveMode, resolveInitialModePref, systemMode,
   forcedSchemeForLanguage, listSkins, listLanguages, hasLanguage, hasSkin, mergeDiskThemes, clearDiskThemes, getLanguage,
-  DEFAULT_SEED, FALLBACK_LANG,
+  DEFAULT_SEED, DEFAULT_LANG,
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
+import { storeUnitLook } from '../../../shared/unitSwitch'
 import { applyPrefs } from '../uiPrefsApply'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from './spaceAppearanceStore'
@@ -250,7 +252,7 @@ export const useTheme = create<ThemeState>((set, get) => {
    *  发方已写进同源 localStorage。也不走 View Transition:那是本窗用户动作的观感,不是被动跟随的。 */
   const replayFromWindow = (p: ThemeAxes): void => {
     const s = get()
-    // 退役语言(genesis-glass)的载荷:磁盘重扫之后注册表里仍没有它,才按接手的语言重放。
+    // 退役语言的载荷:磁盘重扫之后注册表里仍没有它,才按接手的语言重放。
     const retired = typeof p?.lang === 'string' && !hasLanguage(p.lang) ? retiredLanguageTarget(p.lang) : undefined
     const lang = typeof p?.lang === 'string' && hasLanguage(p.lang) ? p.lang : retired && hasLanguage(retired) ? retired : s.lang
     const skin = typeof p?.skin === 'string' && hasSkin(p.skin) ? p.skin : s.skin
@@ -270,6 +272,17 @@ export const useTheme = create<ThemeState>((set, get) => {
   // 在设置里换肤只有设置窗自己变色(2.11.1 实报)。主进程只转给其余窗口,故收到的必是别处的改动。
   // 订阅落在 store 工厂里 = 每个窗口开一次,三端自动继承(不碰 main.tsx / Root.tsx)。
   try { window.tangu?.onUiChanged?.((payload) => get().syncFromWindow(payload)) } catch { /* 无 preload */ }
+  // 从「个人」或组织那边切过来:外观和语言两边共用。那是另一份 Forsion,localStorage 不通,先写进自己的再按跨窗那套重放。
+  try {
+    window.tangu?.localUnits?.onLook?.((look) => {
+      if (!storeUnitLook(look, localStorage)) return
+      get().syncFromWindow({
+        theme: { lang: resolveInitialLang(), skin: resolveInitialSkin(), bg: resolveInitialBg(), modePref: resolveInitialModePref(),
+          seed: readSeed(), bgSeed: readBgSeed(), signal: readSignal(), glass: readGlass(), glassWindow: readGlassWindow(), flat: readFlat(), ambient: readAmbient() },
+        prefs: Object.fromEntries(Object.entries(look).filter(([k]) => !k.startsWith('forsion_theme') && !k.startsWith('forsion_glass'))),
+      })
+    })
+  } catch { /* 无 preload */ }
   // 偏好=system(或被主题强制 system)时,跟随 OS 明暗实时切换。监听器只装一次(store 工厂只跑一次)。
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
@@ -392,7 +405,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       refreshVisualTheme() // Apply bundled Space overrides before the first React frame.
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到 lovable),现重应用其结构。
+      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到缺省语言),现重应用其结构。
       // 走 apply(而非裸 applyTheme):磁盘 manifest 此刻才可见,借它按 colorScheme 强制/解锁明暗
       //(如锁了 colorScheme 的磁盘主题,首屏还不知道要锁,合并后这里才补上——配合 forced_scheme 首屏 hint 防闪)。
       const persisted = persistedLang && hasLanguage(persistedLang) ? persistedLang : get().lang
@@ -408,7 +421,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       removeInjectedThemeStyles() // 清掉旧注入,让编辑过的 CSS 能重建
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      const target = hasLanguage(get().lang) ? get().lang : FALLBACK_LANG // 当前语言被删 → 回退基底 Genesis(不是缺省 Genesis 2.0)
+      const target = hasLanguage(get().lang) ? get().lang : DEFAULT_LANG // 当前语言被删 → 回退缺省语言
       // 同样走 apply:用户编辑了 theme.json 的 colorScheme 后重载即生效。
       apply(target, get().skin, get().bg, get().modePref, get().seed)
       set({ themesVersion: get().themesVersion + 1 })
@@ -452,26 +465,34 @@ try { document.documentElement.dataset.ambient = useTheme.getState().ambient ? '
 
 export const useVisualTheme = create<ThemeState>(() => useTheme.getState())
 
-function refreshVisualTheme(): void {
+function refreshVisualTheme(previousSpace?: string): void {
   const global = useTheme.getState()
   const kind = typeof location === 'undefined' ? '' : new URLSearchParams(location.search).get('window')
   // Settings / independent View windows have no Space; they retain global appearance.
   const spaceId = !kind || kind === 'mini' ? useSpaceStore.getState().activeSpaceId : ''
   const local = useSpaceAppearance.getState().byId[spaceId]
   const effective = resolveSpaceAppearance(global, local)
+  const visual = { ...global, ...effective }
   if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    // 同一套外观跨 Space 只换设置归属。首帧、主题重载和系统变化仍完整应用。
+    if (previousSpace !== undefined && root.dataset.spaceAppearance === previousSpace && shallow(visual, useVisualTheme.getState())) {
+      root.dataset.spaceAppearance = spaceId
+      return
+    }
     applyTheme(effective.lang, effective.skin, effective.bg, effective.mode, {
       customColor: effective.seed, customBg: effective.bgSeed, signal: global.signal, persist: false,
     })
-    document.documentElement.dataset.spaceAppearance = spaceId
+    root.dataset.spaceAppearance = spaceId
   }
-  useVisualTheme.setState({ ...global, ...effective })
+  useVisualTheme.setState(visual)
 }
 
-useTheme.subscribe(refreshVisualTheme)
-useSpaceAppearance.subscribe(refreshVisualTheme)
-useSpaceStore.subscribe((next, prev) => { if (next.activeSpaceId !== prev.activeSpaceId) refreshVisualTheme() })
-try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshVisualTheme) } catch { /* old WebKit */ }
+const refresh = () => refreshVisualTheme()
+useTheme.subscribe(refresh)
+useSpaceAppearance.subscribe(refresh)
+useSpaceStore.subscribe((next, prev) => { if (next.activeSpaceId !== prev.activeSpaceId) refreshVisualTheme(prev.activeSpaceId) })
+try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refresh) } catch { /* old WebKit */ }
 
 /** Ribbon shortcut changes a locally selected mode in that Space; inherited modes
  * keep following the global toggle. Agent/global settings still use useTheme. */

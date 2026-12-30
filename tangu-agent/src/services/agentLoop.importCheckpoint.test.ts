@@ -1,6 +1,7 @@
 /** 导入会话的首份摘要(checkpointImportedHistory,11-16):真 SQLite + 真 compactSession,摘要模型桩记录每次喂进去的转写。
  *  钉住 Codex 第二轮 #1:几百条老行要分段压,每段都进摘要输入、检查点逐段推进 —— 而不是一次塞满、最早那截被
  *  buildTranscript 从头丢掉却照样标成已覆盖。也钉住按停(signal)后不再往下压。 */
+import { summaryReply } from '../../test/summaryReply.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,7 +33,7 @@ beforeEach(async () => {
         streamProviderCompletion: async (o: any) => {
           inputs.push(o.payload.messages.map((m: any) => String(m.content)).join('\n'));
           onSummary?.();
-          return { content: `summary #${inputs.length}`, toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
+          return { content: summaryReply(`summary #${inputs.length}`), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'u' }) }, memory: { getMemory: async () => ({ content: '' }) }, models: { hasDirectModel: () => false },

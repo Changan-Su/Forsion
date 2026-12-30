@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import {
-  dispatchNativeChromeAction, getView, installNativeChromeHost, nativeChromeState, registerView, useSpaceStore,
+  dispatchNativeChromeAction, getView, installNativeChromeHost, installPageSlideHost, nativeChromeState,
+  pageSlideBack, registerView, useSpaceStore,
 } from '@lcl/engine'
 import { useWorkspace } from '@lcl/engine/singleColumnStore'
 import { SingleColumnHost } from '@lcl/engine/SingleColumnHost'
@@ -86,6 +88,72 @@ async function renderSidebar(phone = false, mode = 'orbits') {
     ? React.createElement(SingleColumnHost)
     : React.createElement(WorkspaceView, { leaf, params: leaf.params })))
 }
+
+it('lets a phone send paint before refreshing the hidden list and shows the latest chat immediately on return', async () => {
+  const sessions = (title: string): ReturnType<typeof useApp.getState>['sessions'] => [{
+    id: 'phone-chat', title, created_at: '2026-01-01', updated_at: '2026-01-01', projectless: true,
+    model_id: null, archived: false, emoji: null, agent_config: null,
+  }]
+  const title = () => find('.t2o-projects')?.textContent
+  useApp.setState({ sessions: sessions('Before sending') })
+  await renderSidebar(true)
+  await act(async () => useWorkspace.setState({ leftVisible: false }))
+  expect(title()).toContain('Before sending')
+  await act(async () => {
+    flushSync(() => useApp.setState({ sessions: sessions('First reply') }))
+    expect(title()).toContain('Before sending')
+  })
+  expect(title()).toContain('First reply')
+  // The Android back preview reveals the list before navigation commits.
+  let preview: string | undefined, previewCommitted: boolean | undefined
+  const uninstall = installPageSlideHost({
+    ready: () => true, capture: async () => true, uncover: async () => {}, settle() {},
+    run: async () => {
+      previewCommitted = useWorkspace.getState().leftVisible
+      flushSync(() => useApp.setState({ sessions: sessions('Updated at swipe') }))
+      preview = title() ?? ''
+    },
+  })
+  try {
+    await act(async () => { expect(pageSlideBack.begin(vi.fn())).toBe(true) })
+    expect(previewCommitted).toBe(false)
+    expect(preview).toContain('Updated at swipe')
+    expect(useWorkspace.getState().leftVisible).toBe(false)
+  } finally {
+    uninstall()
+  }
+  await act(async () => {
+    flushSync(() => useApp.setState({ sessions: sessions('Second reply') }))
+    flushSync(() => useWorkspace.setState({ leftVisible: true }))
+    expect(title()).toContain('Second reply')
+    flushSync(() => useApp.setState({ sessions: sessions('Visible update') }))
+    expect(title()).toContain('Visible update')
+  })
+  expect(title()).toContain('Visible update')
+  // Only the single-column host adds leftDocked to the workspace.
+  const undocked = useWorkspace.getState()
+  try {
+    const docked = { leftVisible: false, leftDocked: true }
+    await act(async () => useWorkspace.setState(docked))
+    await act(async () => {
+      flushSync(() => useApp.setState({ sessions: sessions('Docked update') }))
+      expect(title()).toContain('Docked update')
+    })
+  } finally {
+    await act(async () => useWorkspace.setState(undocked, true))
+  }
+  const cfg = useApp.getState().cfg
+  try {
+    await act(async () => useWorkspace.setState({ leftVisible: false }))
+    await act(async () => {
+      flushSync(() => useApp.setState({ sessions: sessions('Next account'), cfg: { ...cfg, backendUrl: 'http://localhost:9876' } }))
+      expect(title()).toContain('Next account')
+      expect(title()).not.toContain('Visible update')
+    })
+  } finally {
+    await act(async () => useApp.setState({ cfg }))
+  }
+})
 
 it('keeps all four creation targets and the saved agent value, with one separate Agents row', async () => {
   localStorage.setItem('forsion_orbits_filter', 'agent')

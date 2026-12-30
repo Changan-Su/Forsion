@@ -8,6 +8,7 @@ const PATH_PARAM: Record<string, string> = {
   'amadeus-editor': 'notePath',
   'amadeus-plugin-file': 'filePath',
   'amadeus-drawing': 'drawingPath',
+  'amadeus-notebook': 'notebookPath',
   'amadeus-db': 'dbPath',
   'amadeus-pdf': 'pdfPath',
   'amadeus-image': 'imagePath',

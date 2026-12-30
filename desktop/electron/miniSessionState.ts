@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, type MiniOpenOptions } from '../shared/miniPanel'
 
 export interface MiniSessionEntry {
+  draftId?: string
   target?: MiniOpenOptions
   bounds: { x: number; y: number; width: number; height: number }
   visible: boolean
@@ -12,6 +13,7 @@ export interface MiniSessionEntry {
 export function miniSessionState(file: string) {
   let writable = false
   return {
+    readable: (): boolean => writable,
     read(): MiniSessionEntry[] {
       try {
         const data: unknown = JSON.parse(readFileSync(file, 'utf8'))
@@ -19,13 +21,16 @@ export function miniSessionState(file: string) {
         const entries: MiniSessionEntry[] = []
         for (const raw of data) {
           if (!raw || typeof raw !== 'object') throw new Error('Invalid Mini session entry')
-          const { bounds: b, visible, pinned } = raw
+          const { bounds: b, visible, pinned, draftId } = raw
           if (!b || !['x', 'y', 'width', 'height'].every((k) => Number.isFinite(b[k])) || b.width <= 0 || b.height <= 0
             || typeof visible !== 'boolean' || typeof pinned !== 'boolean') throw new Error('Invalid Mini session bounds')
           const target = normalizeMiniOpenOptions(raw.target)
           if (raw.target != null && !target) throw new Error('Invalid Mini session target')
           if (miniEntityKey(target) === VOICE_CALL_VIEW) continue // Never restart a live call.
-          if (entries.length < MINI_WINDOW_LIMIT) entries.push({ target, bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, visible, pinned })
+          if (draftId !== undefined && (typeof draftId !== 'string' ||
+            !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(draftId) ||
+            entries.some(e => e.draftId === draftId))) throw new Error('Invalid Mini draft owner')
+          if (entries.length < MINI_WINDOW_LIMIT) entries.push({ ...(draftId ? { draftId } : {}), target, bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, visible, pinned })
         }
         writable = true
         return entries

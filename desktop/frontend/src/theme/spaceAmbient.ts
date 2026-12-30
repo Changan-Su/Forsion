@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useVisualTheme } from '../stores/themeStore'
 import { paletteFromRgba, type AmbientPalette, type AmbientRect } from '../../../shared/ambientPalette'
+import { watchAmbient } from './ambientWatch'
 import './spaceAmbient.css'
 
 // Paper only: sampling chrome would feed the previous palette back into itself.
@@ -43,8 +44,13 @@ function domPalette(paper: HTMLElement, rect: AmbientRect): AmbientPalette | nul
   return paletteFromRgba(ctx.getImageData(0, 0, 6, 9).data, 6, 9)
 }
 
+// Writing each sample to <html> triggers style recalculation throughout the document.
+const paletteHost = () => document.querySelector<HTMLElement>('.shell-host > .shell, .shell-host > .mb-shell')
+const bands = ['--space-ambient-top', '--space-ambient-middle', '--space-ambient-bottom']
+
 function clearPalette(): void {
-  for (const band of ['top', 'middle', 'bottom']) document.documentElement.style.removeProperty(`--space-ambient-${band}`)
+  const host = paletteHost()
+  if (host) for (const band of bands) host.style.removeProperty(band)
 }
 
 export function useSpaceAmbient(): void {
@@ -52,64 +58,28 @@ export function useSpaceAmbient(): void {
   const glass = useVisualTheme((s) => s.glass)
   const ambient = useVisualTheme((s) => s.ambient)
   const mode = useVisualTheme((s) => s.mode)
+  const bg = useVisualTheme((s) => s.bg)
+  const bgSeed = useVisualTheme((s) => s.bgSeed)
   const space = useSpaceStore((s) => s.activeSpaceId)
   useEffect(() => () => clearPalette(), [])
   useEffect(() => {
-    if ((lang !== 'lovable' && lang !== 'genesis-2') || !glass || !ambient) { clearPalette(); return }
-    const root = document.documentElement
-    let disposed = false
-    let running = false
-    let timer: ReturnType<typeof setTimeout> | undefined
+    if (lang !== 'genesis-2' || !glass || !ambient) { clearPalette(); return }
     // Retain the last palette until the new Space's first capture arrives.
     // Clearing it here would flash neutral chrome on every Space switch.
-    const sample = async (): Promise<void> => {
-      if (disposed || running || document.hidden) return
+    return watchAmbient(async (force, stale) => {
       const paper = visiblePaper()
-      if (!paper) return
+      if (!paper) return false
       const box = paper.getBoundingClientRect()
       const rect = { x: Math.max(0, box.x), y: Math.max(0, box.y), width: Math.min(innerWidth, box.right) - Math.max(0, box.x), height: Math.min(innerHeight, box.bottom) - Math.max(0, box.y) }
-      if (rect.width < 16 || rect.height < 16) return
-      running = true
+      if (rect.width < 16 || rect.height < 16) return false
       try {
-        const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect) : domPalette(paper, rect)
-        if (disposed || document.hidden || timer || !paper.isConnected || !palette) return
-        palette.forEach((color, i) => root.style.setProperty(`--space-ambient-${['top', 'middle', 'bottom'][i]}`, color))
-      } catch { /* host unavailable; keep last palette */ } finally { running = false }
-    }
-    // Capture after scrolling settles. A compositor readback during a scroll can
-    // stall the next frame. Polling at rest still catches canvas and video.
-    // Hidden windows do not sample. In-flight results are dropped after Space changes.
-    const schedule = (): void => {
-      if (disposed || document.hidden || timer) return
-      timer = setTimeout(() => { timer = undefined; void sample() }, 260)
-    }
-    const onScroll = (): void => {
-      if (timer) clearTimeout(timer)
-      timer = undefined
-      schedule()
-    }
-    let poll: ReturnType<typeof setInterval> | undefined
-    // 隐藏 / 最小化:定时器和每秒轮询都停,回到可见再起(挂载时就是隐藏的窗口也不起)。
-    const onVisibility = (): void => {
-      if (document.hidden) {
-        if (timer) { clearTimeout(timer); timer = undefined }
-        if (poll) { clearInterval(poll); poll = undefined }
-        return
-      }
-      poll ??= setInterval(schedule, 1000)
-      schedule()
-    }
-    document.addEventListener('scroll', onScroll, true)
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('resize', schedule)
-    onVisibility()
-    return () => {
-      disposed = true
-      if (poll) clearInterval(poll)
-      if (timer) clearTimeout(timer)
-      document.removeEventListener('scroll', onScroll, true)
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('resize', schedule)
-    }
-  }, [lang, glass, ambient, mode, space])
+        const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect, force) : domPalette(paper, rect)
+        if (stale() || !paper.isConnected || !palette) return false
+        const host = paletteHost()
+        if (!host) return false
+        palette.forEach((color, i) => host.style.setProperty(bands[i], color))
+        return true
+      } catch { return false /* host unavailable; keep last palette */ }
+    }, visiblePaper, window.tangu?.onWindowFocused)
+  }, [lang, glass, ambient, mode, bg, bgSeed, space]) // 换背景色只改 <html> 上的变量,内容区里没有变动可听
 }

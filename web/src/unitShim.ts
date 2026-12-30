@@ -7,6 +7,7 @@ import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWeb
  */
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
+import { currentLocale, registerMessages, translate } from '@/i18n'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
 import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
@@ -57,6 +58,21 @@ export function centralApiBase(origin: string | null | undefined): string | null
   } catch { return null }
 }
 
+registerMessages({
+  'unit.pair.connect': { zh: '连接「{name}」', en: 'Connect to “{name}”' },
+  'unit.pair.requesting': { zh: '正在请求配对…', en: 'Sending pairing request…' },
+  'unit.pair.busy': { zh: '稍等一下', en: 'Please wait' },
+  'unit.pair.busyHint': { zh: '对方还有一个待确认的配对请求，请稍后重试。', en: 'The other device has a pending pairing request. Try again later.' },
+  'unit.pair.failed': { zh: '连接失败', en: 'Connection failed' },
+  'unit.pair.failedHint': { zh: '联系不上对方设备，确认它开着 Forsion 并启用了互联。', en: 'Couldn’t reach the other device. Make sure Forsion is running there with “Allow other devices to connect” turned on.' },
+  'unit.pair.confirm': { zh: '在「{name}」上确认', en: 'Confirm on “{name}”' },
+  'unit.pair.confirmHint': { zh: '对方屏幕会弹出同一组配对码，核对一致后点「允许」：', en: 'Compare this code with the one on the other device. Select “Allow” there only if the codes match.' },
+  'unit.pair.waiting': { zh: '等待对方确认…（2 分钟内有效）', en: 'Waiting for confirmation… The code is valid for 2 minutes.' },
+  'unit.pair.denied': { zh: '对方拒绝了连接', en: 'Connection declined' },
+  'unit.pair.expired': { zh: '配对超时', en: 'Pairing timed out' },
+  'unit.pair.again': { zh: '重新配对', en: 'Pair again' },
+})
+
 /** 未配对时的页内配对流:请求 → 双侧展示同一 6 位码 → 轮询 → 拿到令牌。取消/失败返回 null。 */
 async function pairFlow(meta: UnitMeta): Promise<string | null> {
   const root = document.createElement('div')
@@ -65,12 +81,15 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
   card.setAttribute('style', 'max-width:380px;padding:32px;border-radius:16px;background:#fff;box-shadow:0 8px 40px rgba(0,0,0,.08);text-align:center')
   root.appendChild(card)
   document.body.appendChild(root)
-  const render = (html: string): void => { card.innerHTML = html }
+  const render = (html: string): void => {
+    card.lang = currentLocale() === 'zh' ? 'zh-CN' : 'en'
+    card.innerHTML = html
+  }
   const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string))
 
   try {
     for (;;) {
-      render(`<h3 style="margin:0 0 8px">连接「${esc(meta.name)}」</h3><p style="color:#777;font-size:13px">正在请求配对…</p>`)
+      render(`<h3 style="margin:0 0 8px">${translate('unit.pair.connect', { name: esc(meta.name) })}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.requesting')}</p>`)
       let req: { requestId?: string; code?: string } | null = null
       try {
         const r = await fetch(new URL('unit/pair/request', base()), {
@@ -79,28 +98,28 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
           body: JSON.stringify({ name: '来访设备' }),
         })
         if (r.status === 429) {
-          render(`<h3 style="margin:0 0 8px">稍等一下</h3><p style="color:#777;font-size:13px">对方还有一个待确认的配对请求,请稍后重试。</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重试</button>`)
+          render(`<h3 style="margin:0 0 8px">${translate('unit.pair.busy')}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.busyHint')}</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('common.retry')}</button>`)
           await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
           continue
         }
         req = await r.json()
       } catch { /* 网络失败落到下面统一重试 */ }
       if (!req?.requestId || !req.code) {
-        render(`<h3 style="margin:0 0 8px">连接失败</h3><p style="color:#777;font-size:13px">联系不上对方设备,确认它开着 Forsion 并启用了互联。</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重试</button>`)
+        render(`<h3 style="margin:0 0 8px">${translate('unit.pair.failed')}</h3><p style="color:#777;font-size:13px">${translate('unit.pair.failedHint')}</p><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('common.retry')}</button>`)
         await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
         continue
       }
-      render(`<h3 style="margin:0 0 8px">在「${esc(meta.name)}」上确认</h3>
-        <p style="color:#777;font-size:13px">对方屏幕会弹出同一组配对码,核对一致后点「允许」:</p>
-        <div style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
-        <p style="color:#aaa;font-size:12px">等待对方确认…(2 分钟内有效)</p>`)
+      render(`<h3 style="margin:0 0 8px">${translate('unit.pair.confirm', { name: esc(meta.name) })}</h3>
+        <p style="color:#777;font-size:13px">${translate('unit.pair.confirmHint')}</p>
+        <div id="up-code" style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
+        <p style="color:#aaa;font-size:12px">${translate('unit.pair.waiting')}</p>`)
       for (;;) {
         await new Promise((r) => setTimeout(r, 1500))
         let st: { status?: string; token?: string } = {}
         try { st = await (await fetch(new URL(`unit/pair/poll?id=${req.requestId}`, base()))).json() } catch { /* 掉线继续轮询 */ }
         if (st.status === 'approved' && st.token) return st.token
         if (st.status === 'denied' || st.status === 'expired') {
-          render(`<h3 style="margin:0 0 8px">${st.status === 'denied' ? '对方拒绝了连接' : '配对超时'}</h3><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">重新配对</button>`)
+          render(`<h3 style="margin:0 0 8px">${st.status === 'denied' ? translate('unit.pair.denied') : translate('unit.pair.expired')}</h3><button id="up-retry" style="margin-top:12px;padding:8px 20px;border-radius:var(--radius-pill, 999px);border:1px solid #ddd;background:#fff;cursor:pointer">${translate('unit.pair.again')}</button>`)
           await new Promise<void>((res) => { card.querySelector('#up-retry')?.addEventListener('click', () => res()) })
           break
         }
@@ -482,6 +501,20 @@ export async function installUnitShim(): Promise<boolean> {
     hostFiles: !published && !delegated,
     executionCapabilities: { host: delegated ? false : local ? !!meta.localCapabilities?.host : !published, ...(visitorEngineReady ? { pluginScripts: true } : {}) },
     ...(delegated ? { delegatedAdmin: delegated } : {}),
+    // The owner's own page only. A Unit without this route answers 404, or its page shell: both mean there is nothing to show.
+    ...(!published && !delegated && !member ? {
+      notesLink: async (details?: boolean) => {
+        const r = await fetch(new URL(`unit/notes-link${details ? '?details=1' : ''}`, base()), { headers: authHeaders(), signal: AbortSignal.timeout(20_000) })
+        if (r.status >= 500) throw new Error(`Notes HTTP ${r.status}`)
+        return r.ok ? (await r.json().catch(() => null))?.link ?? null : null
+      },
+      connectNotes: async () => {
+        const r = await fetch(new URL('unit/notes-link', base()), { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: '{"action":"connect"}', signal: AbortSignal.timeout(60_000) })
+        const body = await r.json().catch(() => null)
+        if (!r.ok || !body?.link) throw Object.assign(new Error(`Notes HTTP ${r.status}`), { code: body?.code })
+        return body.link
+      },
+    } : {}),
     ...(cloud ? { cloudWeb: true } : {}),
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。

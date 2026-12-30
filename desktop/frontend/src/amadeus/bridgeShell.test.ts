@@ -197,6 +197,29 @@ it('holds and drains private plugin calls without exposing the issuer on the pro
   expect(call).toHaveBeenCalledOnce()
 })
 
+it('ends plugin downloads when draining for a vault switch, and waits for their cleanup', async () => {
+  const settle = new Map<string, () => void>()
+  const cancelled: unknown[][] = []
+  const w: Win = { amadeusLocal: { ...fakeLocal().api,
+    pluginNetDownload: (id: string) => new Promise((done) => { settle.set(id, () => done({ ok: false, code: 'net_write_failed', message: 'switched' })) }),
+    pluginNetDownloadCancel: async (id: string, vaultSwitch?: boolean) => { cancelled.push([id, vaultSwitch]) },
+  } }
+  installBridgeShell(w)
+  const shell = getBridgeShell(w)!
+  const first = w.amadeus!.pluginNetDownload!('one', 'p', 'u', 'f', {})
+  settle.get('one')!()
+  await first
+  const second = w.amadeus!.pluginNetDownload!('two', 'p', 'u', 'f', {})
+  const drained = vi.fn()
+  const wait = shell.drain().then(drained)
+  await new Promise((r) => setTimeout(r))
+  expect(cancelled).toEqual([['two', true]]) // the finished one is not touched
+  expect(drained).not.toHaveBeenCalled()
+  settle.get('two')!()
+  await expect(second).resolves.toMatchObject({ ok: false })
+  await wait
+})
+
 it('keeps installation inspection on the local host while an online vault is open', async () => {
   const inspectLocalPlugins = vi.fn(async () => [])
   const w: Win = { amadeusLocal: { ...fakeLocal().api, inspectLocalPlugins } }

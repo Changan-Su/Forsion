@@ -22,7 +22,11 @@ import './pdfAnnotator.css'
 import { Minus, PanelLeft, Plus } from 'lucide-react'
 import { isHostPath, buildPdfLink } from '@amadeus-shared/pdfLink'
 import { amadeus } from '../api'
-import { registerMessages, useI18n } from '../../i18n'
+import { CloudFileOpenProgress, downloadPercent, type FileOpenProgress } from '../components/CloudFileOpenProgress'
+import { usePageStore } from '../store/pageStore'
+import { vaultKindOf } from '../store/vaultKind'
+import { currentPlatform } from '../../services/platform'
+import { registerMessages, translate, useI18n } from '../../i18n'
 import { scrollFileOnShiftWheel } from '../../lib/fileWheel'
 import { paintHlBands } from './hlBand'
 /** 引语落地提醒动画的时长,必须与 pdfAnnotator.css 里 .pdfa-citehl-band.is-pulse 的一致。 */
@@ -46,6 +50,8 @@ registerMessages({
   'pdfa.nextPage': { zh: '下一页', en: 'Next page' },
   'pdfa.loading': { zh: '加载中…', en: 'Loading…' },
   'pdfa.loadError': { zh: '无法加载此 PDF', en: 'Could not load this PDF' },
+  'pdfa.hostUnsupported': { zh: '当前环境不支持打开库外文件', en: 'This environment cannot open files outside the vault' },
+  'pdfa.fileTooLarge': { zh: '文件过大，无法预览', en: 'This file is too large to preview' },
   'pdfa.retry': { zh: '重试', en: 'Retry' },
   'pdfa.outlineEmpty': { zh: '无目录/书签', en: 'No outline or bookmarks' },
   'pdfa.untitled': { zh: '（无标题）', en: '(untitled)' },
@@ -98,9 +104,9 @@ const normRel = (p: string): string => p.replace(/\\/g, '/').replace(/^\/+/, '')
 /** 库外 PDF 的字节:主进程 fs 直读(base64 回传,与 wsfile 预览同一条通道)。 */
 async function readHostPdfBytes(p: string): Promise<Uint8Array> {
   const read = window.tangu?.readHostFile
-  if (!read) throw new Error('当前环境不支持打开库外文件')
+  if (!read) throw new Error(translate('pdfa.hostUnsupported'))
   const r = await read(p)
-  if (!r || (r as { tooLarge?: boolean }).tooLarge) throw new Error('文件过大,无法预览')
+  if (!r || (r as { tooLarge?: boolean }).tooLarge) throw new Error(translate('pdfa.fileTooLarge'))
   const bin = atob(r.content)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
@@ -113,9 +119,12 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
   // 「复制本页链接」也不给 —— 笔记链接按库内文件名解析,库外的落不了地。
   const { t } = useI18n()
   const hostPdf = isHostPath(pdfPath)
+  const vaultKind = usePageStore(vaultKindOf)
+  const cloudPreview = !hostPdf && vaultKind === 'online' && currentPlatform() !== 'desktop'
   const containerRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [openProgress, setOpenProgress] = useState<FileOpenProgress>(null)
   const [info, setInfo] = useState({ page: initialPage || 1, total: 0 })
   // 待跳页码:amadeus:pdf-goto 可能在文档还没就绪时到(点第二条引用时阅读器正在装载),
   // 当场跳是空操作 —— 记下来,等 pagesinit/pagesloaded 补跳。丢了就停在上一条引用的页(Codex 实证)。
@@ -144,6 +153,8 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
     const container = containerRef.current
     if (!container) return
     let dead = false
+    const request = new AbortController()
+    let pendingDocument: ReturnType<typeof pdfjsLib.getDocument> | null = null
     const saved = readFileView('pdf', memoryKey)
     let remembering = false
     let restoreFrame = 0
@@ -157,6 +168,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       writeFileView('pdf', memoryKey, { page: loc.pageNumber, scale: curScale, top: loc.top, left: loc.left })
     }
     setStatus('loading')
+    setOpenProgress(null)
 
     const eventBus = new EventBus()
     const linkService = new PDFLinkService({ eventBus })
@@ -506,11 +518,17 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       try {
         // 读字节走 IPC 再 getDocument({data}):不能用 {url:'amadeus-asset://…'} —— dev 渲染器是
         // http://localhost 源,XHR 到自定义 scheme 被 Chromium 跨源拦(内联 iframe 走导航才不受限)。
-        const bytes = hostPdf ? await readHostPdfBytes(pdfPath) : await amadeus.readVaultBytes(pdfPath)
+        const bytes = hostPdf ? await readHostPdfBytes(pdfPath) : await amadeus.readVaultBytes(pdfPath, cloudPreview ? {
+          signal: request.signal,
+          onProgress: (received, total) => { if (!dead) setOpenProgress(downloadPercent(received, total)) },
+        } : undefined)
         if (dead) return
+        if (cloudPreview) setOpenProgress('preparing')
         // slice:getDocument 会把 buffer 转移进 worker(detach),原件留给 diskBytes 去重。
-        const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise
-        if (dead) { void doc.destroy(); return }
+        pendingDocument = pdfjsLib.getDocument({ data: bytes.slice() })
+        const doc = await pendingDocument.promise
+        pendingDocument = null
+        if (dead) return
         state.doc = doc
         diskBytes = bytes
         attach(doc, { page: initialPage || saved?.page || 1 })
@@ -522,6 +540,8 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
 
     return () => {
       dead = true
+      request.abort()
+      void pendingDocument?.destroy().catch(() => {})
       cancelAnimationFrame(restoreFrame)
       for (const type of ['pointerdown', 'wheel', 'keydown', 'touchstart']) interactionRoot.removeEventListener(type, cancelRestore, { capture: true })
       if (reloadTimer) clearTimeout(reloadTimer)
@@ -535,7 +555,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       state.doc = null
       if (eng.current === state) eng.current = null
     }
-  }, [pdfPath, reloadNonce, embed, memoryKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pdfPath, reloadNonce, embed, memoryKey, cloudPreview]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 已开着的 tab 被要求跳页:openPdf 激活既有 tab 后广播 amadeus:pdf-goto(避免 remount 重下 PDF)。
   useEffect(() => {
@@ -653,7 +673,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
               <button className="pdfa-btn" onClick={() => go(1)} disabled={!info.total || info.page >= info.total} title={t('pdfa.nextPage')}>›</button>
             </div>
           )}
-          {status === 'loading' && <div className="pdfa-state">{t('pdfa.loading')}</div>}
+          {status === 'loading' && <div className="pdfa-state">{cloudPreview ? <CloudFileOpenProgress progress={openProgress} /> : t('pdfa.loading')}</div>}
           {status === 'error' && (
             <div className="pdfa-state pdfa-state-err">
               <span>{t('pdfa.loadError')}</span>

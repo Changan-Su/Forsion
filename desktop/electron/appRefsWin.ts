@@ -741,7 +741,7 @@ export function buildWinIndex(raw: WinInstalledRaw): Map<string, WinApp> {
     const packaged = winIdOfAumid(s.aumid)
     if (packaged) consider({ id: packaged, name: s.name.trim() || s.aumid, launch, listed: true, rank: 0 })
     else if (s.target) classic(s.name, s.target, s.args, launch, 0)
-    else if (/\.exe$/i.test(s.aumid)) classic(s.name, s.aumid, '', launch, 0) // 系统按路径生成的 AUMID:`{已知文件夹}\…\x.exe`
+    else if (/\.exe$/i.test(s.aumid)) classic(s.name, s.aumid, s.args, launch, 0) // 系统按路径生成的 AUMID:`{已知文件夹}\…\x.exe`
   }
   for (const l of raw.links) if (l.lnk && l.target) classic(l.name, l.target, l.args, { kind: 'lnk', value: l.lnk }, 1)
   const out = new Map<string, WinApp>()
@@ -797,6 +797,7 @@ export function resolveWinView(snap: WinSnapshot, nameOf: (id: string) => string
     if (pkgId && !running.has(pkgId)) running.set(pkgId, { name, exe: a.exe, aumid: a.aumid })
   }
   const windows: WinWindow[] = []
+  const windowOwners = new Set<string>()
   for (const w of snap.windows) {
     const appWindow = (w.ex & WS_EX_APPWINDOW) !== 0
     if (SHELL_CLASSES.has(w.cls)) continue
@@ -807,14 +808,20 @@ export function resolveWinView(snap: WinSnapshot, nameOf: (id: string) => string
     if (!owner) continue
     let id: string | null
     let fallback: string
-    if (w.cls === FRAME_CLASS || NEVER_IDS.has(winIdOfExe(owner.exe) ?? '')) {
+    const exeId = winIdOfExe(owner.exe)
+    if (w.cls === FRAME_CLASS || NEVER_IDS.has(exeId ?? '')) {
       const hosted = w.host >= 0 ? snap.apps[w.host] : undefined
       id = winIdOfAumid(w.aumid) ?? (hosted ? winIdOfAumid(hosted.aumid) : null)
       fallback = hosted?.desc || w.title
     } else {
       // 在 WindowsApps 下却读不到包身份(少见:进程拒绝访问)→ 退回 exe 名,总比这扇窗口引用不了强
-      id = winAppIdOf(owner.exe, owner.aumid) ?? winIdOfExe(owner.exe)
+      id = winAppIdOf(owner.exe, owner.aumid) ?? exeId
       fallback = owner.desc || stem(owner.exe)
+      // 同名的后台进程可能排在前面。重开便携应用时只用实际拥有窗口的进程路径。
+      if (id && id === exeId && !windowOwners.has(id)) {
+        windowOwners.add(id)
+        running.set(id, { name: fallback, exe: owner.exe })
+      }
     }
     if (!id || NEVER_IDS.has(id)) continue
     windows.push({ id, app: nameOf(id) || fallback || id, title: w.title, pid: w.pid, ...(w.hostPid ? { hostPid: w.hostPid } : {}), hwnd: w.hwnd, min: w.min, onScreen: w.cloaked === 0, topmost: (w.ex & WS_EX_TOPMOST) !== 0 })
@@ -926,6 +933,10 @@ export function createWinAppRefs(deps: WinAppRefDeps) {
   // seenExe:任何在跑的进程的 exe 路径,只给图标用(打包应用在开始菜单那侧只有 AUMID,没有 exe 路径)。
   const seenApps = new Map<string, WinRunning>()
   const seenExe = new Map<string, string>()
+  // 多次点击共用启动结果。成功后最多等八秒，看到窗口就允许关掉后立即重开。
+  const launching = new Map<string, { result: Promise<OpenResult>; observed: boolean }>()
+  const launchedAt = new Map<string, number>()
+  const RELAUNCH_GUARD_MS = 8_000
   const keep = <V>(map: Map<string, V>, id: string, v: V, max: number): void => {
     map.delete(id) // 重新插到最后:满了丢最早的
     map.set(id, v)
@@ -933,7 +944,13 @@ export function createWinAppRefs(deps: WinAppRefDeps) {
   }
   function noteRunning(view: WinView): void {
     for (const [id, r] of view.running) if (r.exe) keep(seenExe, id, r.exe, 2000)
-    for (const w of view.windows) keep(seenApps, w.id, view.running.get(w.id) ?? { name: w.app }, 500)
+    for (const w of view.windows) {
+      // 窗口可能先于 PowerShell 的启动回执出现。
+      const pending = launching.get(w.id)
+      if (pending) pending.observed = true
+      launchedAt.delete(w.id)
+      keep(seenApps, w.id, view.running.get(w.id) ?? { name: w.app }, 500)
+    }
   }
 
   // ── 快照(同时到的请求合成一次;刚列过的短时间内直接用)──
@@ -1056,25 +1073,28 @@ export function createWinAppRefs(deps: WinAppRefDeps) {
     return hit
   }
 
-  /** 刚启动过的应用 → 什么时候启动的。窗口还没出来的这几秒里再点(连点两下 / 等不及又点)不再启动第二个。
-   *  ponytail: 固定 8 秒;启动更慢的应用在这之后再点仍可能多开一个,真碰上了再改成「等到它的窗口出现」。 */
-  const launchedAt = new Map<string, number>()
-  const RELAUNCH_GUARD_MS = 8_000
+  async function launch(id: string): Promise<OpenResult> {
+    const target = await launchTarget(id)
+    const out = target && unframe(await ps(PS_SHELL, { op: 'launch', kind: target.kind, value: target.value }, LAUNCH_TIMEOUT_MS).catch(() => null)) as { ok?: unknown } | null
+    if (out?.ok !== true) return { ok: false, error: 'not_installed' }
+    snapAt = 0
+    if (!launching.get(id)?.observed) launchedAt.set(id, now())
+    return { ok: true, landed: 'app' }
+  }
 
   async function openApp(id: string): Promise<OpenResult> {
     const r = await focusPicked((view) => { const mine = view.windows.filter((w) => w.id === id); return mine.find((w) => !w.min) ?? mine[0] })
     if (r === 'focused') return { ok: true, landed: 'app' }
     if (r === 'denied') return { ok: false, error: 'focus_denied' } // 窗口在、但系统不让抢前台:不去多开一个实例
     if (r === 'unavailable') return { ok: false, error: 'unavailable' }
-    // 从这里到记下 launchedAt 之间没有 await:同时到的两次点击,后一个一定看得见前一个记的
+    const pending = launching.get(id)
+    if (pending) return pending.result
     const last = launchedAt.get(id)
     if (last !== undefined && now() - last < RELAUNCH_GUARD_MS) return { ok: true, landed: 'app' }
-    launchedAt.set(id, now())
-    const target = await launchTarget(id)
-    const out = target && unframe(await ps(PS_SHELL, { op: 'launch', kind: target.kind, value: target.value }, LAUNCH_TIMEOUT_MS).catch(() => null)) as { ok?: unknown } | null
-    if (out?.ok === true) { snapAt = 0; return { ok: true, landed: 'app' } } // 手上的快照里没有它的窗口,不再当「刚列过」用
     launchedAt.delete(id)
-    return { ok: false, error: 'not_installed' }
+    const result = launch(id).finally(() => launching.delete(id))
+    launching.set(id, { result, observed: false })
+    return result
   }
 
   /** 点击:窗口还在 → 提那扇窗口;不在 → 按应用处理(有窗口就切过去,没有才启动)。 */

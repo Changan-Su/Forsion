@@ -120,6 +120,19 @@ describe('collected skills (skills.sh) in store results', () => {
     expect(marketplaceCompatibility(item, '2.14.3', 'macos')).toBe('unknown');
   });
 
+  it('a listing for Android phones also fits iOS; what Android gets does not change', () => {
+    const fit = (platforms: string[], extra = {}) => ['android', 'ios'].map((p) => marketplaceCompatibility({ platforms, minAppVersion: '1.0.0', ...extra } as any, '2.14.3', p));
+    expect(fit([])).toEqual(['compatible', 'compatible']);
+    expect(fit(['android'])).toEqual(['compatible', 'compatible']);
+    expect(fit(['ios'])).toEqual(['platform', 'compatible']);
+    expect(fit(['android', 'ios'])).toEqual(['compatible', 'compatible']);
+    expect(fit(['desktop'])).toEqual(['platform', 'platform']);
+    expect(fit(['web'])).toEqual(['platform', 'platform']);
+    expect(fit(['android'], { tags: ['desktop-only'] })).toEqual(['platform', 'platform']);
+    expect(fit(['android'], { minAppVersion: '9.0.0' })).toEqual(['version', 'version']);
+    expect(marketplaceCompatibility({ platforms: ['android'] } as any, '2.14.3', 'macos')).toBe('platform');
+  });
+
   it('prefers matching Forsion skills and keeps directory candidates for a partial match', async () => {
     fixture.list.mockResolvedValue([collected('planner-a'), forsion('mine'), forsion('official', { origin: { kind: 'forsion', publisher: 'official' } }), collected('planner-b', { summary: 'Plan big projects; roadmap' })]);
     const search = (await marketplaceProvider.tools({} as any))[0];

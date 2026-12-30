@@ -23,10 +23,10 @@ export type UICardState = Pick<UIStateSnapshot, 'title' | 'inputs' | 'checklists
 
 const valueText = (v: UIValue): string => { try { return uiText(v) } catch { return JSON.stringify(v) } }
 
-export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale, records?: readonly UIRecordRow[]): UICardState {
+export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale, records?: readonly UIRecordRow[], table = false): UICardState {
   const values = inputValues(doc, state)
   const vars = stateVars(doc, state)
-  const env = documentEnv(doc, values, vars, locale, records)
+  const env = documentEnv(doc, values, vars, locale, records, table)
   const inputs: UICardState['inputs'] = []
   const rawInputs: [string, UIValue][] = []
   for (const i of doc.inputs) {
@@ -179,6 +179,11 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
         const first = inputs.filter(i => waiting.has(i.id))
         if (first.length) inputs = signature === last.signature ? first : [...first, ...inputs.filter(i => !waiting.has(i.id))]
       }
+      // The engine trims from the tail. One confirmed form (at most six short answers)
+      // fits in full at the front. Keep this order local to the outgoing snapshot so
+      // existing signatures and partial receipts still match after an upgrade.
+      const form = inputs.filter(i => i.id.startsWith('form:'))
+      if (form.length) inputs = [...form, ...inputs.filter(i => !i.id.startsWith('form:'))]
       // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.
       const carried = inMessage.get(key) === signature
       inMessage.delete(key)

@@ -17,7 +17,7 @@ function firstVisibleMessage(root: HTMLElement, bounds: DOMRect): { id: string; 
   const column = root.firstElementChild
   // Disk themes may reorder rows with CSS, breaking the monotone bottom edges.
   const theme = root.ownerDocument.documentElement.dataset.theme
-  const builtIn = theme === 'lovable' || theme === 'genesis-2' || theme === 'soft'
+  const builtIn = theme === 'genesis-2' || theme === 'soft'
   if (builtIn && column?.classList.contains('t2-stream-inner') && !column.nextElementSibling) {
     const rows = column.children
     let lo = 0, hi = rows.length
@@ -85,11 +85,17 @@ export function trackChatReading(
   const restoreAnchor = (): void => { root.style.overflowAnchor = previousAnchor }
   if (pending) root.style.overflowAnchor = 'none'
   const save = (): void => {
-    if (disposed || pending || !root.isConnected || root.clientHeight <= 0) return
-    rememberChatPosition(key, captureChatPosition(root, follows.current))
+    if (disposed || pending || !root.isConnected) return
+    // Followers return to the new bottom regardless of pixel coordinates.
+    // Refresh their cache entry without forcing layout during a session switch.
+    const previous = follows.current ? readChatPosition(key) : undefined
+    if (previous?.follow) rememberChatPosition(key, previous)
+    else if (root.clientHeight > 0) rememberChatPosition(key, captureChatPosition(root, follows.current))
   }
   const cancel = (): void => {
+    if (!pending) return
     pending = false; cancelAnimationFrame(raf); restoreAnchor()
+    observer?.disconnect()
   }
   const tick = (): void => {
     if (!pending || disposed || !root.isConnected || root.clientHeight <= 0) return
@@ -107,7 +113,7 @@ export function trackChatReading(
   const onIntent = (): void => { cancel() }
   // Dockview constructs background tabs while detached. A later attachment need
   // not change messages, so visibility must independently resume the saved anchor.
-  const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+  const observer = !pending || typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
     if (!pending) return
     cancelAnimationFrame(raf); tick()
   })
@@ -127,7 +133,6 @@ export function trackChatReading(
     save,
     dispose() {
       save(); disposed = true; cancel(); cancelAnimationFrame(captureRaf)
-      observer?.disconnect()
       root.removeEventListener('scroll', onScroll)
       for (const event of intents) root.removeEventListener(event, onIntent)
     },

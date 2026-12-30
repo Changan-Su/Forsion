@@ -15,6 +15,9 @@ import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { denyFixtureReads } from '../fsPermissions.testutil'
 
+// 每条都重新加载整个 ipc.ts,机器忙时光加载就可能超过缺省的 5 秒。
+vi.setConfig({ testTimeout: 30_000 })
+
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
@@ -59,7 +62,7 @@ const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersio
 
 async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
 }
 
@@ -309,7 +312,8 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   await installed('broken-json', { ...ADDON, id: 'broken-json' })
   await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
   await installed('no-read', { ...ADDON, id: 'no-read' })
-  const plugins = path.join(env.root, 'app-data', 'plugins')
+  // resolvePluginMain passes the physical path to readFile even when the temporary directory is a symlink.
+  const plugins = await fs.realpath(path.join(env.root, 'app-data', 'plugins'))
   const noRead = path.join(plugins, 'no-read', 'manifest.json')
   await fs.chmod(noRead, 0o000)
   // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
@@ -319,15 +323,19 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   const readSpy = vi.spyOn(fs, 'readFile')
   try {
     const p = await list()
-    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    const rawReads = readSpy.mock.calls.map((c) => String(c[0]))
     readSpy.mockRestore()
-    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    // 装载器读入口用 realpath 后的路径(resolvePluginMain),读清单用原路径;macOS 的临时目录 /var 是 /private/var 的软链,两种写法不同。
+    // 两边都 realpath 再比,否则下面的「没读过」恒真。入口文件在盘上,realpath 失败就让测试红。
+    const reads = await Promise.all(rawReads.map((file) => fs.realpath(file).catch(() => file)))
+    const entryOf = (dir: string) => fs.realpath(path.join(plugins, dir, 'main.js'))
+    expect(reads).toContain(await entryOf('flashcards')) // 正对照:探针看得见装载器读入口
     expect(p['broken-json']).toBeUndefined()
-    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(reads).not.toContain(await entryOf('broken-json'))
     expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
     if (unreadable) {
       expect(p['no-read']).toBeUndefined()
-      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(reads).not.toContain(await entryOf('no-read'))
       expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
     } else {
       expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列
@@ -368,7 +376,7 @@ it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展�
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
   stop = runtime.stopSync
   const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
   expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })
@@ -533,4 +541,66 @@ it('refuses installed and development add-ons missing a required minAppVersion b
   for (const id of ['sample-addon', 'sample-dev']) {
     expect(sources[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('minAppVersion') })
   }
+})
+
+describe('Forsion UI add-on source selection', () => {
+  const addon = (id: string) => ({ ...ADDON, id, minAppVersion: '2.15.19', extends: { id: 'forsion' } })
+  beforeEach(() => { env.addons = true; vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', undefined) })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('reads only local, compatible UI add-ons and skips conflicting app identities before registration', async () => {
+    const { writePluginInstallRecord } = await import('../pluginInstallRecord')
+    const home = path.join(env.root, 'app-data')
+    const store = 'market-aaaaaaaa-1111-2222-3333-444444444444'
+    const alias = 'market-bbbbbbbb-1111-2222-3333-444444444444'
+    env.engine = true
+    await project('preview', addon('preview'), { 'main.js': 'preview()' })
+    await project('bad-dev', { ...addon('bad-dev'), deep: {} }, { 'main.js': 'bad()' })
+    await project('reserved-dev', { ...BASE, id: 'forsion' }, { 'main.js': 'bad()' })
+    await installed('reserved', { ...BASE, id: 'forsion' })
+    await installed(alias, { ...BASE, id: 'forsion' })
+    await installed('badge', addon('badge'))
+    await installed('extra', addon('extra'), { 'main.js': 'bad()', 'skills/tip/SKILL.md': 'tip' })
+    await installed('outdated', { ...addon('outdated'), maxAppVersion: '9.9.9' })
+    await installed('corrupt', addon('corrupt'))
+    await write(path.join(home, '.plugin-installs'), { 'corrupt.json': '{' })
+    for (const [dir, source] of [[store, 'store'], ['legacy', 'store'], ['core', 'builtin'], ['local', 'manual']] as const) {
+      await installed(dir, addon(dir))
+      await writePluginInstallRecord(home, { dir, id: dir, source })
+    }
+
+    const spy = vi.spyOn(fs, 'readFile')
+    try {
+      const plugins = await list()
+      expect(plugins.forsion).toBeUndefined()
+      expect(plugins[alias]).toBeUndefined()
+      expect(plugins.badge).toMatchObject({ code: 'ctx.badge = 1', extends: [{ id: 'forsion' }] })
+      expect(plugins.local.code).toBe('ctx.local = 1')
+      expect(plugins.preview).toMatchObject({ dev: true, code: 'preview()' })
+      for (const id of [store, 'bad-dev', 'extra', 'outdated', 'corrupt', 'legacy', 'core']) {
+        expect(plugins[id]).toMatchObject({ blocked: 'invalid', code: '' })
+      }
+      const read = spy.mock.calls.map(([p]) => String(p)).filter(p => path.basename(p) === 'main.js').map(p => path.basename(path.dirname(p)))
+      expect(new Set(read)).toEqual(new Set(['badge', 'local', 'preview']))
+    } finally { spy.mockRestore() }
+  })
+
+  it('pauses only host add-ons for one launch and keeps both local copies enabled for the next one', async () => {
+    await installed('badge', addon('badge'))
+    await project('preview', addon('preview'), { 'main.js': 'preview()' })
+    await installed('flashcards', BASE)
+    await installed('anki', { ...ADDON, id: 'anki' })
+    vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', '1')
+    const paused = await list()
+    for (const id of ['badge', 'preview']) {
+      expect(paused[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('FORSION_DISABLE_BUILTIN_ADDONS') })
+    }
+    expect(paused.flashcards.code).toBe('ctx.flashcards = 1')
+    expect(paused.anki.code).toBe('ctx.anki = 1')
+    await stop?.()
+    vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', undefined)
+    const resumed = await list()
+    expect(resumed.badge.code).toBe('ctx.badge = 1')
+    expect(resumed.preview.code).toBe('preview()')
+  })
 })

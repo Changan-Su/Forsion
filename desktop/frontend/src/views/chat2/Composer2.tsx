@@ -1,7 +1,12 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
-import { chatModeRender, isPluginModeId } from '../chatModes'
+import { chatModeIcon, isPluginModeId } from '../chatModes'
+import { openSpecial } from '../SpecialViews'
+import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
+import { MakeRow, MakeTiles, useComposerMake } from './MakeRow'
+import { say as sayVideo } from './VideoCards'
+import type { ComposerMake } from '../../../../../tangu-agent/src/contracts/composerMake'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -12,10 +17,15 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+import { abortRun } from '../../services/agentRunService'
+import { bindVoiceStart } from '../../services/voiceStart'
+import { useChildChat } from '../../stores/childChatStore'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
-import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
-import { resolveRealtimeCall } from '../../services/realtimeModel'
+import { useResettableState } from './useResettableState'
+import { CALL_TEXT_MAX, sessionCallMode, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { effectiveTtsConfig } from '../../services/ttsService'
+import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
 
@@ -35,6 +45,7 @@ import { ensureAmadeusReady } from '../../amadeusPlugins'
 import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
+import { sessionRow } from './sessionTree'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { thinkingChoices, thinkingFromTyped, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
@@ -68,7 +79,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
+import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -118,10 +129,15 @@ registerMessages({
   'input.quick.more': { zh: '更多快捷动作', en: 'More quick actions' },
   'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
   'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
+  'input.mode.locked': { zh: '这里只用「{name}」模式', en: 'Only {name} mode is used here' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
   'input.presetLocked': { zh: '模式在创建会话时确定；换模式请新建会话', en: 'Mode is fixed when the session is created; start a new session to change it' },
+  'input.backgroundAgentsUnavailable': {
+    zh: '查看后台 Agent 需要连接本地引擎，并至少开启记忆补记、会话摘要、自动起标题或 Muse 中的一项。',
+    en: 'To view background agents, connect to a local engine with memory fill-in, session summaries, automatic titles or Muse enabled.',
+  },
   // 团队成员子聊天:审批档读写的都是团队会话,选了对全队生效。
   'input.approvalSection.team': { zh: '团队审批档 · 改动对全队生效', en: 'Approval mode for the whole team' },
   // 团队模式下没有计划模式(成员不吃它,10-05 用户定):那一项置灰,原因直接写在项上 —— 触屏没有悬停说明。
@@ -382,6 +398,10 @@ export const Composer2: React.FC<{
   /** 只给桌面首页等高意图入口开;触屏不应自动弹软键盘。 */
   autoFocus?: boolean
   disabled: boolean
+  /** disabled 期间仍可打字(本机引擎启动中):只放开编辑区,草稿照存;发送、附件和各个菜单仍按 disabled 锁着。 */
+  editableWhileDisabled?: boolean
+  /** 不能发、只能打字期间,用户往编辑区输入了内容(每次输入都会叫)。 */
+  onTypeWhileDisabled?: () => void
   disabledPlaceholder?: string
   running: boolean
   execConfig: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>
@@ -437,6 +457,8 @@ export const Composer2: React.FC<{
   groupTempAgents?: NormalAgentDef[]
   onAddAgent?: () => void
   onNormalWork?: () => void
+  /** 对话挂在插件的视图里、模式由插件定死(mountChat 的 mode):不给换模式的入口;`renew` = 在原地另开一条同模式的。 */
+  modeLock?: { renew(): void }
   onGroupChange?: (patch: Pick<AgentConfig, 'groupChat' | 'groupAgents' | 'groupTempAgents'>) => void
   skills?: SkillInfo[] | null
   /** 敲出 `/` 时调一下:调用方借机重拉技能清单(项目技能是磁盘上的,刚新建的要能出现)。 */
@@ -454,7 +476,7 @@ export const Composer2: React.FC<{
   onOpenSettings?: () => void
   onExecConfigChange: (patch: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>) => void
   /** opts.newTopic:运行中按「另起话题」发(⌘/Ctrl+Enter 或发送键右键 / 长按菜单),宿主把它带进 steer 请求;没在跑时不会带。 */
-  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean }) => Promise<boolean>
+  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean; make?: ComposerMake }) => Promise<boolean>
   /** 私聊会话(Agent 轨道):@ 候选池换成本机项目(派遣,方案 §5.4);给了非空数组即视为私聊。 */
   mentionProjects?: Array<{ name: string; path: string }>
   onStop: () => void
@@ -515,7 +537,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, onTypeWhileDisabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -523,7 +545,7 @@ export const Composer2: React.FC<{
   maxIterations, onMaxIterationsChange,
   verifyCommand, onVerifyCommandChange,
   preset, onPresetChange, planMode, onPlanModeChange, noChildSessions, onNoChildSessionsChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills, onSkillsWanted, skillScope,
-  groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork,
+  groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork, modeLock,
   agents, onAgentSwitch, currentAgentSlug, recipientChip, mentionProjects, onNewSession, onBranch, onOpenSettings,
   onExecConfigChange, onSend, onStop,
   quotes = NO_QUOTES, quoteNotes, onRemoveQuote, onClearQuote, onBtw, onQuoteNote,
@@ -532,17 +554,23 @@ export const Composer2: React.FC<{
   pendingSteer, onCancelSteer, onWithdrawSteer, onSteerNow, steerInline = false, withdrawSteerRequest, onWithdrawSteerRequestDone,
 }) => {
   const { t, locale } = useI18n()
-  const storeActiveSessionId = useApp((s) => s.activeId)
   const pluginModes = useApp((s) => s.pluginModes)
-  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
+  const activeSessionId = useApp((s) => sessionId === undefined ? s.activeId : sessionId)
+  // 模式认这个输入框自己的会话,不认主区那条:挂在插件视图里的对话(mountChat)和主区那条可以是两条
+  const activeSessionMode = useApp((s) => sessionRow(s.sessions, activeSessionId)?.mode)
   // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
-  const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
-  const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
+  const modeNoMenu = !!modeLock && pluginModes.find((m) => m.id === activeSessionMode)?.approvalCeiling !== 'auto-edit'
+  const activeModeCfg = useApp((s) => (activeSessionId ? s.configBySession[activeSessionId] : undefined) as Record<string, unknown> | undefined)
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
   const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
   const draftSending = useDraftSending(draftKey)
+  const runControl = useApp(s => sessionId ? s.runControlBySession[sessionId] : undefined)
+  const stopping = useApp(s => !!(sessionId && s.stoppingBySession[sessionId]))
+  const busy = useApp(s => !!sessionId && !!sessionRow(s.sessions, sessionId)?.busy)
+  const canStop = running || stopping || (runControl?.detached ?? busy) ||
+    (!runControl?.starting?.stoppedId && (!!runControl?.starting || !!(sessionId && draftSending)))
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -560,8 +588,9 @@ export const Composer2: React.FC<{
   const [touchUi] = useState(() => !!window.tangu?.mobile || !!window.matchMedia?.('(hover: none)').matches)
   const waitTips = (touchUi ? TOUCH_TIP_KEYS : WAIT_TIP_KEYS).filter((k) => !engineId || k !== STEER_TIP)
   const [tipFade, setTipFade] = useState(false)
-  const [compactCard, setCompactCard] = useState(false)
-  // 卡宽 ≤ 260(编码侧栏这类窄栏):占位换短句、上下文圆环收进「+」菜单;药丸去 ▾ 在 composer2.css 的 @container (max-width: 260px)。
+  const cardRef = useRef<HTMLDivElement>(null)
+  const layout = useComposerLayout(cardRef, true)
+  const compactCard = layout.shortTips
   // 窄输入框里小贴士折成两行会被一行高裁掉后半句 → 这个 run 里一旦折行就撑到两行并保持到 run 结束(不随每条贴士跳高度)。
   const [tipTall, setTipTall] = useState(false)
   useEffect(() => {
@@ -617,14 +646,14 @@ export const Composer2: React.FC<{
   const [hint, setHint] = useState<string | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
   /** /model 子菜单(模型清单)。存锚点是因为它的「词」里有空格,slashTokenAt 那条正则跟不到。 */
-  const [slashSubMenu, setSlashSubMenu] = useState<{ start: number } | null>(null)
+  const [slashSubMenu, setSlashSubMenu, clearSlashSubMenu] = useResettableState<{ start: number } | null>(null)
   const [slashDismissed, setSlashDismissed] = useState(false)
   /** 当前命令词在草稿里的区间。slashItems 是带缓存的 memo,里面的 run() 捕获的是旧渲染的闭包,
    *  替换范围只能从 ref 读实时值(直接闭包会用上一次的 start,插到错位置)。 */
   const slashSpan = useRef<{ start: number; end: number } | null>(null)
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null)
   const [groupSetupOpen, setGroupSetupOpen] = useState(false)
-  const [cursorPos, setCursorPos] = useState(0)
+  const [cursorPos, setCursorPos, clearCursor] = useResettableState(0)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionedSlug, setMentionedSlug] = useDraftField(draftKey, 'mentionedSlug')
@@ -637,16 +666,16 @@ export const Composer2: React.FC<{
   const [appList, setAppList] = useState<AppRefList | null>(null)
   const refFilesFor = useRef('')
   const [dragOver, setDragOver] = useState(false)
-  const [histPos, setHistPos] = useState(0) // 历史召回位置:0=当前草稿;1..N=第 N 条最近发送
+  const [histPos, setHistPos, clearRecall] = useResettableState(0) // 历史召回位置:0=当前草稿;1..N=第 N 条最近发送
   const histStash = useRef('') // 进入召回时暂存的草稿(↓ 回到 0 时原样取回)
   const histPosRef = useRef(histPos)
   histPosRef.current = histPos
   // 换了会话 = 换了一份草稿:召回位置和光标是上一份的,归零(光标不归零,新草稿在旧位置上恰好是个 / @ [[ 词就会凭空弹菜单)。
   // 召回到一半就离开(换会话 / 输入框卸载):框里是一条历史消息,进入召回前的那份草稿只在 histStash 里 —— 放回原会话,否则就丢了。
   useLayoutEffect(() => {
-    setHistPos(0); setCursorPos(0); setSlashSubMenu(null)
+    clearRecall(); clearCursor(); clearSlashSubMenu()
     return () => { if (histPosRef.current > 0) setDraftField(draftKey, 'text', histStash.current) }
-  }, [draftKey])
+  }, [draftKey, clearRecall, clearCursor, clearSlashSubMenu])
   // The draft changed from outside while a sent message was recalled (a card's compose action): that is a real edit too, the
   // same as typing — leave recall so ↓ does not swap the edited text back for the stash.
   const recalledRef = useRef<string | null>(null)
@@ -659,7 +688,10 @@ export const Composer2: React.FC<{
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
   // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
-  const modeComposer = useModeRender(activeSessionId).composer
+  const { composer: modeComposer, modeId: renderedModeId } = useModeRender(activeSessionId)
+  const mk = useComposerMake(sessionId ?? null, modeComposer?.make, renderedModeId, attachments)
+  const [carding, setCarding] = useState(false)
+  const cardingRef = useRef(false)
   const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
   const modeQuick = modeComposer?.quick ?? []
   const [quickMore, setQuickMore] = useState(false)
@@ -678,19 +710,9 @@ export const Composer2: React.FC<{
     setQuickMore(false)
     requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) } })
   }
-  const cardRef = useRef<HTMLDivElement>(null)
-  const layout = useComposerLayout(cardRef)
   const addAnchorRef = useRef<HTMLSpanElement>(null)
   const modeAnchorRef = useRef<HTMLSpanElement>(null)
   const ctxAnchorRef = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    const card = cardRef.current
-    if (!card) return
-    const observer = new ResizeObserver(([entry]) => { setCompactCard(entry.contentRect.width <= 360) })
-    observer.observe(card)
-    return () => observer.disconnect()
-  }, [])
-
 
   /** 命令描述直接取 catalog 的 zh/en —— 不再另建一套 input.slash.* key(那正是两端文案漂移的来源)。 */
   const describe = useMemo(() => {
@@ -794,6 +816,11 @@ export const Composer2: React.FC<{
     })
   }, draftKey)
   const voiceActive = voice.recording || voice.busy
+  useEffect(() => {
+    if (!disabled && !voiceActive && window.tangu?.mainPanelReady && document.documentElement.dataset.window === 'main') {
+      taRef.current?.dispatchEvent(new Event('forsion:composer-ready', { bubbles: true }))
+    }
+  }, [disabled, voiceActive])
   // 麦克风 → 录音条:从麦克风那颗圆钮拉开,录完倒放缩回(11-16 Chat Box 水滴方案 3.3)
   const voiceFlow = useVoiceBarFlow(voiceActive, cardRef)
   const pendingVoice = voice.preview?.pending || ''
@@ -814,9 +841,10 @@ export const Composer2: React.FC<{
   const [callStarting, setCallStarting] = useState(false)
   const [callError, setCallError] = useState('')
   const phoneCall = !!window.tangu?.mobile // 手机:通话走云网关,通话卡是页面顶上的一条(mini/VoiceCallView 的 VoiceCallBar)
-  // 这个会话正在 Mini 里通话 → 纯文字送进电话(见 sendMessage)
-  const callSessionId = useSyncExternalStore(subscribeCallPresence, getCallPresence)
-  const inCall = !!activeSessionId && callSessionId === activeSessionId
+  const callPresenceMode = useSyncExternalStore(subscribeCallPresence, () => sessionCallMode(activeSessionId))
+  const hasCall = callPresenceMode !== null
+  const inCall = callPresenceMode === 'realtime'
+  const chatCallId = liveOwnerResolved && !phoneCall && callPresenceMode === 'chat' ? activeSessionId : null
   // 输入建议(promptSuggest.ts,默认开):一轮结束后猜的下一句,空输入框里显示,Tab 填入。
   // 只认明确给了 sessionId 的输入框(聊天视图)。和占位文字一样常驻:只有新一轮起跑才作废(appStore subscribeRun),
   // 打字 / Tab 采用都只是因为输入框不空而藏起来,删空了还在。
@@ -847,6 +875,25 @@ export const Composer2: React.FC<{
         [e.sessionId]: { ...st.configBySession[e.sessionId], thinkingLevel: e.level as AgentConfig['thinkingLevel'], ...(e.level !== 'max' ? { ultra: undefined } : {}) } } } : {})
     })
   }, [liveOwnerResolved])
+  // Mini has a separate store. Only publish updates for the connected chat call.
+  const callSessionModel = useApp((s) => sessionRow(s.sessions, chatCallId)?.model_id)
+  const callChildModel = useChildChat(s => chatCallId ? s.sessions[chatCallId]?.model_id : undefined)
+  const callDefaults = useApp(s => chatCallId ? s.cfg : undefined)
+  const callCatalog = useApp(s => chatCallId ? s.modelsResp : undefined)
+  const callVideo = useApp(s => chatCallId ? s.desktopConfig?.videoModelId : undefined)
+  const callAgent = useApp(s => chatCallId ? s.defaultAgentSlug : undefined)
+  const callSessionCfg = useApp((s) => chatCallId ? s.configBySession[chatCallId] : undefined)
+  const activeRunId = useApp((s) => chatCallId ? s.runningBySession[chatCallId] : undefined)
+  useEffect(() => {
+    if (!chatCallId) return
+    const st = useApp.getState()
+    const { modelId, agentConfig } = st.voiceRunParams(chatCallId, true)
+    const modelName = st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop()
+    postCallEvent({ kind: 'run', sessionId: chatCallId, run: { model_id: modelId, agent_config: agentConfig }, modelName })
+  }, [chatCallId, callSessionModel, callChildModel, callSessionCfg, callDefaults, callCatalog, callVideo, callAgent])
+  useEffect(() => {
+    if (chatCallId && activeRunId) postCallEvent({ kind: 'run-started', sessionId: chatCallId, runId: activeRunId })
+  }, [chatCallId, activeRunId])
   const startVoiceCall = async () => {
     if (callStarting) return
     track('chat.voiceCall') // 打过一通 = 通话键首次提示「会了」(宿主 amadeus/plugins/hostTips.ts)
@@ -864,9 +911,29 @@ export const Composer2: React.FC<{
       const target = targetForSession(sid)
       // 通话只走本端的引擎(桌面 = 本机引擎,只收回环;手机 = 云网关);绑在别的电脑上的会话没有 WebSocket 转发,别带着令牌白连一趟
       if (target.key !== 'home') { setCallError(t(phoneCall ? 'livecall.cloudOnly' : 'livecall.localOnly')); return }
-      const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid)
-      const view = { type: 'voice-call', params: { sessionId: sid, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
-        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig } } }
+      const cfg = phoneCall ? null : await window.tangu?.getConfig?.().catch(() => null)
+      if (!phoneCall && (!cfg || cfg.voiceCallMode === null)) { setCallError(t('livecall.configFailed')); return }
+      const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid, cfg?.voiceCallMode === 'chat')
+      const localAsrReady = cfg?.asrBackend === 'local' ? !!(await window.tangu?.asrLocalStatus?.().catch(() => null))?.ready : false
+      const st = useApp.getState()
+      const ttsCfg = cfg ? effectiveTtsConfig(cfg, st.modelsResp, forsionSignedIn) : null
+      const chat: ChatCallParams | undefined = cfg ? {
+        tts: ttsCfg?.ttsModelId?.trim() ? { model: ttsCfg.ttsModelId.trim(), ...(ttsCfg.ttsVoice ? { voice: ttsCfg.ttsVoice } : {}), ...(ttsCfg.ttsSpeed && ttsCfg.ttsSpeed !== 1 ? { speed: ttsCfg.ttsSpeed } : {}) } : null,
+        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, localReady: localAsrReady, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
+        modelName: st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop() || '',
+      } : undefined
+      const sessionId = sid
+      const voiceOwner = chat?.asr && chat.tts && window.tangu?.openMini && typeof BroadcastChannel !== 'undefined'
+        ? bindVoiceStart(sessionId, async (text, requestId) => {
+          if (targetForSession(sessionId).key !== 'home') throw new Error('Voice target changed')
+          let receipt = ''
+          await useApp.getState().send(text, [], undefined, undefined, undefined, sessionId, false, false,
+            { requestId, voiceStarted: id => { receipt = id } })
+          return receipt
+        }, runId => { void abortRun(target, runId, true).catch(() => {}) }) : undefined
+      const view = { type: 'voice-call', params: { sessionId: sid, voiceOwner, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
+        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig },
+        ...(chat ? { chat, mode: cfg?.voiceCallMode === 'chat' ? 'chat' : 'realtime' } : {}) } }
       // 同一会话再按一次 = 把(可能被 ⌘⇧M 藏起来的)通话卡叫回来:Mini 只更新同一 leaf 的参数,不重挂、不重拨(e2e R14)。
       // 手机没有 Mini 窗:同一组参数交给页面顶上的通话条(正在打时再按同样不重拨;上一通已经收线则拨新的,见 openCallLayer)。
       if (window.tangu?.openMini) window.tangu.openMini({ view, mainView: { type: 'chat', params: { sessionId: sid } }, title: t('livecall.title') })
@@ -959,7 +1026,7 @@ export const Composer2: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[data-keep-menus]')) return
       const surface = openMenu === 'mode' ? modeFix.ref.current : openMenu === 'ctx' ? ctxPopFix.ref.current : null
-      if (!cardRef.current?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
+      if (!cardRef.current?.closest('.t2c-inner')?.contains(document.activeElement) && !surface?.contains(document.activeElement)) return
       const trigger = openMenu === 'ctx' && layout.tight ? addAnchorRef.current?.querySelector('button') : cardRef.current?.querySelector<HTMLElement>('.t2c-row button[aria-expanded="true"]')
       capsule.dismiss(); trigger?.focus({ preventScroll: true })
     }
@@ -1099,13 +1166,24 @@ export const Composer2: React.FC<{
     return () => window.removeEventListener('forsion:feedback-channel', sync)
   }, [])
 
+  // 光标离开命令后，草稿里的命令仍要高亮并支持整枚删除。
+  const hasSlash = draft.includes('/')
   const slashItems = useMemo<SlashItem[]>(() => {
+    if (!hasSlash) return []
     const close = () => { replaceSlash(''); setSlashSubMenu(null) }
     const app = useApp.getState
+    const openBackgroundAgents = () => {
+      const { specialEnabled } = app()
+      if (window.tangu?.backendStatus && (specialEnabled.historian || specialEnabled.muse)) {
+        setHint(null)
+        openSpecial('agents')
+      } else setHint(t('input.backgroundAgentsUnavailable'))
+      close()
+    }
     /** 命令名 → 本端实现。**没有条目 = 本端不露出该命令**(catalog 里声明了也不显示)。
      *  加命令:先进 tangu-agent 的 core/commandCatalog(TUI 一起吃到),再在这里补 handler。 */
     const handlers: Record<string, (() => void) | undefined> = {
-      '/stop': running ? () => { onStop(); close() } : undefined,
+      '/stop': canStop ? () => { onStop(); close() } : undefined,
       '/new': onNewSession ? () => { onNewSession(); close() } : undefined,
       '/branch': onBranch ? () => { onBranch(); close() } : undefined,
       '/compact': onCompact ? () => { onCompact(); close() } : undefined,
@@ -1130,7 +1208,8 @@ export const Composer2: React.FC<{
       // 仅 host 会话(工作笔记写在本机 agent 目录,manage_harness 也是 host-only)。引擎的 refine 检测只在
       // run 开头跑,所以运行中发出的 /refine 不走 steer,由 store.send 排到本轮结束后(见 queueAfterRun)。
       '/refine': isHost ? () => { replaceSlash('/refine '); setSlashIndex(0) } : undefined,
-      '/approval': () => { setOpenMenu('mode'); close() },
+      // 模式定死、又没有审批可调的对话没有这个菜单可开
+      '/approval': modeNoMenu ? undefined : () => { setOpenMenu('mode'); close() },
       // 下面这些在桌面端等价于「打开对应面板」——TUI 里是打印一段文本,GUI 里就该跳过去。
       '/help': () => { app().openSettings('about'); close() },
       '/feedback': feedbackChannel && window.tangu?.submitFeedback ? () => { if (app().openFeedback()) close() } : undefined,
@@ -1146,9 +1225,8 @@ export const Composer2: React.FC<{
       '/memory': () => { app().openSettings('forsion/f-sync'); close() },
       '/config': () => { app().openSettings('general'); close() },
       '/login': window.tangu?.forsionLogin ? () => { app().openSettings('forsion'); close() } : undefined, // Forsion 账号面随 Extend 出现
-      // Historian / Muse 的桌面入口在「特殊 Agent」名册页(没有各自独立的视图)。
-      '/historian': () => { app().setActiveSpecial('agents'); close() },
-      '/muse': () => { app().setActiveSpecial('agents'); close() },
+      '/historian': openBackgroundAgents,
+      '/muse': openBackgroundAgents,
       '/groupchat': onGroupChange && !isChat ? () => { setGroupSetupOpen(true); close() } : undefined,
       '/sessions': () => { app().setActiveId(null); close() },
       '/cost': () => {
@@ -1185,7 +1263,7 @@ export const Composer2: React.FC<{
     }
 
     const items: SlashItem[] = []
-    if (running) {
+    if (canStop) {
       const stop = handlers['/stop']
       if (stop) items.push({ cmd: '/stop', desc: describe('/stop'), run: stop })
     }
@@ -1247,7 +1325,7 @@ export const Composer2: React.FC<{
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
+  }, [hasSlash, modeNoMenu, effortChoices, feedbackChannel, canStop, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
 
   const slash = useMemo(() => {
     if (disabled || slashDismissed) return null
@@ -1293,18 +1371,18 @@ export const Composer2: React.FC<{
   // 换了个命令词(或改了过滤词)→ 高亮回第一条,与 @ 提及同规矩;光标挪到别处的 `/` 上也不会带着旧下标。
   useEffect(() => { setSlashIndex(0) }, [slash?.start, slash?.token])
 
-  const inGroup = !!groupChat && (groupAgents?.length || 0) >= 2
+  const groupActive = !!groupChat && (groupAgents?.length || 0) >= 2
   const [mentionedProjects, setMentionedProjects] = useDraftField(draftKey, 'mentionedProjects')
   const projectMode = !!mentionProjects?.length
   const { hidden } = useAgentVisibility(agents, activeSessionId)
   const mentionPool = useMemo<NormalAgentDef[]>(() => {
     // 私聊:候选 = 项目(借 NormalAgentDef 的 slug/name/description 三个字段承载,slug = 路径;不进 delegate 池)。
     if (projectMode) return (mentionProjects || []).map((p) => ({ slug: p.path, name: p.name, description: p.path } as NormalAgentDef))
-    if (!inGroup) return (agents || []).filter((a) => !a.disabled && !hidden.has(a.slug)) // 停用的不进 @ 候选
+    if (!groupActive) return (agents || []).filter((a) => !a.disabled && !hidden.has(a.slug)) // 停用的不进 @ 候选
     const saved = (agents || []).filter((a) => groupAgents!.includes(a.slug))
     const seen = new Set(saved.map((a) => a.slug))
     return [...saved, ...(groupTempAgents || []).filter((a) => !seen.has(a.slug))]
-  }, [hidden, inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
+  }, [hidden, groupActive, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
   const mention = useMemo(() => {
     if (disabled || slashOpen || mentionDismissed) return null
     const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursorPos))
@@ -1326,7 +1404,7 @@ export const Composer2: React.FC<{
     const next = before + insert + draft.slice(end)
     setDraft(next)
     if (projectMode) setMentionedProjects((prev) => (prev.some((p) => p.path === a.slug) ? prev : [...prev, { name: agentName(a), path: a.slug }]))
-    else if (inGroup) setMentionedSlug(a.slug)
+    else if (groupActive) setMentionedSlug(a.slug)
     else setMentionAgents((prev) => (prev.includes(a.slug) ? prev : [...prev, a.slug]))
     const caret = before.length + insert.length
     requestAnimationFrame(() => {
@@ -1395,10 +1473,10 @@ export const Composer2: React.FC<{
     }
     void run().then((list) => { if (refFilesFor.current === root) setRefFiles(list) }).catch(() => {})
   }, [fileRefCtx, execConfig.cwd, localFs])
-  const vaultPages = usePageStore((s) => s.pages)
+  const vaultPages = usePageStore((s) => refPickerOn && localFs ? s.pages : null)
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const pageIcons = usePageStore((s) => s.icons)
-  const chatSessions = useApp((s) => s.sessions)
+  const pageIcons = usePageStore((s) => refPickerOn && localFs ? s.icons : null)
+  const chatSessions = useApp((s) => refPickerOn ? s.sessions : null)
   // 预填:造物 / 图像工作室 / 插件聊天往 tanguSeam 登记的来源(核心插件化 2e-8;原来这里反读那三个 store)。
   // 哪张卡该接、接几条由来源自己判(所在面板、是否可见、工程对不对)。来源一变先让本卡重渲染一拍,认领放在提交之后的
   // effect 里 —— 和原来按 store 订阅的 effect 同一时机(刚开出来的面板这时已在 DOM 里、量得到可见性)。
@@ -1416,14 +1494,14 @@ export const Composer2: React.FC<{
     requestAnimationFrame(() => taRef.current?.focus())
   }, [prefillTick, activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const refCands = useMemo<RefCand[]>(() => {
-    if (!fileRefCtx) return []
+    if (!fileRefCtx || !chatSessions) return []
     // 窗口、应用在前(只在有这项能力的宿主上有);笔记、工作区文件次之,历史会话最后(与拖拽引用同契约,
     // agent 经 read_session 读)。笔记/文件仅 host(云端读不到本机路径);会话候选全模式可用。
     // 当前会话不列(引用自己无意义)。
     return [
       ...(appList?.windows ?? []).map((w): RefCand => ({ p: w.title, app: { kind: 'window', id: w.id, name: w.title }, desc: t('input.ref.windowOf', { app: w.app }) })),
       ...(appList?.apps ?? []).map((a): RefCand => ({ p: a.name, app: { kind: 'app', id: a.id, name: a.name }, desc: t(a.running ? 'input.ref.appRunning' : 'input.ref.appIdle') })),
-      ...(localFs ? vaultPages.map((p) => ({ p, note: true as const })) : []),
+      ...(vaultPages ? vaultPages.map((p) => ({ p, note: true as const })) : []),
       ...(localFs ? (refFiles ?? []).map((p) => ({ p })) : []),
       ...chatSessions
         .filter((s) => s.id !== activeSessionId)
@@ -1454,34 +1532,24 @@ export const Composer2: React.FC<{
     insertInline({ token, name: c.session ? c.session.title : chipBaseName(c.p), kind: c.session ? 'session' : c.note ? 'note' : 'file', inline: true }, fileRefCtx.start, cursorPos)
   }
 
-  /** 主区当前打开的那篇**笔记**。pageStore 门面在编辑器子树**之外**解析到「活动编辑器面板」那份,
-   *  正是「当前这篇」的语义,主区换 tab / 就地换笔记都会自动跟上(见 pageStore 的作用域一节)。 */
-  const mainNote = usePageStore((s) => s.activePage ?? s.activeNotePath) // v4 笔记不设 activePage
-  /** 主区聚焦的那个 tab 承载的文件(笔记以外的:工作区文件预览 wsfile 等)。
-   *  ⚠️ `mainTabs[].active` 比的是**全局** activePanel —— 焦点在侧栏(本功能的常态)时主区一个
-   *  active 都没有,只看它必然恒空。故:主区有焦点就按焦点那个判,没焦点就在主区里挑一个带文件的
-   *  (编辑器优先 —— 它的实时路径由 activePage 提供,比 tab 参数准)。 */
-  const mainRefKey = useWorkspace((w) => {
-    return mainReferenceKey(w.mainTabs)
-  }) // 选择器返回**字符串**:zustand v5 没有 equalityFn,返回新对象会每次都判「变了」→ 无限重渲
+  // 只有本机 host 模式的会话能读取主区文件的本机路径。
+  // 焦点在侧栏时主区可能没有活动标签，mainReferenceKey 会优先选前台可引用的文件。
+  const followMain = localFs && autoRefFromMain && !appRef
+  const mainRefKey = useWorkspace((w) => followMain ? mainReferenceKey(w.mainTabs) : null)
   const autoChip = useMemo<RefChip | null>(() => {
     if (appRef) {
       const chip = appChip(appRef)
       return autoRefOff === chip.token || refChips.some((c) => c.token === chip.token) ? null : chip
     }
-    // 仅 host 会话:引用是一条**本机绝对路径**,云端/沙箱会话的 agent 读不到 —— 挂上去就是
-    // 「显示了路径但模型读不到」,与 [[ 候选、粘贴本机文件那两处的门控同一条理由。
-    if (!localFs || !autoRefFromMain || !mainRefKey) return null
-    const notePath = mainRefKey === 'note'
-      ? mainNote
-      : mainRefKey.startsWith('note:') ? mainRefKey.slice('note:'.length) : ''
+    if (!mainRefKey) return null
+    const notePath = mainRefKey.startsWith('note:') ? mainRefKey.slice('note:'.length) : ''
     const chip = notePath
       ? (vaultRoot ? refChipOf({ kind: 'note', path: notePath }, vaultRoot) : null)
       : fileChip(mainRefKey.slice('file:'.length))
     if (!chip || autoRefOff === chip.token) return null
     if (refChips.some((c) => c.token === chip.token)) return null // 用户已显式引过同一个 → 不重复挂
     return chip
-  }, [appRef, localFs, autoRefFromMain, mainRefKey, mainNote, vaultRoot, autoRefOff, refChips])
+  }, [appRef, mainRefKey, vaultRoot, autoRefOff, refChips])
   // Human Desk 的那枚排最前;与主区自动那枚 / 显式加的是同一个(token 相同)就只留一枚
   // 同主区自动那枚:只在本机 host 会话挂(别的电脑 / 云端的会话读不到本机路径)
   const liveChip = useMemo<RefChip | null>(() => (liveRef && localFs ? liveRef : null), [liveRef, localFs])
@@ -1624,6 +1692,17 @@ export const Composer2: React.FC<{
       setDraft('')
       return
     }
+    const newTopic = running && opts?.newTopic ? { newTopic: true } : undefined
+    const sendOpts = mk ? { ...newTopic, make: mk.make } : newTopic
+    const sendTyped: typeof onSend = (...args) => {
+      if (!chatCallId) return onSend(...args)
+      postCallEvent({ kind: 'typed', sessionId: chatCallId })
+      const failed = () => postCallEvent({ kind: 'typed', sessionId: chatCallId, failed: true })
+      return onSend(...args).then(accepted => {
+        if (!accepted) failed()
+        return accepted
+      }, error => { failed(); throw error })
+    }
     // 用户自定义命令:服务端展开($ARGUMENTS/$1..$9)后当普通消息发出去。
     const customMatch = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(cmd)
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
@@ -1632,14 +1711,29 @@ export const Composer2: React.FC<{
       if (activityReply && (disabled || uploadGate)) return
       if (!activityReply) setDraft('')
       return expandCustomCommand(homeTarget(), name, args)
-        .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
+        .then((expanded) => sendTyped(expanded, [], [], undefined, undefined, sendOpts))
         .then(accepted => {
           if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
           return accepted
         })
         .catch((e: any) => { setHint(String(e?.message || e)); return false })
     }
-    if (disabled || uploadGate) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
+    if (disabled || uploadGate || cardingRef.current) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
+    // 描述照原文:不发消息,直接出一张没拍的视频单。没建成时字和图都还在输入框里。
+    if (mk?.verbatim && override === undefined) {
+      if (refChips.length || quotes.length || elements.length || wsFiles.length || pinnedSkills.length) { setHint(t('make.verbatimExtras')); return }
+      const key = draftKey, shown = attachments.filter((a) => !isLeaving(a))
+      cardingRef.current = true
+      setCarding(true); setHint(null)
+      return mk.createCard(composePastes(text, pastes), shown.slice(0, mk.room)).then(() => {
+        release(shown)
+        const later = (useComposerDrafts.getState()[key]?.attachments ?? []).filter((a) => !shown.includes(a) && !isLeaving(a))
+        clearDraft(key, false, draft)
+        if (later.length) setDraftField(key, 'attachments', later)
+        requestAnimationFrame(autoGrow)
+        return true
+      }, (e) => { setHint(sayVideo(e)); return false }).finally(() => { cardingRef.current = false; setCarding(false) })
+    }
     // 通话中:纯文字送进电话(实时模型听到、用语音回);带附件 / 引用 / 技能的照常交给 Tangu。
     // Mini 没确认(崩了 / 刚挂)就改走普通发送并提示 —— 打的字不能丢。override(兜底重发、听写)不再进这条。
     if (inCall && !override && text && text.length <= CALL_TEXT_MAX && !attachments.length && !wsFiles.length && !allRefChips.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length) {
@@ -1657,7 +1751,8 @@ export const Composer2: React.FC<{
     // 句子里已经写了的引用不再进这一行(否则模型看到两遍、气泡也画两遍)。
     const leadChips = allRefChips.filter((c) => !(c.run && inlined?.used.has(c.run)))
     const refs = leadChips.length ? leadChips.map((c) => c.token).join(' ') + '\n' : ''
-    const sentAtts = attachments.filter((a) => !isLeaving(a))
+    const shownAtts = attachments.filter((a) => !isLeaving(a))
+    const sentAtts = mk ? shownAtts.slice(0, mk.room) : shownAtts // 放不下的那几张,参数行里已经说了会拿掉
     const allAttachments = [...sentAtts, ...elementImages(elements)]
     if (elements.some(el => el.canvas) && (allAttachments.length > creationTools.MAX_ATTACHMENTS || allAttachments.reduce((n, a) => n + a.data.length, 0) > creationTools.TOTAL_B64_BUDGET)) {
       setHint(t('input.creationLimit'))
@@ -1671,39 +1766,46 @@ export const Composer2: React.FC<{
     setHint(null)
     const mentions = projectMode
       ? { mentionProjects: (() => { const live = mentionedProjects.filter((p) => outgoing.includes(`@${p.name}`)); return live.length ? live : undefined })() } // 用户删掉了 @项目 文本就不再派遣
-      : inGroup
+      : groupActive
         ? { priorityAgent: mentionedSlug || undefined }
         : { mentionAgents: mentionAgents.length ? mentionAgents : undefined }
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
-    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
+    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了,
+    // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
     const sentKey = draftKey
+    let heldKey = sentKey
     const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
-      if (accepted) release([...sentAtts, ...sentWs])
+    // 实时转写(override)发的不是输入框里的字,那份草稿留在原处。
+    const unwatch = known && override == null ? awaitSession(outgoing, (id) => {
+      heldKey = id
+      moveDraftSend(sentKey, id)
+    }) : undefined
+    return sendTyped(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, sendOpts).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
+      if (accepted) release([...shownAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
         announceSend('drop', sentKey, taRef.current)
         // 新对话的第一句没发出去,而输入框已经换到刚建的会话上:那份输入跟过去,留在眼前可以重发(那边有草稿就不动)。
         // 只认发送前还不存在的会话 —— 用户途中自己切去了别的会话,就不往那里塞,那份留在新对话里。
         const shown = draftKeyRef.current
-        if (known && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
+        if (known && heldKey === sentKey && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
         return false
       }
       announceSend('sent', sentKey, taRef.current)
-      if (!override && draftKeyRef.current === sentKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
+      if (!override && draftKeyRef.current === heldKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
-      const sent = new Set([...sentAtts, ...sentWs])
-      const cur = useComposerDrafts.getState()[sentKey]
+      const sent = new Set([...shownAtts, ...sentWs])
+      const cur = useComposerDrafts.getState()[heldKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
-      if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
-      if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
+      clearDraft(heldKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      if (lateAtts.length) setDraftField(heldKey, 'attachments', lateAtts)
+      if (lateWs.length) setDraftField(heldKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
       onClearQuote?.()
       requestAnimationFrame(autoGrow)
@@ -1711,6 +1813,7 @@ export const Composer2: React.FC<{
     })
   }
   const submitDraft = (opts?: { newTopic: boolean }) => {
+    if (disabled) return // 能打字但不能发时按回车:本地斜杠命令也不执行,草稿原样留着
     void sendReplyOnce(draftKey, () => sendMessage(undefined, opts))
   }
   const send = () => submitDraft()
@@ -1901,7 +2004,7 @@ export const Composer2: React.FC<{
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- addRefChips 的写入口是稳定的(useDraftField 按当前草稿键写)
 
   // 内置浏览器点选的元素(elementPick.ts):浏览器视图找到落点输入卡,把元素送到这里挂成磁贴。截图超过附件上限就只留文字。
-  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。
+  // focusin 记「最近用过」:屏上同时有几张输入卡时,元素进最近用过的那张。听整个输入区:卡上方的图片 / 视频参数也算在用这张。
   useEffect(() => {
     const card = cardRef.current
     if (!card) return
@@ -1915,9 +2018,10 @@ export const Composer2: React.FC<{
       markComposerUsed(card)
       requestAnimationFrame(() => taRef.current?.focus())
     }
-    card.addEventListener('focusin', onUse)
+    const area = card.closest<HTMLElement>('.t2c-inner') ?? card
+    area.addEventListener('focusin', onUse)
     card.addEventListener(ELEMENT_EVENT, onPick)
-    return () => { card.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
+    return () => { area.removeEventListener('focusin', onUse); card.removeEventListener(ELEMENT_EVENT, onPick); card.removeAttribute(ELEMENT_TARGET_ATTR) }
   }, [])
 
   const addContentReference = (ref: AddContentReference): void => {
@@ -1933,9 +2037,6 @@ export const Composer2: React.FC<{
     setOpenMenu(null)
   }
 
-  const pickerPrefs = useModelPickerPreferences()
-  const modelGroups = useMemo(() => groupModelsByProvider(models || [], pickerPrefs), [models, pickerPrefs])
-  const groupActive = !!groupChat && (groupAgents?.length || 0) >= 2
   // 能打电话:选了实时模型、有地方放通话卡(桌面 = Mini 窗;手机 = 页面顶上那一条),且暂时只在普通模式
   // (10-02 用户定:计划 / 团队 / Chat 预设 / 外部引擎会话都不给,与 modeLabel 同源判定)
   const callable = !!realtimeModel && liveOwnerResolved && (!!window.tangu?.openMini || phoneCall) && !(planMode && !isChat) && !groupActive && !isChat && !engineId
@@ -1946,14 +2047,18 @@ export const Composer2: React.FC<{
   const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
   // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
   const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
-  const modeLabel = pluginModeStale ? t('input.mode.updated')
+  // 官方插件的不用另开:在这条对话里换到新版本(ModeContinue)
+  const modeContinue = useModeContinue(activeSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
+  const modeLabel = pluginModeStale ? t(activePluginMode?.official ? 'modeContinue.pill' : 'input.mode.updated')
     : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
     : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
-  const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
-  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
+  // 没有菜单、也没有「已更新」要处理:药丸只是个名字
+  const modeFixed = modeNoMenu && !pluginModeStale
+  const modeTitle = modeFixed ? t('input.mode.locked', { name: modeLabel }) : isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
+  const ModeIcon = (activePluginMode && chatModeIcon(activePluginMode.id)) || Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
@@ -1963,12 +2068,13 @@ export const Composer2: React.FC<{
   const currentEngine = (engines || []).find((e) => e.id === engineId)
   const engineLabel = currentEngine?.name || t('input.engineDefault')
   const isEngine = !!engineId
-  const modelPillGroups: ModelPillGroup[] = isEngine
+  const pickerPrefs = useModelPickerPreferences()
+  const modelPillGroups = useMemo<ModelPillGroup[]>(() => isEngine
     ? [{ label: engineLabel, options: engineModels || [] }]
-    : modelGroups.map((g) => ({
+    : groupModelsByProvider(models || [], pickerPrefs).map((g) => ({
         key: g.key, label: g.provider, source: g.source,
         options: g.models.map((m) => ({ ...m, description: `${m.provider} · ${m.id}` })),
-      }))
+      })), [isEngine, engineLabel, engineModels, models, pickerPrefs])
   const showModelPill = isEngine || !!onModelChange || !!onThinkingChange
   // ── 手机(原生外壳)的输入卡(2026-10-10 用户定):发送键在输入框右边,底排只剩 + / 模型 / 麦克风;模型药丸不带图标。
   // 模式不再单独占一颗药丸:点模型药丸出一张原生菜单,模型 / 思考档位 / 模式各一行,点进去是各自的选项页(ModelPill 的 hub)。
@@ -1989,7 +2095,9 @@ export const Composer2: React.FC<{
   const normalProps = {
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
     active: !planMode && !groupActive && activePluginMode === undefined,
-    disabled: running,
+    // 插件模式的会话换不了模式:「任务」和插件模式那几行一样是另开一条,这条在跑也能点
+    disabled: running && activePluginMode === undefined,
+    detail: activePluginMode === undefined ? undefined : t('input.mode.newChat'),
     agents: (agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === currentAgentSlug),
     currentAgentSlug,
     onNormalWork: onNormalWork || (() => {}),
@@ -2013,10 +2121,13 @@ export const Composer2: React.FC<{
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
-  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
-    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => {
+    const Icon = chatModeIcon(m.id) ?? BookOpen
+    return {
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <Icon size={14} />,
     checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
-  })) : []
+    }
+  }) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
     ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
     : null
@@ -2052,7 +2163,7 @@ export const Composer2: React.FC<{
     sections: [...modeSections(), ...(approvalSheetItem ? [{ items: [approvalSheetItem] }] : [])],
   })
 
-  // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
+  // Run cancellation remains independent of upload and recording controls.
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
   const sendingLabel = t('inbox.feedback.sending')
   const sendingButton = draftSending ? (
@@ -2060,12 +2171,21 @@ export const Composer2: React.FC<{
       <Loader2 size={16} className="spin" />
     </ChatBoxSubmit>
   ) : null
-  const submitKeys = running ? (
+  const stoppingLabel = stopping || runControl?.unconfirmed
+  const stopLabel = t(stoppingLabel ? 'input.stopping' : 'input.stop')
+  const stopButton = canStop && (
+    <button type="button" className="t2c-stop" onClick={onStop} aria-busy={stopping} disabled={stopping}
+      title={runControl?.unconfirmed && !stopping ? t('input.retryStop') : stopLabel} aria-label={stopLabel}>
+      {stoppingLabel ? <Loader2 size={12} className="spin" /> : <Square size={10} />}
+      <span className="t2c-stop-label">{stopLabel}</span>
+    </button>
+  )
+  const submitKeys = canStop ? (
     <>
       {sendingButton ?? ((!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
         <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup={dm ? undefined : 'menu'} />
       ))}
-      <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
+      {stopButton}
     </>
   ) : sendingButton ? sendingButton : dm && phoneCard && inputEmpty ? (
     // 私聊 · 手机:右端只有一颗 —— 空着是话筒,打了字变发送(私聊聊天化方案 A)
@@ -2084,18 +2204,18 @@ export const Composer2: React.FC<{
     <ChatBoxSubmit
       className="t2c-live-control"
       // 通话键首次提示的锚点(宿主 amadeus/plugins/hostTips.ts 登记;billing 决定文案说扣额度还是服务商收费):只在它真是「开始通话」时挂,通话中按它是叫回 Mini,不提示
-      data-guide-anchor={inCall ? undefined : 'chat-call'}
+      data-guide-anchor={hasCall ? undefined : 'chat-call'}
       data-call-billing={realtimeModel && realtimeModel === cloudCallModel?.id ? 'cloud' : 'direct'}
       onClick={() => { void startVoiceCall() }}
       disabled={!!disabled || callStarting}
-      title={t(inCall ? 'livecall.return' : 'livecall.start')}
-      aria-label={t(inCall ? 'livecall.return' : 'livecall.start')}
+      title={t(hasCall ? 'livecall.return' : 'livecall.start')}
+      aria-label={t(hasCall ? 'livecall.return' : 'livecall.start')}
     >
       {callStarting ? <Loader2 size={16} className="spin" /> : <AudioLines size={16} />}
     </ChatBoxSubmit>
   ) : (
     // 只挂了引用、一个字没写也可发(与 send() 的放行条件同源;不同步的话按钮灰着 = 哑火)
-    <ChatBoxSubmit onClick={send} disabled={disabled || !!uploadGate || (!draft.trim() && !allRefChips.length && !quotedNote && !pastes.length && !elements.length)} title={t('input.send')} aria-label={t('input.send')} />
+    <ChatBoxSubmit onClick={send} disabled={disabled || carding || !!uploadGate || (!draft.trim() && !allRefChips.length && !quotedNote && !pastes.length && !elements.length)} title={t('input.send')} aria-label={t('input.send')} />
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
@@ -2143,7 +2263,7 @@ export const Composer2: React.FC<{
               </div>
             ))}
             <div className="t2c-steer-foot">
-              <span className="t2c-steer-hint">{t(pendingSteer.some((p) => p.localOnly) ? 'input.steer.queuedHint' : 'input.steer.hint')}</span>
+              <span className="t2c-steer-hint">{t(runControl?.paused ? 'chat.pending.paused' : pendingSteer.some((p) => p.localOnly) ? 'input.steer.queuedHint' : 'input.steer.hint')}</span>
               {onSteerNow && pendingSteer.some((p) => !p.localOnly) && (
                 <button className="t2c-steer-now" onClick={onSteerNow}><Zap size={11} /> {t('input.steer.now')}</button>
               )}
@@ -2167,6 +2287,8 @@ export const Composer2: React.FC<{
             )}
           </div>
         )}
+        {/* 图片 / 视频参数在输入卡上方、卡的外面;参考图和首尾帧是附件,在卡里 */}
+        {mk && <MakeRow {...mk.row} off={!!disabled || carding} perched={!!perch} />}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {perch}
           {advisory}
@@ -2195,7 +2317,7 @@ export const Composer2: React.FC<{
               ))}
             </div>
           )}
-          {(quotes.length > 0 || pastes.length > 0 || elements.length > 0 || attachments.length > 0 || shownWs.length > 0) && (
+          {(quotes.length > 0 || pastes.length > 0 || elements.length > 0 || attachments.length > 0 || shownWs.length > 0 || (mk?.kind === 'video' && mk.room > 0)) && (
             // 附件磁贴(B2):随消息发的与「到工作区」的排在同一行。删按对象认、写回点删那一刻的草稿(draftKey 闭包),
             // 淡出那 130ms 里删了别的、切了会话都不会删错;发送时跳过正在淡出的(isLeaving)。
             // 引用磁贴(10-23)排在最前:点一下看全文,发出去照旧是正文前的引用块(quotes.ts)。
@@ -2209,7 +2331,7 @@ export const Composer2: React.FC<{
               {elements.map((el) => (
                 <ElementTile key={el.id} pick={el} onOpen={() => setPreviewElement(el.id)} removeTitle={t('input.remove')} onRemove={() => setDraftField(draftKey, 'elements', (prev) => prev.filter((x) => x.id !== el.id))} />
               ))}
-              {attachments.map((a) => (
+              {mk ? <MakeTiles kind={mk.kind} room={mk.room} draftKey={draftKey} attachments={attachments} off={!!disabled || carding} onFiles={(files) => void pickFiles(files)} /> : attachments.map((a) => (
                 <AttachmentTile key={tileKey(a)} file={a} uploadId={uploadIdOf(a)} preview={previewOf(a)} removeTitle={t('input.remove')} onRemove={() => removeDraftFile(draftKey, 'attachments', a)} />
               ))}
               {shownWs.map((a) => {
@@ -2229,7 +2351,7 @@ export const Composer2: React.FC<{
               ))}
             </div>
           )}
-          {((field: React.ReactNode) => phoneCard ? <div className="t2c-field">{field}{!voiceActive && submitKeys}</div> : field)(
+          {((field: React.ReactNode) => phoneCard ? <div className="t2c-field">{field}{voiceActive ? stopButton : submitKeys}</div> : field)(
           <><div className="t2c-input-wrap" data-suggestion={showSuggestion || undefined}><ChatBoxInput
             autoSize={false}
             ref={taRef}
@@ -2244,8 +2366,9 @@ export const Composer2: React.FC<{
             data-suggestion={showSuggestion || undefined}
             data-tip-fade={(running && !compactCard && tipFade) || undefined}
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
-            disabled={disabled}
+            disabled={disabled && !editableWhileDisabled}
             onChange={(e) => {
+              if (disabled) onTypeWhileDisabled?.()
               setDraft(e.target.value)
               setCursorPos(e.target.selectionStart || 0)
               setSlashDismissed(false)
@@ -2260,10 +2383,11 @@ export const Composer2: React.FC<{
               if (!files?.length) {
                 // 纯文本照常进输入框;太长的(借 Comma,≥5000 字)成一张磁贴,输入框留给你要说的话
                 const pasted = e.clipboardData?.getData('text/plain') ?? ''
-                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); setPastes((prev) => [...prev, pasted]) }
+                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); if (disabled) onTypeWhileDisabled?.(); setPastes((prev) => [...prev, pasted]) }
                 return
               }
               e.preventDefault()
+              if (disabled) return
               const all = Array.from(files)
               const images = all.filter((f) => f.type.startsWith('image/'))
               const others = all.filter((f) => !f.type.startsWith('image/'))
@@ -2395,7 +2519,7 @@ export const Composer2: React.FC<{
           )}
           {mentionActive && !refActive && ( /* [[ 内打 @ 时两菜单可同时命中,文件引用优先(与 onKeyDown 一致) */
             <div className="t2c-menu">
-              <div className="t2c-menu-sec">{projectMode ? t('input.mention.projectNote') : inGroup ? t('input.mention.groupNote') : t('input.mention.delegateNote')}</div>
+              <div className="t2c-menu-sec">{projectMode ? t('input.mention.projectNote') : groupActive ? t('input.mention.groupNote') : t('input.mention.delegateNote')}</div>
               {mentionMatches.map((a, i) => (
                 <button
                   key={a.slug}
@@ -2441,7 +2565,7 @@ export const Composer2: React.FC<{
                         : c.session
                         ? `💬 ${c.session.title}`
                         : c.note
-                        ? `${pageIcons[c.p] ? `${pageIcons[c.p]} ` : ''}${c.p.split('/').pop()!.replace(/\.md$/i, '')}`
+                        ? `${pageIcons?.[c.p] ? `${pageIcons[c.p]} ` : ''}${c.p.split('/').pop()!.replace(/\.md$/i, '')}`
                         : c.p.split('/').pop()}
                     </span>
                     <span className="t2c-menu-desc">{c.app ? c.desc : c.session ? (c.session.summary || t('input.fileref.session')) : c.p}</span>
@@ -2475,18 +2599,27 @@ export const Composer2: React.FC<{
               onPickFiles={pickMixedFiles}
               onAddReference={addContentReference}
             />
-            {voiceFlow.shown ? (
+            {voiceFlow.shown ? (<>
               <VoiceRecordingBar analyser={voice.analyser} recording={voice.recording} busy={voice.busy} onStop={() => { if (voiceActive) voice.toggle() }} stopTitle={voice.preview ? t('input.micStopRecording') : undefined} t={t} />
-            ) : (<>
-            {showModeChip && !modeMerged && (
+              {!phoneCard && stopButton}
+            </>) : (<>
+            {showModeChip && !modeMerged && modeFixed && (
+              <span className="t2c-pill mode-pill-btn" data-mode-fixed title={modeTitle}>
+                <ModeIcon size={13} />
+                <span className="t2c-pill-mid"><span className="t2c-pill-label">{modeLabel}</span></span>
+              </span>
+            )}
+            {showModeChip && !modeMerged && !modeFixed && (
               <span ref={modeAnchorRef} className={`mode-pill-wrap t2c-capsule-peer${capsule.expanded('mode') ? ' is-open' : ''}${openMenu === 'mode' ? ' t2c-capsule-held' : ''}`} data-cmenu>
                 <button
                   className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
                   data-danger={dangerPill || undefined}
+                  data-stale={pluginModeStale || undefined}
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
-                  onClick={() => {
-                    if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
+                  onClick={(e) => {
+                    if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
+                    if (pluginModeStale && activePluginMode) { if (modeLock) modeLock.renew(); else void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')
@@ -2685,6 +2818,7 @@ export const Composer2: React.FC<{
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>
       {sendMenu && <ContextMenu menu={sendMenu} onClose={() => setSendMenu(null)} autoFocus />}
+      {modeContinue.dialog}
       {rulesOpen && <ApprovalRulesModal cfg={liveCfg} onClose={() => setRulesOpen(false)} />}
       {ultraAsk && (
         <UltraConfirmDialog

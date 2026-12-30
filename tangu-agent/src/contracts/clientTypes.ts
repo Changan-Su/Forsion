@@ -10,6 +10,8 @@
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
 import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
+import type { DbCardParams, TableCardApproval, TableChange, TableDesign, TableSetupChange } from './tableChange.js'
+import type { WidgetCardLink } from './widgetLink.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -45,6 +47,8 @@ export interface TanguDesktopConfig {
   modelId: string
   /** 默认生图模型 id(generate_image 用;缺省=自动取第一个可用生图模型)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 用;缺省=跟随 app 级视频默认,再没有就用第一个能拍的)。 */
+  videoModelId?: string
   /** 默认语音识别模型 id(语音输入转写用;缺省=跟随 app 级 asr 默认)。 */
   asrModelId?: string
   /** 辅助模型 · 图像识别 id(缺省=跟随 config.json models.vision → app 级槽)。 */
@@ -111,6 +115,10 @@ export interface SubChat {
   /** 由 /background 并进来的行:引擎给的后台会话 kind(historian / discussion …);实时 subagent 行没有。
    *  右栏按它(而不是标题)认出 Historian 的旧 run —— 普通子会话也可能叫「Historian」。 */
   bgKind?: string
+  /** subagent 用的模型 / 思考档,和派它的那次工具调用(start 事件带来;老引擎没有)。 */
+  model?: string
+  thinking?: ThinkingLevel
+  toolCallId?: string
   streaming: boolean
   segs: SubChatSeg[]         // subagent 内容随主流累积;discussion 由面板二开 SSE 现拉,segs 保持空
 }
@@ -153,8 +161,10 @@ export interface SessionRecord {
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
   queued?: boolean
-  /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
-  last_failure?: { kind: RunErrorKind; error: string }
+  /** 空闲会话最近一轮的失败，归档列表只给子会话。error 是单行原文，at 是失败落库的毫秒时间，run_id 是失败的那一轮。旧引擎不带后两个。 */
+  last_failure?: { kind: RunErrorKind; error: string; at?: number; run_id?: string }
+  /** 在等回复的普通会话(非私聊、未归档)结尾那句问话，id 是那条助手消息，写已读回执用。没有 = 不知道，界面写通用的一句。 */
+  last_question?: { id: string; text: string; at: number }
   /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
   last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
@@ -456,6 +466,8 @@ export interface AgentConfig {
   workspaceProject?: string
   /** 默认生图模型 id(generate_image 缺省据此;来自全局设置 cfg.imageModelId,随 run 透传)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 缺省据此;来自全局设置 cfg.videoModelId,随 run 透传)。 */
+  videoModelId?: string
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时用它把图转文字;来自全局设置 cfg.visionModelId)。 */
   visionModelId?: string
   /** 图像识别何时介入(来自 cfg.visionMode;云端会话的引擎读不到本机 config.json,只能随 run 带)。 */
@@ -596,6 +608,8 @@ export const sessionWorkspaceKey = (
 export interface MessageRecord {
   delivery?: import('./delivery.js').Delivery
   id: string
+  /** Present only on gap recovery. Null means this row was not linked to the requested run. */
+  recovery_run_id?: string | null
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
   role: 'user' | 'model' | 'assistant' | string
@@ -628,6 +642,12 @@ export interface FailedRunRecord {
 export interface UIStateSeenRecord {
   user_message_id: string
   cards: UIStateReceiptCard[]
+}
+
+/** The composer settings a user message was sent with (services/messageMakes.ts); sending it again uses these. */
+export interface MessageMakeRecord {
+  user_message_id: string
+  make: import('./composerMake.js').ComposerMake
 }
 
 export interface ModelInfo {
@@ -668,6 +688,15 @@ export interface ModelInfo {
   ultrafastTier?: string
 }
 
+/** GET /agent/models?resolve=<名字> 的 resolved:随手写的模型名 → 目录里的一条。有 id = 认出来了;没有 id 时 reason 说明为什么
+ *  (unknown 没有这个模型 / ambiguous 对得上好几个,candidates 列名字 / catalog_error 云端目录这会儿没读到,不等于没有)。 */
+export interface ResolvedModelName {
+  id?: string
+  name?: string
+  reason?: 'unknown' | 'ambiguous' | 'catalog_error'
+  candidates?: string[]
+}
+
 /** GET /agent/models/quota 的 quota:直连来源的额度 / 余额(口径见 llm/providerQuota.ts)。 */
 export interface QuotaWindow {
   /** 窗口长度(秒):18000 = 5 小时,604800 = 每周。客户端据此起名。 */
@@ -688,12 +717,16 @@ export interface ProviderQuota {
 
 export interface ModelsResponse {
   models: ModelInfo[]
-  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
+  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
   defaultModelId: string | null
   /** admin 的 app 级「后台 agent 默认」槽(Muse/Historian 未显式选模型时跟随;缺省回退 defaultModelId)。 */
   backgroundModelId?: string | null
   /** admin 的 app 级「生图默认」槽(generate_image 与设置生图区未显式选择时跟随)。 */
   imageModelId?: string | null
+  /** 视频模型(云端的 + 自带 Key 的;不在 models 里,它们不能聊天)。老引擎没有这个字段。 */
+  videoModels?: Array<{ id: string; name: string; provider: string; own?: boolean }>
+  /** admin 的 app 级「视频默认」槽(generate_video 与设置视频区未显式选择时跟随)。 */
+  videoModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
   fileTranscriptionModelId?: string | null
@@ -716,6 +749,8 @@ export interface ModelsResponse {
   modelOverridesWritable?: boolean
   /** 引擎的 Ultra run 不受缺省上限约束(09-27)。缺省 = 老引擎,Ultra 也封顶:界面别按拉满显示窗口。 */
   ultraUncapped?: boolean
+  /** 开子会话的接口收思考档(thinking_level)。缺省 = 老引擎,会静默丢掉:任务卡的药丸不显示思考档。 */
+  childThinking?: boolean
   /** 云端托管面诊断:empty=可达但 admin 没配模型;error=不可达/未授权/未部署 brain-api。 */
   forsion?: { status: 'ok' | 'empty' | 'error'; detail: string | null }
 }
@@ -1012,7 +1047,10 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image' | 'image_search'
+  /** 网上搜来的图:来源网页与站名(同引擎 DisplayFileItem)。 */
+  pageUrl?: string
+  site?: string
   sha256?: string
   /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
   note?: string
@@ -1069,6 +1107,16 @@ export interface ToolEvent {
   masked?: Array<{ kind: string; ph: string; s: number; e: number; at: 'args' | 'result'; warn?: true }>
   /** web_search 的结果 / web_fetch 读到的那一页(工具结果 metadata.sources,渲染层只从这两个工具上认)。旧消息没有。 */
   sources?: WebSource[]
+  /** 多维表工具改了哪几行(结果 metadata.tableChange,只从那几个写表工具上认):聊天里的改动卡。 */
+  tableChange?: TableChange
+  /** 建表工具建的那张表(结果 metadata.tableDesign):表格卡上方「新建了…」一行。 */
+  tableDesign?: TableDesign
+  /** 改表工具改了哪几处(结果 metadata.tableDesign,action = change):改动卡上一处一行。 */
+  tableSetup?: TableSetupChange
+  /** 查表工具看的是哪张表、什么条件(结果 metadata.dbCard):可直接当多维表组件的参数。 */
+  dbCard?: DbCardParams
+  /** 这次存 / 连的小组件记进哪张多维表(结果 metadata.widgetLink):问不到那台引擎的客户端(网页、手机)凭它自己读表。 */
+  widgetLink?: WidgetCardLink
 }
 
 /** 一条网页来源:引擎在工具结果上另存的结构化一份(metadata.sources),**不进模型上下文** —— 模型那份仍是工具返回的文字,
@@ -1120,6 +1168,8 @@ export interface ApprovalRequest {
   /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
    *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
   addon?: ApprovalAddon
+  /** 改多维表:要加 / 改 / 删的那几行(contracts/tableChange,reducer 清洗)。有它时卡上逐行列出,代替 preview。旧引擎没有。 */
+  table?: TableCardApproval
 }
 
 /** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */
@@ -1181,6 +1231,8 @@ export interface InquiryRequest {
   answer?: string
   /** 'plan'=计划审阅(渲染专属计划卡:批准 / 编辑后批准 / 打回);缺省=通用问答卡。 */
   kind?: 'plan'
+  /** false = 引擎自己要的确认,只认选项,不能跳过;缺省 = 模型的提问。 */
+  allowFreeText?: false
   // P1-K3
   /** 谁答的(inquiry_result.by)。 */
   answeredBy?: AnswerBy
@@ -1262,6 +1314,8 @@ export interface UiMessage {
   /** 本会话任务清单(todo 事件;渲染为 todolist,整单替换)。 */
   todos?: TodoItem[]
   attachments?: Attachment[]
+  /** User rows: the picture / video settings the composer sent with it. */
+  make?: import('./composerMake.js').ComposerMake
   /** agent 在对话区展示的文件(display_file 事件 / 历史 display_files);图片渲染为可点击放大的缩略图。 */
   displayFiles?: DisplayFile[]
   /** sketch 工具画的 HTML 卡片;按 callId 嵌回对应顺序段,旧历史无锚点时才回退到消息末尾。 */
@@ -1393,6 +1447,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   realtimeModelUnset?: boolean
   /** 实时通话音色(预置名或复刻音色 id;复刻音色须以同一实时模型为 target_model 复刻)。空 = Tina。 */
   realtimeVoice?: string
+  /** Desktop tts.callMode. Missing defaults to realtime, null means unreadable. */
+  voiceCallMode?: 'realtime' | 'chat' | null
   /** 语音输入偏好后端:local=本地 SenseVoice(需下载);cloud=Forsion 云端/自带 key。缺省 cloud。(就绪与否走 asrLocalStatus IPC,不落 config) */
   asrBackend?: 'local' | 'cloud'
   /** 辅助模型 · LLM:后台/特殊 agent(Muse/Historian)用;空=跟随 app 级槽。 */
@@ -1403,6 +1459,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   translateModelId?: string
   /** 辅助模型 · 补全:插件 ctx.tangu.fim(行内补全)用;只能选补全(FIM)模型;空 = 目录里第一个补全模型。 */
   fimModelId?: string
+  /** 派出去的子代理默认用的模型(config.json models.subagent);空 = 跟当前会话。引擎 services/subAgentModels.ts 读。 */
+  subagentModelId?: string
   /** 额度用完时改用的模型(config.json models.quotaFallback);空 = 停下报错。 */
   quotaFallbackModelId?: string
   /** 换之前先问我(models.quotaFallbackAsk)。 */
@@ -1534,6 +1592,8 @@ export interface DirectoryRow {
   place?: UnitSharedLabel | null
   /** Both languages of the name, when the source had them (older entry roster). */
   names?: UnitSharedLabel
+  /** The account's own cloud Unit only: its owner paused it, so there is no way in until it is resumed. */
+  paused?: true
 }
 
 export interface UnitDirectory {
@@ -1576,6 +1636,8 @@ export interface SuperCenter {
     slug: string
     paused: boolean
     source: SuperPool | 'direct' | 'unknown'
+    /** Resolved model id. Older engines omit it. */
+    model?: string
     blocked?: SuperPool | 'unknown'
     task?: string
     status: string

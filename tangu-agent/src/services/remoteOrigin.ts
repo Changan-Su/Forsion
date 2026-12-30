@@ -54,6 +54,9 @@ function markMatches(given: string | undefined): boolean {
   return timingSafeEqual(a, b);
 }
 
+/** A request the desktop main process made itself: the page only has the engine token, never this secret. */
+export const fromHost = (headers: HeaderBag | undefined): boolean => markMatches(headerOf(headers, 'x-forsion-host-mark'));
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CALLER_KINDS = new Set<string>(['phone', 'desktop']);
 /** 调用方名字里的控制符、零宽与双向覆写(防在审批卡 / 活动面上伪装成别的名字)。 */

@@ -45,9 +45,8 @@ describe('Muse 待办卡的依据', () => {
     expect(btn.textContent!.trim()).toBe(translate('chat.task.evidence', { n: 3 }))
     expect(btn.getAttribute('aria-expanded')).toBe('false')
     expect(host.querySelector('.t2-taskcard-evidence')).toBeNull()
-    // 在「查看任务书」那一行之前
-    const toggles = [...host.querySelectorAll('.t2-taskcard-toggle')]
-    expect(toggles.indexOf(btn)).toBeLessThan(toggles.findIndex((b) => b.textContent!.includes(translate('chat.task.showPrompt'))))
+    // 自己一行,在摘要和「任务书」下面
+    expect(host.querySelector('.t2-taskcard-tldr')!.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await act(async () => { btn.click() })
     const rows = [...host.querySelectorAll('.t2-taskcard-evidence > li')]
     expect(rows.map((r) => r.getAttribute('data-evidence-kind'))).toEqual(['chat', 'file', 'mystery'])

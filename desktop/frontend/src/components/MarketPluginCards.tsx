@@ -1,6 +1,6 @@
 import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
-import { useEffect, useState } from 'react'
-import { Check, Download, Loader2, Puzzle } from 'lucide-react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Check, Download, Loader2 } from 'lucide-react'
 import type { MarketCard, MarketInstallProgress, ToolEvent } from '../types'
 import { marketplaceCompatibility, marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL } from '../../../shared/marketplace'
 import { BUILTIN_SKILLS_SH, isSourceCardId, splitSourceCardId, type StoreSourceInfo } from '../../../shared/storeSources'
@@ -9,9 +9,12 @@ import { ackOf, chatItemExtras, CODE_TYPES, confirmNeededOf, confirmOf, fetchPla
 import { trackMarketInstall } from '../telemetryInstall'
 // 安装后处理按需加载:它经 userSpaces 拉进 spaces.tsx(模块加载期读 window),静态导入会让所有引到聊天消息的 node 测试整文件挂掉。
 const postInstall = () => import('../marketPostInstall')
+// 同上:它要查插件带了哪个 Space
+const OpenPluginButton = lazy(() => import('./MarketForYou').then((m) => ({ default: m.OpenPluginButton })))
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { MarketRequirements, marketPlatform, useMarketVersion } from './MarketRequirements'
+import { ItemIcon, useMarketIcons } from './MarketItemIcon'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
 import { CountChip, PluginPermissionNote, PublisherChip, ReviewChip, ScriptsConfirmText, SourceConfirm } from './MarketLabels'
 import { sourceErrorText } from './marketSourceErrors'
@@ -38,7 +41,14 @@ type Ack = { scripts: number; audit: boolean }
 /** A source item waiting for the user (first install from the source / code / scripts or an audit warning). */
 interface PendingConfirm { id: string; steps: InstallStep[]; found: Record<string, Ack>; first: boolean; sourceId?: string; sourceTitle: string; card: MarketCard }
 
+const PLUGIN_TYPES = new Set(['plugin', 'amadeus-plugin'])
 export const isMarketplaceTool = (event: ToolEvent) => event.name === MARKETPLACE_RECOMMENDATION_TOOL
+/** 推荐卡说的是哪一个条目;`offer` = Agent 自己想到要提的(引擎在工具结果里标出来)。 */
+export function marketplaceOfferOf(result: string | undefined): { id: string; name: string; offer: boolean } | null {
+  const item = marketplaceItemsOf(result)[0]
+  if (!item) return null
+  try { return { id: item.id, name: item.name, offer: JSON.parse(result || '').offer === true } } catch { return null }
+}
 export function openMarketItem(item: { id: string; name: string }, comments = false): void {
   if (window.tangu?.openFloatingPanel) void window.tangu.openFloatingPanel({ id: 'market', title: item.name, builtin: 'market', params: { itemId: item.id, detailTab: comments ? 'comments' : 'overview', nonce: Date.now() } })
   else useApp.getState().openMarket(undefined, { itemId: item.id, detailTab: comments ? 'comments' : 'overview', nonce: Date.now() })
@@ -64,6 +74,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
   const items = event.done && !event.isError ? marketplaceItemsOf(event.result) : []
   const srcKey = items.filter((i) => isSourceCardId(i.id)).map((i) => i.id).join(',')
   const skillAgents = useSkillAgents(items.some((i) => i.type === 'skill'))
+  const icons = useMarketIcons(items.some((i) => !isSourceCardId(i.id)))
   const refresh = () => listInstalled().then(setInstalled).catch(() => {})
   const loadSources = () => window.tangu?.marketSourcesList?.(locale).then(setSources).catch(() => {})
   useEffect(() => { void refresh(); const listener = () => { void refresh() }; window.addEventListener('focus', listener); window.addEventListener('forsion:extensions-changed', listener); const off = onInstallProgress(p => setProgress(p)); return () => { off(); window.removeEventListener('focus', listener); window.removeEventListener('forsion:extensions-changed', listener) } }, [])
@@ -210,7 +221,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
       const busyText = prereqRun ? t('market.prereqInstalling', prereqRun)
         : p?.phase === 'download' && p.total ? `${Math.round((p.received || 0) / p.total * 100)}%` : t(p?.phase === 'install' ? 'market.installPhaseInstall' : 'market.installPhaseResolve')
       return <article key={item.id} className="mk-chat-card" data-marketplace-item={item.id}>
-        <div className="mk-chat-card-top"><div className="mk-chat-icon"><Puzzle size={22} /></div><div><strong>{item.name}</strong>
+        <div className="mk-chat-card-top"><div className="mk-chat-icon" aria-hidden="true"><ItemIcon url={isSrc ? full?.iconUrl : icons?.get(item.id)} type={item.type} size={22} /></div><div><strong>{item.name}</strong>
           <span className="mk-chat-meta"><span className="mk-card-author">{item.author}</span><PublisherChip label={label} id={item.id} />{!isSrc && <ReviewChip unreviewed={extras.reviewed === false} id={item.id} />}
             {typeof count === 'number' && count > 0 ? <><span aria-hidden="true">·</span><CountChip c={{ downloads: count }} collected={isBuiltinCard(item)} /></>
               : item.latestVersion ? <><span aria-hidden="true">·</span><span>v{item.latestVersion}</span></> : null}
@@ -227,7 +238,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
           : <div className="mk-chat-card-actions">{item.type === 'skill' && !done && !blocked && <SkillAgentPicker agents={skillAgents} choice={skillChoice[item.id] ?? null} disabled={!!busy} onChange={(next) => setSkillChoice((m) => ({ ...m, [item.id]: next }))} />}{onDismiss && <button className="btn sm ghost" data-market-card-dismiss={item.id} onClick={onDismiss}>{t('museCard.notInterested')}</button>}<button className="btn sm" onClick={() => openMarketItem(item)}>{t('market.cardDetails')}</button><button className={`btn sm ${done ? '' : 'primary'}`} disabled={!!busy || (done && !update) || blocked} title={sourceOff ? t('market.cardSourceOffHint') : gone ? t('market.upstreamDeletedHint') : undefined} onClick={() => void install(item)} data-market-card-install={item.id}>
             {working ? <Loader2 size={13} className="spin" /> : done ? <Check size={13} /> : <Download size={13} />}
             {working ? busyText : idle}
-          </button></div>}
+          </button>{done && !working && PLUGIN_TYPES.has(item.type) && <Suspense fallback={null}><OpenPluginButton card={item} /></Suspense>}</div>}
       </article>
     })}
     {notice && <p className="mk-muted" role="status">{notice}</p>}

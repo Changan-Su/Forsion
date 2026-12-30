@@ -2,7 +2,9 @@ import { LiveSkillCards, LiveSkillPreview, LiveSkillStatus, liveInstallError, us
 import type { SkillsShHit } from '../../../../tangu-agent/src/contracts/skillsSh'
 import { capabilityLabels } from './pluginCapabilityLabels'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
+import { storeNeedScore, storeNeedsOf } from '../../../shared/storeNeeds'
 import { MarketRequirements, marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
+import { ItemIcon, TypeGlyph } from './MarketItemIcon'
 import { MarketDiscussion, MarketVersions } from './MarketDiscussion'
 import { AddonCountChip, AddonSubscribe, AddonSubscribeDialog, canSubscribeHere, MarketAddons, MarketSubscriptions, useAccount, useAddonsLive, useMarketAddonsTab, type AddonStore } from './MarketAddons'
 import { isKnownKind } from '../services/marketAddons'
@@ -17,10 +19,11 @@ import './MarketBrowse.css'
  * 浏览/安装全走主进程 IPC(marketService),token 不下发渲染层。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertCircle, ArrowLeft, ArrowRight, SlidersHorizontal, Bot, Check, Coins, Compass, Crown, Download, ExternalLink,
-  GitBranch, Globe, KeyRound, LayoutGrid, Library, Loader2, Monitor, Package, PackageOpen, Palette, Puzzle,
-  RefreshCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plug, Workflow, Plus,
+  GitBranch, Globe, KeyRound, Library, Loader2, Monitor, Package, PackageOpen, Palette,
+  RefreshCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plus,
 } from 'lucide-react'
 import type { PluginDependency } from '@amadeus-shared/ipc'
 import { Skeleton, useNativeChromeClaim, useNativeChromeInstalled } from '@lcl/engine'
@@ -69,6 +72,7 @@ import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkill
 import { CODE_TYPES, needsSignIn, SourceConfirm, SourceInfoRow, SourceNavGroup, SourceState, SourceTrustRow, sourceErrorText, useStoreSources } from './MarketSources'
 import { BUILTIN_SKILLS_SH, isSourceCardId, type StoreSourceCatalog } from '../../../shared/storeSources'
 import { ackOf, compactCount, confirmNeededOf, confirmOf, installPlan, isBuiltinCard, pluginRunsCode, publisherOf, storeUnreviewed, upstreamGone, type InstallStep } from '../services/marketCollected'
+import { ForYouGroup, ForYouSettings, OpenPluginButton, useForYou } from './MarketForYou'
 import { splitFrontmatter } from '../services/fileKinds' // 收录技能的正文就是 SKILL.md:frontmatter 不当正文画
 import { AdaptationTab, AddonEngineNote, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PluginPermissionNote, PublisherChip, requirementText, ReviewChip, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
 import { sanitizeNetworkPatterns } from '../../../shared/pluginNetwork'
@@ -205,29 +209,6 @@ function categoryTabsFor(types: MarketType[]): Tab[] {
 
 /** url 是后端那一侧的相对路径(老客户端拼 base);publicUrl 是 server 给的规范地址(forsion.app 上线后是 forsion.app/<地址>/<作品>/),老 server 没有、没配时是相对路径 */
 interface WebApp { name: string; summary: string; handle: string; slug: string; url: string; publicUrl?: string; updatedAt?: string }
-
-function TypeGlyph({ type, size = 20 }: { type: MarketType | 'webapp' | 'connector'; size?: number }) {
-  const Icon = type === 'connector' ? Plug : type === 'automation' ? Workflow : type === 'skill' ? Wrench
-    : type === 'agent' ? Bot
-      : type === 'plugin' || type === 'amadeus-plugin' ? Puzzle
-        : type === 'space' ? LayoutGrid
-          : type === 'theme' ? Palette
-            : Globe
-  return <Icon size={size} strokeWidth={1.7} />
-}
-
-/** 卡片图标:投稿包里的 icon.png(服务端已校验 PNG/正方形/64~512px)。
- *  没有图标、或图片加载失败(离线/被删)→ 回落到类型字形,绝不留白框。 */
-function ItemIcon({ url, type, size }: { url?: string | null; type: MarketType | 'webapp'; size?: number }) {
-  const [readyUrl, setReadyUrl] = useState<string>()
-  const [failedUrl, setFailedUrl] = useState<string>()
-  const ready = !!url && url === readyUrl
-  return <>
-    {!ready && <TypeGlyph type={type} size={size} />}
-    {url && failedUrl !== url && <img className="mk-icon-img" src={url} alt="" loading="lazy" draggable={false}
-      data-ready={ready} onLoad={() => setReadyUrl(url)} onError={() => { setReadyUrl(undefined); setFailedUrl(url) }} />}
-  </>
-}
 
 /** 最新版本是否比已装的新(仅数值 semver 比较;不可比/未知已装版本 → 不提示,避免误报)。 */
 function isNewer(latest: string | null | undefined, installed: string | null): boolean {
@@ -397,7 +378,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     void loadDetail(initialItemId)
   }, [initialItemId, loadDetail])
   // 按 id 记账:下载现在最长要等几十秒,先后点两个安装时,先完成的那个不能把另一个的「安装中」清掉(清掉 = 可以再点一次同一项、两路并发解压进同一目录)。
-  const [installing, setInstalling] = useState<Record<string, true>>({})
+  type NestedReview = { host: HTMLElement; card: MarketCard; slot: string; codeNotice: boolean }
+  const [installing, setInstalling] = useState<Record<string, true | NestedReview>>({})
   const [progress, setProgress] = useState<Record<string, MarketInstallProgress>>({})
   const [failed, setFailed] = useState<Record<string, true>>({})
   useEffect(() => onInstallProgress((p) => setProgress((m) => ({ ...m, [p.id]: p }))), [])
@@ -715,7 +697,17 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
 
   // 拓展的订阅 / 我订阅的(MarketAddons.tsx):走商店自己的安装、安装记录与跳转
   const addonStore: AddonStore = {
-    install: async (c) => { const r = await onInstall(c, undefined, true); if (r.restart) offerRestart(t('market.pluginInstalledRestartHint')); return r },
+    install: async (c, host, role) => {
+      if (!host?.isConnected) return { ok: false, cancelled: true }
+      // A subscription can require several originals, including one outside the open detail.
+      // The add-on itself already has a code warning in the subscription dialog.
+      const review = window.tangu?.marketInlineReview && pluginRunsCode(c)
+        ? { host, card: c, slot: crypto.randomUUID(), codeNotice: (role === 'base' || detail?.id === c.id) && needsCodeNotice(c) }
+        : undefined
+      const r = await onInstall(c, undefined, true, { review })
+      if (r.restart) offerRestart(t('market.pluginInstalledRestartHint'))
+      return r
+    },
     installed: (slug) => (installed['amadeus-plugin'] || []).find((x) => x.slug === slug),
     refresh: scanCatalog,
     openSettings: (target) => { close(); useApp.getState().openSettings(target as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0]) },
@@ -731,9 +723,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const skillAgents = useSkillAgents(true)
   /** quiet = 一键补前置 / 收录技能前置的一步:结果由那条链统一说,这里不报成功。
    *  ack = 用户对这一项确认过的脚本 / 审计;parent = 连同前置一起装时,用户点的那一项(主进程要确认时回到它的详情页问)。 */
-  const onInstall = async (c: MarketCard, version?: string, quiet = false, opts: { ack?: { scripts: number; audit: boolean }; parent?: MarketCard } = {}): Promise<{ ok: boolean; restart: boolean }> => {
+  const onInstall = async (c: MarketCard, version?: string, quiet = false, opts: { ack?: { scripts: number; audit: boolean }; parent?: MarketCard; review?: NestedReview } = {}): Promise<{ ok: boolean; restart: boolean; cancelled?: boolean }> => {
     if (isContentAddon(c)) return { ok: false, restart: false } // a content add-on is not a plugin (C7 installs it)
-    setInstalling((m) => ({ ...m, [c.id]: true }))
+    setInstalling((m) => ({ ...m, [c.id]: opts.review ?? true }))
     setProgress((m) => omit(m, c.id))
     setFailed((m) => omit(m, c.id))
     if (!quiet) setNotice(null) // 新一轮安装 = 用户已看过上一条(失败的那项按钮仍是「重试」)
@@ -743,8 +735,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       // 本机适配过的商店拓展同版本重装:主进程先留底、整目录换成商店的包。此刻这个拓展的本机记录随底留着(「退回重装前」时交回去)
       const mine = addonsEnabled() ? installedPlugin(c) : undefined
       const addonRecords = mine?.extends?.length ? snapshotAddonRebaseRecords(mine) : undefined
-      const slot = detail?.id === c.id ? reviewSlot : undefined
-      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, slot ? { reviewSlot: slot, codeNotice: needsCodeNotice(c), addonRecords } : addonRecords ? { addonRecords } : undefined)
+      const slot = opts.review?.slot ?? (detail?.id === c.id ? reviewSlot : undefined)
+      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, slot ? { reviewSlot: slot, codeNotice: opts.review?.codeNotice ?? needsCodeNotice(c), addonRecords } : addonRecords ? { addonRecords } : undefined)
       // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检。
       // 只写回下载开始以来没被别处改过的键(R1 P0-5:另一个窗口这期间点的「仍然启用」不被旧记录盖掉);没拍到的键此刻有值就不覆盖,只补空的
       if (res?.addonKept?.records && mine) await applyReinstallRecords(mine, {
@@ -781,7 +773,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       await scanCatalog()
       return { ok: true, restart }
     } catch (e: any) {
-      if (e?.raw === 'install: cancelled') return { ok: false, restart: false }
+      if (e?.raw === 'install: cancelled') return { ok: false, restart: false, cancelled: true }
       tele.fail(e)
       // 包里有脚本 / 审计有警告,用户还没在这一项上确认过(目录没说,或说少了):回到详情页按主进程数出来的问一次
       const need = confirmNeededOf(e)
@@ -1231,6 +1223,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     automation: t('market.kind.automation'),
   }
 
+  /** 搜的是日常说法(「背单词」)时,对得上哪些用途;和对话里推荐插件用同一张表,全在本机。 */
+  const needs = useMemo(() => storeNeedsOf(query), [query])
   const matchesQuery = useCallback((c: MarketCard): boolean => {
     const needle = query.trim().toLocaleLowerCase()
     if (topic && topicOf(c) !== topic) return false
@@ -1240,16 +1234,17 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const topicKey = c.storefront?.topic
     const label = topicKey && topics.includes(topicKey) ? t(topicKey === 'agents' ? 'market.tab.agents' : `market.browse.${topicKey}`) : ''
     return [c.id, c.name, shortCopy(c, locale), label, c.summary, c.description || '', c.author, c.installSlug, ...(c.tags || [])]
-      .some((value) => value.toLocaleLowerCase().includes(needle))
-  }, [query, tagFilter, compatibleOnly, appVersion, topic, locale, t])
+      .some((value) => value.toLocaleLowerCase().includes(needle)) || storeNeedScore(c, needs) >= 1
+  }, [query, needs, tagFilter, compatibleOnly, appVersion, topic, locale, t])
 
   const sortCards = useCallback((cards: MarketCard[]): MarketCard[] => {
     const copy = [...cards]
-    if (sort === 'recommended') return copy.sort((a, b) => rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
+    const typed = query.trim().toLocaleLowerCase(), named = (c: MarketCard) => Number(!!typed && c.name.toLocaleLowerCase().includes(typed)) // someone typing a name wants that one first
+    if (sort === 'recommended') return copy.sort((a, b) => named(b) - named(a) || storeNeedScore(b, needs) - storeNeedScore(a, needs) || rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
     if (sort === 'name') return copy.sort((a, b) => a.name.localeCompare(b.name))
     if (sort === 'latest') return copy.sort((a, b) => timeValue(b.updatedAt || b.createdAt) - timeValue(a.updatedAt || a.createdAt))
     return copy.sort((a, b) => b.downloads - a.downloads)
-  }, [sort])
+  }, [sort, needs, query])
 
   /** 从来源装的东西(出处记录):「已安装」页里和商店条目排在一起,带来源角标。 */
   const sourceInstalledCards = useMemo(() => sources.installs.map((r): MarketCard => ((sourceCat?.source.id === r.sourceId ? sourceCat.items : srcCats[r.sourceId]?.items ?? []).find((c) => c.id === r.cardId) as MarketCard | undefined)
@@ -1344,6 +1339,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   </>
   const liveResults = renderLiveResults()
   const hasLiveResults = liveQuery !== null && (live.loading || live.error || liveHits.length > 0)
+  const forYou = useForYou(catalog, isInstalled, appVersion, body)
+  const [forYouSettings, setForYouSettings] = useState(false)
+  /** 选了别的排序、在搜索或筛选时收起。 */
+  const forYouShown = sort === 'recommended' && !query.trim() && !filterCount && forYou.shown.length > 0
   const visibleWebApps = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
     return (webApps?.items || []).filter((item) => !needle || [item.name, item.summary, item.handle].some((value) => value.toLocaleLowerCase().includes(needle)))
@@ -1361,7 +1360,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const showCount = (c: MarketCard): boolean => (!isSourceCardId(c.id) || (isBuiltinCard(c) && !!c.collected)) && !removedSourceCards.has(c.id)
   const gone = (c: MarketCard): boolean => isBuiltinCard(c) && upstreamGone(c, sources.installs)
   const delisted = (c: MarketCard): boolean => sources.installs.some((r) => r.cardId === c.id && r.delisted)
-  const card = (c: MarketCard) => {
+  /** why = 「为你推荐」里的理由和「不感兴趣」,占第三行的开头;推荐的都审核过,那一枚就不写了。 */
+  const card = (c: MarketCard, why?: ReactNode) => {
     const compact = !isSourceCardId(c.id) && tab !== 'installed' && tab !== 'updates'
     const summary = shortCopy(c, locale) || t('market.summaryFallback')
     const current = compact && isInstalled(c) && !hasUpdate(c) && !failed[c.id] && !installing[c.id] &&
@@ -1371,10 +1371,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       <div className="mk-card-visual" aria-hidden="true"><ItemIcon url={c.iconUrl} type={c.type} size={23} /></div>
       <div className="mk-card-content">
         <div className="mk-card-eyeline" data-has-tier={requirementText(c.collected, t) ? '' : undefined}>
-          <span className="mk-list-kind">{kindLabel[c.type]}</span>
+          {why ?? <span className="mk-list-kind">{kindLabel[c.type]}</span>}
           {!!requirementText(c.collected, t) && <span className="mk-tier" data-market-tier={c.id} title={requirementText(c.collected, t)}>{requirementText(c.collected, t)}</span>}
           {compact && tab === 'skill' && <PublisherChip label={publisher(c)} id={c.id} />}
-          {compact && !isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}
+          {compact && !why && !isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}
           {!compact && isInstalled(c) && <span className="mk-installed-badge"><Check size={11} />{t('market.installed')}</span>}
           {gone(c) && <span className="mk-waiting-badge" data-market-upstream-deleted={c.id} title={t('market.upstreamDeletedHint')}>{t('market.upstreamDeleted')}</span>}
           {!gone(c) && delisted(c) && isInstalled(c) && <span className="mk-waiting-badge" data-market-delisted={c.id} title={t('market.delistedHint')}>{t('market.delisted')}</span>}
@@ -1394,7 +1394,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         <div className="mk-card-foot">
           {/* 作者名先截,来源标签不截 */}
           {!compact && <span className="mk-card-meta mk-card-by">{!!c.author && <span className="mk-card-author">{c.author}</span>}{showPublisher(c) && <PublisherChip label={publisher(c)} id={c.id} />}{!isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}{isSourceCardId(c.id) && !isBuiltinCard(c) && !showPublisher(c) && !!c.latestVersion && <span className="mk-card-author">v{c.latestVersion}</span>}</span>}
-          {current ? <span className="mk-list-installed"><Check size={13} />{t('market.installed')}</span> : installBtn(c)}
+          {current ? <><span className="mk-list-installed"><Check size={13} />{t('market.installed')}</span>{why && <OpenPluginButton card={c} onOpen={close} />}</> : installBtn(c)}
           {!compact && uninstallBtn(c)}
         </div>
       </div>
@@ -1497,6 +1497,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const detailSource = detail ? sourceOf(detail) : undefined
   const noticePlugin = notice?.deps ? plugins.find((p) => p.id === notice.deps) : undefined
   const detailPlugin = detail ? installedPlugin(detail) : undefined
+  // Keep the main process's confirmation inside the dialog that owns focus.
+  const reviewCard = (card: MarketCard, slot: string, nested: boolean) => <div key={slot} data-mode-slot={slot} data-name={card.name} data-installed={installedEntry(card)?.version} data-id={card.id}>
+    {nested && <strong>{card.name}</strong>}
+    <PluginPermissionNote id={card.id} then={isSourceCardId(card.id) ? t('market.sources.notReviewed') : undefined} />
+    {'addon' in card && !!card.addon && <AddonEngineNote card={card} id={card.id} />}
+  </div>
   const storeGroups: Array<{ label: string; views: typeof storeViews }> = []
   for (const o of storeViews) {
     const label = resolveText(o.item.group) || t('market.group.more')
@@ -1506,6 +1512,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
 
   return (
     <div className="settings-page mk-page" data-native-chrome={nativeChrome ? '' : undefined}>
+      {Object.values(installing).map((r) => r !== true && createPortal(reviewCard(r.card, r.slot, true), r.host, r.slot))}
       <aside className="settings-nav" aria-label={t('market.title')}>
         <div className="settings-nav-top">
           <button className="settings-back" onClick={close}><ArrowLeft size={15} /> {t('settings.backToApp')}</button>
@@ -1557,6 +1564,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         )}
 
         <PanelNotice />
+        {forYouSettings && <ForYouSettings forYou={forYou} catalog={catalog} onClose={() => setForYouSettings(false)} />}
         {asking?.kind === 'agent' && <AgentUninstallDialog slug={asking.slug} name={asking.c.name} onClose={() => setAsking(null)} onDone={() => void afterDialogUninstall(asking.c, 'agent', asking.slug)} />}
         {asking?.kind === 'skill' && <SkillUninstallDialog skillKey={asking.key} name={asking.c.name} onClose={() => setAsking(null)} onDone={() => void afterDialogUninstall(asking.c, 'skill', asking.slug)} />}
         {asking?.kind === 'plugin' && <PluginUninstallDialog name={asking.c.name} warning={asking.warning} onClose={() => setAsking(null)}
@@ -1580,6 +1588,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           <button type="button" className="mk-filter-chip" aria-pressed={compatibleOnly} data-market-compat-filter onClick={() => setCompatibleOnly(!compatibleOnly)}><Check size={13} aria-hidden="true" />{t(liveSupported && (tab === 'skill' || liveFallback) ? 'market.live.compatibleCatalog' : 'market.compatibleOnly')}</button>
           <button className="mk-filter-chip" aria-pressed={sort === 'name'} onClick={() => setSort(sort === 'name' ? 'recommended' : 'name')}>{t('market.sort.label')} · {t('market.sort.name')}</button>
           {filterCount > 0 && <button className="mk-filter-chip" onClick={clearFilters}>{t('market.browse.reset')}</button>}
+          {tab === 'discover' && !!forYou.info && <button type="button" className="mk-filter-chip" data-for-you-settings onClick={() => setForYouSettings(true)}>{t('market.forYou.settings')}</button>}
           <span className="mk-filter-version">Forsion {appVersion}</span>
           </>}
           </div>}
@@ -1621,10 +1630,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             <div className="mk-detail">
               <div className="mk-detail-hero"><div className="mk-detail-icon"><ItemIcon url={detail.iconUrl} type={detail.type} size={36} /></div><div className="mk-detail-intro"><span className="mk-detail-kind">{detailAddonKind ?? kindLabel[detail.type]}{detailAddonBases.length > 0 && <span data-market-addon-base> · {t('market.addons.baseOf', { names: detailAddonBases.join(t('common.listSep')) })}</span>}{!!requirementText(detail.collected, t) && <span className="mk-tier"> · {requirementText(detail.collected, t)}</span>}</span><h2>{detail.name}</h2>{intro && <p>{intro}</p>}<div className="mk-detail-byline">{!!detail.author && <>{t('market.author')} {detail.author} </>}<PublisherChip label={publisher(detail)} id={detail.id} />{!isSourceCardId(detail.id) ? <><span aria-hidden="true"> · </span>{t('market.downloads', { n: detail.downloads })}</> : isBuiltinCard(detail) && detail.collected ? <><span aria-hidden="true"> · </span>{t('market.count.installsLong', { n: compactCount(detail.downloads, locale) })}</> : null}{!!(detail as { addonCount?: unknown }).addonCount && <><span aria-hidden="true"> · </span><AddonCountChip n={(detail as { addonCount?: unknown }).addonCount} onOpen={addonsTab ? () => setDetailTab('addons') : undefined} /></>}</div></div>
                   <div className="mk-detail-actions">
-                    {reviewSlot && installing[detail.id] && <div key={reviewSlot} data-mode-slot={reviewSlot} data-name={detail.name} data-installed={installedEntry(detail)?.version} data-id={detail.id}>
-                      <PluginPermissionNote id={detail.id} then={isSourceCardId(detail.id) ? t('market.sources.notReviewed') : undefined} />
-                      {detailIsAddon && <AddonEngineNote card={detail} id={detail.id} />}
-                    </div>}
+                    {detail && reviewSlot && installing[detail.id] === true && reviewCard(detail, reviewSlot, false)}
                     {confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
                     ? <SourceConfirm sourceTitle={detail.origin?.sourceTitle ?? ''} kindLabel={kindLabel[detail.type]} code={CODE_TYPES.has(detail.type)} plugin={pluginRunsCode(detail)} id={detail.id} first={!isInstalled(detail) && !detailSource?.trusted} busy={trusting || !!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => void onConfirmSourceInstall(detail)}
                       scripts={scriptsConfirm(detail) ? <ScriptsConfirmText steps={scriptsConfirm(detail)!.items} collected={detail.collected} sourceTitle={isBuiltinCard(detail) ? undefined : detail.origin?.sourceTitle} /> : undefined} />
@@ -1686,12 +1692,15 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             )
             : storeView ? <PluginSettingsView key={storeViewKeyOf(storeView)} pluginId={storeView.pluginId} def={storeView.item} bare />
             : tab === 'discover' ? (
-              scanning ? <Skeleton variant="document" /> : catalogError && catalog.length === 0 ? catalogState([]) : query ? (
+              scanning || !forYou.ready ? <Skeleton variant="document" /> : catalogError && catalog.length === 0 ? catalogState([]) : query ? (
                 <section className="mk-section"><div className="mk-section-head"><div><h2>{t('market.searchResults')}</h2><p>{t('market.resultCount', { n: visibleCatalog.length + sourceSearchHits.length + liveHits.length })}</p></div></div>{(visibleCatalog.length + sourceSearchHits.length > 0 || !hasLiveResults) && catalogState([...visibleCatalog, ...sourceSearchHits])}{liveResults}</section>
               ) : catalog.length === 0 ? catalogState([]) : (
                 <div className="mk-discover">
                   {scopeLimited && <p className="mk-web-hint" data-market-scope-hint>{t('market.scopeHint')}</p>}
-                  {catalogState(visibleCatalog)}
+                  {forYouShown ? <>
+                    <ForYouGroup forYou={forYou} renderCard={card} onSettings={() => setForYouSettings(true)} />
+                    <section><div className="mk-for-you-head"><h2>{t('market.forYou.rest')}</h2></div>{catalogState(visibleCatalog.filter((c) => !forYou.shown.some((p) => p.card.id === c.id)))}</section>
+                  </> : catalogState(visibleCatalog)}
                 </div>
               )
             ) : tab === 'webapp' ? (

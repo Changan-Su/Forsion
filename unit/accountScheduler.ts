@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 
 type Entry = { user: string; stamp: string }
 const valid = (r: Entry) => typeof r.user === 'string' && /^[a-z0-9_-]{1,64}$/.test(r.user) &&
@@ -54,9 +55,14 @@ export function accountScheduler(root: string, unitId: string, lifetime: AbortSi
     if (!valid({ user, stamp })) throw Error('Invalid schedule reference')
     const key = name(user, stamp)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const tmp = join(dir, '.' + randomUUID())
-    await writeFile(tmp, JSON.stringify({ user, stamp }), { flag: 'wx', mode: 0o600 })
-    await rename(tmp, join(dir, key))
+    const tmp = join(dir, '.' + randomUUID()), file = join(dir, key)
+    await replaceWithSyncedFile(tmp, file, JSON.stringify({ user, stamp }))
+    try { await syncMemberEntry(file, root) } catch (error) {
+      // Only unsupported directory operations may fall back to the file flush alone.
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (!code || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code)) throw error
+      console.warn('[unit] Directory sync is unavailable for schedule registrations')
+    }
     lifetime.throwIfAborted()
     try { return await dispatch() } finally {
       generation.set(key, (generation.get(key) ?? 0) + 1)

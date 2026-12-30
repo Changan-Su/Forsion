@@ -14,7 +14,7 @@ import { validZone, wallError, wallInstants, wallMinute, uniqueInstant } from '.
  * 该文件不进云同步(agentFileSync 白名单不含它)、不影响 agent 名册缓存(dirStamp 只看 config/SOUL)。
  * 「当…」的校验 / 求值 / 摘要 / 下次时刻都查 triggerRegistry;老七种注册在本文件末尾,新源在 triggerSources.ts。
  */
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import { AUTOMATION_MESSAGE_LIMIT, AUTOMATION_MESSAGE_PROMPT_LIMIT, type SendMessageAction } from '../contracts/automationMessage.js';
 import { randomUUID, createHash } from 'node:crypto';
 import path, { join } from 'node:path';
@@ -390,41 +390,93 @@ export interface TriggerOnly {
 
 export const triggersFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'triggers.json');
 
+/**
+ * 缺文件返回空列表，其他读取失败记录警告并抛错。单账号遇到坏内容时保留原件并尝试另存副本。
+ * 留底失败也会抛出规则读取错误，调用方不能按空列表继续。
+ */
 export async function loadTriggers(): Promise<MuseTrigger[]> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(triggersFile(), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return []; // 无文件 → 空(manage_automation set 时重建)
-  }
-  try {
-    const arr = JSON.parse(raw);
-    if (isMultiAccount() && (!Array.isArray(arr) || arr.some(t => !t || typeof t.id !== 'string' || !t.cond?.type))) throw Error('Invalid rule storage');
-    return Array.isArray(arr) ? arr.filter((t) => t && typeof t.id === 'string' && t.cond?.type) : [];
-  } catch (error) {
-    if (isMultiAccount()) throw error;
-    // 损坏:先把原文挪去备份再空启——否则「读空→下次保存」会把整份规则静默抹成新文件。
-    await fs.rename(triggersFile(), `${triggersFile()}.bad-${Date.now()}`).catch(() => {});
-    return [];
-  }
+  return loadTriggersStrict({ keepBadCopy: true });
 }
 
-/**
- * 严格读(模板 enable / reset / 同步、带 origin 的保存用):没有文件 = 空;读不出、解析不了、不是数组、条目坏了 =
- * 「不知道」,抛错、**不改名备份**、调用方一律不写回 —— loadTriggers 的「挪去备份再空启」会让下一次保存写出只剩一条的新文件。
- */
-export async function loadTriggersStrict(): Promise<MuseTrigger[]> {
-  let raw: string;
+// 只核对落盘类型。插件可能尚未加载，不能按当前注册的触发源筛掉规则。
+function isStoredTrigger(value: unknown): value is MuseTrigger {
+  if (!value || typeof value !== 'object') return false;
+  const t = value as Partial<MuseTrigger>;
+  return typeof t.id === 'string' && !!t.id.trim() && typeof t.desc === 'string'
+    && typeof t.cond?.type === 'string' && !!t.cond.type.trim()
+    && typeof t.enabled === 'boolean' && (t.observe === undefined || typeof t.observe === 'boolean')
+    && Number.isFinite(t.cooldownHours) && typeof t.createdAt === 'string'
+    && (t.lastFiredAt === null || typeof t.lastFiredAt === 'string')
+    && (t.actions === undefined || (Array.isArray(t.actions) && t.actions.length > 0
+      && t.actions.every((a) => typeof a?.type === 'string' && !!a.type.trim())));
+}
+
+async function keepBadTriggerCopy(file: string, raw: Buffer): Promise<void> {
+  const bad = `${file}.bad-${createHash('sha256').update(raw).digest('hex')}`;
+  // 同名文件可能只写了一部分。保留它，完整副本用另一个固定名字，避免每次巡检都追加。
+  for (const dest of [bad, `${bad}.complete`]) {
+    const existing = await fs.lstat(dest).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!existing) {
+      const tmp = join(path.dirname(file), `.triggers.json.tmp-${randomUUID()}`);
+      const handle = await fs.open(tmp, 'wx', 0o600);
+      try {
+        await fs.writeFile(handle, raw).finally(() => handle.close());
+        // 只发布完整副本。并发读取时不能覆盖另一个进程已经留下的文件。
+        await fs.link(tmp, dest);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      } finally {
+        await fs.unlink(tmp);
+      }
+    }
+    // 检查后或发布冲突时，路径可能已被替换成管道或软链接。只信打开的同一个句柄。
+    if (existing && (!existing.isFile() || existing.size !== raw.length)) continue;
+    if (!constants.O_NONBLOCK || !constants.O_NOFOLLOW) continue;
+    const copy = await fs.open(dest, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(() => null);
+    if (!copy) continue;
+    try {
+      const stat = await copy.stat();
+      if (stat.isFile() && stat.size === raw.length && (await copy.readFile()).equals(raw)) return;
+    } finally {
+      await copy.close();
+    }
+  }
+  throw new Error('Automation rule backup contents differ');
+}
+
+const unreadableWarning = '[muse] Cannot read triggers.json. Automation rule state is unknown.';
+
+/** 缺文件返回空列表，其他失败记录警告并抛错。读盘错误原样抛出，只有单账号的 keepBadCopy 会尝试留底。 */
+export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<MuseTrigger[]> {
+  const file = triggersFile();
+  let raw: Buffer;
   try {
-    raw = await fs.readFile(triggersFile(), 'utf8');
+    raw = await fs.readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    console.warn(unreadableWarning);
     throw error;
   }
-  const arr: unknown = JSON.parse(raw);
-  if (!Array.isArray(arr) || arr.some((t) => !t || typeof t.id !== 'string' || !t.cond?.type)) throw new Error('Automation rules file is unreadable');
-  return arr as MuseTrigger[];
+  let arr: unknown;
+  try {
+    arr = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+  } catch {
+    // 原生解析错误可能带有规则正文，不能交给日志或接口。
+  }
+  if (Array.isArray(arr) && arr.every(isStoredTrigger)) return arr;
+  console.warn(unreadableWarning);
+  if (keepBadCopy) {
+    if (isMultiAccount()) throw new Error('Invalid rule storage');
+    try {
+      await keepBadTriggerCopy(file, raw);
+    } catch {
+      console.warn('[muse] Cannot back up unreadable triggers.json.');
+    }
+  }
+  throw new Error('Automation rules file is unreadable');
 }
 
 /** 无副作用的读(HTTP 前置读用):解析不了也不改名备份,返回 undefined = 不知道。 */
@@ -489,6 +541,28 @@ export async function markTriggersFired(ids: string[], at = new Date(), cursors?
         t.firedDay = { day, n: t.firedDay?.day === day ? t.firedDay.n + 1 : 1 };
       }
       if (t.cond?.type === 'at') t.enabled = false; // 一次性:触发即熄(留痕;改期+启用即复用)
+    }
+    if (changed) await saveTriggers(list);
+  });
+}
+
+/** markTriggersFired 会改掉的几格,标记之前的样子。 */
+export interface TriggerMark { epoch: string; enabled: boolean; lastFiredAt: string | null; lastEventCursor?: EventCursor; firedDay?: { day: string; n: number } }
+/** 把一次触发退回(额度用完、什么都没做的那一轮,museQuota.ts):只动触发条件没改过、标记还是那一次写的规则。
+ *  一次性规则触发即熄,一并开回来;用户或引擎停用过的(有 disabledBy / disabledReason)不开。 */
+export async function restoreTriggers(marks: Record<string, TriggerMark>, firedAt: string): Promise<void> {
+  if (!Object.keys(marks).length) return;
+  await withTriggersLock(async () => {
+    const list = await loadTriggersStrict(); // 读不出 = 不知道:抛,留着下次再退
+    let changed = false;
+    for (const t of list) {
+      const was = Object.hasOwn(marks, t.id) ? marks[t.id] : undefined;
+      if (!was || was.epoch !== triggerEpoch(t) || t.lastFiredAt !== firedAt) continue;
+      changed = true;
+      t.lastFiredAt = was.lastFiredAt;
+      if (was.lastEventCursor) t.lastEventCursor = was.lastEventCursor; else delete t.lastEventCursor;
+      if (was.firedDay) t.firedDay = was.firedDay; else delete t.firedDay;
+      if (t.cond?.type === 'at' && was.enabled && !effectiveDisabledBy(t)) t.enabled = true;
     }
     if (changed) await saveTriggers(list);
   });
@@ -1776,11 +1850,11 @@ export function nextRunAt(t: MuseTrigger, from: Date = new Date()): string | nul
 }
 
 /** 命中规则 → Muse kickoff 附加段(英文,进模型)。 */
-export function buildTriggerKickoff(fired: MuseTrigger[]): string {
+export function buildTriggerKickoff(fired: MuseTrigger[], max = 5): string {
   if (!fired.length) return '';
   // 按 id 去重:E7 后同一条 db_changed 规则一轮可命中多行(fired 含重复引用),不去重会挤占 slice(0,5) 的名额。
   const uniq = [...new Map(fired.map((t) => [t.id, t])).values()];
-  const lines = uniq.slice(0, 5).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
+  const lines = uniq.slice(0, max).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
   return (
     // 11-20:add_muse_todo 必填依据。命中的规则本身就是依据 —— 写在这里,免得它漏了依据被拒、收尾时这次命中就丢了(一次性规则起周期时已关;Codex 11-20 P2)。
     '\n\n[Watch triggers fired this cycle — the user explicitly asked to be told about these; handle them FIRST via add_muse_todo, citing the fired rule as evidence (kind "rule", the rule as source, its condition as quote)]\n' +

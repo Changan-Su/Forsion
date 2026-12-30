@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 pids=()
-(npm --prefix tangu-agent ci --no-audit --no-fund && npm --prefix tangu-agent run build && node tangu-agent/scripts/check-dist-lf.mjs tangu-agent/dist) &
+(npm --prefix tangu-agent ci --no-audit --no-fund && npm --prefix tangu-agent run build && cargo build --release --manifest-path tangu-agent/native/image-worker/Cargo.toml && node tangu-agent/scripts/check-dist-lf.mjs tangu-agent/dist) &
 pids+=("$!")
 for runtime in python node git office; do
   node "desktop/build/fetch-$runtime.cjs" darwin arm64 &
@@ -46,6 +46,8 @@ if [[ "$shared" == true ]]; then
   echo "Using $SHELL_ARTIFACT from producer run $GITHUB_RUN_ID"
 else
   echo 'Building the desktop and web bundles on the Mac runner'
+  # The renderer bundle needs more than the default heap (about 2 GB) on a Mac runner.
+  export NODE_OPTIONS=--max-old-space-size=4096
   npm --prefix desktop run build:unitweb
   npm --prefix desktop run build
 fi

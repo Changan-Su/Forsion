@@ -120,10 +120,10 @@ async function setupLoop(): Promise<void> {
   await runMigration();
 }
 
-async function runToDone(runId: string): Promise<void> {
+async function runToDone(runId: string, extra: Record<string, unknown> = {}): Promise<void> {
   await createRun({
     id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox' } },
+    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox' }, ...extra },
   });
   enqueueRun('S', runId);
   const t0 = Date.now();
@@ -164,6 +164,20 @@ describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
     // 负对照:升级前的扁平形态会把两轮正文压成一条 assistant('looking\n\ndone') 且 tool 尾随 —— 不能再出现。
     expect(history.some((m) => m.content === 'looking\n\ndone')).toBe(false);
     expect(history.findIndex((m) => m.role === 'tool')).toBeLessThan(history.length - 2);
+  });
+
+  it('「先说打算」那句随用户消息一起回放,逐字不变(前缀缓存靠它);父会话派来的一句没有', async () => {
+    await setupLoop();
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', 'u1', 'tangu', 't', 'm1', 'user')`);
+    const head = (i: number) => (payloads[i].messages as any[]).filter((m) => m.role !== 'system').slice(0, 2).map((m) => `${m.role}:${m.content}`);
+    await runToDone('R1', { origin: 'client' });
+    expect(head(0)[0]).toBe('user:hi R1');
+    expect(head(0)[1]).toMatch(/^user:\[Opening, not written by the user/);
+    await runToDone('R2', { origin: 'client', fromParent: true });
+    const next = payloads.length - 1;
+    expect(head(next)).toEqual(head(0));
+    const last = (payloads[next].messages as any[]).filter((m) => m.role === 'user').map((m) => String(m.content));
+    expect(last.filter((c) => c.startsWith('[Opening, not written by the user'))).toHaveLength(1); // 只有 R1 那条
   });
 
   // B3 step (3) 已落地:写侧 agentLoop 的 appendStep 经 stepLlmResponse 把模型的 output items

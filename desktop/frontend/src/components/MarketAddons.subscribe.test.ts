@@ -20,12 +20,14 @@ import { resetMarketAddonsSupport } from '../services/marketAddons'
 import { deviceRecord, markInstalledHere, resetSubscriptionsForTest } from '../services/marketSubscriptions'
 import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
-type Req = { path: string; method?: string; body?: unknown }
+type Req = { path: string; method?: string; body?: unknown; expectAccountId?: string }
 let routes: Record<string, (req: Req) => { status: number; json?: any }>
 const cloudFetch = vi.fn(async (req: Req) => {
   const key = `${req.method || 'GET'} ${req.path.split('?')[0]}`
   const r = routes[key]
-  return r ? r(req) : { status: 404, json: { detail: 'Not found' } }
+  if (req.expectAccountId && req.expectAccountId !== 'acc-1') return { status: 0, error: 'account_changed' }
+  const response = r ? await r(req) : { status: 404, json: { detail: 'Not found' } }
+  return { ...response, accountChecked: !!req.expectAccountId }
 })
 let host: HTMLDivElement
 let root: Root
@@ -191,6 +193,10 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-go]')!.textContent).toBe('Install "Tally", then subscribe')
     await click(q('[data-addon-confirm-go="with-bases"]'))
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['p-tally', 'a1'])
+    expect(store.install.mock.calls.map((c) => c.at(2))).toEqual(['base', 'addon'])
+    const hosts = store.install.mock.calls.map((call) => call.at(1))
+    expect(hosts[0]).toBeInstanceOf(HTMLElement)
+    expect(hosts[1]).toBe(hosts[0])
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(1)
   })
 
@@ -200,6 +206,7 @@ describe('the subscribe button', () => {
     await mountOne(addon('a1'))
     await click(q('[data-addon-subscribe="off"]'))
     await click(q('[data-addon-confirm-go]'))
+    expect(store.install.mock.calls[0].at(1)).toBe(dialog()!.querySelector('.mk-addon-review'))
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
     expect(dialog()).toBeTruthy()
   })
@@ -426,7 +433,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(box)
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: false }) }, false)
+    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: false }) }, false, 0)
     expect(bridge.choices[SLUG]).toEqual({ tally: false })
     expect(addonDataChoice(SLUG, 'tally')).toBe(false)
     expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
@@ -516,7 +523,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: false }) }, false)
+    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: false }) }, false, 0)
     expect(puts()).toEqual([])
     expect(store.install).not.toHaveBeenCalled()
     expect(dialog()).toBeTruthy()
@@ -578,7 +585,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row="tally"] [data-addon-data-undecided]')).toBeNull()
     bridge.get.mockImplementation(bridge.read)
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: true }) }, false)
+    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: true }) }, false, 0)
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
   })
 
@@ -668,7 +675,7 @@ describe('G-ui ⑯ an untouched "Your call" row stays "Your call" through a broa
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     bridge.get.mockImplementation(bridge.read)
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: true }) }, false)
+    expect(bridge.confirm).toHaveBeenCalledWith('acc-1', SLUG, { tally: expect.objectContaining({ want: true }) }, false, 0)
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
   })
 })

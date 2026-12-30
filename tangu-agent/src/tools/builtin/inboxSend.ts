@@ -11,8 +11,12 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../../core/db.js';
 import type { ToolProvider } from '../toolRegistry.js';
+import type { ToolContext } from '../toolTypes.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { forwardInboxToChannels } from '../../channels/forward.js';
+import { agentMessageHub, type AgentMessageOutcome } from '../../channels/agentMessages.js';
+import { standInOf } from '../../services/accessDomain.js';
+import { workspaceRun } from '../../workspace/runs.js';
 
 const MAX_PER_HOUR = 20;
 /** 正文上限(工具入口超了报错让模型缩短 —— 任务卡在末尾,静默截断会先截掉它;投递内核仍按它截,自动化 notify 行为不变)。 */
@@ -29,7 +33,7 @@ export function stripTodoHeaders(md: string): string {
   return md.replace(/^[^\S\n]*todo[^\S\n]*:[^\S\n]*[A-Za-z0-9_-]{1,64}[^\S\n]*$\n?/gim, ''); // [^\S\n] = 桌面 \s 去掉换行(含 NBSP / 全角空格)
 }
 
-export interface InboxSendResult { ok: boolean; error?: string }
+export interface InboxSendResult { ok: boolean; error?: string; id?: string }
 
 /** 投递内核:频控+落库+通道转发。senderId 缺省=默认 agent;自动化 notify 传 `automation:<ruleId>`。
  *  forward 缺省 = 非 Muse 发信人都转发;urgent=true 强制转发。
@@ -42,7 +46,7 @@ export function shouldForward(msg: { forward?: boolean; urgent?: boolean }, send
 
 export async function sendInboxMessage(
   userId: string,
-  msg: { title: string; body?: string; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number },
+  msg: { title: string; body?: string; en?: { title: string; body: string }; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number; thread?: { kind: 'quota-pause'; pauseId: string } },
   occurrence?: string,
 ): Promise<InboxSendResult> {
   const title = String(msg.title || '').trim().slice(0, 200);
@@ -61,17 +65,46 @@ export async function sendInboxMessage(
     if ((Number(cntRows?.[0]?.n) || 0) >= MAX_PER_HOUR) {
       return { ok: false, error: `已达本小时收件箱发送上限(${MAX_PER_HOUR} 条),请稍后再发或合并内容。` };
     }
-    await query(
+    const id = occurrence ?? uuidv4();
+    // en / thread 只有引擎自己写的信才带(inbox_send 工具不透传):界面凭 thread 挂卡,模型写不出来
+    if (msg.en || msg.thread) await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, thread, sender_kind, sender_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'agent', ?)`,
+      [id, userId, title, body, msg.en?.title ?? null, msg.en?.body ?? null, msg.thread ? JSON.stringify(msg.thread) : null, senderId],
+    );
+    else await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id)
        VALUES (?, ?, ?, ?, 'agent', ?)`,
-      [occurrence ?? uuidv4(), userId, title, body, senderId],
+      [id, userId, title, body, senderId],
     );
     const forward = shouldForward(msg, senderId);
     if (forward) forwardInboxToChannels({ userId, title, body, senderKind: 'agent', senderId });
-    return { ok: true };
+    return { ok: true, id };
 
   } catch (e: any) {
     return { ok: false, error: `Error: ${e?.message || e}` };
+  }
+}
+
+/** Muse cycles, subagents, stand-ins, workspace tasks and runs started from a chat channel only write to the inbox. */
+export function mayMessageChannel(ctx: ToolContext): boolean {
+  return !ctx.muse && !((ctx.subAgentDepth ?? 0) >= 1) && ctx.runOrigin !== 'channel' && !standInOf(ctx) && workspaceRun(ctx.runId)?.domain.role !== 'work';
+}
+const channelsFor = (ctx: ToolContext) => (mayMessageChannel(ctx) ? agentMessageHub()?.agentMessageKinds() ?? [] : []);
+
+function outcomeText({ result, channel }: AgentMessageOutcome, asked: string | undefined, name: (kind?: string) => string): string {
+  const on = name(channel);
+  switch (result) {
+    case 'sent': return asked && asked !== channel
+      ? `Saved to the inbox and sent to the user on ${on}, because ${name(asked)} cannot reach them right now. It is delivered. Do not send it again.`
+      : `Saved to the inbox and sent to the user on ${on}.`;
+    case 'forwarded': return `Saved to the inbox. The user's inbox forwarding also sends it to ${on}.`;
+    case 'unconfirmed': return `Saved to the inbox and passed to ${on}, but it is not certain that it arrived. Do not send it again.`;
+    case 'failed': return `Saved to the inbox. Not sent to a channel: ${on} did not accept it.`;
+    case 'computer': return 'Saved to the inbox. Not sent to a channel: the user is at the computer.';
+    case 'limit': return 'Saved to the inbox. Not sent to a channel: 3 messages already went out in the last hour. Do not try again this hour.';
+    case 'unreachable': return 'Saved to the inbox. Not sent to a channel: none can reach the user right now.';
+    case 'off': return 'Saved to the inbox. Not sent to a channel: channel messages are turned off right now.';
   }
 }
 
@@ -114,6 +147,47 @@ export const inboxSendProvider: ToolProvider = {
           },
         },
       },
+      definitionFor: (ctx) => {
+        const base = inboxSendProvider.tools()[0].definition!;
+        const kinds = channelsFor(ctx);
+        if (!kinds.length) return base;
+        const fn = base.function;
+        // The model took the inbox itself for an instant alert and picked `none` for failures, so the text says who sees what.
+        // One case for each kind of run: with both in one text, the model followed one and dropped the other.
+        const when = ctx.runOrigin === 'unattended'
+          ? 'Nobody is watching this run, and a user who is away learns of a problem only through a channel: pick one when the message reports a failure or something that needs them. When everything is as expected, pick `none`.'
+          : 'They cannot see this conversation once they leave the computer: when they say they are going out and need the result, send it with `channel` before you give your final reply.';
+        const plugins = kinds.filter((c) => c.name.en.toLowerCase() !== c.kind).map((c) => `${c.kind} is ${c.name.en}`).join(', ');
+        return {
+          ...base,
+          function: {
+            ...fn,
+            description: `${fn.description}\nThe inbox is only seen at the computer. With \`channel\` the message also reaches the user's phone. ${when}`,
+            parameters: {
+              ...fn.parameters,
+              properties: {
+                ...fn.parameters.properties,
+                // Required, with `none` as an answer: left optional, the model skipped it even for a backup that had failed for days.
+                channel: {
+                  type: 'string',
+                  enum: [...kinds.map((c) => c.kind), 'none'],
+                  description: "Chat channel that also takes this message to the user's phone. Pick one when something in it went wrong or needs attention, "
+                    + 'when a long task finished, or for a result they are waiting for. '
+                    + 'Pick `none` when a routine check found nothing unusual, or the message can wait until they open the app. '
+                    + `While they are at the computer the message stays in the inbox either way.${plugins ? ` (${plugins})` : ''}`,
+                },
+                user_asked: {
+                  type: 'boolean',
+                  // Someone who just said they are leaving still counts as at the computer for a few minutes.
+                  description: 'True only when the user asked in this conversation to be messaged on their phone or a channel, or said they are going out and need the result. '
+                    + 'It is then sent even while they are at the computer.',
+                },
+              },
+              required: [...fn.parameters.required, 'channel'],
+            },
+          },
+        };
+      },
       execute: async (args, ctx) => {
         const body = String(args.body || '').trim();
         if (body.length > MAX_BODY) {
@@ -127,6 +201,17 @@ export const inboxSendProvider: ToolProvider = {
           senderId,
         });
         if (!r.ok) return r.error || 'Error: send failed';
+        const kinds = channelsFor(ctx);
+        const channel = kinds.find((c) => c.kind === args.channel)?.kind;
+        // Asked for a message on a channel but not which one: the hub picks.
+        if (r.id && (channel || (kinds.length && args.channel !== 'none' && args.user_asked === true))) {
+          const outcome = await agentMessageHub()!.deliverAgentMessage({
+            inboxId: r.id, userId: ctx.userId, title: String(args.title || ''), body, senderId, sessionId: ctx.sessionId,
+            channel, userAsked: args.user_asked === true, forwarded: shouldForward({}, senderId),
+          }).catch((): null => null);
+          if (!outcome) return 'Saved to the inbox. Not sent to a channel because of an internal error.';
+          return outcomeText(outcome, channel, (kind) => kinds.find((c) => c.kind === kind)?.name.en ?? kind ?? 'the channel');
+        }
         return `已投递到用户收件箱：「${String(args.title || '').trim().slice(0, 200)}」。`;
       },
     },

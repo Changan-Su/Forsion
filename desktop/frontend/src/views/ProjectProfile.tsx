@@ -67,7 +67,8 @@ export function useProjectWorkspace(session?: SessionRecord | null): ProjectWork
   const signature = useApp((a) => {
     if (!session?.project_path || session.projectless) return ''
     const all = a.workspaces()
-    const ws = all.find((w) => w.key === sessionWorkspaceKey(session, all))
+    const key = sessionWorkspaceKey(session, all)
+    const ws = all.find((w) => w.key === key)
     // 家目录不行:引擎的 isForbiddenProjectDir 拒绝它(默认工作区没配置时回落家目录,或旧别名会话就在家目录)→ 照旧 Agent 详情。
     // 判的是**会话自己的**路径:引擎按 sessionId 绑定的就是它。
     return isProjectWorkspace(ws) && session.project_path !== a.homeDir ? JSON.stringify({ key: ws.key, name: ws.name, path: ws.path, system: ws.system, isDefault: ws.isDefault, sessionKeys: ws.sessionKeys }) : ''

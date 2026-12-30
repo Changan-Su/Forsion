@@ -1,3 +1,4 @@
+import { ENGINE_UNTITLED_SESSION } from './sessionTitle'
 import { useChildChat } from './stores/childChatStore';
 /**
  * `ctx.tangu` 探针的实现(2026-08-29+)。契约与「为什么要探针」见
@@ -43,12 +44,13 @@ import type { TanguDesktopConfig } from './types'
 import { getSessionDetail, resolveLocalUsageChats, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
 import { hasNativeFeature } from './features/runtime'
 import { completeInline, fimInline, FIM_UNAVAILABLE } from './services/inlineAi'
+import { searchImages } from './services/imageSearch'
 import { translate } from './i18n'
 import { activeTranslationEngine } from './amadeus/plugins/translationEngines'
 import { engineTranslate } from './services/engineTranslate'
 
 import { submitDocumentTask } from './services/documentTasks'
-import { openSession } from './sessionNav'
+import { openSession, showSession } from './sessionNav'
 import { createAgentForPlugin, importSessionsForPlugin, type AgentImportDeps } from './services/pluginAgentImport'
 import { connectionTarget } from './services/engine/targets'
 import { CATALOG_TTL_MS, catalogFor, ensureCatalog, ensureCatalogModels } from './services/engine/catalog'
@@ -394,7 +396,8 @@ const basename = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).
 export async function startChat(o: TanguStartChatOptions): Promise<TanguStartChatResult> {
   const alive = typeof o?.alive === 'function' ? o.alive : () => true
   const prompt = typeof o?.prompt === 'string' ? o.prompt.trim() : ''
-  if (!prompt) return { ok: false, error: 'prompt is required' }
+  const images = o?.images ?? []
+  if (!prompt && !images.length) return { ok: false, error: 'prompt is required' }
   if (prompt.length > START_CHAT_MAX_PROMPT) return { ok: false, error: `prompt is too long (max ${START_CHAT_MAX_PROMPT} characters)` }
   const modelId = typeof o.modelId === 'string' ? o.modelId.trim() : undefined
   if (modelId && !readModels().some(m => m.id === modelId)) return { ok: false, error: `unknown model: ${modelId}` }
@@ -416,6 +419,10 @@ export async function startChat(o: TanguStartChatOptions): Promise<TanguStartCha
   if (modelId) app.setNewChatModel(modelId)
   if (o.thinkingLevel !== undefined) app.setNewChatCfg(c => ({ ...c, thinkingLevel: o.thinkingLevel }))
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+  if (images.length) { // 图片只进输入框:发不发由用户按
+    app.setPendingShare({ text: prompt, files: images.map((f) => new File([f.bytes as BlobPart], f.name, { type: f.mime })) })
+    return { ok: true }
+  }
   if (!o.send) {
     app.setPendingDraft(prompt)
     return { ok: true }
@@ -466,7 +473,7 @@ async function startChatMode(o: { modes: string[]; draft?: string; alive: () => 
  *  动态 import:那边回头引本文件的 waitBackend / agentKnown。 */
 function mountChat(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount {
   let disposed = false
-  let mounted: { latest(): Promise<TanguStartChatResult>; dispose(): void } | null = null
+  let mounted: { latest(): Promise<TanguStartChatResult>; renew(): Promise<TanguStartChatResult>; dispose(): void } | null = null
   const type = pluginChatType(o)
   let ownQuote = 0 // 这次挂载自己投的那条引用的序号(引用位是全应用共用的一个槽,同名的另一次挂载也往里投)
   const dispose = (): void => {
@@ -502,6 +509,7 @@ function mountChat(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount {
     },
     // 预填按会话投(Composer2 消费):会话接上之后才有 id,所以排在接上之后。
     prefill: (text) => { if (typeof text === 'string' && text.trim()) void session().then((r) => { if (!disposed && r.ok && r.sessionId) usePluginChat.getState().queue(r.sessionId, text) }) },
+    renew: () => ready.then(() => (disposed || !mounted ? { ok: false, error: 'disposed' } : mounted.renew())),
     dispose,
   }
 }
@@ -588,7 +596,7 @@ const agentImportDeps: AgentImportDeps = {
   refreshSessions: () => { const s = useApp.getState(); if (s.cfg) void s.refreshSessions?.(s.cfg)?.catch?.(() => {}); window.tangu?.requestMainAction?.('sessions-changed') },
 }
 
-export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {}): void {
+export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'videoCards' | 'chatParts' | 'splitChatText'> = {}): void {
   // Computer Use 悬浮小画面(?window=pip)里:这一轮跑在别的窗口,停止 / 状态经主进程转过去(computerUsePipAgent.ts)
   const pip = pipAgentClient()
   setTanguProbe({
@@ -601,6 +609,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
       const mode = useApp.getState().desktopConfig?.mode
       return mode === 'managed' ? null : mode === 'external' ? 'external-engine' : 'pending'
     },
+    sessionTitle: (id) => { const s = useApp.getState(); const own = [...s.sessions, ...s.archivedSessions].find((x) => x.id === id)?.title ?? ''; return own.trim() === ENGINE_UNTITLED_SESSION ? '' : own },
     activeModel: readActiveModel,
     models: readModels,
     modelCatalog,
@@ -656,7 +665,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
       if (!alive()) return;
       useChildChat.getState().remember(session);
       useApp.setState(s => ({ configBySession: { ...s.configBySession, [id]: session.agent_config || {} } }));
-      openSession(id, { newTab: true });
+      showSession(id);
     } } : {}),
     ...(hasNativeFeature('tangu') && typeof window !== 'undefined' && window.tangu?.documentTasks ? {
       submitDocumentTask: async (o: Parameters<typeof submitDocumentTask>[0]) => {
@@ -671,6 +680,9 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     // 编辑器「问 Tangu」(G3-04):Tangu 激活时自己交进来(与注册 chat-panel 同一个谓词)。
     // automation-only 档案也会装本探针,那里没有侧栏对话 → 没交、方法缺席,编辑器不出入口。
     ...(fromTangu.askInChat ? { askInChat: fromTangu.askInChat } : {}),
+    ...(fromTangu.videoCards ? { videoCards: fromTangu.videoCards } : {}),
+    ...(fromTangu.chatParts ? { chatParts: fromTangu.chatParts } : {}),
+    ...(fromTangu.splitChatText ? { splitChatText: fromTangu.splitChatText } : {}),
     // 插件视图里的原生对话(ctx.tangu.mountChat):同一门控 —— 没有对话能力的档案里 ChatView 没有数据源。
     ...(hasNativeFeature('tangu') ? { mountChat } : {}),
     // 新对话输入区(ctx.tangu.mountComposer,主页插件化 S2):同一门控。
@@ -688,6 +700,8 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     ...(hasNativeFeature('tangu') ? { complete: async (req, opts) => (req.action === 'translate' && !req.modelId ? translateInline(req, opts) : completeInline(req, readActiveModel()?.id ?? null, opts)) } : {}),
     // 行内补全(FIM,2026-10-26+):同一门控、同一条 /agent/inline;模型取 fimModelChoice(),做不了一律 fim_unavailable。
     ...(hasNativeFeature('tangu') ? { fim: fimViaProbe } : {}),
+    // 按文字搜图(2026-12-25+):同一门控;有没有能搜的源由引擎答。
+    ...(hasNativeFeature('tangu') ? { searchImages } : {}),
     // 朗读(2026-11-21,划线条 / 结果卡 / ctx.tts):能配朗读模型的宿主才给(和设置「模型 → 语音」同一条件),同 Tangu 产品门控。
     ...(hasNativeFeature('tangu') && ttsHostAvailable() ? { tts: createSelectionTts() } : {}),
     // ⚠️只在 (模型 id, Space id) 这对值**真变了**时才回调。useApp 在流式回答期间每收一个

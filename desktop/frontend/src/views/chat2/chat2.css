@@ -1402,6 +1402,22 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   background: var(--overlay-light, rgba(127,127,127,.1)); color: var(--text-muted);
 }
 .t2-taskcard-tldr { color: var(--text-muted); overflow-wrap: anywhere; }
+.t2-taskcard-tldr:has(> .t2-taskcard-brief) { line-height: 1.55; }
+/* 「任务书 ›」跟在摘要末尾,不另起一行;点开在卡里展开 */
+.t2-taskcard-tldr > span + .t2-taskcard-brief { margin-left: 6px; }
+.t2-taskcard-head.cr-q { margin-bottom: -3px; } /* 摘要紧跟标题(卡的 gap 是 6px) */
+.t2-taskcard-toggle.t2-taskcard-brief { gap: 1px; color: var(--text-faint, var(--text-muted)); vertical-align: baseline; }
+/* 底行:左边模型药丸,右边一排按钮;放不下就药丸一行、按钮一行 */
+.t2-taskcard-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; min-width: 0; }
+.t2-taskcard-foot > .cr--bar { flex: 0 1 auto; margin-left: auto; }
+.t2-taskcard-model { display: inline-flex; min-width: 0; margin-left: -2px; transition: opacity var(--duration-fast) var(--ease-calm); }
+.t2-taskcard-model.is-aside { opacity: .4; } /* 指着「在这里做 / 交给 Muse」:那两颗不看这颗药丸 */
+@container (max-width: 520px) { .t2-taskcard-model { flex: 1 0 100%; } } /* 手机 / 窄栏:药丸单独一行,按钮在下一行 */
+.t2-taskcard-model .composer-chip.model-pill-btn { font-size: var(--ui-font-meta, 12px); }
+.cr-top > .t2-taskcard-x { align-self: center; margin-left: auto; }
+.t2c-apv-corner { display: inline-flex; }
+.t2c-apv-corner:empty { display: none; }
+.t2c-apv-corner:not(:first-child) { margin-left: 4px; }
 .t2-rulecard-row { display: grid; grid-template-columns: 2.5em minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .t2-rulecard-row > span:first-child { color: var(--text-muted); }
 .t2-taskcard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
@@ -1543,8 +1559,6 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-quota-action.upgrade { color: var(--accent-ink); }
 .t2-quota-action.reset { color: var(--text-muted); }
 .t2-quota-advisory-cards { color: var(--text-muted); font-weight: 400; }
-.t2-quota-action.convert { color: var(--accent-ink); }
-.t2-quota-action.settings { color: var(--text-muted); }
 .t2-quota-action.points, .t2-quota-action.recharge { color: var(--accent-ink); }
 .t2-quota-action:hover:not(:disabled), .t2-quota-dismiss:hover { background: var(--overlay-medium); }
 .t2-quota-action:disabled { color: var(--text-faint); cursor: default; }
@@ -1648,6 +1662,11 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-dm-receipt { display: flex; align-items: center; gap: 6px; margin: 4px 0; font-size: var(--ui-font-meta, 12px); }
 .t2-dm-receipt svg { flex: none; }
 .t2-dm-receipt.ok svg { color: var(--green); }
+/* 对话里点了「不感兴趣」的商店推荐:收成一行,撤销是行内文字按钮。 */
+/* 主动推荐的卡只留两行介绍,全文在「详情」里 */
+.t2-store-offer .mk-chat-card > p:first-of-type { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.t2-store-offer-off button { padding: 0 4px; border: 0; background: none; color: var(--text-light); font: inherit; cursor: pointer; }
+.t2-store-offer-off button:hover { color: var(--text); }
 /* 挂起审批的结局(<approval_update> 落库行):每张一行。和打断标记一样是给模型的机器行,对人只是一行说明;输出在原工具卡里。 */
 .t2-apv-update { display: flex; flex-direction: column; align-items: center; gap: 2px; margin: 4px 0; }
 .t2-apv-update-row { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
@@ -2298,7 +2317,8 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .t2-dm-bar > .grow { flex: 1; }
 /* 联系人条下沿:正文从它底下钻进去时淡 12px,不是一刀切(和底边那道渐隐叠着用) */
-.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream) {
+.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream),
+.cp-list .t2-stream {
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); -webkit-mask-composite: source-in;
   mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); mask-composite: intersect;
 }

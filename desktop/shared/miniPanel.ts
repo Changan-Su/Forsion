@@ -17,7 +17,11 @@ export interface MiniOpenOptions {
   /** `false` = not always on top (and no edge folding: a folded card behind other windows is unreachable). Absent = on top,
    *  as every Mini has been. Applies to the window this call opens or brings back; not part of the window's identity. */
   pin?: false
+  /** Height for a target whose window size is not remembered yet (Space recipe `mini.height`). Sizes the user chose win. */
+  height?: number
 }
+/** Accepted range of `height`, the same limits as dragging the window's edge. */
+export const MINI_HEIGHT_RANGE = { min: 160, max: 900 }
 /** What `window.tangu.openMini` resolves to (2.13.8+; older hosts resolve nothing). */
 export type MiniOpenResult =
   | { ok: true; reused: boolean }
@@ -47,7 +51,8 @@ export function normalizeMiniOpenOptions(raw: unknown): MiniOpenOptions | undefi
   const key = typeof r.key === 'string' ? r.key.trim().slice(0, 256) || undefined : undefined
   const duplicate = r.duplicate === true || undefined
   const pin = r.pin === false ? false as const : undefined
-  return sessionId || spaceId || view ? { sessionId, spaceId, params, view, mainView, title, key, duplicate, ...(pin === false ? { pin } : {}) } : undefined
+  const height = typeof r.height === 'number' && r.height >= MINI_HEIGHT_RANGE.min && r.height <= MINI_HEIGHT_RANGE.max ? Math.round(r.height) : undefined
+  return sessionId || spaceId || view ? { sessionId, spaceId, params, view, mainView, title, key, duplicate, ...(pin === false ? { pin } : {}), ...(height ? { height } : {}) } : undefined
 }
 
 /** Which Mini window a target belongs to: Space + view + identity. The same key reopens = focus that window.

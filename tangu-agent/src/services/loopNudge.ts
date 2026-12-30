@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ToolCall } from '../core/types.js';
-import { sortedJson } from './repeatedToolFailure.js';
+import { comparableArgs } from './repeatedToolFailure.js';
 
 /**
  * Notices when a run goes in circles and says so once. It never blocks a call or ends a run.
@@ -97,7 +97,7 @@ export class LoopNudgeGuard {
       if (repeatable.test(name) || changed(call) || name === 'view_image' || result.hasImage) continue;
       if (sleeps.test(command) || typeof result.content !== 'string') continue;
 
-      const key = digest(JSON.stringify([name, sortedJson(args)]));
+      const key = digest(JSON.stringify([name, comparableArgs(name, args)]));
       const version = digest(withoutElapsed(name, result.content));
       const prior = this.seen.get(key);
       // Two identical calls in one step are one decision.

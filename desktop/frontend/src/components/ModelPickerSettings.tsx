@@ -14,6 +14,7 @@ registerMessages({
   'picker.hint': { zh: '修改自动保存在当前设备。隐藏模型不会删除连接或改变已有会话。', en: 'Changes save automatically on this device. Hiding a model keeps its connection and existing conversations.' },
   'lib.kind.llm': { zh: '对话', en: 'Chat' },
   'lib.kind.image_gen': { zh: '图像生成', en: 'Image generation' },
+  'lib.kind.video_gen': { zh: '视频生成', en: 'Video generation' },
   'lib.kind.asr': { zh: '语音识别', en: 'Speech recognition' },
   'lib.kind.tts': { zh: '朗读', en: 'Read aloud' },
   'lib.kind.realtime': { zh: '语音通话', en: 'Voice call' },

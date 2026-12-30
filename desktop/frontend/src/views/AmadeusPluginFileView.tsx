@@ -2,13 +2,13 @@
  *  一个引擎视图类型(amadeus-plugin-file)服务所有插件文件类型 —— 挂载时按 params.filePath 反查已
  *  注册的 FileTypeContribution,调它的 mount(el, { filePath }) 把编辑器画进容器。插件晚于 boot 加载
  *  也没关系(挂载/重渲即查表;fileTypes 变化会触发重挂)。与 AmadeusDrawingView 同一套契约域包裹。 */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { useEffect, useRef, useState } from 'react'
 import { amadeus } from '../amadeus/api'
-import { isHostPath } from '@amadeus-shared/pdfLink'
 import { scopeFileExtension } from '../amadeus/plugins/fileExtension'
 import { externalPdfSurface } from '../amadeus/plugins/externalPdfSurface'
 import { externalOfficeSurface, releaseExternalSurface } from '../amadeus/plugins/externalOfficeSurface'
-import { fileOpenWithSystem, systemOpener } from '../amadeus/plugins/fileOpenWithSystem'
+import { fileOpenWithSystem, isExternalPluginPath, systemOpener } from '../amadeus/plugins/fileOpenWithSystem'
 import { vaultKindOf } from '../amadeus/store/vaultKind'
 import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
@@ -38,6 +38,7 @@ registerMessages({
 export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
   const { t } = useI18n()
   const filePath = useVaultRelParam(leaf, 'filePath')
+  const isExternal = isExternalPluginPath(filePath)
   const mode = useTheme((s) => s.mode)
   // 订阅 fileTypes:插件加载后新注册的类型会触发重渲染 → 从「无人能开」变为正常挂载。
   const fileTypes = usePluginStore((s) => s.fileTypes)
@@ -87,13 +88,13 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     const vs = createPluginViewSurface(pluginId, `plug:${leaf.id}`, ft.extensions ?? [])
     // 库外文件按后缀分桥:PDF(源只读 + 批注旁挂文件 + 另存)或 Office 三种(只读,什么都不写)。
     // 其他后缀到不了这里(findFileType 对库外只放行桥服务得了的后缀),兜底给 null,读也读不到。
-    const external = isHostPath(filePath) && amadeus
+    const external = isExternal && amadeus
       ? /\.pdf$/i.test(filePath) ? externalPdfSurface(filePath, amadeus)
         : pluginTakeoverSuffix(filePath) ? externalOfficeSurface(filePath, amadeus) : null
       : null
     // file.openWithSystem:只认这一份文件,只在桌面本机库提供。库内库外都走主进程:realpath 后的目标再核后缀
     // (只放 pdf/docx/xlsx/pptx),库内还核目标仍在库根里;系统接受打开才 true。
-    const system = fileOpenWithSystem(filePath, isHostPath(filePath), amadeus ?? {}, vaultKindOf(usePageStore.getState()) === 'local')
+    const system = fileOpenWithSystem(filePath, isExternal, amadeus ?? {}, vaultKindOf(usePageStore.getState()) === 'local')
     const extension = extendView ? scopeFileExtension(extendView) : null
     const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); system.dispose(); vs.dispose() }
     const dereg = addPluginViewTeardown(pluginId, disposeSurface)
@@ -140,6 +141,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     }
     let cleanup: (() => void | Promise<void>) | void
     try {
+      motionSurface(el)
       cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}), ...(system.open ? { openWithSystem: system.open } : {}) })
     } catch (e) {
       console.error('[amadeus] 插件文件视图挂载失败', e)
@@ -174,7 +176,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       // 已摘除的节点上,历史上会抛 removeChild 错)。
       queueMicrotask(() => queueMicrotask(() => el.remove()))
     }
-  }, [filePath, ft, vaultRoot, retry]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filePath, isExternal, ft, vaultRoot, retry]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!filePath) return <div className="amx-draw-state">{t('pluginfile.noFile')}</div>
   if (!ft) {
@@ -190,7 +192,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
           </button>
         )}
         {/* Office 三种没有内置视图:库外就地换成 wsfile 内置预览,库里交系统程序(同「默认打开方式」选「不用插件」的两种退路) */}
-        {pluginTakeoverSuffix(filePath) && (isHostPath(filePath) ? (
+        {pluginTakeoverSuffix(filePath) && (isExternal ? (
           <button className="btn ghost sm" onClick={() => { useWorkspace.getState().navigateLeaf(leaf.id, 'wsfile', { path: filePath, name: filePath.split(/[\\/]/).pop() || filePath }) }}>
             {t('pluginfile.openPreview')}
           </button>

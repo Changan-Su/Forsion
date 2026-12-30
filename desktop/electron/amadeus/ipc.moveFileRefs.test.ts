@@ -59,7 +59,7 @@ beforeEach(async () => {
   ;({ IPC } = await import('@amadeus-shared/ipc'))
   const { registerAssetProtocol } = await import('./assetProtocol')
   registerAssetProtocol(() => vault)
-  stop = registerIpc(() => null).stopSync
+  stop = registerIpc(() => true, () => null).stopSync
   await invoke(IPC.restoreVault)
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })

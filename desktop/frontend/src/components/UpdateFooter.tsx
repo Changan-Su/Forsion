@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeftRight, Check, ChevronDown, CircleAlert, CircleCheck, ExternalLink, GitBranch, Globe, Waypoints, X } from 'lucide-react'
+import { websiteBehind } from '../../../shared/updateSource'
 import { registerMessages, useI18n } from '../i18n'
 import type { UpdaterStatusInfo } from '../types'
 import { UPDATE_ERROR_KEYS, UpdateActions, mb, mbAtLeastOne } from './UpdateActions'
@@ -33,7 +34,10 @@ export function UpdateFooter({ upd, layer, setLayer, onClose }: {
   upd: UpdaterStatusInfo; layer: UpdateLayer; setLayer: (next: UpdateLayer) => void; onClose: () => void
 }) {
   const { t } = useI18n()
-  const [choice, setChoice] = useState<Choice>('auto')
+  // 手机「本次下载来源」:没选过就跟设置里的更新来源;设置不是「自动」时半屏里只列官网 / GitHub 两格
+  const [pref, setPref] = useState<Choice>('auto')
+  const [picked, setPicked] = useState<Choice | null>(null)
+  const choice = picked ?? pref
   const [opened, setOpened] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
@@ -51,6 +55,9 @@ export function UpdateFooter({ upd, layer, setLayer, onClose }: {
   const percent = Math.max(0, Math.min(100, Math.round(upd.percent || 0)))
 
   useEffect(() => { setFailure('') }, [phase, source])
+  useEffect(() => {
+    if (window.tangu?.openApkUpdate) void window.tangu.getUpdateSource?.().then(setPref).catch(() => { /* 读不到就按自动 */ })
+  }, [])
   const run = async (action: () => Promise<boolean>, message: string) => {
     if (busy) return
     setBusy(true)
@@ -98,7 +105,8 @@ export function UpdateFooter({ upd, layer, setLayer, onClose }: {
             : offering && source && !upd.opened ? <>
               {github ? <GitBranch size={16} /> : <Globe size={16} />}
               {github ? host : <>{site}<small>{host}</small></>}
-              {apk && (!canSwitch || choice === 'auto') && <small>{t('about.update.sourceAuto')}</small>}
+              {github && websiteBehind(version, upd.sourceVersions) && <small>{t('about.update.websiteNotYet')}</small>}
+              {apk && pref === 'auto' && (!canSwitch || choice === 'auto') && <small>{t('about.update.sourceAuto')}</small>}
               {canSwitch && apk && <button className="upd-src-switch" onClick={() => setLayer('source')} disabled={busy}>{t('wn.change')}<ChevronDown size={15} /></button>}
               {canSwitch && !apk && window.tangu?.switchUpdateSource && <button className="upd-src-switch" disabled={busy}
                 onClick={() => downloading ? setLayer('confirm') : swap()}>
@@ -126,8 +134,8 @@ export function UpdateFooter({ upd, layer, setLayer, onClose }: {
       <div className="wn-sheet" role="dialog" aria-label={t('wn.choices')} onClick={e => e.stopPropagation()}>
         <div className="wn-source">{t('wn.choices')}<button className="icon-btn" aria-label={t('whatsNew.close')} onClick={() => setLayer(null)}><X size={18} /></button></div>
         <p>{t('wn.once')}</p>
-        {(['auto', 'website', 'github'] as const).map(key => <button key={key} className="wn-option" aria-pressed={choice === key}
-          onClick={() => { setChoice(key); setLayer(null) }}>
+        {(pref === 'auto' ? ['auto', 'website', 'github'] as const : ['website', 'github'] as const).map(key => <button key={key} className="wn-option" aria-pressed={choice === key}
+          onClick={() => { setPicked(key); setLayer(null) }}>
           {key === 'auto' ? <><Waypoints size={17} />{t('about.update.sourceAuto')}<small>{upd.source === 'github' ? 'GitHub' : site}</small></>
             : key === 'website' ? <><Globe size={17} />{site}<small>forsion.net</small></> : <><GitBranch size={17} />GitHub<small>Releases</small></>}
           {choice === key && <Check size={16} />}

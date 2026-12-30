@@ -12,3 +12,7 @@ extensions/forsion-health/tangu-plugins/health-reader/tangu-plugin.json -text
 
 # The add-on digest contract fixture is checked byte for byte.
 desktop/electron/addonDigest.vectors.json -text
+
+# Deep add-on fixtures are matched by the SHA-256 of their entry file; CRLF checkouts would fail them.
+desktop/scripts/fixtures/review-desk/** -text
+desktop/scripts/fixtures/shorter-intervals/** -text

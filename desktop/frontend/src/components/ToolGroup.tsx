@@ -2,7 +2,8 @@
  * 回答里的「过程行」(10-17 用户选定,方案页 docs/ToBeImproved/借鉴Claude设计系统方案_2026-10-17/ 的 A;
  * 11-28 起按段落排,见文件后半的 segmentSteps):
  * 思考 + 一串连续的工具调用收成一行,不垫底、不画完成勾。
- * 折叠时:思考中→「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
+ * 折叠时:思考中→这一段思考的小标题(模型给了才有),没有就「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」,跑命令时模型写了说明就显示说明;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
+ * 两步之间的空档不退回汇总,换字的节奏在 tangu/calmLine.ts。
  * 展开:竖排步骤(图标列 + 步骤间细线),思考原文在第一步下;每个调用一行(动作 + 目标 + 可选 +增/-删),可再展开看参数/结果。
  * 复用 .tool-card-body/.label 样式;+增/-删 best-effort(算不出就只显目标)。
  */
@@ -22,7 +23,10 @@ import { isSelfWriteReceipt } from '../services/selfUpdates'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { kickToolOwners, useEngineTools, useToolLabelOf, type HostToolLabel, type ToolLabelPhase } from '../amadeus/plugins/toolResultCards'
 import { useAppIcon } from './appRefs'
+import { DelegateModel, delegateTarget } from './DelegateModel'
 import { inflightOf, inflightTextKey } from '../tangu/inflightTool'
+import { extractStreamingString } from '../stores/deskPlan'
+import { useCalmLine, type LineCandidate } from '../tangu/calmLine'
 
 registerMessages({
   // 过程分段(11-28):看图那一段的摘要;段太多时中间折起来的那一行
@@ -66,6 +70,7 @@ registerMessages({
   // 「N 个工具」读着像「一共只用了 N 个工具」;这里数的是调用次数(和英文 calls 同一口径)
   'tool.sumN': { zh: '{n} 步', en: '{n} tool calls' },
   'tool.verb.session': { zh: '子会话', en: 'Sub-session' },
+  'tool.verb.delegate': { zh: '子代理', en: 'Subagent' },
   'tool.sum.sessions': { zh: '开了 {n} 个子会话', en: 'Started {n} sub-session(s)' },
   // hand_off_task(11-08「另起话题」):把手头没做完的活挪进一个新会话接着做。摘要就是这一句(一轮里只会挪一次,不报个数)
   'tool.verb.handoff': { zh: '挪到子会话', en: 'Moved to a new session' },
@@ -105,6 +110,8 @@ type Kind = 'write' | 'edit' | 'run' | 'read' | 'search' | 'browse' | 'session' 
 interface Desc { kind: Kind; verbKey: string; label?: string; unowned?: boolean; target: string; adds?: number; dels?: number; isFile: boolean
   /** 写 / 改到的文件全路径:摘要按文件数算(同一个文件改三次只算一个),不按调用数。 */
   file?: string
+  /** 模型给这条命令写的一句说明。只用在「正在做」那一行;展开后的每一行和审批卡一律显示命令原文。 */
+  note?: string
   /** 一次改了好几个文件(apply_patch):全部路径,摘要按它们算。 */
   files?: string[]
   /** label 是插件 describe 给的整句(ctx.registerToolLabel):不拼目标、不加插件名。 */
@@ -193,7 +200,7 @@ export function isSteerDiscarded(ev: Pick<ToolEvent, 'isError' | 'startedAt' | '
   return ev.result === translateFor('zh', STEER_DISCARDED_KEY) || ev.result === translateFor('en', STEER_DISCARDED_KEY)
 }
 
-const SEARCH_TOOLS = new Set(['grep', 'search_files', 'glob_files', 'web_search'])
+const SEARCH_TOOLS = new Set(['grep', 'search_files', 'glob_files', 'web_search', 'image_search'])
 /** 判「同一个目标」用的键(导出给单测):宁可认不出重试(照旧挂红叉),也不把另一件事的成功记成这次失败的重试。
  *  文件类按完整路径(apply_patch 按动到的全部文件,含改名的目标)、命令按整条命令 + 工作目录、搜索按整段参数(词 + 范围);
  *  认不出目标的按整段参数。不用过程行的 target:那只是文件名 / 命令第一行,不同目录的同名文件会被当成一个。 */
@@ -241,12 +248,35 @@ const SumParts: React.FC<{ parts: SumPart[] }> = ({ parts }) => (
   <>{parts.map((p, i) => <React.Fragment key={i}>{i ? ' · ' : ''}{p.note ? <span className="tool-group-note">{p.text}</span> : p.text}</React.Fragment>)}</>
 )
 
+/** 参数还在流、JSON 没闭合时先认出已经写完整的那几个字段:路径半截不认(「写入 核」会一个字一个字地变)。
+ *  只看开头一段:path / user_note 都排在正文前面,正文再长也不用每次渲染从头扫。 */
+const STREAM_HEAD = 4000
+function streamedArgs(ev: ToolEvent): Record<string, string> {
+  const head = (ev.arguments || '').slice(0, STREAM_HEAD)
+  const out: Record<string, string> = {}
+  for (const k of ev.name === 'run_bash' ? ['user_note'] : ['path']) {
+    const v = extractStreamingString(head, k)
+    if (v?.done) out[k] = v.value
+  }
+  return out
+}
+/** 流到一半的 apply_patch:只认已经换行的那几行,文件名才是完整的。 */
+function streamedPatch(raw: string): string {
+  const head = raw.slice(0, STREAM_HEAD)
+  const text = ['patch', 'input', 'diff'].map((k) => extractStreamingString(head, k)).find(Boolean)?.value ?? head
+  return text.slice(0, text.lastIndexOf('\n') + 1)
+}
+const TABLE_VERB: Record<string, string> = { amadeus_add_rows: 'tool.verb.addedRows', amadeus_edit_rows: 'tool.verb.editedRows', amadeus_delete_rows: 'tool.verb.deletedRows' }
+const tableName = (v: unknown): string => baseName(typeof v === 'string' ? v : '').replace(/\.db$/i, '')
+const oneLine = (v: unknown): string | undefined => (typeof v === 'string' ? v.trim().split('\n')[0].replace(/[\s.。…]+$/, '') : '') || undefined
+
 /** 把一次工具调用描述成「动作 + 目标(+增/-删)」,供分组摘要与逐行展示。
  *  pluginName:工具名 → 所属插件的显示名(ToolGroup 从引擎插件名单里取;不给 = 插件工具照原名)。
  *  labelOf:插件给自家工具写的整句(ctx.registerToolLabel);只问内置工具以外的(default 分支),给不出就照旧写法。 */
 export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => string | undefined, labelOf?: (ev: ToolEvent) => HostToolLabel | undefined): Desc {
   let a: any = {}
-  try { a = ev.arguments ? JSON.parse(ev.arguments) : {} } catch { /* keep {} */ }
+  let cut = false
+  try { a = ev.arguments ? JSON.parse(ev.arguments) : {} } catch { cut = !ev.done; if (cut) a = streamedArgs(ev) }
   const path = typeof a.path === 'string' ? a.path : ''
   switch (ev.name) {
     case 'write_file':
@@ -259,13 +289,13 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'edit', verbKey: 'tool.verb.edited', target: baseName(path), adds, dels, isFile: true, file: path || undefined }
     }
     case 'apply_patch': {
-      const patch = String(a.patch ?? a.input ?? a.diff ?? ev.arguments ?? '')
-      const { adds, dels } = diffStat(patch)
+      const patch = cut ? streamedPatch(ev.arguments || '') : String(a.patch ?? a.input ?? a.diff ?? ev.arguments ?? '')
+      const { adds, dels } = cut ? { adds: 0, dels: 0 } : diffStat(patch)
       const m = patch.match(/(?:\*\*\* (?:Update|Add|Delete) File: |\+\+\+ |--- )([^\n]+)/)
       return { kind: 'edit', verbKey: 'tool.verb.edited', target: m ? baseName(m[1].trim()) : 'patch', adds, dels, isFile: true, file: m ? m[1].trim() : undefined, files: patchPaths(patch) }
     }
     case 'run_bash': case 'run_background':
-      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], isFile: false }
+      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], note: oneLine(a.user_note), isFile: false }
     case 'run_python':
       return { kind: 'run', verbKey: 'tool.verb.ran', target: 'python: ' + String(a.code ?? '').split('\n')[0], isFile: false }
     case 'read_file': case 'read_document': case 'read_log': case 'view_image': case 'display_file':
@@ -295,9 +325,11 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'search', verbKey: 'tool.verb.searched', target: String(a.pattern ?? a.query ?? ''), isFile: false }
     case 'start_session':
       return { kind: 'session', verbKey: 'tool.verb.session', target: String(a.title ?? ''), isFile: false }
+    case 'delegate':
+      return { kind: 'other', verbKey: 'tool.verb.delegate', target: delegateTarget(a), isFile: false }
     case 'hand_off_task':
       return { kind: 'handoff', verbKey: 'tool.verb.handoff', target: String(a.title ?? ''), isFile: false }
-    case 'web_search':
+    case 'web_search': case 'image_search':
       return { kind: 'search', verbKey: 'tool.verb.searched', target: String(a.query ?? ''), isFile: false }
     case 'web_fetch':
       return { kind: 'browse', verbKey: 'tool.verb.browsed', target: String(a.url ?? ''), isFile: false }
@@ -312,6 +344,17 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'run', verbKey: 'tool.verb.gitPull', target: '', isFile: false }
     case 'git_publish':
       return { kind: 'run', verbKey: 'tool.verb.gitPublish', target: typeof a.name === 'string' ? a.name : '', isFile: false }
+    // 多维表(引擎 tools/builtin/tables.ts)
+    case 'amadeus_list_tables':
+      return { kind: 'search', verbKey: 'tool.verb.listedTables', target: a.table ? tableName(a.table) : String(a.query ?? ''), isFile: false }
+    case 'amadeus_create_table':
+      return { kind: 'other', verbKey: 'tool.verb.createdTable', target: tableName(a.name), isFile: false }
+    case 'amadeus_change_table':
+      return { kind: 'other', verbKey: 'tool.verb.changedTable', target: tableName(a.table), isFile: false }
+    case 'amadeus_query_table':
+      return { kind: 'search', verbKey: 'tool.verb.queriedTable', target: tableName(a.table), isFile: false }
+    case 'amadeus_add_rows': case 'amadeus_edit_rows': case 'amadeus_delete_rows':
+      return { kind: 'other', verbKey: TABLE_VERB[ev.name], target: tableName(a.table), isFile: false }
     case COMPUTER_HISTORY_TOOL:
       return { kind: 'read', verbKey: 'tool.verb.readComputerHistory', target: String(a.query ?? a.app ?? ''), isFile: false }
     default: {
@@ -416,6 +459,7 @@ const ToolRow: React.FC<{ ev: ToolEvent; desc: Desc; running: boolean; waiting: 
             {!desc.sentence && <span className={`tool-row-target${desc.isFile ? ' file' : ''}`}><MaskedText text={desc.target} masked={masked} /></span>}
           </span>
         </span>
+        {ev.name === 'delegate' && <DelegateModel ev={ev} />}
         {/* 断在半截的一步不报 +N 行:写没写成都不知道 */}
         {!inflight && <Stat d={desc} />}
         <span className="tool-row-status">
@@ -617,12 +661,15 @@ type SegShared = {
   evidence?: ProcessEvidence
 }
 
-const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ seg, chips, events: all, descs: allDescs, outcomes: allOut, running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }) => {
+/** 正在进行的那一行写什么:某一步(ev),或一句话(思考小标题 / 「思考中」)。 */
+type LiveLine = { key: string; ev?: ToolEvent; n?: number; text?: string }
+
+const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[]; live?: LiveLine }> = ({ seg, chips, live, events: all, descs: allDescs, outcomes: allOut, running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }) => {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const events = seg.idx.map((i) => all[i])
-  // 展开时每行都要插件句子;折叠时只有头上那条「当前这步」(汇总是宿主算的,句子不影响计数)
-  const descs = seg.idx.map((i) => (open || i === curIdx ? describeTool(all[i], pluginName, labelOf) : allDescs[i]))
+  // 展开时每行都要插件句子;折叠时只有头上那条「当前这步」要,在 liveDesc 里取(汇总是宿主算的,句子不影响计数)
+  const descs = seg.idx.map((i) => (open ? describeTool(all[i], pluginName, labelOf) : allDescs[i]))
   const outcomes = seg.idx.map((i) => allOut[i])
   const nOf = (o: StepOutcome): number => outcomes.filter((x) => x === o).length
   const cutN = nOf('cut'), failedN = nOf('failed')
@@ -661,16 +708,16 @@ const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ 
   const parkedAsk = events.some((e) => e.parked && asksYou(e))
   const local = seg.idx.indexOf(curIdx)
   const curAsks = local >= 0 && asksYou(events[local])
-  const active = running && local >= 0 && !curAsks
-  const curDesc = local >= 0 ? descs[local] : null
-  const curVerb = curDesc ? toolVerb(curDesc, events[local], t) : ''
+  const active = running && !!live && !curAsks
+  const liveDesc = live?.ev ? describeTool(live.ev, pluginName, labelOf) : null
+  const liveVerb = liveDesc && live?.ev ? toolVerb(liveDesc, live.ev, t) : ''
   const masked = collectMasked(events)
   const Icon = segIcon(seg.kind, descs)
 
   // 证据:看图段的缩略图(只认做成了的;挂起等批准的不算;在看的那张占位),文件芯片(整组按文件汇总,挂在第一次改它的段下),
   // 最终失败的命令各露一截输出尾巴
   const images = seg.kind === 'image' ? events.filter((e, i) => outcomes[i] === 'ok' && e.done && !e.isError && !e.parked).map((e) => pathOf(e)).filter(Boolean) : []
-  const viewingNow = seg.kind === 'image' && active
+  const viewingNow = seg.kind === 'image' && active && local >= 0
   const failedRuns = events.filter((e, i) => outcomes[i] === 'failed' && RUN_TOOLS.has(e.name) && !e.parked && !!e.result).slice(-3)
   const Thumb = evidence?.Thumb
 
@@ -678,18 +725,18 @@ const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ 
     <div className="tool-group" data-seg={seg.kind}>
       <button className="tool-group-head" aria-busy={active} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className="tool-group-ic">{active ? <Dots /> : <Icon size={13} />}</span>
-        <RollLine k={open ? 'sum' : curAsks ? 'ask' : curDesc ? `cur-${events[local].id}` : 'sum'}>
+        <RollLine k={open ? 'sum' : curAsks ? 'ask' : live ? live.key : 'sum'}>
           {!open && curAsks ? (
             <span className="tool-group-cur" data-waiting-you="1"><span className="tool-group-cur-copy">{t('tool.waitingYou')}</span></span>
-          ) : !open && curDesc ? (
+          ) : !open && live ? (
             <span className="tool-group-cur">
               <span className="tool-group-cur-copy chat-run-shimmer-text">
-                {curDesc.sentence ? <>{curVerb}…</> : <>{curVerb}{' '}<span className={curDesc.isFile ? 'file' : undefined}>{curDesc.target}</span>…</>}
+                {!liveDesc ? live.text : liveDesc.sentence ? <>{liveVerb}…</> : liveDesc.note ? <>{liveDesc.note}…</> : <>{liveVerb}{' '}<span className={liveDesc.isFile ? 'file' : undefined}>{liveDesc.target}</span>…</>}
               </span>
-              {all.length > 1 && <span className="tool-group-step"> · {t('tool.step', { n: curIdx + 1 })}</span>}
+              {all.length > 1 && live.n != null && <span className="tool-group-step"> · {t('tool.step', { n: live.n })}</span>}
             </span>
           ) : (
-            <span key="sum" className={`tool-group-sum${active ? ' chat-run-shimmer-text' : ''}`}>
+            <span key="sum" className={`tool-group-sum${active && local >= 0 ? ' chat-run-shimmer-text' : ''}`}>
               <span className="tool-group-sum-long"><SumParts parts={summaryParts} /></span>
               <span className="tool-group-sum-short"><SumParts parts={shortParts} /></span>
             </span>
@@ -700,7 +747,7 @@ const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ 
           {anyParked ? (parkedAsk
             ? <PauseCircle size={13} style={{ color: 'var(--accent-ink)' }} data-waiting-you="1" aria-label={t('tool.waitingYou')}><title>{t('tool.waitingYou')}</title></PauseCircle>
             : <PauseCircle size={13} style={{ color: events.some((e) => e.parked && waitingIds.has(e.id)) ? 'var(--accent-ink)' : 'var(--text-faint)' }} />)
-            : allDone && failedN > 0 ? <XCircle size={13} style={{ color: 'var(--danger)' }} aria-label={t('tool.sum.failed', { n: failedN })} />
+            : allDone && !active && failedN > 0 ? <XCircle size={13} style={{ color: 'var(--danger)' }} aria-label={t('tool.sum.failed', { n: failedN })} />
             : cutN > 0 ? <CircleHelp size={13} style={{ color: 'var(--text-faint)' }} aria-label={t('tool.inflight.label')}><title>{t('tool.inflight.label')}</title></CircleHelp> : null}
         </span>
         <SegChev open={open} />
@@ -744,14 +791,60 @@ const OutputTail: React.FC<{ text: string; err?: boolean; label?: string }> = ({
   )
 }
 
+/** 思考原文里最近的一个小标题:独占一行的 `**…**`(GPT 的思考摘要每段这样开头)。行内加粗不算;
+ *  排在最前面的那个不等换行,后面的要等换行,免得把「**注意**:……」刚流出来的半句当成标题。导出给单测。 */
+export function thinkHeadline(text: string): string | undefined {
+  let last: string | undefined
+  for (const m of text.matchAll(/^[ \t]*\*\*([^*\n]{1,80})\*\*[ \t]*(\n|$)/gm)) {
+    if (m[2] || !text.slice(0, m.index).trim()) last = m[1].trim() || last
+  }
+  return last
+}
+
+/** 最近一轮思考的小标题。思考结束后仍留着,给紧跟着新开的那一组过程行接着显示;之后又写出了正文(textLength 变了)就作废。 */
+export function useLastHeadline(reasoning: string, thinking: boolean, textLength: number): string | undefined {
+  const from = useRef(0)
+  const last = useRef<{ text?: string; at: number }>({ at: 0 })
+  // 最后一段思考和后面的工具可能在同一次渲染里到:没在思考了,也把还没看过的那截找一遍
+  if (thinking || reasoning.length > from.current) last.current = { text: thinkHeadline(reasoning.slice(from.current)), at: textLength }
+  if (!thinking) from.current = reasoning.length
+  return last.current.at === textLength ? last.current.text : undefined
+}
+
+/** 这一次思考里最近的小标题。整条回答的思考接在一份原文里:只在这一次新写的部分里找,不然刚开始想时会先闪一下上一次的。 */
+function useThinkHeadline(reasoning: string, thinking: boolean): string | undefined {
+  const from = useRef(0)
+  if (!thinking) from.current = reasoning.length
+  return thinking ? thinkHeadline(reasoning.slice(from.current)) : undefined
+}
+
+/** 回答末尾的「正在想什么」:思考原文挂在第一条过程行上,后面几轮思考在那里不亮,小标题改在这里显示。
+ *  只有写了小标题的模型才出这一行;第一轮还停在过程行上时传 show=false。
+ *  流式期间要一直挂着:它靠「没在思考」的那几次渲染记住这一轮从哪里开始。 */
+export const ThinkTail: React.FC<{ reasoning: string; thinking: boolean; show: boolean }> = ({ reasoning, thinking, show }) => {
+  const label = useThinkHeadline(reasoning, thinking)
+  if (!label || !show) return null
+  return (
+    <div className="tool-proc">
+      <div className="tool-group" data-seg="think-tail" role="status" aria-live="polite">
+        <div className="tool-group-head">
+          <span className="tool-group-ic"><Dots /></span>
+          <RollLine k={label}><span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span></RollLine>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** 思考那一段:和工具段同一种行,点开看原文。 */
-const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label, thinking }) => {
+const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label: plain, thinking }) => {
   const [open, setOpen] = useState(false)
+  const label = useThinkHeadline(reasoning, thinking) || plain
   return (
     <div className="tool-group" data-seg="think">
       <button className="tool-group-head" aria-busy={thinking} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className="tool-group-ic">{thinking ? <Dots /> : <Lightbulb size={13} />}</span>
-        <RollLine k={thinking ? 'think' : 'sum'}>
+        <RollLine k={thinking ? `think-${label}` : 'sum'}>
           {thinking
             ? <span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span>
             : <span key="sum" className="tool-group-sum"><span className="tool-group-sum-long">{label}</span><span className="tool-group-sum-short">{label}</span></span>}
@@ -763,6 +856,15 @@ const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }
   )
 }
 
+/** 此刻该写什么。参数还没流出说明或文件名(「写入 …」「编辑 patch…」)时按空档算,免得先闪一个空动作。 */
+function lineCandidate(ev: ToolEvent | undefined, d: Desc | undefined, o: { headline?: string; urgent: boolean }): LineCandidate {
+  if (ev && d && (o.urgent || d.note || d.file || argsComplete(ev))) {
+    return { key: `cur-${ev.id}`, kind: d.note ? 'intent' : 'step', urgent: o.urgent }
+  }
+  return !ev && o.headline ? { key: `think-${o.headline}`, kind: 'intent' } : { key: 'idle', kind: 'idle' }
+}
+const argsComplete = (ev: ToolEvent): boolean => { try { JSON.parse(ev.arguments || ''); return true } catch { return false } }
+
 export const ToolGroup: React.FC<{
   events: ToolEvent[]
   running?: boolean
@@ -773,15 +875,19 @@ export const ToolGroup: React.FC<{
   reasoning?: string
   /** 思考用时(本次运行里由 appStore 记;历史消息没有)。 */
   reasoningMs?: number
-  /** 思考正在进行(这一行是消息里最后一块时才传 true)。 */
+  /** 思考正在进行(tail 的那一组才传 true)。 */
   thinking?: boolean
+  /** 这一组是正在写的回答里最后一组步骤,后面还没有正文(可以有结果卡):两步之间的空档接着显示在做什么,不退回汇总。 */
+  tail?: boolean
+  /** 最近一轮思考的小标题(useLastHeadline)。 */
+  headline?: string
   /** 这组调用所在的会话(「从不遮住」写进跑这个会话的那台引擎)。 */
   sessionId?: string
   /** 整条回答的全部工具调用(按先后):插件句子的 earlier 从这里取「同一条回答里更早的本插件调用」。不给 = 只看这一组。 */
   context?: readonly ToolEvent[]
   /** 缩略图 / 点开文件(对话层给;外观预览等不给 = 只有文字)。 */
   evidence?: ProcessEvidence
-}> = ({ events: allEvents, running, approvals, awaitingAnswer, reasoning, reasoningMs, thinking: thinkingProp, sessionId, context, evidence }) => {
+}> = ({ events: allEvents, running, approvals, awaitingAnswer, reasoning, reasoningMs, thinking: thinkingProp, tail, headline, sessionId, context, evidence }) => {
   const { t, locale } = useI18n()
   const [showAll, setShowAll] = useState(false)
   const pluginName = usePluginToolName()
@@ -789,21 +895,42 @@ export const ToolGroup: React.FC<{
   const labelOf = (ev: ToolEvent): HostToolLabel | undefined => labelFor(ev, labelPhase(ev, !!running), context ?? allEvents)
   // Agent 自己写成了的记忆 / 进化记录 / 协作说明,由回复下面的回执行和请求卡呈现,这里不再重复列一行(没写成的照旧留着)。
   const events = allEvents.filter((ev) => !isSelfWriteReceipt(ev))
-  // 有认不出主人的插件工具 → 补拉一次引擎插件名单(放在提前 return 之前:hook 不能有条件)
-  const unowned = events.some((ev) => describeTool(ev, pluginName).unowned)
-  useEffect(() => { if (unowned) kickToolOwners() }, [unowned])
-  if (!events.length && !reasoning) return null
-
   // generate_image gets a full-size dot field while the request is in flight. Completed calls return
   // to the ordinary audit trail; only the active row is replaced, so mixed/parallel tool groups keep context.
   const activeImageJobs = running ? events.filter((event) => (event.name === 'generate_image' || event.name === 'edit_image') && !event.done) : []
   const groupedEvents = activeImageJobs.length ? events.filter((event) => !activeImageJobs.includes(event)) : events
-  const thinking = !!running && !!thinkingProp && !!reasoning
+  const thinkingNow = !!running && !!thinkingProp
+  // 已经有工具行时,「在想什么」写在最后那一行上,打头的思考行不再亮(两行轮流亮看着像在跳)
+  const liveTail = !!running && !!tail && groupedEvents.length > 0
+  const thinking = thinkingNow && !!reasoning && !liveTail
   // 运行中:第一个未完成的调用是「当前」;思考中优先(它是最新的动静)
   const curIdx = running && !thinking ? groupedEvents.findIndex((e) => !e.done) : -1
   const descs = groupedEvents.map((ev) => describeTool(ev, pluginName))
+  // 归属检查也包含独立展示的生图任务。其余步骤沿用已经解析的描述。
+  const unowned = descs.some((desc) => desc.unowned) || activeImageJobs.some((ev) => describeTool(ev, pluginName).unowned)
+  useEffect(() => { if (unowned) kickToolOwners() }, [unowned])
   const outcomes = stepOutcomes(groupedEvents, !!running)
   const segs = segmentSteps(groupedEvents, descs, outcomes)
+  const curEv = curIdx >= 0 ? groupedEvents[curIdx] : undefined
+  const stepLine = (i: number): LiveLine => ({ key: `cur-${groupedEvents[i].id}`, ev: groupedEvents[i], n: i + 1 })
+  const liveSeg = segs.findIndex((sg) => sg.idx.includes(curIdx >= 0 ? curIdx : groupedEvents.length - 1))
+  // 没有正在跑的步骤时,这两种不接着显示:最后一步挂起等人(行尾有暂停图标),下面正在生图(那边自己在动)
+  const quiet = !curEv && (!!groupedEvents[groupedEvents.length - 1]?.parked || activeImageJobs.length > 0)
+  const calm = useCalmLine(!(running && tail) || quiet ? null : lineCandidate(curEv, curEv && descs[curIdx], {
+    headline: thinkingNow ? headline : undefined,
+    urgent: !!curEv && ((!!awaitingAnswer && ASKS_YOU.has(curEv.name)) || !!approvals?.some((a) => a.status === 'pending' && a.toolCallId === curEv.id)),
+  }), {
+    // 新开的一组接着显示刚才思考的小标题
+    initial: headline ? { key: `think-${headline}`, kind: 'intent' } : undefined,
+    // 文件名只在它自己那一段上留着,不带到下一段去;挂起等人的那一步已经不在跑了,不接着显示
+    stale: (shown) => shown.key.startsWith('cur-') && (groupedEvents.some((e) => e.parked && `cur-${e.id}` === shown.key)
+      || (shown.kind === 'step' && !segs[liveSeg]?.idx.some((i) => `cur-${groupedEvents[i].id}` === shown.key))),
+  })
+  const calmIdx = calm ? groupedEvents.findIndex((e) => `cur-${e.id}` === calm.key) : -1
+  const live: LiveLine | undefined = calm
+    ? calmIdx >= 0 ? stepLine(calmIdx) : { key: calm.key, text: calm.key.startsWith('think-') ? calm.key.slice(6) : t('tool.thinkingNow') }
+    : curIdx >= 0 ? stepLine(curIdx) : undefined
+  if (!events.length && !reasoning) return null
   // 文件芯片按整组汇总(返工的增删也算进去),挂在第一次改它的那段下;挂起等批准的、没做成的不算
   const chipsBySeg = new Map<number, FileChange[]>()
   {
@@ -823,7 +950,7 @@ export const ToolGroup: React.FC<{
   }
   // 折叠时留着:正在跑的段、挂着等批准 / 等你回答的段
   const keep = new Set<number>()
-  segs.forEach((sg, k) => { if (sg.idx.includes(curIdx) || sg.idx.some((i) => groupedEvents[i].parked)) keep.add(k) })
+  segs.forEach((sg, k) => { if ((live && k === liveSeg) || sg.idx.some((i) => groupedEvents[i].parked)) keep.add(k) })
   const plan = foldSegments(segs.length, keep, showAll)
   const thinkLabel = reasoning ? (thinking ? t('tool.thinkingNow') : thoughtLabel(t, reasoningMs)) : ''
   const shared: SegShared = { events: groupedEvents, descs, outcomes, running: !!running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }
@@ -836,7 +963,7 @@ export const ToolGroup: React.FC<{
         <div className="tool-proc">
           {!!reasoning && <ThinkSeg reasoning={reasoning} label={thinkLabel} thinking={thinking} />}
           {plan.map((it) => typeof it === 'number'
-            ? <Seg key={segKey(segs[it])} seg={segs[it]} chips={chipsBySeg.get(it) || []} {...shared} />
+            ? <Seg key={segKey(segs[it])} seg={segs[it]} live={it === liveSeg ? live : undefined} chips={chipsBySeg.get(it) || []} {...shared} />
             : (
               <div key={`fold-${it.at}`} className="tool-group" data-seg="more">
                 <button className="tool-group-head" aria-expanded={false} onClick={() => setShowAll(true)}>

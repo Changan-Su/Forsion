@@ -16,6 +16,8 @@ export interface SheetMenuItem {
   id: string
   label: string
   detail?: string
+  /** Short value at the end of the row (a price, a count). Native sheets have no such column and show it as the detail line. */
+  aside?: string
   /** Additional search terms, never rendered. */
   searchText?: string
   icon?: ReactNode
@@ -54,7 +56,7 @@ const toNative = (sections: SheetMenuSection[]): NativeMenuSection[] => sections
       return {
         id: it.id,
         label: it.label,
-        ...(it.detail ? { detail: it.detail } : {}),
+        ...(it.detail || it.aside ? { detail: [it.detail, it.aside].filter(Boolean).join(' · ') } : {}),
         ...(it.searchText ? { searchText: it.searchText } : {}),
         ...(it.icon != null && it.icon !== false ? { icon: it.icon } : {}),
         ...(it.checked ? { checked: true } : {}),

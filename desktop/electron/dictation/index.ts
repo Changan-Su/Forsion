@@ -22,12 +22,16 @@ import type { GlobalHotkeyPause } from '../globalHotkeyPause'
 import { mainLocale } from '../mainI18n'
 import { createCapsuleWindow } from './capsuleWindow'
 import { createDictationController, type DictationController, type DictationTarget, type InsertResult } from './controller'
+import { FIELD_PROBE } from './fieldProbe'
 import { createMacDriver } from './macDriver'
 import { createWinDriver } from './winDriver'
 
 export interface DictationHostDeps {
   isTrustedSender(e: IpcMainEvent | IpcMainInvokeEvent): boolean
+  bindCapsule(getWindow: () => BrowserWindow | null): void
   globalHotkeyPause: GlobalHotkeyPause
+  /** 写字要借用剪贴板再放回:这期间的变化不是用户复制的,别报给插件(electron/clipboard/service.ts)。 */
+  borrowClipboard<T>(run: () => Promise<T>): Promise<T>
   /** 这台电脑的主人(hostRole.isMachineOwner;插件沙箱与文件夹 Unit 都不是):只有它注册听写的全局键。 */
   machineOwner: boolean
   /** main 的 __dirname(找 preload / renderer 产物)。 */
@@ -36,23 +40,6 @@ export interface DictationHostDeps {
   rendererUrl?: string
   userData: string
 }
-
-/** Forsion 自己的窗口:焦点在哪种元素上。在**焦点所在的那个 frame** 里跑(插件 iframe 里的框也得到真答案);
- * 只有确认是可写文本框('text')才写 —— 'frame'(焦点在拿不到的子 frame 里)/ 探测失败都当看不清,不写(可能是密码框)。
- * 主世界里跑,插件能骗它,骗了也只是把字写进 Forsion 自己的窗口。 */
-const FIELD_PROBE = `(() => {
-  let a = document.activeElement
-  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement
-  if (!a || a === document.body || a === document.documentElement) return 'none'
-  if (a.tagName === 'IFRAME' || a.tagName === 'WEBVIEW') return 'frame'
-  if (a.tagName === 'INPUT') {
-    const t = (a.getAttribute('type') || 'text').toLowerCase()
-    if (t === 'password') return 'secure'
-    return ['text', 'search', 'url', 'email', 'tel', ''].includes(t) && !a.readOnly && !a.disabled ? 'text' : 'none'
-  }
-  if (a.tagName === 'TEXTAREA') return a.readOnly || a.disabled ? 'none' : 'text'
-  return a.isContentEditable ? 'text' : 'none'
-})()`
 
 async function insertIntoSelf(id: number, text: string): Promise<InsertResult> {
   const wc = webContents.fromId(id)
@@ -92,6 +79,7 @@ export function registerDictation(h: DictationHostDeps): DictationController | n
   const win = platform === 'win32' ? createWinDriver() : null
   const file = join(h.userData, 'dictation.json')
   const capsule = createCapsuleWindow({ dirname: h.dirname, rendererUrl: h.rendererUrl, title: 'Forsion voice input' })
+  h.bindCapsule(capsule.window)
   const accels = new Map<string, string>() // hotkey → 注册时用的 accelerator
   const owners = new Map<number, () => void>() // 租约:webContents id → 撤监听
 
@@ -124,9 +112,9 @@ export function registerDictation(h: DictationHostDeps): DictationController | n
     async insert(target, text) {
       if (target.kind === 'self') return insertIntoSelf(target.webContentsId, text)
       const tgt = { pid: target.pid, ...(target.window ? { window: target.window } : {}) }
-      const r = mac ? await mac.insert({ text, target: tgt, ...(testBoard ? { pasteboard: testBoard } : {}) })
-        : win ? await win.insert({ text, target: tgt })
-        : { outcome: 'unsupported' as const }
+      const r = await h.borrowClipboard(async () => (mac ? mac.insert({ text, target: tgt, ...(testBoard ? { pasteboard: testBoard } : {}) })
+        : win ? win.insert({ text, target: tgt })
+        : { outcome: 'unsupported' as const }))
       if (r.outcome === 'pasted') return { ok: true, restored: r.restored === true }
       return { ok: false, failure: r.outcome }
     },

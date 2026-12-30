@@ -31,7 +31,15 @@ export const pendingInsertKey = new PluginKey<DecorationSet>('UNIFIED_PENDING_IN
 
 /** 调用方自带的占位外形(正文上传占位,bodyUploads.ts);destroy:PM 拆掉这个 widget 时(换页 / 那一行被删,也可能只是重绘)。 */
 export interface PendingWidget { dom: HTMLElement; destroy?: () => void }
-interface AddMeta { id: string; pos: number; label: string; visible: boolean; onCancel: () => void; widget?: PendingWidget }
+interface AddMeta {
+  id: string
+  pos: number
+  label: string
+  visible: boolean
+  /** Called after the pending widget has been removed. */
+  onCancel: () => void
+  widget?: PendingWidget
+}
 type Meta = { add: AddMeta } | { remove: string }
 
 function chip(a: AddMeta): HTMLElement {
@@ -105,12 +113,13 @@ export interface PendingAnchor {
 }
 
 /** 在当前光标处钉锚。visible=false:不画占位(对话框开着时画「进行中」是噪音),只记位置。widget:自带的占位外形。 */
-export function beginPending(view: EditorView, label: string, visible = true, widget?: PendingWidget): PendingAnchor {
+export function beginPending(view: EditorView, label: string, visible = true, widget?: PendingWidget, afterCancel?: () => void): PendingAnchor {
   const id = `p${Date.now().toString(36)}${(seq++).toString(36)}`
   let cancelled = false
   const onCancel = (): void => {
     cancelled = true
     endPending(view, id)
+    afterCancel?.()
   }
   view.dispatch(view.state.tr.setMeta(pendingInsertKey, { add: { id, pos: view.state.selection.head, label, visible, onCancel, widget } } satisfies Meta))
   return { id, label, cancelled: () => cancelled }

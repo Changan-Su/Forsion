@@ -3,7 +3,7 @@
  *
  * 2026-09-16:`bootstrapEngine` 那条 mainTabs 订阅(文件类 / 功能视图的 per-tab 历史 + 「最近使用」)
  * 原先只认 `activeMainPanel(api)`,而单列壳 `api` 恒 null → 手机上一条都不记:笔记 → 就地开 PDF →
- * 返回,栈里只有笔记那一条(idx 0)→ `useAndroidBack` 走到 closeLeaf,**标签被关成空态,笔记丢了**。
+ * 返回,栈里只有笔记那一条(idx 0)→ `useNativeBack` 走到 closeLeaf,**标签被关成空态,笔记丢了**。
  * 仪表盘当时靠 amadeusViews 笔记订阅顺手记的 `amadeus:X.dashboard.md` 碰巧能退;修好 mainTabs 那条后
  * 笔记订阅必须**两壳都**跳过仪表盘,否则同页两条 → 返回空按一下(仍停在仪表盘)、最近使用重复。
  *

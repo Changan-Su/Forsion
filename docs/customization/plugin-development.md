@@ -10,7 +10,7 @@ description: 给 Forsion 写桌面插件与引擎插件：布局、列表源、�
 
 插件用 JavaScript / TypeScript 编写,官方提供类型定义与模板。内置的「Forsion 扩展开发」技能可以让 Agent 照官方模板直接脚手架出插件、主题、Space 或智能体的骨架,见[技能](../agents/skills.md)。
 
-插件可以给 Tangu 的 Chat 加一个模式（测试性，默认开启），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。
+插件可以给 Tangu 的 Chat 加一个模式（测试性，默认开启），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。模式里还能用 `ctx.media` 准备视频卡、放图片单子、看拍好的片子和画过的图，见同一页的「视频和图片：`ctx.media`」。
 
 引擎插件可通过公开的 `registerSkillProvider` 提供实时、只读的外部技能来源，无需复制进用户技能目录，见[外部技能来源契约](plugin-skill-providers.md)。
 
@@ -20,7 +20,9 @@ description: 给 Forsion 写桌面插件与引擎插件：布局、列表源、�
 ctx.app.openNote(path, { reuseKey, activate })
 ```
 
-插件视图的布局优先放进原生 Panel,别在一个视图里自造侧栏、底栏:列表进左栏工作区(`registerListSource`),主体留在主区,属性与检查器放右栏(或用 Extend View),时间线、日志、终端这类横跨全宽的内容放底部面板 —— Space 配方写 `layout.bottom`,或 `ctx.openView(id, { location: 'bottom' })`;底部横跨哪几列由配方的 `layout.bottomSpan` 定(缺省 `right` = 主区+右栏,另有 `left` / `full` 通栏 / `main` 只在主区下方)。底部面板旧宿主没有、移动端也没有,依赖它之前先查 `ctx.viewLocations?.includes('bottom')`,不满足就在视图里自绘。像 Coding Studio 那样「没打开项目时左栏是导航、打开后换成项目内容」:用 `ctx.replaceView?.('nav', 'media')` 原地换自己的视图(返回 0 别拿 `openView` 兜底,会弹出用户收起的面板),回启动台时反过来换,再 `ctx.closeView?.('timeline')` 收起底部。侧栏同理:某一页不要右栏、别的页才出详情时(像蓬洲云的概览),在那一页调 `ctx.closeView?.('info', { collapse: true })` —— 那一侧只剩这个视图就整侧收起(视图留在暂存里,用户展开或你下次 `openView` 时回来),不留空占位;侧栏里还有别的视图就照常关。旧宿主忽略这个选项、留占位(2026-10-18 起)。想让导航一直找得回来,就在配方里给它写 `"pinned": true`(固定 View:该区内始终留一个,关不掉、拖不出本区):这时同一句 `replaceView('nav', 'media')` 不再顶掉导航,而是把 `media` 作为第二个标签开在它旁边并顶到前台,反过来换时只摘掉 `media`——插件代码不用改。要让人每次进这个 Space 先看到某个视图(像内置的主页),在配方的 `layout.main` 里给那一条写 `"mainPage": true`(默认主页,至多一条):切进来、冷启动、人已在里面再点一次图标,前台都是它,别的标签留在后台;不写就照旧还原上次离开时的样子。通常和 `"pinned": true` 一起写。侧栏的标签只显示图标:会和别的视图同处一栏的视图,注册时给 `icon`(插件图标词表里的名字,如 `list-view`、`image`),否则几个标签都是同一个通用图标。进出项目的布局跳转会让宿主重挂主区视图:跨这一下要留的临时状态放模块作用域,等用户真正用掉再清(别在第一次交给界面时就清);关项目时先清掉新挂载会拿来重开项目的依据(视图参数、模块里的当前项、存盘的上次打开,存盘要 await),再拆界面、换布局。
+插件自己画的界面要带动画：换页、出结果、进度变化这些时刻都该动一下，写法和可以直接抄的例子见下面「[动画](#动画自己画的界面都要有2026-12-24-起)」。
+
+插件视图的布局优先放进原生 Panel,别在一个视图里自造侧栏、底栏:列表进左栏工作区(`registerListSource`),主体留在主区,属性与检查器放右栏(或用 Extend View),时间线、日志、终端这类横跨全宽的内容放底部面板 —— Space 配方写 `layout.bottom`,或 `ctx.openView(id, { location: 'bottom' })`;底部横跨哪几列由配方的 `layout.bottomSpan` 定(缺省 `right` = 主区+右栏,另有 `left` / `full` 通栏 / `main` 只在主区下方)。底部面板旧宿主没有、移动端也没有,依赖它之前先查 `ctx.viewLocations?.includes('bottom')`,不满足就在视图里自绘。像 Coding Studio 那样「没打开项目时左栏是导航、打开后换成项目内容」:用 `ctx.replaceView?.('nav', 'media')` 原地换自己的视图(返回 0 别拿 `openView` 兜底,会弹出用户收起的面板),回启动台时反过来换,再 `ctx.closeView?.('timeline')` 收起底部。侧栏同理:某一页不要右栏、别的页才出详情时(像蓬洲云的概览),在那一页调 `ctx.closeView?.('info', { collapse: true })` —— 那一侧只剩这个视图就整侧收起(视图留在暂存里,用户展开或你下次 `openView` 时回来),不留空占位;侧栏里还有别的视图就照常关。那一侧本来收着、是你这次 `openView` 才展开的,关掉后也收回去(用户已经切到那一侧的别的视图时不收;2.15.15 之后的宿主)。旧宿主忽略这个选项、留占位(2026-10-18 起)。想让导航一直找得回来,就在配方里给它写 `"pinned": true`(固定 View:该区内始终留一个,关不掉、拖不出本区):这时同一句 `replaceView('nav', 'media')` 不再顶掉导航,而是把 `media` 作为第二个标签开在它旁边并顶到前台,反过来换时只摘掉 `media`——插件代码不用改。要让人每次进这个 Space 先看到某个视图(像内置的主页),在配方的 `layout.main` 里给那一条写 `"mainPage": true`(默认主页,至多一条):切进来、冷启动、人已在里面再点一次图标,前台都是它,别的标签留在后台;不写就照旧还原上次离开时的样子。通常和 `"pinned": true` 一起写。侧栏的标签只显示图标:会和别的视图同处一栏的视图,注册时给 `icon`(插件图标词表里的名字,如 `list-view`、`image`),否则几个标签都是同一个通用图标。进出项目的布局跳转会让宿主重挂主区视图:跨这一下要留的临时状态放模块作用域,等用户真正用掉再清(别在第一次交给界面时就清);关项目时先清掉新挂载会拿来重开项目的依据(视图参数、模块里的当前项、存盘的上次打开,存盘要 await),再拆界面、换布局。
 
 右栏跟着主视图走(2026-10-20 起):右栏 = 本 Space 固定的视图 + 主区前台视图自带的那组 + 用户自己开进来的。给视图注册时写 `rightCompanions`(视图类型全名的数组,和 space.json 同一套写法:自己的写 `plugin:<插件id>:<视图id>`,宿主的写 `chat-panel` / `outline` / `tangu-details` / `workspace` 这些名字),它到主区前台时右栏就换成这组,第一项顶到前台;切走时收回不在下一组里的,同一类视图换文件不动,右栏收着时只换暂存、不弹出来,新建标签页不算。没写 `rightCompanions` 的视图用 Space 配方的 `layout.right`。所以你的 Space 里打开宿主的笔记、对话或 PDF(它们自带组)时,`layout.right` 会让位,回到你的视图再回来;不想让位的条目写 `"pinned": true`。组里只放能进侧栏的视图:主区的 `chat`、笔记编辑器、PDF 会被滤掉,右栏要对话写 `chat-panel`(`layout.right` 里写 `chat` 的老配方,宿主按 `chat-panel` 开);最多 4 项,建议 3 项以内。组写「这种视图通常需要什么」,点了某一行才出来的详情和表单用 Extend View。用户自己开、拖进右栏的视图规则永远不关。旧宿主忽略 `rightCompanions`,要紧的右栏视图照旧写进 `layout.right`。左栏不跟主视图走:左栏是 Space 的,第一项一般写本 Space 的工作区视图并标 `"pinned": true`。
 
@@ -49,6 +51,18 @@ ctx.listCapabilities?.includes('tree' | 'items' | 'rename')
 沙箱的新变化(2026-11-15 起,需要同期的新版桌面):Agent 读界面时能看到开关是不是按下、输入框和笔记是不是只读(比如笔记处在阅读模式),点开关之前会先看清状态;通知卡挡住要点的地方时,先把通知关掉再点;插件命令弹出自己的对话框、一时没跑完时,Agent 不会重跑,而是读窗口、接着在对话框里操作;Agent 还能打开这个插件在设置里的那一页(沙箱里另开的一扇设置窗口;有设置的插件是「设置 → 插件设置」里它的设置页,没有设置的是「设置 → 插件」里的详情页),在那里填设置、点保存。
 
 引擎插件的工具用 `capabilities.approval` 声明动手前要不要问用户。不写 = 只读,不问;`'edit'`(2026-11-26 起)= 与改文件同一档,只在「询问我批准」时问,「替我批准」和完全放行直接做,给只改插件自己那份数据、参数里不带路径的写工具用(存稿、出图这类),旧引擎不认得,当不写处理(不问),所以先判 `ctx.toolCapabilities?.approvalEdit`,没有就声明 `'command'`,免得在旧引擎的「询问我批准」下不问就写;`'command'` = 与跑命令同一档,「询问我批准」和「替我批准」时每次问,用户点过「总允许」或开了完全放行就不再问;`'always'` = 每次调用都由用户本人在卡上确认 —— 完全通行、「总允许」、用户写的放行规则都跳不过,聊天会话与云端会话照样弹卡,自动化、Muse 后台和远程会话里直接被拒。花掉用户的东西、替用户对外发出内容这类动作用 `'always'`;读和写拆成两个工具名,只给写的那个声明。卡上显示的是这次调用的参数,所以一次调用只做一件事。
+
+工具要让模型看图、认字或做判断时，用 `ctx.askModel`（2026-12-27 起）：在工具上声明 `capabilities.hostModel: true`，执行时就能用当前对话的模型做一次补全，`await ctx.askModel({ instructions, text, images, thinking: 'low', maxTokens, onText, signal })` 返回 `{ text }`，`onText` 边写边收。插件不用自己配模型和密钥，也拿不到它们；费用算在这次对话里，受同一个额度和费用上限管。对话历史和 Agent 的提示词不会带进去（思考档和快速模式沿用这次对话的），要用的都写在 `instructions` 和 `text` 里，`text` 不能为空；图片是 JPEG、PNG 或 WebP 的 base64 data URL，一次最多 4 张。默认每次工具调用最多问 60 次，工具返回或被停止时没答完的请求一起中止，之后不能再用。会抛 `model_has_no_vision`（带了图而模型看不了图）、`images_always_transcribed`（用户把图像识别设成「总是」，原图不发给对话模型）、`token_quota_exceeded`、`run_cost_limit`，其余为上游错误。流式文字仅供预览，拒答或回复中断时请求会抛错。并发请求在发出前预留预计费用，结束时按实际用量结算。旧引擎没有它，先判 `ctx.askModel` 再用。图片会发给对话正在用的那家模型，在设置说明里告诉用户。
+
+工具执行期间要接收用户输入，在工具上声明 `capabilities.liveInput: true`。兼容旧引擎时，先检查 `ctx.liveInput` 和 `ctx.say` 是否存在。用 `const input = ctx.liveInput.open()` 开始接收，逐条调用 `await input.next(ctx.signal)`，在 `finally` 中调用 `input.close()`。同一次运行只能打开一个接收器。关闭接收器、工具返回、超时或用户停止运行时，正在等待的读取会立即抛错。需要等待 30 分钟时，声明 `capabilities.defaultTimeoutMs: 1_800_000`。
+
+每次读取返回 `{ text, final, seq }`。半句（`final: false`）只用来提前准备。客户端向 `POST /agent/runs/:id/partial` 发送 `{ readerId, utteranceId, text, seq }`，每次最多 2,000 个字符。使用 `live_input` 状态事件中的当前接收器 ID，每句话用独立的 ID，序号用递增的非负整数。整句发到 `/steer` 时带上这两个 ID。要撤回半句，向 `/partial` 发送两个 ID、序号和 `withdraw: true`。引擎只在内存保留最新半句，拒绝过期或缺少 ID 的半句。
+
+直接交给工具的整句在工具读取前写入会话并通知订阅端，回执含 `delivered: "tool"` 和 `userMessageId`。关闭时没读的整句回到普通队列。另起话题、带图片或视频生成设置、带附件的消息会关闭接收器，走普通队列。每次更正都会取消待审批操作并撤销其他工具的 `userTurnSignal`。可选的 `ctx.liveInput.voice` 表示最初的请求或最近读到的整句是否来自主模型通话，不能据此判断用户是否听到了回复。可选的 `ctx.liveInput.said` 按先后列出用户在本轮发来的原话。工具参数是模型的转述，要判断用户有没有要求发送这类操作，看 `said`。
+
+`ctx.say(text)` 在声明了 `persistPlaceholder` 的工具中不发事件，也不附加文字。其他工具发出含 `{ callId, text }` 的 `tool_say` 事件，文字附在工具结果末尾。「只提醒」模式会保留原文，遮罩只能覆盖识别出的值。请勿朗读隐私内容。客户端决定是否朗读。空白内容、单次超过 400 个字符或一次工具调用中超过 60 次都会抛错。同时声明 `hostModel` 后，接收器打开期间，每读到一个整句，模型请求次数重新从 60 次算起。半句和重新打开接收器都不增加次数。一次工具调用累计最多请求 600 次。
+
+在工具的 `execute(args, ctx)` 里，把 `ctx.signal` 传给文件读取、网络请求等可取消的操作。用户按下停止后，引擎立即停止等待 `capabilities.sideEffect` 为 `'read'` 或 `'none'` 的工具。其他工具（包括未声明副作用的工具）最多还有约 3 秒清理资源并返回结果。只有 `capabilities.defaultTimeoutMs` 到期时，所有工具都有这段宽限时间。引擎停止等待后会丢弃迟到的结果，但工具代码仍可能继续执行，已持有的写锁也要等它真正结束才会释放。
 
 只给官方插件的四样(2026-10-27 起):`ctx.cloud`(以用户的 Forsion 账号请求云端,只放商店「我的条目」、提交更新与首次上架提交(`POST /api/market/submit`,可带 `?dryRun=1`)三个接口,其余回 403 `path_not_allowed`;首次上架那个可以改用 `multipart: { fields, file? }` 上传安装包,与 `body` 二选一,上限 50 MB)、工具的 `capabilities.approvalPreview`(插件自己写审批卡上的文案)、工具的 `capabilities.preflight`(弹卡前先检查参数,返回非空字符串就不弹卡,这串字直接作为错误结果回给模型;抛错或返回非字符串照常弹卡)、以及进聊天(Chat)会话的工具面。官方 = 插件在 Forsion 签名的捆绑包里(包根 `SIGNATURE` 用引擎内置的公钥验过,插件的清单和入口都签在里面)。第三方插件拿到的 `ctx.cloud` 是 `undefined`,写了 `approvalPreview` / `preflight` 也被忽略(卡上照旧是这次调用的参数,照常弹卡),工具也不进聊天会话。
 
@@ -121,7 +135,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 | 接口 | 读什么 | 副作用 | 沙箱 / 舞台 | 要托管引擎？ |
 |---|---|---|---|---|
-| `ctx.tangu.mountChat(el, { agent, folder, title })` | **引擎会话**，每个（插件, 工作目录绝对路径）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄只有 `quote()`（全应用共用的引用位）和 `prefill()`（草稿），发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
+| `ctx.tangu.mountChat(el, { agent, folder, title, mode, onSession })` | **引擎会话**，每个（插件, 工作目录绝对路径, 模式）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄能放引用 `quote()`（全应用共用的引用位）、填草稿 `prefill()`、另开一条 `renew()`，发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
 | `ctx.tangu.mountComposer` | Tangu 新对话输入区；`prefill` 只在新对话草稿为空时填 | 发送归宿主，`draft()` 只读 | 未核实 | 否 |
 | `ctx.tangu.startChat` | 宿主状态，开一个看得见的新对话；`send: true` 只对本插件播种的 Agent 生效，否则只填进输入框 | 改变用户眼前的主区；允许的 `send: true` 会把话发出去、**开始一轮运行** | `folder` 被丢（见上表） | 只有 `folder` 要 |
 | `ctx.ui.mountChatBox` | 关掉模型选择（`modelPicker: false`）后**照样订阅**宿主的默认模型和 Agent 名册，只是不用：拿到的模型是 `options.modelId ?? ''`。`@` 页面提及读库里的页名 | 无；`onSubmit` 归插件 | 有 DOM 就能用 | 否 |
@@ -145,7 +159,9 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 | `ctx.account` | **云端**：用户的 Forsion 账号 | 登录 / 登出 | 沙箱、舞台里都是未登录 | 否 |
 | `ctx.agent` | 引擎里 Muse 的接口；只给 Agent 自己的 Space 插件（今天只有 Muse） | 改它的待办 | 未核实 | 要引擎 |
 | `ctx.internals` | 宿主状态的冻结副本；`internals-raw` 是活的宿主模块；只在 Electron 桌面 | raw 什么都能动 | 沙箱算桌面 | 否 |
-| `ctx.net` | 主进程代发请求，按 manifest `network` 放行 | 发网络请求 | 沙箱读开发副本里的 `network` | 否 |
+| `ctx.net` | 主进程代发请求，按 manifest `network` 放行 | 发网络请求；`download` 往当前本机智库里新建文件 | 沙箱读开发副本里的 `network` | 否 |
+| `ctx.sites` | 主进程；用户在 Forsion 自己的窗口里逐个允许的网站，按插件存在本机，不同步。清单要写 `userSites`；只在桌面 | 弹许可窗口、打开隐藏网页、发网络请求 | 沙箱里要重新允许 | 否 |
+| `ctx.ui.mountVideoPlayer` | 主进程读视频，每次读都核对 `ctx.sites` 的许可 | 播放；不存进度 | 沙箱里要重新允许 | 否 |
 
 ### 身份与路由
 
@@ -171,6 +187,109 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 还没核实的：沙箱和舞台里到底有没有 `ctx.tangu`、`ctx.desk`、`ctx.tts`；沙箱里 `ctx.account` 的实际表现（「未登录」是从它独立的家目录推出来的）。
 
+## 动画：自己画的界面都要有（2026-12-24 起）
+
+Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚是哪里变了。插件自己画的界面也要这样。纯数据主题、只加命令或只用宿主零件拼出来的视图不用另写。
+
+### 什么时候该动
+
+| 时刻 | 怎么动 | 用什么写 |
+|---|---|---|
+| 换一页、换一题 | 新内容淡入，从下方上来一点；旧的直接消失 | 整块一起来用 `data-motion="enter"`（4px）；是一列就用 `"list"`（8px） |
+| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | `data-motion="list"`，写在容器上 |
+| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 晃动用 `data-motion="shake"`，其余用关键帧 |
+| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | `ctx.ui?.slideFrom?.(el, was)` |
+| 进度变了 | 从刚才的长度走到新的长度 | 节点一直留着，用 `transition` |
+| 图或内容晚到 | 先把位置留好，到了再淡入，周围的东西不跳 | `data-motion="enter"` |
+| 点开、收起一块 | 展开、收起 | `data-motion="collapse"` 和 `"chevron"` |
+| 正在播放、正在处理 | 对应的小图标循环动，停了就停 | 关键帧循环 |
+
+不动的：刚打开视图就有的、从存档恢复的、滚动进来的内容；视图最外层（宿主切视图时已经淡入一次）；菜单、提示框、对话框这些宿主零件（自带动画，别再包一层）。
+
+### 先用宿主现成的
+
+`data-motion="enter"`、`"list"`、`"shake"`、`"collapse"`、`"chevron"`，`ctx.ui.slideFrom`，原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（颜色渐变到位、对勾淡入、正在播放）再自己写关键帧。
+
+`"list"`、`"shake"`、`ctx.ui.slideFrom` 是 2026-12-26 加的，2.15.16 和更早的版本没有：在那些版本上界面照常显示，只是这几处不动，不用另写一份。
+
+### 自己写时的规矩
+
+- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
+- 一次变化从开始到停下不超过 250ms，错开的延迟也算在内。「正在播放」这种循环除外。
+- 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
+- 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
+- 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
+- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。宿主的 `shake` 可以和 `enter` 或 `list` 的进场同时放，不会互相盖。你自己给这个元素写了 `animation`，宿主的就整条不放了。
+- 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
+
+### 两个容易踩的坑
+
+1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。`data-motion` 也一样：写死在模板里，每次重画都是新节点，每次都会再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
+2. **减少动态效果时，自己写的延迟会晚一拍。** 宿主的 `data-motion` 和 `ctx.ui.slideFrom` 已经处理好，不用判断。自己写了带延迟的关键帧才要管：用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」时，2.15.16 和更早的版本只把时长压到接近 0，不压延迟，内容要空等一会儿才出现，所以 `ctx.app.motion?.().reduce` 为真时一条都不要挂（两个开关都算在内；没有这个接口就看 `prefers-reduced-motion`）。之后的版本在插件界面里连延迟一起去掉。靠延迟防闪的（进度圈 300ms 后才出现）写 `animation-delay: 300ms !important` 留住。
+
+### 最小例子
+
+一张能翻页、能打勾、带进度条的清单，两个坑都绕开了，可以直接抄：
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `物品 ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">下一页</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just：刚刚发生了什么，下一次重画用掉
+
+  function draw() {
+    const now = just; just = null                 // 用完就清：同一页再画一遍不会重放
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // 进度条一直是同一个节点，transition 就够
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // 换页：一行接一行进来；别的重画都清掉
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+同一个东西换位置（比如单词从题目滑到词卡），重画前量一次，重画后交给宿主。从旧位置滑到新位置要 250ms，界面缩放和减少动态效果由宿主处理。行内元素（`<span>`）要写 `display: inline-block` 才滑得动：
+
+```js
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没滑完时，量到的就是半路的位置，会从那里接着走
+redraw()
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // 没有旧位置、没挪动，就什么都不做
+```
+
+答错时晃一下，只在答完后的那次重画写上：
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 左右各 4px，240ms；放完宿主会摘掉这个属性
+```
+
+声音播放时图标闪动，宿主没有现成的：
+
+```css
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
+```
+
+### 交付前自己过一遍
+
+- 把每个会改变画面的操作过一遍：上一页、下一页、筛选、打勾、删除、数据到了。每个操作都是三步：改数据、记下 `just`、调同一个 `draw()`。没记 `just`，就还是直接换；只手改被点的那一行、不调 `draw()`，进度条和计数就跟不上。
+- `check-plugin.mjs --style` 只看代码里有没有动画，看不出漏了哪一处，不能代替这一步。
+- 看一眼重画的那段 HTML：进度条，或别的靠 `transition` 变大小、变位置的东西在不在里面？在里面就不会动，挪出来，只建一次。
+- 改一处小东西（打勾、改名），别的行有没有跟着又动一遍？
+- 在设置 → 外观打开「只淡入淡出」，翻页时内容是不是马上就在？
+- 连着快速点「下一页」，会不会卡住或丢掉一次？
+
 ## 工具的校验报错要点出哪一格（2026-11-23 起的写法建议）
 
 引擎插件的工具收到的参数、或代码要存的文档没通过校验时，把**字段路径和缺了什么**写进工具结果，比如 `data.example: missing "zh"`，别只回一句「不符合格式」。模型只能改它看得见的错：Showcase 的 `showcase_save_deck` 曾只回「The deck does not match the Showcase v1 schema.」，校验器明明知道错在 `data.example`、缺的是 `zh`，改稿的 Agent 却一直改不对。
@@ -185,7 +304,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 ## 上架与更新
 
-投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
+投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。手机上的插件只跑页面里的 JS,所以写了 `android` 的在 iPhone 和 iPad 上也算支持。只写 `ios` 的不算支持安卓。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
 
 发新版或改商店信息时,在「投稿」里选中你的条目:ZIP 拖进新包,GitHub / npm 先在原渠道发新版本再点「检查新版本」。版本号只从包里或上游读(技能写在 SKILL.md 的 `version` 或 `metadata.version`),要比商店当前的高。提交前会先检查一遍,列出读到的类型、版本、图标和 README,你确认后才提交。简介、标签、长描述和版本要求可以单独编辑,不用传包。已上架的条目改了都要过审,通过前商店照旧,审核结果发到你的收件箱。GitHub 来源过审时商店会记下那个 release 包的哈希,用户装的时候核对:过审后别在同一个 tag 下替换 release 资产(装不上),要改就发新 tag 再「检查新版本」。
 
@@ -264,7 +383,7 @@ const cookie = await acc.cookie('bilibili')     // Cookie 请求头;没登录 / 
 ```
 
 - 目前只有 `bilibili`（`platforms()` 列出当前宿主支持的）。平台名单由宿主写死，不能传任意域名。
-- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不随云同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
+- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不参与在线同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
 - 授权按「插件 × 平台」：用户在你的插件里点了连接 / 粘贴即视为同意你的插件使用；没授权过的插件调 `cookie()` 时，宿主先弹框问用户。
 - **登录信息别写进智库、日志、插件数据或提示词。**要交给 Agent 跑的脚本，放进 `POST /agent/runs` 的 `secret_env`（如 `{ "BLUEBIRD_COOKIE": cookie }`）：它只在内存里、只给这次 run 的 `run_bash` 子进程，脚本打印出来也会在交给模型前被替换成 `[REDACTED:名字]`；远程来源的 run 不收。变量名须全大写（`^[A-Z][A-Z0-9_]{2,63}$`），最多 8 个，不能用 `PATH`、`TANGU_*`、`FORSION_*` 等保留名。旧引擎会忽略这个字段（等于不带登录去取）。提示词里只告诉模型「变量已经设好、不要打印」。
 - 只有 `run_bash` 拿得到 `secret_env`，`run_background` 起的后台进程拿不到。Cookie 这种 `a=b; c=d` 的值会逐项打码。打码挡的是无意中打印；变量交给了模型能编程的 shell，存心编码绕得过，所以只交给你信任的脚本要用的东西。
@@ -368,13 +487,15 @@ View 内需要输入框和模型选择时，使用 `ctx.ui.mountChatBox`；它�
 
 选中一段文字要「问 Tangu」时，先调 `ctx.tangu.askInChat(text)`（2026-11-15 起）：引文挂进原生侧栏对话（和笔记划线「问 Tangu」同一个面板）的输入框上方，不发送、不动草稿；出处自己拼在末尾，库里的文件写成 `[[路径]]`（可带 `#page=N`）。返回 `false` 表示这个窗口没有侧栏对话（独立窗、Mini、浮窗），这时再退回 `file.extendView` + `mountChat` 或复制到剪贴板。旧宿主没有这个方法：`ctx.tangu?.askInChat?.(text)`。
 
-View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。
+View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹（和 `mode`）的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。对话只许用你自己的一个模式时，给 `mode`，见 [聊天模式](./chat-modes.md)。
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区时（主页就是这么用的），使用 `ctx.tangu.mountComposer`：宿主把主页那一整块新对话输入区挂进来（附件、模式、项目、运行位置、语音、通话都在），用户按发送后由宿主建会话、切到 Tangu 并发出，插件只能读到草稿（`draft()`），改不了要发的内容。插件可以往空着的输入框里填一句并聚焦（`prefill(text)`，2026-11-09 起），已经写了一半的草稿原样留着，回车仍由用户按。
 
 不需要对话、只要模型回一段文字时用 `ctx.tangu.complete`（一次性调用：没有工具、不进任何会话，用聊天当前的模型）。翻译用 `ctx.tangu.translate({ text, language })`：同一条通道，但模型取用户在「设置 → 模型 → 翻译」里选的那个；没选时账号里有机器翻译模型就用它，都没有才跟聊天模型（2.13.3 及更早的桌面版本：没选就跟聊天模型）。逐句翻译这类量大的活应当走它；它只返回译文。旧版本没有 `translate`，先探测再退回 `complete`。在划线动作的 `run` 里调用时，把 `cx.signal` 原样当 `signal` 传进去（2026-11-22 起）：结果卡头会像内置翻译那样写明是哪个模型出的（这次 run 里先调用的那个），`complete` 同理。选区周边（笔记前后的文字、页面说明）只补进宿主核心翻译插件的 `translate` 请求，别的插件不补。
 
 边打字边给灰字建议这类按光标补中间的活用 `ctx.tangu.fim({ before, after })`（2026-10-26 起）：光标前后的正文原样交给补全模型（FIM，fill-in-the-middle），没有提示词，返回模型原文（不 trim）和实际用的 `model`。模型取用户在「设置 → 模型 → 补全」选的那个，没选就用账号里第一个补全模型；`maxTokens` 夹到 1..512（缺省 64），`stop` 最多 4 个、每个不超过 32 字符。没有补全模型、模型或引擎做不了 FIM 时 reject `Error('fim_unavailable')`：退回 `complete`，并在本次会话里记住别再试；云端目录这次没拉到时 reject `Error('fim_catalog_unreachable')`，属临时错误，下次照常试 `fim`。与 `complete` / `translate` 合计每个用户同时最多 3 个请求，每次按键先 abort 上一次。旧版本没有 `fim`，先探测。
+
+要按文字找现成的图片用 `ctx.tangu.searchImages({ query, count })`（2026-12-25 起）：返回 0–8 张（`count` 缺省 4），每张带 `dataUrl`、`mime`、`name`、`title` 和来源网页 `pageUrl`，有的还带 `site`、`alt`。图已经由宿主取回，`dataUrl` 可以直接当 `<img src>`；要留着用就自己把字节存下来。展示时请标出来源网页，图片归原作者。搜索按次计费，用的是用户自己的 DeepSeek 搜索 Key 或 Forsion 云端的搜索；没有能搜图的源时 reject `Error('image_search_unavailable')`，这时不要反复重试。每个用户同时最多 2 个请求。旧版本没有这个方法，先探测。
 
 同一份东西的几种看法（转写 / 笔记 / 纪要、文档 / 画布这类）交给宿主画：`ctx.ui?.setViewModes`，`el` 是 `mount()` 收到的元素，`modes` 是 2–4 个 `{ id, label, labelEn?, icon? }`。胶囊画在视图头行最左，⌥⌘V（Windows / Linux：Ctrl+Alt+V）切下一种、命令面板每种一条「看法：X」、视图窄于 480px 只留图标、窄于 320px 收成下拉、手机上进顶栏，这些都归宿主。句柄的 `actions` 是同一行右边的空位，把自己栏里的按钮挪进去，整个视图只留一条头行；`set(id)` 是插件自己切（不回调 `onChange`）。看到哪一种由插件按记录 / 文件自己记，宿主不存。2.13.4 及更早没有这个方法，先探测、保留自己的标签。见 [可复用界面组件](./ui-components.md)。
 
@@ -408,7 +529,11 @@ await ctx.tts?.speak(text, { signal })
 
 ### 日历叠加源与日历设置
 
-日历插件还需要宿主日历叠上去的那几类只读来源：Agent 日程、你加的 .ics 订阅、Local↔Cloud 另一侧库里的表，以及你的日历设置（哪些表在日历里、各用哪一列当日期和完成勾选、颜色、藏起来的来源、新建事件默认落进哪张表）。插件必须声明 `calendar` 才拿得到；没声明的插件只能用原来的「把自己的表登记进日历」。拿到之后，插件改颜色、加减日历里的表，和你在日历左栏「日历」列表里改是同一处，只对当前库生效；叠加源只能看不能改。插件订阅期间，宿主替它按时刷新这些来源（.ics 订阅要联网，和打开着的日历共用一个计时器，不会多拉）。同一项还让插件增删、改名、立刻刷新 .ics 订阅，或导入一份本地 .ics 文本，和日历设置里的「订阅」是同一份列表；插件详情页那一行会多一项「读取 Agent 日程、.ics 订阅和另一侧库里的日历，管理 .ics 订阅并改日历设置」。另外，插件可以打开笔记并直接跳到某个标题（`ctx.app.openNote(path, { heading })`），加上 `preview: true` 就先在链接预览卡里打开（和正文点 `[[笔记#标题]]` 是同一张卡，卡头有展开、新标签、分屏，手机上没有后两个；用户关了链接预览时照旧整页打开）；通知上可以带一个按钮（比如「撤销」）；声明了 `databases` 的插件还能把宿主事件浮卡里那排字段（标题、时间、属性）挂进自己的卡片（`ctx.ui.mountRecord`），改动直接写回那张表。仪表盘卡片和插件自己的定时提醒还没有开放。2026-11-15 起，.ics 订阅和导入的日历里有事件写了地点、说明、链接时，这本日历多出 `location`、`description`、`url` 三列（列名按界面语言），某个事件没有这一项时那一格就是空的；老宿主只有名称和日期两列。接口细节见插件开发技能「日历叠加源与设置」一节。 声明了 `calendar` 的插件还可以用 `ctx.calendar.registerSourceOpener` 接住 Muse 卡片里的日历 / 待办来源：用户点那个来源时，宿主先把「日程还是待办、链接上的字、日期（有的话）、点的位置」交给插件，插件在原地弹那一条的小卡（⌘ / Ctrl 点，或主页建议卡这类没有点击位置的入口，则切到日历、定位到那一天）；插件认不出是哪一条就自己整页定位，回 false 时宿主照旧只切到日历。
+日历插件还需要宿主日历叠上去的那几类只读来源：Agent 日程、你加的 .ics 订阅、Local↔Cloud 另一侧库里的表，以及你的日历设置（哪些表在日历里、各用哪一列当日期和完成勾选、颜色、藏起来的来源、新建事件默认落进哪张表）。插件必须声明 `calendar` 才拿得到；没声明的插件只能用原来的「把自己的表登记进日历」。拿到之后，插件改颜色、加减日历里的表，和你在日历左栏「日历」列表里改是同一处，只对当前库生效；叠加源只能看不能改。插件订阅期间，宿主替它按时刷新这些来源（.ics 订阅要联网，和打开着的日历共用一个计时器，不会多拉）。同一项还让插件增删、改名、立刻刷新 .ics 订阅，或导入一份本地 .ics 文本，和日历设置里的「订阅」是同一份列表；2026-12-24 起还能原地替换一份导入日历的内容（`ctx.calendar.ics.replaceText`），名字、颜色、隐藏都不变，有订阅地址的不能这样换；插件详情页那一行会多一项「读取 Agent 日程、.ics 订阅和另一侧库里的日历，管理 .ics 订阅并改日历设置」。另外，插件可以打开笔记并直接跳到某个标题（`ctx.app.openNote(path, { heading })`），加上 `preview: true` 就先在链接预览卡里打开（和正文点 `[[笔记#标题]]` 是同一张卡，卡头有展开、新标签、分屏，手机上没有后两个；用户关了链接预览时照旧整页打开）；通知上可以带一个按钮（比如「撤销」）；声明了 `databases` 的插件还能把宿主事件浮卡里那排字段（标题、时间、属性）挂进自己的卡片（`ctx.ui.mountRecord`），改动直接写回那张表。仪表盘卡片和插件自己的定时提醒还没有开放。2026-11-15 起，.ics 订阅和导入的日历里有事件写了地点、说明、链接时，这本日历多出 `location`、`description`、`url` 三列（列名按界面语言），某个事件没有这一项时那一格就是空的；老宿主只有名称和日期两列。接口细节见插件开发技能「日历叠加源与设置」一节。 声明了 `calendar` 的插件还可以用 `ctx.calendar.registerSourceOpener` 接住 Muse 卡片里的日历 / 待办来源：用户点那个来源时，宿主先把「日程还是待办、链接上的字、日期（有的话）、点的位置」交给插件，插件在原地弹那一条的小卡（⌘ / Ctrl 点，或主页建议卡这类没有点击位置的入口，则切到日历、定位到那一天）；插件认不出是哪一条就自己整页定位，回 false 时宿主照旧只切到日历。
+
+使用 `ctx.calendar.ics` 时，`importText(name, text, onSaved?)` 返回日历编号，`replaceText(id, text, onSaved?)` 返回 `true`，都表示日程已在当前窗口生效。两者在生效后同步调用可选的 `onSaved(saved)`，告诉插件这次改动是否已保存。导入返回 `null` 或替换返回 `false` 时，内容未变，也不会调用回调。旧宿主会忽略回调，没收到结果时保存状态未知。
+
+`refresh(id)` 只在这次拉取的内容已生效并保存时返回 `true`。请求被后一次刷新取代、日历被移除、没有订阅地址、拉取失败或保存失败时都返回 `false`。保存失败时，新日程仍可在当前窗口查看，关窗后可能丢失。宿主会提示用户，快照的 `icsSubscriptions[].error` 只记录拉取错误。
 
 ### Space 与 Ribbon 收纳架
 
@@ -501,6 +626,121 @@ for (const v of vaults) console.log(v.name, v.root, v.current ? '当前' : '', v
 - `root` 和 `vaultRoot()` 一样含用户名等信息，别默认存下来或上报。
 - 插件被停用后（包括选择框还开着时被停用）两个方法都 reject `Error('plugin-disposed')`。
 
+## 剪贴板、粘回刚才的应用、文件进出（2026-12-24 起，只桌面）
+
+三样都只在 macOS 和 Windows 桌面版上有；网页、手机、设备页和旧版本上对应的对象不存在，用可选链判断，没有就别画按钮。
+
+### 剪贴板：`ctx.clipboard`
+
+清单里声明 `"capabilities": ["clipboard"]` 才有；要用 `pasteToLastApp` 再加 `"pasteToApp"`。
+
+```js
+startButton.onclick = async () => {
+  const w = await ctx.clipboard?.watch(onCopy, { ask: true, excludeApps: settings.excluded })
+  if (!w?.ok) showWhy(w?.reason)      // 'unsupported' | 'undeclared' | 'needs-permission' | 'denied'
+}
+function onCopy(e) {
+  if (e.type === 'text') add(e.text, e.app?.name)        // e.app = { id, name } 或 null
+  else if (e.type === 'image') addImage(e.png, e.width, e.height)
+  else if (e.type === 'files') addFiles(e.paths)         // 绝对路径
+  else if (e.type === 'skipped') note(e.reason)          // 'concealed' | 'too-large' | 'excluded'，不带内容
+}
+```
+
+- **第一次要用户点头**：只有带 `ask: true` 才弹框，所以它只该写在用户点了按钮的回调里。启动时不带 `ask` 调一次：以前同意过就接着记，没同意过回 `needs-permission`，什么也不弹。用户能在「设置 › 扩展 › 插件」里收回。
+- **标了「别记」的内容插件拿不到**：密码管理器等应用给剪贴板打的标记（macOS 的 nspasteboard Concealed / Transient / AutoGenerated，Windows 的 `ExcludeClipboardContentFromMonitorProcessing` 等）由 Forsion 在读内容之前就检查，标了的不读。
+- `excludeApps` 里的应用（按 `e.app.id` 比，不分大小写）复制的东西也不会交给插件；运行中改用 `setExcludedApps(list)`，回 `false` 表示没在记，或者给的不是字符串列表（这时名单不变）。名单存在你自己的设置里；读不出来时先别开始记，别当成空名单。
+- **来源是推断出来的**：系统不说是哪个应用复制的，Forsion 大约每 0.4 秒看一次谁在前面，把发现复制前后看到的几个应用都算作可能的来源，`app` 报最早的那个。其中有一个在名单上，或者有一次认不出是谁而名单不是空的，这次就不给（`skipped`，`reason: 'excluded'`）。两次查看之间切过去又切回来的应用看不到，所以名单挡不住这种复制。名单是空的就照常给，认不出时 `app` 是 null。
+- 从手机、平板等另一台设备传来的复制，macOS 上带着系统的标记，照常给，`app` 是 null，名单不管它；Windows 上不认这种标记，按当时谁在前面算。
+- 名单由你的插件在所有窗口里共用，最后给的那份算数；`watch` 不带 `excludeApps` 就沿用现有的名单。`watch` 还在等用户点头时也能改名单，等它成功了才生效。所有窗口都停了，名单也没了，下次 `watch` 时再带上。
+- 用户用 Forsion 语音输入往别的应用写字时，剪贴板会被借用一两秒，这期间的复制不报。
+- 每扇 Forsion 窗口都有一份你的插件。每次复制只交给**其中一扇**（主窗开着就是主窗），所以每扇窗都要调 `watch`，存下来的东西自己做跨窗共享。
+- 文字只有纯文本；图片是 PNG，超过 20 MB 不给；已经在剪贴板里的、你自己用 `write` 写进去的都不报。
+- 剪贴板里都是私事：存的时候加密，留在本机，给用户暂停和删除的办法。
+
+`ctx.clipboard.write(item)` 写剪贴板，`item` 是 `{ text }`、`{ image: Uint8Array }`（PNG）或 `{ files: [绝对路径] }`；写 `files` 后在访达 / 资源管理器里粘贴，得到的是文件本身。
+
+`ctx.clipboard.pasteToLastApp?.(item)` 写进剪贴板，切回用户来 Forsion 之前用的那个应用，替他粘贴：
+
+```js
+const r = await ctx.clipboard.pasteToLastApp?.({ text })
+if (r && !r.ok && r.copied) toast('已复制，到那边按 ⌘V')   // 没粘成，但内容在剪贴板里
+```
+
+没粘成时 `reason` 是 `no-permission`（macOS 没开辅助功能，用 `requestPastePermission()` 打开系统设置）、`no-target`、`target-changed`（按窗口前后顺序找到的不是刚才在前面的那个应用，比如它已经最小化或关掉了；或者粘贴时前台又换了）、`no-field`（前面是 Forsion 自己的窗口，里面没有能输入的地方）、`failed`、`unsupported` 或 `undeclared`。
+
+「刚才的应用」是你的插件或别的插件正在 `watch` 时，Forsion 大约每 0.4 秒看一次记下来的。最小化或关掉一个应用后，系统自动切到前面的那个就算「刚才的应用」。没有插件在 `watch`，或者刚开始还没看到别的应用时，只按窗口的前后顺序找，不做这道核对，内容可能粘进后面的应用。
+
+### 文件进出：`ctx.files`
+
+不用声明。文件在用户的电脑上，不在库里。
+
+```js
+el.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = [...e.dataTransfer.files].map((f) => ctx.files?.pathOf(f)).filter(Boolean)
+})
+card.addEventListener('dragstart', (e) => {
+  e.preventDefault()                                      // 换成系统的拖动
+  void ctx.files?.startDrag({ paths: selectedPaths })     // 一次可以带多个
+})
+```
+
+- `pathOf(file)` 给出拖进来的文件或文件夹的绝对路径；从网页拖来的图片没有路径，回 `null`。要在 `drop` 回调里同步调。
+- `startDrag({ paths })` 拖出去的是真文件，和从访达 / 资源管理器拖一样，原文件不动。已经不在的那几个会跳过，列在返回值的 `missing` 里。只有鼠标还按着才拖得起来：准备得慢、用户先松了手时返回 `released: true`，不用提示。还没有文件的内容用 `startDrag({ data: [{ name, bytes }] })`，Forsion 写成临时文件再拖，之后自己清。系统不告诉我们用户有没有松手放下，别据此写「已送达」。
+- `stat(paths)` 一次最多 200 个。`state` 是 `ok`、`missing`（没了）或 `unknown`（没权限、磁盘出错，看不了）；**`unknown` 不能当成文件没了**。
+- `thumbnail(path, size?)` 回缩略图或文件图标的 data URL，`reveal(path)` 在访达 / 资源管理器里显示。
+
+### 把文件交给另一个插件：`ctx.handoff`
+
+桌面 2.15.15 之后的版本才有，先判断再用：`ctx.handoff?.…`。网页、手机和旧版本上没有。
+
+一个插件做出几个文件，另一个插件接着处理，比如把拍好的片子交给剪辑插件。用户按一下宿主画的按钮，宿主把文件拷进当前智库的一个新文件夹，收的插件写下用到它们的那份文档并打开。只有用户能开始：没有「开始」这个方法，脚本点按钮不算，Agent 也调不到。
+
+**交出方**放按钮：
+
+```js
+const send = ctx.handoff?.mountButton(el, {
+  to: { id: 'my-editor', name: 'My Editor', minVersion: '1.2.0', market: 'market-…' }, // 写法同清单里的 requiresPlugins
+  receiver: 'video-project',
+  sessionId,                                        // 片子在哪条对话里；只交智库里的文件时不用写
+  files: [{ video: ticketId, clip: 0, title: '海面' }, { path: 'Trips/map.png', title: '地图' }],
+  title: '潮汐预告短片',
+  data: { width: 1920, height: 1080 },              // 收的插件自己定要什么，JSON，64 KB 以内
+  label: { zh: '去剪辑', en: 'Edit' }, icon: 'scissors', look: 'main',
+  note: { zh: '带 2 个镜头，跳过 1 个', en: '2 shots, 1 skipped' },
+})
+send?.update(next); send?.dispose()
+```
+
+- `files` 最多 200 个，只有两种：`ctx.media` 里拍好的一条片子（那条对话必须是你的插件加的模式），或当前智库里的一个文件。交别的对话的、智库外面的会被拒，一个字节都不写。一个都没有时按钮在，但按不动，也先不提缺哪个插件。
+- `title` 是给成品起的名字，不写就用那条对话的标题。
+- `note` 写清楚带走什么、落下什么，用户按之前要看得到。
+- 按钮分两块画：`[data-part="send"]`（`note` 和按钮）、`[data-part="said"]`（没成时说哪几个没过去、为什么）。
+- 要的插件没装、停用、版本太旧，或者没登记这个 `receiver` 时，`note` 换成缺什么，按钮带用户去插件商店或那个插件的设置页。不用自己判断，也不要把它写进 `requiresPlugins`：那样对方没装时你的插件整个不运行。
+
+**接收方**在 `setup` 里登记：
+
+```js
+ctx.handoff?.receive({
+  id: 'video-project',
+  open: async (delivery) => {
+    const { name } = await delivery.newFolder(ctx.app.workFolder(), delivery.title || 'Untitled')
+    for (const [i, f] of delivery.files.entries()) await delivery.save(i, `media/${i + 1}-${f.name}`)
+    const path = await delivery.finish(`${name}.myedit.md`, projectText(delivery))
+    ctx.app.openFile(path)
+  },
+})
+```
+
+- `newFolder(上层文件夹, 名字)` 每次都建一个新文件夹：文件系统不收的字符会去掉，名字被占就往后编号，用返回的 `name`。上层文件夹不能是智库根，没有就建。一次交接只能调一次，之后只能往它里面写。
+- `save(第几个, 相对路径)` 拷一个文件，原来的不动。`files[i].name` 已经是能直接用的文件名，但可能重名。拿不到来源路径。
+- `finish(文件名, 文本)` 最后写文档，文本不能是空的。写好这次交接就结束了，后面打开视图出错不影响它。有一个文件没拷过去、或者拷好的被改动了，它会拒绝，所以不会出现缺文件的文档。
+- `open` 抛错、没走到 `finish` 就返回，或者 60 秒没有下一步：宿主把这次写的收回去，并告诉用户。智库里原有的文件，和没法确认是不是这次写的，都不动。应用中途退出，下次启动再收。
+- 在线智库不支持，按钮会说明。
+
+在 README 里写清楚 `receiver` 的名字、收哪些文件、`data` 里要什么，交出方照着填。
+
 ## 模板与新笔记（2026-11-16 起）
 
 Forsion 自己就有模板：库里 `templates/` 文件夹里的笔记，插入时替换 `{{date}}`、`{{date:格式}}`、`{{time}}`、`{{title}}`（格式读 `.obsidian/templates.json`）；日记的文件夹、命名和模板读设置或 `.obsidian/daily-notes.json`。做 Templater 一类插件、或者「某个文件夹里的新笔记套某个模板」的插件，接进这一套，不要另做一个模板选择器。
@@ -568,7 +808,88 @@ if (res.status === 200) render(res.json())
 - 返回的 `res` 带 `status`、`headers`（小写的头名）、`bytes`、`url`（重定向后的地址）以及 `text()`、`json()`。4xx、5xx 照常返回，只有连不上之类的问题才失败；失败时错误的 `code` 是 `net_domain_not_declared`（名单里没有）、`net_blocked_address`、`net_timeout`、`net_too_large`、`net_bad_url`、`net_bad_request` 或 `net_failed`。
 - 返回了跨域许可头的 https 接口，照旧可以直接 `fetch`。
 
+### 下载大文件到智库：`ctx.net.download`（2026-12-24 起）
+
+`ctx.net.request` 把整个响应读进内存，上限 10 MB。更大的文件用 `ctx.net.download`，它边下边写进当前打开的本机智库：
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- 只在桌面版、并且当前打开的是本机智库时才有这个方法；在线智库、网页版、手机版和旧宿主上不存在。换智库之后结果会变，每次用之前现判断。
+- 能访问哪些主机、只走 https、重定向逐跳核对，都和 `ctx.net.request` 一样。只发 GET，不能自己加请求头。
+- `path` 是库内相对路径，缺的文件夹会建好。已经有同名文件时报 `net_exists`，不会覆盖。
+- 文件下完整了才出现在 `path`。取消、断网、磁盘写满、换智库时调用会失败，不留半截文件，也不留空文件夹。
+- `maxBytes` 是允许的最大字节数，缺省 1 GiB，最多 5 GiB。总时长不限，60 秒没有新数据就报 `net_timeout`。每个插件同时最多下 3 个，所有插件合计最多 6 个，再多的直接失败，要排队请自己排。
+- `onProgress` 大约每秒叫五次；服务器没说文件多大时 `total` 是 `null`。`contentType` 是服务器给的类型，没给就是 `null`。
+- 用 `signal` 取消时抛 `AbortError`。其余失败看 `err.code`：上面那些之外，多了 `net_exists` 和 `net_write_failed`（网络没问题，是存不下来：磁盘满、没权限、智库被关掉或换掉，重试同一个链接没有用）。服务器回了 4xx、5xx 时是 `net_failed`，`err.status` 是状态码；带签名的链接过期通常是 403，重新取一个链接再下。
+
 网页版和手机版的 CSP 不一样，要在那两端单独试。
+
+## 用户自己添加的网站，和从网站播放视频：`ctx.sites`、`ctx.ui.mountVideoPlayer`（2026-12-27 起）
+
+事先知道要访问哪些主机，写进 `network` 就够了。网站由用户在使用时才加进来的插件（订阅、规则、自建服务），清单写 `"userSites": true`，用 `ctx.sites` 逐个请用户允许。只在桌面版有，先判断 `if (ctx.sites)`。
+
+```js
+const { allowed, refused } = await ctx.sites.request([{ host: 'www.example.com', reason: '搜索和选集' }])
+if (allowed.includes('www.example.com')) {
+  const res = await ctx.net.request('https://www.example.com/search?q=…')
+}
+```
+
+- 许可窗口由 Forsion 的主进程画，插件碰不到。窗口列出每个主机和你写的 `reason`（一行，最多 80 个字符），用户可以只允许其中几个。一次最多问 20 个。
+- 已经答过的不会再问，每次用之前都可以直接调 `request`。用户关掉窗口不算拒绝，但这次运行里不再问同一个主机；连着 3 次没有得到允许，插件重新启动之前不再弹窗。
+- 许可按完整主机名记录，不含子域名。申请时只传主机名，省略端口。`ctx.net.request` 仍只走 HTTPS 的 443 端口，拒绝内网地址，重定向逐跳核对。跳到没允许的主机时报 `net_domain_not_declared`，`err.host` 是那个主机名，可以拿去再问用户。
+- 用户在「设置 → 插件 → 这个插件」里能看到所有答过的网站，逐个收回。收回对下一次请求立即生效，正在放的视频也会断。`ctx.sites.subscribe(cb)` 在答案变化时通知，`list()` 读现状，`forget(hosts)` 放弃不再需要的网站（拒绝过的不会因此消失）。
+- 许可只属于这个插件和这台电脑，卸载插件时清掉。
+
+### 找出网页里的视频地址：`ctx.sites.findVideo`
+
+很多网站的视频地址要等页面脚本运行后才出现。`findVideo` 在一个看不见的独立网页会话里打开它，把页面请求过的视频地址告诉你，播放列表排在前面：
+
+```js
+const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20000, signal })
+// { id, url, referer, kind: 'hls' | 'file' }
+```
+
+- `findVideo` 和 `openCheck` 的顶层页面只能通过 HTTPS 访问 443 端口。页面可以从其他公网主机加载脚本和内嵌播放器，页面内的 HTTPS 和 WSS 请求可用 443 或 1024–65535 端口，浏览器自己禁用的端口（如 6000）仍打不开。
+- 你只拿得到地址，拿不到网页内容和 Cookie。页面默认不带登录状态，只有用户在这个网站完成过 `openCheck` 时，才带上那次验证留下的状态。页面不能开新窗口、下载或申请权限，用完就销毁。缺省等 25 秒，最多 45 秒。每个插件同时最多打开 2 页。
+- 失败看 `err.code`：`sites_not_allowed`（`err.hosts` 是还要用户允许的主机）、`sites_no_video`、`sites_timeout`、`sites_busy`、`sites_check_needed`（网站回了 401、403、429 或 503）、`sites_bad_request`、`sites_unreadable`（本机的许可记录读不出来，全部按不允许处理）、`sites_failed`。
+- 网站要求人工验证时，调 `ctx.sites.openCheck(page)` 打开一个看得见的窗口，由用户自己完成，关掉窗口后再重试。验证留下的状态只用于这个插件之后对那个网站的访问，插件停用就没了。Forsion 不会代替用户完成验证。
+
+### 播放：`ctx.ui.mountVideoPlayer`
+
+```js
+const player = ctx.ui.mountVideoPlayer(el, {
+  source: { found: video.id },            // 或 { url, referer }，主机必须允许过
+  startAt: 312,
+  next: { label: '下一集', run: playNext },
+  onState: ({ phase, position, duration }) => {},
+  onError: async (e) => {
+    if (e.reason === 'not-allowed') {
+      const { allowed } = await ctx.sites.request(e.hosts, { videosFrom: 'www.example.com' })
+      if (allowed.length) player.update({ source: { found: video.id }, startAt: e.position })
+    }
+  },
+})
+```
+
+- 用的是 Forsion 自己的播放器和控制条，支持 HLS（m3u8）和浏览器能放的单个文件（mp4、webm 等）。`el` 要有高度。
+- 播放 `findVideo` 找到的视频时，传 `source: { found: video.id }`。这类视频可通过 HTTPS 使用 443 或 1024–65535 端口。插件直接传 `source: { url }` 时，起始地址只许用 HTTPS 的 443 端口。
+- 两种来源的子播放列表、分片、密钥和视频重定向都可通过 HTTPS 使用 443 或 1024–65535 端口。主进程读取视频时带上网站播放器用的 Referer，每个地址和每一跳重定向都按主机名核对许可，拒绝 IP 直连和内网地址。
+- 视频常常放在另一个主机，并且会换。带着 `videosFrom` 去问，窗口里会多一个选项「以后这个网站的视频放在别的地址，也直接播放」。它只对 `findVideo` 在那个网站的页面上见到的视频有效，用户拒绝过的主机仍然拒绝。带 `videosFrom` 时，主机必须是 `findVideo` 或播放器的 `not-allowed` 报出来的，否则报 `sites_bad_request`。
+- `onError` 的 `reason` 可以是 `not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`（读取中断）。同一次启用中打开第五个播放器时，最早的播放器会停播并报告 `network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
+- `phase` 是 `opening`、`playing`、`paused`、`buffering` 或 `ended`；播放中大约每秒通知一次。进度由插件自己存。
+- `update({ source })` 换视频，也用来重试同一个；`play()`、`pause()`、`seek(秒)`、`state()`、`dispose()` 照字面。
+- 先判断 `if (player.capture)`。`await player.capture({ maxWidth: 640 })` 返回 `{ bytes: Uint8Array, mime: 'image/jpeg', width, height, position }`，不含播放地址或读取句柄。`position` 是截帧时的播放时间（秒）。图片只含视频画面，不含控制条和字幕层。视频中的纯黑帧也能截取。
+- `player.capture()` 的宽度上限默认为 1280 像素，`maxWidth` 限制在 160 到 1920 之间。画面等比缩小，不放大，高度最多 1920 像素。JPEG 质量为 0.85。
+- 截帧时若正在跳转，最多等 3 秒。超时、尚无画面、播放出错、许可被收回或无法确认、播放器因数量限制停播，或截帧完成前换源、重试、卸载（包括 `dispose()`），都会以 `err.code === 'player_no_frame'` 拒绝。画面读不出或编码失败时，错误码为 `player_capture_failed`。
+- 不支持 DRM，也不提供整段视频下载接口。
 
 ## 密钥与翻译服务：`ctx.secrets`、`ctx.registerTranslationEngine`（2026-11-24 起）
 
@@ -740,6 +1061,40 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 **在哪能跑**：启用插件拓展的桌面版。拨了要重启 Forsion 才生效：宿主在启动时读一次，运行中拨开关不改这一次启动。开关关着、设备页、网页版、旧版 Forsion，都把拓展包列成「接口版本不兼容」，代码一行不读。桌面开关关着时，商店的自动更新也不应用拓展包。**手机一律不装拓展包**：手机的商店不收，别的路放进去的也按「接口版本不兼容」列出。
 
 **从源码起步**　[两个可以直接运行的桌面项目](../../examples/addons/README.md#中文)附测试卡组、本地加载步骤、打包脚本和投稿检查。商店没有开放投稿时也可以做本地验证。
+
+### 修改 Forsion 本体界面
+
+桌面版把本体作为一个始终运行的原插件，保留标识 `forsion`。本机拓展可以在已有或新增的普通页面上选取元素。页面无需登记拓展位置。主窗口、侧栏、设置、浮窗和通过 Portal 显示的界面各自在所属窗口应用规则。
+
+1. 将[本地时钟示例](../../examples/builtin-addons/session-clock)整个目录复制到本机插件目录，或加载已授权的本地开发项目。普通安装的默认路径为 `~/.forsion/plugins/session-clock/`。不要将未审阅的代码放入此目录。本体拓展与宿主共享脚本环境。
+2. 重启桌面版，确认「设置 › 插件 › 已安装插件」中的「插件拓展」已开启。进入「Forsion 本体拓展」，确认列表里打开的拓展都可信，再关闭「只跑原版」。这台电脑默认只跑原版。允许后，后续放入本机目录且处于开启状态的本体拓展也会运行。
+3. 打开对话，或在状态栏显示当前空间。示例在对应位置添加本地时间。打开「只跑原版」可撤下全部本体拓展并保留各自的开关选择。若窗口无法操作，完全退出后以环境变量 `FORSION_DISABLE_BUILTIN_ADDONS=1` 启动一次，在设置里开启「只跑原版」后正常重启。
+
+本体拓展清单使用 `"apiVersion": 2`、`"minAppVersion": "2.15.19"` 或更高版本，以及 `"extends": { "id": "forsion" }`。可用 `maxAppVersion` 指定不再支持的第一版。超出范围时宿主不加载入口，回到兼容版本后仍按原开关运行。只允许单个原插件，不支持商店安装、拓展包导入、插件沙箱、网页端或手机端。不能声明 `market`、`uses`、`overlay`、`deep`、`samples`，也不能捆绑引擎工具、技能或 Agent。
+
+`ctx.base` 提供本体身份、应用版本和 `ui`。在 `main.js` 里调用 `ctx.base.ui.mount(rule)`，返回值是撤销函数。下面的规则在每个对话输入框下添加一个标签。
+
+```js
+const remove = ctx.base.ui.mount({
+  id: 'composer-label',
+  selector: '[data-guide-anchor="chat-composer"]',
+  guard: 'div[data-ui-component="chat-box"]',
+  position: 'after',
+  each: true,
+  render(target, signal) {
+    const label = document.createElement('span')
+    label.textContent = ctx.getLocale() === 'en' ? 'Draft' : '草稿'
+    return label
+  },
+})
+```
+
+- `id` 在同一拓展内唯一。`selector` 支持标签、类、ID、属性、后代、直接子元素和逗号分组。位置、伪类、伪元素和兄弟选择器会使插入操作改变后续匹配，宿主拒绝这些写法。优先选择语义属性。私有类名可能随版本变化。
+- 没有匹配时等待页面出现。单目标匹配多处时暂停，重新唯一后恢复。`each: true` 为每个符合条件的目标创建独立内容。列表复用同一元素时，用 `keyAttribute` 指定记录标识所在的属性，属性值变化时重建。可用 `guard` 核对目标类型和上下文。条件不符时暂停该规则。
+- `position` 可选 `before`、`after`、`start`、`end` 或 `replace`。同一位置允许多个追加。替换成功后才隐藏原件。替换范围重叠时双方都撤下冲突处的修改，保留当前原件。停用其中一方即可自动重试。其他独立规则仍可运行。
+- `render(target, signal)` 同步返回全新、未挂载的 HTML 元素。请勿自行改写目标或拦截原有事件。目标消失、规则失效、手动撤销和停用都会触发 `signal` 的 `abort` 事件。用它清理计时器和监听器。仅文字发生变化时不会重新执行 `render`。
+- 单条规则可以设置 `minVersion`、`maxVersion` 限制应用版本，或用 `minTanguVersion`、`maxTanguVersion` 限制当前窗口的 Tangu 界面版本。下限包含，上限不包含。独立界面包的版本可从 `ctx.base.ui.tanguVersion` 读取，静态界面使用应用版本。升级或回退后重新核对条件。选择器和条件都相同但功能含义改变时，仍需作者检查。
+- 本体规则只作用于文档中的普通 HTML 元素，排除标记为受保护的区域、插件视图、可编辑正文和已识别的账号、审批及恢复入口。原生窗口控件、嵌套文档、画布内部和未公开的业务逻辑不在此接口的范围内。区域检查用于防止误操作，无法隔离不可信脚本。
 
 ### 原插件的拓展声明
 
@@ -1428,13 +1783,23 @@ off?.()
 
 ## IM 通道
 
-引擎插件可以接入一个新的聊天软件(比如企业微信),和内置的微信、Telegram、QQ 通道用同一套:连接即新会话、远程审批、`/new` `/model` 等命令、收件箱转发、侧栏里的通道文件夹都现成。装好之后「设置 → 通道」里多一张卡,填上插件要的凭据、点「连接」就能用;停用插件,这个通道随之停下,已绑定的会话还在。接口见插件开发技能「引擎插件」一节的 `ctx.registerChannel`;企业微信插件是现成的例子。
+引擎插件可以接入一个新的聊天软件(比如企业微信),和内置的微信、Telegram、QQ 通道用同一套:连接即新会话、远程审批、`/new` `/model` 等命令、收件箱转发、侧栏里的通道文件夹都现成。装好之后「设置 → 通道」里多一张卡,填上插件要的凭据并点「连接」。停用插件,这个通道随之停下,已绑定的会话还在。接口见插件开发技能「引擎插件」一节的 `ctx.registerChannel`;企业微信插件是现成的例子。
+
+单联系人通道由用户把电脑上显示的 6 位配对码私聊发给机器人来确认主人。驱动把消息原样交给引擎，不记录配对码。引擎处理配对消息，不把它交给 Agent。未启用 `multiPeer` 时，驱动必须给群聊的 `peerId` 加上 `group:` 前缀，引擎据此拒绝群聊绑定和群消息。
+
+如果平台限制主动发送的时间，请在 `ChannelDriver` 上声明 `proactiveWindowHours`（正数，单位为小时）。例如，设为 `24` 后，只有主人最后一次私聊来信未满 24 小时时，引擎才会向该通道发桌面任务提醒。没有来信时间时也会跳过。省略该字段表示不限时。`multiPeer` 通道不接收这类提醒。
 
 一个账号也可以服务多个联系人:写 `multiPeer: true`,每个联系人就有自己的绑定、会话和工作目录,对话互不相通。他们用的是同一个 Agent、同一个账号身份,所以 Agent 记忆是共用的,这些会话不用项目记忆。工作目录只是把文件分开,不是沙箱:工具走主机执行时仍然能读到别的目录,所以要自己把好谁能说话、工具怎么审批。谁能说话由驱动决定;这些联系人不是通道主人,所以只有 `/stop` 算命令,收件箱不转发,桌面也切换不了连接的会话。老引擎会静默忽略这个键,先判 `ctx.channelCapabilities?.multiPeer`。入站消息带 `agentSlug` 可以给这个联系人钉一个 Agent。
 
-凭据直接写进配置、没有人点「连接」的无人值守部署,再加 `selfConnect: true`:账号从没连过时,驱动交上来的第一个联系人会替本机用户连上。用户断开过的账号不会被连回去。
+无人值守部署可在 `multiPeer: true` 下加 `selfConnect: true`。凭据写在配置里、账号从没连过时，驱动交来的第一条消息会触发连接。用户断开过的账号不会自动重连。
 
 驱动实现 `sendApproval` 后,审批不再发文字卡,而是把工具名、参数和预览交给驱动画,由 `respond` 兑现:文字消息批不了它,也作废不了它,10 分钟没人答按拒绝。实现 `settleApproval` 能知道卡是怎么结束的。界面半身可以用 `ctx.tangu.connectChannel(kind, fields, { modelId })` 替用户填好并连接自己捆绑的通道,只在桌面可用,别的插件的通道会被拒绝。`modelId` 在通道还没选过模型时当默认模型,用户选过的不动。
+
+连接成功时返回 `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }`。有 `pairing` 时，在本机显示 6 位数字字符串 `code`，保留开头的零，提示用户在 10 分钟内私聊发给机器人。`expiresAt` 是到期时的 Unix 毫秒时间戳。不要存储、记录或转发配对码。旧宿主、旧引擎和 `multiPeer` 通道不会返回 `pairing`。插件不显示配对码也不影响使用，用户可以在「设置 → 通道」里拿到新码。
+
+驱动可以让别人派来的活在主人的一个文件夹里做:先判 `ctx.channelCapabilities?.workspace`,入站消息带上 `workspace: { root, autonomy, requester, taskKey }`,并实现 `onTaskEvent` 接收进度和结果。谁能用、用哪个文件夹由驱动按主人在本机的设置核对,宿主看到这个字段就当主人已经放行。git 仓在单独的副本里做,只含已提交的内容;其他文件夹就地做,一次一件。推送只推新分支。推送、删除已有文件和联网每次都经 `sendApproval` 问主人,卡上带 `ownerOnly`,不能让派活的人答;推送卡要把 `change` 里的远端地址、分支、提交号和提交说明都给主人看。再实现 `workspaceStillGranted`:引擎开工前会问一次,重新读主人的设置,仍然允许才回 `true`。`onTaskEvent` 抛错表示稍后再送,永远送不到的要正常返回。`ctx.channelWorkspace` 用来验文件夹、查这台电脑有没有命令行、取消和续做。同一个 `taskKey` 只做一次。
+
+活也可以在另一台电脑上做:先判 `ctx.channelCapabilities?.remoteWorkspace`,入站的 `workspace` 不带 `root`,改带 `remote: true`,并实现 `openRemoteWorkspace`。它回一个对象,负责在那台电脑上跑命令、读写文件和开关网络;排队、计时、进度、取消和重启后的收尾仍由引擎做。这种活没有任何工具能打开本机的文件。命令缺省断网,要联网时引擎先发一张带 `action: 'network'` 和 `minutes` 的卡,批准后才放行这一条命令。对象上带 `chatFiles` 时,Agent 能取用派活那个会话里的文件,也能把做好的文件发回去。不能推送代码,结果里会写明。
 
 ## 自动化触发事件
 
@@ -1752,7 +2117,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## 主页小组件（2026-11-07 起）
 
-主页左右两栏和下排可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页右键 →「编辑主页」→「添加组件」，插件的卡在「插件」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
+主页是一块仪表盘，上面可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页点「编辑布局」→「添加组件」，插件的卡在「内容」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
 
 这一版只开**列表型**：一行是左边的时间或勾选框、标题、右边一小段说明，可以分组（比如「明天」），底下可以有一行小字。卡只读，点卡头或点行会打开你声明的 Space；第一版不能在卡上勾选或写回。
 
@@ -1789,14 +2154,14 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 
 ### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
 
-卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。换成插件画的主页时不分档，按中档取数、整份画。
 
 `provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // 经典主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
+  // 插件画的主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `还有 ${Math.max(0, events.length - 1)} 个` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }
@@ -1883,7 +2248,7 @@ ctx.app.spotlight?({ anchor, title, body?, step? })
 
 2026-10-19 起（服务器管理插件给「反馈中心」挂提醒时加的）：
 
-- `ctx.app.setSpaceDot?(spaceId, on)`：在 Ribbon 上你自己 Space 的图标右上角挂一个提示红点，和收件箱未读角标同一种红。`true` 挂、`false` 收。只认本插件随包带的 Space，别人的或内置的一律返回 `false`。同一个 Space 既有红点又有进度环时只画红点；有未读角标时先显示角标。插件停用时宿主替你收掉。挂着红点时，图标的读屏名会带上「有新提醒」。
+- `ctx.app.setSpaceDot?(spaceId, on)`：在 Ribbon 上你自己 Space 的图标右上角挂一个提示红点，和收件箱未读角标同一种红。`true` 挂、`false` 收；也可以传等着用户看的条数（0 等于收）。Ribbon 上只画圆点，不写数字；条数用在组织的 Unit 里，「个人」那边的头像面板会在这个组织那一行写出来。旧宿主把大于 0 的条数当成 `true`。读不到未读时别调用它，保留上一次的值；传 0 只表示确实没有。只认本插件随包带的 Space，别人的或内置的一律返回 `false`。同一个 Space 既有红点又有进度环时只画红点；有未读角标时先显示角标。插件停用时宿主替你收掉。挂着红点时，图标的读屏名会带上「有新提醒」。
 - 列表行里的未读提示照旧用 `ListItem.unread`（共用的未读圆点，颜色跟着主题的指示色走，不是红色）。要从别的 Space 也看得到，就配上 `setSpaceDot`。
 - `ctx.app.sync?`（2026-10-20 起，**只对首方内置包生效**，蓬洲云的「同步」页用）：读写这台电脑的三项云同步。`get()` 给一份快照（智库、Agents 与记忆、插件数据各自开没开，第一次同步的进度，第二台电脑上云端已有一份时待定的合并问题），`subscribe(fn)` 在变化时通知，`refresh()` 重读，`set(kind, on)` 开关一项（`notes` / `agents` / `plugins`），`resolveNotes('merge' | 'cloud' | 'skip')` 回答合并问题，`runNow()` 立刻同步一次。2026-11-27 起快照带 `sealed: { agents, plugins }`：为 `true` 的那类先封住、暂不同步（`agents.on` / `plugins.on` 仍是存着的值），对它 `set` 回 `ok` 但什么都不写，界面应锁住并写「暂不同步」；旧宿主没有这个字段即没封。开关和同步引擎都在宿主，插件只画界面。普通插件、手机和网页上整个成员缺席。
 
@@ -1957,6 +2322,49 @@ ctx.ui.mountEmptyState(el, {
 
 和前置条件闸（manifest `onboarding.requires`）的分工：闸 = 不做插件就用不了；提示 = 能用，告诉用户一个窍门。旧宿主不认 `guide`，什么都不出；`ctx.guide` 一律 `?.`。
 
+## 聊天零件（2026-12-28 起）
+
+插件里要显示对话时，用宿主自己私聊用的那几样：消息列、会话行、联系人条、空状态头、头像点开的资料卡。你给数据和回调，宿主负责画，切语言、换主题会自动重画；换了头像就把新地址 `update` 进去。人、群、机器人、评论串都可以用。
+
+```js
+const T = (zh, en) => ({ zh, en })
+const openCard = (person, anchor, from, mine) => ctx.ui.openProfileCard?.(anchor, {
+  name: person.name, avatar: person.avatarUrl, subtitle: person.title, from, side: mine ? 'left' : 'right',
+  rows: [{ id: 'city', label: T('城市', 'City'), value: person.city }],
+  actions: [{ id: 'chat', icon: 'message-circle', label: T('私聊', 'Message'), run: () => openChat(person.id) }],
+})
+
+const list = ctx.ui.mountMessageList?.(listEl, {          // listEl 要有高度：flex: 1; min-height: 0
+  items: messages.map((m) => ({
+    id: m.id, side: m.mine ? 'right' : 'left', at: m.at,
+    author: { id: m.from.id, name: m.from.name, avatar: m.from.avatarUrl },
+    text: m.text, foot: m.read ? T('已读', 'Read') : undefined,
+    actions: [{ id: 'reply', icon: 'reply', label: T('回复', 'Reply') }],
+  })),
+  names: isGroup,
+  onProfile: (m, anchor, from) => openCard(person(m.author.id), anchor, from, m.side === 'right'),
+  onAction: (m, id) => { if (id === 'reply') reply(m.id) },
+  onReady: () => { list.scroller.scrollTop = list.scroller.scrollHeight },
+})
+list?.patchItem(lastId, { foot: T('已读', 'Read') })      // 只重画这一条
+
+const bar = ctx.ui.mountContactBar?.(barEl, { name: '发布会', icon: 'hash', status: { label: T('5 人', '5 people') },
+  action: { icon: 'users', label: T('成员', 'Members'), run: toggleMembers } })
+const rows = ctx.ui.mountConversationList?.(sideEl, { items: chats, selected: currentId, onOpen: open })
+rows?.update({ selected: nextId })
+return () => { for (const part of [list, bar, rows]) part?.dispose() }   // 视图的 cleanup
+```
+
+- 五个方法逐个判断有没有：旧版宿主、没有对话界面的宿主上不存在。形状写错当场抛 `TypeError`。返回的句柄都有 `update(patch)` 和 `dispose()`；`dispose()` 一返回，你的元素已经摘下来，句柄和留着的旧按钮都不再做事。所在的视图、对话框、弹出层、浮层关掉，同一个元素上又挂了别的，或插件停用时，宿主替你收。
+- **头像地址**只画 `blob:`、`data:image/`（png、jpeg、gif、webp、avif、bmp）和 `https:`；别的当没有头像，画图标或首字。`https:` 的图由看的人的电脑直接去取，图床会知道他的网络地址；在意这一点就先下载，再给 `blob:`。
+- 文字都是 `PluginText`，一律当文本画，不解析 HTML。图标用图标词表里的名字（例如 `hash`、`users`、`at-sign`、`square-user`、`reply`、`ellipsis`）。
+- **消息列**：`items` 里可以放消息、`{ id, kind: 'note', text }`（居中灰字）和 `{ id, kind: 'block', content }`（整行归你）。时间行（隔 5 分钟以上一行，当天第一行带日子）和合并（`author.id` 相同、中间没隔东西）由宿主算。`text` 是纯文本；`before`、`content`、`below` 放你自己的元素，宿主只搬进去、摘下来；一个元素只能放一处。操作按钮要给了 `onAction` 才画：平时悬停浮在气泡边上，触屏上常驻在附件和小字下面。
+- **一条消息几个气泡**：几个短段落想画成连着几句时，用 `bubbles: [{ text }, { content: el }]` 代替 `text` / `content`，一项一个气泡。`ctx.ui.splitChatText?.(原文)` 返回宿主自己私聊会拆成的那几段：空行分开；带代码、表格、标题、引用或公式的整段不拆。引用（`before`）放在第一个气泡里；操作、小字、头像、时间整条只画一次。
+- `items` 每次整份重建也可以：宿主按 id 逐条比内容，只重画变了的那条。元素比的是同一个引用，没变时要传同一个。写成函数的文字每次更新都重新求值。
+- `el` 要有确定的高度。宿主不替你滚动，用 `handle.scroller`，挂载时当场就有。`onReady` 之后，`update()` 和 `patchItem()` 返回时 DOM 已经是新的，可以接着量高度（在 React 的 effect 里调用时会晚一拍）。
+- **资料卡**：同一时刻一张，宿主自己的卡也算在内。锚点从页面上消失就收起，`onClose` 在卡摘掉之后叫。开着时对同一个锚点再调一次就是收起，所以 `onProfile` 里每次直接调用即可。点了按钮卡会收起，`run` 返回 `false` 则留着。手机上是贴底抽屉。
+- **会话行**按你给的顺序画。给了 `onContextMenu(id, at, anchor)` 才有行尾的「⋯」和右键，把 `at` 交给 `ctx.ui.contextMenu(at.x, at.y, entries)`。
+
 ## 按需展开原生主区伴随视图
 
 `registerView` 可声明 `mainCompanions`。支持 `amadeus-editor` / `chat-panel`，key 以插件 id 加 `-` 开头，最多三项。视图挂载上下文的 `view.setCompanionsVisible?.(true)` 按需展开，`false` 将这些原生视图收进本视图的标签组，保留正文、聊天草稿和分栏尺寸；窄窗与手机使用原生标签。不会关闭或改写其它视图，不重建整个 Space。旧宿主缺少此方法，所以重要的阅读布局仍可保留在 Space 配方中。
@@ -2010,7 +2418,7 @@ else button.hidden = true
 
 #### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
 
-往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在「在线同步」下载时用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
 
 ```js
 if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // 网页 / 手机 / 旧宿主：只读
@@ -2031,6 +2439,16 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 - 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘，以及这个路径上文件的出现和消失（回调里重读，`missing` 就是没了）。不比内容，你自己提交的那次至少来一次，可能早于 `commitBytes` 返回；用 `readVersioned` 的 `version` 和你提交的比，相同就不用重载。
 - 宿主挡不住不拿这把锁的程序（Word、脚本、另一个同时开着这个库的 Forsion）恰好在比对和写入之间存盘；写前的第二次比对、`open-elsewhere` 和外部改动通知是对策。
 
+### 按版本修改多维表
+
+桌面、手机本机库和云端库都支持用 `ctx.app.mutateDb(path, fn)` 修改已有的 `.db`。传入库内相对路径。宿主在版本冲突后先重读再调用 `fn`，最多重试三次，连首次最多调用四次。请用纯函数，返回 `null` 可跳过写入。
+
+操作中检测到切库或在线账号变化，宿主会停止并返回 `{ ok: false, error }`。如果首次读取时有 `tableId`，重读时标识改变或消失也会返回 `ok: false`，不再调用 `fn`。首次没有标识的旧表仍按路径重试。
+
+写入抛错时也会返回 `{ ok: false, error }`。写入可能已经生效，宿主不会自动重试。请先重读核对，避免重复追加。遇到 `ok: false` 时不要用 `writeFile` 覆盖原表。
+
+要包含界面里尚未保存的编辑，可用 `ctx.databases.mutate(path, fn)`。插件须在清单的 `capabilities` 中声明 `databases`，目标必须是已载入且可写的经典表。返回 `true` 只表示修改已进入保存队列，保存可能尚未完成。
+
 ### 个人日历（Desktop 2.13.6+）
 
 同时声明 `databases` 与 `calendar` 的插件，在本机引擎提供个人日历时，会收到 `human://CALENDAR.db`。日历成员把它排第一并隐藏旧智库镜像。把该不透明引用原样传给 `ctx.databases`、`ctx.ui.mountRecord` 和用于表结构/名称的 `ctx.app.mutateDb`，不要交给文件系统读写 API。成员与日期/完成列映射由宿主管理，`setMember` / `removeMember` 返回 false；隐藏用 `setHidden`。只有 `databases` 能力的插件不可访问；无此来源的远程或移动宿主不列出。写入复用宿主 CAS 与冲突重放。
@@ -2039,7 +2457,7 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 
 ### 共享账号
 
-桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, error? }`：Android 保存到系统下载，浏览器保存为下载文件。不要保存、导入或传递账号令牌。
+桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。`login()` 返回不等于登录成功：桌面上用户关掉登录框也会正常返回，手机上登录框一打开就返回；被另一次登录、切换账号或退出顶掉时会抛错。账号真的变了由 `subscribe` 通知，到那时再用 `status()` 读新状态。
 
 桌面的 `request` 走主进程代发,有几条限制:请求体只收 JSON 字符串(FormData 和 Blob 直接报错,大文件用预签名地址),响应体只有 JSON,自定义请求头不带过去,单次最长 120 秒,DELETE 不带请求体;`abort` 立刻拒绝,但已经发出的请求会跑完,结果丢弃。桌面的 `status()` 没有 `userId`。路径一律相对 `/api`。
 
@@ -2058,6 +2476,8 @@ LCL 统一保留并排的 View。空间不足时滚动工作区内容，Ribbon�
 `ctx.registerView({ layout: { minWidth: 360, minHeight: 200 }, ... })` 可声明逻辑 CSS 像素下的最小尺寸。未声明也自动遵守引擎规则；主区默认 320 × 180、左栏 220 × 180、右栏 240 × 180、底栏 240 × 140。同组多个标签取最大的最小尺寸，切标签不会来回挤压相邻 View。
 
 `mount(el, view)` 的 `view.getLayout?.()` 返回 `{ width, height, visible, compact, phase }`；`view.onLayout?.(callback)` 立即回送快照，并在尺寸、可见性或阶段变化时通知，返回取消订阅函数。`phase` 为 `transition` 或 `settled`，`compact` 表示内容宽度不足 480px。PDF、画布、终端等可在过渡中只更新轻量外框，等 `settled && visible` 再做昂贵的适配；不要因窗口变窄而重新挂载内容或重置缩放。宿主在 View 卸载时自动取消残留订阅。旧宿主没有这些方法，仍可用 `ResizeObserver`。
+
+`view.setTitle?.(标题)`（2026-12-28 起）改这个视图自己那个标签页的标题，比如跟着正在看的对话走。收字符串、函数或 `{ zh, en }`，后两种切语言时重算；给 `null` 或空字退回注册时的 `title`。名字不随布局存，每次挂载都要自己叫一次；视图关掉时宿主会退回。浮在窗口里的卡片仍用注册时的标题。
 
 `preferredWidth` / `preferredHeight` 可选：新建分屏时作为初始分配权重，侧栏尚未被用户调整时作为展开尺寸；用户保存的比例和侧栏尺寸优先。
 

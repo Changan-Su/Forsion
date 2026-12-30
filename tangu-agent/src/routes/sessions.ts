@@ -16,16 +16,18 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  *   POST   /agent/sessions/:id/suggest { run_id? }  输入建议(JSON { suggestion };空串 = 没有)
  */
 import { Router, type Response } from 'express';
+import { L } from '../tui/i18n.js';
 import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
-import { getDbType, messageTimeOrder, query } from '../core/db.js';
-import { liveRunStatus } from '../services/runStatus.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
+import { getDbType, messageTimeOrder, query, sqliteLikely } from '../core/db.js';
+import { dbTimeMs, liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
 import { uiStateSeenFor } from '../services/uiStateSeen.js';
+import { messageMakesFor } from '../services/messageMakes.js';
 import { normalizeSessionEmoji } from '../core/sessionEmoji.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { compactSession, getLatestSummary, rowCoverage, type Checkpoint } from '../services/compaction.js';
@@ -35,9 +37,9 @@ import { deps } from '../seams/runtime.js';
 import { bumpHistoryRevision } from '../services/historyRevision.js';
 import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js';
 import { queuedSessionIds } from '../llm/channelGate.js';
-import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
+import { CHILD_RETRY_MESSAGE, childThinkingLevel, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
-import { soloLastLines } from '../services/soloLastLine.js';
+import { lastQuestions, soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { DM_MOVE_MAX, cleanTopic, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from '../services/dmTopics.js';
@@ -45,6 +47,7 @@ import { staleAllDmTopicMemory } from '../services/dmTopicMemory.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { importConversations, validateImportBody } from '../services/sessionImport.js';
+import { changesStatus, libraryOpener, undoChanges } from '../services/tableStore.js';
 import { listCheckpoints, restoreCodeSince, restoreCodeCheckpoint, CheckpointNotFoundError, listChanges, type ChangeWindow } from '../services/checkpoints.js';
 import { listGitChangesMulti } from '../services/gitChanges.js';
 import { extraRootsOf, listProjectRepos, repoCwd } from '../services/gitRepos.js';
@@ -62,7 +65,8 @@ import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
-import { UNREADABLE, modeEntryDenied, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
+import { UNREADABLE, modeEntryDenied, modeGrant, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -80,8 +84,9 @@ export function validPreset(v: unknown): boolean {
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
 export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint'] as const;
-/** 只在建会话那一次写、之后任何写都改不了的键(插件模式和它建会话时的声明指纹)。 */
-const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint'] as const;
+/** 只在建会话那一次写、之后两个配置写口都改不了的键:插件模式、它的声明指纹、那份声明给了什么(ModeGrant)。
+ *  后两个另外只有「用新版本继续」(POST …/mode/continue)能换。 */
+const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint', 'modeGrant'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
@@ -116,12 +121,12 @@ export function pluginModeCreateError(cfg: Record<string, any> | null | undefine
   return null;
 }
 
-/** 建会话落库前:插件模式记下此刻的声明指纹(和 mode 一起锁);不是插件模式的,客户端带来的指纹一律去掉。 */
+/** 建会话落库前:插件模式记下此刻的声明指纹和它给了哪些工具(和 mode 一起锁);客户端带来的这两样一律去掉。 */
 export function stampModeFingerprint<T extends Record<string, any> | null>(cfg: T): T {
   if (!cfg || typeof cfg !== 'object') return cfg;
   const spec = parsePluginMode(cfg.mode) ? pluginModeSpec(cfg.mode) : undefined;
-  const { modeFingerprint: _drop, ...rest } = cfg as Record<string, any>;
-  return (spec ? { ...rest, modeFingerprint: spec.fingerprint } : rest) as T;
+  const { modeFingerprint: _fp, modeGrant: _grant, ...rest } = cfg as Record<string, any>;
+  return (spec ? { ...rest, modeFingerprint: spec.fingerprint, modeGrant: modeGrant(spec) } : rest) as T;
 }
 
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
@@ -174,25 +179,27 @@ async function getOwnSession(sessionId: string, userId: string): Promise<any | n
   return s;
 }
 
-/** 这些子会话里最近一轮是失败的那些:{ kind, error }(error 截一行)。读不到当没有,不挡列表。 */
-async function childFailures(ids: string[]): Promise<Map<string, { kind: RunErrorKind; error: string }>> {
-  const out = new Map<string, { kind: RunErrorKind; error: string }>();
+/** 先按会话挑最后一轮，只读失败轮的结果正文。 */
+async function latestFailures(ids: string[]) {
+  const out = new Map<string, { kind: RunErrorKind; error: string; at?: number; run_id: string }>();
   if (!ids.length) return out;
   try {
+    const tie = getDbType() === 'sqlite' ? 'rowid' : 'updated_at';
     const rows = await query<any[]>(
-      `SELECT session_id, status, error, result FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
-       ORDER BY created_at DESC${getDbType() === 'sqlite' ? ', rowid DESC' : ', updated_at DESC'}`,
-      ids,
-    );
-    const seen = new Set<string>();
+      `SELECT id, session_id, error, result, updated_at FROM agent_runs WHERE id IN (
+         SELECT id FROM (
+           SELECT id, status, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at DESC, ${tie} DESC) AS rn
+           FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
+         ) ranked WHERE rn = 1 AND status = 'failed'
+       )`, ids);
     for (const r of rows) {
-      const id = String(r.session_id);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (r.status === 'failed') out.set(id, { kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+      out.set(String(r.session_id), {
+        kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at: dbTimeMs(r.updated_at), run_id: String(r.id),
+      });
     }
   } catch (e: any) {
-    console.warn('[sessions] child failure lookup failed:', e?.message || e);
+    console.warn('[sessions] failure lookup failed:', e?.message || e);
   }
   return out;
 }
@@ -205,10 +212,10 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const archived = req.query.archived === 'true';
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 200), 500)); // floor:非整数插进 LIMIT 会成非法 SQL
     await recoverTeamOutputs(req.params.id, userId);
-    // kind = 'user' 排除 Special Agent（historian/muse）工作会话——它们隔离不进会话列表。
+    // 排除 Special Agent(historian/muse)工作会话——它们隔离不进会话列表。工作间任务的会话只在这里给主人看,别的读历史的入口都只认 kind='user'。
     const rows = await query<any[]>(
       `SELECT ${SESSION_COLS} FROM chat_sessions
-       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind = 'user'
+       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind IN ('user', '${WORKSPACE_KIND}')
        ORDER BY updated_at DESC LIMIT ${limit}`,
       [userId, profile.appId, archived],
     );
@@ -216,15 +223,17 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const busy = activeSessionIds();
     // queued = 这个会话的模型请求正在通道闸前排队(llm/channelGate.ts:同一通道撞了限流 / 到了并发上限),子会话那行写「排队中」。
     const queued = queuedSessionIds();
-    // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
-    const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
-    // last_line = Agent 私聊的最后一句话(左栏私聊行名字下面那行,只读;私聊聊天化方案 A)。只给私聊算。
     const sessions = rows.map(rowToSession);
+    const failures = await latestFailures(sessions.filter((x) => !busy.has(x.id)
+      && (!archived || (x.parent_session_id && !x.fork_message_id))).map((x) => String(x.id)));
     const lastLines = archived ? new Map() : await soloLastLines(sessions.filter((x) => x.agent_config?.soloAgentSlug).map((x) => String(x.id)));
+    const questions = archived ? new Map() : await lastQuestions(sessions.filter((x) => x.awaiting_user
+      && !x.agent_config?.soloAgentSlug && !x.agent_config?.soloEngineId).map((x) => String(x.id)));
     res.json({ sessions: sessions.map((x, i) => ({
       ...x, busy: busy.has(rows[i].id),
       ...(queued.has(rows[i].id) ? { queued: true } : {}),
       ...(failures.has(rows[i].id) ? { last_failure: failures.get(rows[i].id) } : {}),
+      ...(questions.has(String(x.id)) ? { last_question: questions.get(String(x.id)) } : {}),
       ...(lastLines.has(String(x.id)) ? { last_line: lastLines.get(String(x.id)) } : {}),
     })) });
   } catch (e: any) {
@@ -452,7 +461,7 @@ router.get('/agent/sessions/:id/background', authMiddleware, async (req: AuthReq
     // ?kind=teamwork:团队成员的工作会话(Team Desk 复原用;一人一条,按 agent_config.agentSlug 归属)。不传 = 所有隐藏子会话,最近 100 条。
     const kind = typeof req.query.kind === 'string' && /^[a-z]{1,16}$/.test(req.query.kind) ? req.query.kind : null;
     const rows = await query<any[]>(
-      `SELECT id, kind, title, created_at, agent_config FROM chat_sessions
+      `SELECT id, kind, title, model_id, created_at, agent_config FROM chat_sessions
        WHERE parent_session_id = ? AND user_id = ? AND kind != 'user'${kind ? ' AND kind = ?' : ''}
        ORDER BY created_at DESC LIMIT 100`,
       kind ? [req.params.id, userId, kind] : [req.params.id, userId],
@@ -463,10 +472,13 @@ router.get('/agent/sessions/:id/background', authMiddleware, async (req: AuthReq
         `SELECT id, status FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`,
         [s.id],
       );
-      let agentSlug: string | null = null;
-      try { const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null; } catch { /* 畸形配置按无归属 */ }
+      let agentSlug: string | null = null, model: string | null = s.model_id || null;
+      try {
+        const c = typeof s.agent_config === 'string' ? JSON.parse(s.agent_config) : s.agent_config; agentSlug = typeof c?.agentSlug === 'string' ? c.agentSlug : null;
+        model = c?.engineId ? null : c?.delegateModel || model; // 外部 CLI 用它自己的模型,会话行里那个是父会话的
+      } catch { /* 畸形配置按无归属 */ }
       background.push({
-        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug,
+        sessionId: s.id, kind: s.kind, title: s.title, createdAt: s.created_at, agentSlug, model,
         runId: r[0]?.id || null, runStatus: isDelegateActive(s.id) ? 'running' : r[0]?.status || null,
       });
     }
@@ -494,8 +506,11 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const agent = typeof req.body?.agent === 'string' ? await getAgent(req.body.agent).catch(() => null) : null;
     // 任务卡的 `model:`(11-08 会话互通升级):同样是模型写的串,按用户的模型目录解析,认不得跟主会话走
     const picked = typeof req.body?.model === 'string' && req.body.model.trim().length <= 120 ? await resolveChildModel(req.body.model).catch(() => ({} as { id?: string })) : {};
-    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(remote ? { remote } : {}) });
-    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title });
+    // 思考档:认不得的档名跟主会话走
+    const level = typeof req.body?.thinking_level === 'string' ? childThinkingLevel(req.body.thinking_level) : undefined;
+    const r = await startChildSession({ parentId: s.id, userId, modelId: s.model_id || '', title, message, ...(agent ? { agentSlug: agent.slug } : {}), ...(picked.id ? { model: picked.id } : {}), ...(level ? { thinkingLevel: level } : {}), ...(remote ? { remote } : {}) });
+    // model = 实际用的那个:客户端要的没用上(目录这一刻没读到)时能当场说明,不悄悄换掉
+    res.json({ sessionId: r.sessionId, runId: r.runId, title: r.title, model: r.model || null });
   } catch (e: any) {
     res.status(400).json({ detail: e?.message || 'start child session failed' });
   }
@@ -511,7 +526,7 @@ router.post('/agent/sessions/:id/children/:childId/retry', authMiddleware, async
     if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 只重试「最近一轮失败、眼下没在跑」的子会话:失败行是列表快照,重试成功后再点(或两台设备各点一次)不能再开一轮重复副作用。
     // 读不到最近一轮(查询失败)按不知道处理,同样拒绝。
-    if (activeSessionIds().has(req.params.childId) || !(await childFailures([req.params.childId])).has(req.params.childId)) {
+    if (activeSessionIds().has(req.params.childId) || !(await latestFailures([req.params.childId])).has(req.params.childId)) {
       return res.status(409).json({ detail: 'child session is not in a failed state' });
     }
     const remote = parseRemoteOrigin(req.headers);
@@ -647,6 +662,34 @@ export async function listMessagesPage(sessionId: string, limit: number, before 
   return rows.reverse(); // 时间正序
 }
 
+// Only a client recovering a missed turn needs this lookup. A run can change
+// assistant IDs without ever persisting its first, empty assistant message.
+async function recoveryMessageIds(sessionId: string, userId: string, runId: string) {
+  const rows = await query<any[]>(
+    `SELECT r.assistant_message_id, e.type, e.payload
+     FROM agent_runs r LEFT JOIN agent_run_events e ON e.run_id = r.id
+       AND e.type IN ('turn_boundary', 'team_member', 'group_speaker', 'group_summary')
+     WHERE r.id = ? AND r.session_id = ? AND r.user_id = ?`,
+    [runId, sessionId, userId],
+  );
+  const ids = new Set<string>();
+  const add = (id: unknown) => { if (typeof id === 'string' && id) ids.add(id); };
+  for (const row of rows) {
+    add(row.assistant_message_id);
+    const event = parseMaybeJson(row.payload);
+    if (row.type === 'turn_boundary') {
+      add(event?.finalizedAssistantId);
+      add(event?.newAssistantId);
+      if (Array.isArray(event?.userMessages)) {
+        for (const message of event.userMessages) add(message?.id);
+      }
+    } else {
+      add(event?.messageId);
+    }
+  }
+  return ids;
+}
+
 router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -668,13 +711,17 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
     }) : undefined;
     const rows = window ? window.rows : req.query.view === 'cards' ? await chatCardRows(req.params.id, limit) : await listMessagesPage(req.params.id, limit, before);
     const deliveries = window ? undefined : await deliveriesFor(req.params.id, rows);
+    const recoveryRun = idParam('recovery_run');
+    const membership = recoveryRun ? await recoveryMessageIds(req.params.id, userId, recoveryRun) : undefined;
     const body = JSON.stringify({
       ...(window && { page: window.page }),
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
       // Card state each user message carried to the model (#1097): the receipt under the message, after a reopen.
       ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
+      makes: window ? window.makes : await messageMakesFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
+        ...(membership && { recovery_run_id: membership.has(r.id) ? recoveryRun : null }),
         ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
         tool_calls: parseMaybeJson(r.tool_calls),
         tool_results: parseMaybeJson(r.tool_results),
@@ -803,7 +850,7 @@ export async function findMainLoopUsage(
 function lastMainLoopUsage(sessionId: string): Promise<any> {
   return findMainLoopUsage(async (cursor) => query<any[]>(
     `SELECT e.id, e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id
-     WHERE r.session_id = ? AND e.type = 'usage'${cursor === null ? '' : ' AND e.id < ?'}
+     WHERE r.session_id = ? AND ${sqliteLikely("e.type = 'usage'")}${cursor === null ? '' : ' AND e.id < ?'}
      ORDER BY e.id DESC LIMIT 20`,
     cursor === null ? [sessionId] : [sessionId, cursor],
   ));
@@ -1143,22 +1190,27 @@ router.delete('/agent/sessions/:id/asides/:asideId', authMiddleware, async (req:
 });
 
 // 输入建议(services/promptSuggestion.ts):客户端收到 done 后来拉「用户下一句最可能发什么」,显示成输入框里的灰字。
-// JSON { suggestion, usage? };suggestion 为空串 = 没有(没开过快照 / 过期 / 模型说猜不准 / 出错,一律这个形状,不报错)。
+// JSON { suggestion, usage? }。缺少有效快照、模型猜不准或服务已处理生成错误时，suggestion 为空串。
+// 会话查询失败或不属于当前用户时返回 404。建议服务意外抛错时返回 500。
 // 不落库、不进 run 队列。每个 run 的快照取走即删,所以一轮最多真调一次模型,不用另设并发闸。
 router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthRequest, res) => {
-  const userId = req.user!.userId;
-  const s = await getOwnSession(req.params.id, userId).catch(() => null);
-  if (!s) return res.status(404).json({ detail: 'Session not found' });
-  // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
-  if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-  const out = await suggestNextPrompt({
-    sessionId: s.id, userId, appId: s.app_id,
-    runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
-    client: normalizeClientTag(req.body?.client), signal: ac.signal,
-  });
-  if (!res.writableEnded) res.json(out);
+  try {
+    const userId = req.user!.userId;
+    const s = await getOwnSession(req.params.id, userId).catch(() => null);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
+    if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    const out = await suggestNextPrompt({
+      sessionId: s.id, userId, appId: s.app_id,
+      runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
+      client: normalizeClientTag(req.body?.client), signal: ac.signal,
+    });
+    if (!res.writableEnded) res.json(out);
+  } catch (e) {
+    sendInternalError(res, e, L('无法生成输入建议', 'Prompt suggestion failed'));
+  }
 });
 
 /**
@@ -1355,6 +1407,36 @@ router.post('/agent/sessions/:id/checkpoints/restore', authMiddleware, async (re
   }
 });
 
+// 改多维表的撤销(services/tableStore.ts):一张改动卡 = 一条回复对一张表的若干次改动。记录只在做改动的那台设备上,
+// 别的设备问到的是 known:false,卡上不给撤销。
+const tableChangeIds = (v: unknown): string[] | null =>
+  Array.isArray(v) && v.length > 0 && v.length <= 200 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x)) ? v as string[] : null;
+
+router.get('/agent/sessions/:id/table-changes', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const ids = tableChangeIds(String(req.query.ids ?? '').split(',').filter(Boolean));
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-200 change ids' });
+    res.json(await changesStatus(req.params.id, ids));
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'read table changes failed' });
+  }
+});
+
+router.post('/agent/sessions/:id/table-changes/undo', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const ids = tableChangeIds(req.body?.ids);
+    if (!ids) return res.status(400).json({ detail: 'ids must be 1-200 change ids' });
+    // 不等这一轮跑完:按格比对 + 写锁,和还在改这张表的 Agent 不会互相盖掉。
+    res.json(await undoChanges(req.params.id, ids, libraryOpener(deps().brain.amadeus)));
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'undo table changes failed' });
+  }
+});
+
 /** PATCH 体并进存值:null = 删这个键,其余逐键覆盖;没提到的键原样保留。 */
 export function mergeConfigPatch(stored: unknown, patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {};
@@ -1425,6 +1507,38 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     res.json({ agent_config: cfg });
   });
 }
+
+/**
+ * 「用新版本继续」:官方插件升级后,用户在原对话里点一下,这条会话改认现在这份声明。只换指纹和给了哪些工具,不换 mode。
+ * 请求带上用户看到的那份指纹:点的工夫插件又升了一次,他同意的就不是现在这份,拒。
+ */
+router.post('/agent/sessions/:id/mode/continue', authMiddleware, async (req: AuthRequest, res) => {
+  const refuse = (status: number, code: string, detail: string): void => { res.status(status).json({ code, error: code, detail }); };
+  try {
+    if (parseRemoteOrigin(req.headers)) return refuse(403, 'local_only', 'Do this on the computer the chat runs on.');
+    const id = req.params.id;
+    await withKeyLock(`session:config:${id}`, async () => {
+      const s = await getOwnSession(id, req.user!.userId);
+      if (!s) return refuse(404, 'session_not_found', 'Session not found');
+      const stored = storedConfigForAdmission(s.agent_config) as Record<string, any> | null | typeof UNREADABLE;
+      if (stored === UNREADABLE) return refuse(409, 'session_unreadable', 'The settings of this chat cannot be read.');
+      if (!stored || !parsePluginMode(stored.mode)) return refuse(400, 'not_a_plugin_mode', 'This chat does not use a mode added by a plugin.');
+      const spec = pluginModeSpec(stored.mode);
+      if (!spec) return refuse(409, 'mode_unavailable', 'This mode is not available. Install or enable its plugin first.');
+      if (!spec.official) return refuse(403, 'not_official', 'Start a new chat to use the updated mode.');
+      if (req.body?.fingerprint !== spec.fingerprint) return refuse(409, 'mode_changed', 'The mode changed again. Check what is new and try again.');
+      const unfit = pluginModeCreateError(stored, false, !!s.project_path && !s.projectless);
+      if (unfit) return refuse(409, 'mode_unavailable', unfit);
+      const active = await query<any[]>(`SELECT 1 FROM agent_runs WHERE session_id = ? AND status IN ('queued','running') LIMIT 1`, [id]);
+      if (active.length) return refuse(409, 'running', 'Wait for the current reply to finish.');
+      const cfg = stampModeFingerprint(stored);
+      await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = ?`, [JSON.stringify(cfg), id]);
+      res.json({ agent_config: cfg });
+    });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'could not continue with the updated mode' });
+  }
+});
 
 router.put('/agent/sessions/:id/config', authMiddleware, async (req: AuthRequest, res) => {
   try {

@@ -267,7 +267,7 @@ describe('/status /approval /loop /agent /compact /cost /stop', () => {
     const out = await run(new ChannelCommandCenter(), rt, '/permissions full-auto');
     expect(out).toContain(APPROVAL_MODE_META.readonly.zh);
     expect(out).toContain('不能改');
-    expect(out).toContain('群聊');
+    expect(out).toContain('聊天账号');
     expect(calls.patch).toEqual([]);
   });
 

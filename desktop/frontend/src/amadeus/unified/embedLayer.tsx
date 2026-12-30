@@ -34,7 +34,7 @@ import { splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { parseMediaLinkInner, VIDEO_EXT_RE, mediaLabel, embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize, type MediaLoc } from '@amadeus-shared/pdfLink'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
+import { EmbeddedDatabase } from '../blocks/database/EmbeddedDatabase'
 import { DrawingCard } from '../blocks/excalidraw/DrawingCard'
 import { BookmarkCard } from '../components/BookmarkCard'
 import { MediaPlayer } from '../components/MediaPlayer'
@@ -56,6 +56,7 @@ import { PluginEmbed } from '../blocks/plugin/PluginEmbed'
 import { amadeus } from '../api'
 import { resolveFileName, isAmbiguousFileRef } from '../lib/vaultFiles'
 import { attachResizeHandle } from '../lib/imageResize'
+import { hasDbRowDrag } from '../lib/dbRowDrag'
 import { attachOpenButton, attachSourceButton } from '../blocks/markdown/sourceToggle'
 import { editorFocused } from '../blocks/markdown/editorFocus'
 import { getAttachmentPrefs } from '../lib/attachments'
@@ -96,6 +97,23 @@ function useT(): (key: string, vars?: Record<string, unknown>) => string {
 
 const PdfEmbedViewer = lazyRetry(() => import('../pdf/PdfAnnotator').then((m) => ({ default: m.PdfAnnotator })))
 const noop = (): void => {}
+
+export type EmbedDisplayState = EmbedResolved | null | 'loading'
+export type EmbedIdentity = { wire: string; pagePath: string }
+
+export function embedIdentityChanged(previous: EmbedIdentity | null, next: EmbedIdentity): boolean {
+  return previous?.wire !== next.wire || previous?.pagePath !== next.pagePath
+}
+
+/** Keep the displayed embed instance when a background refresh returns the same payload. */
+export function updateEmbedDisplayState(previous: EmbedDisplayState, next: EmbedResolved | null): EmbedDisplayState {
+  if (previous === 'loading') return next
+  if (previous === null && next === null) return previous
+  if (previous && next && previous.owner === next.owner && previous.type === next.type && previous.content === next.content) {
+    return previous
+  }
+  return next
+}
 
 // 判定常量与 BlockHost 同源同序(优先级链:image→db→draw→plugin→file→跨笔记;image 归 wikilink 层)。
 const EMBED_RE = /^!\[\[([^\]\n]+)\]\]$/
@@ -318,24 +336,34 @@ function FileEmbed({ name, fileKind, pagePath, loc, badAnchor, insertAfter, onOp
   )
 }
 
-function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
+export function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
   const t = useT()
   const openWikiLink = usePageStore((s) => s.openWikiLink)
   const loadPage = usePageStore((s) => s.loadPage)
   const pages = usePageStore((s) => s.pages)
   const linkVersion = usePageStore((s) => s.linkGraphVersion)
-  const [embed, setEmbed] = useState<EmbedResolved | null | 'loading'>('loading')
+  const [embed, setEmbed] = useState<EmbedDisplayState>('loading')
+  const identityRef = useRef<EmbedIdentity | null>(null)
+  const requestRef = useRef(0)
   // 评审 L-15:`|别名 / |宽度` 在这里就剥掉(不止靠各宿主的解析器 —— 没跟上的后端也不再对 `![[笔记|300]]`
   // 报「嵌入丢失」);sourcePath = 本篇,被嵌笔记按它就近解析、`![[#标题]]` 的空笔记名也指它。
   const { note, subpath } = splitNoteEmbed(target)
   const wire = subpath ? `${note}#${subpath}` : note
   useEffect(() => {
+    const identity = { wire, pagePath }
+    const identityChanged = embedIdentityChanged(identityRef.current, identity)
+    identityRef.current = identity
+    const requestId = ++requestRef.current
     let alive = true
-    setEmbed('loading')
+    if (identityChanged) setEmbed('loading')
     // IPC 面可选调用:web/harness 环境没有 resolveEmbed 时按「未解析」降级,不炸组件。
     Promise.resolve(wire ? amadeus.resolveEmbed?.(wire, pagePath) ?? null : null)
-      .then((r) => { if (alive) setEmbed(r) })
-      .catch(() => { if (alive) setEmbed(null) })
+      .then((r) => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, r))
+      })
+      .catch(() => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, null))
+      })
     return () => { alive = false }
   }, [wire, pagePath, linkVersion])
   // 丢失壳的「创建」(Obsidian 同款):只在**笔记本身不存在**时给 —— 笔记在、只是标题 / 块锚找不到,新建笔记帮不上忙;
@@ -393,7 +421,7 @@ function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePa
   )
 }
 
-function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, resizeDraw }: {
+function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, shareTables, resizeDraw }: {
   kind: EmbedKind
   placement: string
   pagePath: string
@@ -410,6 +438,8 @@ function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startT
   insertAfter: (md: string) => void
   /** 只读宿主(公开分享页):嵌入体只展示 —— 多维表/画板进各自的只读态,一切改写源文本的回调都不接。 */
   readOnly?: boolean
+  /** 嵌的多维表给「共享 / 发布」(笔记摆在仪表盘卡片里时不给)。 */
+  shareTables?: boolean
 }): ReactElement {
   // 只读时源文本一律不改:回调本体是 PM 事务,PM 在 editable=false 下照样接受 dispatch,不在这里挡就会改内存 doc。
   const rewrite = readOnly ? () => {} : replaceText
@@ -420,12 +450,13 @@ function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startT
         onOpen={(id) => readTangu()?.openDocumentTask?.(id)} />
     case 'db':
       return (
-        <DatabaseEmbed
+        <EmbeddedDatabase
           target={kind.name}
           placement={placement}
           pagePath={pagePath}
           initialView={kind.view ?? undefined}
           readOnly={readOnly}
+          share={shareTables}
           onViewChange={(v) => rewrite(v ? `![[${kind.name}|${v}]]` : `![[${kind.name}]]`)}
         />
       )
@@ -571,6 +602,8 @@ function inPlainTextblock(doc: ProseNode, from: number, to: number): boolean {
 export function createEmbedLayer(opts: {
   path: string
   readOnly?: boolean
+  /** 嵌的多维表给不给「共享 / 发布」。由宿主传:嵌入体在独立的 React 根里,读不到仪表盘卡片的 context。 */
+  shareTables?: boolean
   flush?: () => Promise<void>
   alive?: () => boolean
   /** 右上角「打开」键的落点(newTab = ⌘/Ctrl+点击)。宿主传本面板 store 的 openWikiLink,与点双链同一口径;缺省走活动面板。 */
@@ -769,6 +802,7 @@ export function createEmbedLayer(opts: {
                   pagePath={opts.path}
                   onOpen={openTargetOf(nextKind) !== null ? openNow : undefined}
                   readOnly={!!opts.readOnly}
+                  shareTables={opts.shareTables}
                   insertAfter={(md) => {
                     // 本层的语法(`![[x]]` / `[[x#t=95|01:35]]`)都是**段落里的纯文本**,所以插入
                     // 不需要 markdown parser —— 直接建段落节点,序列化回磁盘就是原样那几行。
@@ -893,7 +927,10 @@ export function createEmbedLayer(opts: {
               //  只是公式框是第一个让人连按删除键的地方。Enter 没事只因各控件自己 preventDefault 了,
               //  普通字母没事只因它压根没进 keymap —— 都不是防线。)
               // 只拦键盘/输入/剪贴板族:鼠标族留给 PM(块拖拽、宽度把手、整块选中都在这层附近)。
-              stopEvent: (e: Event) => /^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type),
+              // 例外是从嵌入的表里起拖一行：放给 PM 的话，它会清掉行的拖动数据、换成外层选区。表的 React 根在 widget 里，
+              // dragstart 先到它、后到 PM，所以这里看得到类型。只拦这一种，其余拖放事件（拖段落到嵌入上、只读嵌入里拖字）照常传播。
+              stopEvent: (e: Event) => /^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type)
+                || (e.type === 'dragstart' && hasDbRowDrag((e as DragEvent).dataTransfer)),
               destroy: () => {
                 const entry = roots.get(dkey)
                 if (!entry) return

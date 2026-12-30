@@ -16,6 +16,7 @@
 export const BUILTIN_FILE_SUFFIXES = [
   '.excalidraw.md', // 白板
   '.excalidraw', // 同上:`![[x.excalidraw]]` 省略 .md 的嵌入/链接写法
+  '.notebook.md', // 笔记本(一页一份白板的目录)
   '.db', // 数据库 / 笔记视图
   '.pdf', // PDF 阅读器(含批注)
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif', '.bmp', '.ico', // 图片视图

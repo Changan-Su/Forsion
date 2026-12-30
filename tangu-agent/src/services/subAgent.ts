@@ -1,3 +1,4 @@
+import { placeOf } from '../tools/builtin/manageWidget.js';
 import { suggestDelegateName } from '../contracts/agentNames.js';
 /**
  * delegate 子代理:在父 run 内开一个独立上下文的小 loop,完整记录保存在关联的隐藏子会话中,
@@ -19,6 +20,9 @@ import { suggestDelegateName } from '../contracts/agentNames.js';
  * 注册表——engines 管理器本来就是「一 run 一进程」的 provider 目录,这里只是把它接到子代理位上。
  */
 import { claimSessionForCurrentAccount, isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { delegateRanOnLine } from '../contracts/delegateReceipt.js';
+import { wireThinkingLevel } from './modelCatalog.js';
+import { pickSubAgentModel } from './subAgentModels.js';
 import { createDelegateTranscript, delegateHandle, openDelegateTurn } from './delegateTranscript.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -44,6 +48,7 @@ import { buildProjectMemoryContext } from './projectMemory.js';
 import { loadSkillLoadout, type SkillLoadout } from './skillLoadout.js';
 import { loadCustomTools } from '../tools/customTools.js';
 import { amadeusOnlinePromptSection } from '../tools/builtin/amadeus.js';
+import { sandboxPlace } from '../accountSandbox/paths.js';
 import { AUTONOMY_SECTION, TOOL_FAILURE_SECTION, hostEnvSection } from '../profiles/promptSections.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 import { effectiveRemote } from './remoteOrigin.js';
@@ -165,6 +170,12 @@ export interface SubAgentParams {
   /** 续用:既有 delegate 子会话的全长 id(回报里的 subagent id 是它的前 8 位,delegate 已解析)。归属校验、占位、取回原人设与授予都在 delegate 做完才传进来;
    *  task 即这一轮的追问。只有自有子 loop 能续用:外部 CLI 的上下文在它自己进程里,不在这份子会话里。 */
   resume?: string;
+  /** 这次点名的模型(模型写的原串,在这里认);续用时不给。 */
+  model?: string;
+  /** 这次点名的思考档;续用时 = 第一次那一档。 */
+  thinkingLevel?: string;
+  /** 续用:第一次用的模型 id。 */
+  resumeModel?: string;
 }
 
 /**
@@ -197,8 +208,9 @@ async function resumedMessages(
   if (estimateMessagesTokens(messages) < compactionThreshold(windowTokens, settings.reserveTokens, settings.thresholdPercent, settings.keepRecentTokens)) return messages;
   const summarized = settings.enabled
     ? await compactWorkingMessages(messages, modelId, parentCtx.appId, parentCtx.signal, { settings, runThinking: thinking as ThinkingLevel, windowTokens, force: true })
-    : { ok: false };
-  if (!summarized.ok) compactContext(messages);
+    : { ok: false, shrunk: false };
+  // 摘要请求缩小过 = 可能只覆盖了较早一段,余下的仍超窗口就照摘要失败那样折叠
+  if (!summarized.ok || (summarized.shrunk && estimateMessagesTokens(messages) >= windowTokens)) compactContext(messages);
   if (estimateMessagesTokens(messages) >= windowTokens) throw new Error('its context no longer fits this model even after compaction. Delegate a new subagent instead.');
   return messages;
 }
@@ -391,7 +403,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     : (p.instructions ? String(p.instructions).trim() : '');
   // 项目级指令(AGENTS.md/CLAUDE.md)必须跟着走:子代理拿的是**同一个 cwd 和同一套文件工具**,
   // 主 agent 一句「按项目约定来」不构成传递 —— 不注入的话「禁止改 generated/」这类约束委派后就失效(codex)。
-  const projectDoc = parentCtx.execMode === 'host' ? projectDocSection(parentCtx.cwd) : null;
+  const projectDoc = parentCtx.execMode === 'host' && !sandboxPlace(parentCtx.cwd ?? '') ? projectDocSection(parentCtx.cwd) : null;
   // 引擎级契约跟着走(07-30 Codex 对照轮):此前子代理只有 4 行契约,失败恢复与环境纪律全靠裸奔——
   // 与 Codex「child 继承父的全量 base instructions」对齐,但只带与子任务相关的段(不带人格/记忆/日程)。
   const envSection = parentCtx.execMode === 'host'
@@ -404,8 +416,9 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // memSlug=DEFAULT,技能仍是它自己的。装载失败不阻断委派(与主循环「加载失败不阻断 run」同口径)。
   const skillSlug = def && p.agentSlug ? resolveActiveSlug(String(p.agentSlug)) : '';
   const skills = skillSlug ? await loadSubAgentSkills(skillSlug, parentCtx) : null;
-  const effModelId = def?.model || p.modelId;
-  const thinking = subAgentThinkingLevel(def?.thinkingLevel, parentCtx.thinkingLevel);
+  const { modelId: effModelId, note: modelNote } = p.resume && p.resumeModel ? { modelId: p.resumeModel, note: undefined }
+    : await pickSubAgentModel({ want: p.model, agentModel: def?.model, sessionModel: p.modelId, profile: parentCtx.profile });
+  const thinking = subAgentThinkingLevel(p.thinkingLevel || def?.thinkingLevel, parentCtx.thinkingLevel);
   const memSlug = def ? resolveMemorySlug(def) : ''; // 具名子代理:remember/log_event 落它自己(或共用默认)
 
   // 具名 agent 用它自己的工具集:按 def.tools 白名单重载 custom 工具(空=不限→继承父)。
@@ -446,6 +459,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     steerHandoff: undefined,
     // A delegated action belongs to the original user turn and needs its own card.
     userConfirmedCall: undefined,
+    approvedChange: undefined,
     subAgentDepth: (parentCtx.subAgentDepth || 0) + 1,
     subAgentGrants: grants,
     // 收起的装备是父代理写在自己工作笔记里的选择,子代理的提示里没有那段笔记,也不该替它少带工具(Codex 10-04)
@@ -496,6 +510,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     .join('\n\n---\n');
 
   const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(effModelId);
+  const shownThinking = wireThinkingLevel(thinking as ThinkingLevel, model, { baseUrl, modelId: apiModelId || effModelId }); // 界面和回报写实际生效的档;存下来续用的仍是请求档
 
   // Lifecycle hook 派发上下文(与 agentLoop 的 hookCtx 同形;host-only 闸在 runHooks 顶部)。
   const hookAgentSlug = skillSlug || parentCtx.agentSlug || currentAgentSlug();
@@ -523,16 +538,18 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       subAgentGrants: [...grants],
       // 续用时据此重建同一个子代理:上面的 agentSlug 混了父代理身份,分不清是不是具名委派。
       delegateAgentSlug: p.agentSlug, delegateInstructions: p.instructions,
+      delegateModel: effModelId, delegateThinking: thinking, thinkingLevel: thinking,
     });
   if (runId) {
     // 向父 run 流宣告一个「子聊天」(子代理),前端据此在子聊天区建一个可切换条目。
     void publish(runId, 'subchat', { kind: 'subagent', id: subId, sessionId: subId, title: label, task: p.task.slice(0, 120) });
     // grants:本次委派授予了哪些管理工具 —— 审计面(UI / live 台架)唯一能看到这件事的地方。
     // userMessageId:续用才带,面板开着时要把这句追问也画出来(首轮那句在打开面板时就从库里读到了)。
-    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
+    void publish(runId, 'subagent', { phase: 'start', subId, sessionId: subId, messageId: transcript.messageId, label, task: p.task, grants: [...grants], model: effModelId, thinking: shownThinking, toolCallId: parentCtx.toolCallId, ...(p.resume ? { userMessageId: transcript.userMessageId } : {}) });
   }
 
   let finalContent = '';
+  let served: string | null = null; // 定下的模型已停用时服务端改用的那个
   let lastTool: { name: string; isError: boolean; preview: string } | null = null;
   let pendingCall: string | null = null;
   let hitCap = false;
@@ -598,6 +615,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       // 流式回灌子聊天区(tag subId);主聊天不渲染 `subagent` 事件,故不会串进主气泡。
       onToken: (d) => { emitted = true; slot.opened(); transcript.token(d); if (runId) void publish(runId, 'subagent', { phase: 'token', subId, delta: d }); },
       onReasoning: (d) => { emitted = true; slot.opened(); transcript.reasoning(d); if (runId) void publish(runId, 'subagent', { phase: 'reasoning', subId, delta: d }); },
+      onNotice: (n) => { if (n.kind === 'model_fallback' && n.to) served = n.to; },
       onToolCallDelta: (info) => {
         emitted = true;
         slot.opened();
@@ -674,13 +692,14 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         hookCall,
         {
           // 无人值守父 run(Muse ask/agent 档)的异步审批档随父 ctx 下来:否则子代理越界会挂在没人应答的同步审批上(Codex 09-10 P1-7)。
-          approvalDeferral: parentCtx.approvalDeferral, userId: parentCtx.userId, agentSlug: parentCtx.agentSlug,
+          approvalDeferral: parentCtx.approvalDeferral, userId: parentCtx.userId, agentSlug: parentCtx.agentSlug, uiLocale: subCtx.uiLocale,
           // 执行身份 ≠ run 归属身份:具名子代理此刻按 skillSlug 跑(下面 runWithAgentSlug 的展示 slug),
           // 而排队行只存得下 agentSlug。ALS 作用域的工具(manage_harness/…)因此不能排队等事后重放,
           // 否则同一笔会写到父代理头上 —— 判定在 pendingApprovals,这里只把真实身份如实报上去。
           ...(skillSlug ? { execAgentSlug: skillSlug } : {}),
           sessionId: parentCtx.sessionId, execMode: parentCtx.execMode, approvalMode: parentCtx.approvalMode, modeSessionId: parentCtx.approvalModeSessionId,
           browserSessionId: subCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
+          widgetPlace: placeOf(subCtx),
           approvalTurnIsCurrent: () => !parentCtx.userTurnSignal?.aborted,
           // 远程污点随父 run(C5):子代理的调用同样钳到远程上限;父 run 中途被远端 steer 染上的也算(runId 即父 run)。
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
@@ -727,6 +746,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           toolCallId: call.id,
           expectSite: decision?.expectSite, // 闸门认定的网站:按这一次的决定给,不从父上下文继承(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
+          approvedChange: decision?.approvedChange,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };
         const r = def
@@ -768,7 +788,8 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   await transcript.finish(finalContent || result);
   if (runId) void publish(runId, 'subagent', { phase: 'done', subId, resultChars: result.length });
   // id 接在截断之后,长报告也丢不掉。只有自有子 loop 带它:外部引擎续不了,带了只会招来一次注定失败的 resume。
-  return `${result}\n\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
+  const notes = [modelNote, served ? `${effModelId} has been turned off, so the server used ${served}.` : ''].filter(Boolean).map((n) => ` ${n}`).join('');
+  return `${result}\n\n${delegateRanOnLine({ model: served ?? effModelId, thinking: shownThinking })}${notes}\n[subagent id: ${delegateHandle(subId)} — it remembers this work. To follow up, call delegate with resume set to this id; a new subagent would start from nothing]`;
   } catch (error) {
     await transcript.finish().catch(() => {});
     if (runId) void publish(runId, 'subagent', { phase: 'done', subId, error: String(error), resultChars: 0 });

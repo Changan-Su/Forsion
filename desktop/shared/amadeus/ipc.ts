@@ -3,8 +3,10 @@ import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, 
 import type { PluginStorageRequest } from './pluginStorage'
 import type { AddonDeep, DeepReason } from '../addonDeep'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
+import { FORSION_ADDON_PROBLEMS, FORSION_BASE_ID, forsionAddonProblem, type ForsionAddonManifest } from '../builtinAddon'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
+import type { TrashPolicy } from './trashPolicy'
 import type { MdMark } from './mdMarks'
 import { isDesktopPermissionId, type DesktopPermissionId } from '../desktopPermissions'
 
@@ -75,6 +77,8 @@ export const IPC = {
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',
   emptyTrash: 'trash:empty',
+  trashPolicy: 'trash:policy',
+  setTrashDays: 'trash:set-days',
   pageIcons: 'vault:page-icons',
   pageAliases: 'vault:page-aliases',
   unresolvedLinks: 'vault:unresolved-links',
@@ -97,6 +101,16 @@ export const IPC = {
   bundleAgentOwned: 'plugins:bundle-agent-owned',
   /** ctx.net.request 的主进程代请求(2026-11-16+;electron/pluginNet.ts)。白名单由主进程按插件 id 读磁盘上的 manifest。 */
   pluginNetRequest: 'plugins:net-request',
+  /** ctx.net.download(electron/pluginNetDownload.ts):边下边写进当前本机智库。进度走单独一条推送,按下载 id 对上;取消也单独一条。 */
+  pluginNetDownload: 'plugins:net-download',
+  pluginNetDownloadProgress: 'plugins:net-download-progress',
+  pluginNetDownloadCancel: 'plugins:net-download-cancel',
+  /** Websites the user allows at run time, and video from them (electron/pluginSites/). Signed by the calling plugin's activation. */
+  pluginSites: 'plugins:sites',
+  pluginSitesAdmin: 'plugins:sites-admin',
+  pluginSitesChanged: 'plugins:sites-changed',
+  /** ctx.handoff 的主进程半边(electron/pluginHandoff.ts)。一条通道,第一个参数是操作名。不在下面的桥上:只有宿主自己发得出(pluginHostPreload.ts)。 */
+  pluginHandoff: 'plugins:handoff',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
@@ -808,9 +822,10 @@ export interface PluginBundleInfo {
  *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
  *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
  *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ *  `clipboard`(2026-12-24+):`ctx.clipboard` 收到用户复制的内容,第一次还要用户点允许;`pasteToApp`:把内容粘到用户刚才在用的应用。只在桌面版。
  */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow' | 'clipboard' | 'pasteToApp'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow', 'clipboard', 'pasteToApp']
 
 /** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
  *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
@@ -833,7 +848,12 @@ export interface PluginNetRequestInit { method?: string; headers?: Record<string
 /** 主进程代请求的结果;code 见 electron/pluginNet.ts 的 PluginNetErrorCode。 */
 export type PluginNetIpcResult =
   | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
-  | { ok: false; code: string; message: string }
+  | { ok: false; code: string; message: string; host?: string }
+/** ctx.net.download 的结果;aborted = 因为取消而没下完。code 同上。 */
+export type PluginNetDownloadIpcResult =
+  | { ok: true; path: string; bytes: number; contentType: string | null }
+  | { ok: false; code: string; message: string; status?: number; aborted?: true }
+export interface PluginNetDownloadProgress { bytes: number; total: number | null }
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
@@ -899,6 +919,8 @@ export interface ExternalPluginSource extends PluginExtensionFields {
   /** Host patterns the plugin may reach through `ctx.net` (manifest `network`, 2026-11-16+; `sanitizeNetworkPatterns`).
    *  Display only on this side: the main process re-reads the manifest on disk for every request. */
   network?: string[]
+  /** Manifest `userSites: true`: the plugin may ask for websites the user adds, one host at a time (`ctx.sites`). */
+  userSites?: boolean
   /** Home widgets (manifest `widgets`, 2026-11-07+): read from each widget folder by the main process (`pluginWidgetDirs` + `sanitizePluginWidget`). */
   widgets?: PluginWidgetSpec[]
   /** Activity events the plugin declares it emits (manifest `events`, sanitized) — automation builder catalog. */
@@ -1015,15 +1037,20 @@ export function gatePluginManifest(
  *  `engine` = 「拓展的工具和技能」开着(本次启动的值)时调用方按包顶层判出的引擎目录(小写;null = 读不出来):
  *  只收 tangu-plugins/ 与 skills/,且清单 minAppVersion 不低于门槛(addonEngineHalfProblem)。不传 = 和以前逐字相同。 */
 export function gateDesktopPlugin(
-  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  m: ForsionAddonManifest,
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null } },
+  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null }; local?: boolean; rescue?: boolean },
 ): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
   const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
+  if (opts.selfId === FORSION_BASE_ID || m.id === FORSION_BASE_ID || m.packageId === FORSION_BASE_ID) return { blocked: 'invalid', reason: FORSION_ADDON_PROBLEMS.reserved }
   if (!declaresExtends(m)) return { blocked: gate }
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
   const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
   const problem = ext.problem
+    ?? forsionAddonProblem(m, {
+      appVersion, local: opts.local, rescue: opts.rescue,
+      engineHalf: opts.engine ? opts.engine.dirs?.length !== 0 : opts.engineHalf,
+    })
     ?? addonUsesVersionProblem(m)
     ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
     ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
@@ -1114,10 +1141,11 @@ export interface EmbedResolved {
 /** `db:read` 的结果:错误是数据不是异常(前端按 status 分支渲染,不用 try/catch 猜原因)。 */
 /** 写回票据:文件内容的短哈希。渲染端把它随 dbWriteCas 带回,主进程比对不上就拒写 ——
  *  防的是「渲染端 500ms 防抖里握着旧快照,期间引擎/自动化改了同一张表,防抖一落盘把人家整行抹掉」。
- *  云端桥使用所读原文的 seq 作为票据;旧宿主未提供 version 时保留兼容写入路径。 */
+ *  手机本机库用所读原文的 textFingerprint，云端库用 seq。旧宿主未提供 version 时保留兼容写入路径。 */
 export type DbReadResult =
   | { status: 'ok'; path: string; data: DbFile; version?: string } // path = 解析后的 vault 相对路径,后续写回用它
-  | { status: 'missing' }
+  /** reason 为 unknown 表示读取失败，无法确定文件是否存在。保留已有内容，不据此新建或覆盖。 */
+  | { status: 'missing'; reason?: 'unknown' }
   | { status: 'corrupt'; path: string; message: string }
 
 /** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
@@ -1125,7 +1153,8 @@ export type DbReadResult =
  *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
 export interface DbWriteCasOptions { table?: string; claim?: boolean }
 /** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
- *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false asks the caller to re-read and replay
+ *  pending edits. A failed read under the lock returns an empty version and leaves the file untouched. */
 export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
 /** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
  *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
@@ -1239,6 +1268,8 @@ export interface TrashEntry {
   original: string
   deletedAt: number
   dir: boolean
+  /** 多维表的编号。同一个原位置可以先后是两张表,认表看它,不看路径。 */
+  tableId?: string
 }
 
 export interface TagCount {
@@ -1311,6 +1342,8 @@ export interface VaultInfo {
 export interface AmadeusHostCaps {
   /** Remote Units expose this only after negotiating the original-path write contract. */
   batchReplace?: boolean
+  /** 多维表按视图取:readDatabase 的 ref 带视图段(`x.db|视图`),宿主只回那个视图的内容(公开分享页)。 */
+  dbViewRefs?: boolean
   /** 在系统文件管理器里显示(桌面才有文件管理器)。 */
   revealInFileManager?: boolean
   /** 导出 PDF(桌面走主进程 printToPDF;网页走浏览器打印)。 */
@@ -1336,6 +1369,12 @@ export interface WorkFolderMigration {
   }
 }
 export interface WorkFolderMigrationResult { status: 'needed' | 'complete'; backup?: string }
+
+/** Optional renderer-only read controls used by the cloud bridge. */
+export interface CloudReadOptions {
+  signal?: AbortSignal
+  onProgress?(received: number, total: number | null): void
+}
 
 export interface AmadeusApi {
   openVault(): Promise<VaultInfo | null>
@@ -1430,7 +1469,7 @@ export interface AmadeusApi {
   saveVaultBytes(path: string, bytes: Uint8Array): Promise<void>
   /** Read a vault file's raw bytes by vault-relative path (PDF 阅读器 getDocument({data}) 等;避免自定义
    *  scheme 的跨源 XHR 限制——dev 渲染器是 http://localhost 源,XHR 到 amadeus-asset:// 会被 Chromium 拦)。 */
-  readVaultBytes(path: string): Promise<Uint8Array>
+  readVaultBytes(path: string, options?: CloudReadOptions): Promise<Uint8Array>
   /** Kind, size and times of a vault-relative path (2026-11-16+, `ctx.app.stat`). null = missing (ENOENT / ENOTDIR) or
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
@@ -1536,6 +1575,10 @@ export interface AmadeusApi {
   deleteTrashEntry?(name: string): Promise<void>
   /** 清空回收站。 */
   emptyTrash?(): Promise<void>
+  /** 自动清理的设置;null = 当前库不自动清(云镜像),或存着的天数认不出。读不出就抛。缺位的端不显示这一项。 */
+  getTrashPolicy?(): Promise<TrashPolicy | null>
+  /** 改自动清理的天数(TRASH_DAY_CHOICES 之一,0 = 从不)。这台设备上的所有本机库共用。 */
+  setTrashDays?(days: number): Promise<TrashPolicy | null>
   /** 页面版本历史(评审 C-20,可选:只有桌面主进程实现;缺位端 ⋯ 菜单不出「版本历史」,判据单源 amadeus/lib/hostCaps)。
    *  快照由主进程在笔记的比对交换写里用手里的旧文顺手留(同一篇按时间窗最多一份),存在库外,不往智库里写任何东西。
    *  列出 = 新 → 旧。 */
@@ -1560,8 +1603,8 @@ export interface AmadeusApi {
   fetchLinkMeta?(url: string): Promise<LinkMeta | null>
   /** 封面图搜索(Openverse 免 key;可选:桌面主进程实现,缺位端只留 URL/上传两来源)。 */
   searchImages?(query: string): Promise<Array<{ thumb: string; full: string; author?: string }>>
-  /** Subscribe to vault structure changes (pages/folders added/removed). Returns unsubscribe. */
-  onStructureChange(cb: () => void): () => void
+  /** A replay gap means cached file contents may also have changed while disconnected. */
+  onStructureChange(cb: (reason?: 'replay-gap') => void): () => void
   /** 把本窗的路径广播转给其它窗口(可选:只有多窗口的桌面宿主有)。 */
   broadcastPathGone?(event: PathGoneEvent): void
   /** 订阅其它窗口转来的路径广播。 */
@@ -1610,6 +1653,11 @@ export interface AmadeusApi {
   /** ctx.net 的底座(2026-11-16+):主进程按 pluginId 读**磁盘上**那份 manifest 的 `network` 白名单,只代请求声明过的 https 域名。
    *  失败不抛,回 `{ ok:false, code }`(invoke 抛出的错误会被包一层,码就丢了)。可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net。 */
   pluginNetRequest?(pluginId: string, url: string, init?: PluginNetRequestInit): Promise<PluginNetIpcResult>
+  /** ctx.net.download 的底座:id 由调用方生成(本窗口内不重复),取消时凭它。结果回来时,没下成的已经清理干净。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net.download。 */
+  pluginNetDownload?(id: string, pluginId: string, url: string, path: string, init: { maxBytes?: number }, onProgress?: (p: PluginNetDownloadProgress) => void): Promise<PluginNetDownloadIpcResult>
+  /** 停掉一个下载;下载那次调用随后按失败返回。vaultSwitch = 因为要换智库(不是插件自己取消的)。 */
+  pluginNetDownloadCancel?(id: string, vaultSwitch?: boolean): Promise<void>
   /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
    *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
   pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>
@@ -1620,10 +1668,15 @@ export interface AmadeusApi {
   hostCaps?: AmadeusHostCaps
   /** 解析 `![[xxx.db]]` 目标(basename 或页相对路径,与附件同一解析语义)并读取数据库。 */
   readDatabase(pagePath: string, ref: string): Promise<DbReadResult>
-  /** 按 `db:read` 返回的确切 vault 相对路径原子写回(主进程 schema 校验,坏数据拒写)。 */
+  /** 按 `db:read` 返回的确切库内相对路径写回，不比对版本，可能覆盖并发改动。
+   *  桌面和手机本机库校验数据并读取原文件，校验或读取失败时拒写。文件确实不存在时可新建。 */
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
-  /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
-   *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
+  /** 比对交换写。版本冲突时不写，返回 ok:false。桌面和手机本机库返回当前版本，云端库返回传入的 baseVersion。
+   *  普通写入被拒后必须重读，再用重读取得的票据重放待写改动。
+   *  拒写时 version 为空表示没有可用的版本号（如锁内读取失败或未取得锁），不能据此认定文件缺失。
+   *  桌面和手机本机库的普通写入有两种例外。文件确认缺失时即使票据非空也可新建，零字节文件可直接写入。
+   *  手机本机库在 renameDbFile 改名后拒绝用非空票据重建仍缺失的旧路径，也拒绝带 table 的绑定写入。
+   *  绑定写入须先确认宿主提供 findDatabaseByTableId，并检查返回的 table。旧宿主缺少比对写口时渲染端使用 writeDatabase。 */
   writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
   /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
    *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */
@@ -1633,7 +1686,10 @@ export interface AmadeusApi {
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
-  readTextFile(path: string): Promise<string | null>
+  readTextFile(path: string, options?: CloudReadOptions & {
+    /** Web editor only. Other readers such as templates must not change the last page. */
+    rememberOpened?(): boolean
+  }): Promise<string | null>
   /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
   readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
   readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>

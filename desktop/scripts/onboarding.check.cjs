@@ -102,7 +102,8 @@ async function main() {
     fs.mkdirSync(path.join(home, dir), { recursive: true })
     fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
   }
-  let app
+  let app, rendererExit
+  let requestedSize = 'initial'
   try {
     app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', APP_ROOT], cwd: ROOT,
       env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_CLOUD_URL: stub.url,
@@ -132,10 +133,30 @@ async function main() {
     })
     const errors = []
     win.on('pageerror', (e) => errors.push(e.message))
+    const host = await app.browserWindow(win)
+    rendererExit = await host.evaluateHandle(w => {
+      const status = {}
+      w.webContents.once('render-process-gone', (_, { reason, exitCode }) => Object.assign(status, { reason, exitCode }))
+      return status
+    })
     async function size(width, height) {
-      await app.evaluate(({ BrowserWindow }, dimensions) => { const w = BrowserWindow.getAllWindows().find((w) => w.isVisible()); w.setMinimumSize(360, 400); w.setContentSize(...dimensions) }, [width, height])
+      requestedSize = `${width}x${height}`
+      const factor = await host.evaluate((w, dimensions) => {
+        w.setMinimumSize(360, 400)
+        w.setContentSize(...dimensions)
+        return w.webContents.getZoomFactor()
+      }, [width, height])
+      // 主进程改完尺寸时，引导页可能还在画上一帧。等页面按新尺寸画完再重载或测量。
+      await win.waitForFunction(async ([width, height]) => {
+        const fits = () => innerWidth === width && innerHeight === height
+        if (!fits()) return false
+        await new Promise(requestAnimationFrame)
+        if (!fits()) return false
+        await new Promise(requestAnimationFrame)
+        return fits()
+      }, [Math.round(width / factor), Math.round(height / factor)])
     }
-    const zoom = (factor) => app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).webContents.setZoomFactor(f), factor)
+    const zoom = (factor) => host.evaluate((w, f) => w.webContents.setZoomFactor(f), factor)
     /** 量这一屏:底栏在窗口里、没有横向溢出;mustFit = 这一屏在这个尺寸下不许要滚。 */
     async function geometry(name, { mustFit = false, screenshot = true } = {}) {
       await win.waitForTimeout(300)
@@ -211,7 +232,7 @@ async function main() {
       }
     }
 
-    // ①b 跳过引导 → 主页输入框下面再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
+    // ①b 跳过引导 → 主页顶上再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
     await setLocale('zh'); await size(1280, 800); await fresh()
     await next(); await ready.theme(); await next(); await ready.you(); await next(); await ready.plugins(); await next(); await ready.team()
     const historyOffered = await win.locator('[data-ob-history]').count() > 0
@@ -224,10 +245,10 @@ async function main() {
       await ask.waitFor({ timeout: 20000 })
       await win.waitForTimeout(600)
       const placed = await ask.evaluate((el) => {
-        const r = el.getBoundingClientRect(), composer = document.querySelector('.hp-composer')?.getBoundingClientRect()
-        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, belowComposer: !composer || r.top >= composer.bottom - 1 }
+        const r = el.getBoundingClientRect(), home = document.querySelector('.home-content')?.getBoundingClientRect()
+        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, aboveHome: !!home && r.bottom <= home.top + 1 }
       })
-      assert(placed.inView && placed.belowComposer, `home ask row sits under the composer, inside the window: ${JSON.stringify(placed)}`)
+      assert(placed.inView && placed.aboveHome, `home ask row sits above the home page, inside the window: ${JSON.stringify(placed)}`)
       await win.screenshot({ path: path.join(OUT, 'zh-home-ask.png') })
       await ask.locator('[data-ch-ask-enable]').click(); await win.waitForSelector('.ob-history-dialog[open] .ob-history-consent')
       await win.waitForTimeout(350)
@@ -408,7 +429,7 @@ async function main() {
     if (historyOffered) {
       assert.equal(await historyEnabled(), false, 'skipping leaves computer history off')
       // 电脑历史在 ② 里开过又关(动过了):跳过也不在主页再问
-      await win.waitForSelector('.hp-composer', { timeout: 20000 }); await win.waitForTimeout(1200)
+      await win.waitForSelector('.home-workspace', { timeout: 20000 }); await win.waitForTimeout(1200)
       assert.equal(await win.locator('[data-ch-ask]').count(), 0, 'someone who has touched computer history is not asked on Home')
     }
 
@@ -544,7 +565,7 @@ async function main() {
     await pop.waitFor()
     await win.waitForTimeout(300)
     const popText = await pop.innerText()
-    assert(popText.includes('AI 额度的 15%') && popText.includes('只在卜算子和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
+    assert(popText.includes('AI 额度的 15%') && popText.includes('只在 Super Agent（含卜算子）和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
     const popFits = await pop.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth })
     assert(popFits, 'quota details fit inside the window')
     await win.screenshot({ path: path.join(OUT, 'zh-team-bgquota-details.png') })
@@ -602,6 +623,10 @@ async function main() {
     console.log('PASS settings → models → default models: the background slot tags the same model')
     const scrolled = results.filter((r) => r.scrolls).map((r) => r.name)
     console.log(`PASS finish + persistence + no renderer errors; ${results.length} layout cases${scrolled.length ? `; scroll inside the screen: ${scrolled.join(', ')}` : ''}`)
+  } catch (error) {
+    const exit = await rendererExit?.jsonValue().catch(() => null)
+    if (exit?.reason) console.error(`Onboarding renderer exited at ${requestedSize} (${exit.reason}, code ${exit.exitCode})`)
+    throw error
   } finally {
     fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2))
     if (app) await app.close().catch(() => {})

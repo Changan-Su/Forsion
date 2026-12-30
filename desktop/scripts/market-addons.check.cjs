@@ -106,20 +106,23 @@ async function c2Launch(home, stubUrl, logs) {
   await app.evaluate(({ session }, server) => {
     globalThis.addonsBlocked = []; globalThis.addonsCalls = []; globalThis.addonsFail = false
     globalThis.addonsWrites = [] // C6b: every write's body as sent (and the one click's answer), to tell what the server was asked
-    globalThis.addonsInject = [] // --grants: { method, re, status, left } answers a matching request with that status, unsent (left -1 = until removed)
+    globalThis.addonsInject = [] // --grants: { method, path, status, left } answers a matching request with that status, unsent (left -1 = until removed)
+    const fixtureOrigin = new URL(server).origin
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*.forsion.net/*', '*://forsion.net/*'] }, (d, cb) => { globalThis.addonsBlocked.push(d.url); cb({ cancel: true }) })
     session.defaultSession.webRequest.onCompleted({ urls: [`${server}/*`] }, (d) => { try { const x = new URL(d.url); globalThis.addonsCalls.push(`R ${d.method} ${x.pathname}${x.search} ${d.statusCode}`) } catch { /* */ } })
     const f = globalThis.fetch
     globalThis.fetch = (u, o) => {
       const url = String(u?.url || u)
-      let host = ''
-      try { host = new URL(url).hostname } catch { /* relative */ }
+      let target
+      try { target = new URL(url) } catch { /* relative */ }
+      const host = target?.hostname || ''
       if (/(^|\.)forsion\.net$/.test(host)) { globalThis.addonsBlocked.push(url); return Promise.reject(new Error('blocked by the check')) }
       const m0 = String(o?.method || 'GET').toUpperCase()
-      const inj = globalThis.addonsInject.find((x) => x.left !== 0 && x.method === m0 && new RegExp(x.re).test(url))
+      const inj = target?.origin === fixtureOrigin &&
+        globalThis.addonsInject.find((x) => x.left !== 0 && x.method === m0 && x.path === target.pathname)
       if (inj) {
         if (inj.left > 0) inj.left--
-        globalThis.addonsCalls.push(`${m0} ${new URL(url).pathname} ${inj.status}*`)
+        globalThis.addonsCalls.push(`${m0} ${target.pathname} ${inj.status}*`)
         return Promise.resolve(new Response('{"detail":"injected"}', { status: inj.status, headers: { 'Content-Type': 'application/json' } }))
       }
       const p = f(u, o)
@@ -184,6 +187,22 @@ async function addonsTab(sp) {
   await sp.locator('[data-market-addon]').first().waitFor({ timeout: 15_000 })
 }
 const row = (sp, id) => sp.locator(`[data-market-addon="${id}"]`)
+async function baseReview(dialog, baseId) {
+  const review = dialog.locator(`.mk-mode-review[data-market-code-confirm="${baseId}"]`)
+  await review.locator(`[data-market-permission-note="${baseId}"]`).waitFor({ timeout: 20_000 })
+  const install = review.locator('[data-store-source-install]')
+  await install.click({ trial: true, timeout: 5000 })
+  check('the dialog shows the current plugin permission warning once', await dialog.locator('[data-market-permission-note]:visible').count() === 1)
+  check('the code confirmation owns focus and fits the subscription dialog', await review.evaluate((card) => {
+    const box = card.closest('[role="dialog"]')
+    return card.contains(document.activeElement) && box.scrollWidth <= box.clientWidth + 1
+      && [...card.querySelectorAll('button')].every((button) => {
+        const r = button.getBoundingClientRect()
+        return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+      })
+  }))
+  return { install, cancel: review.locator('.mk-src-acts button:not([data-store-source-install])') }
+}
 async function c2Resize(app, sp, w, h) {
   await app.evaluate(({ BrowserWindow }, [url, w, h]) => { BrowserWindow.getAllWindows().find((x) => x.webContents.getURL() === url)?.setContentSize(w, h) }, [sp.url(), w, h])
   await sp.setViewportSize({ width: w, height: h }).catch(() => {})
@@ -304,7 +323,8 @@ async function runC2() {
       win = L.win
       await settle(app, win)
       const boot = apiCalls(await calls(app))
-      check('startup: the restore asked for the subscriptions (signed in, switch on)', boot.some((c) => c.includes('GET /api/market/subscriptions 200')), boot.join(' | '))
+      check('startup: the restore asked for the subscriptions (signed in, switch on)',
+        boot.some((c) => /^(?:R )?GET \/api\/market\/subscriptions(?:\?review=v1)? 200$/.test(c)), boot.join(' | '))
       check('startup: Tally is not here, so nothing was restored', !(await installedHere(win)).some((s) => s.startsWith('market-')))
       sp = await detailOf(app, win, C2.tally, 'Tally'); watch(sp)
       await c2Resize(app, sp, 1280, 900)
@@ -331,6 +351,8 @@ async function runC2() {
       check('card: Tally is not here → "Install Tally, then subscribe"', (await sp.locator('[data-addon-confirm-go]').innerText()).trim() === S.withBase)
       await c2Shot(sp, '4-card-missing')
       await sp.locator('[data-addon-confirm-go]').click()
+      const tallyReview = await baseReview(sp.locator(`[data-addon-confirm="${C2.extra}"]`), C2.tally)
+      await tallyReview.install.click()
       check('subscribed: the row now says Subscribed', await waitUntil(async () => (await row(sp, C2.extra).locator('[data-addon-subscribe]').getAttribute('data-addon-subscribe')) === 'on', 60_000))
       const slugs = await installedHere(win)
       check('installed through the Store: Tally, then "Tally extra"', slugs.includes(`market-${C2.tally}`) && slugs.includes(`market-${C2.extra}`), JSON.stringify(slugs))
@@ -633,7 +655,20 @@ async function runC6() {
         && JSON.stringify(plan) === JSON.stringify({ labels: 'install', plus: 'install', log: 'install', templates: 'install', future: 'skip:version', mine: 'skip:mine', retired: 'skip:unavailable' }), JSON.stringify(plan))
       check('the card says why each is skipped; the content one says its files are placed', (await sp.locator(`[data-collection-confirm-entry="${C6.templates}"]`).innerText()).includes(S6.placeFiles) && (await sp.locator(`[data-collection-confirm-entry="${C6.mine}"]`).innerText()).includes(S6.mine) && (await sp.locator(`[data-collection-confirm-entry="${C6.future}"]`).innerText()).includes(S6.version))
       await c6Shot(sp, '4-confirm')
+      const collectionDialog = sp.locator(`[data-collection-confirm="${C6.collection}"]`)
+      const ledgerData = collectionDialog.locator('[data-addon-data-row] input[type="checkbox"]')
+      await ledgerData.uncheck()
       await sp.locator('[data-collection-confirm-go]').click()
+      const ledgerReview = await baseReview(collectionDialog, C6.ledger)
+      await c6Shot(sp, '4-base-review')
+      await ledgerReview.cancel.click()
+      await collectionDialog.locator('[data-collection-confirm-go]:enabled').waitFor({ timeout: 10_000 })
+      check('cancel Ledger: no install or subscription and the choice is still off',
+        !(await installedHere(win)).includes(`market-${C6.ledger}`) && !await ledgerData.isChecked()
+        && !(await writes(app)).some((w) => w.path === `/api/market/collections/${C6.collection}/subscribe`))
+      await ledgerData.check()
+      await collectionDialog.locator('[data-collection-confirm-go]').click()
+      await (await baseReview(collectionDialog, C6.ledger)).install.click()
       check('ran: a result per entry, then "Done"', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000))
       const outcome = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-outcome')
       check('labels / plus / log subscribed and installed; templates subscribed and placed (C7)', (await outcome('labels')) === 'installed' && (await outcome('plus')) === 'installed' && (await outcome('log')) === 'installed' && (await outcome('templates')) === 'installed', `${await outcome('labels')} ${await outcome('plus')} ${await outcome('log')} ${await outcome('templates')}`)
@@ -770,6 +805,9 @@ async function runC6() {
           await waitUntil(async () => (await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go')) === '1' && await sp.locator('[data-collection-confirm-base="checking"]').count() === 0, 20_000)
           check('device two: "Review" lists only the new one', JSON.stringify(await sp.locator('[data-collection-confirm-entry]').evaluateAll((els) => els.map((e) => e.getAttribute('data-collection-confirm-entry')))) === JSON.stringify([C6.late]))
           await sp.locator('[data-collection-confirm-go]').click()
+          const fromInstalled = await baseReview(sp.locator(`[data-collection-confirm="${C6.collection}"]`), C6.ledger)
+          await c6Shot(sp, '13-device2-review')
+          await fromInstalled.install.click()
           await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000)
           const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).slice(dismissPut.length)
           check('device two: the new one subscribed alone, installed here and marked seen using ' + (delta ? 'add' : 'seen'), (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
@@ -1511,7 +1549,24 @@ async function runC3() {
     await c3Shot(sp, '1-card')
     await readerRow.locator('input[type="checkbox"]').click()
     check('card: unticked', await readerRow.getAttribute('data-addon-data-on') === 'off')
+    if (COMPACT || NARROW) await c2Resize(app, sp, COMPACT ? 720 : 390, COMPACT ? 520 : 844)
     await sp.locator('[data-addon-confirm-go]').click()
+    const readerDialog = sp.locator(`[data-addon-confirm="${ids.reader}"]`)
+    const review = await baseReview(readerDialog, ids.abacus)
+    if (COMPACT || NARROW) check('the confirmation keeps the title in view', await sp.locator('[data-addon-confirm] .dialog-title').evaluate((title) =>
+      title.getBoundingClientRect().top >= title.closest('[role="dialog"]').getBoundingClientRect().top))
+    await c3Shot(sp, '1-base-review')
+    await review.cancel.click()
+    await sp.locator('[data-addon-confirm-go]:enabled').waitFor({ timeout: 10_000 })
+    const installed = await installedHere(win)
+    check('cancel Abacus: no install or subscription, data access stays off',
+      !installed.includes(M(ids.abacus)) && !installed.includes(M(ids.reader))
+      && !(await writes(app)).some((w) => w.path === `/api/market/items/${ids.reader}/subscription`)
+      && !(await readerRow.locator('input[type="checkbox"]').isChecked()))
+    await sp.locator('[data-addon-confirm-go]').click()
+    const retry = await baseReview(readerDialog, ids.abacus)
+    await retry.install.click()
+    if (COMPACT || NARROW) await c2Resize(app, sp, 1280, 900)
     check('reader installed (Abacus first)', await waitUntil(async () => { const h = await installedHere(win); return h.includes(M(ids.reader)) && h.includes(M(ids.abacus)) }, 60_000))
     check('Abacus saved its data', await waitUntil(async () => fs.existsSync(path.join(home, 'plugins-data', `${M(ids.abacus)}.json`)), 30_000))
     check('reader loaded in the main window', await waitUntil(async () => await win.evaluate(() => !!globalThis.__c3?.reader), 30_000))
@@ -1557,6 +1612,17 @@ async function runC3() {
     await sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.beads}"] input[type="checkbox"]`).click()
     await c3Shot(sp, '3-card-adapter')
     await sp.locator('[data-addon-confirm-go]').click()
+    const bridgeDialog = sp.locator(`[data-addon-confirm="${ids.bridge}"]`)
+    const beadsReview = await baseReview(bridgeDialog, ids.beads)
+    await c3Shot(sp, '3-beads-review')
+    await beadsReview.cancel.click()
+    await bridgeDialog.locator('[data-addon-confirm-go]:enabled').waitFor({ timeout: 10_000 })
+    check('cancel Beads from the Abacus page: no install or subscription and the choice is still off',
+      !(await installedHere(win)).includes(M(ids.beads))
+      && !(await writes(app)).some((w) => w.path === `/api/market/items/${ids.bridge}/subscription`)
+      && !await bridgeDialog.locator(`[data-addon-data-row="${P.beads}"] input[type="checkbox"]`).isChecked())
+    await bridgeDialog.locator('[data-addon-confirm-go]').click()
+    await (await baseReview(bridgeDialog, ids.beads)).install.click()
     check('bridge installed (Beads first)', await waitUntil(async () => { const h = await installedHere(win); return h.includes(M(ids.bridge)) && h.includes(M(ids.beads)) }, 60_000))
     check('Beads saved its data', await waitUntil(async () => fs.existsSync(path.join(home, 'plugins-data', `${M(ids.beads)}.json`)), 30_000))
     check('bridge loaded', await waitUntil(async () => await win.evaluate(() => !!globalThis.__c3?.bridgeA), 30_000))
@@ -1628,7 +1694,7 @@ async function runC3() {
 // step starts on a fresh home with Abacus installed through the Store IPC; each fails on a build without the fix:
 //   G1 (R2 P1-3) addon-data-access.json can't be read and the account has no answer → the card's row is "Your call"
 //      (unticked); subscribing untouched sends no choice and leaves the file as it was
-//   G2 (R2 P0-4) the file keeps "yes" for the add-on but can't be written (chflags uchg) → unticking and subscribing stops:
+//   G2 the file keeps "yes" for the add-on but can't be replaced → unticking and subscribing stops:
 //      the card says why; nothing subscribed, nothing installed
 //   G3 (R2 P1-2) this device has "no"; the account subscribes with no answer → the restore round installs it and the "no"
 //      stays in the file
@@ -1642,6 +1708,19 @@ async function runC3() {
 // G5 runs last: on a build without the fix its one click goes the old way and the run stops there.
 // Screenshots: <out>/<lang>-<mode>-f1-*.png (G1's, G2's, G6's and G5's cards). Leaves the bed's subscriptions as it found them.
 const F1_MODE = flag('grants')
+// Only the temporary C2 home, while submitting the card. Windows rejects replacing a read-only file.
+// On Linux the rename depends on the parent directory. Keep the existing immutable-file test on macOS.
+function blockGrantSave(file) {
+  if (process.platform === 'darwin') {
+    const flags = (flag) => require('child_process').execFileSync('chflags', [flag, file])
+    flags('uchg')
+    return () => flags('nouchg')
+  }
+  const target = process.platform === 'win32' ? file : path.dirname(file)
+  const mode = fs.statSync(target).mode & 0o777
+  fs.chmodSync(target, mode & ~0o222)
+  return () => fs.chmodSync(target, mode)
+}
 async function runF1() {
   fs.mkdirSync(OUT, { recursive: true })
   if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
@@ -1730,10 +1809,10 @@ async function runF1() {
     // ── G2 (R2 P0-4): "yes" kept here, the file can't be written ──
     await freshHome(() => {
       fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.reader)]: { [P.abacus]: true } } }, null, 2))
-      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
     })
+    r = await openCard(ids.reader)
+    const releaseG2 = blockGrantSave(file())
     try {
-      r = await openCard(ids.reader)
       check('G2 card: starts from this device\'s "yes"', await r.getAttribute('data-addon-data-on') === 'on')
       await r.locator('input[type="checkbox"]').click()
       await sp.locator('[data-addon-confirm-go]').click()
@@ -1745,7 +1824,7 @@ async function runF1() {
       check('G2 not installed', !(await installedHere(win)).includes(M(ids.reader)))
       check('G2 not subscribed', !(await subscribedIds()).includes(ids.reader))
       check('G2 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
-    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    } finally { releaseG2() }
     await close()
     await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
 
@@ -1764,10 +1843,12 @@ async function runF1() {
     await freshHome()
     await openCollectionCard(ids.k4)
     await sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"] input[type="checkbox"]`).click()
-    await inject({ method: 'PUT', re: `/api/market/items/${ids.readerB}/subscription$`, status: 503, left: 1 })
+    const grantPath = `/api/market/items/${ids.readerB}/subscription`
+    await inject({ method: 'PUT', path: grantPath, status: 503, left: 1 })
     await sp.locator('[data-collection-confirm-go]').click()
     check('G4 done; installed', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1 && (await installedHere(win)).includes(M(ids.readerB)), 60_000))
     check('G4 "no" kept here', same(fileChoices()?.[M(ids.readerB)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    check('G4 the grant PUT received the injected 503 exactly once', (await calls(app)).filter((c) => c === `PUT ${grantPath} 503*`).length === 1)
     check('G4 the account did not get it (the PUT failed)', same((await cell(ids.readerB)) ?? {}, {}), JSON.stringify(await cell(ids.readerB)))
     await close()
     ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
@@ -1809,10 +1890,10 @@ async function runF1() {
     // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
     await freshHome(() => {
       fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.readerD)]: { [P.abacus]: true } } }, null, 2))
-      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
     })
+    await openCollectionCard(ids.k6)
+    const releaseG6 = blockGrantSave(file())
     try {
-      await openCollectionCard(ids.k6)
       const r6 = sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"]`)
       check('G6 card: starts from this device\'s "yes"', await r6.getAttribute('data-addon-data-on') === 'on', `${await r6.getAttribute('data-addon-data-on')}`)
       await r6.locator('input[type="checkbox"]').click()
@@ -1826,7 +1907,7 @@ async function runF1() {
       check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
       check('G6 subscribed, no grant PUT after failed commit', (await subWrites(ids.readerD)).length === 0 && same(await cell(ids.readerD), {}), JSON.stringify(await cell(ids.readerD)))
       check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
-    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    } finally { releaseG6() }
     await close()
     ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
     await settle(app, win)
@@ -1838,7 +1919,7 @@ async function runF1() {
     // ── G5 (R3 P1-4): the bit can't be read right before the one click ──
     await freshHome()
     await openCollectionCard(ids.k5)
-    await inject({ method: 'GET', re: '/api/market/mine$', status: 503, left: -1 })
+    await inject({ method: 'GET', path: '/api/market/mine', status: 503, left: -1 })
     await sp.locator('[data-collection-confirm-go]').click()
     const err5 = sp.locator('[data-collection-confirm] [data-addon-confirm-note="error"]')
     check('G5 the card says why and stays', await waitUntil(async () => await err5.count() === 1, 30_000), await err5.count() ? await err5.innerText() : '(no error note)')
@@ -1846,6 +1927,7 @@ async function runF1() {
     await sp.waitForTimeout(2000)
     let w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
     check('G5 no one click was sent', w5.length === 0, JSON.stringify(w5))
+    check('G5 the account check received the injected 503', (await calls(app)).includes('GET /api/market/mine 503*'))
     check('G5 nothing of it subscribed', !(await subscribedIds()).some((x) => x === ids.readerC || x === ids.own))
     await unInject()
     if (await sp.locator('[data-collection-confirm-done]').count()) throw new Error('G5: the one click already ran the old way; nothing to try again')

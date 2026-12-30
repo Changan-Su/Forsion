@@ -18,7 +18,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const q = new URLSearchParams(location.search)
 setLocaleGlobal(q.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme(q.get('theme') || 'lovable', 'cream', 'cream', q.has('dark') ? 'dark' : 'light')
+applyTheme(q.get('theme') || 'genesis-2', 'cream', 'cream', q.has('dark') ? 'dark' : 'light')
 
 const quota = {
   dailyLimit: q.has('unlimited') ? -1 : 100, dailyRemaining: q.has('unlimited') ? -1 : 88, dailyPercent: 12,

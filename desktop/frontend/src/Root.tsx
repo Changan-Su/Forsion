@@ -31,6 +31,7 @@ import { WhatsNewHost } from './components/WhatsNewDialog'
 import { DesktopWidgetHost } from './components/DesktopWidgetHost'
 import { SyncSetupHost } from './components/SyncSetupCard'
 import { SyncQuitCard } from './components/SyncQuitCard'
+import { UnitOpening } from './components/UnitOpening'
 import { TermsUpdateHost } from './components/TermsUpdateDialog'
 import { setPopupsBlocked } from './stores/popupQueue'
 import { DesktopStatusBar, installStatusBarItems } from './statusbar/items'
@@ -47,6 +48,7 @@ import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { closeWebFloatingPanel, getWebFloatingPanel, subscribeWebFloatingPanel } from './pluginPanelSeam'
 import { homeTarget } from './services/engine/targets'
 import { readTanguShell, TanguBtwHost } from './amadeus/plugins/tanguSeam'
+import { openAsideSpace } from './businessPlace'
 
 const PREVIEW_SIZES: Array<[number, string]> = [[390, 'iPhone'], [414, 'Max'], [768, 'iPad']]
 /** 桌面/web 移动预览「手机框」:套在整个 app 外(引擎壳 + 设置/商店/成就等 fixed 浮层),
@@ -68,6 +70,12 @@ function MobilePreviewFrame({ children }: { children: ReactNode }) {
       <div className="sc-device" style={{ width: w }}>{children}</div>
     </div>
   )
+}
+
+// 取色需要随每次切换重选内容区，工作台本身只需跟随实际生效的外观。
+function SpaceAmbient() {
+  useSpaceAmbient()
+  return null
 }
 
 export function Root() {
@@ -117,7 +125,10 @@ export function Root() {
     if (action === 'unit-route' && payload) runUnitRoutePayload(payload)
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
     if (action === 'open-studio-item' && payload) void import('./views/tanguPageNav').then(m => m.openStudioItem(payload))
-    if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+    if (action === 'open-space' && payload) {
+      if (useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+      else openAsideSpace(payload)
+    }
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
     // 设置浮窗「自动化」组(插件附带自动化第 2 步):开规则 / 要审阅的模板草稿都在主窗的自动化页落地
@@ -142,11 +153,11 @@ export function Root() {
   }), [])
   const theme = useTheme()
   const visualTheme = useVisualTheme()
-  useSpaceAmbient()
   const a = useApp(useShallow((s) => ({
-    sessions: s.sessions,
-    archivedSessions: s.archivedSessions,
-    activeId: s.activeId,
+    // 只有设置和反馈要显示当前会话。面板关闭时，切会话无需重绘整个工作台。
+    activeSession: s.settingsOpen || s.feedbackOpen
+      ? s.sessions.find(row => row.id === s.activeId) ?? s.archivedSessions.find(row => row.id === s.activeId) ?? null
+      : null,
     settingsOpen: s.settingsOpen,
     settingsTab: s.settingsTab,
     settingsSkillKey: s.settingsSkillKey,
@@ -166,7 +177,6 @@ export function Root() {
     setOnboarding: s.setOnboarding,
     closeFeedback: s.closeFeedback,
   })))
-  const activeSession = a.sessions.find((s) => s.id === a.activeId) || a.archivedSessions.find((s) => s.id === a.activeId) || null
   const pluginFloating = useSyncExternalStore(subscribeWebFloatingPanel, getWebFloatingPanel, getWebFloatingPanel)
 
   // 引导结束 → 主界面入场动画(一次性):onboarding true→false 时给外壳挂 .main-enter,放完即移除。
@@ -218,7 +228,7 @@ export function Root() {
             initialTab={a.settingsTab ?? undefined}
             initialSkillKey={a.settingsSkillKey ?? undefined}
             cfg={a.cfg}
-            activeSession={activeSession}
+            activeSession={a.activeSession}
             themeLang={theme.lang}
             themeSkin={theme.skin}
             themeMode={theme.mode}
@@ -267,7 +277,7 @@ export function Root() {
             onSeedChange={(hex) => theme.setSeedValue(hex)}
             onReconnect={() => {
               void window.tangu?.getConfig().then((c) => {
-                const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
+                const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId }
                 useApp.setState({ cfg: eff, desktopMode: 'managed' })
                 void useApp.getState().connect(eff)
               })
@@ -275,7 +285,10 @@ export function Root() {
             onFinish={() => {
               a.setOnboarding(false)
               void window.tangu?.getConfig().then((c) => {
-                const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
+                const eff = {
+                  backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId,
+                  ...(window.tangu?.modelConfigOnly ? { visionModelId: c.visionModelId } : {}),
+                }
                 useApp.setState({ cfg: eff, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '' })
                 void useApp.getState().connect(eff)
               })
@@ -303,7 +316,7 @@ export function Root() {
 
       <AnimatePresence>
         {a.feedbackOpen && <FloatingPanelFrame key="feedback" compact title={a.tr('feedback.title')} onClose={requestFeedbackClose}>
-          <FeedbackModal surface="panel" cfg={a.cfg} activeSession={activeSession} onClose={() => a.closeFeedback()} />
+          <FeedbackModal surface="panel" cfg={a.cfg} activeSession={a.activeSession} onClose={() => a.closeFeedback()} />
         </FloatingPanelFrame>}
       </AnimatePresence>
 
@@ -319,6 +332,8 @@ export function Root() {
       <SyncSetupHost />
       {/* 退出卡(智库同步第 2 步 5C):主进程退出门禁问到时才出;旧主进程没有 quitGate 就不挂 */}
       <SyncQuitCard />
+      {/* 从头像切到「个人」或组织、对方还没准备好时;没有本机 Unit 的端上恒为空 */}
+      <UnitOpening />
 
       <AnimatePresence>
         {pluginFloating?.view && <FloatingPanelFrame key={pluginFloating.id} title={pluginFloating.title} onClose={closeWebFloatingPanel}>
@@ -336,6 +351,7 @@ export function Root() {
           web 只有一个渲染进程,不存在与别的窗口重复;面板自己的操作结果照旧走面板提示条(panelToast)。 */}
       {!a.onboarding && <NotificationHost />}
       {window.tangu?.sandbox && !window.tangu.sandbox.self.stage && <SandboxChrome />}
+      <SpaceAmbient />
     </MobilePreviewFrame>
   )
 }

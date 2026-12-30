@@ -10,11 +10,17 @@ import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useBlockSelection } from '../store/blockSelection'
+import { usePageStore } from '../store/pageStore'
+import { BlockHost, BlockSurfaceContext } from './BlockHost'
 import { BookmarkCard, VideoIframe, genCover } from './BookmarkCard'
 import { WebEmbed } from './WebEmbed'
 
 vi.mock('../api', () => ({ amadeus: {} }))
 vi.mock('../../builtins/browserView', () => ({ Webview: () => null }))
+vi.mock('../plugins/pluginStore', () => ({ usePluginStore: () => [] }))
+vi.mock('../blocks/database/DatabaseEmbed', () => ({ DatabaseEmbed: () => null }))
+vi.mock('../blocks/excalidraw/ExcalidrawEmbed', () => ({ ExcalidrawEmbed: () => null }))
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
 g.React = React
@@ -77,6 +83,106 @@ describe('嵌入形态 = 播放器', () => {
   it('起播时刻带进播放器 URL', async () => {
     await mount(createElement(VideoIframe, { url: `${YT}&t=90` }))
     expect(host().querySelector('iframe')?.getAttribute('src')).toContain('start=90')
+  })
+})
+
+describe('网页嵌入块菜单', () => {
+  const block = { id: 'web', type: 'markdown', content: '![[https://example.com/]]' }
+  const menu = () => document.querySelector('.ctx-menu:not([data-lcl-exit])')
+  const rightClick = () => act(async () => {
+    host().querySelector('.amx-web')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+  })
+  const clickHandle = () => act(async () => host().querySelector<HTMLButtonElement>('.drag-handle')!.click())
+
+  beforeEach(({ onTestFinished }) => {
+    const { blocks, loadNonce, deleteBlock, splitToColumn } = usePageStore.getState()
+    const selection = useBlockSelection.getState()
+    onTestFinished(() => {
+      usePageStore.setState({ blocks, loadNonce, deleteBlock, splitToColumn })
+      useBlockSelection.setState(selection)
+    })
+    usePageStore.setState({
+      blocks: { [block.id]: block },
+      deleteBlock: vi.fn(async () => {}),
+      splitToColumn: vi.fn(),
+    })
+  })
+
+  it('右键和点击把手都能打开块菜单', async () => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect.soft(menu()?.querySelectorAll('button').length, '右键打开块菜单').toBe(2)
+    await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect.soft(menu()?.querySelectorAll('button').length, '点击把手打开块菜单').toBe(2)
+  })
+
+  it('交互时右键只开块菜单，退出交互后右键交给卡片', async () => {
+    const card = (readOnly: boolean) => createElement('div', null, createElement(BlockHost, { blockId: block.id, readOnly }))
+    await mount(card(false))
+    const cardMenu = vi.fn((e: Event) => e.preventDefault())
+    host().firstElementChild!.addEventListener('contextmenu', cardMenu)
+    await rightClick()
+    expect(menu()?.querySelector('button.danger')).toBeTruthy()
+    expect(cardMenu).not.toHaveBeenCalled()
+    await act(async () => root!.render(card(true)))
+    await rightClick()
+    expect(menu()).toBeNull()
+    expect(cardMenu).toHaveBeenCalledOnce()
+  })
+
+  it('网格锁定布局时关闭菜单，右键和把手都不能重新打开', async () => {
+    const card = (locked: boolean) => createElement(BlockHost, { blockId: block.id, webEmbedMenuLocked: locked })
+    await mount(card(false))
+    await rightClick()
+    expect(menu()).not.toBeNull()
+    await act(async () => root!.render(card(true)))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect(menu()).toBeNull()
+    await act(async () => root!.render(card(false)))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect(menu()).not.toBeNull()
+  })
+
+  it('插件接管结构时右键和把手都不挂载空菜单', async () => {
+    await mount(createElement(BlockSurfaceContext.Provider, { value: { insertAfter: noop } },
+      createElement(BlockHost, { blockId: block.id })))
+    await rightClick()
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect(menu()).toBeNull()
+  })
+
+  it('整页重载后关闭菜单，即使块 ID 和内容相同', async () => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    await clickHandle()
+    expect(menu()).not.toBeNull()
+    await act(async () => usePageStore.setState({ loadNonce: {}, blocks: { [block.id]: { ...block } } }))
+    expect(menu()).toBeNull()
+  })
+
+  it.each(['deleteBlock', 'splitToColumn'] as const)('重载与重新渲染之间不能对同 ID 新块执行 %s', async (action) => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    const run = usePageStore.getState()[action]
+    const button = () => menu()!.querySelector<HTMLButtonElement>(action === 'deleteBlock' ? 'button.danger' : 'button:not(.danger)')!
+    await rightClick()
+    const old = button()
+    await act(async () => {
+      usePageStore.setState({ loadNonce: {}, blocks: { [block.id]: { ...block, content: '![[https://example.com/new]]' } } })
+      expect(old.isConnected).toBe(true)
+      old.click()
+    })
+    expect(run).not.toHaveBeenCalled()
+    await clickHandle()
+    await act(async () => button().click())
+    expect(run).toHaveBeenCalledOnce()
+    expect(menu()).toBeNull()
   })
 })
 
@@ -146,4 +252,28 @@ describe('宿主 CSP 放行播放器(桌面 / 网页放,手机 App 不放)', () 
   it('手机 App 的 frame-src 仍只有本页(要放得先换掉原生桥的暴露面,不是在这里加域名)', () => {
     expect(frameSrc(MOBILE)).toEqual(["'self'"])
   })
+})
+
+it('requires activation before loading a direct stream and can release it without a webview', async () => {
+  const { installMediaLayer } = await import('../../media/browser')
+  const dispose = installMediaLayer()
+  const fetchMedia = vi.fn((_req: Request) => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', fetchMedia)
+  try {
+    await mount(createElement(WebEmbed, { url: 'https://media.example.org/video.mp4', toCard: noop }))
+    expect(host().querySelector('video')).toBeNull()
+    expect(fetchMedia).not.toHaveBeenCalled()
+    const toggle = host().querySelector('button')!
+    await act(async () => toggle.click())
+    const video = host().querySelector('video')!
+    const pause = vi.spyOn(video, 'pause')
+    const request = fetchMedia.mock.calls[0][0]
+    expect(request.url).toBe('https://media.example.org/video.mp4')
+    expect(request.redirect).toBe('error')
+    expect(request.signal.aborted).toBe(false)
+    await act(async () => toggle.click())
+    expect(host().querySelector('video')).toBeNull()
+    expect(pause).toHaveBeenCalled()
+    expect(request.signal.aborted).toBe(true)
+  } finally { vi.unstubAllGlobals(); dispose() }
 })
