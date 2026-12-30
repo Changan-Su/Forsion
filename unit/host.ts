@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startUnitWeb } from '../desktop/electron/unitWeb'
+import { fetchSocialCard, type SocialCard } from '../desktop/shared/amadeus/socialCard'
 import { seatServices } from '../desktop/shared/nativeFeatures'
 import { unitProduct } from '../desktop/shared/unitProduct'
 import { resolveProduct } from '../desktop/shared/product'
@@ -380,7 +381,16 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         plugins: [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state,
           requires: r.package.manifest.requires || [], protected: r.package.manifest.id === authority })) }
     } })
+  // Resolve only a published cloud adapter on this listener. Never derive the destination from the visitor's Host header.
+  const previewFor = (services: () => CloudServices) => async (token: string, language: string): Promise<SocialCard | null> => {
+    const api = services().amadeus?.apiBase
+    if (!api || local || !select(`${api}/amadeus/public/shares/${token}/card`)?.account) return null
+    return fetchSocialCard(`http://${localHost}:${web.port}${api}`, token, AbortSignal.timeout(1500),
+      (url, init) => fetch(url, { ...init, headers: { 'Accept-Language': language } }),
+      process.env.AMADEUS_WEB_ORIGIN?.trim() || 'https://ai.forsion.net')
+  }
   const mountedEntries = await Promise.all(webEntries.map(async (entry) => ({ entry, web: await startUnitWeb({
+    publicShareCard: previewFor(() => capabilities(entryRecords(entry))),
     account: { metadata: () => {
       const metadata = accountMetadata()
       return metadata && entry.handoffTargets?.length ? { ...metadata, handoffTargets: [...entry.handoffTargets] } : metadata
@@ -489,6 +499,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       return features.includes('automation') && features.includes('tangu') ? { url: engine.url, token: engine.token } : null
     }, user => visitorBackups?.changed(user)) : undefined
   const web = await startUnitWeb({
+    publicShareCard: previewFor(capabilities),
     memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market, ui) : undefined,
     memberCatalog: readMemberSpaces,
     memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body, verb) => {

@@ -17,6 +17,7 @@ import { useShareTarget, type ShareTarget } from '../stores/shareTarget'
 import { shareStopOf, type ShareStop } from '../services/desktopShare'
 import { openCloudSyncDialog } from './CloudSyncDialog'
 import { DbPublishTab } from './DbPublishTab'
+import { SocialShareButton } from './SocialShareButton'
 import { OverlayAt } from '@lcl/engine'
 import { daysUntil, publishStateFor, type PublishState } from '../amadeus/lib/shareState'
 import { registerMessages, translate, useI18n } from '../i18n'
@@ -363,6 +364,7 @@ function ShareCardTarget({ target, recheck, tab, setTab, localPath, anchor, onCl
               <>
                 <div className="amxc-frow">
                   <input className="amxc-input" readOnly value={pub.url} />
+                  {!busy && <SocialShareButton url={pub.url} toast={toast} />}
                   <button className="amxc-ic" title={t('share.copyLink')} onClick={() => copy(pub.url, 'pub')}>{copied === 'pub' ? <Check size={13} /> : <Copy size={13} />}</button>
                 </div>
                 <div className="amxc-frow">
@@ -380,6 +382,7 @@ function ShareCardTarget({ target, recheck, tab, setTab, localPath, anchor, onCl
                 </div>
                 <div className="amxc-frow">
                   <input className="amxc-input" readOnly value={`${links.publishUrl(pubState.token)}#${encodeURIComponent(path)}`} />
+                  <SocialShareButton url={`${links.publishUrl(pubState.token)}#${encodeURIComponent(path)}`} toast={toast} />
                   <button className="amxc-ic" title={t('share.copyPageLink')} onClick={() => copy(`${links.publishUrl(pubState.token)}#${encodeURIComponent(path)}`, 'pub')}>
                     {copied === 'pub' ? <Check size={13} /> : <Copy size={13} />}
                   </button>

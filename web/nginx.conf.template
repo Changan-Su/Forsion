@@ -70,6 +70,17 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
     }
 
+    # Only a published page may load the integrity-pinned WeChat sharing SDK.
+    location ~ "^/share/[A-Za-z0-9_-]{24}/?$" {
+        try_files /index.html =404;
+        sub_filter "script-src 'self'" "script-src 'self' https://res.wx.qq.com/open/js/jweixin-1.6.0.js";
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Cache-Control "no-store" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
     # SPA fallback —— 其余路由交给 Tangu Web 自己。
     # ⚠️ 入口页必须每次回源校验。它引的是**内容哈希**文件名,所以它自己一旦被缓存住,
     #    整个应用就永远停在旧版本 —— 用户不 Cmd+Shift+R 就再也看不到新版(2026-08-04 实翻:

@@ -96,6 +96,22 @@ it('没发布成:开关不动;云端一直没追上时说等同步', async () =>
 const formLive = (over: Partial<AmadeusViewPublish> = {}): AmadeusViewPublish => ({ token: 't-f', vaultId: 'v', viewId: 'f', path: 'T.db', kind: 'form', createdAt: '', state: 'open', received: 7,
   settings: { login: false, once: false, closesAt: null, max: 500, thanks: '', notify: true }, ...over })
 const table = () => useDbStore.getState().entries['T.db'].data!
+it('only offers link cards for public views and open forms, keeping copy and QR controls', async () => {
+  const available = vi.fn(async () => ['qq'])
+  window.tangu = { socialShare: { available } } as unknown as Window['tangu']
+  try {
+    const view = { token: 't-all', path: 'T.db', viewId: 'all', kind: 'read', createdAt: '' } as const
+    live = [view, formLive(), { ...view, viewId: 'gone', token: 'deleted' }, { ...view, viewId: 'plug', token: 'unsupported' }]
+    await render()
+    expect(available.mock.calls).toEqual([['https://x.test/share/t-all'], ['https://x.test/share/t-f']])
+    const actions = host.querySelector('[data-view="f"]')!
+    for (const key of ['socialShare.title', 'dbpub.copy', 'dbpub.qr']) expect(actions.querySelector(`[aria-label="${key}"]`)).toBeTruthy()
+    live = [view, formLive({ state: 'expired' })]
+    await act(async () => sw('全部').click())
+    expect(host.querySelector('button[aria-label="socialShare.title"]')).toBeNull()
+  } finally { delete window.tangu }
+})
+
 it('发布问卷:先写死题目、补提交时间,落盘以后才建链接', async () => {
   publishView.mockImplementation(async () => { steps.push('publish'); live.push(formLive()); return formLive() })
   await render()

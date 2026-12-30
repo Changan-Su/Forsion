@@ -17,4 +17,14 @@
     <string name="unit_view_retry">Retry</string>
     <string name="unit_view_missing">This device is no longer in your account.</string>
     <string name="model_retired">Retired model</string>
+    <string name="social_wechat">Share to WeChat?</string>
+    <string name="social_timeline">Share to WeChat Moments?</string>
+    <string name="social_qq">Share to QQ?</string>
+    <string name="social_qzone">Share to Qzone?</string>
+    <string name="social_wechat_consent">Tencent’s WeChat Open SDK checks whether WeChat is installed and receives the title, summary, thumbnail and public link, including any subpage path. You choose whether to post in WeChat.</string>
+    <string name="social_qq_consent">Tencent’s QQ Connect SDK checks whether QQ or TIM is installed, collects your device model for diagnostics and receives the title, summary, thumbnail and public link, including any subpage path. You choose whether to post in QQ.</string>
+    <string name="social_sdk_privacy">SDK privacy notice</string>
+    <string name="social_privacy">Forsion privacy policy</string>
+    <string name="social_accept">Agree and continue</string>
+    <string name="social_checking">Checking link…</string>
 </resources>

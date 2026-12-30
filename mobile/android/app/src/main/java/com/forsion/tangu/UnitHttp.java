@@ -55,10 +55,16 @@ interface UnitHttp {
         private static final int CONNECT_MS = 10_000;
         private static final int READ_MS = 15_000;
         private final int maxBody;
+        private final int timeoutMs;
 
         UrlConnection() { this(64 * 1024); }
 
-        UrlConnection(int maxBody) { this.maxBody = maxBody; }
+        UrlConnection(int maxBody) { this(maxBody, 0); }
+
+        UrlConnection(int maxBody, int timeoutMs) {
+            this.maxBody = maxBody;
+            this.timeoutMs = timeoutMs;
+        }
 
         @Override
         public Resp send(String method, String url, Map<String, String> headers, String body) throws IOException {
@@ -73,8 +79,8 @@ interface UnitHttp {
         private Resp sendNoCookies(String method, String url, Map<String, String> headers, String body) throws IOException {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             try {
-                c.setConnectTimeout(CONNECT_MS);
-                c.setReadTimeout(READ_MS);
+                c.setConnectTimeout(timeoutMs > 0 ? timeoutMs : CONNECT_MS);
+                c.setReadTimeout(timeoutMs > 0 ? timeoutMs : READ_MS);
                 c.setInstanceFollowRedirects(false);
                 c.setUseCaches(false);
                 c.setRequestMethod(method);

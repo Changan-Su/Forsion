@@ -13,4 +13,14 @@
     <string name="unit_view_retry">重试</string>
     <string name="unit_view_missing">这台设备已不在你的账号设备列表中。</string>
     <string name="model_retired">已下架的模型</string>
+    <string name="social_wechat">分享给微信好友？</string>
+    <string name="social_timeline">分享到朋友圈？</string>
+    <string name="social_qq">分享给 QQ 好友？</string>
+    <string name="social_qzone">分享到 QQ 空间？</string>
+    <string name="social_wechat_consent">为打开分享界面，深圳市腾讯计算机系统有限公司的微信 Open SDK 会检查微信是否安装，并接收标题、摘要、缩略图和公开链接（含子页路径）。是否发送由你在微信里确认。</string>
+    <string name="social_qq_consent">为打开分享界面，深圳市腾讯计算机系统有限公司的 QQ 互联 SDK 会检查 QQ 和 TIM 是否安装，获取设备型号用于问题诊断，并接收标题、摘要、缩略图和公开链接（含子页路径）。是否发送由你在 QQ 里确认。</string>
+    <string name="social_sdk_privacy">SDK 隐私说明</string>
+    <string name="social_privacy">Forsion 隐私政策</string>
+    <string name="social_accept">同意并继续</string>
+    <string name="social_checking">正在检查链接…</string>
 </resources>
