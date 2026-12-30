@@ -1,0 +1,30 @@
+.mk-workflow-section { border: var(--border-width) solid var(--border); background: var(--bg-card); }
+.mk-workflow-section > summary { cursor: pointer; list-style: none; }
+.mk-workflow-section > summary::-webkit-details-marker { display: none; }
+.mk-workflow-summary-icons { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); }
+.mk-workflow-summary-icons svg:last-child { transition: transform var(--duration-fast, 120ms) ease; }
+.mk-workflow-section:not([open]) .mk-workflow-summary-icons svg:last-child { transform: rotate(-90deg); }
+.mk-workflow-groups { display: grid; gap: 18px; }
+.mk-workflow-group { display: grid; gap: 8px; }
+.mk-workflow-group h3 { margin: 0; color: var(--text); font-size: var(--ui-font-body); font-weight: 600; }
+.mk-workflow-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mk-workflow-card { display: grid; gap: 10px; padding: 12px; border: var(--border-width) solid var(--border); border-radius: var(--radius-md); background: var(--bg-card); transition: border-color var(--duration-fast, 120ms) ease, background var(--duration-fast, 120ms) ease; }
+.mk-workflow-card:hover { border-color: var(--signal-line); background: var(--overlay-light); }
+.mk-workflow-card:focus-within { outline: 2px solid var(--signal-line); outline-offset: 2px; }
+.mk-workflow-card-head { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.mk-workflow-card-icon { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--accent-ink); }
+.mk-workflow-card-title { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.mk-workflow-card-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-workflow-card-title span { color: var(--text-faint); font-size: var(--ui-font-caption); }
+.mk-workflow-card-copy { display: grid; gap: 7px; }
+.mk-workflow-card-copy > div, .mk-detail-playbook-grid > div { min-width: 0; }
+.mk-workflow-card-copy b, .mk-detail-playbook-grid b { display: block; color: var(--text-muted); font-size: var(--ui-font-caption); font-weight: 600; }
+.mk-workflow-card-copy p, .mk-detail-playbook-grid p { margin: 2px 0 0; color: var(--text); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta, 1.5); }
+.mk-workflow-card-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.mk-workflow-card-foot .btn { display: inline-flex; align-items: center; gap: 4px; }
+.mk-detail-playbook { display: grid; gap: 8px; margin: 14px 0; padding: 12px; border: var(--border-width) solid var(--border); border-radius: var(--radius-md); background: var(--overlay-light); }
+.mk-detail-playbook .mk-detail-section-title { margin: 0; }
+.mk-detail-playbook-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) {
+  .mk-workflow-grid, .mk-detail-playbook-grid { grid-template-columns: 1fr; }
+}

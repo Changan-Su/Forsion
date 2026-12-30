@@ -55,8 +55,17 @@ import { ackOf, compactCount, confirmNeededOf, confirmOf, installPlan, isBuiltin
 import { splitFrontmatter } from '../services/fileKinds' // 收录技能的正文就是 SKILL.md:frontmatter 不当正文画
 import { AdaptationTab, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PublisherChip, requirementText, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
 import { sanitizeNetworkPatterns } from '../../../shared/pluginNetwork'
+import { findOfficialPluginPlaybook, groupOfficialPluginPlaybooks, OFFICIAL_PLUGIN_PLAYBOOK, OFFICIAL_WORKFLOW_LABELS, playbookCopy, type OfficialPluginPlaybookEntry } from './officialPluginPlaybook'
+import './marketPlaybook.css'
 
 registerMessages({
+  'market.workflow.title': { zh: '官方工作流优化', en: 'Official workflow upgrades' },
+  'market.workflow.subtitle': { zh: '把官方插件组合成可直接开始的 Forsion 工作流。', en: 'Start with official plugins grouped around real Forsion workflows.' },
+  'market.workflow.pain': { zh: '市场痛点', en: 'Market pain point' },
+  'market.workflow.upgrade': { zh: 'Forsion 主动作', en: 'Forsion action' },
+  'market.workflow.performance': { zh: '性能提示', en: 'Performance note' },
+  'market.workflow.open': { zh: '查看插件', en: 'View plugin' },
+  'market.workflow.more': { zh: '已匹配 {n} 个官方插件', en: '{n} official plugins matched' },
   // 插件声明的 ctx.net 域名(manifest network,2026-11-16+):装好的按本机 manifest 列,目录里带了的也列
   'market.network': { zh: '会访问', en: 'Accesses' },
   'market.capabilities': { zh: '可以', en: 'Can' },
@@ -956,6 +965,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const featured = useMemo(() => sortCards(catalog.filter(matchesQuery), 'popular')[0], [catalog, matchesQuery, sortCards])
   const recent = useMemo(() => sortCards(catalog.filter(matchesQuery), 'latest').slice(0, 4), [catalog, matchesQuery, sortCards])
   const popular = useMemo(() => sortCards(catalog.filter(matchesQuery), 'popular').filter((c) => c.id !== featured?.id).slice(0, 6), [catalog, featured?.id, matchesQuery, sortCards])
+  /** Official guidance is optional. A missing market entry leaves the existing discovery sections unchanged. */
+  const officialWorkflowGroups = useMemo(() => {
+    return groupOfficialPluginPlaybooks(catalog.filter(matchesQuery))
+  }, [catalog, matchesQuery])
   const visibleWebApps = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
     return (webApps?.items || []).filter((item) => !needle || [item.name, item.summary, item.handle].some((value) => value.toLocaleLowerCase().includes(needle)))
@@ -1000,6 +1013,25 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           {installBtn(c)}
           {uninstallBtn(c)}
         </div>
+      </div>
+    </article>
+  )
+
+  const officialWorkflowCard = ({ entry, card: c }: { entry: OfficialPluginPlaybookEntry; card: MarketCard }) => (
+    <article key={c.id} className="mk-workflow-card" data-market-workflow={entry.workflow} data-market-workflow-plugin={c.id}>
+      <div className="mk-workflow-card-head">
+        <div className="mk-workflow-card-icon" aria-hidden="true"><ItemIcon url={c.iconUrl} type={c.type} size={22} /></div>
+        <div className="mk-workflow-card-title"><strong>{c.name}</strong><span>{kindLabel[c.type]} · {playbookCopy(entry.name, locale)}</span></div>
+        {isInstalled(c) && <span className="mk-installed-badge"><Check size={11} />{t('market.installed')}</span>}
+      </div>
+      <div className="mk-workflow-card-copy">
+        <div><b>{t('market.workflow.pain')}</b><p>{playbookCopy(entry.painPoints[0], locale)}</p></div>
+        <div><b>{t('market.workflow.upgrade')}</b><p>{playbookCopy(entry.upgrade, locale)}</p></div>
+        {entry.performance && <div><b>{t('market.workflow.performance')}</b><p>{playbookCopy(entry.performance, locale)}</p></div>}
+      </div>
+      <div className="mk-workflow-card-foot">
+        <button type="button" className="btn sm ghost" onClick={(e) => { e.stopPropagation(); openDetail(c) }}>{t('market.workflow.open')}<ArrowRight size={13} /></button>
+        {installBtn(c)}
       </div>
     </article>
   )
@@ -1085,6 +1117,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const detailSource = detail ? sourceOf(detail) : undefined
   const noticePlugin = notice?.deps ? plugins.find((p) => p.id === notice.deps) : undefined
   const detailPlugin = detail ? installedPlugin(detail) : undefined
+  const detailPlaybook = detail ? findOfficialPluginPlaybook(detail) : undefined
   const storeGroups: Array<{ label: string; views: typeof storeViews }> = []
   for (const o of storeViews) {
     const label = resolveText(o.item.group) || t('market.group.more')
@@ -1166,7 +1199,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
               <div className="mk-detail-hero"><div className="mk-detail-icon"><ItemIcon url={detail.iconUrl} type={detail.type} size={36} /></div><div className="mk-detail-intro"><span className="mk-detail-kind">{kindLabel[detail.type]}{!!requirementText(detail.collected, t) && <span className="mk-tier"> · {requirementText(detail.collected, t)}</span>}</span><h2>{detail.name}</h2><p>{detail.summary || t('market.summaryFallback')}</p><div className="mk-detail-byline">{!!detail.author && <>{t('market.author')} {detail.author} </>}<PublisherChip label={publisher(detail)} id={detail.id} />{!isSourceCardId(detail.id) ? <><span aria-hidden="true"> · </span>{t('market.downloads', { n: detail.downloads })}</> : isBuiltinCard(detail) && detail.collected ? <><span aria-hidden="true"> · </span>{t('market.count.installsLong', { n: compactCount(detail.downloads, locale) })}</> : null}</div></div></div>
               <div className="mk-detail-layout">
                 <main className="mk-detail-main"><nav className="mk-detail-tabs" aria-label={t('market.viewDetails')}>{(isSourceCardId(detail.id) ? ['overview', ...(detail.collected?.adapted || detail.adapt ? ['adapt'] : []), 'versions'] : ['overview', 'comments', 'versions']).map(tab => <button key={tab} className={`btn sm ghost ${detailTab === tab ? 'active' : ''}`} aria-pressed={detailTab === tab} data-market-detail-tab={tab} onClick={() => setDetailTab(tab)}>{tab === 'adapt' ? t('market.adapt.tab') : t(`market.${tab}`)}</button>)}</nav>
-                  {detailTab === 'adapt' && detail.collected ? <AdaptationTab c={detail.collected} adapt={detail.adapt} prereqNames={Object.fromEntries((detail.prereqs ?? []).map((p) => [p.itemId, p.name]))} /> : detailTab === 'comments' ? <MarketDiscussion key={detail.id} item={detail} /> : detailTab === 'versions' ? <MarketVersions key={detail.id} item={detail} appVersion={appVersion} installing={!!installing[detail.id]} onInstall={version => void onInstall(detail, version)} installedVersion={installedEntry(detail)?.version} pinnedVersion={updateItem(detail)?.pinnedVersion} kept={keptOf(detail)} onRollback={version => void onRollback(detail, version)} /> : <><div className="mk-detail-section-title">{t('market.overview')}</div>{!!shownTags(detail).length && <div className="mk-tags">{shownTags(detail).map(tag => <span key={tag}>{tag}</span>)}</div>}{detail.description && <p className="mk-description">{detail.description}</p>}<div className="mk-readme md-body">{detail.readme ? <Markdown content={splitFrontmatter(detail.readme).body} /> : <span className="mk-muted">{t('market.readmeEmpty')}</span>}</div></>}
+                  {detailTab === 'adapt' && detail.collected ? <AdaptationTab c={detail.collected} adapt={detail.adapt} prereqNames={Object.fromEntries((detail.prereqs ?? []).map((p) => [p.itemId, p.name]))} /> : detailTab === 'comments' ? <MarketDiscussion key={detail.id} item={detail} /> : detailTab === 'versions' ? <MarketVersions key={detail.id} item={detail} appVersion={appVersion} installing={!!installing[detail.id]} onInstall={version => void onInstall(detail, version)} installedVersion={installedEntry(detail)?.version} pinnedVersion={updateItem(detail)?.pinnedVersion} kept={keptOf(detail)} onRollback={version => void onRollback(detail, version)} /> : <><div className="mk-detail-section-title">{t('market.overview')}</div>{!!shownTags(detail).length && <div className="mk-tags">{shownTags(detail).map(tag => <span key={tag}>{tag}</span>)}</div>}{detail.description && <p className="mk-description">{detail.description}</p>}{detailPlaybook && <section className="mk-detail-playbook" data-market-playbook={detailPlaybook.id}><div className="mk-detail-section-title">{playbookCopy(OFFICIAL_WORKFLOW_LABELS[detailPlaybook.workflow], locale)} · {t('market.workflow.title')}</div><div className="mk-detail-playbook-grid"><div><b>{t('market.workflow.pain')}</b><p>{playbookCopy(detailPlaybook.painPoints[0], locale)}</p></div><div><b>{t('market.workflow.upgrade')}</b><p>{playbookCopy(detailPlaybook.upgrade, locale)}</p></div>{detailPlaybook.performance && <div><b>{t('market.workflow.performance')}</b><p>{playbookCopy(detailPlaybook.performance, locale)}</p></div>}</div></section>}<div className="mk-readme md-body">{detail.readme ? <Markdown content={splitFrontmatter(detail.readme).body} /> : <span className="mk-muted">{t('market.readmeEmpty')}</span>}</div></>}
                 </main>
                 <aside className="mk-detail-sidebar">
                   <div className="mk-detail-actions">{confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
@@ -1207,6 +1240,15 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                 <div className="mk-discover">
                   {scopeLimited && <p className="mk-web-hint" data-market-scope-hint>{t('market.scopeHint')}</p>}
                   {featured && <section className="mk-featured" onClick={() => openDetail(featured)}><div className="mk-featured-copy"><span className="mk-featured-label"><Sparkles size={13} />{t('market.featured')}</span><h2>{featured.name}</h2><p>{featured.summary || t('market.summaryFallback')}</p><div className="mk-featured-meta">{navLabel[featured.type]}<span aria-hidden="true"> · </span>{featured.author}<span aria-hidden="true"> · </span>{t('market.downloadsShort', { n: featured.downloads })}</div><div className="mk-featured-actions"><button className="btn sm" onClick={(e) => { e.stopPropagation(); openDetail(featured) }}>{t('market.viewDetails')}<ArrowRight size={13} /></button>{installBtn(featured)}</div></div><div className="mk-featured-art" aria-hidden="true"><ItemIcon url={featured.iconUrl} type={featured.type} size={58} /><span>{navLabel[featured.type]}</span></div></section>}
+                  {officialWorkflowGroups.length > 0 && <details className="mk-section mk-workflow-section" data-market-official-workflows data-market-official-workflow-registry-size={OFFICIAL_PLUGIN_PLAYBOOK.length} data-market-official-workflow-registry-ids={OFFICIAL_PLUGIN_PLAYBOOK.map((entry) => entry.id).join(',')} data-market-official-workflow-available-count={officialWorkflowGroups.reduce((n, group) => n + group.items.length, 0)} open>
+                    <summary className="mk-section-head"><div><h2>{t('market.workflow.title')}</h2><p>{t('market.workflow.subtitle')} · {t('market.workflow.more', { n: officialWorkflowGroups.reduce((n, group) => n + group.items.length, 0) })}</p></div><span className="mk-workflow-summary-icons"><Sparkles size={18} aria-hidden="true" /><ChevronDown size={16} aria-hidden="true" /></span></summary>
+                    <div className="mk-workflow-groups">
+                      {officialWorkflowGroups.map((group) => <section key={group.workflow} className="mk-workflow-group" data-market-workflow-group={group.workflow}>
+                        <h3>{playbookCopy(OFFICIAL_WORKFLOW_LABELS[group.workflow], locale)}</h3>
+                        <div className="mk-workflow-grid">{group.items.map(officialWorkflowCard)}</div>
+                      </section>)}
+                    </div>
+                  </details>}
                   {recent.length > 0 && <section className="mk-section"><div className="mk-section-head"><div><h2>{t('market.recent')}</h2><p>{t('market.recentHint')}</p></div><Clock size={18} /></div><div className="mk-recent-grid">{recent.map((item) => card(item, true))}</div></section>}
                   {popular.length > 0 && <section className="mk-section"><div className="mk-section-head"><div><h2>{t('market.popular')}</h2><p>{t('market.popularHint')}</p></div><Package size={18} /></div><div className="mk-grid">{popular.map((item) => card(item))}</div></section>}
                 </div>

@@ -34,15 +34,25 @@ const SHOTS = {
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
-  const cache = path.join(os.homedir(), 'Library/Caches/ms-playwright')
-  const dirs = fs.readdirSync(cache).filter((d) => d.startsWith('chromium-')).sort().reverse()
-  for (const dir of dirs) {
-    for (const app of ['Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'Chromium.app/Contents/MacOS/Chromium']) {
-      const candidate = path.join(cache, dir, 'chrome-mac-arm64', app)
+  const caches = [
+    path.join(os.homedir(), 'Library/Caches/ms-playwright'),
+    path.join(os.homedir(), 'AppData/Local/ms-playwright'),
+    path.join(os.homedir(), '.cache/ms-playwright'),
+  ]
+  const layouts = process.platform === 'win32'
+    ? ['chrome-win/chrome.exe', 'chrome-win64/chrome.exe']
+    : process.platform === 'darwin'
+      ? ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium']
+      : ['chrome-linux/chrome']
+  for (const cache of caches) {
+    if (!fs.existsSync(cache)) continue
+    const dirs = fs.readdirSync(cache).filter((d) => d.startsWith('chromium-')).sort().reverse()
+    for (const dir of dirs) for (const layout of layouts) {
+      const candidate = path.join(cache, dir, layout)
       if (fs.existsSync(candidate)) return candidate
     }
   }
-  throw new Error('找不到 Chromium,请设置 CHROMIUM_EXE')
+  throw new Error('找不到 Chromium,请设置 CHROMIUM_EXE 或运行 npx playwright install chromium')
 }
 
 const results = []
@@ -63,7 +73,11 @@ async function waitForServer() {
 }
 
 async function main() {
-  const vite = spawn('npx', ['vite', 'frontend', '--host', '127.0.0.1', '--port', '5197', '--strictPort'], { cwd: ROOT, stdio: 'ignore' })
+  const vite = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['vite', 'frontend', '--host', '127.0.0.1', '--port', '5197', '--strictPort'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    shell: process.platform === 'win32',
+  })
   let browser
   try {
     await waitForServer()
@@ -94,6 +108,16 @@ async function main() {
         navLabels: [...document.querySelectorAll('.settings-nav-list button')].map((button) => button.textContent?.trim()),
         brand: document.querySelector('.mk-nav-brand strong')?.textContent?.trim(),
         updateCount: document.querySelector('.mk-nav-count')?.textContent,
+        officialWorkflow: document.querySelectorAll('[data-market-official-workflows] [data-market-workflow-plugin="notebook"]').length,
+        officialWorkflowRegistry: document.querySelector('[data-market-official-workflows]')?.getAttribute('data-market-official-workflow-registry-size'),
+        officialWorkflowAvailable: document.querySelector('[data-market-official-workflows]')?.getAttribute('data-market-official-workflow-available-count'),
+        officialWorkflowCards: [...document.querySelectorAll('[data-market-official-workflows] .mk-workflow-card')].map((card) => ({
+          prompts: card.querySelectorAll('.mk-workflow-card-copy > div').length,
+          hasRole: card.hasAttribute('role'),
+          hasInstall: !!card.querySelector('.mk-workflow-card-foot [data-market-install]'),
+          hasOpen: !!card.querySelector('.mk-workflow-card-foot button'),
+          namedFocusableButtons: [...card.querySelectorAll('button')].every((button) => !!(button.getAttribute('aria-label') || button.textContent || '').trim() && button.getAttribute('aria-hidden') !== 'true' && button.tabIndex >= 0),
+        })),
         border: card.borderTopColor,
         titleContrast: contrast(card.backgroundColor, title.color),
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -101,6 +125,10 @@ async function main() {
     })
     check('发现首页有主精选区', initial.hero.width > 700 && initial.hero.height >= 240, `${Math.round(initial.hero.width)}x${Math.round(initial.hero.height)}`)
     check('最近上架与热门内容都有真实卡片', initial.recent === 4 && initial.popular >= 4, `recent=${initial.recent} popular=${initial.popular}`)
+    check('官方工作流区展示 Notebook 升级卡', initial.officialWorkflow === 1, String(initial.officialWorkflow))
+    check('官方工作流注册表保留15项且当前市场卡片有痛点/主动作/性能提示', initial.officialWorkflowRegistry === '15' && initial.officialWorkflowCards.length > 0 && initial.officialWorkflowCards.every((card) => card.prompts === 3), `registry=${initial.officialWorkflowRegistry} available=${initial.officialWorkflowCards.length}`)
+    check('官方工作流卡片保留独立查看与安装按钮', initial.officialWorkflowCards.length === Number(initial.officialWorkflowAvailable) && initial.officialWorkflowCards.every((card) => !card.hasRole && card.hasInstall && card.hasOpen), `available=${initial.officialWorkflowAvailable}`)
+    check('官方工作流按钮有可访问名称且可键盘聚焦', initial.officialWorkflowCards.every((card) => card.namedFocusableButtons), String(initial.officialWorkflowCards.length))
     check('侧栏按发现/分类/来源/管理分成四组', initial.navGroups === 4, String(initial.navGroups))
     check('左上角的名字是「商店」', initial.brand === '商店', String(initial.brand))
     check('插件分类已合并且侧栏不再显示 Forsion 插件', initial.navLabels.filter((label) => label === '插件').length === 1 && !initial.navLabels.includes('Forsion 插件'), initial.navLabels.join(' / '))
@@ -136,7 +164,7 @@ async function main() {
     check('插件分类同时展示引擎插件与 Forsion 插件', pluginNames.includes('Calendar Tools') && pluginNames.includes('LaTeX Suite') && pluginNames.includes('Mindmap'), pluginNames.join(' / '))
     // 夹具里 Research Companion = agent、Longform Writing = space;技能 / 主题不许混进来。
     check('插件分类下列出 agent / space 类型的条目', pluginNames.includes('Research Companion') && pluginNames.includes('Longform Writing'), pluginNames.join(' / '))
-    check('插件分类不混入技能与主题', pluginNames.length === 5 && !pluginNames.includes('Source Check') && !pluginNames.includes('Slate Paper'), `${pluginNames.length} 项`)
+    check('插件分类不混入技能与主题', pluginNames.length === 6 && pluginNames.includes('Jupyter Notebook') && !pluginNames.includes('Source Check') && !pluginNames.includes('Slate Paper'), `${pluginNames.length} 项`)
     // 6.15 / 6.16(走查续六):卡片上不画「未声明」;分类页只有一个分区，不再画分区标题、计数并进副标题
     const cat = await page.evaluate(() => ({
       unknown: document.querySelectorAll('.mk-card [data-market-compat="unknown"]').length,
@@ -145,7 +173,7 @@ async function main() {
       subtitle: document.querySelector('.mk-title-subtitle')?.textContent?.trim() || '',
     }))
     check('卡片上不画「未声明版本要求」,兼容标签只在类型那一行', cat.unknown === 0 && cat.outside === 0, JSON.stringify(cat))
-    check('分类页不重复画分区标题，计数在副标题里', cat.heads === 0 && /共 5 项内容/.test(cat.subtitle), JSON.stringify(cat))
+    check('分类页不重复画分区标题，计数在副标题里', cat.heads === 0 && /共 6 项内容/.test(cat.subtitle), JSON.stringify(cat))
     const chip = page.locator('[data-market-compat-filter]')
     const toolbar = { pill: await page.locator('.mk-filter-pill select').count(), checkbox: await page.locator('.mk-upgrade-filters input[type=checkbox]').count(), pressed: await chip.getAttribute('aria-pressed') }
     await chip.click()
@@ -431,8 +459,11 @@ async function main() {
     // 覆盖层里,全局通知在那儿不渲染 → 进度与失败都必须由市场自己画。剧本见 marketHarnessBridge 的 calendar-tools / mindmap。
     await page.locator('.settings-nav-list button', { hasText: '商店首页' }).click()
     await page.locator('.mk-featured').waitFor({ state: 'visible' })
-    const footBtn = (name) => page.locator('.mk-card', { hasText: name }).first().locator('.mk-card-foot button').first()
+    const footBtn = (name) => page.locator('.mk-card, .mk-workflow-card').filter({ has: page.locator('.mk-card-title, .mk-workflow-card-title', { hasText: name }) }).first().locator('.mk-card-foot button, .mk-workflow-card-foot button').first()
     const labelSeen = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.mk-card-foot button')].some((b) => b.textContent?.includes(t)), text, { timeout: 4000 }).then(() => true, () => false)
+    // The official Notebook fixture legitimately moves Calendar Tools below the six-card popular slice.
+    // Search keeps this install-failure scenario stable without changing the discovery layout contract.
+    await page.locator('.mk-search input').fill('Calendar Tools')
     await footBtn('Calendar Tools').click()
     check('安装中按钮显示正在试第几个下载地址', await labelSeen('连接中 2/4'))
     await page.locator('.mk-notice.is-error').waitFor({ timeout: 4000 })
@@ -449,22 +480,28 @@ async function main() {
     await page.screenshot({ path: SHOTS.installFail })
     await page.locator('.mk-notice-close').click()
     check('提示条可手动关闭', await page.locator('.mk-notice').count() === 0)
+    await page.locator('.mk-search input').fill('')
+    await page.locator('[data-market-install="mindmap"]').first().waitFor({ state: 'visible' })
+    await page.locator('[data-market-install="calendar-tools"]').first().waitFor({ state: 'visible' })
 
     // 并发:先点 Mindmap(约 1.35s 成功)再点 Calendar Tools 重试(约 0.9s 失败)——先结束的那个不能清掉另一个的「安装中」,
     // 后到的「已安装」也不能把失败原因顶掉。
     // 同一拍里点两下:Playwright 的第二次 click 要等元素「稳定」,第一个按钮的文案一变整排就重排,那一等可能拖过 Mindmap 装完 → 断言测的就不是并发了。
     await page.evaluate(() => {
-      const btn = (name) => [...document.querySelectorAll('.mk-card')].find((c) => c.querySelector('.mk-card-title')?.textContent === name)?.querySelector('.mk-card-foot button')
-      btn('Mindmap').click()
-      btn('Calendar Tools').click()
+      const mindmap = document.querySelector('[data-market-install="mindmap"]')
+      const calendar = document.querySelector('[data-market-install="calendar-tools"]')
+      if (!(mindmap instanceof HTMLButtonElement) || !(calendar instanceof HTMLButtonElement)) throw new Error('并发安装卡片未渲染')
+      mindmap.click()
+      calendar.click()
     })
     await page.locator('.mk-notice.is-error').waitFor({ timeout: 4000 })
-    check('一项失败时另一项仍显示安装中', ['resolve', 'download', 'install'].includes(await footBtn('Mindmap').getAttribute('data-install-state')), String(await footBtn('Mindmap').getAttribute('data-install-state')))
+    const mindmapBtn = page.locator('[data-market-install="mindmap"]').first()
+    check('一项失败时另一项仍显示安装中', ['resolve', 'download', 'install'].includes(await mindmapBtn.getAttribute('data-install-state')), String(await mindmapBtn.getAttribute('data-install-state')))
     await page.waitForFunction(() => [...document.querySelectorAll('.mk-card')].some((c) => c.textContent?.includes('Mindmap') && c.textContent?.includes('重新安装')), null, { timeout: 5000 }).catch(() => {})
     check('后完成的成功提示没有顶掉失败提示', await page.locator('.mk-notice.is-error').count() === 1)
     await page.locator('.mk-notice-close').click()
 
-    await footBtn('Mindmap').click()
+    await mindmapBtn.click()
     check('下载中显示已收字节(无总长时)', await labelSeen('已下载 340 KB'))
     await page.locator('.mk-notice:not(.is-error)').waitFor({ timeout: 4000 })
     check('安装成功在商店内出提示条', (await page.locator('.mk-notice').textContent()).includes('Mindmap'))
@@ -510,9 +547,9 @@ async function main() {
       names: [...document.querySelectorAll('.mk-grid .mk-card-title')].map((el) => el.textContent?.trim()),
       kinds: [...new Set([...document.querySelectorAll('.mk-grid .mk-card-eyeline span:first-child')].map((el) => el.textContent?.trim()))].sort(),
       subtitle: document.querySelector('.mk-title-subtitle')?.textContent?.trim() || '',
-      chrome: [document.querySelector('.settings-nav')?.textContent, document.querySelector('.settings-main-head')?.textContent, ...[...document.querySelectorAll('.mk-card-eyeline, .mk-card-foot button')].map((el) => el.textContent)].join(' '),
+      chrome: [document.querySelector('.settings-nav')?.textContent, document.querySelector('.settings-main-head')?.textContent, ...[...document.querySelectorAll('.mk-card-eyeline, .mk-card-foot button, .mk-workflow-card-title, .mk-workflow-card-copy, .mk-workflow-card-foot button')].map((el) => el.textContent)].join(' '),
     }))
-    check('英文「Plugins」分类下也列出 agent / space 条目', enPlugins.names.includes('Research Companion') && enPlugins.names.includes('Longform Writing') && enPlugins.names.length === 5, enPlugins.names.join(' / '))
+    check('英文「Plugins」分类下也列出 agent / space 条目', enPlugins.names.includes('Research Companion') && enPlugins.names.includes('Longform Writing') && enPlugins.names.includes('Jupyter Notebook') && enPlugins.names.length === 6, enPlugins.names.join(' / '))
     check('英文卡片类型字样与说明成对', enPlugins.kinds.join() === 'Agent,Plugin,Space' && /Spaces and Agents/.test(enPlugins.subtitle), `${enPlugins.kinds.join()} | ${enPlugins.subtitle}`)
     check('英文界面的导航、标题区与卡片按钮不含汉字', !/[\u4e00-\u9fff]/.test(enPlugins.chrome), (enPlugins.chrome.match(/[\u4e00-\u9fff]+/g) || []).slice(0, 5).join(' / '))
     const enBadge = await en.locator('[data-market-entitlement="calendar-tools"]').textContent()
