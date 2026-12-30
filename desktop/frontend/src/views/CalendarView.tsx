@@ -29,7 +29,7 @@ import {
 import { Check, ChevronLeft, ChevronRight, MoreHorizontal, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Button } from '@astryxdesign/core/Button'
 import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
-import { zoomOf, UI_MODE, UI_ZOOM_EVENT, useClampedMenu, useSpaceStore, useViewModes, ViewModeSwitch } from '@lcl/engine'
+import { zoomOf, UI_MODE, UI_ZOOM_EVENT, useClampedMenu, useViewModes, ViewModeSwitch } from '@lcl/engine'
 import { AstryxScope } from '../theme/astryxBridge'
 import { parseCalDate } from '@amadeus-shared/db/calDate'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -247,7 +247,6 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   const firstDow = useWeekStart()
   const weekPref = useWeekStartPref((s) => s.pref)
   const members = useCalendarMembers()
-  const activeSpaceId = useSpaceStore((s) => s.activeSpaceId)
   useStableCalendarColors() // 来源的颜色第一次出现时定下存住,不跟下面这一列的顺序走
   const agentDbs = useAgentCalDbs()
   const otherDbs = useOtherVaultCalDbs() // 非活动侧(Local↔Cloud 另一侧)只读日历,汇总两侧(任务1)
@@ -304,11 +303,6 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     ],
     [members, agentDbs, otherDbs, icsDbs, mdDbs],
   )
-  const events = useMemo(() => buildEvents(entries, vault, byVault), [entries, vault, byVault])
-  const eventsRef = useRef(events)
-  eventsRef.current = events
-  // 无名事件以「未命名」占位上网格(清空名字时事件块不许消失);编辑卡走 events 原值,输入框保持真实空值。
-  const visible = useMemo(() => events.map((e) => (e.title ? e : { ...e, title: t('calview.untitled') })), [events, t])
   // Give the Calendar shell one paint before committing event blocks. Space
   // switches and cold reloads can otherwise mount the full visible event tree
   // in the same frame as Dockview's layout transition. The deferred value
@@ -316,13 +310,19 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   // commit after the shell is visible.
   const [gridReady, setGridReady] = useState(false)
   useLayoutEffect(() => {
-    // Dockview keeps hidden Space views mounted. Re-arm the staged commit on
-    // every Space activation so a warm return does not restore the full event
-    // tree in the same renderer frame as the layout transition.
-    setGridReady(false)
+    // Dockview normally keeps inactive Space views mounted. A newly mounted
+    // view still gets one shell-only frame before its event tree is committed.
     const id = requestAnimationFrame(() => setGridReady(true))
     return () => cancelAnimationFrame(id)
-  }, [activeSpaceId])
+  }, [])
+  // Keep the shell-only phase cheap as well as visually empty. Building every
+  // event object still touches all loaded rows, so defer that work until the
+  // frame after the Calendar shell has committed.
+  const events = useMemo(() => gridReady ? buildEvents(entries, vault, byVault) : [], [gridReady, entries, vault, byVault])
+  const eventsRef = useRef(events)
+  eventsRef.current = events
+  // 无名事件以「未命名」占位上网格(清空名字时事件块不许消失);编辑卡走 events 原值,输入框保持真实空值。
+  const visible = useMemo(() => events.map((e) => (e.title ? e : { ...e, title: t('calview.untitled') })), [events, t])
   // Keep the shell-only phase synchronous. Passing the empty list through
   // useDeferredValue would let React reuse the previous event tree for one
   // render, which is exactly the stale Space content this staging is meant to
@@ -384,6 +384,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   }, [cardKey])
   // 事件流一变:等着的新行到了就高亮;高亮的那条换成最新对象,被删了就清掉。
   useEffect(() => {
+    if (!gridReady) return
     const nav = useCalendarNav.getState()
     if (card && !events.some((e) => e.key === card.key)) { setCard(null); setMenu(null) }
     const p = pendingKey.current
@@ -393,7 +394,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     const ev = events.find((e) => e.key === sel.key)
     if (!ev) nav.setSelection(null)
     else if (ev !== sel.target) nav.setSelection({ key: sel.key, target: ev })
-  }, [events]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [events, gridReady]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     setCard(null); setMenu(null); setPreview(null); clearCalendarClipboard()
     interactionEpoch.current++; pendingKey.current = null; pasteAt.current = undefined; selRef.current = null
