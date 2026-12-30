@@ -477,6 +477,42 @@ describe('unitWeb', () => {
     } finally { b.close() }
   })
 
+  it('injects only anonymous public share previews and ignores invitation, malformed and revoked links', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'unitweb-'))
+    await writeFile(join(dist, 'index.html'), '<head><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><title>App</title></head><body>viewer</body>')
+    const token = 'A'.repeat(24)
+    const seen: string[] = []
+    const b = await boot(dist, undefined, undefined, {
+      projection: { mode: 'public', basePath: '/web/', product: PRODUCT },
+      publicShareCard: async (id, language) => {
+        seen.push(id + ':' + language)
+        if (seen.length > 1) throw new Error('Unavailable')
+        return { title: 'x</title><script>alert(1)</script>', description: '"$&', imageUrl: 'https://test.example/shared/forsion-share.png', url: 'https://test.example/share/' + id }
+      },
+    })
+    try {
+      const page = b.base + '/web/share/' + token
+      const r = await fetch(page + '?token=login', { headers: { 'Accept-Language': 'en-US' } })
+      const html = await r.text()
+      expect(r.headers.get('cache-control')).toBe('no-store')
+      expect(r.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+      expect(html).toContain('property="og:title" content="x&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;"')
+      expect(html).toContain('property="og:description" content="&quot;$&amp;"')
+      expect(html).toContain('property="og:url" content="https://test.example/share/' + token + '"')
+      expect(html).toContain('https://res.wx.qq.com/open/js/jweixin-1.6.0.js')
+      expect(html).not.toContain('token=login')
+      expect(html).not.toContain('<script>alert(1)')
+      for (const path of ['invite/' + token, 'share/short', 'share/' + token + '/other', '']) {
+        expect(await (await fetch(b.base + '/web/' + path)).text()).not.toMatch(/og:title|jweixin/)
+      }
+      expect(seen).toEqual([token + ':en'])
+      const revoked = await (await fetch(page)).text()
+      expect(revoked).toContain('viewer')
+      expect(revoked).not.toContain('og:title')
+      expect(seen).toEqual([token + ':en', token + ':zh'])
+    } finally { b.close() }
+  })
+
   it('静态壳:index 注入 unit 标记 + CSP 放行插件 eval;SPA 回退;路径穿越拒绝', async () => {
     const dist = await mkdtemp(join(tmpdir(), 'unitweb-'))
     // 真 web 构建的 CSP 形状(script-src 无 unsafe-eval)——插件宿主 new Function 会被它毙掉。

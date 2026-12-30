@@ -83,6 +83,23 @@ async function click(label: string) {
 const urls = () => [...host.querySelectorAll('input[readonly]')].map((n) => (n as HTMLInputElement).value)
 
 describe('sharing UI keeps asynchronous results with their original note', () => {
+  it('offers link cards for published notes only, preserving the subpage link', async () => {
+    const available = vi.fn(async () => ['wechat'])
+    window.tangu = { socialShare: { available } } as unknown as Window['tangu']
+    try {
+      await render('A.fd/B.md')
+      await act(async () => {
+        reads[0].result.resolve(shared('A.fd/B.md'))
+        lists[0].resolve(published('A.md'))
+      })
+      expect(available).not.toHaveBeenCalled()
+      await click('share.tabPublish')
+      expect(available).toHaveBeenCalledExactlyOnceWith('/published/A.md#A.fd%2FB.md')
+      await render('Other.md')
+      expect(host.querySelector('button[aria-label="socialShare.title"]')).toBeNull()
+    } finally { delete window.tangu }
+  })
+
   it('revoke uses the token for the exact vault and server path of a legacy note', async () => {
     const revokePublishIn = vi.fn(async () => {})
     const revokePublish = vi.fn(async () => {})
