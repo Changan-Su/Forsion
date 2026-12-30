@@ -13,6 +13,7 @@ const { createHash } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { detachImage, imageDevice } = require('../build/detach-dmg.cjs')
 const diagnostics = require('./lib/packaged-startup-diagnostics.cjs')
+const { smokeImageWorker } = require('./image-worker-packaged.check.cjs')
 const desktop = path.resolve(__dirname, '..')
 function findResources(dir, depth = 0) {
   if (fs.existsSync(path.join(dir, 'app.asar'))) return [dir]
@@ -144,6 +145,9 @@ async function main() {
     for (const [name, value] of [['resources-expected', expectedFiles], ['resources-installed', installedFiles], ['resources-diff', differences]]) fs.writeFileSync(path.join(output, `${name}.json`), JSON.stringify(value, null, 2))
   }
   assert.deepEqual(installedFiles, expectedFiles, 'Final installer resources differ from the verified packaging output')
+  // Exercise the binary from the actual installed/extracted resources tree,
+  // rather than only checking the loose packaging output.
+  smokeImageWorker(resources)
   fs.writeFileSync(path.join(output, 'installer.json'), JSON.stringify({ ...identity, status: 'contents-verified', installedResources: resources, appAsarSha256: digest(path.join(resources, 'app.asar')), comparedResources: installedFiles.length }, null, 2))
   const extend = path.join(resources, 'bundled-plugins', 'extend')
   if (process.env.FORSION_BUNDLE_EXTEND === '0') {

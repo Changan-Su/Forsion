@@ -43,6 +43,10 @@ describe('desktop distributions', () => {
     expect(c.extraMetadata.forsionBundleExtend).toBe(true)
     expect(c.extraResources.some((r: { to: string }) => r.to === 'bundled-plugins/extend')).toBe(true)
     expect(c.extraResources).toContainEqual(expect.objectContaining({ from: 'node_modules/@forsion/media', to: 'bundled-plugins/media' }))
+    expect(c.extraResources).toContainEqual(expect.objectContaining({
+      from: '../tangu-agent/native/image-worker/target/release',
+      to: 'tangu-server/native/image-worker/target/release',
+    }))
     expect(c.files).toContain('!node_modules/@forsion/media/**')
     // Each subprocess produces its own NSIS include filename; only the PID is intentionally different.
     const include = expect.stringMatching(/[/\\]\.installer-forsion-\d+\.generated\.nsh$/)
@@ -60,6 +64,7 @@ describe('desktop distributions', () => {
     expect(resources).toContain('bundled-plugins/tangu-computer-use')
     expect(resources).toContain('bundled-plugins/media')
     expect(resources).toContain('tangu-server/dist')
+    expect(resources).toContain('tangu-server/native/image-worker/target/release')
     expect(c.files).toContain('!node_modules/@forsion/extend/**')
   })
 

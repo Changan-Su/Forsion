@@ -170,6 +170,19 @@ export function resolveOfficeKit(): string | null {
   return existsSync(entry) ? entry : null
 }
 
+/** Rust image worker: packaged under the engine root, development builds next to tangu-agent. */
+export function resolveBundledImageWorker(): string | null {
+  const name = process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker'
+  const roots = app.isPackaged
+    ? [join(process.resourcesPath, 'tangu-server')]
+    : [join(__dirname, '..', '..', '..', 'tangu-agent'), join(__dirname, '..', '..', 'tangu-agent')]
+  for (const root of roots) {
+    const binary = join(root, 'native', 'image-worker', 'target', 'release', name)
+    if (existsSync(binary)) return binary
+  }
+  return null
+}
+
 export interface BackendStatus {
   state: BackendState
   url: string | null
@@ -561,6 +574,13 @@ export class BackendManager {
       env.TANGU_BROWSER_EXTENSION_PORT = app.isPackaged ? '47654' : (process.env.TANGU_BROWSER_EXTENSION_PORT || '47655')
       // 扩展本体是 Forsion Clip(npm @forsion/clip):安装包里在 tangu-server/browser-extension(引擎自己找得到),dev 指到依赖里那份
       if (!app.isPackaged) env.TANGU_BROWSER_EXTENSION_DIR = clipSourceDir()
+      // Installed desktop builds ship a platform-matched Rust image worker. Keep
+      // explicit operator overrides intact, and leave the engine's TypeScript
+      // fallback in charge when the binary is absent or fails at runtime.
+      const imageWorker = resolveBundledImageWorker()
+      if (imageWorker && !env.TANGU_IMAGE_WORKER?.trim() && !env.FORSION_IMAGE_WORKER?.trim()) {
+        env.TANGU_IMAGE_WORKER = imageWorker
+      }
       engineRoleEnv(env, isFolderUnit() ? dirname(forsionHomeDir()) : null, accountSyncAllowed()) // 文件夹 Unit 的 home = <文件夹>/home
       // 通道(微信/Telegram/QQ)配置改由引擎直接读 config.json channels/wechat 段,不再经 env 注入
       //(旧 TANGU_WECHAT_* env 会压过 config,新设置页写 /agent/channels 后热生效,无需重启后端)。

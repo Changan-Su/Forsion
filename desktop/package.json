@@ -441,6 +441,7 @@
     "fetch-node": "node build/fetch-node.cjs",
     "fetch-office": "node build/fetch-office.cjs",
     "fetch-git": "node build/fetch-git.cjs",
+    "fetch-image-worker": "node build/fetch-image-worker.cjs",
     "check:documentagents": "node scripts/e2e-editor.cjs --check=document-agents",
     "e2e:documentagents": "node scripts/document-agents.electron.cjs",
     "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit && node ../tangu-agent/scripts/sync-command-catalog.mjs --check",
