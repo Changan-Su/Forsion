@@ -102,6 +102,7 @@ const SCRIPT = {
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p?.text || '').join('\n') : '')
 const toolReplies = []
 const AGAIN = process.argv.includes('--only=again')
+let looked = 0
 const server = http.createServer((req, res) => {
   let raw = ''
   req.on('data', (d) => { raw += d })
@@ -111,6 +112,7 @@ const server = http.createServer((req, res) => {
     if (/\/models$/.test(p)) return json({ object: 'list', data: [{ id: MODEL, object: 'model' }] })
     // --only=again: signed in, and the table view of the sign-up table is published.
     if (AGAIN && p === '/api/auth/me') return json({ user: { id: 'u-42', username: 'tester' } })
+    if (AGAIN && p === '/api/amadeus/view-publishes') looked++
     if (AGAIN && p === '/api/amadeus/view-publishes') return json({ publishes: req.url.includes('viewId=g1') ? [{ path: `Library/${SIGNUP}.db`, vaultId: 'v1', viewId: 'g1' }] : [] })
     if (!/\/chat\/completions$/.test(p)) return json({ error: { message: 'no route' } }, 404)
     const body = JSON.parse(raw)
@@ -287,6 +289,9 @@ async function main() {
       await ask.locator('.cr-row').last().click(); await win.waitForTimeout(800)
     }
     if (AGAIN) {
+      // Signed in, the app offers to sync this computer first.
+      const later = win.getByRole('button', { name: EN ? 'Later' : '稍后', exact: true }).first()
+      await later.click({ timeout: 10_000 }).catch(() => {}); await win.waitForTimeout(500)
       const where = vaultFile(`${SIGNUP}.db`), get = () => JSON.parse(fs.readFileSync(where, 'utf8')), ask = win.locator('.approval-card:visible').first()
       await send(`E2E-HIDE ${EN ? 'Hide the contact column in the answers.' : '「回答」里别显示联系方式了。'}`)
       await ask.waitFor({ timeout: 30_000 }); await ask.locator('.cr-row').first().click()
@@ -295,7 +300,7 @@ async function main() {
       const before = fs.readFileSync(where, 'utf8'), dialog = win.locator('[data-table-undo-confirm] [role="dialog"], [data-table-undo-confirm] .dialog').first()
       await card().locator('[data-table-undo]').click(); await dialog.waitFor({ timeout: 15_000 }); await win.waitForTimeout(400)
       const said = await dialog.innerText()
-      check('U undo asks first and names the column and the view', /联系方式/.test(said) && /回答/.test(said) && !said.includes('filled in later'), said)
+      check('U undo asks first and names the column and the view', /联系方式/.test(said) && /回答/.test(said) && (EN ? /right away/ : /马上看到/).test(said) && looked > 0 && !said.includes('filled in later'), said)
       check('U nothing is written while it asks', fs.readFileSync(where, 'utf8') === before)
       await shot('u-ask')
       await win.setViewportSize({ width: 400, height: 860 }); await win.waitForTimeout(700); await shot('u-ask-narrow')

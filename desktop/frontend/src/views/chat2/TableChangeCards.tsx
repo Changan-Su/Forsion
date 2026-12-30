@@ -62,12 +62,15 @@ registerMessages({
   'tablecard.undone.none': { zh: '没有可撤销的：这些内容之后都改过了', en: 'Nothing to undo: all of it has changed since' },
   'tablecard.undone.already': { zh: '表里已经是改动之前的样子', en: 'The table was already as before' },
   'tablecard.again.title': { zh: '撤销后，这些内容会重新公开', en: 'Undoing makes this public again' },
+  'tablecard.again.maybeTitle': { zh: '撤销后，这些内容可能重新公开', en: 'Undoing may make this public again' },
+  'tablecard.again.liveForm': { zh: '撤销后，打开问卷的人马上看到下面这些。', en: 'People who open the form will see this right away.' },
+  'tablecard.again.unknownForm': { zh: '没查到问卷有没有发布。发布着的话，撤销后打开问卷的人就能看到下面这些。', en: 'Could not find out whether the form is published. If it is, people who open it will see this once you undo.' },
   'tablecard.again.live': { zh: '撤销后，打开链接的人马上看到下面这些，后来填进去的也在内。', en: 'Visitors with the link will see this right away, including anything filled in since.' },
   'tablecard.again.unknown': { zh: '没查到下面这些有没有发布。发布着的话，撤销后打开链接的人就能看到，后来填进去的也在内。', en: 'Could not find out whether this is published. If it is, visitors with the link will see it once you undo, including anything filled in since.' },
   'tablecard.again.cols': { zh: '「{view}」里的{cols}', en: '{cols} in “{view}”' },
   'tablecard.again.form': { zh: '问卷「{view}」里的题目{cols}', en: 'Questions in the form “{view}”: {cols}' },
-  'tablecard.again.rows': { zh: '「{view}」里的 {n} 行', en: '{n} rows in “{view}”' },
-  'tablecard.again.rowsOne': { zh: '「{view}」里的 1 行', en: '1 row in “{view}”' },
+  'tablecard.again.rows': { zh: '「{view}」里的 {n} 行：{cols}', en: '{n} rows in “{view}”: {cols}' },
+  'tablecard.again.rowsOne': { zh: '「{view}」里的 1 行：{cols}', en: '1 row in “{view}”: {cols}' },
   'tablecard.again.maybe': { zh: '{what}（没查到有没有发布）', en: '{what} (could not find out whether it is published)' },
   'tablecard.again.quoted': { zh: '「{name}」', en: '“{name}”' },
   'tablecard.again.and': { zh: '', en: ', ' },
@@ -132,10 +135,10 @@ function useOpen(sessionId: string | undefined, spec: { db: string; vault?: stri
 export function exposureLines(list: TableExposure[], t: (k: string, v?: Record<string, string | number>) => string): string[] {
   const mixed = list.some((x) => x.state === 'live')
   return list.flatMap((x) => {
-    const view = cleanTableText(x.view), cols = x.cols.map((name) => t('tablecard.again.quoted', { name: cleanTableText(name) })).join(t('tablecard.again.and'))
+    const view = cleanTableText(x.view), quoted = (names: string[]): string => names.map((name) => t('tablecard.again.quoted', { name: cleanTableText(name) })).join(t('tablecard.again.and')), cols = quoted(x.cols)
     const out = [
       ...(cols ? [t(x.form ? 'tablecard.again.form' : 'tablecard.again.cols', { view, cols })] : []),
-      ...(x.rows ? [t(x.rows === 1 ? 'tablecard.again.rowsOne' : 'tablecard.again.rows', { view, n: x.rows })] : []),
+      ...(x.rows ? [t(x.rows === 1 ? 'tablecard.again.rowsOne' : 'tablecard.again.rows', { view, n: x.rows, cols: quoted(x.rowCols) })] : []),
     ]
     return mixed && x.state === 'unknown' ? out.map((what) => t('tablecard.again.maybe', { what })) : out
   })
@@ -145,9 +148,10 @@ export function exposureLines(list: TableExposure[], t: (k: string, v?: Record<s
  *  list does not clip it. */
 export function ExposeConfirm({ exposes, onConfirm, onClose }: { exposes: TableExposure[]; onConfirm: () => void; onClose: () => void }) {
   const { t } = useI18n()
+  const live = exposes.some((x) => x.state === 'live'), form = exposes.every((x) => x.form) ? 'Form' : ''
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-table-undo-confirm="">
-      <ConfirmDialog title={t('tablecard.again.title')} message={t(exposes.some((x) => x.state === 'live') ? 'tablecard.again.live' : 'tablecard.again.unknown')}
+      <ConfirmDialog title={t(live ? 'tablecard.again.title' : 'tablecard.again.maybeTitle')} message={t(`tablecard.again.${live ? 'live' : 'unknown'}${form}`)}
         confirmLabel={t('tablecard.again.go')} danger={false} onConfirm={onConfirm} onClose={onClose}>
         <ul className="tcc-again">{exposureLines(exposes, t).map((l, i) => <li key={i}>{l}</li>)}</ul>
       </ConfirmDialog>

@@ -15,7 +15,7 @@ vi.mock('../../services/backendService', async (real) => ({
 }))
 const { exposureLines, TableChangeCard } = await import('./TableChangeCards')
 const t = (k: string, v?: Record<string, string | number>) => translate(k, v)
-const LIST: TableExposure[] = [{ view: '名单', state: 'live', cols: ['电话', '备注'], rows: 3 }, { view: '报名', form: true, state: 'unknown', cols: ['带几个人'], rows: 0 }]
+const LIST: TableExposure[] = [{ view: '名单', state: 'live', cols: ['电话', '备注'], rows: 3, rowCols: ['姓名'] }, { view: '报名', form: true, state: 'unknown', cols: ['带几个人'], rows: 0, rowCols: [] }]
 const spec = { ids: ['tc_1'], db: 'a.db', name: '报名', added: [], edited: [], deleted: [], counts: { added: 0, edited: 0, deleted: 0 }, lines: [{ k: 'view~', name: '名单', what: ['hidden'] }] } as never
 let root: ReturnType<typeof createRoot>, at: HTMLElement
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -31,9 +31,9 @@ afterEach(() => { act(() => root.unmount()); at.remove(); setLocaleGlobal('zh') 
 
 describe('undo that shows something again', () => {
   it('names columns, rows, questions and views in both languages', () => {
-    expect(exposureLines(LIST, t)).toEqual(['「名单」里的「电话」「备注」', '「名单」里的 3 行', '问卷「报名」里的题目「带几个人」（没查到有没有发布）'])
+    expect(exposureLines(LIST, t)).toEqual(['「名单」里的「电话」「备注」', '「名单」里的 3 行：「姓名」', '问卷「报名」里的题目「带几个人」（没查到有没有发布）'])
     setLocaleGlobal('en')
-    expect(exposureLines(LIST, t)).toEqual(['“电话”, “备注” in “名单”', '3 rows in “名单”', 'Questions in the form “报名”: “带几个人” (could not find out whether it is published)'])
+    expect(exposureLines(LIST, t)).toEqual(['“电话”, “备注” in “名单”', '3 rows in “名单”: “姓名”', 'Questions in the form “报名”: “带几个人” (could not find out whether it is published)'])
   })
   it('cancel sends nothing more; agreed, the value of the engine goes back', async () => {
     const ask = { ok: false, reason: 'needs_confirm', confirm: 'c1', exposes: LIST }

@@ -1,10 +1,10 @@
 /**
  * What people outside see of a table: which of its views are published, and what taking back a change of the agent would show
- * them again. Asked before anything is written; looked at once more under the write lock.
+ * them again. The state of a view is looked up before the write lock is taken; the content is compared again under it.
  */
 import { createHash } from 'node:crypto';
 import { deps, isConfigured } from '../seams/runtime.js';
-import { formColumns, formFields, formLabel, withKeep } from '../contracts/db/formView.js';
+import { publicForm, withKeep } from '../contracts/db/formView.js';
 import { projectView } from '../contracts/db/publishView.js';
 import { viewsOf, type DbFile, type DbView } from '../contracts/db/types.js';
 import type { TableExposure } from '../contracts/tableChange.js';
@@ -38,50 +38,64 @@ export async function publishInfo(src: TableSource, rel: string, viewId: string)
 
 // ── What an undo would show again ──────────────────────────────────────────
 
-/** Places a visitor sees something in, [row, column] → what is there. For a form: the questions. */
-type Shown = Map<string, { row: string; col: string; name: string; value: unknown }>;
-const at = (row: string, col: string): string => JSON.stringify([row, col]);
+/** The rows a visitor sees, and the places they see something in. For a form: the questions, and what a question asks to fill in. */
+interface Shown { rows: Set<string>; places: Map<string, { row: string; col: string; name: string; value: unknown }> }
 
 function shown(db: DbFile, view: DbView | undefined, rel: string, now: Date, info?: PublishInfo): Shown {
-  const out: Shown = new Map();
+  const out: Shown = { rows: new Set(), places: new Map() };
+  const put = (row: string, col: string, name: string, value: unknown): void => { out.places.set(JSON.stringify([row, col]), { row, col, name, value }); };
   if (!view) return out;
   if (view.type === 'form') {
-    // A form that lost its list, and nobody knows what it was: count no question as visible now.
-    if (!view.form?.fields && !info?.keep) return out;
-    const own = withKeep(view, info?.keep);
-    for (const c of formFields(formColumns(db), own)) out.set(at('', c.id), { row: '', col: c.id, name: formLabel(own, c), value: '' });
+    for (const q of publicForm(db, withKeep(view, info?.keep)).questions) {
+      put('', q.id, q.label, q);
+      for (const f of q.fill ?? []) put(f.option, f.id, db.columns.find((c) => c.id === f.id)?.name ?? f.option, f);
+    }
     return out;
   }
   const r = projectView(db, view, rel, now);
   if (!r.ok) return out;
-  for (const row of r.db.rows) for (const c of r.db.columns) {
-    const value = row.cells[c.id];
-    if (value != null && value !== '') out.set(at(row.id, c.id), { row: row.id, col: c.id, name: c.name, value });
+  for (const row of r.db.rows) {
+    out.rows.add(row.id);
+    for (const c of r.db.columns) {
+      const value = row.cells[c.id];
+      if (value != null && value !== '' && !(Array.isArray(value) && !value.length)) put(row.id, c.id, c.name, value);
+    }
   }
   return out;
 }
 
-export interface Exposures { list: TableExposure[]; /** Stands for exactly this content in exactly these views. */ token: string; /** Views whose state was not looked up. */ missing: string[] }
+export interface Exposures {
+  list: TableExposure[];
+  /** Differs as soon as one of these views, its state, or something that would come into sight differs. */
+  token: string;
+  /** Views that have to be looked up before `list` can be relied on. */
+  missing: string[];
+}
 
 /** Places that are blank or hidden for visitors now and would show something after. What only reads differently in a place they
- *  see anyway does not count. `facts`: what is known about each view; without an entry it is taken as not known. */
+ *  see anyway does not count. `facts`: what was looked up, by view id. */
 export function exposures(before: DbFile, after: DbFile, rel: string, now: Date, facts: ReadonlyMap<string, PublishInfo>): Exposures {
   const list: TableExposure[] = [], missing: string[] = [], seen: unknown[] = [];
   const was = new Map(viewsOf(before).map((v) => [v.id, v]));
+  const asks = (db: DbFile, v: DbView): string => JSON.stringify([v.form, v.hidden, db.columns.map((c) => [c.id, c.type])]);
   for (const v of viewsOf(after)) {
-    const old = was.get(v.id), info = facts.get(v.id);
+    const old = was.get(v.id), info = facts.get(v.id), form = v.type === 'form';
     if (info?.state === 'none') continue;
-    // The same settings on the same columns ask the same questions, also when nobody knows which.
-    if (v.type === 'form' && old && JSON.stringify([old.form, old.hidden]) === JSON.stringify([v.form, v.hidden]) && JSON.stringify(before.columns.map((c) => [c.id, c.type])) === JSON.stringify(after.columns.map((c) => [c.id, c.type]))) continue;
-    const had = shown(before, old, rel, now, info), fresh = [...shown(after, v, rel, now, info)].filter(([k]) => !had.has(k)).map(([, x]) => x);
+    // A form that lost its list of questions: only the server knows which ones visitors see.
+    if (form && !info && (!v.form?.fields || (old && !old.form?.fields)) && !(old && asks(before, old) === asks(after, v))) { missing.push(v.id); continue; }
+    const had = shown(before, old, rel, now, info), fresh = [...shown(after, v, rel, now, info).places].filter(([k]) => !had.places.has(k)).map(([, x]) => x);
     if (!fresh.length) continue;
-    if (!info) missing.push(v.id);
-    const rows = new Set([...had.values()].map((x) => x.row)), cols = new Set([...had.values()].map((x) => x.col));
-    const newRows = new Set(fresh.filter((x) => !rows.has(x.row)).map((x) => x.row));
-    const names = new Map(fresh.filter((x) => !cols.has(x.col) || rows.has(x.row)).map((x) => [x.col, x.name]));
-    const state = info?.state === 'live' ? 'live' : 'unknown';
-    list.push({ view: String(v.name ?? ''), state, cols: [...names.values()], rows: v.type === 'form' ? 0 : newRows.size, ...(v.type === 'form' ? { form: true } : {}) });
-    seen.push([v.id, state, v.name, fresh.map((x) => [x.row, x.col, x.name, x.value]).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))]);
+    if (!info) { missing.push(v.id); continue; }
+    const cols = new Set([...had.places.values()].map((x) => x.col));
+    const names = (of: typeof fresh): string[] => [...new Map(of.map((x) => [x.col, x.name])).values()];
+    const back = form ? [] : fresh.filter((x) => !had.rows.has(x.row));
+    // A column nobody saw before is named as a column, also when it comes with new rows.
+    list.push({
+      view: String(v.name ?? ''), state: info.state, ...(form ? { form: true } : {}),
+      cols: names(fresh.filter((x) => form || !cols.has(x.col) || had.rows.has(x.row))),
+      rows: new Set(back.map((x) => x.row)).size, rowCols: names(back),
+    });
+    seen.push([v.id, info.state, v.name, fresh.map((x) => JSON.stringify([x.row, x.col, x.name, x.value])).sort()]);
   }
   return { list, missing, token: createHash('sha256').update(JSON.stringify(seen)).digest('hex') };
 }

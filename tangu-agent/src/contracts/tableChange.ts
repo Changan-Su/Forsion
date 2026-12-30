@@ -90,8 +90,9 @@ export interface TableExposure {
   state: 'live' | 'unknown';
   /** Columns, or for a form questions, that come back into sight. */
   cols: string[];
-  /** Rows that come back into sight. */
+  /** Rows that come back into sight, and the columns they have something in. */
   rows: number;
+  rowCols: string[];
 }
 
 /** `metadata.tableDesign`: a table the agent made. Next to it comes a `dbCard` that opens the new table. */

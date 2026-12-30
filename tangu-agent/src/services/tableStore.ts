@@ -446,45 +446,50 @@ export function undoChanges(
     let replaced = false;
     let undone: DbFile | undefined;
     const takeBack = (db: DbFile): ReturnType<typeof undoParts> => undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j))));
-    // Only a change of the setup hides something from a published view, so only taking one back is looked at.
-    const setup = rows.some((j) => j.setup || j.carried);
+    // Taking back rows alone never asks, also where it would show a row to visitors again: writing rows does not ask either.
+    const setup = rows.some((j) => j.setup || j.carried?.some((p) => p.setup));
     let ask: Exposures | undefined;
+    // A yes holds for these changes of this table only.
+    const tokenOf = (x: Exposures): string => createHash('sha256').update(JSON.stringify([x.token, first.source, at, first.tableId, rows.map((j) => j.id)])).digest('hex');
     const attempt = async (): Promise<void> => {
-      const facts = new Map<string, PublishInfo>(), now = new Date();
-      const outside = (db: DbFile): Exposures => { const then = structuredClone(db); takeBack(then); return exposures(db, then, at, now, facts); };
+      const facts = new Map<string, PublishInfo>();
+      const outside = (db: DbFile): Exposures => { const then = structuredClone(db); takeBack(then); return exposures(db, then, at, new Date(), facts); };
       if (setup) {
         const { db } = await readTable(src, at);
         if (!first.tableId || db.tableId === first.tableId) await Promise.all(outside(db).missing.map(async (id) => { facts.set(id, await publishInfo(src, at, id)); }));
       }
       let ran = false;
       await changeTable(src, at, (db) => {
-        // Written by someone else in between: whether a view is published is asked again as well.
+        // Again after a conflict: someone else wrote in between, so the views are looked up again as well.
         if (setup && ran) throw new StaleUndoError();
         ran = true;
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
         const now = setup ? outside(db) : undefined;
-        ask = now?.list.length && now.token !== confirm ? now : undefined;
+        // Filled in since the lookup, and in a view that was not looked up.
+        if (now?.missing.length) throw new StaleUndoError();
+        ask = now?.list.length && tokenOf(now) !== confirm ? now : undefined;
         if (ask) return false;
         const { changed, ...counts } = takeBack(db);
         result = counts;
         undone = db;
         return changed;
-        // A save whose answer was lost went through if nothing is left to take back.
-      }, undefined, undefined, (db) => !takeBack(db).changed);
+        // A save whose answer was lost went through if this is the same table, nothing is left to take back, and nothing more
+        // had to be left alone than when it was sent.
+      }, undefined, undefined, (db) => { if (first.tableId && db.tableId !== first.tableId) return false; const left = takeBack(db); return !left.changed && left.kept <= result.kept; });
     };
     try {
       for (let left = 2; rows.length; left--) {
         try { await attempt(); break; } catch (e) {
           if (!(e instanceof StaleUndoError)) throw e;
-          if (!left) throw new Error('The table keeps changing in the online library, so nothing was written. Try again in a moment.');
+          if (!left) throw new Error('The table keeps changing, so nothing was written. Try again in a moment.');
         }
       }
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;
     }
-    if (ask) return { ok: false, reason: 'needs_confirm', confirm: ask.token, exposes: ask.list };
+    if (ask) return { ok: false, reason: 'needs_confirm', confirm: tokenOf(ask), exposes: ask.list };
     if (replaced) return { ok: false, reason: 'table_replaced' };
     // Undo may be tried again for the table alone when what stopped it can pass.
     let retry = false;

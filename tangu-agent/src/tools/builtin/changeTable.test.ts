@@ -501,6 +501,14 @@ describe('the online library', () => {
     expect(await change([{ op: 'edit_form', title: 'Hi' }], o.over)).toMatch(/^Error: Not run: changing something that is published/);
     expect(o.db().views[1].form.title).toBe('Join'); expect(journals()).toEqual([]);
   });
+  it('undo whose save failed while someone else changed the same setting is not reported as done', async () => {
+    links = []; const o = online();
+    await change([{ op: 'edit_view', view: 'Answers', hidden: ['Remark'] }], o.over);
+    const { write } = o.notes as any;
+    (o.notes as any).write = async () => { const d = o.db(); d.views[0].hidden = ['r', 'g']; o.f.content = JSON.stringify(d); o.f.seq++; throw new Error('socket hang up'); };
+    await expect(undoChanges('s1', [results.at(-1)!.changeId!], async () => o.notes)).rejects.toThrow('socket hang up');
+    expect(journals().some((j) => j.undone)).toBe(false); (o.notes as any).write = write;
+  });
   it('undo, published between the first try and the one after a conflict: asks, nothing is written', async () => {
     links = []; const o = online();
     await change([{ op: 'edit_view', view: 'Answers', hidden: ['Remark'] }], o.over);
@@ -688,7 +696,7 @@ describe('undo that would show something to visitors again', () => {
   it('asks first, names the column and the view, and writes nothing; agreed, it is taken back', async () => {
     await hidden();
     const r = await asks();
-    expect(r.exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0 }]);
+    expect(r.exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0, rowCols: [] }]);
     expect(JSON.stringify(r)).not.toContain('private');
     expect(await agree(r.confirm)).toMatchObject({ ok: true, result: { restored: 1, kept: 0 } });
     expect(get().views[0].hidden ?? []).toEqual([]); expect(get().rows[2].cells.r).toBe('private');
@@ -730,19 +738,54 @@ describe('undo that would show something to visitors again', () => {
   it('a filter that goes again: says how many rows come back into sight', async () => {
     edit((d) => { d.views[0].filters = []; }); live();
     await yes([{ op: 'edit_view', view: 'Answers', filters: [{ column: 'Event', op: 'eq', value: 'Reading' }] }]);
-    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: [], rows: 1 }]);
+    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: [], rows: 1, rowCols: ['Name', 'Event', 'Guests', 'Remark'] }]);
   });
   it('a published view, or a column of one, that was deleted', async () => {
     live(); await yes([{ op: 'delete_view', view: 'Answers' }]);
     expect((await asks()).exposes).toMatchObject([{ view: 'Answers', cols: expect.arrayContaining(['Name', 'Remark']), rows: 2 }]);
     put(signup()); await yes([{ op: 'delete_column', column: 'Remark' }]);
-    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0 }]);
+    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0, rowCols: [] }]);
   });
   it('a question that comes back into a published form', async () => {
     live('v-f'); await yes([{ op: 'remove_question', view: 'Form', column: 'Guests' }]);
     const r = await asks();
-    expect(r.exposes).toEqual([{ view: 'Form', form: true, state: 'live', cols: ['Guests'], rows: 0 }]);
+    expect(r.exposes).toEqual([{ view: 'Form', form: true, state: 'live', cols: ['Guests'], rows: 0, rowCols: [] }]);
     expect(await agree(r.confirm)).toMatchObject({ ok: true }); expect(questions()).toContain('Guests');
   });
+  it('a form without its list of questions: the server is asked which ones people see', async () => {
+    const lose = (d: any): void => { delete d.views[1].form.fields; };
+    edit(lose); await yes([{ op: 'delete_column', column: 'Guests' }]); if (form().form.fields) edit(lose);
+    links = [{ path: T, viewId: 'v-f', keep: { fields: ['n', 'e', 'g'] } }];
+    expect((await asks()).exposes).toMatchObject([{ view: 'Form', form: true, state: 'live', cols: ['Guests'] }]);
+  });
+  it('what an option asks to fill in counts, also when the question was there all along', async () => {
+    edit((d) => { d.views[1].form.fills = { e: { Other: { col: 'x' } } }; }); live('v-f');
+    await yes([{ op: 'set_question', view: 'Form', column: 'Event', ask_more: [] }]);
+    expect((await asks()).exposes).toMatchObject([{ form: true, cols: ['Extra'] }]);
+  });
+  it('a question that reads differently by now needs a new yes', async () => {
+    live('v-f'); await yes([{ op: 'remove_question', view: 'Form', column: 'Event' }]);
+    const r = await asks(); edit((d) => { d.columns[1].options.push('Secret'); });
+    expect(await agree(r.confirm)).toMatchObject({ reason: 'needs_confirm' });
+  });
+  it('a type that no form shows to people does not ask', async () => {
+    edit((d) => { d.columns[4].type = 'file'; d.views[1].form.fields.push('x'); }); live('v-f');
+    await yes([{ op: 'remove_question', view: 'Form', column: 'Extra' }]);
+    expect(await undo()).toMatchObject({ ok: true });
+  });
+  it('a yes for one table does not count for a copy of it', async () => {
+    const both = [T, 'Copy.db'], confirms: string[] = [], ids: string[] = [];
+    put(signup(), 'Copy.db'); links = both.map((path) => ({ path, viewId: 'v-t' }));
+    for (const table of both) {
+      const args = { table, changes: [{ op: 'edit_view', view: 'Answers', hidden: ['Remark'] }] };
+      links = []; await run('amadeus_change_table', args); links = both.map((p) => ({ path: p, viewId: 'v-t' }));
+      ids.push(results.at(-1)!.changeId!); confirms.push(((await undo(ids.at(-1)!)) as any).confirm);
+    }
+    expect(await undoChanges('s1', [ids[1]!], undefined, { confirm: confirms[0] })).toMatchObject({ reason: 'needs_confirm' });
+  });
+  it('a row that is on the page but blank there is not a row that comes back; an empty list is nothing', async () => {
+    edit((d) => { d.columns[4].type = 'file'; d.rows = [{ id: 'a', cells: { e: 'Reading' } }, { id: 'b', cells: { r: 'x', x: [] } }]; d.views[0].filters = []; d.views[0].hidden = ['g']; }); live();
+    await yes([{ op: 'edit_view', view: 'Answers', hidden: ['Guests', 'Remark', 'Extra'] }]);
+    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0, rowCols: [] }]);
+  });
 });
-
