@@ -22,7 +22,9 @@ If only the TypeScript baseline is needed, use `--skip-rust`. If `dist/services/
 ```text
 --iterations=N       Measured iterations per fixture, default 20
 --warmup=N           Unmeasured warmups per fixture, default 3
+--cold-iterations=N  Rust cold-start samples per fixture, default min(5, iterations)
 --timeout-ms=N       Per Rust request timeout, default 30000
+--concurrency=LIST   Persistent request levels, default 1,2,4,8
 --only=<fixture>     png-screenshot, png-photo, jpeg-large or jpeg-wide
 --rust=<path>        Rust worker path
 --ts-module=<path>   Compiled imageShrink.js path
@@ -32,13 +34,17 @@ If only the TypeScript baseline is needed, use `--skip-rust`. If `dist/services/
 --quiet              Suppress the Markdown report on stdout
 ```
 
+`--concurrency` is fail-closed. Every item must be an integer from 1 through 32, and an empty or invalid list exits before either backend starts.
+
 ## Output and measurement
 
-The JSON report has schema version 1 and contains one record per backend and fixture. Each record includes input dimensions and hash, wall latency p50/p95/p99, CPU milliseconds per run, observed RSS before/after/observedPeak/observedDelta and output geometry. The comparison section includes p95 speedup and semantic parity.
+The JSON report has schema version 2 and contains one record per backend and fixture. Each persistent record includes input dimensions and hash, wall latency p50/p95/p99, CPU milliseconds per run, observed RSS before/after/observedPeak/observedDelta, fallback counts and output geometry. The comparison section includes p95 speedup and semantic parity.
+
+Each backend runs in a separate child Node process, so the TypeScript and Rust measurements do not share a JIT heap or allocator state. Persistent rows keep one Rust JSONL worker alive. Concurrency rows issue request batches at every level from `--concurrency` and report p95, throughput, CPU, RSS and stdin backpressure observations. The TypeScript fallback is synchronous by design and remains event-loop serialized. Its backpressure fields are explicitly marked not applicable. Rust RSS and backpressure counters reset after each fixture's warmup, with warmup counts recorded separately. Cold-start rows create a new Rust worker for every sample and include process startup plus the first request.
 
 TypeScript CPU time comes from the Node process resource usage counters. TypeScript RSS is a case-local before/after `process.memoryUsage().rss` observation. Rust runs as a persistent child process. On Linux the script reads `/proc` and gets the CPU tick rate from `getconf CLK_TCK`, on macOS it uses `ps`, and on Windows it samples `Get-Process` through PowerShell. When a platform cannot expose a counter, the field is `null` and the report identifies the measurement source. RSS fields are observations and do not claim allocator high-water marks because a short-lived allocation can fall between samples.
 
-Rust encoders may produce different JPEG bytes from `jpeg-js`. The parity check therefore compares every measured iteration's unchanged state, output MIME, output dimensions and reported source dimensions. It also requires decodable JPEG output with the reported dimensions and stable semantic output within each backend. Byte-for-byte equality is not required.
+Rust encoders may produce different JPEG bytes from `jpeg-js`. The parity check therefore compares every measured iteration's unchanged state, output MIME, output dimensions and reported source dimensions. It also requires decodable JPEG output with the reported dimensions, zero fallback/error responses and stable semantic output within each backend. Byte-for-byte equality is not required. These parity, decode and fallback checks are hard gates. A failed gate exits non-zero and still writes the JSON/Markdown evidence.
 
 The fixture generation and input hashing happen outside the timed region. Rust requests include the same limits as the TypeScript path
 
@@ -49,3 +55,5 @@ The fixture generation and input hashing happen outside the timed region. Rust r
 - minimum saving 20 percent before replacing an input image
 
 The benchmark is a comparison instrument rather than a release gate. Run it on the same machine, with the same build mode and iteration count, when comparing commits. Keep the JSON and Markdown reports with the performance evidence for the prototype.
+
+For a quick cross-fixture smoke of every persistent concurrency level, use `--iterations=1 --warmup=0 --cold-iterations=1 --concurrency=1,2,4,8`. The command still enforces the decode, parity and fallback gates and exits non-zero on a failed gate. Larger runs should increase `--iterations` after the smoke completes because the area resizer intentionally exercises real CPU and memory work.
