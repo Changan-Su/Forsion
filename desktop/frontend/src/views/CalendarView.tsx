@@ -11,11 +11,12 @@
 import {
   forwardRef,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
+  useState,
+  useDeferredValue,
+  useImperativeHandle,
   useMemo,
   useRef,
-  useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type MouseEvent as ReactMouseEvent,
@@ -27,7 +28,7 @@ import {
 import { Check, ChevronLeft, ChevronRight, MoreHorizontal, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Button } from '@astryxdesign/core/Button'
 import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
-import { zoomOf, UI_MODE, UI_ZOOM_EVENT, useClampedMenu, useViewModes, ViewModeSwitch } from '@lcl/engine'
+import { zoomOf, UI_MODE, UI_ZOOM_EVENT, useClampedMenu, useSpaceStore, useViewModes, ViewModeSwitch } from '@lcl/engine'
 import { AstryxScope } from '../theme/astryxBridge'
 import { parseCalDate } from '@amadeus-shared/db/calDate'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -243,6 +244,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   const firstDow = useWeekStart()
   const weekPref = useWeekStartPref((s) => s.pref)
   const members = useCalendarMembers()
+  const activeSpaceId = useSpaceStore((s) => s.activeSpaceId)
   useStableCalendarColors() // 来源的颜色第一次出现时定下存住,不跟下面这一列的顺序走
   const agentDbs = useAgentCalDbs()
   const otherDbs = useOtherVaultCalDbs() // 非活动侧(Local↔Cloud 另一侧)只读日历,汇总两侧(任务1)
@@ -300,6 +302,26 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   eventsRef.current = events
   // 无名事件以「未命名」占位上网格(清空名字时事件块不许消失);编辑卡走 events 原值,输入框保持真实空值。
   const visible = useMemo(() => events.map((e) => (e.title ? e : { ...e, title: t('calview.untitled') })), [events, t])
+  // Give the Calendar shell one paint before committing event blocks. Space
+  // switches and cold reloads can otherwise mount the full visible event tree
+  // in the same frame as Dockview's layout transition. The deferred value
+  // keeps later store updates low priority without delaying the first data
+  // commit after the shell is visible.
+  const [gridReady, setGridReady] = useState(false)
+  useLayoutEffect(() => {
+    // Dockview keeps hidden Space views mounted. Re-arm the staged commit on
+    // every Space activation so a warm return does not restore the full event
+    // tree in the same renderer frame as the layout transition.
+    setGridReady(false)
+    const id = requestAnimationFrame(() => setGridReady(true))
+    return () => cancelAnimationFrame(id)
+  }, [activeSpaceId])
+  // Keep the shell-only phase synchronous. Passing the empty list through
+  // useDeferredValue would let React reuse the previous event tree for one
+  // render, which is exactly the stale Space content this staging is meant to
+  // avoid.
+  const deferredVisible = useDeferredValue(visible)
+  const renderVisible = gridReady ? deferredVisible : []
   const selectedKey = card?.key ?? selection?.key ?? null
   const selected = selectedKey ? events.find((e) => e.key === selectedKey) ?? null : null
   selRef.current = selected
@@ -623,7 +645,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   }
   const tick = (on: boolean) => (on ? <Check size={14} /> : <span style={{ display: 'inline-block', width: 14 }} />)
   const gridProps = {
-    events: visible,
+    events: renderVisible,
     selectedKey,
     cutKey: clip?.cut ? `${clip.event.db.path}::${clip.event.row.rowId}` : null,
     onPick: pick,
