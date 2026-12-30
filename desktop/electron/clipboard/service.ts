@@ -73,7 +73,7 @@ export function createClipboardService(d: ClipboardServiceDeps) {
   let arrivals = 0
   const asking = new Map<string, Promise<boolean | null>>()
   let borrowing = 0, quietUntil = 0
-  let own: { match(c: RawChange): boolean; until: number } | null = null
+  let own: { match(c: RawChange): boolean; started: number; until?: number } | null = null
 
   // ── grants ──
   const readGrants = (): GrantsFile | 'missing' | null => {
@@ -119,8 +119,8 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     return apps.length > 0 && from.some((a) => !a || apps.includes(a.id.toLowerCase()) || apps.includes(a.name.toLowerCase()))
   }
   function onChange(c: RawChange, noticed = now()): void {
-    if (own && now() > own.until) own = null
-    if (own?.match(c)) { own = null; return }
+    if (own?.until !== undefined && noticed > own.until) own = null
+    if (own && noticed >= own.started && own.match(c)) { own = null; return }
     if (borrowing || noticed < quietUntil) return
     const at = now()
     for (const pluginId of new Set(leases.map((l) => l.pluginId))) {
@@ -195,19 +195,21 @@ export function createClipboardService(d: ClipboardServiceDeps) {
   async function write(raw: unknown): Promise<ClipboardItem | null> {
     const item = normalizeClipboardItem(raw, path.isAbsolute)
     if (!item) return null
-    const until = now() + OWN_WRITE_MS
+    const started = now()
     try {
       if ('text' in item) {
-        own = { until, match: (c) => c.type === 'text' && c.text.replace(/\r\n/g, '\n') === item.text.replace(/\r\n/g, '\n') }
+        own = { started, match: (c) => c.type === 'text' && c.text.replace(/\r\n/g, '\n') === item.text.replace(/\r\n/g, '\n') }
         d.writeText(item.text)
       } else if ('image' in item) {
         const size = d.writeImage(item.image)
         if (!size) return null
-        own = { until, match: (c) => c.type === 'image' && c.width === size.width && c.height === size.height }
+        own = { started, match: (c) => c.type === 'image' && c.width === size.width && c.height === size.height }
       } else {
-        own = { until, match: (c) => c.type === 'files' && c.paths.length === item.files.length && c.paths.every((p, i) => p === item.files[i]) }
+        own = { started, match: (c) => c.type === 'files' && c.paths.length === item.files.length && c.paths.every((p, i) => p === item.files[i]) }
         if (!(await d.writeFiles(item.files))) { own = null; return null }
       }
+      // A cold PowerShell worker can take seconds to copy files. The watcher can report the copy before the worker replies.
+      if (own) own.until = now() + OWN_WRITE_MS
       return item
     } catch (e) { d.log?.(`[clipboard] write failed: ${e}`); own = null; return null }
   }

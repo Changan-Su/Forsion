@@ -14,10 +14,14 @@
  * ⑤ 的负对照(同日实跑):findFileType 去掉「设成内置就不给」那一行 → 「设成内置」红;候选里不按选择挑、
  * 一律取第一个 → 「指定第二个插件」红;fileOpenerChoice 原样报存着的值 → 「指定的插件不在了」红。
  */
-import { createContext } from 'react'
+import { act, createContext, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const externalBridge = vi.hoisted(() => ({ readExternalPdf: vi.fn(), readExternalOffice: vi.fn() as unknown }))
+const externalBridge = vi.hoisted(() => ({
+  readExternalPdf: vi.fn(), readExternalOffice: vi.fn(async () => new Uint8Array([80, 75])) as unknown,
+  openExternalWithSystem: vi.fn(async () => true),
+}))
 vi.mock('../api', () => ({ amadeus: externalBridge }))
 vi.mock('../components/BlockHost', () => ({ BlockHost: () => null, BlockSurfaceContext: createContext(null) }))
 vi.mock('../components/PageView', () => ({ PageView: () => null }))
@@ -140,6 +144,43 @@ describe('⑥ 库外闸门对所有类型生效;Office 三种听默认打开方�
     expect(findFileType([office], '/tmp/报告.docx')).toBeUndefined()
     expect(findFileType([office, officeExt], '/tmp/报告.docx')).toBe(officeExt.item)
     expect(findFileType([officeExt], 'C:\\docs\\报告.docx')).toBe(officeExt.item)
+  })
+
+  it('Windows UNC and extended paths require an external opener, even with a vault-only default', () => {
+    setFileOpener('.docx', 'docx')
+    for (const path of ['\\\\server\\share\\季度 复盘.DOCX', '\\\\?\\C:\\资料\\季度 复盘.DOCX']) {
+      expect(findFileType([office], path)).toBeUndefined()
+      expect(findFileType([office, officeExt], path)).toBe(officeExt.item)
+    }
+    expect(findFileType([xlsx], '\\\\server\\share\\表.xlsm')).toBeUndefined()
+    expect(findFileType([office, officeExt], '资料\\季度 复盘.DOCX')).toBe(office.item)
+  })
+
+  it('mounts a UNC document with read-only access to that file and revokes both bridges on close', async () => {
+    const { AmadeusPluginFileView } = await import('../../views/AmadeusPluginFileView')
+    const mount = vi.fn<FileType['mount']>()
+    ctxOf('unc-office').registerFileType({ ...officeExt.item, mount })
+    const filePath = '\\\\server\\share\\季度 复盘.DOCX'
+    const leaf = { id: 'unc', type: 'amadeus-plugin-file', loc: 'main' as const, params: { filePath }, setTitle: vi.fn(), setParams: vi.fn(), close: vi.fn() }
+    const root = createRoot(document.createElement('div'))
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    try {
+      await act(async () => root.render(createElement(AmadeusPluginFileView, { leaf, params: leaf.params })))
+      const file = mount.mock.calls[0][1]
+      expect(await file.io!.readBytes(filePath)).toEqual(new Uint8Array([80, 75]))
+      expect(externalBridge.readExternalOffice).toHaveBeenCalledWith(filePath)
+      await expect(file.io!.readBytes('\\\\server\\share\\other.docx')).rejects.toThrow('outside')
+      await expect(file.io!.writeBytes(filePath, new Uint8Array())).rejects.toThrow('read-only')
+      expect(await file.openWithSystem!()).toBe(true)
+      expect(externalBridge.openExternalWithSystem).toHaveBeenCalledWith(filePath)
+    } finally {
+      await act(async () => root.unmount())
+      vi.unstubAllGlobals()
+    }
+    const file = mount.mock.calls[0][1]
+    await expect(file.io!.readBytes(filePath)).rejects.toThrow('closed')
+    expect(await file.openWithSystem!()).toBe(false)
+    expect(externalBridge.openExternalWithSystem).toHaveBeenCalledOnce()
   })
 
   it('库外:桥服务不了的后缀一律不给,哪怕声明了 external(宏格式、csv、插件自己的后缀)', () => {

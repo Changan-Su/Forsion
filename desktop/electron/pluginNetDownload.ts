@@ -14,6 +14,7 @@
  */
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { renameAtomic } from './amadeus/fs/renameAtomic'
 import { WINDOWS_DEVICE } from './windowsDeviceName'
 import { followHops, NetError, netFailure, PLUGIN_ID, type NetHopResponse, type PluginNetDeps, type PluginNetErrorCode } from './pluginNet'
 
@@ -264,9 +265,12 @@ export function createPluginDownloads(deps: DownloadDeps) {
     const dir = path.dirname(abs)
     const first = await fs.mkdir(dir, { recursive: true })
     try {
-      await assertInside(root, abs)
-      assertWanted()
-      await linkIntoPlace(temp, abs, io)
+      // 等 Windows 文件锁释放时，别的程序可能已写入目标。每次重试都要重新检查路径并独占创建目标文件。
+      await renameAtomic(temp, abs, deps.platform, async () => {
+        await assertInside(root, abs)
+        assertWanted()
+        await linkIntoPlace(temp, abs, io)
+      })
     } catch (e) {
       // 收回自己新建的目录;rmdir 只删得掉空的,里面有了别人的东西就停
       // Windows 上 mkdir 返回的路径带 \\?\ 前缀,两边都转成那种写法再比长度
@@ -278,15 +282,17 @@ export function createPluginDownloads(deps: DownloadDeps) {
 
   /** 清掉这个智库里没人要的临时文件(上次进程中途没了留下的)。清不掉只记一句,不挡别的事。 */
   async function sweep(root: string): Promise<void> {
-    try {
-      for (const name of await fs.readdir(root)) {
-        if (!TEMP_NAME.test(name)) continue
-        const abs = path.join(root, name)
-        if (live.has(abs)) continue
+    const report = (e: unknown): void => { if (!missing(e)) deps.warn?.(`[plugin-net] unfinished downloads not cleaned up yet: ${String(e)}`) }
+    const names = await fs.readdir(root).catch((e) => { report(e); return [] })
+    for (const name of names) {
+      if (!TEMP_NAME.test(name)) continue
+      const abs = path.join(root, name)
+      if (live.has(abs)) continue
+      try {
         const st = await fs.lstat(abs)
         if (st.isFile() && Date.now() - st.mtimeMs > DOWNLOAD_STALE_MS) await fs.rm(abs, { force: true })
-      }
-    } catch (e) { if (!missing(e)) deps.warn?.(`[plugin-net] unfinished downloads not cleaned up yet: ${String(e)}`) }
+      } catch (e) { report(e) }
+    }
   }
 
   const stopWhere = (match: (j: Job) => boolean, reason: StopReason): void => { for (const j of [...jobs.values()]) if (match(j)) j.stop(reason) }

@@ -1171,9 +1171,9 @@ declare global {
       reportOpenEditors?(count: number): void
       /** A peer window moved a note. Drafts follow immediately while title and link updates finish. */
       onNoteDraftMoved?(cb: (event: { root: string; from: string; to: string }) => void): () => void
-      /** Save workspace tabs and pending store changes on quit. The host waits up to a timeout for
-       *  attempts to finish, including failed writes. */
-      onQuitSave?(cb: () => Promise<void>): () => void
+      /** The host caps the save wait. Return false for outstanding writes to defer unattended installation.
+       *  Ordinary quit proceeds even if the save fails. */
+      onQuitSave?(cb: () => Promise<boolean | void>): () => void
       /** 本机工作区文件操作(host 模式)。 */
       renameHostPath?(oldPath: string, newName: string): Promise<{ path: string }>
       mkdirHost?(parentDir: string, name: string): Promise<{ path: string }>

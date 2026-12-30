@@ -30,7 +30,7 @@ const SCENE2 = JSON.stringify({
 const readDrawing = vi.fn(async () => ({ status: 'ok', path: REF, source: blankDrawing(BLANK_SCENE_JSON) }))
 const writeDrawing = vi.fn(async (_path: string, _source: string, _base?: string): Promise<void | TextWriteResult> => undefined)
 const report = vi.fn()
-let quitSave: () => Promise<void>
+let quitSave: () => Promise<boolean | void>
 const leave = (): void => {
   const handlers = vi.mocked(window.addEventListener).mock.calls.filter(([event]) => event === 'beforeunload')
   expect(handlers.length).toBeGreaterThan(0)
@@ -49,7 +49,7 @@ async function freshStore() {
   vi.stubGlobal('window', {
     tangu: {
       reportOpenEditors: report,
-      onQuitSave: (save: () => Promise<void>) => { quitSave = save; return () => {} },
+      onQuitSave: (save: typeof quitSave) => { quitSave = save; return () => {} },
     },
     amadeus: {
       readDrawing,
@@ -175,11 +175,11 @@ describe('drawingStore 退出保存', () => {
     const api = mod.useDrawStore.getState()
     for (let i = 0; i < 3; i++) writeDrawing.mockRejectedValueOnce(new Error('disk full'))
     api.save(REF, SCENE2)
-    await quitSave()
+    expect(await quitSave()).toBe(false)
     expect(writeDrawing).toHaveBeenCalledTimes(3)
     expect(report.mock.calls).toEqual([[1]])
     expect(mod.drawingUnsaved(REF)).toBe(true)
-    await quitSave()
+    expect(await quitSave()).toBe(true)
     expect(report.mock.calls).toEqual([[1], [0]])
     expect(parseDrawing(mod.useDrawStore.getState().entries[REF].source!)?.sceneJson).toBe(SCENE2)
   })
@@ -189,12 +189,14 @@ describe('drawingStore 退出保存', () => {
     const off = mod.registerInkHolder(handOver)
     const other = mod.registerInkHolder(() => {})
     expect(report.mock.calls).toEqual([[1]])
-    await quitSave()
+    expect(await quitSave()).toBe(true)
     expect(handOver).toHaveBeenCalledOnce()
     expect(writeDrawing).toHaveBeenCalledOnce()
     expect(mod.useDrawStore.getState().seedFor(REF)?.elements?.[0].id).toBe('ink')
     off()
     expect(report.mock.calls).toEqual([[1]])
+    expect(await quitSave()).toBe(true)
+    expect(writeDrawing).toHaveBeenCalledOnce()
     other()
     expect(report.mock.calls).toEqual([[1], [0]])
   })

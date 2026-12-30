@@ -29,6 +29,8 @@ export interface OpenMdEditor {
   save(): Promise<void>
   /** Same for a page that is going away: returns once the host wrote it (or the sidecar). */
   saveSync(): void
+  /** The latest text still needs to reach the file or a sidecar. */
+  unsaved?(): boolean
 }
 
 /** All participants share at most three save rounds. Each round waits for every save before rechecking. */
@@ -55,7 +57,13 @@ function install(): void {
   window.addEventListener('pagehide', onLeave)
   // Never sets returnValue: in Electron that silently keeps the window from closing.
   window.addEventListener('beforeunload', onLeave)
-  window.tangu?.onQuitSave?.(() => saveInRounds('quit'))
+  window.tangu?.onQuitSave?.(async () => {
+    // A closing tab unregisters as soon as its last save attempt settles, even on failure.
+    const tabs = [...editors]
+    await saveInRounds('quit')
+    // A notebook can keep an idle pen holder registered even after all strokes reached disk.
+    return !pendingWrites.size && !tabs.some(e => e.unsaved?.()) && ![...dirty].some(p => p.unsaved(true))
+  })
 }
 
 // The host keeps only the last count from each window.

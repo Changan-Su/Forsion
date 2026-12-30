@@ -271,11 +271,17 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       return true
     },
     displayChanged(workArea: Rect): boolean {
-      if (!allowRetention) return false
+      if (!allowRetention && !gesture) return false
       allowRetention = false
       const waiting = initialPaint
       cancelInitialPaint()
-      if (gesture) gesture.requested = fitCard(gesture.requested, workArea)
+      if (gesture) {
+        const fitted = fitCard(gesture.requested, workArea)
+        if (!same(fitted, gesture.requested)) {
+          gesture.requested = fitted
+          gesture.compactPaint = undefined
+        }
+      }
       finish()
       compactRetained(workArea)
       waiting?.show()

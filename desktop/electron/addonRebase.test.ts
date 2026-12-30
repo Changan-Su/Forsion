@@ -371,6 +371,41 @@ describe('swap / restore', () => {
     fsHook.rename = null
     expect(await s.rb.swap(j.id)).toMatchObject({ ok: true, job: { phase: 'swapped' } })
   })
+  it('restores a long filename on a failed development swap and on a later user rollback', async () => {
+    const filename = 'a'.repeat(250) + '.txt'
+    const s = await setup({ dev: true, addon: { extra: { [filename]: 'original' } } })
+    const j = await started(s)
+    await HONEST(j)
+    await rm(join(j.copyDir, filename))
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'ready' })
+    fsHook.rename = (_from, to) => to === join(s.dir, 'main.js')
+      ? Promise.reject(Object.assign(new Error('file is in use'), { code: 'EPERM' }))
+      : null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'io' })
+    expect(await readFile(join(s.dir, filename), 'utf8')).toBe('original')
+    expect(await projectTreeDigest(s.dir)).toBe(j.installedDigest)
+    fsHook.rename = null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: true })
+    expect(await readdir(s.dir)).not.toContain(filename)
+    expect(await s.rb.restore(j.id, 'user')).toMatchObject({ ok: true })
+    expect(await projectTreeDigest(s.dir)).toBe(j.installedDigest)
+  })
+  it('a busy stage cannot turn a verified development swap into a reported failure', async () => {
+    const s = await setup({ dev: true })
+    const j = await ready(s)
+    const jobDir = join(s.home, 'addon-rebase', j.id)
+    const stage = join(jobDir, 'stage')
+    let removals = 0
+    fsHook.rm = (path) => path === stage && ++removals === 2
+      ? Promise.reject(Object.assign(new Error('stage is busy'), { code: 'EBUSY' }))
+      : null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: true, job: { phase: 'swapped' } })
+    expect(removals).toBe(2)
+    expect(await projectTreeDigest(s.dir)).toBe(j.verify!.copyDigest)
+    expect(JSON.parse(await readFile(join(jobDir, 'job.json'), 'utf8'))).not.toHaveProperty('txn')
+    expect(await s.rb.restore(j.id, 'user')).toMatchObject({ ok: true })
+    expect(await projectTreeDigest(s.dir)).toBe(j.installedDigest)
+  })
   it('keeps the development backup across a restart when a changed file is still locked', async () => {
     const s = await setup({ dev: true })
     const j = await ready(s)

@@ -297,7 +297,6 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       if (entries.get(e.id) !== e) return
       entries.delete(e.id)
       updateCursorPolling()
-      remember(e)
       persistNow()
       const m = d.mainContents()
       if (m && !m.isDestroyed()) m.send('desktopWindow:closed', e.id)
@@ -312,7 +311,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   function setBounds(sender: WebContents | null | undefined, id: unknown, rect: unknown): DesktopRect | null {
     if (!isMain(sender) || typeof id !== 'string' || !isObj(rect)) return null
     const e = entries.get(id)
-    if (!e || !alive(e)) return null
+    if (!e || !live(e)) return null
     const next = clampDesktopBounds({ ...e.bounds, ...rect }, d.screens())
     if (next.x !== e.bounds.x || next.y !== e.bounds.y || next.width !== e.bounds.width || next.height !== e.bounds.height) {
       e.bounds = next

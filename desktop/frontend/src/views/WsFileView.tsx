@@ -125,7 +125,7 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   const writingRef = useRef<Promise<SaveResult> | null>(null)
   /** Text put in (or being put in) a sidecar: the unmount after a Reload / quit does not write a second one. Cleared if
    *  that write failed, so a later attempt tries again. */
-  const salvagedRef = useRef<string | null>(null)
+  const salvagedRef = useRef<{ content: string; pending: boolean } | null>(null)
 
   /** One write at a time: each one CASes against the mtime the previous returned (two overlapping writes from this editor
    *  conflict with each other). Registered in pendingWrites synchronously, so a read that starts now waits for it. */
@@ -170,9 +170,11 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
     const content = fm + bodyRef.current
     const wasDirty = dirtyRef.current
     const r = await saveRef.current()
-    if (!wasDirty || !(r.conflict || r.failed) || salvagedRef.current === content) return
-    salvagedRef.current = content
-    if (!(await salvageDraft(path, content)) && salvagedRef.current === content) salvagedRef.current = null
+    if (!wasDirty || !(r.conflict || r.failed) || salvagedRef.current?.content === content) return
+    const draft = { content, pending: true }
+    salvagedRef.current = draft
+    if (await salvageDraft(path, content)) draft.pending = false
+    else if (salvagedRef.current === draft) salvagedRef.current = null
   }
   /** The page is going away (pagehide / beforeunload on a window reload or close): the same, blocking until the host
    *  wrote it, so a reloaded page reads it. No toast (the page is gone); the sidecar sits next to the file. */
@@ -191,9 +193,9 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
       dirtyRef.current = false
       return
     }
-    if (salvagedRef.current === content) return
+    if (salvagedRef.current?.content === content) return
     const s2 = writeSync(salvagePathFor(path), content, undefined, true)
-    if (s2 && !s2.conflict && !s2.error) salvagedRef.current = content // only once it is really there: pagehide retries
+    if (s2 && !s2.conflict && !s2.error) salvagedRef.current = { content, pending: false } // only once it is really there: pagehide retries
   }
   const leaving = useRef(saveBeforeLeaving)
   leaving.current = saveBeforeLeaving
@@ -217,7 +219,12 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   // 编辑器自己的卸载已先把手里那段交出来(PlainMarkdownEditor 的 layout 清理)。登记留到这次保存落定才撤:
   // 它可能排在一笔在途的写后面,这期间退出 / 重载照样要等它、照样走 pagehide。
   useEffect(() => {
-    const off = registerOpenMdEditor({ save: () => leaving.current(), saveSync: () => unloading.current() })
+    const off = registerOpenMdEditor({
+      save: () => leaving.current(),
+      saveSync: () => unloading.current(),
+      unsaved: () => !!writingRef.current || !!salvagedRef.current?.pending ||
+        (dirtyRef.current && salvagedRef.current?.content !== fm + bodyRef.current),
+    })
     return () => { void leaving.current().finally(off) }
   }, [])
   // 宿主的 ⟳:先存后读(见 WsFileView 的 reload)

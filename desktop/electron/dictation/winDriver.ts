@@ -232,6 +232,7 @@ export interface WinDriver {
   dispose(): void
 }
 
+const READY_TIMEOUT_MS = 15_000
 const IDLE_EXIT_MS = 120_000
 const FAILURES: readonly string[] = ['target-changed', 'secure-field', 'still-typing', 'no-field', 'paste-failed']
 
@@ -241,17 +242,20 @@ export function createWinDriver(spawnPs: () => ChildProcessWithoutNullStreams = 
 ], { windowsHide: true })): WinDriver {
   let child: ChildProcessWithoutNullStreams | null = null
   let ready: Promise<void> | null = null
+  let cancelStartup: ((error: Error) => void) | null = null
   let seq = 0
   let idle: ReturnType<typeof setTimeout> | null = null
   let pinned = false
   const waiting = new Map<number, { resolve(v: Record<string, unknown>): void; reject(e: Error): void }>()
 
-  const stop = (): void => {
+  const stop = (error = new Error('dictation helper exited')): void => {
     if (idle) { clearTimeout(idle); idle = null }
     const c = child
     child = null
     ready = null
-    for (const w of waiting.values()) w.reject(new Error('dictation helper exited'))
+    cancelStartup?.(error)
+    cancelStartup = null
+    for (const w of waiting.values()) w.reject(error)
     waiting.clear()
     try { c?.kill() } catch { /* gone */ }
   }
@@ -260,11 +264,15 @@ export function createWinDriver(spawnPs: () => ChildProcessWithoutNullStreams = 
     const c = spawnPs()
     child = c
     ready = new Promise<void>((resolve, reject) => {
+      const failed = (error: Error): void => { if (child === c) stop(error) }
+      const timer = setTimeout(() => failed(new Error('dictation helper startup timed out')), READY_TIMEOUT_MS)
+      cancelStartup = (error) => { clearTimeout(timer); reject(error) }
       const lines = createInterface({ input: c.stdout })
       lines.on('line', (line) => {
+        if (child !== c) return
         let msg: Record<string, unknown>
         try { msg = JSON.parse(line.replace(/^\uFEFF/, '')) } catch { return }
-        if (msg.ready === true) { resolve(); return }
+        if (msg.ready === true) { clearTimeout(timer); cancelStartup = null; resolve(); return }
         const id = typeof msg.id === 'number' ? msg.id : -1
         const w = waiting.get(id)
         if (!w) return
@@ -272,8 +280,11 @@ export function createWinDriver(spawnPs: () => ChildProcessWithoutNullStreams = 
         if (typeof msg.error === 'string') w.reject(new Error(msg.error))
         else w.resolve(msg)
       })
-      c.on('error', (e) => { reject(e); if (child === c) stop() })
-      c.on('exit', () => { reject(new Error('dictation helper exited')); if (child === c) stop() })
+      c.on('error', failed)
+      c.on('exit', () => { if (child === c) stop() })
+      c.stdin.on('error', failed)
+      lines.on('error', failed)
+      c.stderr.on('error', failed)
       c.stderr.on('data', () => { /* PowerShell 的进度 / 警告,不当回答 */ })
     })
     ready.catch(() => {})
@@ -285,17 +296,23 @@ export function createWinDriver(spawnPs: () => ChildProcessWithoutNullStreams = 
   }
   /** killOnTimeout:超时时 worker 可能还卡在剪贴板提供方后面,杀掉它,免得之后又粘一次(deadline 已过,它本也不该再动)。 */
   const call = async (payload: Record<string, unknown>, timeoutMs: number, killOnTimeout = false): Promise<Record<string, unknown>> => {
-    await start()
+    const expires = Date.now() + timeoutMs
+    const startup = start()
     const c = child
-    if (!c) throw new Error('dictation helper not running')
+    await startup
+    if (!c || child !== c) throw new Error('dictation helper not running')
     armIdle()
+    const now = Date.now()
+    if (now >= expires || (typeof payload.deadline === 'number' && now >= payload.deadline)) {
+      throw new Error('dictation helper timed out')
+    }
     const id = ++seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiting.delete(id)
         reject(new Error('dictation helper timed out'))
         if (killOnTimeout && child === c) stop()
-      }, timeoutMs)
+      }, Math.min(timeoutMs, expires - now))
       waiting.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v) },
         reject: (e) => { clearTimeout(timer); reject(e) },

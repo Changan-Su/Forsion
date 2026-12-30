@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -116,9 +117,13 @@ describe('直接切,不碰透明度', () => {
 describe('接手:等内容,再露面', () => {
   /** 一个主窗:closed 要等 close() 才来。 */
   const mainWindow = () => {
-    const closed: Array<() => void> = []
-    const w = fakeWindow({ visible: false, once: (ev: string, f: () => void) => { if (ev === 'closed') closed.push(f); else setTimeout(f, 0) } })
-    return { w, content: createArrivalContent(), close: () => { w.gone = true; for (const f of closed) f() } }
+    const events = new EventEmitter()
+    const w = fakeWindow({
+      visible: false,
+      once: (ev: string, f: () => void) => { if (ev === 'closed') events.once(ev, f); else setTimeout(f, 0) },
+      removeListener: events.removeListener.bind(events),
+    })
+    return { w, events, content: createArrivalContent(), close: () => { w.gone = true; events.emit('closed') } }
   }
   const bench = (limitMs: number, over: Record<string, unknown> = {}) => {
     const b = { at: mainWindow(), asked: 0, made: 0, locked: false, shown: [] as unknown[], reveal: vi.fn() }
@@ -131,6 +136,24 @@ describe('接手:等内容,再露面', () => {
     return { b, go }
   }
   const tick = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  it('releases the close listener and deadline after each Windows hand-off', async () => {
+    onPlatform('win32')
+    vi.useFakeTimers()
+    try {
+      const { b, go } = bench(15_000)
+      const existing = vi.fn()
+      b.at.events.on('closed', existing)
+      b.at.content.seen()
+      for (let i = 0; i < 5; i++) await go()
+      expect(b.at.events.listeners('closed')).toEqual([existing])
+      expect(vi.getTimerCount()).toBe(0)
+      vi.spyOn(b.at.content, 'wait').mockRejectedValueOnce(new Error('failed'))
+      await expect(go()).rejects.toThrow('failed')
+      expect(b.at.events.listeners('closed')).toEqual([existing])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
 
   it('内容好了才露面', async () => {
     const { b, go } = bench(5_000)
