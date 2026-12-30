@@ -182,6 +182,11 @@ async function main() {
     await skipOnboarding(win)
     const ready = await until(async () => (await win.evaluate(() => window.tangu.backendStatus())).state === 'ready', 90_000, 250)
     check('engine is ready', ready)
+    if (AGAIN) {
+      // Signed in, the app offers to sync this computer, sooner or later.
+      const later = win.getByRole('button', { name: EN ? 'Later' : '稍后', exact: true }).first()
+      await win.addLocatorHandler(later, () => later.click())
+    }
     if (process.argv.includes('--dark')) {
       await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'dark'))
       await win.reload(); await win.waitForSelector('#root', { timeout: 40_000 }); await skipOnboarding(win)
@@ -289,9 +294,6 @@ async function main() {
       await ask.locator('.cr-row').last().click(); await win.waitForTimeout(800)
     }
     if (AGAIN) {
-      // Signed in, the app offers to sync this computer first.
-      const later = win.getByRole('button', { name: EN ? 'Later' : '稍后', exact: true }).first()
-      await later.click({ timeout: 10_000 }).catch(() => {}); await win.waitForTimeout(500)
       const where = vaultFile(`${SIGNUP}.db`), get = () => JSON.parse(fs.readFileSync(where, 'utf8')), ask = win.locator('.approval-card:visible').first()
       await send(`E2E-HIDE ${EN ? 'Hide the contact column in the answers.' : '「回答」里别显示联系方式了。'}`)
       await ask.waitFor({ timeout: 30_000 }); await ask.locator('.cr-row').first().click()
