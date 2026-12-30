@@ -52,13 +52,19 @@ function pinyinScore(parts: string[], text: string, lookup: PinyinReadings): num
   return -skipped - chars.length / 1000
 }
 
+/** Queries without Latin letters only need literal matching. */
+export function makePinyinScorer(raw: string, lookup?: PinyinReadings) {
+  if (!lookup || !/[a-zü]/i.test(raw)) return null
+  const parts = raw.toLowerCase().replace(/ü/g, 'v').split(separators).filter(Boolean)
+  return (text: string) => pinyinScore(parts, text, lookup)
+}
+
 /** Shared by Quick Find and the wiki picker. Literal title, literal path, phonetic title, then
  * phonetic path. Sorting retains the caller's order on ties, including an empty query. */
 export function rankNames<T>(items: T[], query: string, nameOf: (it: T) => string, pathOf: (it: T) => string | undefined,
   lookup?: PinyinReadings, aliasesOf?: (it: T) => readonly string[] | undefined): T[] {
   const raw = query.trim().toLowerCase()
-  const parts = raw.replace(/ü/g, 'v').split(separators).filter(Boolean)
-  const phonetic = lookup && /[a-z]/i.test(parts.join('')) ? lookup : null
+  const phonetic = makePinyinScorer(raw, lookup)
   const scored: Array<{ item: T; rank: number; score: number }> = []
   for (const item of items) {
     const title = nameOf(item)
@@ -74,13 +80,13 @@ export function rankNames<T>(items: T[], query: string, nameOf: (it: T) => strin
     if (score === null && path) { rank = 3; score = fuzzyScore(query, path) }
     if (score === null && phonetic) {
       rank = 2
-      score = pinyinScore(parts, title, phonetic)
+      score = phonetic(title)
       for (const alias of aliases) {
-        const hit = pinyinScore(parts, alias, phonetic)
+        const hit = phonetic(alias)
         if (hit !== null && (score === null || hit > score)) score = hit
       }
     }
-    if (score === null && phonetic && path) { rank = 1; score = pinyinScore(parts, path, phonetic) }
+    if (score === null && phonetic && path) { rank = 1; score = phonetic(path) }
     if (score !== null) scored.push({ item, rank, score })
   }
   scored.sort((a, b) => b.rank - a.rank || b.score - a.score)
