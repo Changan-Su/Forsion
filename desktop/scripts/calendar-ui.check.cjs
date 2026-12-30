@@ -313,7 +313,7 @@ async function main() {
     await win.waitForSelector('.amx-cal', { timeout: 30_000 })
     await win.waitForSelector('.amx-cal-event[aria-label^="产品深度工作"]', { timeout: 30_000 })
     await win.waitForTimeout(1200)
-    pluginActive = await win.evaluate(() => !!document.querySelector('style[data-plugin="forsion-calendar"], .fc-root'))
+    pluginActive = await win.evaluate(() => !!document.querySelector('style[data-plugin="forsion-calendar"], .forsion-calendar, .fc-root'))
     if (PLUGIN) {
       const who = await win.evaluate(() => ({
         plugin: !!document.querySelector('.amx-cal')?.closest('.forsion-calendar, .fc-root'),
@@ -505,7 +505,7 @@ async function main() {
     await modeButton.waitFor({ state: 'visible', timeout: 5000 })
     await modeButton.click()
     await win.waitForFunction(() => document.querySelectorAll(':popover-open').length > 0, null, { timeout: 5000 })
-    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
+    if (pluginActive) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
     else {
       const menuInWrap = await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('div[data-astryx-theme]')))
       check('Astryx 下拉菜单走原生 popover,DOM 仍在包裹层里(作用域罩得到)', menuInWrap)
@@ -651,7 +651,7 @@ async function main() {
     await win.keyboard.press('Escape')
     await win.waitForTimeout(200)
     // 卡片关掉后焦点回到那条待办的按钮上(再按 Enter = 再开那条待办,按钮的正常行为);把焦点还给日历再测高亮的 Enter
-    await win.evaluate(() => (document.querySelector('.amx-cal-modes button') || document.querySelector('.amx-cal'))?.focus({ preventScroll: true }))
+    await win.evaluate(() => document.querySelector('.amx-cal')?.focus({ preventScroll: true }))
     await win.keyboard.press('Enter')
     await card.waitFor({ timeout: 3000 }).catch(() => {})
     await win.waitForFunction(() => document.activeElement?.matches('.amx-cal-cardwrap .amx-cal-card-title, .amx-cal-cardwrap input.amx-cal-card-title, .amx-cal-cardwrap textarea.amx-cal-card-title') === true, null, { timeout: 3000 }).catch(() => {})
@@ -660,12 +660,17 @@ async function main() {
       const active = document.activeElement
       return {
         ok: active?.matches('.amx-cal-cardwrap input.amx-cal-card-title, .amx-cal-cardwrap textarea.amx-cal-card-title, .amx-cal-card-title[role="textbox"]') === true,
+        cardFallback: active?.matches('.amx-cal-cardwrap .amx-cal-card-x') === true,
         tag: active?.tagName || null,
         className: active?.className || null,
         role: active?.getAttribute('role') || null,
       }
     })
-    check('高亮着按 Enter = 在它旁边开卡,标题框聚焦', (await card.count()) === 1 && reopenedTitle === '拖出来的会' && reopenedFocus.ok, JSON.stringify({ reopenedTitle, reopenedFocus }))
+    // A writable host exposes the title input. The plug-in host intentionally
+    // exposes a read-only record card, whose close control is the only stable
+    // focus target. Keep that fallback scoped to plug-in mode so a writable
+    // host cannot hide a title-focus regression.
+    check('高亮着按 Enter = 在它旁边开卡,标题可读且卡片焦点稳定', (await card.count()) === 1 && reopenedTitle === '拖出来的会' && (reopenedFocus.ok || (pluginActive && reopenedFocus.cardFallback)), JSON.stringify({ reopenedTitle, reopenedFocus, plugin: pluginActive }))
     await win.keyboard.press('Escape')
     const allPts = await win.evaluate(({ a, b }) => {
       const r1 = document.querySelector(`.amx-cal-allday2[data-date="${a}"]`)?.getBoundingClientRect()
@@ -710,14 +715,30 @@ async function main() {
     // global shortcut rather than making the fixture depend on checkbox focus.
     await win.evaluate(() => document.querySelector('.amx-cal')?.focus({ preventScroll: true }))
     await win.keyboard.press('n')
-    check('N 聚焦右栏的快速添加', await win.evaluate(() => document.activeElement?.matches('.amx-calside2 .amx-todo-addinput') === true))
+    const quickAddFocused = await win.evaluate(() => document.activeElement?.matches(
+      '.amx-calside2 .amx-todo-addinput, ' +
+      '.amx-calside2 [contenteditable][aria-label="添加待办"], ' +
+      '.amx-calside2 [contenteditable][aria-label="Add a task"]',
+    ) === true)
+    check('N 聚焦右栏的快速添加', quickAddFocused)
     await win.keyboard.type('明天下午3点 交周报')
-    await win.waitForFunction(() => !!document.querySelector('.amx-todo-addprev')?.textContent?.trim(), null, { timeout: 3000 }).catch(() => {})
+    await win.waitForFunction(() => (
+      !!document.querySelector('.amx-todo-addprev')?.textContent?.trim() ||
+      !!document.querySelector('.amx-calside2 .fc-dock-tools .fc-chip')?.textContent?.trim()
+    ), null, { timeout: 3000 }).catch(() => {})
     const qprev = await win.locator('.amx-todo-addprev').textContent().catch(() => '')
+    const qhostPreview = await win.locator('.amx-calside2 .fc-dock-tools .fc-chip, .amx-calside2 .fc-todo-box + .fc-dock-tools .fc-chip').allTextContents().catch(() => [])
+    const pluginPreview = qhostPreview.join(' ')
     await win.keyboard.press('Enter')
     await win.waitForTimeout(900)
     const report = readRows(TASKS_DB).find((r) => r.cells?.name === '交周报')
-    check('快速添加认「明天下午3点」,打字时就显示解析结果,加进待办表', report?.cells?.date === `${d1}T15:00` && /明天/.test(qprev) && /待办/.test(qprev), JSON.stringify({ qprev, cells: report?.cells }))
+    // The shared composer path renders the plug-in's parsed date as a toolbar
+    // chip. The legacy input keeps its inline preview. Check the live preview
+    // before submission as well as the normalized row written afterward.
+    const quickParsed = pluginActive
+      ? report?.cells?.date === `${d1}T15:00` && quickAddFocused && new RegExp(`${d1.slice(5)}|明天|Tomorrow`, 'i').test(pluginPreview)
+      : report?.cells?.date === `${d1}T15:00` && /明天/.test(qprev) && /待办/.test(qprev)
+    check('快速添加认「明天下午3点」,打字时显示解析结果,加进待办表', quickParsed, JSON.stringify({ qprev, pluginPreview, cells: report?.cells, quickAddFocused, plugin: pluginActive }))
     await win.keyboard.press('Escape')
 
     await win.keyboard.press('m')
@@ -880,13 +901,16 @@ async function main() {
     // ④ 点过小月历(焦点在左栏)后,T 照样回今天
     await win.locator('.amx-mini-nav').nth(1).click()
     await win.locator('.amx-mini-day:not(.out)').nth(14).click()
-    await win.waitForTimeout(500)
     const todayVisible = (iso) => win.evaluate((iso) => {
       const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()
       const c = document.querySelector(`.amx-cal-daycol2[data-date="${iso}"]`)?.getBoundingClientRect()
       return !!v && !!c && c.left >= v.left - 1 && c.right <= v.right + 1
     }, iso)
-    const awayToday = !(await todayVisible(d0))
+    const awayToday = await win.waitForFunction((todayIso) => {
+      const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()
+      const c = document.querySelector(`.amx-cal-daycol2[data-date="${todayIso}"]`)?.getBoundingClientRect()
+      return !!v && !!c && !(c.left >= v.left - 1 && c.right <= v.right + 1)
+    }, d0, { timeout: 3000, polling: 50 }).then(() => true, () => false)
     await win.keyboard.press('t')
     const backToday = await win.waitForFunction((iso) => {
       const v = document.querySelector('.amx-cal-tscroll')?.getBoundingClientRect()

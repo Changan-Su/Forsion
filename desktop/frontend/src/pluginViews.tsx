@@ -42,6 +42,45 @@ function installCalendarGridWindow(host: HTMLElement): () => void {
   return () => { host.classList.remove(className) }
 }
 
+/** Keep Calendar shortcuts reachable from its companion mini-calendar and Todo view. */
+function installCalendarShortcutBridge(): () => void {
+  const visible = (element: Element): element is HTMLElement => {
+    const rect = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+  }
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    const eventTarget = event.target instanceof Element ? event.target : null
+    const activeTarget = document.activeElement instanceof Element ? document.activeElement : null
+    const key = event.key.toLowerCase()
+    const miniTarget = eventTarget?.closest('.amx-mini') || activeTarget?.closest('.amx-mini')
+    const calendarTarget = eventTarget?.closest('.amx-cal') || activeTarget?.closest('.amx-cal')
+    const textEditingTarget = [eventTarget, activeTarget].find((element) => element?.closest('input, textarea, select, [contenteditable]'))
+    const overlayTarget = [eventTarget, activeTarget].find((element) => element?.closest('[role="menu"], [popover], [role="dialog"]'))
+    if ((!eventTarget && !activeTarget) || textEditingTarget || (overlayTarget && !miniTarget)) return
+    if (key === 'n' && (calendarTarget || miniTarget)) {
+      const input = [...document.querySelectorAll<HTMLElement>(
+        '.amx-calside2 .amx-todo-addinput, ' +
+        '.amx-calside2 [contenteditable][aria-label="添加待办"], ' +
+        '.amx-calside2 [contenteditable][aria-label="Add a task"]',
+      )].find(visible)
+      if (!input) return
+      event.preventDefault(); event.stopImmediatePropagation(); input.focus({ preventScroll: true }); return
+    }
+    if (key === 't' && miniTarget) {
+      const today = [...document.querySelectorAll<HTMLElement>('.fc-root .fc-btn, .amx-cal .fc-btn, .amx-cal button, .amx-cal [role="button"]')].find((element) => {
+        const label = (element.getAttribute('aria-label') || element.getAttribute('title') || element.textContent || '').trim()
+        return (label === '今天' || label === 'Today') && visible(element)
+      })
+      if (!today) return
+      event.preventDefault(); event.stopImmediatePropagation(); today.click()
+    }
+  }
+  document.addEventListener('keydown', onKeyDown, true)
+  return () => document.removeEventListener('keydown', onKeyDown, true)
+}
+
 /** 单列壳只画当前那个标签:切走时视图卸载、标签还在,名字留着给标签列表看,切回来重新挂载时再定。Dockview 切标签不卸载视图。 */
 const tabInBackground = (id: string): boolean => {
   const ws = useWorkspace.getState() as { api?: unknown; activeMainId?: string | null; leftActiveId?: string | null; rightActiveId?: string | null; leafById(id: string): unknown }
@@ -114,6 +153,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     if (!el) return
     let cleanup: (() => void) | void
     let disposeCalendarGridWindow: (() => void) | null = null
+    let disposeCalendarShortcutBridge: (() => void) | null = null
     let alive = true
     // 单列壳把标题一起存盘,还原出来的可能是上次改过的名字:先回到注册名,要改由这次挂载自己改
     const ws = useWorkspace.getState()
@@ -173,7 +213,10 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     }
     const detachAddons = addonViewMounted(pluginId, def.id, el) // 插件拓展的界面锚点:插件画之前接上,重画后重新挂(addons/,关着空操作)
     try {
-      if (pluginId === 'forsion-calendar' && def.id === 'calendar') disposeCalendarGridWindow = installCalendarGridWindow(el)
+      if (pluginId === 'forsion-calendar' && def.id === 'calendar') {
+        disposeCalendarGridWindow = installCalendarGridWindow(el)
+        disposeCalendarShortcutBridge = installCalendarShortcutBridge()
+      }
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
@@ -227,6 +270,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       detachAddons()
       const disposeParts = partsInside(el)
       disposeCalendarGridWindow?.(); disposeCalendarGridWindow = null
+      disposeCalendarShortcutBridge?.(); disposeCalendarShortcutBridge = null
       if (typeof cleanup === 'function') runCleanup(cleanup)
       disposeParts()
       dropTitle()
