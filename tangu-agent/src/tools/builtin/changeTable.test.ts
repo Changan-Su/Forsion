@@ -38,6 +38,7 @@ const change = (changes: unknown, over: object = {}): Promise<string> => run('am
 /** Write as if the user had said yes to exactly this. */
 const yes = async (changes: unknown, over: object = {}): Promise<string> => { const d = await decide(changes, 'approve', { approvalMode: 'readonly' }); return change(changes, { userConfirmedCall: true, approvedChange: d.decision.approvedChange, ...over }); };
 const undo = (...ids: string[]) => undoChanges('s1', ids.length ? ids : [results.at(-1)!.changeId!]);
+const agree = (confirm: string) => undoChanges('s1', [results.at(-1)!.changeId!], undefined, { confirm });
 const id = (name: string, db = get()): string => db.columns.find((c: any) => c.name === name)!.id;
 const names = (db = get()): string[] => db.columns.map((c: any) => c.name);
 const form = (db = get()): any => db.views.find((v: any) => v.type === 'form');
@@ -500,6 +501,16 @@ describe('the online library', () => {
     expect(await change([{ op: 'edit_form', title: 'Hi' }], o.over)).toMatch(/^Error: Not run: changing something that is published/);
     expect(o.db().views[1].form.title).toBe('Join'); expect(journals()).toEqual([]);
   });
+  it('undo, published between the first try and the one after a conflict: asks, nothing is written', async () => {
+    links = []; const o = online();
+    await change([{ op: 'edit_view', view: 'Answers', hidden: ['Remark'] }], o.over);
+    const undoIt = (confirm?: string): Promise<any> => undoChanges('s1', [results.at(-1)!.changeId!], async () => o.notes, confirm ? { confirm } : {});
+    o.hooks.before = () => { links = [{ path: `Amadeus/x/${T}`, vaultId: 'v1', viewId: 'v-t' }]; const d = o.db(); d.rows.push({ id: 'r9', cells: {} }); o.f.content = JSON.stringify(d); o.f.seq++; };
+    const r = await undoIt();
+    expect(r).toMatchObject({ ok: false, reason: 'needs_confirm', exposes: [{ view: 'Answers', state: 'live', cols: ['Remark'] }] });
+    expect(o.db().views[0].hidden).toEqual(['r']);
+    expect(await undoIt(r.confirm)).toMatchObject({ ok: true }); expect(o.db().views[0].hidden ?? []).toEqual([]);
+  });
   it('an answer that is lost and a table that cannot be read afterwards: not sure, and the undo record stays', async () => {
     const o = online(), { write } = o.notes as any;
     (o.notes as any).write = async (...a: any[]) => { await write(...a); o.f.content = '{'; throw new Error('socket hang up'); };
@@ -665,3 +676,73 @@ describe('what a card says', () => {
     expect(JSON.stringify(request)).toContain('always asked from now on: Guests');
   });
 });
+
+describe('undo that would show something to visitors again', () => {
+  const edit = (f: (d: any) => void): void => { const d = get(); f(d); put(d); };
+  const text = () => readFileSync(file(T), 'utf8');
+  const live = (viewId = 'v-t') => { links = [{ path: T, viewId }]; };
+  /** The agent hides Remark, then somebody writes into it. */
+  const hidden = async (): Promise<void> => { live(); await yes([{ op: 'edit_view', view: 'Answers', hidden: ['Remark'] }]); edit((d) => { d.rows[2].cells.r = 'private'; }); asked = []; };
+  const asks = async (): Promise<any> => { const before = text(), r: any = await undo(); expect(r).toMatchObject({ ok: false, reason: 'needs_confirm', confirm: expect.stringMatching(/^[0-9a-f]{64}$/) }); expect(text()).toBe(before); expect(journals().some((j) => j.undone)).toBe(false); return r; };
+
+  it('asks first, names the column and the view, and writes nothing; agreed, it is taken back', async () => {
+    await hidden();
+    const r = await asks();
+    expect(r.exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0 }]);
+    expect(JSON.stringify(r)).not.toContain('private');
+    expect(await agree(r.confirm)).toMatchObject({ ok: true, result: { restored: 1, kept: 0 } });
+    expect(get().views[0].hidden ?? []).toEqual([]); expect(get().rows[2].cells.r).toBe('private');
+  });
+  it('written into after the question: asked again, nothing written', async () => {
+    await hidden(); const r = await asks();
+    edit((d) => { d.rows[2].cells.r = 'more private'; });
+    const before = text(), again: any = await agree(r.confirm);
+    expect(again).toMatchObject({ ok: false, reason: 'needs_confirm' }); expect(again.confirm).not.toBe(r.confirm); expect(text()).toBe(before);
+    expect(await agree(again.confirm)).toMatchObject({ ok: true });
+  });
+  it('a change that has nothing to do with it does not ask again', async () => {
+    await hidden(); const r = await asks();
+    edit((d) => { d.rows[0].cells.n = 'Anna'; });
+    expect(await agree(r.confirm)).toMatchObject({ ok: true });
+  });
+  it('not known whether it is published: asks and says so. Known by now to be published: asks again', async () => {
+    await hidden(); links = new Error('down');
+    const r = await asks(); expect(r.exposes).toMatchObject([{ state: 'unknown' }]);
+    live(); expect(await agree(r.confirm)).toMatchObject({ reason: 'needs_confirm', exposes: [{ state: 'live' }] });
+  });
+  it.each([['not published', []], ['nobody signed in', null]])('%s: does not ask', async (_n, now) => {
+    await hidden(); links = now as any;
+    expect(await undo()).toMatchObject({ ok: true });
+  });
+  it('taking back what shows nothing new does not ask, and does not look it up', async () => {
+    live();
+    for (const c of [{ op: 'edit_column', column: 'Remark', name: 'Note' }, { op: 'edit_options', column: 'Event', rename: { Film: 'Cinema' } }, { op: 'add_column', name: 'Phone', type: 'text' }]) {
+      await yes([c]); asked = [];
+      expect(await undo()).toMatchObject({ ok: true }); expect(asked).toEqual([]);
+    }
+  });
+  it('taking back rows only is left as it was', async () => {
+    live(); const ids: string[] = [];
+    await run('amadeus_edit_rows', { table: T, edits: [{ ids: ['r1'], set: { Event: 'Film' } }] }, { noteTableResult: (d: any) => ids.push(d.tableChange.changeId) });
+    asked = [];
+    expect(await undo(ids[0]!)).toMatchObject({ ok: true }); expect(asked).toEqual([]);
+  });
+  it('a filter that goes again: says how many rows come back into sight', async () => {
+    edit((d) => { d.views[0].filters = []; }); live();
+    await yes([{ op: 'edit_view', view: 'Answers', filters: [{ column: 'Event', op: 'eq', value: 'Reading' }] }]);
+    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: [], rows: 1 }]);
+  });
+  it('a published view, or a column of one, that was deleted', async () => {
+    live(); await yes([{ op: 'delete_view', view: 'Answers' }]);
+    expect((await asks()).exposes).toMatchObject([{ view: 'Answers', cols: expect.arrayContaining(['Name', 'Remark']), rows: 2 }]);
+    put(signup()); await yes([{ op: 'delete_column', column: 'Remark' }]);
+    expect((await asks()).exposes).toEqual([{ view: 'Answers', state: 'live', cols: ['Remark'], rows: 0 }]);
+  });
+  it('a question that comes back into a published form', async () => {
+    live('v-f'); await yes([{ op: 'remove_question', view: 'Form', column: 'Guests' }]);
+    const r = await asks();
+    expect(r.exposes).toEqual([{ view: 'Form', form: true, state: 'live', cols: ['Guests'], rows: 0 }]);
+    expect(await agree(r.confirm)).toMatchObject({ ok: true }); expect(questions()).toContain('Guests');
+  });
+});
+

@@ -4,11 +4,13 @@
  * session runs on still has the undo record; it puts back cell by cell and leaves alone what was changed since.
  */
 import { useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Table2, Undo2 } from 'lucide-react'
-import type { TableDesign, TableUndoResult } from '../../../../../tangu-agent/src/contracts/tableChange'
+import type { TableDesign, TableExposure, TableUndoResult } from '../../../../../tangu-agent/src/contracts/tableChange'
 import { TableRowsView } from './TableRowsView'
 import { DesignLines } from './TableDesignView'
 import { cleanTableText } from '../../approvalReason'
+import { ConfirmDialog } from '../../amadeus/components/Dialogs'
 import { registerMessages, useI18n } from '../../i18n'
 import * as api from '../../services/backendService'
 import { refForSession, targetForSession } from '../../services/engine/targets'
@@ -59,6 +61,17 @@ registerMessages({
   'tablecard.undone.kept': { zh: '{n} 处之后又改过，保留未动', en: 'left {n} that changed since' },
   'tablecard.undone.none': { zh: '没有可撤销的：这些内容之后都改过了', en: 'Nothing to undo: all of it has changed since' },
   'tablecard.undone.already': { zh: '表里已经是改动之前的样子', en: 'The table was already as before' },
+  'tablecard.again.title': { zh: '撤销后，这些内容会重新公开', en: 'Undoing makes this public again' },
+  'tablecard.again.live': { zh: '撤销后，打开链接的人马上看到下面这些，后来填进去的也在内。', en: 'Visitors with the link will see this right away, including anything filled in since.' },
+  'tablecard.again.unknown': { zh: '没查到下面这些有没有发布。发布着的话，撤销后打开链接的人就能看到，后来填进去的也在内。', en: 'Could not find out whether this is published. If it is, visitors with the link will see it once you undo, including anything filled in since.' },
+  'tablecard.again.cols': { zh: '「{view}」里的{cols}', en: '{cols} in “{view}”' },
+  'tablecard.again.form': { zh: '问卷「{view}」里的题目{cols}', en: 'Questions in the form “{view}”: {cols}' },
+  'tablecard.again.rows': { zh: '「{view}」里的 {n} 行', en: '{n} rows in “{view}”' },
+  'tablecard.again.rowsOne': { zh: '「{view}」里的 1 行', en: '1 row in “{view}”' },
+  'tablecard.again.maybe': { zh: '{what}（没查到有没有发布）', en: '{what} (could not find out whether it is published)' },
+  'tablecard.again.quoted': { zh: '「{name}」', en: '“{name}”' },
+  'tablecard.again.and': { zh: '', en: ', ' },
+  'tablecard.again.go': { zh: '仍然撤销', en: 'Undo anyway' },
   'tablecard.failed': { zh: '没能撤销，稍后再试', en: 'Could not undo. Try again later' },
   'tablecard.failed.table_gone': { zh: '没有撤销：这张表不在了', en: 'Not undone: the table is gone' },
   'tablecard.failed.table_replaced': { zh: '没有撤销：这个位置现在是另一张表', en: 'Not undone: another table is in its place now' },
@@ -115,12 +128,41 @@ function useOpen(sessionId: string | undefined, spec: { db: string; vault?: stri
   return host && ok ? () => host.openTable(spec.db, spec.form) : undefined
 }
 
+/** One line per view and kind of content that visitors would see again. */
+export function exposureLines(list: TableExposure[], t: (k: string, v?: Record<string, string | number>) => string): string[] {
+  const mixed = list.some((x) => x.state === 'live')
+  return list.flatMap((x) => {
+    const view = cleanTableText(x.view), cols = x.cols.map((name) => t('tablecard.again.quoted', { name: cleanTableText(name) })).join(t('tablecard.again.and'))
+    const out = [
+      ...(cols ? [t(x.form ? 'tablecard.again.form' : 'tablecard.again.cols', { view, cols })] : []),
+      ...(x.rows ? [t(x.rows === 1 ? 'tablecard.again.rowsOne' : 'tablecard.again.rows', { view, n: x.rows })] : []),
+    ]
+    return mixed && x.state === 'unknown' ? out.map((what) => t('tablecard.again.maybe', { what })) : out
+  })
+}
+
+/** Asked before an undo that shows visitors of a published view something they cannot see now. In the body, so that the message
+ *  list does not clip it. */
+export function ExposeConfirm({ exposes, onConfirm, onClose }: { exposes: TableExposure[]; onConfirm: () => void; onClose: () => void }) {
+  const { t } = useI18n()
+  return createPortal(
+    <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-table-undo-confirm="">
+      <ConfirmDialog title={t('tablecard.again.title')} message={t(exposes.some((x) => x.state === 'live') ? 'tablecard.again.live' : 'tablecard.again.unknown')}
+        confirmLabel={t('tablecard.again.go')} danger={false} onConfirm={onConfirm} onClose={onClose}>
+        <ul className="tcc-again">{exposureLines(exposes, t).map((l, i) => <li key={i}>{l}</li>)}</ul>
+      </ConfirmDialog>
+    </div>,
+    document.body,
+  )
+}
+
 /** What the engine still knows about these changes, and taking them back. */
 function useTableUndo(ids: string[], sessionId: string | undefined, label: string) {
   const { t } = useI18n()
   const [status, setStatus] = useState<{ for: string; known: boolean; undone?: TableUndoResult } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [ask, setAsk] = useState<{ for: string; confirm: string; exposes: TableExposure[] } | null>(null)
   const idKey = ids.join(',')
   // The undo record is on the machine that made the change; a remote page may not write to its tables.
   const here = !!sessionId && !capsForRef(refForSession(sessionId)).remoteApprover
@@ -133,23 +175,24 @@ function useTableUndo(ids: string[], sessionId: string | undefined, label: strin
   const now = status?.for === idKey ? status : null
   const undone = now?.undone
   const again = undone?.table === 'failed'
-  const undo = (): void => {
+  const undo = (confirm?: string): void => {
     if (!sessionId || busy) return
-    setBusy(true); setError('')
-    api.undoTableChanges(targetForSession(sessionId), sessionId, idKey.split(','))
-      .then((r) => { if (r.ok) setStatus({ for: idKey, known: true, undone: r.result }); else setError(t(`tablecard.failed.${r.reason}`)) }, () => setError(t('tablecard.failed')))
+    setBusy(true); setError(''); setAsk(null)
+    api.undoTableChanges(targetForSession(sessionId), sessionId, idKey.split(','), confirm)
+      .then((r) => { if (r.ok) setStatus({ for: idKey, known: true, undone: r.result }); else if (r.reason === 'needs_confirm') setAsk({ for: idKey, confirm: r.confirm, exposes: r.exposes }); else setError(t(`tablecard.failed.${r.reason}`)) }, () => setError(t('tablecard.failed')))
       .finally(() => setBusy(false))
   }
   const button = undone && !again ? <span className="tcc-state">{t('tablecard.undone')}</span>
-    : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" aria-label={busy ? undefined : label} disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
+    : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" aria-label={busy ? undefined : label} disabled={busy} onClick={() => undo()}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
     : null
-  return { here, undone, button, error: undone && !again ? '' : error }
+  const dialog = ask?.for === idKey && <ExposeConfirm exposes={ask.exposes} onConfirm={() => undo(ask.confirm)} onClose={() => setAsk(null)} />
+  return { here, undone, button, dialog, error: undone && !again ? '' : error }
 }
 
 export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sessionId?: string }) {
   const { t } = useI18n()
   const open = useOpen(sessionId, spec)
-  const { here, undone, button, error } = useTableUndo(spec.ids, sessionId, t('tablecard.undoNamed', { name: cleanTableText(spec.name) }))
+  const { here, undone, button, dialog, error } = useTableUndo(spec.ids, sessionId, t('tablecard.undoNamed', { name: cleanTableText(spec.name) }))
   const openButton = open && <button type="button" className="tcc-btn" data-table-open="" onClick={open}>{t(spec.form ? 'tablecard.openForm' : 'tablecard.open')}</button>
   const rows = !!(spec.added.length || spec.edited.length || spec.deleted.length)
   return (
@@ -158,7 +201,7 @@ export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sess
       <div className="tcc-head">
         <Table2 size={14} className="tcc-ic" aria-hidden="true" />
         <span className="tcc-title">{tableCardTitle(spec, t)}</span>
-        {button}
+        {button}{dialog}
       </div>
       {!undone && spec.lines.length > 0 && <DesignLines lines={spec.lines} foot={!rows && openButton} />}
       {undone || (!rows && !spec.lines.length) ? <div className="tcc-note tcc-line"><span role="status">{undone ? tableUndoNote(undone, t, !!spec.vault) : ''}</span>{undone?.table !== 'removed' && openButton}</div>
@@ -181,13 +224,13 @@ export function TableQueryCard({ spec, sessionId }: { spec: TableQuerySpec; sess
 /** The line above the card of a table this message made. Once undone there is no table left to draw. */
 function TableMade({ made, sessionId, children }: { made: TableDesign; sessionId?: string; children: ReactNode }) {
   const { t } = useI18n()
-  const { here, undone, button, error } = useTableUndo(made.changeId ? [made.changeId] : [], sessionId, t('tablecard.undoMade', { name: cleanTableText(made.name) }))
+  const { here, undone, button, dialog, error } = useTableUndo(made.changeId ? [made.changeId] : [], sessionId, t('tablecard.undoMade', { name: cleanTableText(made.name) }))
   return (
     <div className="tcc-made" data-table-made="" data-undone={undone ? '' : undefined}>
       <div className="tcc-head">
         <Table2 size={14} className="tcc-ic" aria-hidden="true" />
         <span className="tcc-title">{tableMadeTitle(made, t)}</span>
-        {button}
+        {button}{dialog}
       </div>
       {undone ? <div className="tcc-note" role="status">{tableUndoNote(undone, t, !!made.vault)}</div>
         : error ? <div className="tcc-note" role="status">{error}</div>

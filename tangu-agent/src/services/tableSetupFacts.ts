@@ -6,40 +6,17 @@
  * Not knowing is an answer of its own, never "no": a view whose state could not be read is `unknown`, a search that missed a
  * place is not `complete`.
  */
-import { deps, isConfigured } from '../seams/runtime.js';
 import type { DbFile } from '../contracts/db/types.js';
 import type { DesignUse } from '../contracts/tableChange.js';
 import { loadTriggersStrict, sameVault, watchedCols, type ActionSpec } from './museTriggers.js';
-import { NeedsFacts, planSetup, setupLinkRefs, type ColumnUses, type PublishInfo, type SetupContext, type SetupFacts, type SetupPlan } from './tableSetup.js';
+import { NeedsFacts, planSetup, setupLinkRefs, type ColumnUses, type SetupContext, type SetupFacts, type SetupPlan } from './tableSetup.js';
 import { TableInputError } from './tableQuery.js';
 import { listDbFiles, readLinked, readTable, type TableSource } from './tableStore.js';
+import { nfc, publishInfo } from './tablePublish.js';
 import { readsColumn } from './tableUses.js';
 import { listAllWidgets, readWidgetData } from './widgetStore.js';
 
-const PUBLISH_WAIT_MS = 6_000;
-/** An old table without views shows one with this id, so many tables share it. */
-const SHARED_VIEW_ID = 'v-default';
-const nfc = (p: string): string => p.normalize('NFC').replace(/\\/g, '/').replace(/^\.\//, '');
-/** Two names that differ in case are one file on most computers. */
-const fileOf = (p: string): string => nfc(p).split('/').pop()!.toLowerCase();
-
-/** Asked with the signed-in account, by view id: a local library does not know its place in the cloud. Without an account, or on
- *  a server without the feature, nothing can be published (the app reads it the same way, useFormPublish.ts). */
-export async function publishInfo(src: TableSource, rel: string, viewId: string): Promise<PublishInfo> {
-  const ask = isConfigured() ? deps().brain.amadeus?.viewPublishes : undefined;
-  // An online library is always the account's; there, no way to ask is not an answer.
-  if (!ask) return { state: src.kind === 'online' ? 'unknown' : 'none' };
-  let list;
-  try { list = await ask(viewId, { signal: AbortSignal.timeout(PUBLISH_WAIT_MS) }); } catch { return { state: 'unknown' }; }
-  if (!list) return { state: 'none' };
-  // The settings of a form are taken only from the link of this very file: a copy of a table has the same view ids.
-  // An online library is known by its id; a local one only by the name of the file, and then two tables of that name leave open
-  // whose settings these are.
-  const mine = list.filter((p) => p.viewId === viewId && fileOf(p.path) === fileOf(rel)), exact = src.kind === 'online' ? mine.filter((p) => p.vaultId === src.ref.vaultId) : mine;
-  const [here, ...more] = exact.length ? exact : mine;
-  if (here) return { state: 'live', ...(here.keep && exact.length > 0 && `/${nfc(here.path)}`.toLowerCase().endsWith(`/${nfc(rel)}`.toLowerCase()) && more.every((p) => p.vaultId === here.vaultId && p.path === here.path) ? { keep: here.keep } : {}) };
-  return { state: list.some((p) => p.viewId === viewId) && viewId !== SHARED_VIEW_ID ? 'unknown' : 'none' };
-}
+const fileOf = (p: string): string => nfc(p).split('/').pop()!;
 
 /** Other tables, widgets and automations that use a column of this table. */
 export async function columnUsesOutside(src: TableSource, rel: string, db: DbFile, colId: string, projectDir?: string | null): Promise<ColumnUses> {

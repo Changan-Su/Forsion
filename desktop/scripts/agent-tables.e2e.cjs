@@ -86,6 +86,7 @@ const SCRIPT = {
     { op: 'edit_options', column: '想参加哪场', rename: { 放映: '电影放映' } }, { op: 'remove_question', column: '带几个人' }] }], '改好了。「带几个人」只是从问卷里拿掉，之前收到的回答还在表里。'],
   'E2E-DROP': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'delete_column', column: '联系方式' }] }], '好了。'],
   'E2E-KEEP': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'delete_column', column: '联系方式' }] }], '没有删，那一列还在。'],
+  'E2E-HIDE': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'edit_view', view: '回答', hidden: ['联系方式'] }] }], '藏起来了。'],
   'E2E-TYPE': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [{ op: 'edit_column', column: '押金', type: 'number' }] }], '没有换。'],
   'E2E-MANY': [['amadeus_change_table', { table: `${SIGNUP}.db`, changes: [
     { op: 'add_column', name: '登记日期', type: 'date' }, { op: 'edit_column', column: '押金', name: '押金说明' }, { op: 'add_view', type: 'board', name: '按场次', group_by: '想参加哪场' }, { op: 'edit_view', view: '回答', sort: [{ column: '带几个人', dir: 'desc' }] },
@@ -100,6 +101,7 @@ const SCRIPT = {
 }
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p?.text || '').join('\n') : '')
 const toolReplies = []
+const AGAIN = process.argv.includes('--only=again')
 const server = http.createServer((req, res) => {
   let raw = ''
   req.on('data', (d) => { raw += d })
@@ -107,6 +109,9 @@ const server = http.createServer((req, res) => {
     const p = (req.url || '').split('?')[0]
     const json = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)) }
     if (/\/models$/.test(p)) return json({ object: 'list', data: [{ id: MODEL, object: 'model' }] })
+    // --only=again: signed in, and the table view of the sign-up table is published.
+    if (AGAIN && p === '/api/auth/me') return json({ user: { id: 'u-42', username: 'tester' } })
+    if (AGAIN && p === '/api/amadeus/view-publishes') return json({ publishes: req.url.includes('viewId=g1') ? [{ path: `Library/${SIGNUP}.db`, vaultId: 'v1', viewId: 'g1' }] : [] })
     if (!/\/chat\/completions$/.test(p)) return json({ error: { message: 'no route' } }, 404)
     const body = JSON.parse(raw)
     const msgs = body.messages || []
@@ -153,7 +158,14 @@ async function main() {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }))
   fs.writeFileSync(path.join(`${userData}-dev`, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: path.join(home, 'workspace'), modelId: `${PROVIDER}/${MODEL}` }))
-  const env = { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', TANGU_PROVIDER_ID: PROVIDER, TANGU_PROVIDER_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, TANGU_PROVIDER_API_KEY: 'stub-not-a-real-key', TANGU_PROVIDER_MODELS: MODEL }
+  const cloudUrl = AGAIN ? `http://127.0.0.1:${server.address().port}` : 'http://127.0.0.1:1'
+  if (AGAIN) {
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    // config.json first: with only auth.json there the engine takes it for an old setup and moves it away.
+    fs.writeFileSync(path.join(home, 'config.json'), '{}')
+    fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ token: `${b64({ alg: 'none' })}.${b64({ userId: 'u-42', exp: 4102444800 })}.sig`, cloudUrl, username: 'tester' }), { mode: 0o600 })
+  }
+  const env = { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: cloudUrl, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', TANGU_PROVIDER_ID: PROVIDER, TANGU_PROVIDER_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, TANGU_PROVIDER_API_KEY: 'stub-not-a-real-key', TANGU_PROVIDER_MODELS: MODEL }
   delete env.TANGU_BACKEND_URL; delete env.FORSION_AMADEUS_VAULT; delete env.FORSION_AMADEUS_CONFIG
   const app = await electron.launch({ args: [`--user-data-dir=${userData}`, `--lang=${EN ? 'en-US' : 'zh-CN'}`, ROOT], cwd: ROOT, env, timeout: 60_000 })
   let win
@@ -273,6 +285,27 @@ async function main() {
       check('S the card in a chat of its own', await until(async () => (await wide.locator('[data-table-card] .tdl-line').count()) === 3, 30_000)); await win.waitForTimeout(800); await shot('s-wide-change')
       await say('E2E-KEEP 「联系方式」那一列删了吧。'); await ask.waitFor({ timeout: 30_000 }); await win.waitForTimeout(500); await shot('s-wide-ask')
       await ask.locator('.cr-row').last().click(); await win.waitForTimeout(800)
+    }
+    if (AGAIN) {
+      const where = vaultFile(`${SIGNUP}.db`), get = () => JSON.parse(fs.readFileSync(where, 'utf8')), ask = win.locator('.approval-card:visible').first()
+      await send(`E2E-HIDE ${EN ? 'Hide the contact column in the answers.' : '「回答」里别显示联系方式了。'}`)
+      await ask.waitFor({ timeout: 30_000 }); await ask.locator('.cr-row').first().click()
+      check('U the column is hidden', await newCard(1) && same(get().views[0].hidden, ['tel']), get().views[0])
+      const db2 = get(); db2.rows[5].cells.tel = 'filled in later'; fs.writeFileSync(where, `${JSON.stringify(db2, null, 2)}\n`); await win.waitForTimeout(800)
+      const before = fs.readFileSync(where, 'utf8'), dialog = win.locator('[data-table-undo-confirm] [role="dialog"], [data-table-undo-confirm] .dialog').first()
+      await card().locator('[data-table-undo]').click(); await dialog.waitFor({ timeout: 15_000 }); await win.waitForTimeout(400)
+      const said = await dialog.innerText()
+      check('U undo asks first and names the column and the view', /联系方式/.test(said) && /回答/.test(said) && !said.includes('filled in later'), said)
+      check('U nothing is written while it asks', fs.readFileSync(where, 'utf8') === before)
+      await shot('u-ask')
+      await win.setViewportSize({ width: 400, height: 860 }); await win.waitForTimeout(700); await shot('u-ask-narrow')
+      await win.setViewportSize({ width: 1600, height: 960 }); await win.waitForTimeout(500)
+      await dialog.locator('.dialog-btn:not([data-primary])').first().click(); await win.waitForTimeout(1000)
+      check('U cancel changes nothing, undo is still offered', fs.readFileSync(where, 'utf8') === before && (await dialog.count()) === 0 && await card().locator('[data-table-undo]').isVisible())
+      await card().locator('[data-table-undo]').click(); await dialog.waitFor({ timeout: 15_000 }); await dialog.locator('.dialog-btn[data-primary]').click()
+      check('U agreed: taken back, what was filled in stays', await until(async () => (await card().getAttribute('data-undone')) !== null) && !(get().views[0].hidden || []).length && get().rows[5].cells.tel === 'filled in later', get().views[0])
+      await shot('u-undone')
+      check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return
     }
     if (process.argv.includes('--only=setup')) { await setup(); check('no page errors', !errors.length, errors); process.exitCode = results.every(Boolean) ? 0 : 1; return }
     if (process.argv.includes('--only=made')) {

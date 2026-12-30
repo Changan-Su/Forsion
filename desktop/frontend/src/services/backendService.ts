@@ -1,5 +1,5 @@
 import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contracts/automationMessage'
-import type { TableUndoResult } from '../../../../tangu-agent/src/contracts/tableChange'
+import type { TableExposure, TableUndoResult } from '../../../../tangu-agent/src/contracts/tableChange'
 /**
  * M3 数据 API 薄封装(sessions/models/memory/skills/tools/workspace)。
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
@@ -572,10 +572,12 @@ export const tableChangesStatus = (t: EngineTarget, sessionId: string, ids: stri
     t, `/agent/sessions/${encodeURIComponent(sessionId)}/table-changes?ids=${ids.map(encodeURIComponent).join(',')}`,
   )
 
-/** 撤销 Agent 对一张多维表的改动:按格还原,之后又改过的格子不动(计入 kept)。 */
-export const undoTableChanges = (t: EngineTarget, sessionId: string, ids: string[]) =>
-  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable' | 'table_changed' | 'later_changes' }>(
-    t, `/agent/sessions/${encodeURIComponent(sessionId)}/table-changes/undo`, { method: 'POST', body: JSON.stringify({ ids }) },
+/** 撤销 Agent 对一张多维表的改动:按格还原,之后又改过的格子不动(计入 kept)。
+ *  会让已发布视图里藏起来的内容重新公开时回 needs_confirm,一处没写;用户同意后把 confirm 原样带回来。 */
+export const undoTableChanges = (t: EngineTarget, sessionId: string, ids: string[], confirm?: string) =>
+  request<{ ok: true; result: TableUndoResult } | { ok: false; reason: 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable' | 'table_changed' | 'later_changes' }
+    | { ok: false; reason: 'needs_confirm'; confirm: string; exposes: TableExposure[] }>(
+    t, `/agent/sessions/${encodeURIComponent(sessionId)}/table-changes/undo`, { method: 'POST', body: JSON.stringify({ ids, ...(confirm ? { confirm } : {}) }) },
   )
 
 /** 某段时间里 Agent 用写文件工具改过的一个文件(引擎 services/checkpoints.ts 的 FileChange 镜像)。

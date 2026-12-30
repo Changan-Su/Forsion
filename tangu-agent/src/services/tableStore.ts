@@ -14,12 +14,14 @@ import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProto
 import { parseOnlineVaultRef, type AmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
 import { AmadeusConflictError, AmadeusNotFoundError, type AmadeusBrain, type AmadeusNotes } from '../seams/cloudBrain.js';
 import type { DbFile } from '../contracts/db/types.js';
-import type { TableChange, TableUndoResult } from '../contracts/tableChange.js';
+import type { TableChange, TableExposure, TableUndoResult } from '../contracts/tableChange.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { inVaultDb, mutateDb, readDb, serializeDb, withDbLock } from './amadeusDb.js';
 import { TABLE_JOURNALS } from './checkpoints.js';
 import { sameTable } from './tableDesign.js';
+import { exposures, publishInfo, type Exposures } from './tablePublish.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
+import type { PublishInfo } from './tableSetup.js';
 import { moveToTrash } from './trash.js';
 import { changeLanded, foldInto, leftover, touchedRows, setupsMeet, undoParts, type SetupPart, type TableOps, type UndoPart } from './tableChanges.js';
 
@@ -377,8 +379,12 @@ export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 // ── Undo ───────────────────────────────────────────────────────────────────
 
+class StaleUndoError extends Error {}
+
 export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable' | 'table_changed' | 'later_changes';
-export type UndoReply = { ok: true; result: TableUndoResult } | { ok: false; reason: UndoFailure };
+export type UndoReply = { ok: true; result: TableUndoResult } | { ok: false; reason: UndoFailure }
+  /** Nothing was written: the user has to agree first that this is seen by others again. `confirm` goes back with the next call. */
+  | { ok: false; reason: 'needs_confirm'; confirm: string; exposes: TableExposure[] };
 
 /** State of the changes behind a card: all known here, and whether they were taken back. */
 export async function changesStatus(sessionId: string, ids: string[]): Promise<{ known: boolean; undone?: TableUndoResult }> {
@@ -399,6 +405,8 @@ export function undoChanges(
     mayRemove?: (rowId: string) => boolean;
     /** Where the table is now, by its id, for changes whose table may have been renamed since. */
     find?: (src: TableSource, tableId: string, last: string) => Promise<{ rel: string } | 'gone' | 'unread'>;
+    /** The user agreed to what this stands for (UndoReply). */
+    confirm?: string;
   } = {},
 ): Promise<UndoReply> {
   return oneAtATime(`undo:${sessionId}`, async () => {
@@ -408,7 +416,7 @@ export function undoChanges(
     if (!all.length || all.some((j) => !j)) return { ok: false, reason: 'not_found' };
     const list = (all as TableJournal[]).sort((a, b) => b.at - a.at || order.get(b.id)! - order.get(a.id)!);
     const [first] = list;
-    const { mayRemove, find } = only;
+    const { mayRemove, find, confirm } = only;
     const same = (j: TableJournal): boolean => (find && first.tableId ? j.tableId === first.tableId : j.db === first.db) && JSON.stringify(j.source) === JSON.stringify(first.source);
     if (!list.every(same)) return { ok: false, reason: 'not_found' };
     const open = list.filter((j) => !j.undone);
@@ -437,20 +445,46 @@ export function undoChanges(
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
     let undone: DbFile | undefined;
-    try {
-      if (rows.length) await changeTable(src, at, (db) => {
+    const takeBack = (db: DbFile): ReturnType<typeof undoParts> => undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j))));
+    // Only a change of the setup hides something from a published view, so only taking one back is looked at.
+    const setup = rows.some((j) => j.setup || j.carried);
+    let ask: Exposures | undefined;
+    const attempt = async (): Promise<void> => {
+      const facts = new Map<string, PublishInfo>(), now = new Date();
+      const outside = (db: DbFile): Exposures => { const then = structuredClone(db); takeBack(then); return exposures(db, then, at, now, facts); };
+      if (setup) {
+        const { db } = await readTable(src, at);
+        if (!first.tableId || db.tableId === first.tableId) await Promise.all(outside(db).missing.map(async (id) => { facts.set(id, await publishInfo(src, at, id)); }));
+      }
+      let ran = false;
+      await changeTable(src, at, (db) => {
+        // Written by someone else in between: whether a view is published is asked again as well.
+        if (setup && ran) throw new StaleUndoError();
+        ran = true;
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
-        const { changed, ...counts } = undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j))));
+        const now = setup ? outside(db) : undefined;
+        ask = now?.list.length && now.token !== confirm ? now : undefined;
+        if (ask) return false;
+        const { changed, ...counts } = takeBack(db);
         result = counts;
         undone = db;
         return changed;
         // A save whose answer was lost went through if nothing is left to take back.
-      }, undefined, undefined, (db) => !undoParts(db, rows.flatMap((j) => partsOf(j, opsOf(j)))).changed);
+      }, undefined, undefined, (db) => !takeBack(db).changed);
+    };
+    try {
+      for (let left = 2; rows.length; left--) {
+        try { await attempt(); break; } catch (e) {
+          if (!(e instanceof StaleUndoError)) throw e;
+          if (!left) throw new Error('The table keeps changing in the online library, so nothing was written. Try again in a moment.');
+        }
+      }
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;
     }
+    if (ask) return { ok: false, reason: 'needs_confirm', confirm: ask.token, exposes: ask.list };
     if (replaced) return { ok: false, reason: 'table_replaced' };
     // Undo may be tried again for the table alone when what stopped it can pass.
     let retry = false;
