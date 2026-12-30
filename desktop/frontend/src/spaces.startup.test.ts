@@ -9,7 +9,11 @@ import { resolveSpaceLanding } from './spaceLanding'
 import { SpacesTab } from './components/SpacesTab'
 import { setLocaleGlobal } from './i18n'
 import { installSpaceObject, spaceRef } from './objects/space'
-import { executeAction, setDetachApi, registerView, useRibbonStore, useSpaceStore, useWorkspace } from '@lcl/engine'
+import {
+  executeAction, getActiveSpace, getView, registerView, setActiveSpace, setDetachApi, unregisterView,
+  useRibbonStore, useSpaceStore, useWorkspace,
+} from '@lcl/engine'
+import { WorkspaceHost } from '@lcl/engine/WorkspaceHost'
 import { HOME_SLOT_KEY, homeSlotSpaceId, setHomeSlotSpace, syncHomeSlot } from './homeSlot'
 import {
   applyStartupLanding, awaitedStartupSpace, DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, openStartupPage, registerSpaces,
@@ -38,6 +42,53 @@ it('registers Tangu without a separate Agents Space or ribbon slot', () => {
   expect(ids).toContain('tangu')
   expect(ids).not.toContain('agents')
   expect(useRibbonStore.getState().items.some((item) => item.id === 'space:agents')).toBe(false)
+})
+
+it.each([
+  { from: 'tangu', to: 'amadeus', side: 'left', tabs: ['workspace', 'amadeus-search', 'amadeus-tags'] },
+  { from: 'amadeus', to: 'tangu', side: 'right', tabs: ['tangu-summary', 'tangu-details', 'workspace', 'outline'] },
+])('mounts $to tools without activating them on first entry', async ({ from, to, side, tabs }) => {
+  vi.stubGlobal('amadeus', {})
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  registerSpaces()
+  useSpaceStore.setState({ activeSpaceId: from })
+  const initial = useWorkspace.getState()
+  const types = ['chat', 'amadeus-editor', 'workspace', 'amadeus-search', 'amadeus-tags', 'tangu-summary', 'tangu-details', 'outline']
+  const views = new Map(types.map(type => [type, getView(type)]))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    for (const type of views.keys()) {
+      registerView({ type, displayName: type, factory: ({ leaf }) => React.createElement('div', { 'data-probe': leaf.id }) })
+    }
+    await act(async () => root.render(React.createElement(WorkspaceHost, { dark: false, soft: false, buildDefault: () => getActiveSpace()?.build() })))
+    const api = useWorkspace.getState().api!
+    const activations = new Set<string>()
+    const off = api.onDidActivePanelChange(({ panel }) => {
+      if (panel?.params?.__loc === side) activations.add(panel.params.__type)
+    })
+    await act(async () => setActiveSpace(to))
+    off.dispose()
+    expect([...activations]).toEqual([tabs[0]])
+    expect(api.activePanel?.params).toMatchObject({ __type: tabs[0], __loc: side })
+    const sideTabs = () => side === 'left' ? useWorkspace.getState().leftTabs : useWorkspace.getState().rightTabs
+    expect(sideTabs().map(t => t.type)).toEqual(tabs)
+    for (const type of tabs) {
+      const panel = api.panels.find(p => p.params?.__loc === side && p.params.__type === type)!
+      expect(host.querySelector(`[data-probe="${panel.id}"]`)).not.toBeNull()
+      await act(async () => useWorkspace.getState().activateLeaf(panel.id))
+      expect(api.activePanel?.id).toBe(panel.id)
+    }
+    await act(async () => setActiveSpace(from))
+    await act(async () => setActiveSpace(to))
+    expect(sideTabs().find(t => t.active)?.type).toBe(tabs.at(-1))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    useWorkspace.setState(initial)
+    for (const [type, def] of views) def ? registerView(def) : unregisterView(type)
+  }
 })
 
 it('keeps the legacy id reserved when plugin Spaces arrive', async () => {

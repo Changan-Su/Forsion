@@ -155,10 +155,13 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
     const { page, fetchPage } = actions.current
     if (page?.newer && page.last) void fetchPage({ afterId: page.last }, 'newer')
   }, [])
+  // 没有相邻页时不必量滚动位置。需要分页时，吸底后的排版仍可能移动内容，按绑定时的位置判断首滚方向。
+  const older = page?.older ?? hasEarlier
+  const canPage = !!(older || page?.newer)
   // A gesture can start at the boundary of a short page, without producing a scroll event.
   useEffect(() => {
     const el = root.current
-    if (!el) return
+    if (!el || !canPage) return
     const nearEdge = (dy: number) => {
       if (dy < 0 && el.scrollTop < el.clientHeight) earlier()
       if (dy > 0 && el.scrollHeight - el.scrollTop < el.clientHeight * 2) newer()
@@ -169,7 +172,7 @@ export function useTranscriptWindow(sid: string | null, live: UiMessage[], targe
     el.addEventListener('wheel', wheel, { passive: true })
     el.addEventListener('scroll', scroll, { passive: true })
     return () => { el.removeEventListener('wheel', wheel); el.removeEventListener('scroll', scroll) }
-  }, [sid, root, follow, earlier, newer])
-  return { rows, cardRows, awaiting, earlier, newer, reset, hasEarlier: page?.older ?? hasEarlier,
+  }, [sid, root, follow, canPage, earlier, newer])
+  return { rows, cardRows, awaiting, earlier, newer, reset, hasEarlier: older,
     hasNewer: !!page?.newer, detached: !!page?.detached, browsing: !!page }
 }

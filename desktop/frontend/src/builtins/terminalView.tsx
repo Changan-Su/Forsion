@@ -53,6 +53,9 @@ export const TerminalView: React.FC<ViewProps> = ({ params, leaf }) => {
   const mode = useTheme((s) => s.mode)
   const seed = useTheme((s) => s.seed)
 
+  // 放在装配之前。首次配色由构造器设置，只有切换主题才需要重写 xterm 样式。
+  useEffect(() => { if (term.current) term.current.options.theme = themeFromCss() }, [skin, lang, mode, seed])
+
   useEffect(() => {
     const el = host.current
     if (!el) return
@@ -71,8 +74,12 @@ export const TerminalView: React.FC<ViewProps> = ({ params, leaf }) => {
     tm.loadAddon(fit)
     tm.open(el)
     term.current = tm
-    const safeFit = (): void => { try { if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit() } catch { /* 0 尺寸/已卸载 */ } }
-    safeFit()
+    const fitIfVisible = (): boolean => {
+      if (!el.clientWidth || !el.clientHeight) return false
+      try { fit.fit() } catch { /* 布局尚未就绪 */ }
+      return true
+    }
+    let shown = fitIfVisible()
     // 等一帧再判:命令面板之类的入口要先关掉、把焦点还给 body。
     const focusIfFree = (): void => { requestAnimationFrame(() => { if (!disposed && noOtherInput(el)) tm.focus() }) }
     // 用户刚从入口打开(terminalFocus 的标记)才拿;布局恢复出来的不拿。
@@ -130,7 +137,8 @@ export const TerminalView: React.FC<ViewProps> = ({ params, leaf }) => {
         offs.push(tm.onData((d) => api.write(id, d)).dispose)
         if (early?.length) api.write(id, early.join(''))
         early = null
-        safeFit()
+        // 容器可能已变宽或刚展开，ResizeObserver 的通知还没到。
+        fitIfVisible()
         api.resize(id, tm.cols, tm.rows)
       }).catch((e) => {
         tm.writeln(`\x1b[31m${String(e?.message || e)}\x1b[0m`)
@@ -140,13 +148,11 @@ export const TerminalView: React.FC<ViewProps> = ({ params, leaf }) => {
 
     // 切到已开着的终端标签 / 展开底部面板:从 0 尺寸变可见 + 有新鲜的用户手势 = 用户切过来了。
     // 挂载后头一秒的 0→可见是布局在落位(恢复布局时也会有),不算。
-    let shown = el.clientWidth > 0 && el.clientHeight > 0
     const ro = new ResizeObserver(() => {
-      const nowShown = el.clientWidth > 0 && el.clientHeight > 0
+      const nowShown = fitIfVisible()
       const gesture = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive
       if (nowShown && !shown && gesture && performance.now() - mountedAt > 1000) focusIfFree()
       shown = nowShown
-      safeFit()
       if (ptyId) window.tangu?.pty?.resize(ptyId, tm.cols, tm.rows)
     })
     ro.observe(el)
@@ -160,9 +166,6 @@ export const TerminalView: React.FC<ViewProps> = ({ params, leaf }) => {
       tm.dispose()
     }
   }, [gen]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // 主题切换 → 重上色(不重建终端,滚动缓冲保留)。
-  useEffect(() => { if (term.current) term.current.options.theme = themeFromCss() }, [skin, lang, mode, seed])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg-card, var(--bg))' }}>

@@ -1778,6 +1778,11 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .t2-stream-inner > .t2-userwrap { contain-intrinsic-block-size: auto 64px; }
 .t2-stream-inner > .t2-asst[data-streaming] { content-visibility: visible; }
+/* Mini 首帧就要能点到最后一条回答。只排版这条消息的外框，远处的正文块仍按下方规则跳过。 */
+.mini-card-shell .t2-stream-inner > .t2-asst:not([data-streaming]):nth-last-child(1 of .t2-asst, .t2-userwrap, [data-history-newer]) {
+  content-visibility: visible;
+  contain: layout paint style;
+}
 /* 回退菜单是消息里唯一伸出框外的弹层(往下最高 320px),开着的那条不加 containment,否则被裁 */
 .t2-stream-inner > .t2-userwrap:has(.rewind-menu) { content-visibility: visible; }
 

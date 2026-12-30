@@ -4,6 +4,7 @@ import { CoreViewSlot } from '../builtins/CoreViewSlot'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Bot, ListTodo, NotebookText, Phone } from 'lucide-react'
 import { registerView, useMiniChrome, type ViewProps } from '@lcl/engine'
+import { syncMiniSelection } from '@lcl/engine/miniChrome'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { useI18n, registerMessages, translate } from '../i18n'
@@ -25,13 +26,13 @@ registerMessages({
 })
 
 /** Under the Suspense boundary: acknowledge only once the actual Chat has mounted. */
-function MiniChat(props: ViewProps) {
-  const sessionId = props.params.sessionId
+function MiniChat({ leaf, params }: ViewProps) {
+  const sessionId = params.sessionId
   const Chat = readTanguChatViews()?.Chat // 对话视图是 Tangu 交出来的(核心插件化 2e-7;原来这里 lazy import ChatView)
   useEffect(() => {
     if (Chat && typeof sessionId === 'string') window.tangu?.miniSessionReady?.(sessionId) // 没装 Tangu 画的是空白,不报「已就绪」
   }, [Chat, sessionId])
-  return Chat ? <Chat {...props} /> : null
+  return useMemo(() => Chat ? <Chat leaf={{ ...leaf, type: 'chat' }} params={{ ...params, miniSurface: true }} /> : null, [Chat, leaf, params])
 }
 
 function MiniTangu({ leaf, params }: ViewProps) {
@@ -43,13 +44,16 @@ function MiniTangu({ leaf, params }: ViewProps) {
   const select = (id: string): void => {
     useApp.getState().setActiveId(id || null)
     leaf.setParams({ sessionId: id || undefined, followActive: !id })
+    // 只在本卡已切到所选会话时一起更新胶囊，避免先提交旧标题再补一次。
+    if (id && leaf.params.sessionId === id) syncMiniSelection(picker, id)
   }
   // 会话下拉 + 新会话登记进宿主的胶囊顶栏(lcl/engine/miniChrome.ts),不再自己画一条栏
-  useMiniChrome({ label, placeholder: t('mini.newChat'), value: sessionId ?? '', onSelect: select,
+  const picker = { label, placeholder: t('mini.newChat'), value: sessionId ?? '', onSelect: select,
     items: sessionId && !items.some((item) => item.id === sessionId) ? [{ id: sessionId, label }, ...items] : items,
-    create: { label: t('mini.newChat'), onCreate: () => select('') } })
+    create: { label: t('mini.newChat'), onCreate: () => select('') } }
+  useMiniChrome(picker)
   return <div className="mini-native mini-tangu">
-    <Suspense fallback={null}><MiniChat leaf={{ ...leaf, type: 'chat' }} params={{ ...params, miniSurface: true }} /></Suspense>
+    <Suspense fallback={null}><MiniChat leaf={leaf} params={params} /></Suspense>
   </div>
 }
 

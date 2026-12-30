@@ -7,6 +7,7 @@ import { useApp } from '../../stores/appStore'
 import '../../tangu/store/standalone'
 import type { TranscriptPage } from '../../tangu/store/tanguSlice'
 import type { UiMessage } from '../../types'
+import { trackChatReading } from './chatReadingPosition'
 import { useResettableState } from './useResettableState'
 import { useTranscriptWindow } from './useTranscriptWindow'
 
@@ -70,4 +71,48 @@ it('ignores stale pages and avoids a second render for an empty card response', 
   await act(async () => view.earlier())
   await deliver([row('older', 2)])
   expect(view.rows.map(m => m.id)).toEqual(['older', 'a'])
+})
+
+it('measures only paged streams and uses the post-layout position for the first upward scroll', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  let y = 100
+  const read = vi.fn(() => y)
+  Object.defineProperties(el, { scrollTop: { get: read }, clientHeight: { value: 200 } })
+  const fetchPage = vi.fn(async () => ({ messages: [] }))
+  useApp.setState({
+    historyTail: id => ({ ids: [id], versions: {}, older: id === 'paged', newer: false, missing: false }),
+    readTranscriptPage: fetchPage,
+  })
+  const stream = { current: el }, follow = { current: true }
+  function Probe({ id }: { id: string }) {
+    useTranscriptWindow(id, [], undefined, stream, follow)
+    useLayoutEffect(() => {
+      const controller = trackChatReading(id, el, follow)
+      controller.save()
+      read.mockClear()
+      y = 150 // Layout moved the bottom after saving 100, before the passive listener attached.
+      return () => controller.dispose()
+    }, [id])
+    return null
+  }
+  const open = (id: string) => act(async () => root.render(createElement(Probe, { id })))
+  try {
+    await open('full')
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }))
+    el.dispatchEvent(new Event('scroll'))
+    expect(read).not.toHaveBeenCalled()
+
+    y = 100
+    await open('paged')
+    follow.current = false
+    y = 120
+    await act(async () => { el.dispatchEvent(new Event('scroll')) })
+    expect(fetchPage).toHaveBeenCalledWith('paged', { beforeId: 'paged' })
+    fetchPage.mockClear()
+    y = 130
+    await act(async () => { el.dispatchEvent(new Event('scroll')) })
+    expect(fetchPage).not.toHaveBeenCalled()
+    await act(async () => { el.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 })) })
+    expect(fetchPage).toHaveBeenCalledWith('paged', { beforeId: 'paged' })
+  } finally { el.remove() }
 })

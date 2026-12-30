@@ -1,5 +1,6 @@
 /** One dedicated Space surface; no desktop layout, tabs, ribbon or mobile chrome. */
 import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Check, ChevronDown, CopyPlus, ExternalLink, Plus, Search, X } from 'lucide-react'
 import { getActiveSpace, setActiveSpace, setActiveSpaceCold, useSpaceStore } from './spaceRegistry'
 import { getView, subscribeViews } from './viewRegistry'
@@ -63,7 +64,11 @@ export const MiniColumnHost: React.FC<{
   useEffect(() => subscribeViews(refreshViews), [])
   const spaces = registered.filter(supportsMiniPanel)
   const space = spaces.find((s) => s.id === activeId)
-  const active = useWorkspace((s) => s.mainLeaves.find((r) => r.id === s.activeMainId))
+  // 标题由胶囊提供。视图单独把标题同步回工作区时无需再次刷新整个窗口。
+  const active = useWorkspace(useShallow((s) => {
+    const leaf = s.mainLeaves.find((r) => r.id === s.activeMainId)
+    return leaf && { id: leaf.id, type: leaf.type, loc: leaf.loc, params: leaf.params }
+  }))
   // 前进后退:这一格记过不止一条历史就给(12-04 用户:「Mini Panel 也要支持前进后退」)。原来只认直开的对话;笔记 Mini 里点双链、
   // 选笔记,对话 Mini 里换会话,插件 Mini 视图换参数,都往这一格的历史里记(各自的记账见 amadeusViews / bootstrapEngine)。
   const hasHistory = useNav((s) => !!active && (s.stacks[active.id]?.entries.length ?? 0) > 1)
@@ -143,10 +148,9 @@ export const MiniColumnHost: React.FC<{
     return () => window.removeEventListener('keydown', escape)
   }, [])
 
-  // 改标题也会替换 active。正文只跟随视图、参数和插件注册变化，标题由胶囊单独刷新。
   const target = direct?.view.type ?? space?.mini?.view.type
   const leaf = useMemo(() => target && active?.type === target ? useWorkspace.getState().getActiveLeaf() : null,
-    [active?.id, active?.type, active?.loc, active?.params, target, activeId, space, revision])
+    [active, target, activeId, space, revision])
   const view = leaf ? getView(leaf.type) : null
   const navigationId = hasHistory ? leaf?.id : undefined
   const showMain = (): void => {
@@ -174,7 +178,7 @@ export const MiniColumnHost: React.FC<{
             <span className="mini-card-cap-div" />
             <button className="mini-card-picker" aria-label={picker.label} aria-expanded={openMenu === 'picker'}
               onClick={() => toggleMenu('picker')}>
-              <span>{picker.items.find((i) => i.id === picker.value)?.label || picker.placeholder}</span><ChevronDown size={12} />
+              <span>{pickedLabel}</span><ChevronDown size={12} />
             </button>
           </>}
         </div>

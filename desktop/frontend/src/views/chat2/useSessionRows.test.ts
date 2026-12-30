@@ -148,3 +148,76 @@ it('shares sidebar lookups while keeping archived sources and the first matching
     expect(reads).toBe(2)
   } finally { polling.mockRestore() }
 })
+
+it('redraws just the switched rows and keeps other rows interactive with current callbacks and status', async () => {
+  const polling = vi.spyOn(await import('./processStore'), 'useProcessPolling').mockImplementation(() => {})
+  const row = vi.spyOn(await import('../../components/SidebarRow'), 'SidebarRow')
+  const tree = vi.spyOn(await import('./sessionTree'), 'nestSessions')
+  try {
+    const { SidebarPane } = await import('./SidebarPane')
+    const sessions = ['a', 'b', 'c', 'child'].map((id) => ({
+      id, title: id, project_path: '/p', parent_session_id: id === 'child' ? 'c' : null,
+    } as SessionRecord))
+    const props = {
+      sessions, archivedSessions: [], runningIds: new Set(), unreadIds: new Set(), onSelect: vi.fn(),
+      workspaces: [{ kind: 'local', key: '/p', name: 'Project', path: '/p', system: true }],
+    } as unknown as SidebarPaneProps
+    const show = (activeId: string) => act(async () => root.render(h(SidebarPane, { ...props, activeId })))
+    const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)!.click())
+    await show('a')
+    expect(row).toHaveBeenCalledTimes(4)
+    row.mockClear()
+    tree.mockClear()
+    props.onSelect = vi.fn()
+    await show('b')
+    expect(row.mock.calls.map(([r]) => r.selId)).toEqual(['a', 'b'])
+    expect(tree).not.toHaveBeenCalled()
+    await click('[data-sel-id="c"]')
+    expect(props.onSelect).toHaveBeenCalledWith('c', undefined)
+    props.attentionIds = new Map([['child', { n: 2, localOnly: false }]])
+    await show('c')
+    expect(host.querySelector('[data-sel-id="child"] [data-attention="2"]')).toBeTruthy()
+    await click('[data-sel-id="c"] .t2s-kids')
+    expect(host.querySelector('[data-sel-id="c"] .wait')).toBeTruthy()
+    await click('[data-sel-id="c"] .t2s-lead-chev')
+    expect(host.querySelector('[data-sel-id="child"] [data-attention="2"]')).toBeTruthy()
+  } finally {
+    localStorage.removeItem('forsion_tangu_collapsed_parents')
+    polling.mockRestore()
+    row.mockRestore()
+    tree.mockRestore()
+  }
+})
+
+it('keeps unchanged row times across switches and refreshes on local day and locale changes', async () => {
+  const polling = vi.spyOn(await import('./processStore'), 'useProcessPolling').mockImplementation(() => {})
+  const time = vi.spyOn(await import('../../format/time'), 'formatRowTime')
+  const { setLocaleGlobal } = await import('../../i18n')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 8, 23, 59).getTime())
+  try {
+    const { SidebarPane } = await import('./SidebarPane')
+    const props = {
+      flat: true, archivedSessions: [], runningIds: new Set(), unreadIds: new Set(),
+      sessions: ['a', 'b', 'c'].map((id) => ({ id, project_path: '/p', updated_at: '2026-05-08T14:35:00' })),
+      workspaces: [{ kind: 'local', key: '/p', name: 'Project', path: '/p', system: true }],
+    } as unknown as SidebarPaneProps
+    const show = (activeId: string) => act(async () => root.render(h(SidebarPane, { ...props, activeId })))
+    const unchanged = () => host.querySelector('[data-sel-id="c"] .t2s-srow-time')?.textContent
+    await show('a')
+    expect(unchanged()).toBe('14:35')
+    time.mockClear()
+    await show('b')
+    expect(time).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(new Date(2026, 4, 9, 0, 1).getTime())
+    await show('b')
+    expect(unchanged()).toBe('昨天')
+    setLocaleGlobal('en')
+    await show('b')
+    expect(unchanged()).toBe('yesterday')
+  } finally {
+    clock.mockRestore()
+    setLocaleGlobal('zh')
+    time.mockRestore()
+    polling.mockRestore()
+  }
+})

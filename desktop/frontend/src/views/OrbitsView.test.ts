@@ -401,3 +401,53 @@ it.each([false, true])('shows only enabled Super Agent badges and clears stale r
     kind.mockRestore()
   }
 })
+
+it('refreshes the same chat tabs only when the local day or timezone offset changes', async () => {
+  const pane = vi.spyOn(await import('./chat2/SidebarPane'), 'SidebarPane')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 8, 23, 59).getTime())
+  const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+  const refreshTabs = () => act(async () => useWorkspace.setState({ mainTabs: [...ws().mainTabs] }))
+  const time = () => find('[data-sel-id="unchanged"] .t2s-srow-time')?.textContent
+  try {
+    useApp.setState({ sessions: [{
+      id: 'unchanged', title: 'Same chat', projectless: true, created_at: '2026-05-08', updated_at: '2026-05-08T14:35:00',
+      model_id: null, archived: false, emoji: null, agent_config: null,
+    }] })
+    await renderSidebar()
+    expect(time()).toBe('14:35')
+    pane.mockClear()
+    await refreshTabs()
+    expect(pane).not.toHaveBeenCalled()
+    clock.mockReturnValue(new Date(2026, 4, 9, 0, 1).getTime())
+    await refreshTabs()
+    expect(time()).toBe('昨天')
+    pane.mockClear()
+    offset.mockReturnValue(new Date(Date.now()).getTimezoneOffset() + 60)
+    await refreshTabs()
+    expect(pane).toHaveBeenCalled()
+  } finally {
+    offset.mockRestore()
+    clock.mockRestore()
+    pane.mockRestore()
+  }
+})
+
+it('reuses workspace groups between chats and refreshes them on directory and channel changes', async () => {
+  const { workspaces, defaultWsDir, channelWorkspaces, activeId } = useApp.getState()
+  const read = vi.fn(workspaces)
+  try {
+    useApp.setState({ workspaces: read, activeId: 'first', defaultWsDir: '/first' })
+    await renderSidebar()
+    expect(find('[data-workspace-key="/first"]')).toBeTruthy()
+    read.mockClear()
+    await act(async () => useApp.setState({ activeId: 'second' }))
+    expect(read).not.toHaveBeenCalled()
+    await act(async () => useApp.setState({ defaultWsDir: '/second' }))
+    expect(find('[data-workspace-key="/first"]')).toBeNull()
+    expect(find('[data-workspace-key="/second"]')).toBeTruthy()
+    await act(async () => useApp.setState({ channelWorkspaces: [{ key: '/channel', kind: 'channel', path: '/channel', name: 'Channel', channel: 'telegram' }] }))
+    expect(find('[data-workspace-key="/channel"]')).toBeTruthy()
+  } finally {
+    await act(async () => useApp.setState({ workspaces, defaultWsDir, channelWorkspaces, activeId }))
+  }
+})

@@ -19,7 +19,7 @@ import { RemoveDialog } from '../../components/RemoveDialog'
 import { isProjectWorkspace } from '../../stores/projectSettings'
 import { sessionWorkspaceKey, type ChannelKind, type SessionRecord, type TanguDesktopConfig, type WorkspaceDescriptor } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { AnimatedCollapse } from '../../components/AnimatedUI'
-import { registerMessages, useI18n } from '../../i18n'
+import { currentLocale, registerMessages, useI18n } from '../../i18n'
 import { useItemSelect, useSelectionFollowsActive } from '../itemSelect'
 import { tipProps, tipT } from '../../hoverTip'
 import { setChannelConnectedSession } from '../../services/backendService'
@@ -36,7 +36,7 @@ import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, sessio
 import { homeTarget } from '../../services/engine/targets'
 import { confirmDeleteSessions } from './sessionDelete'
 import { toggleArchived, useArchivedFloatOpen } from './ArchivedView'
-import { formatRowTime } from '../../format/time'
+import { formatRowTime, type TimeOpts } from '../../format/time'
 import { ListSection, PullHint, SwipeRow, closeOtherSwipes, dayBucket, usePullToSearch, withSections, type SwipeAction } from '../../components/phoneList'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { useApp } from '../../stores/appStore'
@@ -197,8 +197,94 @@ export const SpecialRow: React.FC<{
   </button>
 )
 
+interface RowActions {
+  select(s: SessionRecord, e: React.MouseEvent): void
+  openMenu(e: React.MouseEvent, s: SessionRecord): void
+  drag(s: SessionRecord, e: React.DragEvent<HTMLDivElement>): void
+  toggleKids(id: string): void
+  setPhoneBranch(id: string): void
+}
+
+const SessionListRow = React.memo(function SessionListRow({
+  s, actions, depth, className, icon, kids, kidsHidden, kidsTitle, status, attention, time, label, source, timeline, project, editor,
+}: {
+  s: SessionRecord
+  actions: React.RefObject<RowActions>
+  depth: number
+  className?: string
+  icon: React.ReactNode
+  kids: number
+  kidsHidden: boolean
+  kidsTitle?: string
+  status: RowStatus
+  attention?: { n: number; localOnly: boolean }
+  time: TimeOpts
+  label: string
+  source?: string
+  timeline?: boolean
+  project?: string
+  editor: React.ReactElement | false
+}) {
+  const toggleBranch = (e: React.MouseEvent): void => {
+    e.stopPropagation()
+    if (timeline && depth >= 2) actions.current.setPhoneBranch(s.id)
+    else actions.current.toggleKids(s.id)
+  }
+  const pad = rowPadLeft(Math.max(0, depth - 1))
+  return (
+    <SidebarRow
+      as="button" className={className} selId={s.id}
+      title={s.summary || s.title || undefined}
+      depth={depth} style={{ ['--kid-pad' as string]: `${pad}px` }}
+      lead={<>
+        <SessionIcon emoji={s.emoji} fallback={icon} />
+        {kids > 0 && (
+          <span className={`t2s-chev t2s-lead-chev${kidsHidden ? '' : ' open'}`} onClick={toggleBranch}><ChevronRight size={12} /></span>
+        )}
+      </>}
+      trailing={<>
+        {kids > 0 && (
+          <span className="t2s-kids" title={kidsTitle} onClick={toggleBranch}>
+            <MessagesSquare />{kids}
+          </span>
+        )}
+        <BackgroundMark sessionId={s.id} />
+        {attention && status === 'wait' && !kidsHidden ? <AttentionDot n={attention.n} localOnly={attention.localOnly} /> : status && <StatusMark status={status} />}
+        <span className="t2s-srow-time">{formatRowTime(s.updated_at, time)}</span>
+        <span className="t2s-srow-menu" onClick={(e) => actions.current.openMenu(e, s)}>{moreIcon}</span>
+      </>}
+      onClick={(e) => actions.current.select(s, e)}
+      onKeyDown={menuKey} onContextMenu={(e) => actions.current.openMenu(e, s)}
+      draggable={!timeline && !editor}
+      onDragStart={(e) => actions.current.drag(s, e)}
+    >
+      {editor || (timeline || source !== undefined ? (
+        <span className="t2s-srow-text">
+          <span className="t2s-srow-title">{label}</span>
+          {source !== undefined && <span className="t2s-branch-source" title={source}>{source}</span>}
+          {timeline && (project || s.summary) && (
+            <span className="t2s-srow-sub">{project && <span className="t2s-srow-tag">{project}</span>}{project && s.summary ? ' · ' : ''}{s.summary}</span>
+          )}
+        </span>
+      ) : (
+        <span className="t2s-srow-title">{label}</span>
+      ))}
+    </SidebarRow>
+  )
+})
+
+export function useSessionRowTime(): TimeOpts {
+  // 行尾时间按本地日历日显示。换日、切语言和时区偏移变化时，未选中的行也要刷新。
+  const locale = currentLocale()
+  const now = new Date(Date.now())
+  const offset = now.getTimezoneOffset()
+  const day = now.setHours(0, 0, 0, 0)
+  return useMemo(() => ({ now: day, locale }), [day, locale, offset])
+}
+
 export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   const { t } = useI18n()
+  const rowTime = useSessionRowTime()
   const rootRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   usePullToSearch(scrollRef, p.timeline ? p.onSearch : undefined)
@@ -300,8 +386,13 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
       if (!byKey.has(key)) byKey.set(key, [])
       byKey.get(key)!.push(s)
     }
-    return byKey
-  }, [workspaceOf, p.sessions])
+    // 项目顺序和选中项会变，同一组记录的父子关系不变。手机时间线另有置顶规则。
+    return new Map([...byKey].map(([key, items]) => [key, {
+      items,
+      nodes: p.timeline ? undefined : nestSessions(items),
+      at: !p.timeline && p.orderBy === 'activity' ? items.reduce((m, s) => Math.max(m, sessionActivityAt(s.updated_at)), 0) : 0,
+    }]))
+  }, [workspaceOf, p.sessions, p.timeline, p.orderBy])
 
   const orderedWorkspaces = useMemo(() => {
     const byKey = new Map(p.workspaces.map((w) => [w.key, w] as const))
@@ -325,7 +416,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     }
     const wsEntries: Entry[] = orderedWorkspaces.map((ws) => ({
       key: `ws:${ws.key}`, ws,
-      at: p.orderBy === 'activity' ? (grouped.get(ws.key) || []).reduce((m, s) => Math.max(m, sessionActivityAt(s.updated_at)), 0) : 0,
+      at: grouped.get(ws.key)?.at ?? 0,
     }))
     if (p.orderBy !== 'activity') return wsEntries
     const extra: Entry[] = (p.extraRows || []).map((r) => ({ key: `row:${r.key}`, at: r.at, node: r.node }))
@@ -407,7 +498,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     })
     const key = workspaceOf(active)
     openGroup(key)
-    const roots = nestSessions(grouped.get(key) || [])
+    const group = grouped.get(key)
+    const roots = group?.nodes ?? nestSessions(group?.items ?? [])
     const rootIds = new Set([active.id, ...ancestors.map((a) => a.id)])
     const rootIndex = roots.findIndex((n) => rootIds.has(n.s.id))
     if (rootIndex >= sessionLimit + (expandedExtra.get(key) || 0)) setExpandedExtra(key, rootIndex + 1 - sessionLimit)
@@ -592,127 +684,86 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     return ws && ws.kind !== 'rootless' && !ws.system ? workspaceGroupLabel(ws, t) : ''
   }
 
+  const actions: RowActions = {
+    openMenu,
+    toggleKids,
+    setPhoneBranch,
+    select(s, e) {
+      const act = sel.click(s.id, e)
+      if (act.open === 'none') return
+      p.onSelect(s.id, act.open === 'new' ? { newTab: true } : undefined)
+      const workspaceKey = p.sessionWorkspaceKeyOf ? p.sessionWorkspaceKeyOf(s) : workspaceOf(s)
+      if (workspaceKey) {
+        p.onActivateEntry?.(`ws:${workspaceKey}`)
+        enterGroup(workspaceKey)
+      }
+    },
+    // 聊天区优先接收会话引用。拖到标签栏或主区正文时，若落点未接收引用，就在该处打开会话。
+    drag(s, e) {
+      const r = e.currentTarget.getBoundingClientRect()
+      e.dataTransfer.setDragImage(e.currentTarget, e.clientX - r.left, e.clientY - r.top)
+      e.dataTransfer.effectAllowed = 'copy'
+      // 拖已选中的会话 = 整批带走(引用块支持多条)。
+      const all = [...allSessions, ...allArchived]
+      const refs = sel.batch(s.id).map((id) => {
+        const x = all.find((y) => y.id === id)
+        return { kind: 'session' as const, id, title: displaySessionTitle(x?.title, t) }
+      })
+      setChatRefDrag(e.dataTransfer, refs)
+      startOpenDrag(e.dataTransfer, { open: () => p.onSelect(s.id) })
+    },
+  }
+  // 未重绘的行也要用最近一次提交的选择、菜单和拖拽逻辑。
+  const rowActions = useRef(actions)
+  React.useLayoutEffect(() => { rowActions.current = actions })
+
   const statusOf = (s: SessionRecord): RowStatus => rowStatus(s, !!p.attentionIds?.get(s.id), p.runningIds.has(s.id), p.unreadIds.has(s.id))
-  const renderItem = (s: SessionRecord, tree?: { node?: TreeNode<SessionRecord>; depth: number; kidLast?: boolean }) => {
-    const kids = tree?.node?.kids || []
-    const treeDepth = tree?.depth || 0
+  const renderNode = (node: TreeNode<SessionRecord>, treeDepth = 0, last = false): React.ReactNode => {
+    const { s, kids } = node
     const isKid = treeDepth > 0
     const kidsHidden = kids.length > 0 && (kidsCollapsed.has(s.id) || (!!p.timeline && treeDepth >= 2))
     const att = p.attentionIds?.get(s.id)
-    const st = kidsHidden ? mergeStatus([statusOf(s), ...sessionDescendants(tree!.node!).map(statusOf)]) : statusOf(s)
+    const st = kidsHidden ? mergeStatus([statusOf(s), ...sessionDescendants(node).map(statusOf)]) : statusOf(s)
     const depth = (p.flat || p.timeline ? 0 : 1) + Math.min(3, treeDepth)
-    const pad = rowPadLeft(Math.max(0, depth - 1))
-    const treeStyle = { ['--kid-pad' as string]: `${pad}px` }
     const source = ((treeDepth === 0 && s.parent_session_id) || treeDepth > 3) ? ancestorsOf(s) : null
-    const sourceLabel = !source ? '' : source.cyclic ? t('sidebar.branchCycle') : source.missing ? t('sidebar.branchMissing')
+    const sourceLabel = !source ? undefined : source.cyclic ? t('sidebar.branchCycle') : source.missing ? t('sidebar.branchMissing')
       : t('sidebar.branchSource', { path: source.ancestors.map((a) => displaySessionTitle(a.title, t)).join(' › ') })
-    const project = p.timeline ? projectTag(s) : ''
-    const toggleBranch = (): void => {
-      if (p.timeline && treeDepth >= 2 && kids.length) setPhoneBranch(s.id)
-      else toggleKids(s.id)
-    }
     const row = (
-    <SidebarRow
-      key={s.id}
-      as="button"
-      className={[s.id === p.activeId && 'active', sel.has(s.id) && 'sel', isKid && 't2s-kid', tree?.kidLast && 'last', kids.length > 0 && !kidsHidden && 't2s-has-kids'].filter(Boolean).join(' ') || undefined}
-      selId={s.id}
-      // Historian 会话摘要 → 悬停预览(无摘要回落标题本身,长标题被截断时仍可读全)。
-      title={s.summary || s.title || undefined}
-      // 组内行缩进一级(组头 depth 0)—— 与笔记树「文件夹内的笔记」同档,见 treeIndent.ts;平铺(Chat 模式)没有组头,顶格。
-      depth={depth}
-      // 时间线的行不走树的缩进:左边距由 phoneList.css 给
-      style={treeStyle}
-      // 前导槽:与笔记/插件源 view 同构 → 三模式切换时图标不跳。有子会话的行 hover 时图标换成开合箭头(同笔记树)。
-      // 状态 10-17 起在行尾(StatusMark),不再贴在图标角上。
-      lead={<>
-        <SessionIcon emoji={s.emoji} fallback={s.fork_message_id ? branchIcon : p.rowIcon?.(s) ?? messageIcon} />
-        {kids.length > 0 && (
-          <span className={`t2s-chev t2s-lead-chev${kidsHidden ? '' : ' open'}`} onClick={(e) => { e.stopPropagation(); toggleBranch() }}><ChevronRight size={12} /></span>
+      <SessionListRow
+        s={s} actions={rowActions} depth={depth}
+        className={[s.id === p.activeId && 'active', sel.has(s.id) && 'sel', isKid && 't2s-kid', last && 'last', kids.length > 0 && !kidsHidden && 't2s-has-kids'].filter(Boolean).join(' ') || undefined}
+        icon={s.fork_message_id ? branchIcon : p.rowIcon?.(s) ?? messageIcon}
+        kids={kids.length} kidsHidden={kidsHidden} kidsTitle={kids.length ? t('sidebar.kids', { n: kids.length }) : undefined}
+        status={st} attention={att} time={rowTime}
+        label={displaySessionTitle(s.title, t)} source={sourceLabel}
+        timeline={p.timeline} project={p.timeline ? projectTag(s) : undefined}
+        editor={renaming === s.id && (
+          <input
+            ref={renameRef}
+            className="t2s-rename"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null) }}
+            onClick={(e) => e.stopPropagation()}
+          />
         )}
-      </>}
-      // 行尾的时间只在手机的整屏列表里显示(sidebar2.css 按 .mb-shell[data-native-chrome] 放出来);桌面侧栏窄,不显示。
-      trailing={<>
-        {kids.length > 0 && (
-          <span className="t2s-kids" title={t('sidebar.kids', { n: kids.length })} onClick={(e) => { e.stopPropagation(); toggleBranch() }}>
-            <MessagesSquare />{kids.length}
-          </span>
-        )}
-        <BackgroundMark sessionId={s.id} />
-        {att && st === 'wait' && !kidsHidden ? <AttentionDot n={att.n} localOnly={att.localOnly} /> : st && <StatusMark status={st} />}
-        <span className="t2s-srow-time">{formatRowTime(s.updated_at)}</span>
-        <span className="t2s-srow-menu" onClick={(e) => openMenu(e as React.MouseEvent, s)}>{moreIcon}</span>
-      </>}
-      // 统一点击语义(见 views/itemSelect):裸击开、⌘ 开新标签、shift/option 只动选中态。
-      onClick={(e) => {
-        const act = sel.click(s.id, e)
-        if (act.open === 'none') return
-        p.onSelect(s.id, act.open === 'new' ? { newTab: true } : undefined)
-        const workspaceKey = p.sessionWorkspaceKeyOf ? p.sessionWorkspaceKeyOf(s) : workspaceOf(s)
-        if (workspaceKey) {
-          p.onActivateEntry?.(`ws:${workspaceKey}`)
-          enterGroup(workspaceKey)
-        }
-      }}
-      onKeyDown={menuKey} onContextMenu={(e) => openMenu(e, s)}
-      // 拖到聊天区 = 插入 [[session:id]] 引用(agent 用 read_session 读)。重命名中不拖,否则选不了文字。
-      draggable={!p.timeline && renaming !== s.id}
-      onDragStart={(e) => {
-        const r = e.currentTarget.getBoundingClientRect()
-        e.dataTransfer.setDragImage(e.currentTarget, e.clientX - r.left, e.clientY - r.top)
-        e.dataTransfer.effectAllowed = 'copy'
-        // 拖已选中的会话 = 整批带走(引用块支持多条)。
-        const all = [...allSessions, ...allArchived]
-        const refs = sel.batch(s.id).map((id) => {
-          const x = all.find((y) => y.id === id)
-          return { kind: 'session' as const, id, title: displaySessionTitle(x?.title, t) }
-        })
-        setChatRefDrag(e.dataTransfer, refs)
-        // 拖进标签栏 / 主区正文 = 在落点开这一个会话(引擎冒泡阶段接,聊天区先接了就是插引用)。
-        startOpenDrag(e.dataTransfer, { open: () => p.onSelect(s.id) })
-      }}
-    >
-      {renaming === s.id ? (
-        <input
-          ref={renameRef}
-          className="t2s-rename"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitRename}
-          onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null) }}
-          onClick={(e) => e.stopPropagation()}
-        />
-      ) : p.timeline || source ? (
-        <span className="t2s-srow-text">
-          <span className="t2s-srow-title">{displaySessionTitle(s.title, t)}</span>
-          {source && <span className="t2s-branch-source" title={sourceLabel}>{sourceLabel}</span>}
-          {p.timeline && (project || s.summary) && (
-            <span className="t2s-srow-sub">{project && <span className="t2s-srow-tag">{project}</span>}{project && s.summary ? ' · ' : ''}{s.summary}</span>
-          )}
-        </span>
-      ) : (
-        <span className="t2s-srow-title">{displaySessionTitle(s.title, t)}</span>
-      )}
-    </SidebarRow>
+      />
     )
-    return p.timeline ? <SwipeRow key={s.id} actions={swipeActions(s)}>{row}</SwipeRow> : row
+    return (
+      <React.Fragment key={s.id}>
+        {source && !isKid && !phoneRoot && source.ancestors.length > 0 && (
+          <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
+            {source.ancestors.map((a) => <button key={a.id} onClick={() => p.onSelect(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
+          </nav>
+        )}
+        {p.timeline ? <SwipeRow actions={swipeActions(s)}>{row}</SwipeRow> : row}
+        {kids.length > 0 && (p.timeline && treeDepth >= 2 ? (
+          <button className="t2s-branch-open" onClick={() => setPhoneBranch(s.id)}>{t('sidebar.branchOpen')} · {kids.length}<ChevronRight size={12} /></button>
+        ) : <AnimatedCollapse open={!kidsHidden}>{!kidsHidden && kids.map((k, i) => renderNode(k, treeDepth + 1, i === kids.length - 1))}</AnimatedCollapse>)}
+      </React.Fragment>
+    )
   }
-  const renderNode = (n: TreeNode<SessionRecord>, depth = 0, last = false): React.ReactNode => (
-    <React.Fragment key={n.s.id}>
-      {renderItem(n.s, { node: n, depth, kidLast: last })}
-      {n.kids.length > 0 && (p.timeline && depth >= 2 ? (
-        <button className="t2s-branch-open" onClick={() => setPhoneBranch(n.s.id)}>{t('sidebar.branchOpen')} · {n.kids.length}<ChevronRight size={12} /></button>
-      ) : <AnimatedCollapse open={!kidsCollapsed.has(n.s.id)}>{!kidsCollapsed.has(n.s.id) && n.kids.map((k, i) => renderNode(k, depth + 1, i === n.kids.length - 1))}</AnimatedCollapse>)}
-    </React.Fragment>
-  )
-  const sourceLink = (s: SessionRecord) => {
-    const origin = ancestorsOf(s)
-    if (!origin.ancestors.length) return null
-    return <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
-      {origin.ancestors.map((a) => <button key={a.id} onClick={() => p.onSelect(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
-    </nav>
-  }
-
 
   const dockHost = useNativeChromeSpaces()
   /** Chat | Work 胶囊滑块往哪边拉(写进 data-dir,后沿晚出发;见 sidebar2.css .t2s-vaultseg-thumb)。 */
@@ -779,7 +830,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         </nav>}
         {p.timeline && withSections(entries, (en) => (isOrbitPinned(p.pinnedEntries || {}, en.key) ? 'pinned' : dayBucket(en.at))).map((x) => (
           'section' in x ? <ListSection key={`sec:${x.section}`} bucket={x.section} />
-            : x.item.session ? <React.Fragment key={x.item.key}>{x.item.session.parent_session_id && !phoneRoot && sourceLink(x.item.session)}{renderNode(treeById.get(x.item.session.id)!)}</React.Fragment>
+            : x.item.session ? <React.Fragment key={x.item.key}>{renderNode(treeById.get(x.item.session.id)!)}</React.Fragment>
               : <React.Fragment key={x.item.key}>{x.item.node}</React.Fragment>
         ))}
         {!p.timeline && entries.map((en, wi) => {
@@ -788,11 +839,11 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
               // 「项目」分区标题落在第一个项目组上方(轨道档按活动混排时,私聊 / 团队行可能排在它前面)
               const head = en.key === firstWsKey ? projectHead : null
               const pinned = isOrbitPinned(p.pinnedEntries || {}, en.key)
-              const items = grouped.get(ws.key) || []
+              const group = grouped.get(ws.key)
               // 子会话挂在主会话下面(sessionTree.ts);条数上限只数主会话那一层,子会话跟着主会话走。
-              const nodes = nestSessions(items)
+              const nodes = group?.nodes ?? []
               // 平铺(Chat 模式):整组直接铺开,不画组头、不折叠、不限条数(聊天列表就该是整份)。
-              if (p.flat) return <div key={ws.key} className="t2s-group-sessions t2s-flat">{nodes.map((n) => <React.Fragment key={n.s.id}>{n.s.parent_session_id && sourceLink(n.s)}{renderNode(n)}</React.Fragment>)}</div>
+              if (p.flat) return <div key={ws.key} className="t2s-group-sessions t2s-flat">{nodes.map((n) => renderNode(n))}</div>
               const isCollapsed = collapsedGroups.has(ws.key)
               const extra = expandedExtra.get(ws.key) || 0
               const shown = sessionLimit + extra
@@ -829,7 +880,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
                     {...tipProps(() => [
                       ws.path || '',
                       isMissing(ws) ? t('relink.missingTip', { path: ws.key }) : '',
-                      tipT('tip.sessions', { count: items.length }),
+                      tipT('tip.sessions', { count: group?.items.length ?? 0 }),
                     ].filter(Boolean))}
                     draggable={manualOrder && wsRenaming !== ws.key}
                     onKeyDown={menuKey} onContextMenu={(e) => openWsMenu(e, ws)}
@@ -882,7 +933,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
                   </div>
                   <AnimatedCollapse open={!isCollapsed}>
                     <div className={`t2s-group-sessions${after && !isCollapsed ? ' drag-over-end' : ''}`} {...dropOn}>
-                      {nodes.slice(0, shown).map((n) => <React.Fragment key={n.s.id}>{n.s.parent_session_id && sourceLink(n.s)}{renderNode(n)}</React.Fragment>)}
+                      {nodes.slice(0, shown).map((n) => renderNode(n))}
                       {(nodes.length > shown || extra > 0) && (
                         <div className="t2s-viewmore-row">
                           {/* 原地分段展开(不再跳主区;进主区走组菜单「在主区打开」)。数字是**余下几条**(U-37)。 */}
