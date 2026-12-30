@@ -26,6 +26,8 @@ export const LOCAL_UNIT_ARG = '--forsion-unit'
 export const LOCAL_UNIT_QUIT_ARG = '--forsion-unit-quit'
 /** 与 LOCAL_UNIT_ARG 同时出现:收着窗口起来(个人那份在后台拉起组织的 Unit)。已经在跑就什么也不做。 */
 export const LOCAL_UNIT_BACKGROUND_ARG = '--forsion-unit-background'
+/** 组织的 Unit 露着的时候重启,新的那份按它摆回原来的位置:`=<state>,<x>,<y>,<width>,<height>[,handed]`。 */
+export const LOCAL_UNIT_PLACE_ARG = '--forsion-unit-place'
 
 /** 文件夹内的子目录名。 */
 export const LOCAL_UNIT_DIRS = { home: 'home', appData: 'app-data', workspace: 'Forsion' } as const
