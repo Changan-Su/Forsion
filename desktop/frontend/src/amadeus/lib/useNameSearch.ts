@@ -13,15 +13,16 @@ function loadDictionary() {
 }
 
 /** Start loading on opening the picker. The input remains live during a cold chunk fetch. */
-export function useNameDictionary() {
+export function useNameDictionary(enabled = true) {
   const [settled, setSettled] = useState(!!dictionary)
   useEffect(() => {
+    if (!enabled) return
     if (dictionary) { setSettled(true); return }
     let live = true
     void loadDictionary().then(() => { if (live) setSettled(true) })
     return () => { live = false }
-  }, [])
-  return { lookup: dictionary, pending: !settled && !dictionary }
+  }, [enabled])
+  return { lookup: enabled ? dictionary : undefined, pending: enabled && !settled && !dictionary }
 }
 
 /** A fast Enter can arrive before the dictionary. Confirm against the resulting rows, but only

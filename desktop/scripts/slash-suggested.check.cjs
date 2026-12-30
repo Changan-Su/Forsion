@@ -15,10 +15,10 @@ const SEED = '# 发布手册\n\n第一段 ALPHA\n\n尾段 OMEGA\n'
 const sleep = (p, ms = 250) => p.waitForTimeout(ms)
 const PM = '.unified-body .ProseMirror'
 
-async function open(browser, opts = {}, query = '') {
+async function open(browser, opts = {}, query = '', seed = SEED) {
   const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 900 }, ...opts })
   p.setDefaultTimeout(15000); p.on('pageerror', (e) => errors.push(e.message))
-  await p.goto(origin + '?upage&upane' + query + '&useed=' + encodeURIComponent(SEED))
+  await p.goto(origin + '?upage&upane' + query + '&useed=' + encodeURIComponent(seed))
   await p.locator(PM).waitFor({ timeout: 120000 }); await sleep(p, 600)
   return p
 }
@@ -46,7 +46,7 @@ async function main() {
     const want = ['text', 'todo', 'ul', 'h1', 'h2', 'callout-note', 'table', 'image', 'columns', 'toc']
     ok('常用的顺序:文本、待办、无序列表、标题 1、标题 2、(标注)、表格、图片、分栏、(目录)', JSON.stringify(gs[0].keys) === JSON.stringify(want.filter((k) => gs[0].keys.includes(k))) && ['text', 'todo', 'ul', 'h1', 'h2', 'table', 'image', 'columns'].every((k) => gs[0].keys.includes(k)), gs[0].keys)
     const all = gs.flatMap((g) => g.keys)
-    ok('「基础」页里每一项只出现一次', new Set(all).size === all.length, all)
+    ok('「全部」页里每一项只出现一次', new Set(all).size === all.length, all)
     ok('标题 3–6 收进「基础」组', ['h3', 'h4', 'h5', 'h6'].every((k) => gs[1].keys.includes(k)), gs[1].keys)
     ok('引用、折叠、代码不在常用里', ['quote', 'fold', 'code'].every((k) => !gs[0].keys.includes(k) && all.includes(k)))
     ok('首项高亮的是「文本」', (await p.locator('.slash-item[data-active]').getAttribute('data-key')) === 'text')
@@ -86,6 +86,133 @@ async function main() {
     const hasTable = await p.evaluate(() => { let t = false; window.__upage.probe.view().state.doc.descendants((n) => { if (n.type.name === 'table') t = true }); return t })
     ok('点常用里的「表格」插入表格,菜单和卡片都关了', hasTable && await p.locator('.slash-menu').count() === 0 && await p.locator('.slash-preview').count() === 0)
     await p.close()
+
+    // Keep the first dictionary request pending through confirmation, including when there are no literal matches.
+    for (const [query, key, outcome] of [
+      ['txt', 'Enter', 'text'], ['xmzb', 'Enter', 'report'], ['xmzb', 'Tab', 'report'],
+      ['xmzb', 'Enter', 'cancel'], ['xmzb', 'Enter', 'dismiss'], ['zzzzzzz', 'Enter', 'miss'],
+    ]) {
+      const page = await open(browser)
+      let release, intercepted = false
+      const gate = new Promise((resolve) => { release = resolve })
+      const dictionary = /pinyinlite.*index_full/
+      await page.route(dictionary, async (route) => {
+        intercepted = true
+        await gate
+        await route.continue()
+      })
+      await page.evaluate(() => window.__ep.loadPlugin(`
+        ctx.registerSlashItem({ id: 'report', label: '项目周报', scaffold: 'REPORT' })
+      `, { id: 'slash-cold' }))
+      await openSlash(page)
+      await page.keyboard.type(query)
+      const list = page.locator(`.slash-list[data-query="${query}"]`)
+      await list.waitFor()
+      const before = await list.locator('.slash-item[data-active]').evaluateAll((rows) => rows[0]?.dataset.key ?? null)
+      ok(`Cold /${query} starts with the expected candidates`, intercepted && before === (outcome === 'text' ? 'text' : null), { intercepted, before })
+      await page.keyboard.press(key)
+      const state = () => page.evaluate(() => {
+        const { doc, selection } = window.__upage.probe.view().state
+        return { text: doc.textContent, line: selection.$from.parent.textContent }
+      })
+      ok(`${key} waits for the dictionary on /${query}`, await list.isVisible() && (await state()).line === '/' + query)
+      if (outcome === 'cancel') await page.evaluate(() => {
+        const v = window.__upage.probe.view(), { doc, selection, tr } = v.state
+        v.dispatch(tr.setSelection(selection.constructor.create(doc, selection.$from.start())))
+      })
+      if (outcome === 'dismiss') {
+        await page.locator('.slash-backdrop').click({ position: { x: 12, y: 12 } })
+        await page.locator('.slash-menu').waitFor({ state: 'detached' })
+      }
+      const loaded = page.waitForResponse(dictionary)
+      release()
+      await (await loaded).finished()
+      if (outcome === 'cancel') await page.waitForFunction(() => window.__upage.probe.view().state.selection.$from.parentOffset === 0)
+      await page.locator('.slash-menu').waitFor({ state: 'detached' })
+      const { text, line } = await state()
+      const result = outcome === 'cancel' || outcome === 'dismiss' ? line === '/xmzb' && !text.includes('REPORT')
+        : outcome === 'miss' ? !line && text.includes('/' + query)
+          : !text.includes('/' + query) && text.includes('OMEGA') && (outcome === 'text' || text.includes('REPORT'))
+      ok(`Cold /${query} + ${key} resolves to ${outcome}`, result, { text, line })
+      await page.close()
+    }
+
+    {
+      const page = await open(browser, {}, '', '- OMEGA\n')
+      await page.evaluate(() => window.__ep.loadPlugin(`
+        ctx.registerSlashItem({ id: 'card', label: 'Plugin Card', scaffold: 'PLUGIN_CARD' })
+      `, { id: 'slash-card' }))
+      await openSlash(page)
+      const rows = page.locator('.slash-item[data-key="card"] .slash-label')
+      ok('List hides only the built-in card in All', (await rows.allTextContents()).join(',') === 'Plugin Card')
+      await page.keyboard.type('card')
+      await page.locator('.slash-list[data-query="card"]').waitFor()
+      await page.keyboard.press('ArrowLeft')
+      await page.locator('.slash-list[data-category="plugin"]').waitFor()
+      ok('The plugin card stays searchable inside a list', (await rows.allTextContents()).join(',') === 'Plugin Card')
+      await page.close()
+    }
+
+    // A plugin can reuse the built-in text command's id and group.
+    {
+      const page = await open(browser)
+      await page.evaluate(() => window.__ep.loadPlugin(`
+        ctx.registerSlashItem({ id: 'text', label: 'Plugin Text', keywords: 'paragraph', group: '基础', scaffold: 'PLUGIN_TEXT' })
+      `, { id: 'slash-collision' }))
+      await openSlash(page)
+      const labels = () => page.locator('.slash-item[data-key="text"] .slash-label').allTextContents()
+      ok('All keeps built-in and plugin commands with the same id', (await labels()).join(',') === '文本,Plugin Text')
+      await page.keyboard.type('paragraph')
+      await page.locator('.slash-list[data-query="paragraph"]').waitFor()
+      await page.keyboard.press('ArrowDown')
+      ok('Down selects the plugin row independently', await page.locator('.slash-item[data-active] .slash-label').textContent() === 'Plugin Text')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => window.__upage.probe.view().state.doc.textContent.includes('PLUGIN_TEXT'))
+      await page.close()
+    }
+
+    // The plugin competes with Excalidraw through the keyword "excel".
+    {
+      const page = await open(browser)
+      await page.evaluate(() => {
+        window.amadeus.listFolders ??= async () => []
+        window.amadeus.saveAttachment = async (_path, base) => ({ base })
+        return window.__ep.loadPlugin(`
+          ctx.registerSlashItem({ id: 'sheets', label: 'Better Sheets', keywords: 'xlsx excel 表格 工作簿 better sheets',
+            run: () => 'SHEETS_SELECTED' })
+          ctx.registerSlashItem({ id: 'report', label: '项目周报', scaffold: 'REPORT' })
+        `, { id: 'slash-search' })
+      })
+      await openSlash(page)
+      ok('All lists both plugins before typing', await page.locator('.slash-list[data-category="all"] :is([data-key="sheets"], [data-key="report"])').count() === 2)
+      const checkSelection = async (query, key) => {
+        const list = page.locator(`.slash-list[data-category="all"][data-query="${query}"]`)
+        await list.waitFor()
+        const selected = await list.locator('.slash-item[data-active]').getAttribute('data-key')
+        ok(`/${query} selects ${key}`, selected === key, selected)
+      }
+      for (const [query, key] of [['excel', 'sheets'], ['xmzb', 'report'], ['wuxuliebiao', 'ul'], ['bt', 'h1'], ['baiban', 'drawing'], ['bb', 'drawing'], ['hb', 'drawing']]) {
+        await page.keyboard.type(query)
+        await checkSelection(query, key)
+        for (const _ of query) await page.keyboard.press('Backspace')
+      }
+      await page.keyboard.type('e')
+      for (const query of ['ex', 'exc', 'exca', 'excal']) {
+        await page.keyboard.type(query.at(-1))
+        await checkSelection(query, 'drawing')
+        if (query === 'exc') {
+          const keys = await page.locator('.slash-item').evaluateAll((rows) => rows.map((row) => row.dataset.key))
+          ok('All ranks Excalidraw and Better Sheets together', keys.join(',') === 'drawing,sheets', keys)
+          await page.screenshot({ path: path.join(out, 'search-exc.png') })
+        }
+      }
+      await page.screenshot({ path: path.join(out, 'search-excal.png') })
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => window.__upage.probe.view().state.doc.textContent.includes('.excalidraw]]'))
+      const doc = await page.evaluate(() => window.__upage.probe.view().state.doc.textContent)
+      ok('Enter inserts the drawing embed and consumes the query', doc.includes('![[') && !doc.includes('/excal') && !doc.includes('SHEETS_SELECTED'), doc)
+      await page.close()
+    }
 
     // ── 英文界面 ──
     {
