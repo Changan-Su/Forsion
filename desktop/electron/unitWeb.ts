@@ -31,6 +31,7 @@ import { createGzip } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { IPC } from '../shared/amadeus/ipc'
+import { previewTags, type SocialCard } from '../shared/amadeus/socialCard'
 import type { VaultFace } from './amadeus/ipc'
 import { PRODUCT, type ProductProfile } from './product'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
@@ -221,6 +222,7 @@ function startsWorkspaceSession(path: string): boolean {
 }
 
 export interface UnitWebDeps {
+  publicShareCard?: (token: string, language: 'zh' | 'en') => Promise<SocialCard | null>
   account?: {
     /** loginVia:另一个公开入口上的登录处(同一运营方),没登录的访客去那里登、带一次性交接码回来。
      *  handoffTargets:反过来,本入口可以把访客的登录(一次性交接码)交给哪些源。 */
@@ -759,6 +761,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (!fileReal.startsWith(rootReal + sep)) { json(res, 404, { detail: 'not found' }); return }
       const ext = extname(norm)
       let buf: Buffer | undefined
+      const share = deps.projection?.mode === 'public' && direct && /^\/share\/([\w-]{24})\/?$/.exec(urlPath)
       if (norm === 'index.html') {
         buf = await readFile(fileReal)
         // 注入 unit 标记 + 元数据:同一份 web 构建两用,web/src/main.tsx 据此在登录跳转之前改装 unitShim。
@@ -767,14 +770,25 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
         const meta = { ...deps.meta, ...(deps.projection ? { projection: deps.projection.mode, browserStorage: deps.projection.mode === 'public', inheritWebAccount: deps.projection.inheritWebAccount === true, account: deps.account?.metadata(), capabilities: deps.projection.capabilities?.(), localCapabilities: deps.projection.mode === 'local' ? deps.projection.localCapabilities?.() : undefined, ...(deps.projection.mode === 'public' && deps.visitorEngine ? { visitorEngine: true, ...(deps.visitorEngine.tasks?.ready() && { accountTasks: true, ...(deps.visitorEngine.tasks.modelAutomation?.() && { modelAutomation: true }) }) } : {}) } : {}) }
         const baseTag = deps.projection ? `<base href="${baseHref ?? deps.projection.basePath}">` : ''
         const inject = `${baseTag}<script>window.__FORSION_UNIT_PAGE__=${encode(meta)};window.__FORSION_PRODUCT_RUNTIME__=${encode(deps.projection?.product ?? PRODUCT)}</script>`
-        let html = buf.toString('utf8').replace(/<head>/i, `<head>${inject}`)
+        let html = buf.toString('utf8')
+        let preview = ''
         if (deps.projection?.mode === 'public') {
-          const title = deps.projection.browserTitle ?? `${deps.meta.name} · Forsion`
+          // Previews are anonymous, including on a signed-in visitor's request. A failed lookup still serves the viewer.
+          const language = /^en\b/i.test(res.req.headers['accept-language'] || '') ? 'en' : 'zh'
+          const card = share && deps.publicShareCard ? await deps.publicShareCard(share[1], language).catch(() => null) : null
+          if (card) {
+            preview = previewTags(card).map(([key, value]) => {
+              const content = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+              return `<meta property="${key}" content="${content}">`
+            }).join('')
+          }
+          const title = card ? `${card.title} · Forsion` : deps.projection.browserTitle ?? `${deps.meta.name} · Forsion`
           const escapedTitle = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
           html = html.replace(/<title>[^<]*<\/title>/i, () => `<title>${escapedTitle}</title>`)
           const favicon = deps.projection.faviconPath
           if (favicon) html = html.replace(/<link\b[^>]*\srel=["']icon["'][^>]*>/i, () => `<link rel="icon" type="image/svg+xml" href="${favicon}">`)
         }
+        html = html.replace(/<head>/i, () => `<head>${preview}${inject}`)
         // ⚠️ 设备页必须放行 'unsafe-eval':插件宿主用 new Function 求值插件代码,而 web 构建的
         // CSP(script-src 'self' 'unsafe-inline')没它 —— 19 个插件会**全部** setup 失败,页面看起来
         // 就是「插件和视图都没了」(2026-08-24 真机实测)。云端 web 那份 index 不动(它本就不装插件)。
@@ -786,7 +800,8 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
             const next = csp.includes("'unsafe-eval'")
               ? csp
               : csp.replace(/script-src([^;]*)/i, (_d, srcs: string) => `script-src${srcs} 'unsafe-eval'`)
-            return `${head}${next}${quote}`
+            const policy = share ? next.replace(/script-src\b/i, 'script-src https://res.wx.qq.com/open/js/jweixin-1.6.0.js') : next
+            return `${head}${policy}${quote}`
           }))
         buf = Buffer.from(html)
       }
@@ -802,7 +817,11 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       }
       // index(含 SPA 回退)必须每次回源验新:CSP 修复等都烙在注入后的 HTML 里,复用旧页面=修复永不生效。
       // assets/* 带内容 hash,放心长缓存。
-      if (norm === 'index.html') h['Cache-Control'] = 'no-cache'
+      if (share) {
+        h['Cache-Control'] = 'no-store'
+        h['X-Robots-Tag'] = 'noindex, nofollow'
+        h['Referrer-Policy'] = 'no-referrer'
+      } else if (norm === 'index.html') h['Cache-Control'] = 'no-cache'
       else if (/^assets[\\/]/.test(norm)) h['Cache-Control'] = 'public, max-age=31536000, immutable'
       // Intelligent UI 卡的随包库(build/copy-iui-libs.cjs):卡是无源沙箱 iframe,里面的 module 脚本按 CORS 取
       else if (/^iui-lib[\\/]/.test(norm)) { h['Access-Control-Allow-Origin'] = '*'; h['Cache-Control'] = 'public, max-age=86400' }
