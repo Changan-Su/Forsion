@@ -6,6 +6,7 @@ const asar = require('@electron/asar')
 const { execFileSync, spawnSync } = require('node:child_process')
 const crypto = require('node:crypto')
 const os = require('node:os')
+const { smokeImageWorker } = require('./image-worker-packaged.check.cjs')
 
 const desktop = path.resolve(__dirname, '..')
 // Computer Use's release signing team (Apple Developer ID), pinned here rather than read from the CU package: this
@@ -164,6 +165,21 @@ for (const dir of resources) {
 
 function verifyBackend(dir, readJson) {
   const engine = readJson(path.join(dir, 'tangu-server', 'package.json'))
+  const imageWorker = path.join(dir, 'tangu-server', 'native', 'image-worker', 'target', 'release', process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker')
+  try {
+    const binary = fs.readFileSync(imageWorker)
+    check(binary.length > 100_000, 'Bundled Rust image worker is unexpectedly small')
+    if (process.platform === 'win32') {
+      check(binary.subarray(0, 2).toString('ascii') === 'MZ', 'Bundled Rust image worker is not a Windows executable')
+    } else if (process.platform === 'linux') {
+      check(binary.subarray(0, 4).toString('ascii') === '\x7fELF', 'Bundled Rust image worker is not an ELF executable')
+      check((fs.statSync(imageWorker).mode & 0o111) !== 0, 'Bundled Rust image worker is not executable')
+    } else {
+      check(['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface'].includes(binary.subarray(0, 4).toString('hex')), 'Bundled Rust image worker is not a Mach-O executable')
+      check((fs.statSync(imageWorker).mode & 0o111) !== 0, 'Bundled Rust image worker is not executable')
+    }
+  } catch { errors.push(`Missing bundled Rust image worker: ${imageWorker}`) }
+  try { smokeImageWorker(dir) } catch (error) { errors.push(`Rust image worker protocol smoke failed: ${error.message}`) }
   const extensionDir = path.join(dir, 'tangu-server', 'browser-extension')
   check(fs.existsSync(path.join(extensionDir, 'manifest.json')), 'Bundled Chrome extension manifest missing')
   check(fs.existsSync(path.join(extensionDir, 'background.js')), 'Bundled Chrome extension background script missing')

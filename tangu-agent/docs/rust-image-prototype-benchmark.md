@@ -13,7 +13,7 @@ cargo build --release --manifest-path native/image-worker/Cargo.toml
 node scripts/image-shrink-bench.mjs --json=.tmp/image-shrink.json --report=.tmp/image-shrink.md
 ```
 
-The default Rust binary is `native/image-worker/target/release/forsion-image-worker.exe` on Windows and `native/image-worker/target/release/forsion-image-worker` elsewhere. Use `--rust=<path>` to select another build. A missing Rust binary still writes the TypeScript baseline and records Rust as `unavailable`, then exits non-zero unless `--skip-rust` was supplied.
+The default Rust binary is `native/image-worker/target/release/forsion-image-worker.exe` on Windows and `native/image-worker/target/release/forsion-image-worker` elsewhere. Use `--rust=<path>` to select another build. A missing Rust binary still writes the TypeScript baseline and records Rust as `unavailable`, then exits non-zero unless `--skip-rust` was supplied. Desktop installers build this binary on their destination runner and include it under `resources/tangu-server/native/image-worker/target/release`; the TypeScript path remains the fallback.
 
 If only the TypeScript baseline is needed, use `--skip-rust`. If `dist/services/imageShrink.js` is absent, build first or pass `--ts-module=<path-to-imageShrink.js>`. The benchmark loads compiled JavaScript so local `.js` imports and the native fallback adapter resolve through the package build exactly as they do in the engine.
 

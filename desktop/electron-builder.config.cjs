@@ -148,6 +148,14 @@ module.exports = {
           { from: '../tangu-agent/package.json', to: 'tangu-server/package.json' },
           { from: '../tangu-agent/skills', to: 'tangu-server/skills' },
           { from: '../tangu-agent/agent-skills', to: 'tangu-server/agent-skills' },
+          // The image worker is compiled on the destination runner by beforeBuild.
+          // Keep only the release executable out of the Rust target tree so Cargo
+          // metadata and incremental caches never enter an installer.
+          {
+            from: '../tangu-agent/native/image-worker/target/release',
+            to: 'tangu-server/native/image-worker/target/release',
+            filter: ['**/forsion-image-worker', '**/forsion-image-worker.exe'],
+          },
           // Tangu 界面半身(scripts/build-tangu-ui.mjs 打的;界面热更新 4b):打包版的界面从这里求值
           { from: '../tangu-agent/ui', to: 'tangu-server/ui' },
           // 设置页按引擎路径打开随包的 Chrome 扩展，两个发行版都需要。扩展本体是 Forsion Clip(并入了 Tangu 浏览器控制),

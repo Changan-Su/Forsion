@@ -8,7 +8,7 @@
  * 现在 getToken() 与 auth.json 无关,续期怎么改都不漂。
  */
 import { describe, it, expect, vi } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refuseShoot, requireShootPermits, setShootKey } from '../../tangu-agent/src/services/shootPermit'
@@ -29,7 +29,8 @@ vi.mock('./forsionAuth', async (importOriginal) => {
   return { ...real, loadTanguCreds: vi.fn(real.loadTanguCreds) }
 })
 
-const { BackendManager, HEALTH_TIMEOUT_MS, injectEngineLang, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
+const { BackendManager, HEALTH_TIMEOUT_MS, injectEngineLang, resolveBundledImageWorker, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
+const { app } = await import('electron')
 const { loadTanguCreds } = await import('./forsionAuth')
 
 const writeAuth = (token: string): void =>
@@ -121,6 +122,27 @@ describe('BackendManager channel client attribution', () => {
     // 通道 run 不经 renderer startRun(),只有这个 spawn 契约能把真实 App 版本交给引擎。
     expect(source).toContain('env.TANGU_HOST_CLIENT = `desktop/${app.getVersion()}`')
     expect(source).toContain("injectEngineLang(env, app.getLocale?.() || '')") // 通道回复 / TUI 语言:spawn 时走下面钉住的判定
+  })
+})
+
+describe('Bundled Rust image worker discovery', () => {
+  it('resolves the installed resources path', () => {
+    const resources = join(H.dir, 'resources')
+    const name = process.platform === 'win32' ? 'forsion-image-worker.exe' : 'forsion-image-worker'
+    const binary = join(resources, 'tangu-server', 'native', 'image-worker', 'target', 'release', name)
+    mkdirSync(join(resources, 'tangu-server', 'native', 'image-worker', 'target', 'release'), { recursive: true })
+    writeFileSync(binary, 'worker-fixture')
+    const oldPackaged = app.isPackaged
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
+    try {
+      Object.defineProperty(app, 'isPackaged', { value: true, configurable: true, writable: true })
+      Object.defineProperty(process, 'resourcesPath', { value: resources, configurable: true })
+      expect(resolveBundledImageWorker()).toBe(binary)
+    } finally {
+      Object.defineProperty(app, 'isPackaged', { value: oldPackaged, configurable: true, writable: true })
+      if (descriptor) Object.defineProperty(process, 'resourcesPath', descriptor)
+      else delete (process as unknown as { resourcesPath?: string }).resourcesPath
+    }
   })
 })
 

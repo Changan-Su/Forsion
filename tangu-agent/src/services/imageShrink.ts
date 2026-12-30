@@ -51,10 +51,10 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw createAbortError(signal);
 }
 
-/** The Rust prototype is opt-in so an incomplete native install cannot change the default path. */
+/** Use a bundled or explicitly configured worker when present. A missing or unhealthy worker stays on TypeScript. */
 function configuredNativeWorker(): NativeImageWorker | undefined {
-  if (!process.env.TANGU_IMAGE_WORKER?.trim() && !process.env.FORSION_IMAGE_WORKER?.trim()) return undefined;
-  return nativeWorker ??= createNativeImageWorker();
+  const worker = nativeWorker ??= createNativeImageWorker();
+  return worker.configured ? worker : undefined;
 }
 
 export interface FittedImage {
