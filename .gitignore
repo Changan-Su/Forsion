@@ -7,6 +7,7 @@ designs/
 # Build output
 dist/
 out/
+target/
 desktop/out/
 # 台架截图(check:splash、startup-appearance.e2e 等),只供本机查看
 desktop/outputs/
