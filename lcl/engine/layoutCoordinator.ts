@@ -421,7 +421,7 @@ export class LayoutCoordinator {
     if (sidebars) for (const side of sides) {
       const visible = sidebars[side]?.visible ?? false
       this.intent.set(side, visible)
-      for (const g of this.api.groups) if (location(g) === side) g.api.setVisible(visible)
+      for (const g of this.api.groups) if (location(g) === side && g.api.isVisible !== visible) g.api.setVisible(visible)
     }
     this.ratios = {}
     if (value && typeof value === 'object' && !Array.isArray(value)) for (const [key, weights] of Object.entries(value)) {
@@ -562,7 +562,8 @@ export class LayoutCoordinator {
       if (phase === 'final') {
         for (const g of this.api.groups) {
           const loc = location(g)
-          if (loc !== 'main' && !this.visible(loc as DockSide)) g.api.setVisible(false)
+          // Dockview 收到相同的可见性也会在微任务里重排整个网格。
+          if (loc !== 'main' && this.intent.get(loc as DockSide) === false && g.api.isVisible) g.api.setVisible(false)
         }
         // 解除临时尺寸约束后分隔条才恢复可拖动，此时再一次性对齐内容。
         this.api.layout(size.width, size.height, true)

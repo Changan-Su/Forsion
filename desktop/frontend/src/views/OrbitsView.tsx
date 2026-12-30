@@ -23,7 +23,7 @@ import { Archive, ArrowLeft, Blocks, EyeOff, Pencil, Pin, PinOff, Plus, Settings
 import { useShallow } from 'zustand/react/shallow'
 import { museAvailable } from '../features/runtime'
 import { useCommandStore, useListFirst, useNativeChromeExtras, useSegDir, useShownLeft, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
-import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
+import { SidebarPane, SpecialRow, sessionActivityAt, useSessionRowTime } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
 import { ListChips, ListFab, ListHint } from '../components/phoneList'
 import { EngineIcon } from '../components/EngineIcon'
@@ -177,8 +177,15 @@ function anchorOf(e: React.MouseEvent | React.KeyboardEvent): MenuAt {
 }
 
 /** sideFilter(工作区 view 左栏胶囊):与 SessionsView 逐字同义 —— cloud=只看云端、local=只看本地、
- *  undefined=不过滤。Agent 轨道是 host-only,cloud 侧整块不列。 */
+ *  undefined=不过滤。Agent 轨道是 host-only,cloud 侧整块不列。
+ *  主区标签切换会刷新工作区外壳。侧栏自己订阅当前会话和造物页的选中态。 */
 export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = {}) {
+  // 焦点回到原会话时也可能已经跨日。复用列表元素，不改 key，保留滚动和选择。
+  const rowTime = useSessionRowTime()
+  return useMemo(() => <OrbitList sideFilter={sideFilter} />, [sideFilter, rowTime])
+}
+
+function OrbitList({ sideFilter }: { sideFilter?: 'local' | 'cloud' }) {
   useRemoteCapability((c) => c.epoch) // 桌面:中转口到位 / 换号后 runLocationsAvailable() 才变,订阅它好重渲染「我的电脑」分组
   const { t, locale } = useI18n()
   // 手机的整屏列表(两级导航的列表层):一颗悬浮主按钮 + 分类胶囊 + 按时间排的两行列表,搜索在原生顶栏上。

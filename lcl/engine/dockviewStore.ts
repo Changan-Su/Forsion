@@ -2184,8 +2184,14 @@ function toggleCoordinatedSidebar(api: DockviewApi, side: DockSide): void {
     const known = (v: Stashed) => !!getView(v.type)
     const live = ws.stash[side].filter(known), defaults = ws.sidebarDefaults[side].filter(known)
     const entries = live.length ? live : defaults.length ? defaults : [{ type: 'sidebar-empty', params: {} }]
-    for (const entry of entries) ws.openView(entry.type, entry.params, side)
-    const active = panelsAt(api, side).find(p => panelType(p) === (ws.stashActive[side] ?? entries[0].type))
+    const wanted = ws.stashActive[side] ?? entries[0].type
+    // 目标标签在本栏打开后，后续标签只挂载。目标缺失或单例在别处时沿用原来的激活顺序。
+    let background = false
+    for (const entry of entries) {
+      const leaf = ws.openView(entry.type, entry.params, side, { background })
+      if (entry.type === wanted && leaf?.loc === side) background = true
+    }
+    const active = panelsAt(api, side).find(p => panelType(p) === wanted)
     active?.api.setActive()
   }
   c.request()

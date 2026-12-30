@@ -188,3 +188,36 @@ it('redraws just the switched rows and keeps other rows interactive with current
     tree.mockRestore()
   }
 })
+
+it('keeps unchanged row times across switches and refreshes on local day and locale changes', async () => {
+  const polling = vi.spyOn(await import('./processStore'), 'useProcessPolling').mockImplementation(() => {})
+  const time = vi.spyOn(await import('../../format/time'), 'formatRowTime')
+  const { setLocaleGlobal } = await import('../../i18n')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 8, 23, 59).getTime())
+  try {
+    const { SidebarPane } = await import('./SidebarPane')
+    const props = {
+      flat: true, archivedSessions: [], runningIds: new Set(), unreadIds: new Set(),
+      sessions: ['a', 'b', 'c'].map((id) => ({ id, project_path: '/p', updated_at: '2026-05-08T14:35:00' })),
+      workspaces: [{ kind: 'local', key: '/p', name: 'Project', path: '/p', system: true }],
+    } as unknown as SidebarPaneProps
+    const show = (activeId: string) => act(async () => root.render(h(SidebarPane, { ...props, activeId })))
+    const unchanged = () => host.querySelector('[data-sel-id="c"] .t2s-srow-time')?.textContent
+    await show('a')
+    expect(unchanged()).toBe('14:35')
+    time.mockClear()
+    await show('b')
+    expect(time).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(new Date(2026, 4, 9, 0, 1).getTime())
+    await show('b')
+    expect(unchanged()).toBe('昨天')
+    setLocaleGlobal('en')
+    await show('b')
+    expect(unchanged()).toBe('yesterday')
+  } finally {
+    clock.mockRestore()
+    setLocaleGlobal('zh')
+    time.mockRestore()
+    polling.mockRestore()
+  }
+})

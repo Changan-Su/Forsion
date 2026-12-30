@@ -19,7 +19,7 @@ import { RemoveDialog } from '../../components/RemoveDialog'
 import { isProjectWorkspace } from '../../stores/projectSettings'
 import { sessionWorkspaceKey, type ChannelKind, type SessionRecord, type TanguDesktopConfig, type WorkspaceDescriptor } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { AnimatedCollapse } from '../../components/AnimatedUI'
-import { registerMessages, useI18n } from '../../i18n'
+import { currentLocale, registerMessages, useI18n } from '../../i18n'
 import { useItemSelect, useSelectionFollowsActive } from '../itemSelect'
 import { tipProps, tipT } from '../../hoverTip'
 import { setChannelConnectedSession } from '../../services/backendService'
@@ -36,7 +36,7 @@ import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, sessio
 import { homeTarget } from '../../services/engine/targets'
 import { confirmDeleteSessions } from './sessionDelete'
 import { toggleArchived, useArchivedFloatOpen } from './ArchivedView'
-import { formatRowTime } from '../../format/time'
+import { formatRowTime, type TimeOpts } from '../../format/time'
 import { ListSection, PullHint, SwipeRow, closeOtherSwipes, dayBucket, usePullToSearch, withSections, type SwipeAction } from '../../components/phoneList'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { useApp } from '../../stores/appStore'
@@ -218,7 +218,7 @@ const SessionListRow = React.memo(function SessionListRow({
   kidsTitle?: string
   status: RowStatus
   attention?: { n: number; localOnly: boolean }
-  time: string
+  time: TimeOpts
   label: string
   source?: string
   timeline?: boolean
@@ -250,7 +250,7 @@ const SessionListRow = React.memo(function SessionListRow({
         )}
         <BackgroundMark sessionId={s.id} />
         {attention && status === 'wait' && !kidsHidden ? <AttentionDot n={attention.n} localOnly={attention.localOnly} /> : status && <StatusMark status={status} />}
-        <span className="t2s-srow-time">{time}</span>
+        <span className="t2s-srow-time">{formatRowTime(s.updated_at, time)}</span>
         <span className="t2s-srow-menu" onClick={(e) => actions.current.openMenu(e, s)}>{moreIcon}</span>
       </>}
       onClick={(e) => actions.current.select(s, e)}
@@ -273,8 +273,18 @@ const SessionListRow = React.memo(function SessionListRow({
   )
 })
 
+export function useSessionRowTime(): TimeOpts {
+  // 行尾时间按本地日历日显示。换日、切语言和时区偏移变化时，未选中的行也要刷新。
+  const locale = currentLocale()
+  const now = new Date(Date.now())
+  const offset = now.getTimezoneOffset()
+  const day = now.setHours(0, 0, 0, 0)
+  return useMemo(() => ({ now: day, locale }), [day, locale, offset])
+}
+
 export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   const { t } = useI18n()
+  const rowTime = useSessionRowTime()
   const rootRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   usePullToSearch(scrollRef, p.timeline ? p.onSearch : undefined)
@@ -708,24 +718,23 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   React.useLayoutEffect(() => { rowActions.current = actions })
 
   const statusOf = (s: SessionRecord): RowStatus => rowStatus(s, !!p.attentionIds?.get(s.id), p.runningIds.has(s.id), p.unreadIds.has(s.id))
-  const renderItem = (s: SessionRecord, tree?: { node?: TreeNode<SessionRecord>; depth: number; kidLast?: boolean }) => {
-    const kids = tree?.node?.kids || []
-    const treeDepth = tree?.depth || 0
+  const renderNode = (node: TreeNode<SessionRecord>, treeDepth = 0, last = false): React.ReactNode => {
+    const { s, kids } = node
     const isKid = treeDepth > 0
     const kidsHidden = kids.length > 0 && (kidsCollapsed.has(s.id) || (!!p.timeline && treeDepth >= 2))
     const att = p.attentionIds?.get(s.id)
-    const st = kidsHidden ? mergeStatus([statusOf(s), ...sessionDescendants(tree!.node!).map(statusOf)]) : statusOf(s)
+    const st = kidsHidden ? mergeStatus([statusOf(s), ...sessionDescendants(node).map(statusOf)]) : statusOf(s)
     const depth = (p.flat || p.timeline ? 0 : 1) + Math.min(3, treeDepth)
     const source = ((treeDepth === 0 && s.parent_session_id) || treeDepth > 3) ? ancestorsOf(s) : null
     const sourceLabel = !source ? undefined : source.cyclic ? t('sidebar.branchCycle') : source.missing ? t('sidebar.branchMissing')
       : t('sidebar.branchSource', { path: source.ancestors.map((a) => displaySessionTitle(a.title, t)).join(' › ') })
     const row = (
       <SessionListRow
-        key={s.id} s={s} actions={rowActions} depth={depth}
-        className={[s.id === p.activeId && 'active', sel.has(s.id) && 'sel', isKid && 't2s-kid', tree?.kidLast && 'last', kids.length > 0 && !kidsHidden && 't2s-has-kids'].filter(Boolean).join(' ') || undefined}
+        s={s} actions={rowActions} depth={depth}
+        className={[s.id === p.activeId && 'active', sel.has(s.id) && 'sel', isKid && 't2s-kid', last && 'last', kids.length > 0 && !kidsHidden && 't2s-has-kids'].filter(Boolean).join(' ') || undefined}
         icon={s.fork_message_id ? branchIcon : p.rowIcon?.(s) ?? messageIcon}
         kids={kids.length} kidsHidden={kidsHidden} kidsTitle={kids.length ? t('sidebar.kids', { n: kids.length }) : undefined}
-        status={st} attention={att} time={formatRowTime(s.updated_at)}
+        status={st} attention={att} time={rowTime}
         label={displaySessionTitle(s.title, t)} source={sourceLabel}
         timeline={p.timeline} project={p.timeline ? projectTag(s) : undefined}
         editor={renaming === s.id && (
@@ -741,24 +750,20 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         )}
       />
     )
-    return p.timeline ? <SwipeRow key={s.id} actions={swipeActions(s)}>{row}</SwipeRow> : row
+    return (
+      <React.Fragment key={s.id}>
+        {source && !isKid && !phoneRoot && source.ancestors.length > 0 && (
+          <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
+            {source.ancestors.map((a) => <button key={a.id} onClick={() => p.onSelect(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
+          </nav>
+        )}
+        {p.timeline ? <SwipeRow actions={swipeActions(s)}>{row}</SwipeRow> : row}
+        {kids.length > 0 && (p.timeline && treeDepth >= 2 ? (
+          <button className="t2s-branch-open" onClick={() => setPhoneBranch(s.id)}>{t('sidebar.branchOpen')} · {kids.length}<ChevronRight size={12} /></button>
+        ) : <AnimatedCollapse open={!kidsHidden}>{!kidsHidden && kids.map((k, i) => renderNode(k, treeDepth + 1, i === kids.length - 1))}</AnimatedCollapse>)}
+      </React.Fragment>
+    )
   }
-  const renderNode = (n: TreeNode<SessionRecord>, depth = 0, last = false): React.ReactNode => (
-    <React.Fragment key={n.s.id}>
-      {renderItem(n.s, { node: n, depth, kidLast: last })}
-      {n.kids.length > 0 && (p.timeline && depth >= 2 ? (
-        <button className="t2s-branch-open" onClick={() => setPhoneBranch(n.s.id)}>{t('sidebar.branchOpen')} · {n.kids.length}<ChevronRight size={12} /></button>
-      ) : <AnimatedCollapse open={!kidsCollapsed.has(n.s.id)}>{!kidsCollapsed.has(n.s.id) && n.kids.map((k, i) => renderNode(k, depth + 1, i === n.kids.length - 1))}</AnimatedCollapse>)}
-    </React.Fragment>
-  )
-  const sourceLink = (s: SessionRecord) => {
-    const origin = ancestorsOf(s)
-    if (!origin.ancestors.length) return null
-    return <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
-      {origin.ancestors.map((a) => <button key={a.id} onClick={() => p.onSelect(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
-    </nav>
-  }
-
 
   const dockHost = useNativeChromeSpaces()
   /** Chat | Work 胶囊滑块往哪边拉(写进 data-dir,后沿晚出发;见 sidebar2.css .t2s-vaultseg-thumb)。 */
@@ -825,7 +830,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         </nav>}
         {p.timeline && withSections(entries, (en) => (isOrbitPinned(p.pinnedEntries || {}, en.key) ? 'pinned' : dayBucket(en.at))).map((x) => (
           'section' in x ? <ListSection key={`sec:${x.section}`} bucket={x.section} />
-            : x.item.session ? <React.Fragment key={x.item.key}>{x.item.session.parent_session_id && !phoneRoot && sourceLink(x.item.session)}{renderNode(treeById.get(x.item.session.id)!)}</React.Fragment>
+            : x.item.session ? <React.Fragment key={x.item.key}>{renderNode(treeById.get(x.item.session.id)!)}</React.Fragment>
               : <React.Fragment key={x.item.key}>{x.item.node}</React.Fragment>
         ))}
         {!p.timeline && entries.map((en, wi) => {
@@ -838,7 +843,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
               // 子会话挂在主会话下面(sessionTree.ts);条数上限只数主会话那一层,子会话跟着主会话走。
               const nodes = group?.nodes ?? []
               // 平铺(Chat 模式):整组直接铺开,不画组头、不折叠、不限条数(聊天列表就该是整份)。
-              if (p.flat) return <div key={ws.key} className="t2s-group-sessions t2s-flat">{nodes.map((n) => <React.Fragment key={n.s.id}>{n.s.parent_session_id && sourceLink(n.s)}{renderNode(n)}</React.Fragment>)}</div>
+              if (p.flat) return <div key={ws.key} className="t2s-group-sessions t2s-flat">{nodes.map((n) => renderNode(n))}</div>
               const isCollapsed = collapsedGroups.has(ws.key)
               const extra = expandedExtra.get(ws.key) || 0
               const shown = sessionLimit + extra
@@ -928,7 +933,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
                   </div>
                   <AnimatedCollapse open={!isCollapsed}>
                     <div className={`t2s-group-sessions${after && !isCollapsed ? ' drag-over-end' : ''}`} {...dropOn}>
-                      {nodes.slice(0, shown).map((n) => <React.Fragment key={n.s.id}>{n.s.parent_session_id && sourceLink(n.s)}{renderNode(n)}</React.Fragment>)}
+                      {nodes.slice(0, shown).map((n) => renderNode(n))}
                       {(nodes.length > shown || extra > 0) && (
                         <div className="t2s-viewmore-row">
                           {/* 原地分段展开(不再跳主区;进主区走组菜单「在主区打开」)。数字是**余下几条**(U-37)。 */}

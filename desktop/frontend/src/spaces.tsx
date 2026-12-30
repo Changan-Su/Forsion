@@ -268,14 +268,13 @@ const amadeusSpace: SpaceDefinition = {
   soleList: true,
   // 不定义 newPage:＋ 与「关掉最后一个主区 view」统一落到 launcher 启动器(与 Tangu Space 一致),
   // 启动器按当前 Space 列出可用视图 + 最近使用;「新建笔记」成为启动器里的一项。
-  /** 编辑器(主)→ 左栏(笔记 + 搜索/标签 同组 tab)→ 右栏(大纲/反链/关系图,默认折叠)。
-   *  openView 会把新面板设为活动 tab,故最后把左栏「笔记」拉回活动态。 */
+  /** 搜索和标签随笔记树一起挂载，桌面端无需逐个切到前台。 */
   build() {
     ws().setSidebarDefaults(AMADEUS_SIDE_VIEWS)
     ws().openView('amadeus-editor', {}, 'main')
     const pagesLeaf = ws().openView(AMADEUS_LEFT.type, AMADEUS_LEFT.params, 'left')
-    ws().openView('amadeus-search', {}, 'left')
-    ws().openView('amadeus-tags', {}, 'left')
+    ws().openView('amadeus-search', {}, 'left', { background: !!pagesLeaf })
+    ws().openView('amadeus-tags', {}, 'left', { background: !!pagesLeaf })
     // 右栏默认折叠 —— 内容入 stash,toggle 可展(仅作用于全新布局;已存布局尊重用户,见 spaceRegistry.applyNamed 路径)。
     ws().initializeSidebar('right', false)
     if (pagesLeaf) ws().activateLeaf(pagesLeaf.id)

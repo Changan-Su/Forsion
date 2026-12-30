@@ -75,6 +75,42 @@ describe('LCL real Dockview coordination', () => {
     expect(c.visible('left')).toBe(true)
     expect(api.getPanel('l')).toBe(panel)
   })
+  it('avoids another native layout after resizing with a parked sidebar', async () => {
+    const { a, l, resize } = host()
+    const visibility = vi.spyOn(l.group.api, 'setVisible')
+    c.setVisible('left', false)
+    c.refresh(false)
+    await Promise.resolve()
+    const main = vi.spyOn(a.group, 'layout')
+    for (const width of [1460, 1360]) {
+      resize(width)
+      main.mockClear()
+      await Promise.resolve()
+      expect(main).not.toHaveBeenCalled()
+    }
+    expect(l.group.api.isVisible).toBe(false)
+    expect(visibility.mock.calls).toEqual([[false]])
+    c.setVisible('left', true)
+    c.refresh(false)
+    expect(visibility.mock.calls).toEqual([[false], [true]])
+    expect(l.group.api.width).toBe(240)
+  })
+
+  it('only reconciles a restored group when the saved sidebar visibility differs', () => {
+    host()
+    const ratios = c.exportRatios()
+    api.fromJSON(api.toJSON())
+    const left = api.getPanel('l')!.group.api
+    const visibility = vi.spyOn(left, 'setVisible')
+    for (const visible of [true, false, false, true]) {
+      c.restoreRatios(ratios, { left: { visible } })
+      c.refresh(false)
+      expect(left.isVisible).toBe(visible)
+    }
+    expect(visibility.mock.calls).toEqual([[false], [true]])
+    expect(left.width).toBe(240)
+  })
+
   it('routes new tabs to explicit origin, then focused main; invalid targets fall back safely', () => {
     const { a, b, l } = host()
     a.api.setActive()
