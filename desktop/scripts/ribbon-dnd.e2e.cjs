@@ -716,14 +716,37 @@ async function main() {
         ready()
       }))
     }))
-    await Promise.all([page, second].map((p, i) => p.evaluate((id) => {
-      window.pinDone = window.__rb.getState().pinTop(id)
-    }, i ? 'tE' : 'tF')))
-    const queued = await page.evaluate(async () => (await navigator.locks.query()).pending.filter(l => l.name === 'forsion_tangu_ribbon_v3').length)
-    await page.evaluate(() => window.releaseRibbon())
-    await Promise.all([page, second].map(p => p.evaluate(() => window.pinDone)))
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).pinnedTop)
-    check('P11 两个窗口同时追加置顶,写锁保护两份修改', queued === 2 && saved.length === 4 && ['tC', 'tA', 'tE', 'tF'].every(id => saved.includes(id)), JSON.stringify({ queued, saved }))
+    const pages = [page, second]
+    try {
+      await Promise.all(pages.map((p, i) => p.evaluate((id) => {
+        window.pinDone = window.__rb.getState().pinTop(id)
+      }, i ? 'tE' : 'tF')))
+      const queued = await page.evaluate(async () => {
+        const deadline = performance.now() + 5000
+        for (;;) {
+          const count = (await navigator.locks.query()).pending.filter(l => l.name === 'forsion_tangu_ribbon_v3').length
+          if (count === 2 || performance.now() >= deadline) return count
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      })
+      check('P11a 两个置顶请求都在同一把写锁之后排队', queued === 2, JSON.stringify({ queued }))
+    } finally {
+      await page.evaluate(() => window.releaseRibbon())
+    }
+    await Promise.all(pages.map(p => p.evaluate(() => window.pinDone)))
+    // 最后一次写入的 storage 通知可以晚于写锁释放。两页都要看见完整的同一份存档。
+    const expected = ['tC', 'tA', 'tE', 'tF']
+    const saved = await Promise.all(pages.map(async p => {
+      await p.waitForFunction((ids) => {
+        const pins = JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).pinnedTop
+        return pins.length === ids.length && ids.every(id => pins.includes(id)) &&
+          JSON.stringify(pins) === JSON.stringify(window.__rb.getState().pinnedTop)
+      }, expected, { polling: 20, timeout: 5000 })
+      return p.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')).pinnedTop)
+    }))
+    check('P11b 两个窗口同时追加置顶,写锁保护两份修改',
+      saved.every(pins => pins.length === 4 && expected.every(id => pins.includes(id))) &&
+      JSON.stringify(saved[0]) === JSON.stringify(saved[1]), JSON.stringify(saved))
     await second.close()
   } finally {
     await browser.close()

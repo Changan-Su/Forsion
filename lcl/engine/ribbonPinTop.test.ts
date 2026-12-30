@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   useRibbonStore, seedPinnedTop, ensurePinnedTopSeed, readIdList, pinFirst, pinnedAfterDrop, orderAfterUnpin, slotIndexAt, rankIds,
   PIN_TOP_DEFAULTS, folderMembersOfV2, syncPinnedTopFromDisk, recentRoom,
@@ -413,20 +413,14 @@ describe('迁移提交的一致性', () => {
   })
   it('出夹排队时后续上区排序也必须等待同一把锁', async () => {
     ensurePinnedTopSeed()
-    const queue: (() => void)[] = []
-    const locks = vi.spyOn(navigator, 'locks', 'get').mockReturnValue({
-      request: (key: string, work: () => void) => {
-        expect(key).toBe(SNAPSHOT_KEY)
-        queue.push(work)
-        return Promise.resolve()
-      },
-    } as unknown as LockManager)
+    const queue: (() => Promise<void>)[] = []
+    const { locks } = fakeLocks([], queue)
     try {
       state().moveOutOfFolder('space:x', ['space:x', 'space:y'])
       state().setZoneOrder('top', ['space:y', 'space:x'], 'space:y')
       expect(queue).toHaveLength(2)
       expect(localStorage.getItem(ORDER_KEY)).toBeNull()
-      queue.forEach((run) => run())
+      for (const run of queue) await run()
       expect(snapshot().order).toEqual(['space:y', 'space:x'])
     } finally { locks.mockRestore() }
   })
@@ -482,7 +476,7 @@ describe('迁移提交的一致性', () => {
       else expect(await result).toBe(true)
     } finally { spy.mockRestore() }
     expect(state().folders[0].items).toEqual(before.folders[0].items)
-    expect(snapshot()).toMatchObject({ ...before, pendingDelete: { id: 'space:x', slug: 'x' } })
+    expect(snapshot()).toMatchObject({ ...before, ribbonWriteSeq: before.ribbonWriteSeq + 1, pendingDelete: { id: 'space:x', slug: 'x' } })
     await ensurePinnedTopSeed(async () => { throw Error('unreadable') })
     expect(snapshot().pendingDelete).toBeDefined()
     await ensurePinnedTopSeed(async () => present)
@@ -551,5 +545,157 @@ describe('迁移提交的一致性', () => {
     localStorage.setItem(SNAPSHOT_KEY, '{broken')
     state().setFolderItems(folder.id, folder.items)
     expect(state().folders[0].items).toEqual(['space:x'])
+  })
+})
+
+const receipt = (seq: number): string => SNAPSHOT_KEY + ':written:' + seq
+function fakeLocks(sequences: number[], queue?: (() => Promise<void>)[], denied?: string) {
+  const held = new Set(sequences.map(receipt))
+  const query = vi.fn(async () => ({ held: [...held].map(name => ({ name })) }))
+  const locks = vi.spyOn(navigator, 'locks', 'get').mockReturnValue({
+    query,
+    request: async (key: string, run: () => Promise<void>, reserve?: (lock: object | null) => Promise<void>) => {
+      if (!reserve) {
+        expect(key).toBe(SNAPSHOT_KEY)
+        if (queue) { queue.push(run); return }
+        return run()
+      }
+      if (held.has(key) || denied === key) return reserve(null)
+      held.add(key)
+      try { await reserve({ name: key }) } finally { held.delete(key) }
+    },
+  } as unknown as LockManager)
+  return { held, locks, query }
+}
+
+describe('Ribbon 窗口间交接', () => {
+  beforeEach(() => { reset(); vi.useFakeTimers() })
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
+  const save = (seq: number, pins: string[]) => localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+    seeded: true, folders: [], pinnedTop: pins, ribbonWriteSeq: seq, extra: 'kept',
+  }))
+  const pin = (id: string) => useRibbonStore.getState().pinTop(id)
+  it('A、B 两个窗口已提交,C 先获得锁后收到快照,只从最后的真值追加', async () => {
+    save(1, ['a'])
+    const { held } = fakeLocks([3, 2])
+    const next = pin('d')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshot().pinnedTop).toEqual(['a'])
+    save(2, ['a', 'b'])
+    window.dispatchEvent(new StorageEvent('storage', { key: SNAPSHOT_KEY, newValue: '{"ribbonWriteSeq":3}' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshot().pinnedTop).toEqual(['a', 'b'])
+    save(3, ['a', 'b', 'c'])
+    window.dispatchEvent(new StorageEvent('storage', { key: SNAPSHOT_KEY }))
+    await next
+    expect(snapshot()).toMatchObject({ pinnedTop: ['a', 'b', 'c', 'd'], ribbonWriteSeq: 4, extra: 'kept' })
+    expect(held.has(receipt(4))).toBe(true)
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(held.has(receipt(4))).toBe(false)
+  })
+  it('断窗后已知落后的请求仍超时退出,清空或还原后可重试', async () => {
+    save(1, ['a'])
+    const { held } = fakeLocks([2])
+    const next = pin('b')
+    await vi.advanceTimersByTimeAsync(0)
+    held.clear()
+    await vi.advanceTimersByTimeAsync(2500)
+    await next
+    expect(snapshot().pinnedTop).toEqual(['a'])
+    expect(useRibbonStore.getState().pinReadFailed).toBe(false)
+    const retry = pin('c')
+    await vi.advanceTimersByTimeAsync(2500)
+    await retry
+    expect(snapshot().pinnedTop).toEqual(['a'])
+    localStorage.clear()
+    await pin('c')
+    expect(snapshot().pinnedTop).toEqual(['c'])
+  })
+  it('部分更新不等于全部到达,明确还原更早版本后才从还原内容继续', async () => {
+    save(2, ['a', 'b'])
+    const { held } = fakeLocks([4])
+    const waiting = pin('e')
+    await vi.advanceTimersByTimeAsync(2500)
+    await waiting
+    held.clear()
+    save(3, ['a', 'b', 'c'])
+    const retry = pin('e')
+    await vi.advanceTimersByTimeAsync(2500)
+    await retry
+    expect(snapshot().pinnedTop).toEqual(['a', 'b', 'c'])
+    save(1, ['restored'])
+    await pin('e')
+    expect(snapshot().pinnedTop).toEqual(['restored', 'e'])
+  })
+  it.each([null, -1, 1.5, '3'])('不能写回序号损坏的快照 %j', async (ribbonWriteSeq) => {
+    fakeLocks([])
+    const bad = JSON.stringify({ seeded: true, pinnedTop: ['a'], folders: [], ribbonWriteSeq })
+    localStorage.setItem(SNAPSHOT_KEY, bad)
+    await pin('b')
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBe(bad)
+    expect(useRibbonStore.getState().pinReadFailed).toBe(true)
+  })
+  it('从旧档迁移一次,空操作和写失败不发布新的序号', async () => {
+    const { held } = fakeLocks([])
+    localStorage.setItem(PIN_KEY, '["space:custom"]')
+    await ensurePinnedTopSeed()
+    expect(snapshot()).toMatchObject({ ribbonWriteSeq: 1, pinnedTop: [...PIN_TOP_DEFAULTS, 'space:custom'] })
+    await ensurePinnedTopSeed()
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw Error('quota') })
+    await pin('b')
+    expect(snapshot().ribbonWriteSeq).toBe(1)
+    expect([...held]).toEqual([receipt(1)])
+  })
+  it('删除前读档失败或等待超时,沿用保存失败的返回值', async () => {
+    const { query } = fakeLocks([2])
+    const remove = vi.fn(async () => {})
+    const run = () => useRibbonStore.getState().deleteWithRibbonCleanup('space:x', 'x', remove)
+    save(1, ['space:x'])
+    const waiting = run()
+    await vi.advanceTimersByTimeAsync(2500)
+    await expect(waiting).resolves.toBe(false)
+    expect(snapshot().ribbonWriteSeq).toBe(1)
+    query.mockRejectedValueOnce(new Error('denied'))
+    await expect(run()).resolves.toBe(false)
+    localStorage.setItem(SNAPSHOT_KEY, '{broken')
+    await expect(run()).resolves.toBe(false)
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBe('{broken')
+    expect(remove).not.toHaveBeenCalled()
+  })
+  it('删除需要两个序号,不足时不写意图、不删目录', async () => {
+    fakeLocks([])
+    save(Number.MAX_SAFE_INTEGER - 1, ['space:x'])
+    const remove = vi.fn(async () => {})
+    await expect(useRibbonStore.getState().deleteWithRibbonCleanup('space:x', 'x', remove)).resolves.toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+    expect(snapshot().pendingDelete).toBeUndefined()
+  })
+  it('第二个序号未获准,释放第一个且不写意图、不删目录', async () => {
+    const { held } = fakeLocks([], undefined, receipt(3))
+    save(1, ['space:x'])
+    const before = snapshot()
+    const remove = vi.fn(async () => {})
+    await expect(useRibbonStore.getState().deleteWithRibbonCleanup('space:x', 'x', remove)).resolves.toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+    expect(snapshot()).toEqual(before)
+    expect(held.size).toBe(0)
+  })
+  it('目录已删除但结果落盘失败,只留下意图及其对应序号', async () => {
+    const { held } = fakeLocks([])
+    save(1, ['space:x'])
+    await useRibbonStore.getState().deleteWithRibbonCleanup('space:x', 'x', async () => {
+      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw Error('quota') })
+    })
+    expect(snapshot()).toMatchObject({ ribbonWriteSeq: 2, pendingDelete: { id: 'space:x', slug: 'x' } })
+    expect([...held]).toEqual([receipt(2)])
+  })
+  it('删除抛错也发布回滚版本,临时意图不占用交接标记', async () => {
+    const { held } = fakeLocks([])
+    save(1, ['space:x'])
+    const run = useRibbonStore.getState().deleteWithRibbonCleanup('space:x', 'x', async () => { throw Error('denied') })
+    await expect(run).rejects.toThrow('denied')
+    expect(snapshot()).toMatchObject({ pinnedTop: ['space:x'], ribbonWriteSeq: 3 })
+    expect(snapshot().pendingDelete).toBeUndefined()
+    expect([...held]).toEqual([receipt(3)])
   })
 })

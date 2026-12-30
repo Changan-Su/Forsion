@@ -120,7 +120,7 @@ function withoutPinnedMembers(folders: RibbonFolder[], pinned: readonly string[]
 
 type Snapshot = V2 & { pinnedTop: string[]; seeded: boolean; order?: string[]; orderPending?: boolean }
 type PendingDelete = { id: string; slug: string }
-type Disk = { raw: string | null; data: Snapshot; legacy: boolean; pending?: PendingDelete }
+type Disk = { raw: string | null; seq: number; data: Snapshot; legacy: boolean; pending?: PendingDelete }
 
 function withoutSpace(data: Snapshot, id: string): Snapshot {
   return {
@@ -139,6 +139,9 @@ function readRibbon(): Disk | undefined {
     const raw = current ?? localStorage.getItem(V2_KEY)
     if (folderMembersOfV2(raw) === undefined) return undefined
     const v = JSON.parse(raw ?? '{"folders":[]}') as Snapshot
+    const value = (v as Snapshot & { ribbonWriteSeq?: number }).ribbonWriteSeq
+    const seq = legacy || value === undefined ? 0 : value
+    if (!Number.isSafeInteger(seq) || seq < 0) return undefined
     const pending = legacy ? undefined : (v as Snapshot & { pendingDelete?: PendingDelete }).pendingDelete
     if (pending !== undefined && (!pending || typeof pending.id !== 'string' || !pending.id.startsWith('space:') ||
       typeof pending.slug !== 'string' || !pending.slug)) return undefined
@@ -159,7 +162,7 @@ function readRibbon(): Disk | undefined {
     }
     if (v.commandIcons !== undefined && (!v.commandIcons || typeof v.commandIcons !== 'object' ||
       Array.isArray(v.commandIcons) || Object.values(v.commandIcons).some((icon) => typeof icon !== 'string'))) return undefined
-    return { raw, legacy, pending, data: {
+    return { raw, seq, legacy, pending, data: {
       pinnedTop, seeded: !legacy && v.seeded, ...(orderPending ? { orderPending: true } : order ? { order } : {}),
       bottomOrder: strs(v.bottomOrder),
       commandItems: strs(v.commandItems),
@@ -174,8 +177,8 @@ function readRibbon(): Disk | undefined {
 /** 上下区排序、置顶、收纳夹和完成状态一次提交。写入失败不发布新状态。 */
 function commitRibbon(disk: Disk, data: Snapshot, pendingDelete?: PendingDelete): boolean {
   try {
-    if (localStorage.getItem(SNAPSHOT_KEY) !== (disk.legacy ? null : disk.raw)) return false
-    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...JSON.parse(disk.raw ?? '{}'), ...data, orderPending: data.orderPending, pendingDelete }))
+    if (disk.seq >= Number.MAX_SAFE_INTEGER || localStorage.getItem(SNAPSHOT_KEY) !== (disk.legacy ? null : disk.raw)) return false
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...JSON.parse(disk.raw ?? '{}'), ...data, orderPending: data.orderPending, pendingDelete, ribbonWriteSeq: disk.seq + 1 }))
     return true
   } catch { return false }
 }
@@ -230,17 +233,94 @@ interface RibbonState extends V2 {
 
 type Setter = (fn: (s: RibbonState) => Partial<RibbonState>) => void
 
-/** Electron 各窗口在同一把 Web Lock 内现读、修改并提交,迁移与日常编辑共用。
- * 无 Web Locks 的单窗口宿主直接执行。请求锁失败时禁止绕开锁写入。 */
-async function withRibbonLock<T>(write: () => T | Promise<T>): Promise<T> {
-  if (typeof navigator !== 'undefined' && navigator.locks) return navigator.locks.request(SNAPSHOT_KEY, write)
-  return write()
+// Chromium 先交接 Web Lock,另一窗口的 localStorage 缓存可能还没收到刚才的写入。
+// 临时锁只公布序号。通知用来唤醒等待者,是否可写以本窗口重新读到的快照为准。
+const RECEIPT = SNAPSHOT_KEY + ':written:'
+class RibbonUnavailable extends Error {}
+class RibbonNotVisible extends RibbonUnavailable {}
+// 写窗口退出时锁也随之消失。本窗口已经见过的序号仍约束重试,直到读到它或用户清空、还原旧档。
+const waitingFor = new WeakMap<LockManager, { expected: number; seen: number; legacy: boolean }>()
+
+async function visibleSequence(locks: LockManager): Promise<number> {
+  let expected = 0
+  const { held } = await locks.query().catch(() => { throw new RibbonUnavailable() })
+  for (const { name } of held ?? []) {
+    if (!name?.startsWith(RECEIPT)) continue
+    const seq = Number(name.slice(RECEIPT.length))
+    if (Number.isSafeInteger(seq)) expected = Math.max(expected, seq)
+  }
+  return new Promise((resolve, reject) => {
+    const finish = (result: number | Error): void => {
+      window.removeEventListener('storage', check)
+      clearTimeout(timeout)
+      if (result instanceof Error) reject(result)
+      else resolve(result)
+    }
+    const check = (): void => {
+      const disk = readRibbon()
+      if (!disk) { finish(new RibbonUnavailable()); return }
+      const prior = waitingFor.get(locks)
+      if (prior && disk.seq >= prior.seen && (!disk.legacy || prior.legacy)) expected = Math.max(expected, prior.expected)
+      if (disk.seq < expected) {
+        waitingFor.set(locks, { expected, seen: disk.seq, legacy: disk.legacy })
+        return
+      }
+      waitingFor.delete(locks)
+      finish(disk.seq)
+    }
+    const timeout = setTimeout(() => finish(new RibbonNotVisible()), 2000)
+    window.addEventListener('storage', check)
+    check()
+  })
 }
 
-async function writeLocked(write: () => void | Promise<void>, migration = false): Promise<void> {
+type ReleaseReceipt = () => Promise<void>
+let releasePrevious: ReleaseReceipt | undefined
+
+function reserveReceipt(locks: LockManager, seq: number): Promise<ReleaseReceipt> {
+  return new Promise((resolve, reject) => {
+    const held: Promise<void> = locks.request(RECEIPT + seq, { ifAvailable: true }, (lock) => {
+      if (!lock) throw new RibbonNotVisible()
+      return new Promise<void>((release) => resolve(() => { release(); return held }))
+    }).catch(error => reject(error instanceof RibbonNotVisible ? error : new RibbonUnavailable()))
+  })
+}
+
+type RibbonWrite<T> = (commit: typeof commitRibbon) => T | Promise<T>
+
+/** 同一把主锁覆盖读取、修改和写入。删目录要先存意图再存结果,迁移还可能补一次排序。
+ * 在任何写入之前预留相应的序号,失败时不碰原档。只保留最后成功提交的短期标记。 */
+async function withRibbonLock<T>(write: RibbonWrite<T>, capacity = 1): Promise<T> {
+  const locks = typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.locks
+  if (!locks) return write(commitRibbon)
+  return locks.request(SNAPSHOT_KEY, async () => {
+    const start = await visibleSequence(locks)
+    if (!Number.isSafeInteger(start + capacity)) throw new RibbonUnavailable()
+    const releases: ReleaseReceipt[] = []
+    let written = 0
+    try {
+      for (let i = 1; i <= capacity; i++) releases.push(await reserveReceipt(locks, start + i))
+      return await write((disk, data, pendingDelete) => {
+        if (written >= capacity || disk.seq !== start + written || !commitRibbon(disk, data, pendingDelete)) return false
+        written++
+        return true
+      })
+    } finally {
+      if (written) {
+        if (releasePrevious) void releasePrevious()
+        releasePrevious = releases.splice(written - 1, 1)[0]
+        setTimeout(releasePrevious, 5000)
+      }
+      await Promise.all(releases.map((release) => release()))
+    }
+  })
+}
+
+async function writeLocked(write: RibbonWrite<void>, migration = false): Promise<void> {
   try {
-    await withRibbonLock(write)
-  } catch {
+    await withRibbonLock(write, migration ? 3 : 1)
+  } catch (error) {
+    if (error instanceof RibbonNotVisible && !migration) return
     useRibbonStore.setState({ pinReadFailed: true, ...(migration ? { migrationPending: true } : {}) })
   }
 }
@@ -264,7 +344,7 @@ function movedOrder(latest: string[], previous: string[], requested: string[], m
 const zoneOrder = (s: RibbonState, zone: RibbonZone): string[] => zone === 'top' ? s.order : s.bottomOrder
 
 const editRibbon = (set: Setter) => (fn: (s: RibbonState) => Partial<RibbonState>): Promise<void> =>
-  writeLocked(() => set((s) => {
+  writeLocked((commit) => set((s) => {
     if (typeof window === 'undefined') return fn(s)
     const disk = readRibbon()
     if (!disk || disk.pending || s.pinReadFailed) return { pinReadFailed: true }
@@ -287,7 +367,7 @@ const editRibbon = (set: Setter) => (fn: (s: RibbonState) => Partial<RibbonState
       bottomOrder: patch.bottomOrder ? patch.bottomOrder.filter((id) => !members.has(id)) : next.bottomOrder, folders: withoutPinnedMembers(next.folders, next.pinnedTop),
       commandItems: next.commandItems, commandIcons: next.commandIcons,
     }
-    if (!commitRibbon(disk, data)) return readRibbon()?.data ?? { pinReadFailed: true }
+    if (!commit(disk, data)) return readRibbon()?.data ?? { pinReadFailed: true }
     return { ...base, ...patch, ...data, order: data.order ?? base.order }
   }))
 
@@ -322,13 +402,13 @@ export const useRibbonStore = create<RibbonState>((set) => {
       if (s.pinnedTop.includes(id) || id.startsWith('folder:') || s.folders.some((f) => f.items.includes(id))) return {}
       return { pinnedTop: [...s.pinnedTop, id] }
     }),
-    deleteWithRibbonCleanup: (id, slug, remove) => withRibbonLock(async () => {
+    deleteWithRibbonCleanup: (id, slug, remove) => withRibbonLock(async (commit) => {
       const disk = readRibbon()
       const state = useRibbonStore.getState()
-      if (!disk || disk.pending || disk.data.orderPending || state.migrationPending) return false
+      if (!disk || disk.seq > Number.MAX_SAFE_INTEGER - 2 || disk.pending || disk.data.orderPending || state.migrationPending) return false
       const original = disk.legacy && readIdList(PIN_TOP_KEY) === null ? { ...disk.data, pinnedTop: state.pinnedTop } : disk.data
       // 写入意图时保留原始排序、置顶与成员。目录操作或其后保存中断都能按目录是否存在恢复。
-      if (!commitRibbon(disk, original, { id, slug })) return false
+      if (!commit(disk, original, { id, slug })) return false
       const staged = readRibbon()
       if (staged?.pending?.id !== id || staged.pending.slug !== slug) return false
       let removed = false
@@ -337,11 +417,14 @@ export const useRibbonStore = create<RibbonState>((set) => {
         removed = true
       } finally {
         const data = removed ? withoutSpace(original, id) : original
-        const committed = commitRibbon(staged, data)
+        const committed = commit(staged, data)
         set({ ...(committed ? data : original), pinReadFailed: !committed })
         if (!committed && checkSpaceDirectory) void ensurePinnedTopSeed()
       }
       return true
+    }, 2).catch(error => {
+      if (error instanceof RibbonUnavailable) return false
+      throw error
     }),
     unpinTop: (id) => setp((s) => {
       if (!s.pinnedTop.includes(id)) return {}
@@ -499,7 +582,7 @@ let checkSpaceDirectory: ((slug: string) => Promise<boolean>) | undefined
 /** 桌面启动时迁移一次,与插件注册顺序无关。失败时保留原档并暂停编辑,收到有效存档通知或下次启动时重试。 */
 export function ensurePinnedTopSeed(exists?: (slug: string) => Promise<boolean>): Promise<void> {
   if (exists) checkSpaceDirectory = exists
-  return writeLocked(async () => {
+  return writeLocked(async (commit) => {
     const disk = readRibbon()
     if (!disk) {
       useRibbonStore.setState({ pinReadFailed: true, migrationPending: true })
@@ -508,27 +591,27 @@ export function ensurePinnedTopSeed(exists?: (slug: string) => Promise<boolean>)
     if (disk.pending) {
       const { id, slug } = disk.pending
       const present = await checkSpaceDirectory?.(slug)
-      if (typeof present !== 'boolean' || !commitRibbon(disk, present ? disk.data : withoutSpace(disk.data, id))) {
+      if (typeof present !== 'boolean' || !commit(disk, present ? disk.data : withoutSpace(disk.data, id))) {
         useRibbonStore.setState({ pinReadFailed: true, migrationPending: true })
         return
       }
     }
-    migrateRibbon(disk.pending ? readRibbon() : disk)
+    migrateRibbon(disk.pending ? readRibbon() : disk, commit)
   }, true)
 }
 
-function migrateRibbon(disk: Disk | undefined): void {
+function migrateRibbon(disk: Disk | undefined, commit: typeof commitRibbon): void {
   if (!disk) { useRibbonStore.setState({ pinReadFailed: true, migrationPending: true }); return }
   // 旧排序首次可读时先在锁内固化。保存失败保留待恢复标记,不向界面发布临时值。
   if (!disk.legacy && disk.data.orderPending) {
     const recovered = readIdList(ORDER_KEY)
     if (recovered !== undefined) {
       const data = { ...disk.data, order: recovered ?? [], orderPending: undefined }
-      if (!commitRibbon(disk, data)) {
+      if (!commit(disk, data)) {
         useRibbonStore.setState({ pinReadFailed: true, migrationPending: true })
         return
       }
-      migrateRibbon(readRibbon())
+      migrateRibbon(readRibbon(), commit)
       return
     }
   }
@@ -538,7 +621,7 @@ function migrateRibbon(disk: Disk | undefined): void {
   }
   const pinnedTop = seedPinnedTop(disk.data.pinnedTop)
   const data = { ...disk.data, ...(disk.data.orderPending ? {} : { order: disk.data.order ?? [] }), pinnedTop, seeded: true, folders: withoutPinnedMembers(disk.data.folders, pinnedTop) }
-  if (commitRibbon(disk, data)) useRibbonStore.setState({ ...data, pinReadFailed: false, migrationPending: false })
+  if (commit(disk, data)) useRibbonStore.setState({ ...data, pinReadFailed: false, migrationPending: false })
   else {
     const latest = readRibbon()
     if (latest?.data.seeded && !latest.pending) useRibbonStore.setState({ ...latest.data, pinReadFailed: false, migrationPending: false })
