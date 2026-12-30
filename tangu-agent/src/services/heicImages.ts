@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
-import { encodePhotoForModel, fittedImageUrl, fitImageUrlWithGeometry, type ModelImage } from './imageShrink.js';
+import { encodePhotoForModel, fittedImageUrl, fitImageUrlWithGeometryAsync, type ModelImage } from './imageShrink.js';
 
 const require = createRequire(import.meta.url);
 const ERROR = 'image_attachment_conversion_failed';
@@ -89,11 +89,11 @@ export function inlineImageMime(bytes: Buffer): string | undefined {
 export async function prepareInlineImage(url: string, signal?: AbortSignal): Promise<ModelImage> {
   signal?.throwIfAborted();
   const match = /^data:([^;,]+);base64,/i.exec(url);
-  if (!match) return fitImageUrlWithGeometry(url);
+  if (!match) return fitImageUrlWithGeometryAsync(url, signal);
   const bytes = Buffer.from(url.slice(match[0].length), 'base64');
   const mime = inlineImageMime(bytes);
   const heic = mime === 'image/heic' || (!mime && /^image\/hei[cf](?:-sequence)?$/i.test(match[1]));
-  if (!heic) return fitImageUrlWithGeometry(mime ? `data:${mime};base64,${url.slice(match[0].length)}` : url);
+  if (!heic) return fitImageUrlWithGeometryAsync(mime ? `data:${mime};base64,${url.slice(match[0].length)}` : url, signal);
   if (bytes.length > 6_000_000) throw new Error(ERROR);
   const key = createHash('sha256').update(bytes).digest('hex');
   const convert = async () => {
