@@ -41,6 +41,60 @@ function installCalendarGridWindow(host: HTMLElement): () => void {
   return () => { host.classList.remove(className) }
 }
 
+/** Keep the Calendar plug-in's global shortcuts reachable from its companion UI.
+ * Older Calendar bundles scope their keydown listener to the main view and
+ * deliberately ignore focus in the mini calendar or the main calendar when a
+ * companion Todo view is present. The host owns the shared layout, so bridge
+ * those two documented shortcuts at the document boundary without changing
+ * input, menu, or text-editor handling. */
+function installCalendarShortcutBridge(): () => void {
+  const visible = (element: Element): element is HTMLElement => {
+    const rect = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+  }
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    const eventTarget = event.target instanceof Element
+      ? event.target
+      : null
+    const activeTarget = document.activeElement instanceof Element ? document.activeElement : null
+    const key = event.key.toLowerCase()
+    const miniTarget = eventTarget?.closest('.amx-mini') || activeTarget?.closest('.amx-mini')
+    const calendarTarget = eventTarget?.closest('.amx-cal') || activeTarget?.closest('.amx-cal')
+    const textEditingTarget = [eventTarget, activeTarget].find((element) => element?.closest('input, textarea, select, [contenteditable]'))
+    const overlayTarget = [eventTarget, activeTarget].find((element) => element?.closest('[role="menu"], [popover], [role="dialog"]'))
+    // The mini calendar lives inside a native popover. Its date buttons must
+    // remain shortcut targets, while a time input or another overlay still
+    // keeps normal text/menu handling.
+    if (!eventTarget && !activeTarget || textEditingTarget || overlayTarget && !miniTarget) return
+    if (key === 'n' && (calendarTarget || miniTarget)) {
+      const input = [...document.querySelectorAll<HTMLElement>(
+        '.amx-calside2 .amx-todo-addinput, ' +
+        '.amx-calside2 [contenteditable][aria-label="添加待办"], ' +
+        '.amx-calside2 [contenteditable][aria-label="Add a task"]',
+      )].find(visible)
+      if (!input) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      input.focus({ preventScroll: true })
+      return
+    }
+    if (key === 't' && miniTarget) {
+      const today = [...document.querySelectorAll<HTMLElement>('.fc-root .fc-btn, .amx-cal .fc-btn, .amx-cal button, .amx-cal [role="button"]')].find((element) => {
+        const label = (element.getAttribute('aria-label') || element.getAttribute('title') || element.textContent || '').trim()
+        return (label === '今天' || label === 'Today') && visible(element)
+      })
+      if (!today) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      today.click()
+    }
+  }
+  document.addEventListener('keydown', onKeyDown, true)
+  return () => document.removeEventListener('keydown', onKeyDown, true)
+}
+
 /** DOM-mount 宿主:div 交给插件的 mount(),卸载时跑其返回的清理函数。
  *  导出给 builtins/muse 的主槽复用:Muse Space 主区渲染 agent-muse 插件的 home 视图时走的就是这份契约。
  *  `pluginId` 只在经插件命名空间注册时有(见下方 factory);带上它,挂载失败才能按插件记账 —— 控制台里
@@ -95,6 +149,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     if (!el) return
     let cleanup: (() => void) | void
     let disposeCalendarGridWindow: (() => void) | null = null
+    let disposeCalendarShortcutBridge: (() => void) | null = null
     let alive = true
     const fallbackLayout = current.current.layout ? null : createViewLayout()
     const detachLayout = fallbackLayout?.attach(el)
@@ -142,7 +197,10 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       })
     }
     try {
-      if (pluginId === 'forsion-calendar' && def.id === 'calendar') disposeCalendarGridWindow = installCalendarGridWindow(el)
+      if (pluginId === 'forsion-calendar' && def.id === 'calendar') {
+        disposeCalendarGridWindow = installCalendarGridWindow(el)
+        disposeCalendarShortcutBridge = installCalendarShortcutBridge()
+      }
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
@@ -187,6 +245,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       layoutSubscriptions.forEach(off => off()); layoutSubscriptions.clear(); detachLayout?.()
       for (const t of gestureEvents) el.removeEventListener(t, onGesture, true)
       disposeCalendarGridWindow?.(); disposeCalendarGridWindow = null
+      disposeCalendarShortcutBridge?.(); disposeCalendarShortcutBridge = null
       if (typeof cleanup === 'function') runCleanup(cleanup)
       el.replaceChildren()
     }
