@@ -187,7 +187,7 @@ const suites = {
     'shared/amadeus/rewriteNoteRefs.test.ts',
     'electron/amadeus/ipc.dbRenameRefs.test.ts', 'electron/amadeus/ipc.dbTableIdentity.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
     'frontend/src/amadeus/plugins/pluginDb.test.ts', 'frontend/src/amadeus/blocks/database/dbReadOnly.test.ts',
-    'frontend/src/amadeus/lib/dbViewRename.test.ts', 'frontend/src/components/WidgetTable.test.tsx',
+    'frontend/src/amadeus/lib/dbViewRename.test.ts', 'frontend/src/components/WidgetTable.test.tsx', 'frontend/src/views/chat2/TableChangeCards.test.ts',
     'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
     'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',
     'shared/amadeus/db/undo.test.ts', 'shared/amadeus/db/options.test.ts', 'shared/amadeus/db/convert.test.ts', 'frontend/src/amadeus/store/dbUndo.test.ts', 'shared/amadeus/db/formLogic.test.ts', 'shared/amadeus/db/formResults.test.ts', 'frontend/src/amadeus/blocks/database/formEditorLogic.test.ts', 'shared/amadeus/db/formEdits.test.ts', 'frontend/src/amadeus/blocks/database/formDrafts.test.ts', 'frontend/src/amadeus/blocks/database/ownResponse.test.ts',

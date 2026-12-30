@@ -23,3 +23,5 @@
 .tcc-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding-right: 0; }
 .tcc-line .tcc-btn { margin-inline-start: auto; }
 .tcc .trv-foot { padding-right: 0; }
+/* 撤销前的确认:哪一列、哪个视图。 */
+.tcc-again { margin: 6px 0 0; padding-left: 18px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
