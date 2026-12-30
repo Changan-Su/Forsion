@@ -77,11 +77,17 @@ async function main() {
     await page.locator(key('long')).click()
     await page.keyboard.press('Control+x')
     check('desktop cut only marks the original', (await rows(page)).length === 4 && await page.locator(`${key('long')}.cut`).count() === 1)
+    // Dragging can leave today at the right edge. Bring tomorrow into view before the coordinate click.
+    await align(page)
     const pasteSlot = await page.evaluate(() => {
       const day = new Date(`${window.__calTest.day}T00:00`); day.setDate(day.getDate()+1)
       const iso = `${day.getFullYear()}-${String(day.getMonth()+1).padStart(2,'0')}-${String(day.getDate()).padStart(2,'0')}`
       const cell = document.querySelector(`.amx-cal-daycol2[data-date="${iso}"]`), r = cell.getBoundingClientRect(), z = cell.currentCSSZoom || 1
-      return { x: r.left + r.width/2, y: r.top + 13*56*z + 4 }
+      const x = r.left + r.width/2, y = r.top + 13*56*z + 4
+      if (document.elementFromPoint(x, y)?.closest('.amx-cal-daycol2') !== cell) {
+        throw new Error(`Calendar paste target ${iso} 13:00 is not reachable at (${x}, ${y})`)
+      }
+      return { x, y }
     })
     await page.mouse.click(pasteSlot.x, pasteSlot.y, { button: 'right' })
     await page.getByRole('menuitem', { name: '粘贴', exact: true }).click()
