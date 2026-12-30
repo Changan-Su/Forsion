@@ -31,7 +31,8 @@ import { withRetryAfter } from '../../llm/retry.js';
 import { streamIdleGuard, mapStreamAbort } from '../../llm/streamIdle.js';
 import { friendlyUpstreamError } from './upstreamError.js';
 import { parseAgentConfig } from '../../agents/agentRegistry.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { MASKED_FROM } from '../../llm/outboundMask.js';
 import { currentAgentSlug, runCloudAccount } from '../../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { getDeviceId } from '../../core/deviceId.js';
@@ -306,18 +307,35 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     r.status === 404 || (r.ok && !(r.headers.get('content-type') || '').includes('text/event-stream'));
 
   // ── LLM 流式:读 SSE,逐条转回 onToken/onReasoning/onToolCallDelta,done 时返回累积结果 ──
+  // 引擎重发时复用装配好的请求。仅在失败后续接同一对象，成功后即使重用它也算新调用。
+  // 脱敏每次都会生成副本。用原对象作弱键，不保存正文或会话标识。
+  type AttemptTrace = { id: string; step: number };
+  const pending = new WeakMap<object, AttemptTrace>();
   async function streamProviderCompletion(opts: StreamOpts): Promise<StreamResult> {
+    const key = opts.payload?.[MASKED_FROM] ?? opts.payload;
+    if (!key || typeof key !== 'object') return streamHosted(opts);
+    const trace = pending.get(key) ?? { id: randomUUID(), step: 1 };
+    pending.delete(key);
+    try {
+      return await streamHosted(opts, trace);
+    } catch (error) {
+      if (!opts.signal?.aborted) pending.set(key, { id: trace.id, step: trace.step + 1 });
+      throw error;
+    }
+  }
+
+  async function streamHosted(opts: StreamOpts, attemptTrace?: AttemptTrace): Promise<StreamResult> {
     const lazy = (opts.payload as any)?.[LAZY_MARK] ? (opts.payload as LazyBuild) : null;
     if (lazy) assertToolDefinitions(lazy.tools, 'managed request');
     if (heartbeatLease()) {
       if (!lazy) throw new Error('heartbeat_payload_required');
       const { [LAZY_MARK]: _mark,...body } = lazy;
       const permit=heartbeatCall(body.modelId,bindingOf(bindingToken()));
-      return await brainStream('/api/brain/llm/heartbeat-stream',{...body,permit},opts,false) as StreamResult;
+      return await brainStream('/api/brain/llm/heartbeat-stream', { ...body, permit, attemptTrace },opts,false) as StreamResult;
     }
     if (lazy && !combinedUnsupported.has(base)) {
       const { [LAZY_MARK]: _mark, ...body } = lazy;
-      const r = await brainStream('/api/brain/llm/build-and-stream', body, opts, true);
+      const r = await brainStream('/api/brain/llm/build-and-stream', { ...body, attemptTrace }, opts, true);
       if (r !== UNSUPPORTED) return r;
       combinedUnsupported.add(base);
     }
@@ -328,7 +346,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       payload = (await postJson<{ payload: any }>('/api/brain/llm/build-payload', body, opts.signal)).payload;
     }
     const modelId = String((payload as any)?.__forsion_model_id ?? lazy?.modelId ?? '');
-    return await brainStream('/api/brain/llm/stream', { modelId, payload, usageSessionKey: lazy?.usageSessionKey }, opts, false) as StreamResult;
+    return await brainStream('/api/brain/llm/stream', { modelId, payload, usageSessionKey: lazy?.usageSessionKey, attemptTrace }, opts, false) as StreamResult;
   }
 
   // ── FIM(行内补全):POST /api/brain/llm/fim-stream,帧与 /llm/stream 相同,读法复用 brainStream ──

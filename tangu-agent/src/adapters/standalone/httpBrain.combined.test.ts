@@ -323,3 +323,61 @@ it('uses the desktop route for one combined stream and reads a changed preferenc
     expect(calls).toEqual([hk+'/forsion-service-relay/v1/status', hk+'/forsion-service-relay/edge'+route, cloud+route]);
   } finally { await fs.rm(dir,{recursive:true,force:true}); }
 });
+
+describe('hosted model attempt correlation', () => {
+  it.each([false, true])('links only retries of the failed payload (legacy=%s)', async legacy => {
+    const { MASKED_FROM } = await import('../../llm/outboundMask.js');
+    const bodies: any[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (legacy && url.endsWith('/build-and-stream')) return new Response('', { status: 404 });
+      if (url.endsWith('/build-payload')) {
+        expect(body.attemptTrace).toBeUndefined();
+        return Response.json({ payload: { model: 'm' } });
+      }
+      expect(body.payload?.attemptTrace).toBeUndefined();
+      bodies.push(body);
+      return bodies.length === 1
+        ? new Response('data: {"t":"error","status":429,"message":"Too many requests"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+        : sse();
+    });
+    const { llm } = createHttpBrain({ cloudUrl: 'https://trace-' + legacy + '.test', token: 't' });
+    const a = await llm.buildProviderPayload(opts);
+    const b = await llm.buildProviderPayload(opts);
+    const send = (payload: any) => llm.streamProviderCompletion({ payload, apiKey: '', baseUrl: '' });
+    await expect(send(a)).rejects.toMatchObject({ status: 429 });
+    await send(b);
+    await send(Object.defineProperty({ ...a }, MASKED_FROM, { value: a }));
+    await send(a);
+    const traces = bodies.map(b => b.attemptTrace);
+    expect(traces.map(t => t.step)).toEqual([1, 1, 2, 1]);
+    expect(traces[0].id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(traces[2].id).toBe(traces[0].id);
+    expect(new Set(traces.map(t => t.id)).size).toBe(3);
+  });
+});
+
+it('keeps concurrent hosted requests separate when errors arrive in reverse order', async () => {
+  const { llm } = createHttpBrain({ cloudUrl: 'https://concurrent-traces.test', token: 't' });
+  const calls: any[] = [];
+  const pending: Array<() => void> = [];
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)).attemptTrace);
+    if (calls.length > 2) return sse();
+    await new Promise<void>(resolve => pending.push(resolve));
+    return new Response('busy', { status: 503 });
+  });
+  const [a, b] = await Promise.all([llm.buildProviderPayload(opts), llm.buildProviderPayload(opts)]);
+  const send = (payload: any) => llm.streamProviderCompletion({ payload, apiKey: '', baseUrl: '' });
+  const first = expect(send(a)).rejects.toMatchObject({ status: 503 });
+  const second = expect(send(b)).rejects.toMatchObject({ status: 503 });
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  pending[1]();
+  await second;
+  pending[0]();
+  await first;
+  await send(a);
+  await send(b);
+  expect(calls[0].id).not.toBe(calls[1].id);
+  expect(calls.slice(2)).toEqual(calls.slice(0, 2).map(trace => ({ ...trace, step: 2 })));
+});

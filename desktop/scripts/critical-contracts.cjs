@@ -9,7 +9,7 @@ const suites = {
     'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts', 'test/widgetTable.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
-    'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
+    'src/adapters/standalone/httpBrain.tts.test.ts', 'src/adapters/standalone/httpBrain.combined.test.ts', 'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
     'test/agentMail.test.ts', 'test/agentHealth.test.ts', 'src/agents/museUpgrade.test.ts',
     'src/services/automationEdited.test.ts', 'src/routes/museRuleRead.test.ts',
