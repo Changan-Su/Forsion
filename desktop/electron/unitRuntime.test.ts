@@ -74,6 +74,11 @@ async function fixture(id: string, options: FixtureOptions = {}): Promise<string
           req.on('data', (chunk) => { body += chunk; });
           req.once('end', () => {
             res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/api/amadeus/public/shares/ABCDEFGHIJKLMNOPQRSTUVWX/card' &&
+                !req.headers.authorization && !req.headers.cookie && req.headers['accept-language'] === 'en') {
+              res.end(JSON.stringify({ title: 'Published note', description: 'Public', imageUrl: 'https://other.test/shared/forsion-share.png', url: 'https://other.test/share/ABCDEFGHIJKLMNOPQRSTUVWX' }));
+              return;
+            }
             res.end(JSON.stringify({ plugin: ${JSON.stringify(id)}, version: ${JSON.stringify(version)},
               method: req.method, url: req.url, body, pid: process.pid, isMainThread, threadId,
               unitPort: process.env.PORT, unitOrigin: process.env.UNIT_HTTP_ORIGIN,
@@ -135,6 +140,23 @@ const get = (handle: Unit, path: string) => fetch(base(handle) + path)
 const metadata = (handle: Unit) => get(handle, '/admin/unit/meta').then((r) => r.json())
 
 describe('composed Unit package lifecycle', () => {
+  it('reads share metadata through the local account backend without forwarding browser credentials', async () => {
+    const server = await fixture('server-admin', { account: true })
+    const app = await unit([server, { path: resolve('../unit/plugins/amadeus'), publish: false }], 'server-admin', {
+      webEntries: [{ basePath: '/web/', plugins: ['amadeus'], defaultSpace: 'amadeus' }],
+    })
+    try {
+      const route = '/share/ABCDEFGHIJKLMNOPQRSTUVWX'
+      const r = await fetch(base(app) + '/web' + route + '?code=login', {
+        headers: { Authorization: 'Bearer alice', Cookie: 'session=visitor', 'Accept-Language': 'en-US', 'X-Forwarded-Host': 'ignored.test' },
+      })
+      const initial = await r.text()
+      expect(initial).toContain('<meta property="og:title" content="Published note">')
+      expect(initial).not.toContain('other.test')
+      expect(await get(app, '/admin' + route).then(r => r.text())).not.toContain('og:title')
+    } finally { await close(app) }
+  })
+
   it('mounts public Web alongside Admin with one backend and isolated package/data surfaces', async () => {
     const server = await fixture('server-admin', { account: true })
     const ui = join(root, 'public-ui')

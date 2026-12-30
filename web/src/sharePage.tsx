@@ -10,6 +10,7 @@ import { captureTokenFromUrl, getApiBase, getToken, requireLoginForPage } from '
 import type { ShareFormAccount } from './shareFormPage'
 import { installShareBridge, type ShareTree } from './amadeus/shareBridge'
 import { registerMessages, translate } from '@/i18n'
+import { installSharePreview } from './sharePreview'
 
 registerMessages({
   'sharepage.rateLimited': { zh: '访问过于频繁,稍后再试', en: 'Too many requests — please try again later' },
@@ -45,7 +46,10 @@ async function boot(token: string, api = getApiBase(), account?: () => Promise<S
     return
   }
   // 这两种页面不启动主应用,开屏只会盖住内容
-  if (meta.mode === 'view') document.getElementById('tangu-splash')?.remove()
+  if (meta.mode === 'view') {
+    document.getElementById('tangu-splash')?.remove()
+    installSharePreview(api, token)
+  }
   if (meta.mode === 'view' && meta.kind === 'form') {
     const m = await import('./shareFormPage')
     m.mountShareFormPage({ token, base, account: account ?? (async () => {
@@ -74,9 +78,13 @@ async function boot(token: string, api = getApiBase(), account?: () => Promise<S
   } catch { /* 树拿不到只渲染根页 */ }
   if (meta.mode === 'page' && !tree.pages.includes(meta.path)) tree.pages.unshift(meta.path)
   const shared = { tree, current: meta.path as string | null }
+  const previewPage = installSharePreview(api, token, tree.pages)
   installShareBridge({ apiBase: api, token, tree: () => shared.tree, currentPage: () => shared.current })
   const m = await import('./shareViewer')
-  m.mountShareViewer({ token, base, meta, tree, onCurrentChange: (p) => { shared.current = p } })
+  m.mountShareViewer({ token, base, meta, tree, onCurrentChange: (p) => {
+    shared.current = p
+    void previewPage(p)
+  } })
 }
 
 export function mountSharePage(token: string, options?: { apiBase: string; account?: () => Promise<ShareFormAccount | null> }): void {

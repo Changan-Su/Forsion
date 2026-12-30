@@ -53,6 +53,7 @@ public class AppActivity extends BridgeActivity {
         registerPlugin(NativeFilePickerPlugin.class);
         // 分享到 Forsion:系统分享面板送来的文字 / 文件(清单里 AppActivity 的 SEND / SEND_MULTIPLE 过滤器)。
         registerPlugin(ShareInboxPlugin.class);
+        registerPlugin(SocialSharePlugin.class);
         // 市场安装包的封顶下载:流式落盘、超过上限当场中止(Filesystem.downloadFile 是整个下完才看大小,能把存储写满)。
         registerPlugin(MarketDownloadPlugin.class);
         if (mainWindow) registerPlugin(PhoneControlPlugin.class);

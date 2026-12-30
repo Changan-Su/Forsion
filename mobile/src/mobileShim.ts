@@ -33,6 +33,7 @@ import { cloudVoiceInput } from '@/services/voiceInputStream'
 import type { OpenVoiceInput } from '../../desktop/shared/voiceInputStream'
 import { createSaveDownload, iosFileName, savedToAccount, type ForsionDownloadsPlugin } from './saveDownload'
 import { createCloudFetch } from './cloudFetch'
+import { createSocialShare, type SocialSharePlugin } from '@/services/socialShare'
 import { createMobileAccount } from './pluginAccount'
 import { pickAndroidApk } from './releaseApk'
 // 只有本机记号和纯逻辑(类型以外不带依赖),登录前读「走没走过引导」用。
@@ -374,6 +375,10 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     cloudWeb: true,
     mobile: true,
     mobilePlatform: native && Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
+    // A failed anonymous card request must not trigger the signed-in session's 401 handler.
+    socialShare: native && Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('SocialShare')
+      ? createSocialShare(registerPlugin<SocialSharePlugin>('SocialShare'), cloudApiBase, origFetch)
+      : undefined,
     account,
     // 这台设备上没有本机引擎(聊天接的是云端,或隧道到「我的电脑」—— 那也不是本机)。共享渲染层据此不把
     // 只有本机引擎才有的接口挂给插件(ctx.automation:规则存在引擎的本机档案里,云端引擎答 404)。

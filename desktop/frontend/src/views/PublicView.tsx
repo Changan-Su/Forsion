@@ -14,6 +14,8 @@ import { askString } from '@amadeus/components/askString'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { EmptyState } from '../components/EmptyState'
+import { SocialShareButton } from '../components/SocialShareButton'
+import { canSharePublishedLink } from '../services/socialShare'
 import { byExpiry, daysUntil } from '../amadeus/lib/shareState'
 import { localPathFor, useEntrySync } from '../stores/entrySyncStore'
 import { receivedShareOnlineTarget } from '../amadeus/openReceivedShare'
@@ -60,6 +62,7 @@ interface Row {
   title: string
   sub: string
   url: string | null
+  canShare?: boolean
   disabled?: boolean
   /** 笔记在应用里打开;没有它时打开链接。 */
   onOpen?: () => void
@@ -192,6 +195,9 @@ function Section(props: {
                       {r.onOpen
                         ? <button className="icon-btn" title={t('public.open')} onClick={r.onOpen}><ExternalLink size={14} /></button>
                         : r.url && <a className="icon-btn" href={r.url} target="_blank" rel="noreferrer" title={t('public.open')}><ExternalLink size={14} /></a>}
+                      {r.url && r.canShare && busy !== r.key && (
+                        <SocialShareButton url={r.url} className="icon-btn" toast={useApp.getState().toast} />
+                      )}
                       {r.url && (
                         <button className="icon-btn" title={t('public.copy')} onClick={() => props.onCopy(r.key, r.url!)}>
                           {props.copiedKey === r.key ? <Check size={14} /> : <Copy size={14} />}
@@ -390,6 +396,7 @@ export function PublicView({ library, leaf }: ViewProps & { library?: boolean })
         key: `pub:${p.token}`, note: { vaultId: p.vaultId, path: p.path, account: auth?.accountId },
         title: pageTitle(p.path),
         sub: p.vaultName || p.path,
+        canShare: canSharePublishedLink(p),
         url: linkBase ? `${linkBase}/share/${p.token}` : null,
         // 跨库撤销：带 p.vaultId（默认 revokePublish 只作用于 own vault，会撤错库）。
         onRemove: async () => { await window.amadeusCollab!.revokePublishIn?.(p.vaultId, p.token); await loadCollab() },

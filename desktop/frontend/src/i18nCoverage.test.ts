@@ -342,6 +342,7 @@ describe('i18n 覆盖', () => {
           'autocompact.hint': '「腾出空间」= 上下文余量,不指 Space',
           'imageStudio.ai.hint.expand': '「留出空间」= 画布四周的空白,不指 Space',
           'landing.onlineNotice': '「这台电脑的空间」指磁盘容量',
+          'socialShare.qzone': '「QQ 空间」是腾讯的产品名',
         },
       },
     ]

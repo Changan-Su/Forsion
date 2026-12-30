@@ -475,6 +475,9 @@ jobs:
   # versionName=tag 去 v 前缀。
   build-android:
     needs: candidate
+    env:
+      FORSION_WECHAT_APP_ID: ${{ vars.FORSION_WECHAT_APP_ID }}
+      FORSION_QQ_APP_ID: ${{ vars.FORSION_QQ_APP_ID }}
     if: >-
       !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop')
     runs-on: ubuntu-latest

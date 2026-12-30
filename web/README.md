@@ -127,6 +127,14 @@ docker run -d --name tangu_web -p 8090:80 \
 
 ---
 
+## 公开分享卡片
+
+正式站点用 Unit 的 `/web/share/<token>`。网关将 `/share/<token>` 重定向至此。Unit 在初始 HTML 中提供 Open Graph 预览，通过本机已启用的公开接口读取卡片，不转发访客登录状态。独立 nginx 模式在页面运行后补上标签。预览失败不影响打开原页面，邀请页不接入分享 SDK。
+
+1. 后端和 Unit 进程设置相同的 `AMADEUS_WEB_ORIGIN`，值为分享站点的 HTTPS 源，不加路径。Unit 默认只接受 `https://ai.forsion.net` 的预览地址，浏览器只接受当前站点的地址。确认 `/api/amadeus/public/shares/<token>/card` 和 `/shared/forsion-share.png` 可供访客读取。预览使用该接口返回的 `title`、`description`、`imageUrl` 与 `url`，不从编辑器或页面正文提取。
+2. 微信内自定义转发需要[公众号 JS-SDK 分享权限](https://developers.weixin.qq.com/doc/service/guide/h5/jssdk.html)。登记分享页的 JS 接口安全域名和服务器出口 IP，在后端配置 `WECHAT_JS_APPID`、`WECHAT_JS_SECRET`。这两个值与 Android 的构建变量分开。普通浏览器和未启用签名的站点不加载微信脚本。
+3. 在微信中打开公开页，从右上角转发给朋友或发到朋友圈。请分别核对标题、缩略图、落地页和已公开的子页定位。登录回跳参数不加入转发链接。升级 JS-SDK 时同步更新 `src/sharePreview.ts` 的完整性摘要、Unit 和 nginx 的分享页脚本来源。
+
 ## 四个坑(已在配置里处理,排障时对照)
 
 1. **build context** — 必须在 `Forsion-Genesis/` 下 build(见上)。`web/Dockerfile.dockerignore` 专门放行 `desktop/frontend`(根 `.dockerignore` 默认排除整个 `desktop`)。
