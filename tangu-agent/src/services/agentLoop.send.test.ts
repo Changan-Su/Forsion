@@ -226,13 +226,20 @@ const wire = {
   ],
 };
 
-it.each(['key/m', 'managed'] as const)('keeps prompt, tool order and the complete %s request byte-identical to serial loading', async model => {
+it.each(['key/m', 'managed'] as const)('keeps prompt, tool order and the %s request before retry metadata byte-identical to serial loading', async model => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2025-04-10T12:00:00Z'));
   const h = await setup();
   expect(await h.run(model)).toBe('done');
   const body = JSON.parse(h.bodies[0]);
-  expect([body.messages[0].content, JSON.stringify(body.tools), h.bodies[0]]
+  let payload = h.bodies[0];
+  if (model === 'managed') {
+    expect(body.attemptTrace).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), step: 1 });
+    const suffix = ',"attemptTrace":' + JSON.stringify(body.attemptTrace) + '}';
+    expect(payload.endsWith(suffix)).toBe(true);
+    payload = payload.slice(0, -suffix.length) + '}';
+  }
+  expect([body.messages[0].content, JSON.stringify(body.tools), payload]
     .map(s => createHash('sha256').update(s).digest('hex'))).toEqual(wire[model]);
   expect(body.messages[0].content).toContain('Answer briefly.');
   expect(h.names().slice(-2)).toEqual(['note_read', 'note_count']);
