@@ -137,7 +137,7 @@ export interface LocalUnitArgs {
   /** 重启前露着:摆回这里。没带、看不懂 = 没有这一项。 */
   back?: LocalUnitBack
 }
-/** 重启前窗口在哪;handed = 那时的窗口是别的那份原地交过来的(关窗就交回去)。 */
+/** 重启前窗口在哪;handed = 那时的窗口是别的那份原地交过来的(连着个人时,关窗就交回去)。 */
 export interface LocalUnitBack { place: UnitWindowPlace; handed: boolean }
 const parseBack = (v: string): LocalUnitBack | null => {
   const [state, x, y, width, height, handed] = v.split(',')
@@ -145,7 +145,7 @@ const parseBack = (v: string): LocalUnitBack | null => {
   const place = parseUnitWindowPlace({ state, bounds: { x: n(x), y: n(y), width: n(width), height: n(height) } })
   return place && { place, handed: handed === 'handed' }
 }
-/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit`、`--forsion-unit-background` 与 `--forsion-unit-place=…`;参数里从不带路径。 */
+/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit`、`--forsion-unit-background` 与 `--forsion-unit-place=…`;这几个参数里从不带路径。 */
 export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   let present = false
   let id: string | null = null
@@ -165,7 +165,7 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
       present = true
     }
   }
-  return { present, id: present ? id : null, quit, background, ...(back ? { back } : {}) }
+  return { present, id: present ? id : null, quit, background, ...(back && present && !background ? { back } : {}) }
 }
 /** 组织的 Unit 自己重启用的参数:原来的照抄,只换「收着起来」和「摆回哪里」这两个。 */
 export function localUnitRelaunchArgs(argv: readonly string[], o: { background: boolean; back?: LocalUnitBack | null }): string[] {

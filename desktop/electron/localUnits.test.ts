@@ -130,6 +130,7 @@ describe('启动参数', () => {
     const back = (v: string) => parseLocalUnitArgs([`--forsion-unit=${ID(1)}`, `--forsion-unit-place=${v}`]).back
     expect(back('maximized,-1200,0,900,700')).toEqual({ place: { bounds: { x: -1200, y: 0, width: 900, height: 700 }, state: 'maximized' }, handed: false })
     expect(back('normal,1,2,900,700,handed')?.handed).toBe(true)
+    expect(parseLocalUnitArgs(['--forsion-unit-place=normal,1,2,900,700']).back).toBeUndefined() // 个人不认
     for (const bad of ['', 'normal', 'normal,1,2,3,4', 'normal,a,2,900,700', 'normal,,2,900,700', 'gone,1,2,900,700']) expect(back(bad), bad).toBeUndefined()
   })
 })

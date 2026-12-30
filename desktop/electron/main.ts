@@ -495,7 +495,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
       // 从后台冒出来的 app,macOS 不一定给它键盘焦点,也不一定排到前面:一显示就要,不然淡入会在对方窗口后面走完
       present: (w) => { present(w); if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) },
     })
-    unitCompanion?.windowChanged()
+    setImmediate(() => unitCompanion?.windowChanged()) // 等 unitSwitch 记下接手完了再报,不然报的还是「正在接手」
   },
   reappear: () => showMainNow(),
   watchPeer: () => !LOCAL_UNIT || !unitCompanion?.staysInBackground(),
@@ -535,6 +535,7 @@ const ownerCompanion = unitSwitch && MACHINE_OWNER ? createOwnerCompanion({
   unitSwitch,
   address: unitLinkAddress(LOCAL_UNIT_REGISTRY_FILE, tmpdir()),
   checkOrgs: (gap) => orgUnitWatch?.check(gap) ?? Promise.resolve(),
+  reappear: () => showMainNow(),
   nameOf: (id) => localUnitsHost?.orgUnits()?.find((u) => u.id === id)?.name ?? '',
   background: {
     units: () => localUnitsHost?.orgUnits() ?? null,
@@ -582,11 +583,11 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
   recheckOrg: () => { if (orgLockExit?.live() && !orgLock?.look()) void orgLock?.check() },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
-/** 退出后自己再起来。只登记,调用方接着退出。组织的 Unit 露着就按原来的位置回来,收着就还在后台(unitCompanion.ts)。 */
+/** 登记退出后自己再起来,调用方接着退出。组织的 Unit 露着就按原来的位置回来,收着就还在后台(unitCompanion.ts)。 */
 function relaunchApp(): void {
   const args = unitCompanion?.relaunching(process.argv.slice(1))
   const relaunch = (): void => { if (args) app.relaunch({ args }); else app.relaunch() }
-  // app.relaunch 当场照抄环境变量。文件夹 Unit 的 TANGU_HOME 指着自己,带过去的话新的那份会认为文件夹和这台电脑自己的数据重叠,拒绝启动
+  // app.relaunch 登记时就把环境变量带过去了。文件夹 Unit 的 TANGU_HOME 指着自己,带过去的话新的那份会认为文件夹和这台电脑自己的数据重叠,拒绝启动
   if (LOCAL_UNIT) withLocalUnitSpawnEnv(process.env, relaunch)
   else relaunch()
 }

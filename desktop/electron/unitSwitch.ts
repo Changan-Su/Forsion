@@ -96,6 +96,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     return p
   }
   let peer: ReturnType<typeof setInterval> | null = null
+  /** peer 盯着的进程。 */
+  let watched = 0
   let watcher: FSWatcher | null = null
 
   const post = (to: UnitRef, place: UnitWindowPlace | null, look: unknown): string => {
@@ -115,6 +117,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   const stay = (): void => { unwatch(); away = false }
   const follow = (pid: number): void => {
     unwatch()
+    watched = pid
     peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
     peer.unref?.()
   }
@@ -225,9 +228,13 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */
     stay,
-    /** 对方说它要重启:先不盯它的进程。窗口仍算交出去了,等多久、回没回来由 unitCompanion.ts 管。 */
-    unwatch,
-    /** 窗口还没回来的话,改盯这个进程。 */
+    /** 正盯着这个进程就不盯了,回 true;盯的不是它就什么也不动。窗口仍算交出去了,什么时候放回来由调用方管。 */
+    unwatch(pid: number): boolean {
+      if (!peer || watched !== pid) return false
+      unwatch()
+      return true
+    },
+    /** 改盯这个进程;窗口没交出去(away 为 false)就不盯。 */
     follow(pid: number): void { if (away) follow(pid) },
     dispose(): void { stay(); watcher?.close(); watcher = null },
   }

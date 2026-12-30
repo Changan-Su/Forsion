@@ -132,7 +132,8 @@ describe('原地切换的交接', () => {
       vi.advanceTimersByTime(3000)
       expect(me.d.reappear).not.toHaveBeenCalled() // 窗口没交出去,没有要盯的
       await me.u.switchTo(ORG, null)
-      me.u.unwatch()
+      expect(me.u.unwatch(1)).toBe(false) // 盯的不是它
+      expect(me.u.unwatch(process.pid)).toBe(true)
       gone.add(process.pid)
       vi.advanceTimersByTime(3000)
       expect(me.d.reappear).not.toHaveBeenCalled()

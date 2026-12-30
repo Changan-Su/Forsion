@@ -22,7 +22,7 @@ afterEach(() => { for (const f of cleanup.splice(0)) f(); rmSync(dir, { recursiv
 /** 一份 Forsion 的窗口那一面。 */
 function face(visible: boolean) {
   const w = { visible, handed: false, away: false, takingOver: false }
-  const unwatch = vi.fn(), follow = vi.fn()
+  const unwatch = vi.fn(() => true), follow = vi.fn()
   const posted: AppNotice[] = []
   const d = {
     registryFile, post: vi.fn((n: AppNotice) => { posted.push(n); return { close: vi.fn() } }), mainVisible: () => w.visible,
@@ -36,7 +36,7 @@ async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?
   const me = face(o.owner)
   const owner = createOwnerCompanion({
     ...me.d, address: unitLinkAddress(registryFile, tmpdir()), nameOf: (id) => (id === A ? 'Alpha' : 'Beta'),
-    checkOrgs, restartMs: o.restartMs,
+    checkOrgs, restartMs: o.restartMs, reappear: me.d.showMain,
     background: { units: o.roster ?? (() => []), account: () => 'acc', memberOf: () => null, stopped: o.stopped ?? (() => false), spawn, onChange: () => {} },
   })
   owner.start()
@@ -302,11 +302,15 @@ describe('an organization restarts itself', () => {
     const { me, units, attach } = await restarting({ restartMs: 4_000 })
     expect(me.unwatch).toHaveBeenCalledTimes(1)
     await wait(1_700) // past the look that follows a dropped connection
-    attach(A, false) // connected, window not up yet
+    attach(A, false)
+    units[A].w.takingOver = true
     await wait(1_700)
+    units[A].w.visible = true // still fading in
+    units[A].c.windowChanged()
+    await wait(100)
     expect(me.d.showMain).not.toHaveBeenCalled()
     expect(me.follow).not.toHaveBeenCalled()
-    units[A].w.visible = true
+    units[A].w.takingOver = false
     units[A].c.windowChanged()
     await vi.waitFor(() => expect(me.follow).toHaveBeenCalledExactlyOnceWith(process.pid))
     await wait(1_000)
@@ -340,15 +344,34 @@ describe('an organization restarts itself', () => {
     me.w.visible = true
     me.w.away = false
     owner.windowChanged()
-    me.w.visible = false // and closes it to the tray
+    me.w.visible = false // and closes it to the tray again
     owner.windowChanged()
     await wait(1_000)
     expect(me.d.showMain).not.toHaveBeenCalled()
   })
-  it('another organization is still in front at the limit: Personal watches that one', async () => {
+  it('another organization says it is visible: Personal comes up anyway if it handed its window to the missing one', async () => {
     const { me } = await restarting({ restartMs: 400, units: { [A]: true, [B]: true } })
-    await vi.waitFor(() => expect(me.follow).toHaveBeenCalledExactlyOnceWith(process.pid))
-    expect(me.d.showMain).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1))
+    expect(me.follow).not.toHaveBeenCalled()
+  })
+  it('one that Personal was not watching goes missing: Personal comes up only if no organization is in front', async () => {
+    for (const other of [true, false]) {
+      const p = await pair({ owner: false, units: { [A]: true, [B]: other }, restartMs: 300 })
+      p.me.unwatch.mockReturnValue(false)
+      p.units[A].c.relaunching(ARGV)
+      p.units[A].c.quitting()
+      await vi.waitFor(() => expect(p.owner.businessReady().has(A)).toBe(false))
+      await wait(500)
+      expect(p.me.d.showMain).toHaveBeenCalledTimes(other ? 0 : 1)
+      for (const f of cleanup.splice(0)) f()
+    }
+  })
+  it('two organizations restart one after the other: the second does not extend the first one\'s limit', async () => {
+    const { me, units } = await restarting({ restartMs: 1_000, units: { [A]: true, [B]: true } })
+    await wait(700)
+    units[B].c.relaunching(ARGV)
+    units[B].c.quitting()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalledTimes(1), { timeout: 600 })
   })
   it('one that was hidden says nothing and starts hidden again', async () => {
     const { me, units, owner } = await pair({ owner: true, units: { [A]: false } })
