@@ -307,12 +307,20 @@ export async function fitImageForModelAsync(
     if (signal?.aborted) throw createAbortError(signal);
     if (abortError(error)) throw error;
   }
-  return fitImageForModel(buf, opts);
+  const fallback = fitImageForModel(buf, opts);
+  throwIfAborted(signal);
+  return fallback;
 }
 
 export type ImageResize = Pick<FittedImage, 'fromWidth' | 'fromHeight' | 'width' | 'height'>;
 
 export interface ModelImage { url: string; resize?: ImageResize }
+
+function normalizeImageMime(url: string, prefix: string, data: string, buf: Buffer): ModelImage {
+  const mime = imageMimeFromBytes(buf);
+  return mime && !prefix.toLowerCase().startsWith('data:' + mime + ';')
+    ? { url: `data:${mime};base64,${data}` } : { url };
+}
 
 export function fittedImageUrl(fit: FittedImage): ModelImage {
   const { fromWidth, fromHeight, width, height } = fit;
@@ -330,18 +338,18 @@ export function fitImageUrlWithGeometry(url: string): ModelImage {
   const buf = Buffer.from(data, 'base64');
   const fit = fitImageForModel(buf);
   if (fit) return fittedImageUrl(fit);
-  const mime = imageMimeFromBytes(buf);
-  return mime && !m[0].toLowerCase().startsWith('data:' + mime + ';')
-    ? { url: `data:${mime};base64,${data}` } : { url };
+  return normalizeImageMime(url, m[0], data, buf);
 }
 
 export async function fitImageUrlWithGeometryAsync(url: string, signal?: AbortSignal): Promise<ModelImage> {
   throwIfAborted(signal);
   const m = /^data:[^,]*;base64,/i.exec(url);
   if (!m) return { url };
-  const fit = await fitImageForModelAsync(Buffer.from(url.slice(m[0].length), 'base64'), {}, signal);
+  const data = url.slice(m[0].length);
+  const buf = Buffer.from(data, 'base64');
+  const fit = await fitImageForModelAsync(buf, {}, signal);
   throwIfAborted(signal);
-  return fit ? fittedImageUrl(fit) : { url };
+  return fit ? fittedImageUrl(fit) : normalizeImageMime(url, m[0], data, buf);
 }
 
 export function fitImageUrlForModel(url: string): string {

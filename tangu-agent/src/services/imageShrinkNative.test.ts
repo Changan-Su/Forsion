@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { fitImageUrlWithGeometryAsync } from './imageShrink.js';
 import { NativeImageWorker } from './imageShrinkNative.js';
+import { PNG } from 'pngjs';
 
 const JPEG_BASE64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
 
@@ -135,5 +137,39 @@ describe('NativeImageWorker', () => {
     } finally {
       await worker.dispose();
     }
+  });
+
+  it('removes a timed-out request abort listener before restarting the worker', async () => {
+    const worker = makeWorker('hang', 80);
+    const controller = new AbortController();
+    try {
+      await expect(worker.fit(Buffer.from('first'), {}, controller.signal))
+        .resolves.toMatchObject({ kind: 'fallback', reason: 'timeout' });
+      const second = worker.fit(Buffer.from('second'));
+      controller.abort(new Error('late cancellation'));
+      await expect(second).resolves.toMatchObject({ kind: 'fallback', reason: 'timeout' });
+    } finally {
+      await worker.dispose();
+    }
+  });
+
+  it('ignores an exit event from an old worker after a new worker starts', async () => {
+    const worker = makeWorker('hang', 80);
+    const first = worker.fit(Buffer.from('first'));
+    const oldChild = (worker as unknown as { child: { emit: (event: string, ...args: unknown[]) => boolean } }).child;
+    expect(oldChild).toBeTruthy();
+    const disposed = worker.dispose();
+    const second = worker.fit(Buffer.from('second'));
+    oldChild.emit('exit', 0, null);
+    await expect(first).resolves.toMatchObject({ kind: 'fallback', reason: 'worker-error' });
+    await expect(second).resolves.toMatchObject({ kind: 'fallback', reason: 'timeout' });
+    await disposed;
+  });
+
+  it('keeps the existing MIME normalization on the async path', async () => {
+    const png = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([255, 0, 0, 255]) });
+    const url = `data:image/jpeg;base64,${png.toString('base64')}`;
+    const result = await fitImageUrlWithGeometryAsync(url);
+    expect(result.url).toMatch(/^data:image\/png;base64,/);
   });
 });

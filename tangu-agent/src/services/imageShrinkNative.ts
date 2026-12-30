@@ -181,7 +181,10 @@ export class NativeImageWorker {
 
     return await new Promise<NativeImageFitResult>((resolve, reject) => {
       const timer = setTimeout(() => {
+        const current = this.pending.get(id);
+        if (!current) return;
         this.pending.delete(id);
+        this.removeAbortListener(current);
         this.stop(new Error('Native image worker timed out'));
         resolve({ kind: 'fallback', reason: 'timeout' });
       }, this.timeoutMs);
@@ -190,7 +193,7 @@ export class NativeImageWorker {
         pending.onAbort = () => {
           this.pending.delete(id);
           clearTimeout(timer);
-          signal.removeEventListener('abort', pending.onAbort!);
+          this.removeAbortListener(pending);
           const error = abortError(signal);
           this.stop(error, id);
           reject(error);
@@ -224,8 +227,8 @@ export class NativeImageWorker {
     });
     this.child = child;
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => this.onStdout(chunk));
-    child.stdin.on('error', (error) => this.onChildFailure('write-error', error));
+    child.stdout.on('data', (chunk: string) => this.onStdout(chunk, child));
+    child.stdin.on('error', (error) => this.onChildFailure('write-error', error, child));
     child.stderr.resume();
     child.unref();
     for (const stream of [child.stdin, child.stdout, child.stderr]) {
@@ -237,19 +240,22 @@ export class NativeImageWorker {
       }
     };
     process.once('exit', cleanupOnExit);
-    child.on('error', (error) => this.onChildFailure('spawn-error', error));
+    child.on('error', (error) => this.onChildFailure('spawn-error', error, child));
     child.on('exit', (code, signal) => {
       process.removeListener('exit', cleanupOnExit);
-      if (!this.stopping) this.onChildFailure('worker-error', new Error(`Native image worker exited (${code ?? 'null'}, ${signal ?? 'none'})`));
-      this.child = null;
+      if (this.child === child && !this.stopping) {
+        this.onChildFailure('worker-error', new Error(`Native image worker exited (${code ?? 'null'}, ${signal ?? 'none'})`), child);
+      }
+      if (this.child === child) this.child = null;
     });
     return child;
   }
 
-  private onStdout(chunk: string): void {
+  private onStdout(chunk: string, source?: ChildProcessWithoutNullStreams): void {
+    if (source && this.child !== source) return;
     this.stdoutBuffer += chunk;
     if (Buffer.byteLength(this.stdoutBuffer, 'utf8') > this.maxFrameBytes) {
-      this.onChildFailure('protocol-error', new Error('Native image worker frame exceeds the limit'));
+      this.onChildFailure('protocol-error', new Error('Native image worker frame exceeds the limit'), source);
       return;
     }
     for (;;) {
@@ -262,14 +268,21 @@ export class NativeImageWorker {
       try {
         response = JSON.parse(line);
       } catch (error) {
-        this.onChildFailure('protocol-error', error);
+        this.onChildFailure('protocol-error', error, source);
         return;
       }
       if (!response || typeof response !== 'object' || Array.isArray(response)) {
-        this.onChildFailure('protocol-error', new Error('Native image worker response is not an object'));
+        this.onChildFailure('protocol-error', new Error('Native image worker response is not an object'), source);
         return;
       }
       this.resolveResponse(response as NativeResponse);
+    }
+  }
+
+  private removeAbortListener(pending: PendingRequest): void {
+    if (pending.signal && pending.onAbort) {
+      pending.signal.removeEventListener('abort', pending.onAbort);
+      pending.onAbort = undefined;
     }
   }
 
@@ -283,7 +296,7 @@ export class NativeImageWorker {
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort);
+    this.removeAbortListener(pending);
 
     if (response.ok !== true) {
       pending.resolve({ kind: 'fallback', reason: 'worker-error', detail: detailOf(response.error) });
@@ -326,11 +339,12 @@ export class NativeImageWorker {
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort);
+    this.removeAbortListener(pending);
     pending.resolve({ kind: 'fallback', reason, detail: detailOf(error) });
   }
 
-  private onChildFailure(reason: NativeImageFallbackReason, error: unknown): void {
+  private onChildFailure(reason: NativeImageFallbackReason, error: unknown, source?: ChildProcessWithoutNullStreams): void {
+    if (source && this.child !== source) return;
     for (const [id] of this.pending) this.resolveFallback(id, reason, error);
     this.stop(error instanceof Error ? error : new Error(String(error)));
   }
@@ -346,7 +360,7 @@ export class NativeImageWorker {
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
       clearTimeout(pending.timer);
-      if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort);
+      this.removeAbortListener(pending);
       if (error.name === 'AbortError' && id === rejectedId) pending.reject(error);
       else pending.resolve({ kind: 'fallback', reason: 'worker-error', detail: detailOf(error) });
     }
