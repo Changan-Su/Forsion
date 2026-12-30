@@ -486,6 +486,25 @@
 .t2-btn.ghost:hover { background: var(--overlay-medium, rgba(127,127,127,.18)); }
 .t2-btn.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 
+.t2-panel-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: none; padding: 10px 12px 0 16px; font-size: var(--ui-font-body);
+}
+.t2-panel-session-title {
+  display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-weight: 500; color: var(--text);
+}
+.t2-btn.ghost.t2-panel-resume {
+  pointer-events: auto; margin-top: 5px; max-width: 100%; min-height: 34px; gap: 7px;
+  padding-inline: 10px 7px; color: var(--text-muted); white-space: nowrap;
+}
+.t2-panel-resume svg { flex: none; }
+.t2-panel-drafts {
+  display: flex; flex-direction: column; align-items: center; pointer-events: auto;
+  max-width: 100%; max-height: 96px; overflow-y: auto;
+}
+.t2-panel-drafts > button { flex: none; }
+
 /* ====== 空状态 ====== */
 .t2-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 40px; text-align: center; }
 .t2-empty-mark {

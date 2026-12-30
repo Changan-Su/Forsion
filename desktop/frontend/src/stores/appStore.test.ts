@@ -719,6 +719,21 @@ describe('appStore.reduceEvent', () => {
     expect(ended.steerPendingBySession).toBeUndefined()
   })
 
+  it('returns unconsumed panel steers and attachments to their own draft on stop', async () => {
+    const { useComposerDrafts, panelDraftKey } = await import('../views/chat2/composerDrafts')
+    const key = panelDraftKey('doc', 's1')
+    const attachments = [{ name: 'p.png', mimeType: 'image/png', data: 'x', size: 1 }]
+    useApp.setState({ steerPendingBySession: { s1: [
+      { id: 'u1', text: 'panel', attachments, panelDraftKey: key }, { id: 'u2', text: 'main' },
+    ] }, runControlBySession: { s1: { paused: true } } })
+    try {
+      useApp.getState().reduceEvent('s1', 'r1', { current: 'a1' }, { seq: 1, type: 'error', payload: { error: 'aborted', aborted: true } } as AgentRunEvent)
+      expect(useComposerDrafts.getState()[key]).toMatchObject({ text: 'panel', attachments })
+      expect(useComposerDrafts.getState().s1).toMatchObject({ text: 'main', attachments: [] })
+      expect(useApp.getState().steerRestoreBySession.s1).toBeUndefined()
+    } finally { useComposerDrafts.setState({}, true) }
+  })
+
   it('run 终结时未注入的插话回填输入框;迟到的旧 run 终结不碰新 run 的等待区', () => {
     useApp.setState({ steerPendingBySession: { s1: [{ id: 'u9', text: '还没送达' }] } })
     const ref = { current: 'a1' }
@@ -862,6 +877,62 @@ describe('appStore.send 新会话固化模型', () => {
 
   const created = (id: string, modelId: string | null) =>
     ({ id, title: 'New Chat', model_id: modelId, created_at: '', updated_at: '' })
+
+  it('creates a plugin mode in the panel project without activating it in the main view', async () => {
+    const onCreated = vi.fn()
+    useApp.setState({ activeId: 'main', sessions: [
+      { ...created('main', null), project_path: '/main' }, { ...created('side', null), project_path: '/side' },
+    ] as AppState['sessions'] })
+    createSessionMock.mockResolvedValue(created('mode', null))
+    await useApp.getState().newModeSession('plugin:test', { activeId: 'side', created: onCreated })
+    expect(createSessionMock.mock.calls[0][1]).toMatchObject({ project_path: '/side', agent_config: { mode: 'plugin:test' } })
+    expect(onCreated).toHaveBeenCalledWith('mode')
+    expect(useApp.getState().activeId).toBe('main')
+  })
+
+  it('keeps explicit rejections editable and checks missing panel receipts by request id', async () => {
+    const send = () => useApp.getState().send('question', [], undefined, undefined, undefined, 'side', false, true, { panelDraftKey: 'panel-key' })
+    startRunMock.mockRejectedValueOnce(Object.assign(new Error('invalid'), { status: 400 }))
+    expect(await send()).toBe(false)
+    expect(useApp.getState().failedBySession.side).toBeUndefined()
+    expect(await send()).toBe(true)
+    expect(useApp.getState().failedBySession.side).toMatchObject([{
+      uncertain: true, requestId: startRunMock.mock.calls[1][1].requestId, text: 'question',
+    }])
+  })
+
+  it('does not send into a changed vault after panel creation returns', async () => {
+    const onPanelCreated = vi.fn()
+    usePageStore.setState({ vaultRoot: '/first' })
+    createSessionMock.mockImplementationOnce(async () => {
+      usePageStore.setState({ vaultRoot: '/second' })
+      return created('other', null)
+    })
+    expect(await useApp.getState().send('check', [], undefined, undefined, undefined, null, false, false, { onPanelCreated })).toBe(false)
+    expect(onPanelCreated).not.toHaveBeenCalled()
+    expect(startRunMock).not.toHaveBeenCalled()
+  })
+
+  it('the panel creates its own session, even when the main view already has one', async () => {
+    useApp.setState({ activeId: 'main', activeWorkspaceKey: 'folder' })
+    const onPanelCreated = vi.fn()
+    createSessionMock.mockResolvedValue(created('panel', 'model'))
+    const send = () => useApp.getState().send('check', [], undefined, undefined, undefined, null, false, false, { onPanelCreated })
+
+    // The run fails after creation. Keep the new id for a retry, and leave the main view untouched.
+    expect(await send()).toBe(false)
+    expect(onPanelCreated).toHaveBeenCalledWith('panel')
+    expect(startRunMock.mock.calls[0][1]).toMatchObject({ sessionId: 'panel' })
+    expect(useApp.getState()).toMatchObject({ activeId: 'main', activeWorkspaceKey: 'folder' })
+    await useApp.getState().send('check', [], undefined, undefined, undefined, 'panel')
+    expect(startRunMock.mock.calls[1][1]).toMatchObject({ sessionId: 'panel' })
+    expect(createSessionMock).toHaveBeenCalledTimes(1)
+    createSessionMock.mockRejectedValueOnce(new Error('offline'))
+    expect(await send()).toBe(false)
+    expect(onPanelCreated).toHaveBeenCalledTimes(1)
+    expect(startRunMock).toHaveBeenCalledTimes(2)
+    expect(useApp.getState().activeId).toBe('main')
+  })
 
   it('没显式选模型时,建会话带上记忆的 cfg.modelId(而非留给引擎默认)', async () => {
     createSessionMock.mockImplementation((_cfg: unknown, init: { model_id?: string }) =>

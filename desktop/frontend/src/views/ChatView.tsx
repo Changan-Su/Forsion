@@ -2,7 +2,7 @@ import { useAgentVisibility } from '../tangu/agentVisibility'
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
 import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode } from 'react'
 import { AnimatePresence } from 'framer-motion'
-import { ArrowDown, ChevronRight, CircleAlert, Clapperboard, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
+import { ArrowDown, ChevronRight, CircleAlert, Clapperboard, Folder, History, SquarePen, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
@@ -12,6 +12,7 @@ import { useKnownModeRenders, useModeRender } from './chat2/useModeRender'
 import { isPluginModeId } from './chatModes'
 import { EmptyModeCard, ModeCardSlot, useModeCardMount } from './chat2/ModeCards'
 import { Composer2 } from './chat2/Composer2'
+import { usePanelSession, type PanelSession } from './chat2/panelSession'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
 import { agentEngineOf, agentEnginePlaceholder, agentEngineState, chatEngineOf } from '../tangu/agentEngine'
 import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
@@ -102,7 +103,7 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { hasFacts, summarizeTask } from './chat2/taskFacts'
 import { openOf, useSummaryOpen } from './chat2/summaryOpen'
-import { useI18n } from '../i18n'
+import { registerMessages, useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
 import { accountStorageId, focusTarget, homeTarget, isPhoneRef, refForSession, sameRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
@@ -214,7 +215,31 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
 const NO_VIDEOS: DeckItem[] = []
 const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
-export function ChatView({ leaf, params: leafParams }: ViewProps) {
+registerMessages({
+  'chat.panel.resume': { zh: '继续', en: 'Resume' },
+  'chat.panel.draft': { zh: '草稿', en: 'Draft' },
+  'chat.panel.new': { zh: '新会话', en: 'New session' },
+})
+
+function CompanionChat({ leaf, params }: ViewProps) {
+  const panel = usePanelSession()
+  const watchRuns = useApp(s => s.activeId !== panel.activeId)
+  return <ChatSession key={panel.key} leaf={leaf} params={params} activeId={panel.activeId} panel={panel}
+    studioChat={false} inCodingSpace={false} watchRuns={watchRuns} />
+}
+
+export function ChatView(props: ViewProps) {
+  const { leaf, params } = props
+  if (leaf.type === 'chat-panel' && !params.childSurface && !params.miniSurface && !params.readOnly && !params.studio && !params.modeLock) {
+    if (typeof params.sessionId === 'string' && params.sessionId) {
+      return <LinkedChat {...props} params={{ ...params, followActive: false }} />
+    }
+    if (params.followActive !== false) return <CompanionChat {...props} />
+  }
+  return <LinkedChat {...props} />
+}
+
+function LinkedChat({ leaf, params: leafParams }: ViewProps) {
   // 动态里点开的回复卡:不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来。
   // 只在链接预览层里生效:同一组参数落到主区或分屏时按普通会话走。
   const params = useMemo<ViewProps['params']>(() => leaf.preview && leafParams.replyCard ? { ...leafParams, miniSurface: true, childSurface: true } : leafParams, [leaf.preview, leafParams])
@@ -233,7 +258,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   return <ChatSession leaf={leaf} params={params} activeId={activeId} studioChat={studioChat} inCodingSpace={inCodingSpace} watchRuns={watchRuns} />
 }
 
-const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioChat, inCodingSpace, watchRuns }: ViewProps & {
+const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioChat, inCodingSpace, watchRuns, panel }: ViewProps & {
+  panel?: PanelSession
   activeId: string | null; studioChat: boolean; inCodingSpace: boolean; watchRuns: boolean
 }) {
   const { t } = useI18n()
@@ -258,7 +284,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
   // 回复卡和动态页面里的聊天都是「回一句」:发出去之前草稿留着,引用跟着会话走,关掉再开还在。
   // 未读不跟这个走:动态页面里不算读过,开卡算读过(下面的 preserveUnread 只看 activityChat)
   const activityReply = activityChat || !!(leaf.preview && params.replyCard)
-  const followActive = params.followActive !== false
+  const followActive = !panel && params.followActive !== false
   const inAmadeusSpace = useSpaceStore(state => state.activeSpaceId === 'amadeus')
   const studioRoot = useCodeStudio(state => studioChat ? state.activeProject : null)
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
@@ -361,8 +387,9 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
   }, [quotaTail])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
   const localQuotes = useState(NO_QUOTE_DRAFT)
-  const sessionQuotes = useDraftField(activeId ?? NEW_CHAT_DRAFT, 'quoteDraft')
-  const [quoteDraft, setQuoteDraft] = activityReply ? sessionQuotes : localQuotes
+  const draftKey = panel?.draftKey ?? activeId ?? NEW_CHAT_DRAFT
+  const sessionQuotes = useDraftField(draftKey, 'quoteDraft')
+  const [quoteDraft, setQuoteDraft] = activityReply || panel ? sessionQuotes : localQuotes
   const quoteSid = activeId ?? null
   const quotes = quotesFor(quoteDraft, quoteSid)
   const quoteNotes = notesFor(quoteDraft, quoteSid)
@@ -471,10 +498,10 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
   // 主区划线后交给侧栏的引用可能先于 chat-panel 挂载；目标承载一出现就消费，其他 ChatView 不碰。
   useEffect(() => {
     const pending = s.pendingChatQuote
-    if (!pending || pending.targetType !== leaf.type) return
+    if (!isActiveSpace || !pending || pending.targetType !== leaf.type) return
     setQuoteDraft((prev) => quoteAdded(prev, quoteSid, pending.text))
     s.clearPendingChatQuote(pending.seq)
-  }, [leaf.type, quoteSid, s.pendingChatQuote, s.clearPendingChatQuote])
+  }, [isActiveSpace, leaf.type, quoteSid, s.pendingChatQuote, s.clearPendingChatQuote])
 
   // 在 Amadeus 里呼出的空白新对话:没显式选项目时落在笔记库 —— 药丸与 cwd 显示的必须是 send() 真会用的那个落点(同读 amadeusLandingRoot)。
   const landingRoot = inAmadeusSpace && amadeusRoot ? amadeusLandingRoot() : null
@@ -849,7 +876,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
     if (!activeId || activeId !== editSession.current || !editingId || activeMessages.some(m => m.id === editingId)) return
     // Rewound by another device while this editor was open. Keep its unsent text
     // alongside the existing composer draft.
-    if (editText) setDraftField(activeId, 'text', previous => [previous, editText].filter(Boolean).join('\n\n'))
+    if (editText) setDraftField(draftKey, 'text', previous => [previous, editText].filter(Boolean).join('\n\n'))
     setEditingId(null)
     s.toast(t('chat.history.editRecovered'))
   }, [activeId, activeMessages, editingId, editText, s.toast, t])
@@ -909,7 +936,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
       onCompose: readOnly ? undefined : (text) => {
         const sid = env().activeId
         if (!sid) return
-        setDraftField(sid, 'text', (previous) => [previous, text].filter(Boolean).join('\n\n'))
+        setDraftField(panel?.draftKey ?? sid, 'text', (previous) => [previous, text].filter(Boolean).join('\n\n'))
         requestAnimationFrame(() => { const el = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
       },
       ...(ttsEnabled ? { onSpeak: (text: string) => env().speak(id, text) } : {}),
@@ -1197,6 +1224,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
       window.removeEventListener('blur', clear)
     }
   }, [refDrop])
+  const [panelRefs, setPanelRefs] = useState<typeof s.draftRefs>(null)
   const onRefDrop = (e: React.DragEvent): void => {
     setRefDrop(false)
     if (!inChat(e) || !hasChatRef(e.dataTransfer)) return
@@ -1204,7 +1232,9 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
     e.stopPropagation()
     // 结构化交给 Composer(它转成「已选择」芯片)——不再拼成文本再解析回来。
     const refs = readChatRefs(e.dataTransfer)
-    if (refs.length) s.appendRefs(refs)
+    if (!refs.length) return
+    if (panel) setPanelRefs(prev => ({ refs, seq: (prev?.seq ?? 0) + 1 }))
+    else s.appendRefs(refs)
   }
 
   const [expandedRun, setExpandedRun] = useState<string>()
@@ -1343,6 +1373,12 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
       {!params.miniSurface && <ViewHead leafId={leaf.id} testId="chat-canvas-seg" className={subjectCard && !subjectCard.hidden ? 't2-subject-head' : undefined}>
         {subjectCard && !subjectCard.hidden ? <ModeCardSlot mount={subjectCard} className="t2-subject" /> : null}
       </ViewHead>}
+      {panel && activeId && <div className="t2-panel-head">
+        <span className="t2-panel-session-title" title={displaySessionTitle(activeSession?.title, t)}>{displaySessionTitle(activeSession?.title, t)}</span>
+        <button type="button" className="icon-btn" title={t('chat.panel.new')} aria-label={t('chat.panel.new')} onClick={panel.fresh}>
+          <SquarePen size={16} />
+        </button>
+      </div>}
       {/* 私聊:对话列顶上是联系人(头像、名字、状态小字、「话题 N」),不是标题;没有「⋯」(右栏开合归整个 Tangu) */}
       {dm && nativeBar && dmNative.pop}
       {dm && !params.miniSurface && !nativeBar && <DmContactBar sessionId={activeId} slug={dmSlug} running={running}
@@ -1435,9 +1471,9 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
                     {f.reason === 'quota' && <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().openSettings('forsion')}>{t('chat.failed.credits')}</button>}
                     <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().discardFailed(activeId!, f.id)}>{t('chat.failed.discard')}</button>
                     {(f.review || f.uncertain) && userWordsOf(f.text) && <button type="button" className="t2-failed-btn" onClick={() => {
-                      appendReviewDraft(activeId!, userWordsOf(f.text))
-                      setDraftField(activeId!, 'attachments', old => [...old, ...f.attachments])
-                      if (f.workspaceFiles?.length) setDraftField(activeId!, 'wsFiles', old => [...old, ...f.workspaceFiles!])
+                      appendReviewDraft(draftKey, userWordsOf(f.text))
+                      setDraftField(draftKey, 'attachments', old => [...old, ...f.attachments])
+                      if (f.workspaceFiles?.length) setDraftField(draftKey, 'wsFiles', old => [...old, ...f.workspaceFiles!])
                       useApp.getState().discardFailed(activeId!, f.id)
                     }}>{t('chat.retryEdit')}</button>}
                     {!f.review && <button type="button" className="t2-failed-btn primary" onClick={() => { void useApp.getState().retryFailed(activeId!, f.id) }}>{t(f.uncertain ? 'chat.retryCheck' : 'chat.failed.retry')}</button>}
@@ -1534,8 +1570,23 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
       {/* 历史读失败也是「没消息」:会话列表里带着最后一句话的就不是没聊过,不出初次招呼 */}
       {!hasMessages && !historyLoading && !canvasOn && dm && !activeSession?.last_line && <DmEmpty slug={dmSlug} />}
       {!hasMessages && !historyLoading && !canvasOn && !dm && !topVideos && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined}>
-        {modeRender.empty && !params.miniSurface ? (fallback: ReactNode) => <EmptyModeCard cardKey={modeRender.empty!.card} sessionId={activeId} cwd={mvCfg.cwd} fallback={fallback} />
-          : showEntry && entry ? (fallback: ReactNode) => <>{fallback}<button type="button" className="btn sm" style={{ pointerEvents: 'auto' }} onClick={() => void useApp.getState().newModeSession(entry.id)}>{entry.name[document.documentElement.lang.startsWith('zh') ? 'zh' : 'en']} · {t('input.mode.newChat')}</button></> : undefined}
+        {(fallback: ReactNode) => <>
+          {modeRender.empty && !params.miniSurface ? <EmptyModeCard cardKey={modeRender.empty.card} sessionId={activeId} cwd={mvCfg.cwd} fallback={fallback} />
+            : <>{fallback}{showEntry && entry && <button type="button" className="btn sm" style={{ pointerEvents: 'auto' }} onClick={() => panel ? panel.openMode(entry.id) : void useApp.getState().newModeSession(entry.id)}>{entry.name[document.documentElement.lang.startsWith('zh') ? 'zh' : 'en']} · {t('input.mode.newChat')}</button>}</>}
+          {panel && panel.resumeTitle !== null && <button type="button" className="t2-btn ghost t2-panel-resume" onClick={() => panel.resume()} disabled={panel.sending}>
+            <History size={16} aria-hidden="true" />{t('chat.panel.resume')}
+            <span className="t2-panel-session-title" title={displaySessionTitle(panel.resumeTitle, t)}>{displaySessionTitle(panel.resumeTitle, t)}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>}
+          {!!panel?.olderDrafts.length && <div className="t2-panel-drafts">
+            {panel.olderDrafts.map(row => <button key={row.id} type="button" className="t2-btn ghost t2-panel-resume"
+              onClick={() => panel.resume(row.id)} disabled={panel.sending}>
+              <SquarePen size={16} aria-hidden="true" />{t('chat.panel.draft')}
+              <span className="t2-panel-session-title" title={displaySessionTitle(row.title, t)}>{displaySessionTitle(row.title, t)}</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>)}
+          </div>}
+        </>}
       </EmptyState2>}
 
       {/* 输入区整簇(新对话的项目栏 + 输入卡)一起悬浮:它们**都在 .composer-anchor 里**,
@@ -1601,6 +1652,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
           perch={snowman ? <XyraSnowman /> : undefined}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
+          panel={panel}
           draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}
@@ -1680,7 +1732,7 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
             : undefined}
           // 私聊(Agent 轨道):@ 候选换成本机项目 → 派遣(方案 §5.4);只有带路径的本地工作区(派遣工具 host-only)。
           mentionProjects={mvCfg.soloAgentSlug ? s.workspaces().filter((w) => w.kind === 'local' && !!w.path).map((w) => ({ name: w.name, path: w.path! })) : undefined}
-          onNewSession={params.childSurface ? undefined : () => {
+          onNewSession={params.childSurface ? undefined : panel ? panel.fresh : () => {
             if (mvCfg.soloAgentSlug) { if (!running) void rotateSolo('agent', mvCfg.soloAgentSlug) }
             else if (mvCfg.soloEngineId) { if (!running) void rotateSolo('engine', mvCfg.soloEngineId) }
             else void s.newSession()
@@ -1718,14 +1770,14 @@ const ChatSession = memo(function ChatSession({ leaf, params, activeId, studioCh
           runCost={activeUsage.runCost}
           costLimit={activeUsage.costLimit}
           onCompact={(focus) => void s.compact(activeId, focus)}
-          seedText={s.steerRestore ?? (params.childSurface ? null : s.pendingDraft)}
+          seedText={panel ? null : s.steerRestore ?? (params.childSurface ? null : s.pendingDraft)}
           seedShare={params.childSurface || leaf.type === 'chat-panel' || (s.pendingShare?.sessionId && s.pendingShare.sessionId !== activeId) ? null : s.pendingShare}
           takeSeedShare={s.takePendingShare}
-          appendRefs={params.childSurface ? null : s.draftRefs}
-          onAppendRefsConsumed={s.clearDraftRefs}
+          appendRefs={panel ? panelRefs : params.childSurface ? null : s.draftRefs}
+          onAppendRefsConsumed={panel ? () => setPanelRefs(null) : s.clearDraftRefs}
           // 侧栏聊天默认引用主区当前笔记；Space 的主区分栏可显式 opt-in，
           // 让同屏 ChatView 也跟随旁边的 Amadeus 文档。
-          autoRefFromMain={!params.childSurface && (leaf.loc !== 'main' || params.autoRefFromMain === true)}
+          autoRefFromMain={!params.childSurface && (!!panel || leaf.loc !== 'main' || params.autoRefFromMain === true)}
           liveRef={params.childSurface ? null : humanChip}
           onLiveRefRemove={activeId ? () => useApp.getState().humanDeskAct(activeId, { type: 'stop' }) : undefined}
           appRef={!params.childSurface ? appRefOf(params.appRef) : null}

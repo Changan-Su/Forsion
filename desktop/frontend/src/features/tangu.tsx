@@ -172,6 +172,12 @@ export function activateTangu(host: TanguHost): void {
 
 /** Tangu 的命令(核心插件化 2e-4,原在 bootstrapEngine)。命令面板 / 快捷键表里这几条挨在一起。 */
 export function registerTanguCommands(): void {
+  // The panel can have a different session or deliberately be blank while the main chat is running.
+  const commandSession = () => {
+    const leaf = ws().getActiveLeaf()
+    if (leaf?.type === 'chat-panel') return ws().chatSurfaces[leaf.id]?.closest<HTMLElement>('[data-chat-surface]')?.dataset.sessionId ?? null
+    return app().activeId
+  }
   // 应用 / 窗口引用的快捷键(双 ⌘):开机就注册,别等第一张输入卡 —— 停在没有输入卡的 Space 上启动时全局那条订阅会一直没人要。
   // 写进笔记那条路不要对话,所以照旧不随 tangu 门控(没装 Tangu 时它还该不该在,第 3 步定)。
   ensureAppRefCommand()
@@ -183,9 +189,10 @@ export function registerTanguCommands(): void {
   // 新对话草稿(activeId=null)没有上下文可带 → 不开。不给 invoke:这是用户自己的旁路,不是 agent 能替用户点的动作。
   addCommand({ id: 'chat-btw', title: () => translate('btw.cmd'), keywords: 'btw by the way side question aside 顺便问 旁聊', hotkey: 'mod+;', run: () => {
     const s = app()
-    if (!s.activeId) return
-    const activeSession = s.sessions.find((x) => x.id === s.activeId) || s.archivedSessions.find((x) => x.id === s.activeId) || null
-    openBtw({ sessionId: s.activeId, title: activeSession?.title, modelId: activeChatModelId({ ...s, activeSession }) || undefined })
+    const activeId = commandSession()
+    if (!activeId) return
+    const activeSession = s.sessions.find((x) => x.id === activeId) || s.archivedSessions.find((x) => x.id === activeId) || null
+    openBtw({ sessionId: activeId, title: activeSession?.title, modelId: activeChatModelId({ ...s, activeId, activeSession }) || undefined })
   } })
   addCommand({ id: 'open-archived', icon: Archive, title: () => translate('archived.cmd'), keywords: 'archived archive chats 已归档 归档 会话', run: () => openArchived() })
   addCommand({ id: 'split-right', title: () => app().tr('command.splitRight'), keywords: 'split 分屏', hotkey: 'mod+\\', run: splitChat })
@@ -201,10 +208,10 @@ export function registerTanguCommands(): void {
   addCommand({ id: 'stop-run', title: () => app().tr('command.stop'), keywords: 'stop 停止', run: async () => {
     const leaf = ws().getActiveLeaf()
     const pinned = leaf && ['chat', 'chat-panel', 'activity-chat', 'mini-tangu'].includes(leaf.type) && leaf.params.followActive === false
-    await app().stop(pinned ? (typeof leaf.params.sessionId === 'string' ? leaf.params.sessionId : null) : app().activeId)
+    await app().stop(pinned ? (typeof leaf.params.sessionId === 'string' ? leaf.params.sessionId : null) : commandSession())
   } })
-  addCommand({ id: 'compact', title: () => app().tr('command.compact'), keywords: 'compact 压缩', run: () => void app().compact() })
-  addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage() })
+  addCommand({ id: 'compact', title: () => app().tr('command.compact'), keywords: 'compact 压缩', run: () => void app().compact(commandSession()) })
+  addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage(undefined, commandSession()) })
 }
 
 let stopInboxDraftAccounts: (() => void) | undefined
@@ -259,9 +266,11 @@ export function registerTanguViews(): void {
     rightExtras: chatRailExtras, idParam: 'sessionId', openInMain: openReplyCardSessionInMain, displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy,
   })
   watchChatRail()
-  // 侧栏对话只是 ChatView 的另一个停靠身份:绕开 `chat` singleton 与主区实例冲突,但仍跟随同一
-  // activeId / messagesBySession / runningBySession,不创建所谓「Side Chat」会话或第二套 runtime。
-  registerView({ type: 'chat-panel', kind: 'aux', displayName: () => translate('tangu.view.chatPanel'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true })
+  // 侧栏独立选择会话，与主区共用消息和运行状态。未固定会话时图标也不跟随主区。
+  registerView({ type: 'chat-panel', kind: 'aux', displayName: () => translate('tangu.view.chatPanel'), icon: MessageCircle,
+    TabIcon: ({ params, size }) => typeof params.sessionId === 'string'
+      ? <SessionTabIcon params={{ ...params, followActive: false }} size={size} /> : <MessageCircle size={size} />,
+    factory: (props) => <ChatView {...props} />, singleton: true })
   // 旁聊的侧栏形态(划线「在侧栏提问」):带着主区当前会话的上下文问,不进主对话;浮窗版 /btw 照旧。
   registerView({ type: 'btw-panel', kind: 'aux', displayName: () => translate('btw.title'), icon: MessageCircleQuestion, factory: () => <BtwSideView />, singleton: true })
   // 概览(对话右侧卡片栈搬进原生右栏,2026-12-18):手机 / 单列不注册(rightRules 的 usable 把它从组里滤掉,手机现状不变)。

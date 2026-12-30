@@ -131,7 +131,19 @@ function runDefaults(state: AppState, agentConfig: AgentConfig, onUnit: boolean)
 
 /** make:这条发出时输入框参数行的设置。插话、排队、重试、编辑重发都带原来那份,不取当下的。 */
 /** fresh:只管这一次隐式新建的会话用什么模型 / 思考档(任务卡「新会话」),不经过空白新对话的草稿 —— 那是用户正在写的下一条的。 */
-export interface SendOpts { voiceStarted?: (runId: string) => void; fresh?: { model?: string; thinkingLevel?: AgentConfig['thinkingLevel'] }; make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+export interface SendOpts {
+  /** A companion that owns its selection receives the new session instead of activating it in the main view. */
+  onPanelCreated?: (id: string) => void
+  panelDraftKey?: string
+  voiceStarted?: (runId: string) => void
+  fresh?: { model?: string; thinkingLevel?: AgentConfig['thinkingLevel'] }
+  make?: ComposerMake
+  newTopic?: boolean
+  requestId?: string
+  retryOf?: string
+  scope?: string
+  pin?: RetryTarget
+}
 
 function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -1444,6 +1456,13 @@ function sessionTargetScope(target: EngineTarget): string {
   return JSON.stringify([host.authGen(), target.key, target.base, target.via])
 }
 
+// While a new session is being created, a panel can outlive its original account, device or vault.
+function panelCreationGuard() {
+  const target = sessionTargetScope(focusTarget())
+  const vault = activeAmadeusRoot()
+  return () => target !== sessionTargetScope(focusTarget()) || !sameRef(focusRef(), focusTarget().ref) || vault !== activeAmadeusRoot()
+}
+
 function historyConnectionKey(target: EngineTarget): string {
   return JSON.stringify([sessionTargetScope(target), host.connectionGen?.(target.key)])
 }
@@ -1617,13 +1636,13 @@ export interface TanguState {
   defaultWorkspace(): WorkspaceDescriptor
   /** here = 这个工作区是**本端**的(侧栏分组的「+」、添加本地项目):桌面上运行位置若停在别的电脑上,先切回这台电脑再建 ——
    *  不然这台电脑的路径会被拿去那台电脑上当项目目录。手机 / 网页版不认这个参数(那里本端 = 云端,没有本机路径)。 */
-  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean; mode?: string }): Promise<void>
+  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean; mode?: string; onPanelCreated?: (id: string) => void }): Promise<void>
   newSession(): Promise<void>
   /** 引擎报来的插件模式(闸关 / 老引擎 = 空)。菜单里的插件行读它。 */
   pluginModes: EnginePluginMode[]
   refreshPluginModes(): Promise<void>
   /** 用一个插件模式另开一条会话(本机、和当前会话同一个项目;mode 随建会话请求原子落库,之后改不了)。 */
-  newModeSession(mode: string): Promise<void>
+  newModeSession(mode: string, panel?: { activeId: string | null; created: (id: string) => void }): Promise<void>
   addLocalWorkspace(): Promise<void>
   /** 从 Git 克隆:弹克隆对话框,克隆成功后把那个文件夹加成项目(同 addLocalWorkspace 的落点)。 */
   cloneGitProject(): Promise<void>
@@ -3435,6 +3454,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   createInWorkspace: async (ws, opts) => {
     const t = get().tr
     try {
+      const panelChanged = opts?.onPanelCreated && panelCreationGuard()
+      if (panelChanged && (focusRef().kind !== 'home' || ws.kind === 'channel')) throw new Error(t('app.cannotCreateSession'))
       if (opts?.here && currentPlatform() === 'desktop' && focusRef().kind === 'unit') await setFocusTarget(HOME_REF)
       // S4:新会话建在焦点上 —— 位置与项目目录在**同一段同步代码**里定下(下面等项目默认项的空当里焦点可能被换走:
       // 目录按这台电脑算、位置却读到那台,就是把这台电脑的路径发给那台;Codex 评审 10-14)。here = 钉死在本端。
@@ -3467,6 +3488,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const fallbackModel = newChatModelId({ ...get(), newChatModel: null })
       // 项目默认项(PROJECT 详情里定的,本机):只对用户自己添加的本地项目生效,夹在「上次用的档位」之上;等一次本地 GET 无妨,这里是按钮点击。
       const projectDefaults = path && isProjectWorkspace(ws) ? projectDefaultsForNewSession(await get().ensureProjectSettings(path).catch(() => null), get().teams) : { config: {} }
+      if (panelChanged?.()) return
       const model_id = projectDefaults.model || fallbackModel
       // 回来即绑定 loc(路由真源),插列表前经 withLocation 打标
       const base = applyPreset(path
@@ -3487,13 +3509,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         ...(model_id ? { model_id } : {}),
         agent_config: init,
       })
+      if (panelChanged?.()) return
       if (bindSession(created.id, loc) === 'conflict') throw new Error(t('app.cannotCreateSession'))
       if (loc.kind === 'unit') clearDeviceSticky(loc.unitId) // P1-K7a:建成了 = 那台先前的拒绝已不成立
       const s = withLocation(created)
       host.act('chat.new', { s: s.id.slice(0, 6) })
       set((st) => ({ sessions: [s, ...st.sessions] }))
       loadedHistory.add(s.id) // 先标记再 setActiveId(其内部 loadSessionHistory 会拉空配置冲掉 init,同 send)
-      get().setActiveId(s.id)
+      if (opts?.onPanelCreated) opts.onPanelCreated(s.id)
+      else get().setActiveId(s.id)
       // 插件模式:引擎建会话时记下的声明指纹只在回来的 agent_config 里,并进本地配置(输入框药丸据此判「模式已更新」)
       const stamped = opts?.mode ? s.agent_config as Record<string, unknown> | null | undefined : undefined
       const localCfg: AgentConfig = typeof stamped?.modeFingerprint === 'string' ? { ...init, modeFingerprint: stamped.modeFingerprint, modeGrant: stamped.modeGrant } as AgentConfig : init
@@ -3515,13 +3539,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const modes = await api.listPluginModes(homeTarget()).catch(() => [])
     if (seq === pluginModeRefreshSequence && generation === host.authGen()) set({ pluginModes: modes })
   },
-  newModeSession: (mode) => {
-    const cur = get().sessions.find((x) => x.id === get().activeId)
+  newModeSession: (mode, panel) => {
+    const id = panel ? panel.activeId : get().activeId
+    const cur = get().sessions.find((x) => x.id === id)
     const path = cur?.project_path
     const ws: WorkspaceDescriptor = path
       ? { key: path, name: cur?.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path }
       : resolveNewSessionWorkspace(get(), currentPlatform())
-    return get().createInWorkspace(ws, { here: true, mode })
+    return get().createInWorkspace(ws, { here: true, mode, onPanelCreated: panel?.created })
   },
 
   newSession: () => {
@@ -3999,9 +4024,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     let implicitInit: AgentConfig | null = null
     let implicitModelId: string | undefined // 隐式建会话时定下的模型(含项目默认):首轮 run 必须用同一个,否则「会话记的是项目模型、第一句却跑在全局模型上」
     if (!sid) {
+      const panelChanged = opts?.onPanelCreated && panelCreationGuard()
       // S2:焦点刚切到「我的电脑」时,它的家目录 / 默认工作区还在路上(/unit/config):等一下(≤3s),
       // 否则第一条消息会按「没有 host FS 路径」建出沙箱会话
       if (focusRef().kind === 'unit' && host.focusProfilePending()) await Promise.race([host.focusProfilePending(), delay(3000)])
+      if (panelChanged?.()) return false
       // S4:位置与下面的项目目录在同一段同步代码里定下(见 createInWorkspace),回来即绑定
       const loc = focusRef()
       const ws = resolveNewSessionWorkspace(get(), currentPlatform())
@@ -4028,6 +4055,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 与选择条状态句同源(newChatProjectPath):非 chat 且落点是项目工作区时 path 恰为 ws.path(isProjectWorkspace 要求 local + path)。
       const projectPath = newChatProjectPath(get(), currentPlatform())
       const projectDefaults = projectPath ? projectDefaultsForNewSession(await get().ensureProjectSettings(projectPath).catch(() => null), get().teams) : { config: {} }
+      if (panelChanged?.()) return false
       const model_id = opts?.fresh?.model || get().newChatModel || projectDefaults.model || newChatModelId(get())
       // 初始配置先算好、随建会话请求原子落库(老引擎忽略 agent_config → 回来为空 → 补 PUT;同 createInWorkspace)。
       // 显式选择(newChatCfg)> 项目默认 > 上次用的档位(newSessionConfig)。
@@ -4051,6 +4079,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         ...(model_id ? { model_id } : {}),
         agent_config: init,
       }).catch((e) => { createErr = e; return null })
+      if (panelChanged?.()) return false
       if (!created || bindSession(created.id, loc) === 'conflict') {
         // P1-K7a:在那台电脑上被拒 → 粘滞拒绝(设备状态)+ 那句本地化的拒绝原因(开关关着 / 等那台允许 …),而不是笼统的「建不了」
         if (loc.kind === 'unit' && createErr) {
@@ -4074,8 +4103,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 配置还是空的,拉回来会把下面刚写入的 init(含选中的 agentSlug/thinkingLevel)整体
       // 冲掉 → 第二轮就「换人」。先标记使其 no-op。
       loadedHistory.add(s.id)
-      sessionCreatedFor(text, s.id)
-      get().setActiveId(s.id)
+      if (opts?.onPanelCreated) opts.onPanelCreated(s.id)
+      else {
+        sessionCreatedFor(text, s.id)
+        get().setActiveId(s.id)
+      }
       sid = s.id
       implicitInit = init
       implicitModelId = model_id
@@ -4177,7 +4209,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
         if (stoppedSinceSend() && (!sr.ok || get().runningBySession[sessionId] !== activeRunId)) {
           if (sr.ok && sr.userMessageId && get().messagesBySession[sessionId]?.some(m => m.id === sr.userMessageId)) return true
-          restoreStoppedInput(sessionId, [{ text, attachments }], true)
+          // A rejected panel send stays in its original draft, including its structured references.
+          if (!opts?.panelDraftKey) restoreStoppedInput(sessionId, [{ text, attachments }], true)
           return false
         }
         if (sr.ok) {
@@ -4189,7 +4222,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           uiActionOwnedRuns.set(activeRunId, target.via)
           // 不直接上屏:消息进「steer 等待区」,引擎在迭代边界注入并发 turn_boundary 后才进对话
           // (此前的立即上屏是谎报——引擎此刻还没读到它)。入队即记 ↑ 历史(类 pi):删/撤回后仍可找回。
-          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments, ...(opts?.make ? { make: opts.make } : {}) }))
+          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments, ...(opts?.panelDraftKey ? { panelDraftKey: opts.panelDraftKey } : {}), ...(opts?.make ? { make: opts.make } : {}) }))
           return true
         }
       } catch (e: any) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
@@ -4253,7 +4286,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       return true
     } catch (e: any) {
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
-      if (!holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
+      // Keep an explicit rejection editable. A lost receipt must go through the usual request-id check.
+      const rejected = opts?.panelDraftKey && e?.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409
+      if (!holdFailed || rejected) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
     }
@@ -5114,7 +5149,7 @@ export function steerAcceptPatch(
   s: Pick<AppState, 'messagesBySession' | 'runningBySession' | 'steerPendingBySession' | 'steerSentBySession'>,
   sessionId: string,
   runId: string,
-  item: { id: string; text: string; attachments?: Attachment[]; make?: ComposerMake },
+  item: QueueItem,
 ): Partial<AppState> {
   const sent = { steerSentBySession: { ...s.steerSentBySession, [sessionId]: [...(s.steerSentBySession[sessionId] || []), item.text] } }
   const already = (s.messagesBySession[sessionId] || []).some((m) => m.id === item.id)
@@ -5180,6 +5215,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
     const localDrafts = pending.filter((p) => p.localOnly)
     const leftover = pending.filter((p) => !p.localOnly)
     dropped = leftover
+    const mainInputs = leftover.filter(p => !p.panelDraftKey)
     const control = s.runControlBySession[sessionId]
     restoreDraft = !!control?.paused
     const rs = s.runStatsBySession[sessionId]
@@ -5206,11 +5242,20 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
       ...(s.llmRetryBySession[sessionId] ? { llmRetryBySession: { ...s.llmRetryBySession, [sessionId]: undefined } } : {}),
       ...(leftover?.length ? {
         steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: localDrafts },
-        ...(!restoreDraft ? { steerRestoreBySession: { ...s.steerRestoreBySession, [sessionId]: leftover.map((p) => p.text).join('\n\n') } } : {}),
+        ...(!restoreDraft && mainInputs.length ? { steerRestoreBySession: { ...s.steerRestoreBySession, [sessionId]: mainInputs.map((p) => p.text).join('\n\n') } } : {}),
       } : {}),
     }
   })
-  if (dropped.length && restoreDraft) restoreStoppedInput(sessionId, dropped)
+  // Several views of the same session can have different drafts. Return each unconsumed steer to its sender.
+  const byDraft = new Map<string, QueueItem[]>()
+  for (const item of dropped) {
+    if (!item.panelDraftKey && !restoreDraft) continue
+    const key = item.panelDraftKey ?? sessionId
+    const items = byDraft.get(key) ?? []
+    items.push(item)
+    byDraft.set(key, items)
+  }
+  for (const [key, items] of byDraft) restoreStoppedInput(key, items)
   notifySteerDropped(sessionId, dropped) // 退回输入框的插话没进对话(顺便问传话卡据此恢复成可发)
   if (get().activeId !== sessionId) {
     const next = new Set(get().unread)
@@ -5224,7 +5269,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
 }
 
 type SetFn = (fn: (s: AppState) => Partial<AppState>) => void
-export type QueueItem = { make?: ComposerMake; requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
+export type QueueItem = { panelDraftKey?: string; make?: ComposerMake; requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
 
 /** drainQueued 发出的 send 还在途(startRun 未回,running 还没置上)的会话:这段时间新来的也得排队,不许抢跑。 */
 const queueDispatchingRetry = new Set<string>()
