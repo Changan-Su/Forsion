@@ -664,7 +664,7 @@
     "@forsion/extend": "0.10.40",
     "@forsion/media": "0.3.1",
     "@forsion/pptx-reader": "0.5.2",
-    "@forsion/tangu-computer-use": "0.7.15",
+    "@forsion/tangu-computer-use": "0.7.16",
     "@forsion/translation": "0.2.0",
     "@forsion/xlsx-reader": "0.5.1",
     "@forsion/xuan": "0.2.9",
