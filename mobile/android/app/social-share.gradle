@@ -1,0 +1,57 @@
+// Each channel is opt-in. Without its public app ID, omit the SDK, callback activities and package queries.
+def shareId = { name, pattern ->
+    def id = (project.findProperty(name) ?: System.getenv(name) ?: '').toString().trim()
+    if (id && !(id ==~ pattern)) throw new GradleException("Invalid ${name}")
+    id
+}
+def wechatId = shareId('FORSION_WECHAT_APP_ID', /wx[0-9a-fA-F]{16}/)
+def qqId = shareId('FORSION_QQ_APP_ID', /[1-9][0-9]{4,11}/)
+def target = 'java.util.function.Supplier<com.forsion.tangu.SocialShareTarget>'
+android.defaultConfig {
+    buildConfigField target, 'WECHAT_SHARE', wechatId ? "() -> new WechatShareTarget(\"${wechatId}\")" : 'null'
+    buildConfigField target, 'QQ_SHARE', qqId ? "() -> new QQShareTarget(\"${qqId}\")" : 'null'
+    if (qqId) manifestPlaceholders.qqAppId = qqId
+}
+def sources = []
+if (wechatId) {
+    sources.add('wechat')
+    dependencies { implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.44' }
+}
+if (qqId) {
+    sources.add('qq')
+    android.sourceSets.test.java.srcDir('src/qqTest/java')
+    // QQ Connect distributes current Android builds as a ZIP, not a Maven artifact.
+    // https://wiki.connect.qq.com/sdk下载/
+    repositories.exclusiveContent {
+        forRepository {
+            project.repositories.ivy {
+                name = 'qqConnect'
+                url = uri('https://tangram-1251316161.file.myqcloud.com/files/20261124/')
+                patternLayout { artifact '3e6a2af1515c450a0fc74d3813564db8.[ext]' }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeModule('com.tencent.tauth', 'qq-connect') }
+    }
+    def archive = configurations.detachedConfiguration(dependencies.create('com.tencent.tauth:qq-connect:3.5.20@zip'))
+    def sdk = layout.buildDirectory.file('social-share/qq-connect-3.5.20.jar')
+    def extract = tasks.register('extractQQConnect') {
+        inputs.files(archive)
+        outputs.file(sdk)
+        doLast {
+            def zip = archive.singleFile
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(zip.bytes).encodeHex().toString()
+            if (sha != 'f103555ea97cef85ce57d6f8bce5cdd6a3f67cac422f045fd19f431ddc03c89c') {
+                throw new GradleException('Unexpected QQ Connect SDK archive')
+            }
+            new java.util.zip.ZipFile(zip).withCloseable {
+                sdk.get().asFile.bytes = it.getInputStream(it.getEntry('open_sdk_3.5.20_r7c1b71aa_lite.jar')).bytes
+            }
+        }
+    }
+    dependencies { implementation files(extract) }
+}
+sources.each { channel -> android.sourceSets.main.java.srcDir("src/${channel}/java") }
+androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+    sources.each { channel -> variant.sources.manifests.addStaticManifestFile("src/${channel}/AndroidManifest.xml") }
+} as Action)

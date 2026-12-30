@@ -79,6 +79,7 @@ const suites = {
     'frontend/src/media/playerView.test.tsx',
     // 桌面的共享和发布:请求写明库编号,查不准就不建链接
     'frontend/src/services/desktopShare.test.ts', 'frontend/src/stores/shareTarget.test.ts', 'frontend/src/components/ShareCard.stop.test.ts', 'frontend/src/amadeus/unified/embedTableShare.test.ts',
+    'electron/unitRuntime.test.ts', 'frontend/src/services/sharePreview.test.ts', 'frontend/src/components/SocialShareButton.test.ts',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     'frontend/src/components/markdownFileLinks.test.ts', 'frontend/src/components/wikiChat.test.ts', 'electron/chatDirectory.test.ts',
     // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
