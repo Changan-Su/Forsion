@@ -111,6 +111,18 @@ describe('use_skill:技能文件夹', () => {
     expect(await visibleSkill('local:forsion-plugin', await load('local:forsion-plugin'))).toContain('## 发布到商店');
   });
 
+  it('offers built-in pages, installed plugins and ZIP routing within the 500-character catalog entry', async () => {
+    const skill = await getLocalSkill('local:forsion-plugin');
+    const description = String(skill?.description).slice(0, 500);
+    for (const term of ['Chat View', '本体拓展', 'installed plugin', 'install_zip']) expect(description).toContain(term);
+    const body = await visibleSkill('local:forsion-plugin', await load('local:forsion-plugin'));
+    expect(body.slice(0, 2000)).toContain('references/builtin-ui.md');
+    const ref = await fs.readFile(path.join(builtinSkillsDir(), 'forsion-plugin/references/builtin-ui.md'), 'utf8');
+    for (const term of ['ctx.base.ui.mount', 'FORSION_DISABLE_BUILTIN_ADDONS=1', '只跑原版', '在 Forsion 中加载']) {
+      expect(ref).toContain(term);
+    }
+  });
+
   // 11-23 棘轮:forsion-plugin 正文曾涨到 11.3 万字,离 use_skill 的 12 万字读入上限(skills.ts USE_SKILL_MAX_CHARS,超出只截头部)
   // 只剩 7 千字;读进来后每一步都跟着重发。正文只留流程、纪律和索引,细节进 references/。超了别抬上限,把新内容挪进 references/。
   it('forsion-plugin:正文不超过 6 万字(读入上限的一半),新增细节进 references/', async () => {

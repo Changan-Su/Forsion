@@ -73,6 +73,8 @@ describe('执行', () => {
     const loaded = (c: ToolContext) => JSON.stringify(getToolDefinitions({ ...c, unlockedTools: new Set(['plugin_sandbox']) }));
     expect(loaded(ctx)).not.toContain('install_zip');
     expect(loaded(local)).toContain('install_zip');
+    for (const c of [local, ctx]) expect(loaded(c)).toContain('cannot run here');
+    expect(loaded(local)).toContain('or install from ZIP');
     expect(loaded(local).length).toBeLessThanOrEqual(loaded(ctx).length);
     const r = await call('plugin_sandbox', install, local);
     expect(r.result).toMatch(/running.*active/);

@@ -79,6 +79,7 @@ const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly str
       '1970b029f61613c703ff42b5f497589596ba637754a77858b5a698a9cbda65ad', // 1.3.0(09-21)
       'e0fcf699bdc15e591e5264573175e57abbf85eb9d6869e261567fd151b4df14f', // 1.4.0(10-30)
       '75e570b75e46ab3e2a63626fd63a953528353a2b1a48ab97005f0ed74955c275', // 1.5.0(12-24)
+      '75151cfba316e7257b2b3dd5075d96502bd7459232b9f9fd80bd071eb31cfcf9', // 1.6.0 (desktop UI add-ons)
     ],
     soul: [
       '9dca55b33fd131a3bbd93696216816bf2407c9717de777171e395d665c67132c', // 1.1.0
