@@ -12,7 +12,8 @@ import { HOME_SLOT_KEY } from './homeSlot'
 import { HostLocaleProvider, setLocaleGlobal, translate } from './i18n'
 import { useApp } from './stores/appStore'
 import { DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, registerSpaces, startupSpacePref } from './spaces'
-import { landOnStartup, loadUserSpaces, settleAsyncStartupSpace, STARTUP_HOLD_MS, useStartupHold } from './userSpaces'
+import { afterStartupHold, useStartupHold } from './startupHold'
+import { landOnStartup, loadUserSpaces, settleAsyncStartupSpace, STARTUP_HOLD_MS } from './userSpaces'
 
 vi.mock('./components/SpaceAppearancePanel', () => ({ SpaceAppearancePanel: () => null }))
 vi.mock('./objects/install', () => ({ installObjectLayer: vi.fn() }))
@@ -118,6 +119,57 @@ it('does not wait for a disabled Business plugin', async () => {
   expect([active(), held()]).toEqual(['home', false])
 })
 
+it.each([
+  ['blocked by the version gate', { blocked: 'api' }],
+  ['missing a plugin it depends on', { requiresPlugins: [{ id: 'not-there' }] }],
+])('does not wait for a Business plugin %s', async (_, extra) => {
+  usePluginStore.setState({ plugins: [{ id: STORE, packageId: 'forsion-business', ...extra }] as never })
+  landOnStartup()
+  await pluginsLoaded()
+  expect([active(), held()]).toEqual(['home', false])
+})
+
+it('keeps the only copy of another Space layout when it could not be archived', async () => {
+  saveLayout(blob('tangu'))
+  localStorage.removeItem('forsion_space_recipe_ver')
+  landOnStartup()
+  installed()
+  listing[0].json = JSON.stringify({ ...JSON.parse(recipe), version: '2' })
+  const real = localStorage
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => real.getItem(k), removeItem: (k: string) => real.removeItem(k),
+    setItem: (k: string, v: string) => { if (v.includes('space:tangu')) throw new Error('quota'); real.setItem(k, v) },
+  })
+  await pluginsLoaded()
+  expect([active(), held()]).toEqual(['business', false])
+  expect(loadNamedLayout(spaceLayoutName('tangu'))).toBeFalsy()
+  expect(loadLayout()?.space).toBe('tangu')
+})
+
+it('lets the workspace out even when the hand-over throws', async () => {
+  landOnStartup()
+  const real = localStorage
+  vi.stubGlobal('localStorage', { getItem: (k: string) => real.getItem(k), setItem: () => { throw new Error('storage unavailable') }, removeItem: () => { throw new Error('storage unavailable') } })
+  try { vi.advanceTimersByTime(STARTUP_HOLD_MS) } catch { /* 存储的错照样抛出来 */ }
+  expect(held()).toBe(false)
+})
+
+it('runs an outside action only after the workspace has mounted', async () => {
+  const run = vi.fn()
+  useWorkspace.setState({ api: null })
+  landOnStartup()
+  afterStartupHold(run)
+  await pluginsLoaded()
+  await vi.dynamicImportSettled()
+  expect([held(), run.mock.calls.length]).toEqual([false, 0])
+  useWorkspace.setState({ api: {} as never })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run).toHaveBeenCalledTimes(1)
+  useWorkspace.setState({ api: null })
+  afterStartupHold(run) // 没在等:当场做
+  expect(run).toHaveBeenCalledTimes(2)
+})
+
 it('gives up at the limit when Business is enabled but never registers, and does not move again', async () => {
   installed()
   listing = []
@@ -134,8 +186,10 @@ it('gives up at the limit when Business is enabled but never registers, and does
 it('keeps the Space someone switched to while waiting', async () => {
   saveLayout(blob('tangu')); saveNamedLayout(spaceLayoutName('other'), blob('other'))
   landOnStartup()
-  setActiveSpace('other')
-  expect(held()).toBe(false)
+  setActiveSpace('tangu')
+  setActiveSpace('other') // 同一下里连切两次:按最后那个
+  await Promise.resolve()
+  expect([active(), held()]).toEqual(['other', false])
   expect(loadLayout()?.space).toBe('other') // 工作区还没挂上:布局要在这里交接,不然摆出来的是别的 Space 的
   installed()
   await pluginsLoaded()

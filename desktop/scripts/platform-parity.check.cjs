@@ -84,7 +84,7 @@ const SKIP = {
   UnitOpening: '从头像切到「个人」或组织时的等待提示:要两份桌面进程原地交接,手机上没有本机 Unit',
   StartupHold: '组织的 Unit 启动时等商业版 Space 的骨架;组织的 Unit 只有桌面有(window.tangu.orgUnit),手机从不进入等待',
   useStartupHold: '同 StartupHold:是否在等',
-  whenWorkspaceReady: 'Root 只在 StartupHold 期间用它把 mainAction 推迟到工作区挂上;手机没有这段等待,也没有 mainAction',
+  afterStartupHold: 'Root 只在 StartupHold 期间用它把 mainAction 推迟到工作区挂上;手机没有这段等待,也没有 mainAction',
   SyncSetupHost: '首登同步卡片管的是本地库远程同步(window.remoteSync,桌面专属);手机没有同步引擎、直接读云端(云同步开启方案 2026-10-20 第六节)',
   openAsideSpace: '商业版归组织的 Unit 以后,桌面快捷方式等还指着个人这边的入口时切过去;只在桌面主进程的 mainAction open-space 里用。手机没有 window.tangu.localUnits,商业版的入口从不收起',
   pluginOfSpace: '只给 mainAction open-plugin 用(插件沙箱「在我的 Forsion 打开」):这条只由桌面主进程从沙箱安装流程发出,手机没有插件沙箱',

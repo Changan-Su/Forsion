@@ -16,10 +16,9 @@ import {
   Boxes, ListTree, ListTodo, Server, ServerCog, Cloud,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { create } from 'zustand'
 import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
-  useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
+  useWorkspace, deleteNamedLayout, clearLayout, loadLayout, getActiveSpace, getView, label, spaceLayoutName,
   setActiveSpaceCold, adoptSpaceLayoutCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
   spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
@@ -35,12 +34,13 @@ registerMessages({
 })
 import { track } from './achievements/store'
 import { act } from './activity/log'
-import { readDisabledPluginIds, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { readDisabledPluginIds, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { replacesNativeSpaceRecipe } from '../../shared/corePlugins'
 import { setHiddenPluginSpaces, type HiddenSpace } from './pluginSpaceHealth'
 import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
+import { useStartupHold } from './startupHold'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
 import { asideSpaces, businessPlaceKnown, businessPlugin, businessSpace, pluginSetAside } from './businessPlace'
 import { applyStartupLanding, LAST_EXIT_SPACE, launchRestored, resolveStartupLanding, startsInBusiness, startupSpacePref } from './spaces'
@@ -120,9 +120,7 @@ export function dropStartupLanding(): void { asyncStartupSpaceResolved = true }
 
 /** 等商业版的 Space 注册的上限;到点就进平常的落点。 */
 export const STARTUP_HOLD_MS = 4_000
-/** held = 组织的 Unit 启动时在等商业版的 Space:工作区先不挂(Root 画骨架),免得先摆出主页再换掉。 */
-export const useStartupHold = create<{ held: boolean }>(() => ({ held: false }))
-let endStartupHold: ((chosen?: string) => void) | null = null
+let endStartupHold: (() => void) | null = null
 
 /** 主窗的启动落点,installEngine 在工作区挂载之前调一次。 */
 export function landOnStartup(): void {
@@ -134,24 +132,29 @@ export function landOnStartup(): void {
 /** 工作区挂上之前只能搬存档(adoptSpaceLayoutCold),切 Space 那条路要有 Dockview 才存得下、还原得了。所以等到、放弃、
  *  被别人切走三种结果都在这里交接一次布局再放行。结案后不再补定位:人已经落下了,商业版晚到也不换走。 */
 function holdForBusiness(): void {
-  setActiveSpaceCold(resolveStartupLanding(BOOT_ACTIVE_SPACE_ID).id, false)
+  const parked = resolveStartupLanding(BOOT_ACTIVE_SPACE_ID).id
+  setActiveSpaceCold(parked, false)
   const off = useSpaceStore.subscribe((s, p) => {
-    if (s.activeSpaceId !== p.activeSpaceId) return endStartupHold?.(s.activeSpaceId)
+    // 同一下里可能连切两次(先切 Space 再开东西),等它切完,按最后停在的那个交接
+    if (s.activeSpaceId !== p.activeSpaceId) return queueMicrotask(() => endStartupHold?.())
     // 归属表和图标在 registerSpace 之后才写,这一轮装载走完再看
     if (s.spaces !== p.spaces) queueMicrotask(() => { if (businessSpace()) endStartupHold?.() })
   })
   const timer = setTimeout(() => endStartupHold?.(), STARTUP_HOLD_MS)
-  endStartupHold = (chosen) => {
+  endStartupHold = () => {
     endStartupHold = null
     off()
     clearTimeout(timer)
     asyncStartupSpaceResolved = true
-    if (chosen) adoptSpaceLayoutCold(BOOT_ACTIVE_SPACE_ID, chosen)
-    else applyStartupLanding(BOOT_ACTIVE_SPACE_ID)
-    const id = useSpaceStore.getState().activeSpaceId
-    if (pendingRecipeLayouts.delete(id)) { deleteNamedLayout(spaceLayoutName(id)); clearLayout() } // 存档是旧配方的,照新配方摆
-    applySpaceProfile()
-    useStartupHold.setState({ held: false })
+    try {
+      const chosen = useSpaceStore.getState().activeSpaceId
+      if (chosen !== parked) adoptSpaceLayoutCold(BOOT_ACTIVE_SPACE_ID, chosen)
+      else applyStartupLanding(BOOT_ACTIVE_SPACE_ID)
+      const id = useSpaceStore.getState().activeSpaceId
+      // 存档是旧配方的,照新配方摆。布局键里是别的 Space 的 = 它没能归档,这是仅存的一份,不清
+      if (pendingRecipeLayouts.delete(id) && (loadLayout()?.space ?? BOOT_ACTIVE_SPACE_ID) === id) clearLayout()
+      applySpaceProfile()
+    } finally { useStartupHold.setState({ held: false }) } // 存储写不进去也要把工作区放出来
   }
   useStartupHold.setState({ held: true })
 }
@@ -327,11 +330,12 @@ export function loadUserSpaces(): Promise<void> {
  * A pass that only finds the fallback of a named-but-unregistered startup Space does not count as that once.
  *
  * `pluginsLoaded`: the first external-plugin pass has finished. An organization Unit then stops waiting for
- * Business unless the plugin is installed, enabled and set up without error, in which case its Space can still arrive. */
+ * Business unless the plugin is installed, enabled, not blocked, has its dependencies and set up without error, in which case its Space can still arrive. */
 export function settleAsyncStartupSpace(pluginsLoaded = false): void {
   if (endStartupHold) {
-    const plugin = businessPlugin()?.id
-    const coming = !!plugin && !readDisabledPluginIds().includes(plugin) && !usePluginStore.getState().lastSetupError[plugin]
+    const plugin = businessPlugin()
+    const coming = !!plugin && !plugin.blocked && !readDisabledPluginIds().includes(plugin.id)
+      && usePluginStore.getState().lastSetupError[plugin.id] === undefined && !unmetPluginDeps(plugin).length
     if (businessSpace() || (pluginsLoaded && !coming)) endStartupHold()
     return
   }

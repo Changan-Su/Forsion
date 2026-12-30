@@ -25,8 +25,8 @@ import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
 import { useAchievementsShown } from './achievementsEntry'
 import { debugFireToast } from './achievements/store'
-import { forgetUserSpace, pluginOfSpace, useStartupHold } from './userSpaces'
-import { whenWorkspaceReady } from './deepLinkInstall'
+import { forgetUserSpace, pluginOfSpace } from './userSpaces'
+import { afterStartupHold, useStartupHold } from './startupHold'
 import { NotificationHost } from './components/NotificationHost'
 import { SandboxChrome } from './sandbox/SandboxChrome'
 import { WhatsNewHost } from './components/WhatsNewDialog'
@@ -94,7 +94,7 @@ export function Root() {
   const held = useStartupHold((s) => s.held)
   useEffect(() => window.tangu?.onMainAction?.(function run(action, payload) {
     // 工作区还没挂上:切 Space、开视图都落不下去。等它挂上再做,点名的去处才不会被启动落点盖掉
-    if (useStartupHold.getState().held) { void whenWorkspaceReady().then(() => run(action, payload)); return }
+    if (useStartupHold.getState().held) return afterStartupHold(() => run(action, payload))
     if (action === 'onboarding') useApp.getState().setOnboarding(true)
     // 设置浮窗里拨了开发者选项的 ⌘K 开关:命令注册表每个渲染进程各一份,得由主窗自己重算。
     if (action === 'dev-commands') syncDevCommands()
