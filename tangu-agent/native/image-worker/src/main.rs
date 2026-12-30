@@ -12,6 +12,11 @@ const KEEP_BYTES: usize = 100 * 1024;
 const MIN_SAVING: f64 = 0.8;
 const MAX_DECODE_PIXELS: u64 = 24_000_000;
 const JPEG_QUALITY: u8 = 80;
+// The adapter rejects larger raw inputs before base64 encoding. Keep an
+// independent worker-side guard so direct JSONL callers cannot make the
+// process decode an unbounded allocation.
+const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageKind {
@@ -460,9 +465,13 @@ fn data_bytes(value: &str) -> Result<Vec<u8>, String> {
         .strip_prefix("data:")
         .and_then(|value| value.split_once(',').map(|(_, encoded)| encoded))
         .unwrap_or(value);
-    BASE64
+    let bytes = BASE64
         .decode(encoded)
-        .map_err(|error| format!("inputBase64 is not valid base64: {error}"))
+        .map_err(|error| format!("inputBase64 is not valid base64: {error}"))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(format!("image input exceeds {MAX_INPUT_BYTES} bytes"));
+    }
+    Ok(bytes)
 }
 
 fn with_id(mut response: Value, id: Option<Value>) -> Value {
@@ -470,6 +479,48 @@ fn with_id(mut response: Value, id: Option<Value>) -> Value {
         object.insert("id".into(), id.unwrap_or(Value::Null));
     }
     response
+}
+
+/// Read one JSONL frame without letting a malformed client grow an unbounded
+/// String. `BufRead::fill_buf` exposes the stream's existing small buffer and
+/// we only copy bytes after checking the configured limit. An overlong frame
+/// returns an error and the caller closes the worker after sending one error
+/// response, so no remainder needs to be retained or drained.
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        if let Some(newline) = available.iter().position(|byte| *byte == b'\n') {
+            if line.len().saturating_add(newline) > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("request exceeds {max_bytes} bytes"),
+                ));
+            }
+            line.extend_from_slice(&available[..newline]);
+            reader.consume(newline + 1);
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        if line.len().saturating_add(available.len()) > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("request exceeds {max_bytes} bytes"),
+            ));
+        }
+        line.extend_from_slice(available);
+        let consumed = available.len();
+        reader.consume(consumed);
+    }
 }
 
 fn process(request: Request) -> Value {
@@ -516,11 +567,13 @@ fn process(request: Request) -> Value {
 
 fn main() {
     let stdin = io::stdin();
+    let mut input = stdin.lock();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(line) if !line.trim().is_empty() => line,
-            Ok(_) => continue,
+    loop {
+        let line = match read_bounded_line(&mut input, MAX_REQUEST_BYTES) {
+            Ok(Some(line)) if !line.trim().is_empty() => line,
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
             Err(error) => {
                 let _ = writeln!(
                     stdout,
@@ -627,6 +680,24 @@ mod tests {
             fit_image(&vec![0x5a; 200_000], options()),
             FitOutcome::Unchanged
         ));
+    }
+
+    #[test]
+    fn bounded_reader_rejects_an_overlong_frame() {
+        let mut reader = io::BufReader::with_capacity(
+            8,
+            std::io::Cursor::new(vec![b'x'; MAX_REQUEST_BYTES + 1]),
+        );
+        let error = read_bounded_line(&mut reader, MAX_REQUEST_BYTES).expect_err("frame must be rejected");
+        assert!(error.to_string().contains("request exceeds"));
+    }
+
+    #[test]
+    fn bounded_reader_preserves_following_frames() {
+        let mut reader = io::BufReader::with_capacity(3, std::io::Cursor::new(b"abc\ndef"));
+        assert_eq!(read_bounded_line(&mut reader, 3).unwrap().as_deref(), Some("abc"));
+        assert_eq!(read_bounded_line(&mut reader, 3).unwrap().as_deref(), Some("def"));
+        assert_eq!(read_bounded_line(&mut reader, 3).unwrap(), None);
     }
 
     #[test]
