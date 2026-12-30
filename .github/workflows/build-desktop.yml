@@ -453,6 +453,7 @@ jobs:
         if: steps.macsign.outputs.signed == '1'
         env:
           VERIFY_MAC_DMG_SIGNATURE: '1'
+          FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
         working-directory: desktop
         run: node scripts/penzor-packaged.check.cjs --image-worker-only
 

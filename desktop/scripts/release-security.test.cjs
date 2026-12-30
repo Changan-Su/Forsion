@@ -197,6 +197,15 @@ test('registered paths are found in whichever shard ran them, and only at the sa
   }
 });
 
+test('the installed macOS image worker is verified against the same team as packaging', () => {
+  const steps = workflow('build-desktop.yml').jobs.build.steps;
+  const installer = steps.find(s => s.run?.includes('package-signed-mac.sh'));
+  const smoke = steps.find(s => s.run?.includes('penzor-packaged.check.cjs --image-worker-only'));
+  assert.equal(installer.env.FORSION_MAC_TEAM, '${{ steps.macsign.outputs.team }}');
+  assert.equal(smoke.env.VERIFY_MAC_DMG_SIGNATURE, '1');
+  assert.equal(smoke.env.FORSION_MAC_TEAM, installer.env.FORSION_MAC_TEAM);
+});
+
 test('release input policy freezes installs and limits write permissions to publishing', () => {
   const desktop = workflow('build-desktop.yml');
   assert.equal(desktop.permissions.contents, 'read');
