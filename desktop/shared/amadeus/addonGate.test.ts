@@ -207,3 +207,43 @@ describe('add-on dependency declarations', () => {
     expect(gateDesktopPlugin({ apiVersion: 2, extends: { id: 'sample-base', uses: { tools: ['find'], points: [], replace: [] } } }, '2.15.3', { addons: true })).toEqual({ blocked: null })
   })
 })
+
+describe('Forsion UI add-on compatibility', () => {
+  const addon = { id: 'notes-badge', apiVersion: 2, minAppVersion: '2.15.19', extends: { id: 'forsion' } }
+  const local = { addons: true, local: true }
+
+  it('rechecks both version limits after an upgrade or rollback without changing the manifest', () => {
+    const m = { ...addon, maxAppVersion: '2.16.0' }
+    const check = (app: string | null) => gateDesktopPlugin(m, app, local).blocked
+    expect([null, 'unknown', '2.15.18', '2.15.19', '2.16.0-beta.1', '2.16.0', '2.16.1', '2.15.19'].map(check))
+      .toEqual(['invalid', 'invalid', 'minApp', null, null, 'invalid', 'invalid', null])
+    for (const minAppVersion of [undefined, '2.15', '2.15.19-beta.1', '2.15.18']) {
+      expect(gateDesktopPlugin({ ...m, minAppVersion }, '2.15.19', local).blocked).toBe('invalid')
+    }
+    for (const maxAppVersion of ['broken', '2.15.19', '2.15.18']) {
+      expect(gateDesktopPlugin({ ...m, maxAppVersion }, '2.15.19', local).blocked).toBe('invalid')
+    }
+  })
+
+  it('orders build revisions at both ends of a same-release support window', () => {
+    const range = { ...addon, minAppVersion: '2.15.21+build.2', maxAppVersion: '2.15.21+build.4' }
+    expect([1, 2, 3, 4].map(n => gateDesktopPlugin(range, '2.15.21+build.' + n, local).blocked))
+      .toEqual(['minApp', null, null, 'invalid'])
+  })
+
+  it('requires a local loader, a single app base and no extra add-on features', () => {
+    const base = addon.extends
+    expect(gatePluginManifest(addon, '2.15.19')).toBe('api')
+    expect(gateDesktopPlugin(addon, '2.15.19', { addons: true }).blocked).toBe('invalid')
+    expect(gateDesktopPlugin(addon, '2.15.19', { addons: false, local: true }).blocked).toBe('api')
+    expect(gateDesktopPlugin({ ...addon, extends: [base] }, '2.15.19', local)).toEqual({ blocked: null })
+    for (const fields of [
+      { extends: [base, { id: 'notes' }] }, { extends: [{ id: 'notes' }, { id: ' forsion ' }] },
+      { extends: { ...base, market: 'store' } }, { extends: { ...base, minVersion: 'bad' } }, { extends: { ...base, minVersion: 'V9.0.0' } },
+      { extends: { ...base, uses: { tools: ['read'] } } }, { deep: {} }, { overlay: {} }, { samples: 'samples.json' },
+    ]) expect(gateDesktopPlugin({ ...addon, ...fields }, '2.15.19', local).blocked).toBe('invalid')
+    expect(gateDesktopPlugin(addon, '2.15.19', { ...local, engine: { dirs: null } }).blocked).toBe('invalid')
+    expect(gateDesktopPlugin({ id: 'forsion' }, '2.15.19', local).blocked).toBe('invalid')
+    expect(gateDesktopPlugin({ packageId: 'forsion' }, '2.15.19', local).blocked).toBe('invalid')
+  })
+})

@@ -67,19 +67,25 @@ errors return `ok:false` with an `error` string.
 - JPEG output uses the requested quality, defaulting to 80.
 - Output is returned only when it is no larger than `minSaving` times the input
   size, matching the TypeScript fallback's save threshold.
-
-The native binary has no packaging or updater integration. The TypeScript
-adapter controls opt-in selection. Packaging and updater integration are
-outside this prototype and require a separate release change.
+- Requests are bounded to a 16 MiB decoded input and a 24 MiB JSONL line. An
+  oversized request returns an error without decoding the image.
 
 ## TypeScript adapter
 
-The image fitting service keeps the Rust path opt-in. Set `TANGU_IMAGE_WORKER`
-or `FORSION_IMAGE_WORKER` to this executable before starting Tangu Agent, then
-call the async image fitting entrypoints. A missing executable, worker error,
-protocol error, timeout, or rejected native result runs the existing TypeScript
-implementation on the original bytes. Without either environment variable,
-the existing TypeScript path is used directly. HEIC input remains on the
-existing HEIC worker path.
+The TypeScript adapter selects an explicit `TANGU_IMAGE_WORKER` or
+`FORSION_IMAGE_WORKER` first. When neither is set, it also discovers an adjacent
+release binary under `native/image-worker/target/release`. The desktop installer
+builds a platform-matched binary on each Windows, macOS and Linux runner and
+copies it into `resources/tangu-server/native/image-worker/target/release`.
 
-The prototype does not add this executable to an installer or updater.
+A missing executable, worker error, protocol error, timeout, or rejected native
+result runs the existing TypeScript implementation on the original bytes. HEIC
+input remains on the existing HEIC worker path. Explicit environment variables
+remain useful for development and diagnostics, and they are never overwritten by
+the desktop host.
+
+The TypeScript adapter also bounds raw input bytes, limits in-flight requests
+and keeps a finite waiting queue. If any bound is reached, the caller receives
+a fallback signal and the TypeScript implementation remains authoritative. The
+adapter waits for Node's `drain` event before writing more JSONL frames, so a
+slow worker cannot accumulate unbounded stdin data.

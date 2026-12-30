@@ -1,5 +1,9 @@
 # Forsion changelog
 
+## Unreleased
+
+- **Rust image processing is built into installers** — Windows, macOS and Linux installers now include the image resize and encoding worker and use the Rust path by default. Missing binaries, startup failures and unsupported images continue through the TypeScript fallback.
+
 ## 2.15.19 (2026-12-29)
 
 - **Media is built in, for pictures and video** — Start a chat, choose Media in the mode menu, and say what to draw or film. The model, shape, length and count are above the message box, and finished work and the storyboard are on the right. It comes with the app, so there is nothing to install. Filming needs a video model: add a provider with your own API key under Settings → Models → Models & services. Without one, the message box tells you, and pictures still work. To hide Media, turn it off under Settings → Plugins.

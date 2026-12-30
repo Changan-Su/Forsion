@@ -33,6 +33,9 @@ import { actualAddonHits } from '../amadeus/plugins/addons/points'
 import { commandStopped, clearCommandOwner, getCommandOwner, listCommandOwners, ownerRevision, selectCommandOwner, subscribeOwners } from '../amadeus/plugins/addons/commandOwners'
 import { DeepControls, DeepDialog, DeepOriginalSwitch, deepPaused } from './PluginAddonDeep'
 import { addonDeepEnabled, addonPointSuggestionsEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { FORSION_ADDON_PROBLEMS, FORSION_BASE_ID, isForsionAddon } from '../../../shared/builtinAddon'
+import { builtinUiAttached, builtinUiIssues } from '../amadeus/plugins/addons/builtinUiStatus'
+import { ADDON_RUNNING_STATES } from '../amadeus/plugins/addons/state'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
@@ -223,8 +226,38 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
   return { ...view, absorbed }
 }
 
+/** The settings window may have no matching elements even while a rule is active in the workspace. */
+function builtinRow(t: T, addon: AmadeusPlugin, state: AddonStatus['state']): RowView | undefined {
+  if (state !== 'mismatch' && !ADDON_RUNNING_STATES.has(state)) return
+  const issues = builtinUiIssues(addon.id)
+  if (issues.length) {
+    const reason = issues[0].reason
+    return {
+      badge: { text: t(`addon.builtin.badge.${reason}`), tone: 'warn', state: reason },
+      line: issues.map(issue => t(`addon.builtin.issue.${issue.reason}`, { id: issue.id })).join(' '),
+    }
+  }
+  if (builtinUiAttached(addon.id)) return { line: t('addon.builtin.attached') }
+  if (state === 'not-shown') return { line: t('addon.builtin.waiting') }
+}
+
 function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en', recover: Recover): RowView {
   const s = addonStatus(a)
+  if (base.id === FORSION_BASE_ID) {
+    const row = builtinRow(t, a, s.state)
+    if (row) return row
+    if (s.state === 'blocked') {
+      const outdated = a.blockedReason === FORSION_ADDON_PROBLEMS.outdated
+      return {
+        badge: { text: t(outdated ? 'addon.builtin.badge.incompatible' : 'addon.builtin.blocked'), tone: 'warn', state: outdated ? 'incompatible' : 'blocked' },
+        line: blockedLabel(a),
+      }
+    }
+    if (s.state === 'base-too-old') return {
+      badge: { text: t('addon.builtin.badge.incompatible'), tone: 'warn', state: 'too-old' },
+      line: t('addon.builtin.tooOld'),
+    }
+  }
   const plugins = usePluginStore.getState().plugins
   const adapter = isAdapterAddon(a)
   // 适配拓展(第 2 期第 5 步):挂接按它挂的那个原插件说;样例 / 数据那几行说两个原插件合起来的那份
@@ -622,10 +655,11 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
   const plugins = usePluginStore.getState().plugins
   const addons = addonsOf(base.id, plugins)
   const baseName = pluginDisplayName(base, locale)
+  const builtin = base.id === FORSION_BASE_ID
   const only = originalOnly(base.id)
   const owners = commandRows(base, plugins, locale, t)
   // 商店更新器里的那一项(商店装的才有):换版前的提示和「先别更新」开关都挂在它上面
-  const item = addons.length ? marketItemOfBase(base, market) : undefined
+  const item = !builtin && addons.length ? marketItemOfBase(base, market) : undefined
   const preswap = addonPreswapNotice(base, item)
   const setHold = (on: boolean): void => {
     if (!item) return
@@ -680,7 +714,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
   return (
     <>
       {pending && <DeepDialog {...pending} base={base} op="enable" close={() => setPending(undefined)} />}
-      <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>
+      {!builtin && <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>}
       {item && addonPointSuggestionsEnabled() && (windowKind() === 'main' || (windowKind() === 'floating' && floatingId() === 'settings')) &&
         <AddonPointSuggestionNotice base={base} item={item} />}
       {preswap && (
@@ -710,18 +744,18 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
           <>
             <SettingsRow anchor="plugin-addons-original-only" fit="inline"
               label={t(addons.length === 1 ? 'settings.amadeusPlugins.addons.overviewOne' : 'settings.amadeusPlugins.addons.overview', { version: base.version, n: addons.length })}
-              description={t('settings.amadeusPlugins.addons.originalOnlyHint')}
+              description={t(builtin ? 'addon.builtin.originalOnly' : 'settings.amadeusPlugins.addons.originalOnlyHint')}
               control={(
                 <span className="plugin-addons-only">
                   <span>{t('settings.amadeusPlugins.addons.originalOnly')}</span>
-                  <DeepOriginalSwitch base={base} addons={addons} only={only} />
+                  <DeepOriginalSwitch base={base} addons={builtin ? [] : addons} only={only} />
                 </span>
               )} />
             {owners.rows}
             {addons.map((a) => {
-              const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
+              const stuck = !builtin && jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale, (addon, recovery) => setPending({ addon, recovery }))
-              const deep = !!a.deep && addonDeepEnabled()
+              const deep = !builtin && !!a.deep && addonDeepEnabled()
               const status = deep ? addonStatus(a) : undefined
               const paused = status && deepPaused(a)
               if (status && ['confirm', 'off', 'running'].includes(status.state)) {
@@ -740,7 +774,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                   className={`plugin-addon-row${view.faded || only ? ' plugin-addon-row--faded' : ''}${drag?.id === a.id ? ' plugin-addon-row--dragging' : ''}${mark}`}
                   label={(
                     <span className="plugin-addon-name" data-addon-name={a.id}>
-                      {addons.length > 1 && (
+                      {!builtin && addons.length > 1 && (
                         <button type="button" className="plugin-addon-grip" draggable data-addon-grip={a.id} title={t('settings.amadeusPlugins.addons.grip')}
                           aria-label={`${t('settings.amadeusPlugins.addons.grip')}: ${name}`}
                           onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.id); setDrag({ id: a.id }) }}
@@ -749,9 +783,9 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                         </button>
                       )}
                       <span>{name}</span>
-                      <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
+                      <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : builtin ? 'addon.builtin.local' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
                       {paused && <Badge tone="warn" state="confirm">{t('addon.deep.paused')}</Badge>}
-                      {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
+                      {!builtin && addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
                   description={stuck || view.line || view.note || view.absorbed || withText || engine ? (
@@ -768,14 +802,14 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
                       {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
-                        onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
+                        onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : !builtin && rebaseAction(t, a)}
                       {engine?.restart && window.tangu?.relaunchApp && (
                         <button type="button" className="btn sm" data-addon-engine-restart={a.id} onClick={() => void window.tangu!.relaunchApp!()}>{t('settings.amadeusPlugins.restartNow')}</button>
                       )}
                       {engine?.badges.map((b) => <Badge key={b} tone="warn" state="engine">{b}</Badge>)}
                       {owners.stopped.has(a.id) && <Badge tone="danger" state="stopped">{t('addon.owner.stopped')}</Badge>}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
-                      {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
+                      {!builtin && isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
                       {deep ? <DeepControls addon={a} base={base} details stuck={!!stuck} /> : renderSwitch(a)}
                     </span>
                   )} />
@@ -822,7 +856,7 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
     const name = pluginDisplayName(a, locale)
     // 样例没过被扣着的(第 2 期第 4 步):没在跑,单说一句
     if (state === 'sample-failed') { items.push(t('settings.amadeusPlugins.addons.notice.itemSampleFailed', { name })); continue }
-    if (!activeIds.includes(a.id)) continue
+    if (!activeIds.includes(a.id) || base.id === FORSION_BASE_ID) continue
     if (mismatched.required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
     else if (state === 'data-changed') items.push(t('settings.amadeusPlugins.addons.notice.itemDataChanged', { name }))
     else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
@@ -868,6 +902,7 @@ export const PluginAddonOf = whenOn<{ addon: AmadeusPlugin }>(({ addon }) => {
   const { t, locale } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
   if (!addon.extends?.length) return null
+  if (isForsionAddon(addon)) return <div className="hint" data-plugin-addon-of={FORSION_BASE_ID}>{t('addon.builtin.of')}</div>
   if (isAdapterAddon(addon)) {
     // 适配拓展:说它叠在哪两个上面(没装的那个写作者给的名字 / 包名)
     const [x, y] = resolveAddonBases(addon, plugins).map((r) => ({ id: r.base?.id ?? r.ext.id, name: r.base ? pluginDisplayName(r.base, locale) : r.ext.name || r.ext.id }))
@@ -900,6 +935,10 @@ export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   usePluginStore((s) => s.disabledIds)
   if (!p.extends?.length) return null
   const { state, sample } = addonStatus(p)
+  if (isForsionAddon(p)) {
+    const badge = builtinRow(t, p, state)?.badge
+    if (badge) return <Badge tone={badge.tone} state={badge.state}>{badge.text}</Badge>
+  }
   if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
   if (state === 'merged') return <Badge state="merged">{t('settings.amadeusPlugins.addons.badge.merged')}</Badge>

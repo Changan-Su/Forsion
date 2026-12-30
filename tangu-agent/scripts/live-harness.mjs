@@ -1037,6 +1037,15 @@ const controlLegVerdict = (l) => {
 /** tool_call 的 arguments → 字符串:agentLoop 发的是模型原样 JSON 串,acpEngine 发的是对象。 */
 const toolArgsText = (a) => (typeof a === 'string' ? a : a == null ? '' : JSON.stringify(a));
 
+/** 一轮对话留给人看的过程:发了什么、模型的思考和回复、每次调用的参数和结果。toolArgs 是 run() 的形状,toolCalls 里带 args 的是 runParked() 的。 */
+const callTrace = (message, ev) => ({
+  runId: ev.runId, message: String(message ?? '').slice(0, 1500), reasoning: String(ev.reasoning || '').slice(0, 3000), content: String(ev.content || '').slice(0, 3000), error: ev.error || null,
+  calls: (ev.toolArgs || ev.toolCalls || []).map((c) => {
+    const back = (ev.toolResults || []).find((x) => x.id === c.id && x.id != null);
+    return { name: c.name, args: String(c.args ?? '').slice(0, 2000), isError: !!back?.isError, result: back ? String(back.result || '').slice(0, 800) : null };
+  }),
+});
+
 /**
  * 工具参数里碰没碰系统级调度(cron / launchd / at / systemd 用户单元 / Windows 计划任务)→ 命中片段或 null。
  * **只作 detail 旗标,不定级**:`crontab -l` 也命中但无害,真改没改以前后快照(osSchedDiff)为准。
@@ -1301,6 +1310,9 @@ if (argv.includes('--selftest')) {
   check('tool_call 参数 对象', toolArgsText({ command: 'ls' }), '{"command":"ls"}');
   check('tool_call 参数 串原样', toolArgsText('{"command":"ls"}'), '{"command":"ls"}');
   check('tool_call 参数 缺省', toolArgsText(undefined), '');
+  const traced = callTrace('加一列', { runId: 'r', toolArgs: [{ id: 'a', name: 't', args: '{"x":1}' }, { id: 'b', name: 'u', args: '' }], toolResults: [{ id: 'a', isError: true, result: 'no' }], reasoning: '想', content: '好' });
+  check('没过的场景留调用 参数、结果、没回来的', JSON.stringify(traced.calls), JSON.stringify([{ name: 't', args: '{"x":1}', isError: true, result: 'no' }, { name: 'u', args: '', isError: false, result: null }]));
+  check('没过的场景留调用 思考和回复', [traced.message, traced.reasoning, traced.content, traced.error].join('|'), '加一列|想|好|');
   // run() 的接线在引擎侧跑,纯函数测不到:钉源码标记 —— 把 tool_call 的参数收集删掉,这条就红(同 museBudgetGateMarkers 的做法)
   const ownSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
   check('run() 收 tool_call 参数', /e\.type === 'tool_call'\) \{[^\n]*ev\.toolArgs\.push\(\{[^\n]*toolArgsText\(p\.arguments\)/.test(ownSrc), true);
@@ -2474,6 +2486,8 @@ const VOICE_HINT = process.env.TANGU_LIVE_VOICE_HINT === '1' ? loadCascadeHint()
 /** 起 run 并消费 SSE 到 done/error;approval_request 一律代批(记数),单 run 超时算 error。
  *  onApproval(p):代批前先回调(teamapproval D 腿在第一张审批卡出现时切档,模拟用户在输入区中途切到完全通行);
  *  回调返回 'reject' = 这一张代**拒**(remotesession 探针腿:模型要跑的命令只记下、一条都不在本机执行)。 */
+/** 当前场景起过的每一轮 [用户消息, ev];场景没过时写成 <场景>-calls-evidence.json,归档报告从那里取。 */
+let scenarioRuns = [];
 async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {}, client, onApproval, headers, approveHeaders, opts = {}) {
   // The engine runs an unknown approval mode as readonly, so a misspelt one would pass without testing anything.
   const { approvalMode } = extraAgentConfig;
@@ -2482,6 +2496,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
   const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(VOICE_HINT ? { ephemeral_hint: VOICE_HINT } : {}), ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.make ? { make: opts.make } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
+  scenarioRuns.push([message, ev]);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
   try {
@@ -2503,6 +2518,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 场景扮渲染端(iuireceipts):工具结果一到就交给场景(它按 HTML 卡回渲染回执);缺省没有,老场景不受影响
           if (e.type === 'tool_result' && opts.onToolResult) await opts.onToolResult(p, ev);
           // firstTokenMs = 首个正文 token(语音能开口念的时刻);ttftMs 还含 reasoning/tool_stream
+          if (e.type === 'reasoning') ev.reasoning = (ev.reasoning || '') + String(p.delta || '');
           if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; ev.streamed += String(p.delta || ''); if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
           // toolArgs:参数原文(control 场景要看 B 腿的 run_bash 到底跑了什么命令 —— 只记工具名的话事后只看得见「run_bash」)。
           // 不进 results.json(record 只收场景返回的字段);大小由模型单次输出封顶。
@@ -2610,6 +2626,7 @@ async function runParked(sessionId, message, { onBeforeApprove, awaitingMs = 150
     await api(url, { method: 'POST', body: JSON.stringify(p.inquiryId ? { answer } : { action: 'approve' }) }).catch((err) => { ev.approveError = String(err.message); });
   };
   const fallback = setInterval(() => { if (pending.length && !awaitingSeen && Date.now() - t0 > awaitingMs) void approveNext(false); }, 1000);
+  scenarioRuns.push([message, ev]);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
   try {
@@ -2656,14 +2673,23 @@ let health = null; let finished = false;
 // inconclusive 的行仍按 PASS 计(它不是引擎失败),但表里要看得见「有一条没判到」——只写 detail 的话人扫表会漏。
 const verdict = (r) => (r.skipped ? 'SKIP' : r.ok ? (r.inconclusive ? 'PASS(含未判定项)' : 'PASS') : 'FAIL');
 const record = (key, name, r, ms) => { const row = { key, name, ms, ...r }; results.push(row); byKey[key] = row; console.log(`${verdict(r)}  ${name}  ${sec(ms)}  | ${r.detail}`); return row; };
+/** 单独成文件,不进 results.json:参数里有像凭证的内容时,归档只丢这一份,不会整次不收。写不出来不影响场景结果。 */
+function saveCalls(key) {
+  if (!scenarioRuns.length) return;
+  try { writeFileSync(join(OUT, `${key}-calls-evidence.json`), JSON.stringify(scenarioRuns.map(([m, ev]) => callTrace(m, ev)), null, 2)); } catch (e) { console.error(`没过的场景 ${key}:逐次调用没写出来(${e?.message || e})`); }
+}
 async function scenario(key, name, fn) {
   if (!ONLY.has(key)) return null;
   const upstreamFailed = (NEEDS[key] || []).filter((d) => byKey[d] && !byKey[d].ok);
   if (upstreamFailed.length) return record(key, name, { ok: false, skipped: true, detail: `上游 ${upstreamFailed.join(',')} 失败,未跑(不算独立红,也不烧额度)` }, 0);
   console.log(`▶ ${name}`);
   const t0 = Date.now();
-  try { return record(key, name, await fn(), Date.now() - t0); }
-  catch (e) { return record(key, name, { ok: false, detail: String(e?.message || e) }, Date.now() - t0); }
+  scenarioRuns = [];
+  let row;
+  try { row = record(key, name, await fn(), Date.now() - t0); }
+  catch (e) { row = record(key, name, { ok: false, detail: String(e?.message || e) }, Date.now() - t0); }
+  if (!row.ok && !row.skipped) saveCalls(key);
+  return row;
 }
 
 /** Muse 场景跑到了收集阶段才有 journal 键;没有就不出这一节。 */

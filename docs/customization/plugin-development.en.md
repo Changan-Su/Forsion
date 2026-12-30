@@ -1073,6 +1073,40 @@ Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The P
 
 **Prefer to start from source?** [Two runnable desktop projects](../../examples/addons/README.md#english) include a sample deck, local setup, a ZIP builder and submission checks. You can test them before the store accepts submissions.
 
+### Customize the Forsion interface
+
+The desktop app reserves the ID `forsion` for its own always-running base. A local add-on can target ordinary elements on existing and future pages without a named extension point. Each window applies its own rules, including to sidebars, settings and portals.
+
+1. Copy the [local clock example](../../examples/builtin-addons/session-clock) into your local plug-in directory, normally `~/.forsion/plugins/session-clock/`, or load an authorized local development project. Review the code first. Desktop add-ons share the app's script environment.
+2. Restart the desktop app. Enable plug-in add-ons in Settings under installed plug-ins. Open **Forsion UI add-ons**, check that you trust every enabled entry, then turn off **Original only**. This device starts with the original interface. After opting in, enabled UI add-ons you place in that directory later can also run.
+3. Open a chat or show the current space in the status bar to see the local time. Turn **Original only** back on to remove all UI contributions while keeping individual switches unchanged. If the window is unusable, quit completely, launch once with `FORSION_DISABLE_BUILTIN_ADDONS=1`, turn on **Original only** and restart normally.
+
+Declare `"apiVersion": 2`, `"minAppVersion": "2.15.19"` or later, and `"extends": { "id": "forsion" }`. Optional `maxAppVersion` sets the first unsupported version. Outside that range, the entry does not load. The previous switch choices apply again on a compatible version. Only a single base is supported. Store installs, archive imports, the plug-in sandbox, web and mobile are unsupported. Omit `market`, `uses`, `overlay`, `deep`, `samples` and bundled engine tools, skills or agents.
+
+The built-in `ctx.base` exposes the app identity, version and `ui`. Call `ctx.base.ui.mount(rule)` in `main.js` to register a rule and get a function that removes it. This example adds a label below each chat composer.
+
+```js
+const remove = ctx.base.ui.mount({
+  id: 'composer-label',
+  selector: '[data-guide-anchor="chat-composer"]',
+  guard: 'div[data-ui-component="chat-box"]',
+  position: 'after',
+  each: true,
+  render(target, signal) {
+    const label = document.createElement('span')
+    label.textContent = ctx.getLocale() === 'en' ? 'Draft' : '草稿'
+    return label
+  },
+})
+```
+
+- Give each rule a unique `id`. The `selector` supports tags, classes, IDs, attributes, descendants, direct children and comma-separated groups. Positional selectors, pseudo-classes, pseudo-elements and sibling combinators are rejected because insertion could change subsequent matches. Prefer semantic attributes. Private class names may change.
+- An unmatched rule waits. A single-target rule pauses on multiple matches and resumes when unique. Use `each: true` for a separate contribution per eligible element. For recycled list rows, specify a record ID attribute as `keyAttribute` to remount when that value changes. An optional `guard` checks the matched element's type or context. Failed checks suspend the rule.
+- Choose `before`, `after`, `start`, `end` or `replace` for `position`. Several additions can coexist. Replacement hides the original only after mounting succeeds. Overlapping replacements withdraw at the conflicting targets, leaving the current originals visible. Disabling one retries the other. Independent rules can continue.
+- Return a fresh, detached HTML element synchronously from `render(target, signal)`. Leave the target and its handlers intact. Use the signal's `abort` event to clear timers and listeners on removal, loss of eligibility, revocation or disable. Text changes alone do not rerun `render`.
+- Use `minVersion` and `maxVersion` for app versions or `minTanguVersion` and `maxTanguVersion` for the window's Tangu UI version. Lower bounds are inclusive and upper bounds exclusive. Read the loaded UI package version from `ctx.base.ui.tanguVersion`. A statically bundled interface uses the app version. Rules are checked again after upgrades and rollbacks. Authors must still check for semantic changes that leave the same selectors and guards intact.
+- Rules operate on ordinary HTML in this document. Protected regions, plug-in views, editable content and recognized account, approval and recovery controls are excluded. Native controls, embedded documents, canvas contents and private business logic are outside this API. These checks help prevent mistakes and cannot isolate untrusted scripts.
+
 ### Base plugin declarations
 
 All fields are optional. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.

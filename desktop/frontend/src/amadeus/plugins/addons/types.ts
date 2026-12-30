@@ -219,7 +219,15 @@ export interface AddonBaseInfo {
  * 拓展拿到的 `ctx.base`(只有拓展的 ctx 上有,而且只在「插件拓展」开着的桌面上)。每次调用都落成挂接表里的一条,
  * 都返回撤销函数;拓展停用时宿主一并撤。还没轮到的那几步,成员调用会抛「还没实现」(code `addon-not-implemented`)。
  */
-export interface AddonBase extends AddonBaseInfo, AddonPointMembers, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
+export interface PluginAddonBase extends AddonBaseInfo, AddonPointMembers, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {
+  readonly ui?: never
+}
+
+export interface BuiltinAddonBase extends AddonBaseInfo {
+  readonly ui: import('./builtinUi').BuiltinUi
+}
+
+export type AddonBase = PluginAddonBase | BuiltinAddonBase
 
 /** `ctx.bases`:extends 里每个原插件一份门面,按 extends 里写的包名索引(第 2 期第 5 步)。 */
 export type AddonBases = Readonly<Record<string, AddonBase>>

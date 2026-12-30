@@ -154,6 +154,11 @@ jobs:
             tangu-agent/package-lock.json
             desktop/package-lock.json
 
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
       # 只读:记下 Windows runner 上 Defender 实时扫描开没开(打包要写 / 读 / 压几万个小文件),供提速取舍时有据可查。
       - name: Report Defender status (Windows runner only)
         if: runner.os == 'Windows'
@@ -176,6 +181,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+          cargo build --release --manifest-path native/image-worker/Cargo.toml
 
       # 引擎产物里一个 \r 都不许有:有 = 检出又被转成了 CRLF,这份安装包会拒收所有引擎热更新(见上面 Windows 检出那一步)
       - name: Engine build output has LF line endings
@@ -439,6 +445,16 @@ jobs:
           name: penzor-acceptance-${{ matrix.os }}-${{ matrix.distribution }}
           path: desktop/outputs/penzor-packaged/
           if-no-files-found: warn
+
+      # Signed macOS builds skip the Extend/cloud acceptance above because the
+      # signed app must not be relaunched through that fixture. Still install
+      # the actual DMG and exercise the bundled worker from its installed tree.
+      - name: Installed Rust image worker smoke (signed macOS)
+        if: steps.macsign.outputs.signed == '1'
+        env:
+          VERIFY_MAC_DMG_SIGNATURE: '1'
+        working-directory: desktop
+        run: node scripts/penzor-packaged.check.cjs --image-worker-only
 
       - name: Record platform build materials
         shell: bash

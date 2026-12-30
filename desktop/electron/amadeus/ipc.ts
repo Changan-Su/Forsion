@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
+import { FORSION_BASE_ID, isForsionAddon } from '../../shared/builtinAddon'
 import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, extensionFieldsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
@@ -713,6 +714,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   // 规则,否则会出现「能列出/能运行、点卸载却被 id 校验拒绝」的卸不掉插件(codex P1-9);
   // 该 id 还进 localStorage 键与 Space 归属,必须先掐住。
   const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+  const pauseForsionAddons = process.env.FORSION_DISABLE_BUILTIN_ADDONS === '1'
   const pluginIdOf = effectivePluginId // 单源:与产物注册表同一条规则(shared/products.ts)
 
   // 卸载墓碑:被卸载插件声明过的文件扩展名**永久**留在 listPages 排除集(毁档防线不随卸载失效——
@@ -915,6 +917,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
         console.warn(`[amadeus] 开发态项目 "${path.basename(pdir)}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
         continue
       }
+      if (id === FORSION_BASE_ID || m?.id === FORSION_BASE_ID) continue
       if (seen.has(id)) continue // 两个项目声明同一个插件 id:先扫到的赢(scanProducts 按 updatedAt 倒序,确定)
       const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
       const declaresExts = Array.isArray(m?.fileExtensions) && m.fileExtensions.some((x) => typeof x === 'string' && !!x)
@@ -923,10 +926,10 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       const isAddon = !invalid && declaresExtends(m)
       // 「拓展的工具和技能」开着:开发副本照样按顶层引擎目录判(引擎那一半点不了名:不在共享 plugins/ 下,渲染层照实说没装上)
       const engineDirs = engineOn && isAddon ? await engineHalfDirsIn(pdir) : undefined
-      const gate = invalid ? null : gateDesktopPlugin({ id: m?.id, apiVersion: m?.apiVersion, minAppVersion: m?.minAppVersion, extends: m?.extends, overlay: m?.overlay }, app.getVersion(),
-        engineDirs !== undefined
-          ? { addons: addonsOn, selfId: id, engine: { dirs: engineDirs } }
-          : { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
+      const gate = invalid || !m ? null : gateDesktopPlugin(m, app.getVersion(), {
+        addons: addonsOn, selfId: id, local: !MARKET_INSTALL_DIR.test(id), rescue: pauseForsionAddons,
+        ...(engineDirs !== undefined ? { engine: { dirs: engineDirs } } : { engineHalf: isAddon && await engineHalfIn(pdir) }),
+      })
       if (gate?.reason) invalid = gate.reason
       let blocked: ExternalPluginSource['blocked'] | null = invalid && !gate?.blocked
         ? 'invalid'
@@ -1075,6 +1078,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
           console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
           continue
         }
+        // Neither the runtime identity nor a Store package alias may name the virtual app.
+        if (id === FORSION_BASE_ID || m.id === FORSION_BASE_ID) continue
         // 普通目录的 manifest id 写成 market-<UUID>:会顶上那个商店安装的运行 id(启用状态、数据身份),还会在下面的去重里
         // 把真正的商店目录挤掉 —— 赶在去重之前拒(安装记录口径,pluginInstallRecord.ts)
         if (!MARKET_INSTALL_DIR.test(e.name) && MARKET_INSTALL_DIR.test(id)) {
@@ -1096,16 +1101,20 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
         }
         if (seen.has(id)) continue
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
-        // 拓展包(extends,2026-12-05+)只在「插件拓展」开着时收,且只叠一个原插件、不带引擎那一半(gateDesktopPlugin)。
         const bundle = await collectBundleInfo(pdir)
-        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id, ...(engineOn ? { addonEngine: true } : {}) })
+        // Legacy Store folders may have ordinary names. An unreadable record cannot attest to a local install.
+        const origin = isForsionAddon(m) ? await readPluginInstallRecord(forsionHomeDir(), e.name) : undefined
+        const local = !!origin && !MARKET_INSTALL_DIR.test(e.name) && !builtinPluginIds().has(id) && !lockedPluginIds().has(id)
+          && (origin.state === 'none' || (origin.state === 'ok' && origin.record.source === 'manual'))
+        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), {
+          addons: addonsOn, selfId: id, local, rescue: pauseForsionAddons, ...(engineOn ? { addonEngine: true } : {}),
+        })
         // 「拓展的工具和技能」开着、拓展包带了 tangu-plugins/ 或 skills/:渲染层据此把它的目录名点名给引擎
         // (按顶层目录判,和门禁同一口径;入口缺了 / 没构建的由引擎回报里 enginePlugins 为空看出来,算没装上)
         const engineDirs = engineOn && declaresExtends(m) ? await engineHalfDirsIn(pdir) : undefined
         // 读不到顶层目录 ≠ 没带:这一轮清单算不完整,渲染层不拿它去撤引擎里在跑的
         if (engineDirs === null) inventoryIncomplete = true
         // 入口验签没过(见下)也会变成 blocked,所以是 let;addonEngineHalf 等最终 blocked 定了再算
-        let fromStore = false
         let blocked: ExternalPluginSource['blocked'] | null = gate.blocked
         let blockedReason = gate.reason
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
@@ -1140,8 +1149,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
         }
         // 设置页的来源标(「商店」):只认读得出、写着 store 的记录;没记录 / 读不出都不标(读失败 ≠ 不是商店装的,也不说是)。
         // 拒载的那份也读,好照样标出来源
-        const record = await readPluginInstallRecord(forsionHomeDir(), e.name)
-        fromStore = record.state === 'ok' && record.record.source === 'store'
+        const record = origin ?? await readPluginInstallRecord(forsionHomeDir(), e.name)
+        const fromStore = record.state === 'ok' && record.record.source === 'store'
         if (!blocked) {
           // 安装身份(2026-12-19):目录里 manifest 的 id 要和宿主装它时记下的包 id 一致。商店目录没有可用记录 = 不知道,拒载;
           // 随包目录有记录就核,手动目录不核(口径见 pluginInstallRecord.ts)。拒了同样不交代码、不给资产根。

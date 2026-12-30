@@ -9,6 +9,11 @@ import { assertMarketplaceRequirements, compareAppVersions } from '../shared/mar
 
 describe('marketplace package requirements and identity', () => {
   const archive = (manifest: object) => new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'export default {}').generateAsync({ type: 'nodebuffer' })
+  it('refuses the app identity and UI add-ons in a Store archive before installation', async () => {
+    for (const manifest of [{ id: 'forsion' }, { id: 'badge', apiVersion: 2, minAppVersion: '2.15.19', extends: { id: 'forsion' } }]) {
+      await expect(checkMarketPackage(await archive(manifest), 'amadeus-plugin', '2.15.19', 'macos')).rejects.toThrow('install:')
+    }
+  })
   it.each(['points', 'replace'])('checks uses.%s before unpacking the zip', async (key) => {
     const manifest = { id: 'sample-addon', apiVersion: 2, extends: { id: 'sample-base', uses: { [key]: ['export'] } } }
     await expect(checkMarketPackage(await archive(manifest), 'amadeus-plugin', '2.15.3', 'macos')).rejects.toThrow('minAppVersion')

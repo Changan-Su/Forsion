@@ -84,6 +84,9 @@ import { pluginDisplayName } from '../display'
 import { readTangu } from '../tanguSeam'
 import type { AmadeusPlugin } from '../types'
 import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './attribution'
+import { FORSION_BASE_ID, isForsionAddon } from '../../../../../shared/builtinAddon'
+import { readDisabledPreference } from '../pluginDisabled'
+import { subscribeBuiltinUiStatus } from './builtinUiStatus'
 import { addonPointsEnabled, addonsEnabled } from './flag'
 import { startPointSuggestions, refreshPointSuggestions } from './pointSuggestions'
 import { checkCommandTarget } from './commands'
@@ -120,6 +123,7 @@ export const ADDON_FAULT_WINDOW_MS = 60_000
 export const ADDON_FAULT_LIMIT = 3
 const PREFIX = 'forsion.pluginAddons.'
 /** 只跑原版、排序。 */
+export const BUILTIN_ADDONS_KEY = `${PREFIX}builtin.v1`
 export const ADDON_CONTROL_KEY = `${PREFIX}v1`
 /** 一个拓展一条的熔断停住记录。 */
 export const ADDON_HOLD_PREFIX = `${PREFIX}hold.`
@@ -483,9 +487,22 @@ export type AddonHoldReason = 'unreadable' | 'confirm' | 'author-closed' | 'orig
 export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (!p.extends?.length) return null
   if (p.manifestUnreadable || p.deepProblem || basesOfAddon(p, plugins).some(unreadableBase)) return 'unreadable'
+  if (isForsionAddon(p)) {
+    if (originalOnly(FORSION_BASE_ID)) return 'original-only'
+    if (readDisabledPreference() === null) return 'unreadable'
+    try {
+      // Another window can rescan before the storage event invalidates the cached holds.
+      const raw = localStorage.getItem(ADDON_HOLD_PREFIX + p.id)
+      if (raw !== null) {
+        const hold = parseHold(raw)
+        if (!hold) return 'unreadable'
+        if (!p.dev && hold.version === p.version) return 'faulted'
+      }
+    } catch { return 'unreadable' }
+  }
   if (addonClosedByAuthor(p, plugins)) return 'author-closed'
   // A pinned confirmation keeps the old setup stopped, but cannot hide a newer stop decision.
-  const priority = originalOnlyBy(p, plugins) ? 'original-only'
+  const priority = !isForsionAddon(p) && originalOnlyBy(p, plugins) ? 'original-only'
     : addonHold(p) && !addonMergedInto(p, plugins) ? 'faulted' : null
   // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
   const stale = staleGens.get(p.id)
@@ -522,6 +539,7 @@ function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): Ad
 
 /** 开着「只跑原版」的那个原插件(适配拓展:两边里先写在 extends 里的那个开着的);没有 = undefined。 */
 export function originalOnlyBy(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AmadeusPlugin | undefined {
+  if (isForsionAddon(p)) return originalOnly(FORSION_BASE_ID) ? plugins.find(b => b.id === FORSION_BASE_ID) : undefined
   const on = addonControlState().originalOnly
   return on.length ? basesOfAddon(p, plugins).find((b) => on.includes(b.id)) : undefined
 }
@@ -535,6 +553,11 @@ export function sampleBaseOf(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]
 }
 
 export function originalOnly(baseId: string): boolean {
+  // A missing preference on an existing installation must not opt the user into UI changes.
+  if (baseId === FORSION_BASE_ID) {
+    try { return localOriginalOnly.has(baseId) || localStorage.getItem(BUILTIN_ADDONS_KEY) !== 'enabled' }
+    catch { return true }
+  }
   return addonControlState().originalOnly.includes(baseId)
 }
 
@@ -563,6 +586,23 @@ export function useOriginalInThisWindow(baseId: string): void {
 
 /** 「只跑原版」:开 = 停住 `baseId` 上的全部拓展;关 = 各自回到原来的开关状态。 */
 export function setOriginalOnly(baseId: string, on: boolean, shown?: DeepPair): boolean {
+  if (baseId === FORSION_BASE_ID) {
+    try {
+      const prev = localStorage.getItem(BUILTIN_ADDONS_KEY)
+      if (prev !== null && prev !== 'enabled' && prev !== 'disabled') {
+        if (on) useOriginalInThisWindow(baseId)
+        return false
+      }
+      localStorage.setItem(BUILTIN_ADDONS_KEY, on ? 'disabled' : 'enabled')
+    } catch {
+      if (on) useOriginalInThisWindow(baseId)
+      return false
+    }
+    localOriginalOnly.delete(baseId)
+    changed()
+    host?.reconcile()
+    return true
+  }
   const plugins = host?.snapshot().plugins ?? []
   for (const a of addonsOf(baseId, plugins)) {
     if (!a.deep) continue
@@ -832,7 +872,7 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
     .map((h) => ({ status: effectiveStatus(h, snap.commands), optional: h.optional, ...(adapter && !side ? { side: h.baseId } : {}), record: h }))
   const r = deriveAddonState<StatusHook>({
     // 原插件列在表里、清单本身解析不了(开发副本那一路):它的声明是「不知道」,不是「没在跑」
-    unreadable: !!a.manifestUnreadable || !!a.deepProblem || looked.some(unreadableBase),
+    unreadable: (isForsionAddon(a) && holdReason === 'unreadable') || !!a.manifestUnreadable || !!a.deepProblem || looked.some(unreadableBase),
     confirm: holdReason === 'confirm',
     blocked: !!a.blocked,
     enabled: host.wanted(a),
@@ -2313,6 +2353,7 @@ export function startAddonControl(): void {
   addonHooks.setOrder((baseId) => addonControlState().order[baseId])
   offs = [
     onAddonFault(onFault),
+    subscribeBuiltinUiStatus(bumpViews),
     subscribePointRuntime(scheduleCheckup),
     addonHooks.subscribe(() => scheduleCheckup()),
     host.subscribe(() => scheduleCheckup()),

@@ -209,6 +209,7 @@ describe('① 四路:做成了才报、失败不报、不点名不给', () => {
     env.sources = [BASE, ADDON([])]
     await st().loadExternal()
     const b = g.__ctx['flashcards-anki'].base!
+    if (b.ui) throw new Error('Expected a plugin base')
     for (const bad of ['*', '', 'all', 'activity:', 'file:  ', 'data:blob', 'events:review', 42 as unknown as string]) {
       expect(() => b.on(bad, () => {}), String(bad)).toThrow(TypeError)
     }
