@@ -10,7 +10,8 @@ import { installObjectLayer } from '../objects/install'
 import { spaceRef } from '../objects/space'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayDescription } from '../amadeus/plugins/display'
-import { DEFAULT_SPACE_KEY, LAST_EXIT_SPACE, HOME_SLOT_SPACE, startupSpacePref } from '../spaces'
+import { DEFAULT_SPACE_KEY, LAST_EXIT_SPACE, HOME_SLOT_SPACE, startsInBusiness, startupSpacePref } from '../spaces'
+import { businessSpace } from '../businessPlace'
 import { homeSlotSpaceId, setHomeSlotSpace } from '../homeSlot'
 import { panelToast } from './PanelNotice'
 import { registerMessages, useI18n } from '../i18n'
@@ -38,6 +39,9 @@ registerMessages({
   'settings.spaces.purpose.public': { zh: '你发布过的网站和笔记', en: 'Sites and notes you’ve published' },
 })
 
+/** 「没设过,缺省进商业版」这一项的占位值,从不写进设置。 */
+const ORG_DEFAULT = '__org-default__'
+
 /** phone = 单列壳:没有 ribbon,主位槽那一格不存在 —— 那一行不出,文案也不提 ribbon / 右键。 */
 export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
   const { t, locale } = useI18n()
@@ -48,7 +52,7 @@ export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
     const owner = plugins.find((p) => p.id === pluginOfSpace(id))
     return (owner && pluginDisplayDescription(owner, locale)) || ''
   }
-  const [startup, setStartup] = React.useState<string>(startupSpacePref)
+  const [startup, setStartup] = React.useState<string>(() => (startsInBusiness() ? ORG_DEFAULT : startupSpacePref()))
   const changeStartup = (v: string): void => {
     setStartup(v)
     try { localStorage.setItem(DEFAULT_SPACE_KEY, v) } catch { /* private mode */ }
@@ -58,6 +62,10 @@ export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
   const [homeSlot, setHomeSlot] = React.useState<string>(() => homeSlotSpaceId() ?? '')
   const changeHomeSlot = (v: string): void => { setHomeSlot(v); setHomeSlotSpace(v) }
   const homeSlotName = label(spaces.find((sp) => sp.id === homeSlot)?.name ?? '—')
+  // 组织的 Unit 缺省进商业版(spaces.startsInBusiness)。没设过时单列一项照实显示,不写盘;选过别的以后这一项就不出了,
+  // 要回到商业版直接选它的 Space。商业版不在时缺省仍是主位槽。
+  const business = window.tangu?.orgUnit === true ? spaces.find((sp) => sp.id === businessSpace()) : undefined
+  const startsAt = startup === ORG_DEFAULT && !(business && startsInBusiness()) ? startupSpacePref() : startup
 
   // 与右键「删除 Space…」同一条对象动作(确认、执行前重验都在对象层的执行口里)。设置是独立浮窗,装配幂等,这里补一次。
   const uninstall = async (id: string, name: string): Promise<void> => {
@@ -72,12 +80,13 @@ export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
           Space」)。另两档:上次退出的 Space(连同当时开着的标签页一起恢复)/ 固定某个 Space ——
           后两者里的「固定」与「主位」冷启动进的都是**那个 Space 自己上次的布局**。
           下面第二行就是主位槽本身,与在 ribbon 那格上右键改的是同一个键。 */}
-      <SettingsPanel icon={<Rocket size={16} />} title={t('settings.spaces.startupTitle')} description={phone ? t('settings.spaces.startupHintPhone') : t('settings.spaces.startupHint')}>
+      <SettingsPanel icon={<Rocket size={16} />} title={t('settings.spaces.startupTitle')} description={t(phone ? 'settings.spaces.startupHintPhone' : business ? 'settings.spaces.startupHintBusiness' : 'settings.spaces.startupHint', business ? { name: label(business.name) } : undefined)}>
         <SettingsRow
           label={t('settings.spaces.startupLabel')}
           control={(
-            <select value={startup} onChange={(e) => changeStartup(e.target.value)}>
-              <option value={HOME_SLOT_SPACE}>{phone ? t('settings.spaces.homeSlotStartupPhone', { name: homeSlotName }) : t('settings.spaces.homeSlotStartup', { name: homeSlotName })}</option>
+            <select value={startsAt} onChange={(e) => changeStartup(e.target.value)}>
+              {startsAt === ORG_DEFAULT && <option value={ORG_DEFAULT}>{t('settings.spaces.businessStartup', { name: label(business!.name) })}</option>}
+              <option value={HOME_SLOT_SPACE}>{t(phone ? 'settings.spaces.homeSlotStartupPhone' : business ? 'settings.spaces.homeSlotStartupPlain' : 'settings.spaces.homeSlotStartup', { name: homeSlotName })}</option>
               <option value={LAST_EXIT_SPACE}>{t('settings.spaces.lastExit')}</option>
               {/* 旧值指着已并进 Tangu 的 Space:照原值显示,不改写(落点在读取时改成 Tangu 的对应页) */}
               {LEGACY_STARTUP[startup] && !spaces.some(sp => sp.id === startup) && (

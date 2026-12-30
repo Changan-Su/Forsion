@@ -10,6 +10,7 @@ import { getLanguage } from './theme/registry'
 import { useBootstrap } from './stores/bootstrap'
 import { buildDefaultLayout } from './bootstrapEngine'
 import { TopBar } from './views/TopBar'
+import { StartupHold } from './components/StartupHold'
 import { SettingsModal } from './components/SettingsModal'
 import { sendTestNotification } from './components/NotificationsTab'
 import { AmadeusOverlays } from './amadeusOverlays'
@@ -24,7 +25,8 @@ import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
 import { useAchievementsShown } from './achievementsEntry'
 import { debugFireToast } from './achievements/store'
-import { forgetUserSpace, pluginOfSpace } from './userSpaces'
+import { forgetUserSpace, pluginOfSpace, useStartupHold } from './userSpaces'
+import { whenWorkspaceReady } from './deepLinkInstall'
 import { NotificationHost } from './components/NotificationHost'
 import { SandboxChrome } from './sandbox/SandboxChrome'
 import { WhatsNewHost } from './components/WhatsNewDialog'
@@ -89,7 +91,10 @@ export function Root() {
   useBootstrap()
   useEffect(() => installFileDropGuard(), []) // 全局 OS 文件拖放守卫:未被任何视图接手的拖放不再把 SPA 导航冲掉
   useEffect(() => { installStatusBarItems(); installNotificationWiring() }, []) // 状态栏内置项 + 通知事件接线(幂等)
-  useEffect(() => window.tangu?.onMainAction?.((action, payload) => {
+  const held = useStartupHold((s) => s.held)
+  useEffect(() => window.tangu?.onMainAction?.(function run(action, payload) {
+    // 工作区还没挂上:切 Space、开视图都落不下去。等它挂上再做,点名的去处才不会被启动落点盖掉
+    if (useStartupHold.getState().held) { void whenWorkspaceReady().then(() => run(action, payload)); return }
     if (action === 'onboarding') useApp.getState().setOnboarding(true)
     // 设置浮窗里拨了开发者选项的 ⌘K 开关:命令注册表每个渲染进程各一份,得由主窗自己重算。
     if (action === 'dev-commands') syncDevCommands()
@@ -204,7 +209,7 @@ export function Root() {
         className={`shell-host${revealMain ? ' main-enter' : ''}`}
         style={a.onboarding ? { visibility: 'hidden' } : undefined}
       >
-        <Shell dark={visualTheme.mode === 'dark'} soft={!!getLanguage(visualTheme.lang)?.manifest.panelGap} buildDefault={buildDefaultLayout} header={<TopBar />} footer={<DesktopStatusBar />} />
+        {held ? <StartupHold /> : <Shell dark={visualTheme.mode === 'dark'} soft={!!getLanguage(visualTheme.lang)?.manifest.panelGap} buildDefault={buildDefaultLayout} header={<TopBar />} footer={<DesktopStatusBar />} />}
       </div>
 
       {/* Amadeus 全局浮层(快速切换等):须在 shell-host 之后(拖窗区 DOM 顺序,同下)。 */}

@@ -16,10 +16,11 @@ import {
   Boxes, ListTree, ListTodo, Server, ServerCog, Cloud,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { create } from 'zustand'
 import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
   useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
-  setActiveSpaceCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
+  setActiveSpaceCold, adoptSpaceLayoutCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
   spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
 import type { Leaf, SpaceDefinition, SpaceIcon, PersistedPanel } from '@lcl/engine'
@@ -41,8 +42,8 @@ import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
-import { asideSpaces, businessPlaceKnown, pluginSetAside } from './businessPlace'
-import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
+import { asideSpaces, businessPlaceKnown, businessPlugin, businessSpace, pluginSetAside } from './businessPlace'
+import { applyStartupLanding, LAST_EXIT_SPACE, launchRestored, resolveStartupLanding, startsInBusiness, startupSpacePref } from './spaces'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
 // 更要留着 —— 否则关掉期间被别人占了 id,重新启用时两份 Space 撞车。
@@ -116,6 +117,53 @@ export function parkOnStartupFallback(): void {
 /** 用户点名要进某个 Space(iOS 长按图标的快捷方式):本次启动的补定位作废。手机上插件装完会再补一次,不作废就把人拽回
  *  「启动时进入」那个 Space。 */
 export function dropStartupLanding(): void { asyncStartupSpaceResolved = true }
+
+/** 等商业版的 Space 注册的上限;到点就进平常的落点。 */
+export const STARTUP_HOLD_MS = 4_000
+/** held = 组织的 Unit 启动时在等商业版的 Space:工作区先不挂(Root 画骨架),免得先摆出主页再换掉。 */
+export const useStartupHold = create<{ held: boolean }>(() => ({ held: false }))
+let endStartupHold: ((chosen?: string) => void) | null = null
+
+/** 主窗的启动落点,installEngine 在工作区挂载之前调一次。 */
+export function landOnStartup(): void {
+  const named = window.tangu?.unitPage && window.tangu.unitLaunchSpace
+  if (!named && !launchRestored() && startsInBusiness() && !businessSpace()) return holdForBusiness()
+  if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
+}
+
+/** 工作区挂上之前只能搬存档(adoptSpaceLayoutCold),切 Space 那条路要有 Dockview 才存得下、还原得了。所以等到、放弃、
+ *  被别人切走三种结果都在这里交接一次布局再放行。结案后不再补定位:人已经落下了,商业版晚到也不换走。 */
+function holdForBusiness(): void {
+  setActiveSpaceCold(resolveStartupLanding(BOOT_ACTIVE_SPACE_ID).id, false)
+  const off = useSpaceStore.subscribe((s, p) => {
+    if (s.activeSpaceId !== p.activeSpaceId) return endStartupHold?.(s.activeSpaceId)
+    // 归属表和图标在 registerSpace 之后才写,这一轮装载走完再看
+    if (s.spaces !== p.spaces) queueMicrotask(() => { if (businessSpace()) endStartupHold?.() })
+  })
+  const timer = setTimeout(() => endStartupHold?.(), STARTUP_HOLD_MS)
+  endStartupHold = (chosen) => {
+    endStartupHold = null
+    off()
+    clearTimeout(timer)
+    asyncStartupSpaceResolved = true
+    if (chosen) adoptSpaceLayoutCold(BOOT_ACTIVE_SPACE_ID, chosen)
+    else applyStartupLanding(BOOT_ACTIVE_SPACE_ID)
+    const id = useSpaceStore.getState().activeSpaceId
+    if (pendingRecipeLayouts.delete(id)) { deleteNamedLayout(spaceLayoutName(id)); clearLayout() } // 存档是旧配方的,照新配方摆
+    applySpaceProfile()
+    useStartupHold.setState({ held: false })
+  }
+  useStartupHold.setState({ held: true })
+}
+
+/** 当前 Space 的侧栏默认、可拖宽画像和固定 View(不经 setActiveSpace 换 Space 时要自己设)。 */
+function applySpaceProfile(): void {
+  const space = getActiveSpace()
+  if (!space) return
+  ws().setSidebarDefaults(space.sidebarDefaults)
+  ws().setSideProfile(space.id, space.resizableSides ?? {}, space.sideDefaultScale, space.bottomSpan)
+  ws().setPinned(space.pinned)
+}
 
 function specName(spec: SpaceSpec): () => string {
   return () => {
@@ -276,8 +324,17 @@ export function loadUserSpaces(): Promise<void> {
  * Dockview kept the already-restored legacy layout. Recipe version had nevertheless been stamped, so the
  * stale UI survived every restart. Both bootstrap and the external-plugin completion path call this helper;
  * it resolves exactly once, and a pending recipe migration clears persistence before rebuilding.
- * A pass that only finds the fallback of a named-but-unregistered startup Space does not count as that once. */
-export function settleAsyncStartupSpace(): void {
+ * A pass that only finds the fallback of a named-but-unregistered startup Space does not count as that once.
+ *
+ * `pluginsLoaded`: the first external-plugin pass has finished. An organization Unit then stops waiting for
+ * Business unless the plugin is installed, enabled and set up without error, in which case its Space can still arrive. */
+export function settleAsyncStartupSpace(pluginsLoaded = false): void {
+  if (endStartupHold) {
+    const plugin = businessPlugin()?.id
+    const coming = !!plugin && !readDisabledPluginIds().includes(plugin) && !usePluginStore.getState().lastSetupError[plugin]
+    if (businessSpace() || (pluginsLoaded && !coming)) endStartupHold()
+    return
+  }
   if (asyncStartupSpaceResolved || windowKind() !== 'main' || UI_MODE === 'mobile') return
   const { id: want, page, waitingFor } = resolveStartupLanding(BOOT_ACTIVE_SPACE_ID)
   // 内置 Tangu 冷启动时已经就位。旧 Agents / 自动化 / 造物落点无需补定位,尤其不能在用户切走后把活动键写回 Tangu。
@@ -307,13 +364,6 @@ export function settleAsyncStartupSpace(): void {
   // **回落 Space** 的默认布局,不是本 Space 的现场 —— 只换活动 id 的话界面标着本 Space、内容却是回落 Space 的,
   // 切走时还会把它存进 space:<本 Space>(Codex 评审)。
   const migrated = pendingRecipeLayouts.delete(want) || (spaceLayoutsWereReset() && state.activeSpaceId !== want)
-  const configure = (): void => {
-    const space = getActiveSpace()
-    if (!space) return
-    ws().setSidebarDefaults(space.sidebarDefaults)
-    ws().setSideProfile(space.id, space.resizableSides ?? {}, space.sideDefaultScale, space.bottomSpan)
-    ws().setPinned(space.pinned)
-  }
 
   // late 不走这条:「清布局键 + 重建」是给「屏上是本 Space 的旧布局」准备的,屏上是回落 Space 的现场时会把用户在回落期间的
   // 改动一起丢掉(Codex 评审;check:spacefallback 的 R)。走下面的正常切换 —— setActiveSpace 先把它存进它自己的槽,
@@ -323,7 +373,7 @@ export function settleAsyncStartupSpace(): void {
     // replaces the live legacy tree; if it is not, onReady sees the cleared blob and builds the new recipe.
     clearLayout()
     if (state.activeSpaceId !== want) setActiveSpaceCold(want)
-    configure()
+    applySpaceProfile()
     ws().resetLayout()
     landOnMainPage() // onReady 那次落点时它还没注册,在这儿补(setActiveSpace 那条路自己会落)
     if (final) asyncStartupSpaceResolved = true
@@ -332,9 +382,9 @@ export function settleAsyncStartupSpace(): void {
 
   if (state.activeSpaceId !== want) {
     if (startupSpacePref() === LAST_EXIT_SPACE && !late) {
-      const liveOwner = liveLayoutOwner() // 屏上这份布局是给谁摆的。取在 configure() 之前:它一重设画像,归属就成了 want
+      const liveOwner = liveLayoutOwner() // 屏上这份布局是给谁摆的。取在 applySpaceProfile() 之前:它一重设画像,归属就成了 want
       setActiveSpaceCold(want)
-      configure()
+      applySpaceProfile()
       // 「布局键里本来就是它的现场」只在屏上那份布局确实归它时才成立(纯内置视图的用户 Space:onReady 原样还原出来)。另两种不是:
       //  · 现场里有插件视图、而插件比 Dockview 就绪得晚(实测就是这个顺序)→ 那次还原落空,屏上是回落 Space 的默认布局;
       //  · 上一程本 Space 始终没就位(插件没装上 / 没等到它就退出了)→ 布局键里是回落 Space 的,onReady 原样还原了**它**。
@@ -355,7 +405,7 @@ export function settleAsyncStartupSpace(): void {
     } else setActiveSpace(want)
   } else if (ws().sideProfileKey !== want) {
     // 纯插件产品(PRODUCT.spaces 为空):bootstrap 时一个 Space 都没有,画像(含 bottomSpan)从没按它设过(Codex 评审)
-    configure()
+    applySpaceProfile()
     ws().realignRegions?.()
   }
   if (final) asyncStartupSpaceResolved = true
