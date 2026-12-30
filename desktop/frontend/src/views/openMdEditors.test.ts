@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Bridge = {
   reportOpenEditors: ReturnType<typeof vi.fn>
-  onQuitSave: (cb: () => Promise<void>) => () => void
+  onQuitSave: (cb: () => Promise<boolean | void>) => () => void
   reloadWindow: ReturnType<typeof vi.fn>
-  quitSave?: () => Promise<void>
+  quitSave?: () => Promise<boolean | void>
 }
 
 let bridge: Bridge
@@ -148,6 +148,21 @@ describe('quit-save participants', () => {
 })
 
 describe('open workspace .md editors', () => {
+  it('defers installation until the last text is saved to the file or a sidecar, even if the tab closes', async () => {
+    const m = await load()
+    let pending = true
+    const tab = { ...editor([], 'file'), unsaved: () => pending }
+    const close = m.registerOpenMdEditor(tab)
+    expect(await bridge.quitSave!()).toBe(false)
+    pending = false
+    expect(await bridge.quitSave!()).toBe(true)
+    const next = bridge.quitSave!()
+    pending = true
+    close()
+    expect(await next).toBe(false)
+    expect(m.saveOpenMdEditors()).toBeNull()
+  })
+
   it('reports the open count to the host as editors come and go', async () => {
     const m = await load()
     const order: string[] = []

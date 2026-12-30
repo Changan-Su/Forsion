@@ -1,6 +1,9 @@
 import type { AmadeusApi } from '@amadeus-shared/ipc'
+import { isHostPath } from '@amadeus-shared/pdfLink'
 
 type SystemOpenBridge = Partial<Pick<AmadeusApi, 'openVaultFileWithSystem' | 'openExternalWithSystem'>>
+
+export const isExternalPluginPath = (path: string): boolean => isHostPath(path) || path.startsWith('\\\\')
 
 /** The host's "hand this file to the system app" for one file, or undefined when the host cannot do it natively.
  * Only a desktop **local** vault offers it (web, mobile and a desktop online vault get undefined, so plugins hide

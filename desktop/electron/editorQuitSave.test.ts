@@ -24,6 +24,24 @@ const setup = (timeoutMs = 1000) => {
 afterEach(() => { vi.useRealTimers() })
 
 describe('unattended install', () => {
+  it('defers installation for a window with pending writes, allows a retry and still answers ordinary quit', async () => {
+    const { events, saver } = setup()
+    const r = new FakeRenderer(1, events, 'no')
+    saver.report(r, 1)
+    const first = saver.beforeInstall()
+    events.emit(QUIT_SAVE_DONE, { sender: r }, 'req-1', false)
+    expect(await first).toBeNull()
+    expect(events.listenerCount(QUIT_SAVE_DONE)).toBe(0)
+    const retry = saver.beforeInstall()
+    events.emit(QUIT_SAVE_DONE, { sender: { id: 2 } }, 'req-1', false)
+    events.emit(QUIT_SAVE_DONE, { sender: r }, 'req-1', true)
+    expect((await retry)?.()).toBe(true)
+    const quit = saver.quit()
+    events.emit(QUIT_SAVE_DONE, { sender: r }, 'req-1', false)
+    expect(events.listenerCount(QUIT_SAVE_DONE)).toBe(0)
+    await quit
+  })
+
   it('accepts a quiet session and asks an open notebook again on the actual quit', async () => {
     const { events, saver } = setup()
     expect((await saver.beforeInstall())?.()).toBe(true)

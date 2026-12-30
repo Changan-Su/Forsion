@@ -39,7 +39,7 @@ async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?
   cleanup.push(() => owner.quitting())
   const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn>; applyLook: ReturnType<typeof vi.fn>; recheckOrg: ReturnType<typeof vi.fn> }> = {}
   await new Promise((r) => setTimeout(r, 30))
-  for (const [id, visible] of Object.entries(o.units)) {
+  const attach = (id: string, visible: boolean) => {
     const f = face(visible)
     const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn(), applyLook = vi.fn(), recheckOrg = vi.fn()
     const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit, applyLook, recheckOrg, idle: async () => id === A })
@@ -48,8 +48,9 @@ async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?
     cleanup.push(() => c.quitting())
     units[id] = { ...f, c, quit, hideMain, dock, applyLook, recheckOrg }
   }
+  for (const [id, visible] of Object.entries(o.units)) attach(id, visible)
   await vi.waitFor(() => expect(owner.businessReady().size).toBe(Object.keys(units).length))
-  return { me, owner, units }
+  return { me, owner, units, attach }
 }
 
 it('a locked organization is told to lock itself, in front or hidden; the others keep running', async () => {
@@ -85,6 +86,28 @@ describe('notifications', () => {
     me.posted[0].onClick!()
     await vi.waitFor(() => expect(units[A].d.showMain).toHaveBeenCalled())
     expect(me.d.handOver).not.toHaveBeenCalled()
+  })
+  it('a notification left in the action center cannot open a different message after the Unit restarts', async () => {
+    const { me, owner, units, attach } = await pair({ owner: true, units: { [A]: false } })
+    units[A].c.notify({ title: 'first', body: '' })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    units[A].c.quitting()
+    await vi.waitFor(() => expect(owner.businessReady().has(A)).toBe(false))
+    attach(A, false)
+    await vi.waitFor(() => expect(owner.businessReady().has(A)).toBe(true))
+    const onClick = vi.fn()
+    units[A].c.notify({ title: 'second', body: '', onClick })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(2))
+    me.posted[0].onClick!()
+    owner.setLook({ tangu_locale: 'zh' })
+    await vi.waitFor(() => expect(units[A].applyLook).toHaveBeenCalled())
+    expect(onClick).not.toHaveBeenCalled()
+    expect(me.d.handOver).not.toHaveBeenCalled()
+    units[A].c.setUnread(1)
+    await vi.waitFor(() => expect(owner.unread(A)).toBe(1))
+    me.posted[1].onClick!()
+    expect(me.d.handOver).toHaveBeenCalledExactlyOnceWith(A)
+    await vi.waitFor(() => expect(onClick).toHaveBeenCalledTimes(1))
   })
   it('another organization is in front: that one hands over', async () => {
     const { me, units } = await pair({ owner: false, units: { [A]: false, [B]: true } })

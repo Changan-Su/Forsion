@@ -87,7 +87,7 @@ import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
-import { isHostPath } from '@amadeus-shared/pdfLink'
+import { isExternalPluginPath } from './fileOpenWithSystem'
 import { claimHostMount, createBlockSurface, mountHostReact } from './blockSurface'
 import { addEditorExtension, clearEditorExtensions } from './editorExtensions'
 import { registerNoteRenderer, beginNoteRendererReload, settleNoteRendererReload, clearNoteRendererReload } from './noteRenderers'
@@ -5064,7 +5064,7 @@ export function findFileType(
   path: string,
 ): FileTypeContribution | undefined {
   const n = path.toLowerCase()
-  const external = isHostPath(path)
+  const external = isExternalPluginPath(path)
   const reachable = (o: OwnedFileType): boolean => !external || o.item.external === true
   if (isBuiltinFileType(path)) {
     if (!isOverridableBuiltinType(path)) return undefined

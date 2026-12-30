@@ -90,11 +90,10 @@ const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
 
 // Quit asks windows with workspace .md tabs or pending store changes to save. Always answer, even
 // after a reload with no handlers registered, or the host waits until the timeout.
-// The reply means all save attempts finished. Some writes may have failed.
-const quitSaves = new Set<() => Promise<void>>()
+const quitSaves = new Set<() => Promise<boolean | void>>()
 ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
-  void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
-    .finally(() => ipcRenderer.send('wsfile:quit-saved', info?.requestId))
+  void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => false)))
+    .then(results => ipcRenderer.send('wsfile:quit-saved', info?.requestId, !results.includes(false)))
 })
 
 const dragOut = createDragOut({
@@ -646,9 +645,8 @@ const api = {
     ipcRenderer.on('window:noteDraftMoved', moved)
     return () => { ipcRenderer.removeListener('window:noteDraftMoved', moved) }
   },
-  /** Save workspace tabs and pending store changes on quit. The host waits up to a timeout for
-   *  attempts to finish, including failed writes. */
-  onQuitSave: (cb: () => Promise<void>): (() => void) => {
+  /** Return false for outstanding writes to defer unattended installation. Ordinary quit still proceeds. */
+  onQuitSave: (cb: () => Promise<boolean | void>): (() => void) => {
     quitSaves.add(cb)
     return () => { quitSaves.delete(cb) }
   },

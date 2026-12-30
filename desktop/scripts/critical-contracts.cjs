@@ -93,12 +93,14 @@ const suites = {
     'frontend/src/stores/appStore.boot.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
     'electron/clipboard/service.test.ts', 'electron/clipboard/watcher.test.ts',
+    'electron/dictation/winDriver.test.ts', 'electron/pluginDesktopWindows.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',
     'frontend/src/amadeus/plugins/contextMenuSurface.test.ts', 'frontend/src/amadeus/plugins/addons/menu.test.ts',
     // 插件的聊天零件:更新不丢、随视图收干净、头像地址名单
     'frontend/src/views/chat2/parts/pluginChatParts.test.ts',
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
     'electron/amadeus/pluginStorage.test.ts', 'electron/amadeus/fs/docCommit.test.ts', 'electron/pluginNetDownload.test.ts', 'electron/amadeus/ipc.pluginDownload.test.ts', 'electron/amadeus/fs/watcher.office.test.ts', 'frontend/src/amadeus/plugins/docCommitCtx.test.ts',
+    'frontend/src/amadeus/plugins/fileTypeOverride.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',
     // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
     'frontend/src/views/chat2/DmTimeRow.native.test.ts',
@@ -217,7 +219,9 @@ const suites = {
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'electron/marketInstall.test.ts', 'electron/modeDisclosure.test.ts', 'electron/modeReview.test.ts', 'frontend/src/components/modeProse.test.tsx',
     'frontend/src/components/OnboardingWizard.test.ts',
-    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts', 'electron/unitSwitch.test.ts',
+    'electron/idleInstall.test.ts', 'electron/editorQuitSave.test.ts', 'frontend/src/views/openMdEditors.test.ts',
+    'electron/unitSwitch.test.ts',
+    'electron/unitSwitchWindows.test.ts', 'electron/unitCompanion.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
     'frontend/src/views/chat2/insertToNote.test.ts',
     'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',
