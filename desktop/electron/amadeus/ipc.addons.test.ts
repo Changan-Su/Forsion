@@ -542,3 +542,65 @@ it('refuses installed and development add-ons missing a required minAppVersion b
     expect(sources[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('minAppVersion') })
   }
 })
+
+describe('Forsion UI add-on source selection', () => {
+  const addon = (id: string) => ({ ...ADDON, id, minAppVersion: '2.15.19', extends: { id: 'forsion' } })
+  beforeEach(() => { env.addons = true; vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', undefined) })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('reads only local, compatible UI add-ons and skips conflicting app identities before registration', async () => {
+    const { writePluginInstallRecord } = await import('../pluginInstallRecord')
+    const home = path.join(env.root, 'app-data')
+    const store = 'market-aaaaaaaa-1111-2222-3333-444444444444'
+    const alias = 'market-bbbbbbbb-1111-2222-3333-444444444444'
+    env.engine = true
+    await project('preview', addon('preview'), { 'main.js': 'preview()' })
+    await project('bad-dev', { ...addon('bad-dev'), deep: {} }, { 'main.js': 'bad()' })
+    await project('reserved-dev', { ...BASE, id: 'forsion' }, { 'main.js': 'bad()' })
+    await installed('reserved', { ...BASE, id: 'forsion' })
+    await installed(alias, { ...BASE, id: 'forsion' })
+    await installed('badge', addon('badge'))
+    await installed('extra', addon('extra'), { 'main.js': 'bad()', 'skills/tip/SKILL.md': 'tip' })
+    await installed('outdated', { ...addon('outdated'), maxAppVersion: '9.9.9' })
+    await installed('corrupt', addon('corrupt'))
+    await write(path.join(home, '.plugin-installs'), { 'corrupt.json': '{' })
+    for (const [dir, source] of [[store, 'store'], ['legacy', 'store'], ['core', 'builtin'], ['local', 'manual']] as const) {
+      await installed(dir, addon(dir))
+      await writePluginInstallRecord(home, { dir, id: dir, source })
+    }
+
+    const spy = vi.spyOn(fs, 'readFile')
+    try {
+      const plugins = await list()
+      expect(plugins.forsion).toBeUndefined()
+      expect(plugins[alias]).toBeUndefined()
+      expect(plugins.badge).toMatchObject({ code: 'ctx.badge = 1', extends: [{ id: 'forsion' }] })
+      expect(plugins.local.code).toBe('ctx.local = 1')
+      expect(plugins.preview).toMatchObject({ dev: true, code: 'preview()' })
+      for (const id of [store, 'bad-dev', 'extra', 'outdated', 'corrupt', 'legacy', 'core']) {
+        expect(plugins[id]).toMatchObject({ blocked: 'invalid', code: '' })
+      }
+      const read = spy.mock.calls.map(([p]) => String(p)).filter(p => path.basename(p) === 'main.js').map(p => path.basename(path.dirname(p)))
+      expect(new Set(read)).toEqual(new Set(['badge', 'local', 'preview']))
+    } finally { spy.mockRestore() }
+  })
+
+  it('pauses only host add-ons for one launch and keeps both local copies enabled for the next one', async () => {
+    await installed('badge', addon('badge'))
+    await project('preview', addon('preview'), { 'main.js': 'preview()' })
+    await installed('flashcards', BASE)
+    await installed('anki', { ...ADDON, id: 'anki' })
+    vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', '1')
+    const paused = await list()
+    for (const id of ['badge', 'preview']) {
+      expect(paused[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('FORSION_DISABLE_BUILTIN_ADDONS') })
+    }
+    expect(paused.flashcards.code).toBe('ctx.flashcards = 1')
+    expect(paused.anki.code).toBe('ctx.anki = 1')
+    await stop?.()
+    vi.stubEnv('FORSION_DISABLE_BUILTIN_ADDONS', undefined)
+    const resumed = await list()
+    expect(resumed.badge.code).toBe('ctx.badge = 1')
+    expect(resumed.preview.code).toBe('preview()')
+  })
+})

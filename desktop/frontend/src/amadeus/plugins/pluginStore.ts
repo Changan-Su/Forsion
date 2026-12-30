@@ -203,6 +203,8 @@ import { addonDeepEnabled, addonEngineEnabled, addonPointsEnabled, addonReplaceE
 import { capturePointMenu } from './addons/points'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { pluginDependencyIndex } from '../../../../shared/pluginAliases'
+import { FORSION_BASE_ID, isForsionAddon } from '../../../../shared/builtinAddon'
+import { guardBuiltinAddons, hasReservedIdentity } from './addons/builtinBase'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
 import { CHAT_BOX_CAPABILITIES } from '../../../../shared/chatBox'
@@ -313,10 +315,13 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
   return amadeus.listPlugins()
 }
 
-async function readExternalInventory(): Promise<{ sources: ExternalPluginSource[]; complete: boolean }> {
+interface ExternalInventory { sources: ExternalPluginSource[]; complete: boolean; base?: AmadeusPlugin }
+
+async function readExternalInventory(): Promise<ExternalInventory> {
   try {
     const sources = await resolveExternalSources()
-    return { sources, complete: !sources.some((src) => src.inventoryIncomplete) }
+    const inventory = await guardBuiltinAddons(sources, usePluginStore.getState().plugins)
+    return { ...inventory, complete: !sources.some((src) => src.inventoryIncomplete) }
   } catch (e) {
     // A completed scan with no usable rows still needs to unload removed plugins. Other IPC errors keep the old list.
     if (e instanceof Error && e.message.endsWith(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)) return { sources: [], complete: false }
@@ -1292,6 +1297,7 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
   const caps = (x?: readonly string[]): string => [...(x ?? [])].sort().join(',')
   return loadedCode.get(src.id) === src.code
     && p.dir === src.dir && p.packageId === src.packageId
+    && (!isForsionAddon(p) || p.version === src.version)
     && (p.blocked ?? null) === (src.blocked ?? null)
     && !!p.dev === !!src.dev
     && (p.devRoot ?? null) === (src.devRoot ?? null)
@@ -1454,6 +1460,10 @@ export function onPluginSetupSettled(fn: (id: string) => void): () => void {
 function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
   const { id } = plugin
   if (!scope.alive() || liveScopes.get(id) !== scope) return
+  publishSettled(plugin)
+}
+function publishSettled(plugin: AmadeusPlugin): void {
+  const { id } = plugin
   settledSetups.set(id, plugin)
   for (const fn of [...settleListeners]) {
     try { fn(id) } catch (e) { console.error(`[amadeus] setup-settled listener failed`, e) }
@@ -1666,6 +1676,7 @@ function onBackendReadyEdge(): void {
 /** 用户想不想让它跑(偏好)。locked 包(Forsion Extend)看主进程那一半的开关(bundleOff),不看 localStorage ——
  *  旧开关拨下的「关」会一直留在那儿,而主进程半身其实在跑,按 localStorage 判它挂进「Forsion 云端」的设置页就永远出不来。 */
 export function pluginWanted(p: AmadeusPlugin, disabledIds: readonly string[] = usePluginStore.getState().disabledIds): boolean {
+  if (p.id === FORSION_BASE_ID && p.builtin) return true
   return p.locked ? !p.bundleOff : !disabledIds.includes(p.id)
 }
 
@@ -4366,6 +4377,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
    *  reject 且这一代还活着 → 与同步抛错同一条回滚,再对齐一轮(依赖它的跟着停)。过期那一代的结果一律不认。 */
   const start = (plugin: AmadeusPlugin): boolean => {
     const id = plugin.id
+    // The host has no plugin entry point, work folder or load telemetry.
+    if (id === FORSION_BASE_ID && plugin.builtin) {
+      set(s => ({ activeIds: [...s.activeIds, id] }))
+      publishSettled(plugin)
+      return true
+    }
     settledSetups.delete(id)
     // 匿名遥测 plugin_load(契约 §9):给 setup 计时(async setup 到落定),同步 / 异步失败都算 error;只在主窗报,同一插件这个窗口只报一次。
     const t0 = performance.now()
@@ -4468,12 +4485,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
     return true
   }
 
+  const canRun = (p: AmadeusPlugin, s: PluginState): boolean =>
+    !p.blocked && pluginWanted(p, s.disabledIds) && !s.lastSetupError[p.id] && !addonHeld(p, s.plugins)
+      && (!isForsionAddon(p) || readDisabledPreference()?.includes(p.id) === false)
+
   /** 这一刻该跑的集合:按依赖顺序走一遍,前置也在集合里才算齐。 */
   const desiredIds = (order: AmadeusPlugin[]): Set<string> => {
     const s = get()
     const want = new Set<string>()
     for (const p of order) {
-      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id] || addonHeld(p, s.plugins)) continue // 拓展被宿主停住(熔断 / 只跑原版;开关关着恒 false)
+      if (!canRun(p, s)) continue
       if (!unmetDependencies(p, s.plugins, (x) => want.has(x), () => true).length) want.add(p.id)
     }
     return want
@@ -4502,6 +4523,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (!want.has(p.id) || get().activeIds.includes(p.id)) continue
         if (runningDeep.size && unmetDependencies(p, order, id =>
           get().activeIds.includes(id) && (!runningDeep.has(id) || settledSetups.has(id)), () => true).length) continue
+        // A previous setup or disposer may have restored the original UI during this pass.
+        if (isForsionAddon(p) && !canRun(p, get())) continue
         const entry = planned.get(p.id)
         if (entry) {
           // A disposer or an earlier setup may have revoked consent since the initial plan.
@@ -4532,6 +4555,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
   }
 
   function disablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
+    if (id === FORSION_BASE_ID) return false
     const saved = saveSwitch(id, true, saveDecision)
     if (!saved) localStops.add(id)
     const disabledIds = saved ?? withLocalStops(get().disabledIds)
@@ -4558,7 +4582,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
   function enablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: () => boolean): boolean {
     const plugin = get().plugins.find((p) => p.id === id)
-    if (!plugin || plugin.blocked) return false // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
+    if (!plugin || plugin.blocked || id === FORSION_BASE_ID) return false // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
     if (plugin.deep && addonDeepEnabled() && !saveDecision) return false
     if (unmetPluginDeps(plugin).length) return false // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
     // 注:禁用偏好是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
@@ -4651,7 +4675,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }, { once: true })
   })
 
-  const applySources = (sources: ExternalPluginSource[], bind: Awaited<ReturnType<typeof prepareDeepLoads>>, only?: string, force = false): void => {
+  const applySources = ({ sources, base }: ExternalInventory, bind: Awaited<ReturnType<typeof prepareDeepLoads>>, only?: string, force = false): void => {
     // An inventory read can finish after revocation.
     if (contributions) sources = sources.filter(src => !contributions.get(src.id)?.aborted)
     if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
@@ -4700,6 +4724,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       reset.push(src.id)
       next.push(toPlugin(src))
     }
+    if (base && !seen.has(base.id)) next.unshift(base)
     bind?.(next)
     set((s) => {
       const lastSetupError = { ...s.lastSetupError }
@@ -4824,6 +4849,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
           return changeDeep(request)
         })
       }
+      // Only a verified desktop inventory may supply a UI add-on.
+      plugins = plugins.filter(p => !hasReservedIdentity(p) && !isForsionAddon(p))
       const saved = readDisabledPreference()
       const disabledIds = saved ? seedDefaultOff(plugins, saved) : plugins.filter(p => p.builtin && p.defaultOff).map(p => p.id)
       set({ plugins: [...plugins], disabledIds, initialized: true })
@@ -4854,18 +4881,17 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // ponytail: 与 reloadOne 不串行。窗口启动这一拍恰逢别的窗口撤掉开发态授权时,这里晚到的旧名单会把刚撤的开发副本
     //   再装回本窗口(到它下一次重载为止;主进程那边授权已撤,重启 / 重载后不会再回来)。要治就给来源变更加 epoch、过期名单重读。
     async loadExternal() {
-      let sources: ExternalPluginSource[] = []
+      let inventory: ExternalInventory
       try {
-        const inventory = await readExternalInventory()
-        sources = inventory.sources
+        inventory = await readExternalInventory()
         inventoryComplete = inventory.complete
       } catch {
         inventoryComplete = false
         if (addonDeepEnabled() && dropDeepEvidence(get().plugins)) reconcile()
         return // 读不到来源 ≠ 来源都没了:保持现状
       }
-      const bind = await prepareDeepLoads(sources)
-      applySources(sources, bind)
+      const bind = await prepareDeepLoads(inventory.sources)
+      applySources(inventory, bind)
       externalInventoryLoaded = true
       if (windowKind() === 'main') reportBlocked(get())
       // 上次运行没关成的规则(走到这里在跑的都已被 start 销账)
@@ -4892,10 +4918,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
         // already replaced it and started the restored add-on.
         const superseded = () => opts?.ifSetup && get().plugins.find((p) => p.id === id)?.setup !== opts.ifSetup
         if (superseded()) return
-        let sources: ExternalPluginSource[] = []
+        let inventory: ExternalInventory
         try {
-          const inventory = await readExternalInventory()
-          sources = inventory.sources
+          inventory = await readExternalInventory()
           if (!inventory.complete) inventoryComplete = false
         } catch (e) {
           if (addonDeepEnabled() && dropDeepEvidence(get().plugins.filter(p => p.id === id || p.deep?.target.id === id))) reconcile()
@@ -4914,8 +4939,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (get().plugins.find((p) => p.id === id)?.builtin) return // 内置插件不是磁盘来源,没有「重读」可言
         // 来源身份也算运行身份(sameRuntime):刚从安装版复制出来的开发副本,代码可以与安装版一字不差 ——
         // 只比代码的话「在 Forsion 中加载」开了等于没开,撤下开发副本后它也永远拆不掉。
-        const bind = await prepareDeepLoads(sources, id)
-        if (!superseded()) applySources(sources, bind, id, !!opts?.force)
+        const bind = await prepareDeepLoads(inventory.sources, id)
+        if (!superseded()) applySources(inventory, bind, id, !!opts?.force)
         clearInactiveAppearance(id)
       }
       const next = (reloadChains.get(id) ?? Promise.resolve()).then(run, run)

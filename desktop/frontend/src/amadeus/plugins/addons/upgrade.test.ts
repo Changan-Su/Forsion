@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import type { PluginContext } from '../types'
+import type { PluginAddonBase } from './types'
 
 const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
@@ -76,7 +77,7 @@ const { addonLastCheckup } = await import('./surface')
 const control = await import('./control')
 const { setTanguProbe } = await import('../tanguSeam')
 
-type G = { __ctx: Record<string, PluginContext>; __after: string[]; __gate: Promise<void> | null }
+type G = { __ctx: Record<string, PluginContext & { base: PluginAddonBase }>; __after: string[]; __gate: Promise<void> | null }
 const g = globalThis as unknown as G
 const st = () => usePluginStore.getState()
 const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })

@@ -1,0 +1,12 @@
+{
+  "id": "session-clock",
+  "name": "本地时钟",
+  "nameEn": "Local clock",
+  "description": "在对话输入框下方和状态栏中显示当前时间。",
+  "descriptionEn": "Show the local time below the chat composer and in the status bar.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "minAppVersion": "2.15.19",
+  "main": "main.js",
+  "extends": { "id": "forsion" }
+}

@@ -1062,6 +1062,40 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 **从源码起步**　[两个可以直接运行的桌面项目](../../examples/addons/README.md#中文)附测试卡组、本地加载步骤、打包脚本和投稿检查。商店没有开放投稿时也可以做本地验证。
 
+### 修改 Forsion 本体界面
+
+桌面版把本体作为一个始终运行的原插件，保留标识 `forsion`。本机拓展可以在已有或新增的普通页面上选取元素。页面无需登记拓展位置。主窗口、侧栏、设置、浮窗和通过 Portal 显示的界面各自在所属窗口应用规则。
+
+1. 将[本地时钟示例](../../examples/builtin-addons/session-clock)整个目录复制到本机插件目录，或加载已授权的本地开发项目。普通安装的默认路径为 `~/.forsion/plugins/session-clock/`。不要将未审阅的代码放入此目录。本体拓展与宿主共享脚本环境。
+2. 重启桌面版，确认「设置 › 插件 › 已安装插件」中的「插件拓展」已开启。进入「Forsion 本体拓展」，确认列表里打开的拓展都可信，再关闭「只跑原版」。这台电脑默认只跑原版。允许后，后续放入本机目录且处于开启状态的本体拓展也会运行。
+3. 打开对话，或在状态栏显示当前空间。示例在对应位置添加本地时间。打开「只跑原版」可撤下全部本体拓展并保留各自的开关选择。若窗口无法操作，完全退出后以环境变量 `FORSION_DISABLE_BUILTIN_ADDONS=1` 启动一次，在设置里开启「只跑原版」后正常重启。
+
+本体拓展清单使用 `"apiVersion": 2`、`"minAppVersion": "2.15.19"` 或更高版本，以及 `"extends": { "id": "forsion" }`。可用 `maxAppVersion` 指定不再支持的第一版。超出范围时宿主不加载入口，回到兼容版本后仍按原开关运行。只允许单个原插件，不支持商店安装、拓展包导入、插件沙箱、网页端或手机端。不能声明 `market`、`uses`、`overlay`、`deep`、`samples`，也不能捆绑引擎工具、技能或 Agent。
+
+`ctx.base` 提供本体身份、应用版本和 `ui`。在 `main.js` 里调用 `ctx.base.ui.mount(rule)`，返回值是撤销函数。下面的规则在每个对话输入框下添加一个标签。
+
+```js
+const remove = ctx.base.ui.mount({
+  id: 'composer-label',
+  selector: '[data-guide-anchor="chat-composer"]',
+  guard: 'div[data-ui-component="chat-box"]',
+  position: 'after',
+  each: true,
+  render(target, signal) {
+    const label = document.createElement('span')
+    label.textContent = ctx.getLocale() === 'en' ? 'Draft' : '草稿'
+    return label
+  },
+})
+```
+
+- `id` 在同一拓展内唯一。`selector` 支持标签、类、ID、属性、后代、直接子元素和逗号分组。位置、伪类、伪元素和兄弟选择器会使插入操作改变后续匹配，宿主拒绝这些写法。优先选择语义属性。私有类名可能随版本变化。
+- 没有匹配时等待页面出现。单目标匹配多处时暂停，重新唯一后恢复。`each: true` 为每个符合条件的目标创建独立内容。列表复用同一元素时，用 `keyAttribute` 指定记录标识所在的属性，属性值变化时重建。可用 `guard` 核对目标类型和上下文。条件不符时暂停该规则。
+- `position` 可选 `before`、`after`、`start`、`end` 或 `replace`。同一位置允许多个追加。替换成功后才隐藏原件。替换范围重叠时双方都撤下冲突处的修改，保留当前原件。停用其中一方即可自动重试。其他独立规则仍可运行。
+- `render(target, signal)` 同步返回全新、未挂载的 HTML 元素。请勿自行改写目标或拦截原有事件。目标消失、规则失效、手动撤销和停用都会触发 `signal` 的 `abort` 事件。用它清理计时器和监听器。仅文字发生变化时不会重新执行 `render`。
+- 单条规则可以设置 `minVersion`、`maxVersion` 限制应用版本，或用 `minTanguVersion`、`maxTanguVersion` 限制当前窗口的 Tangu 界面版本。下限包含，上限不包含。独立界面包的版本可从 `ctx.base.ui.tanguVersion` 读取，静态界面使用应用版本。升级或回退后重新核对条件。选择器和条件都相同但功能含义改变时，仍需作者检查。
+- 本体规则只作用于文档中的普通 HTML 元素，排除标记为受保护的区域、插件视图、可编辑正文和已识别的账号、审批及恢复入口。原生窗口控件、嵌套文档、画布内部和未公开的业务逻辑不在此接口的范围内。区域检查用于防止误操作，无法隔离不可信脚本。
+
 ### 原插件的拓展声明
 
 原插件可以省略这些字段。清单写 `"extensible": false` 会停用挂在它上面的拓展，用户的开关保持原值。写 `"extensible": { "data": false }` 会让 `ctx.base.data.read()` 和 `ctx.base.storage` 的读取报错，即使用户已授权也一样。库里的文件仍照常读取。`{ "deep": false }` 只声明禁止深改。开关和作者声明属于宿主策略，和安装、启停插件的接口同级，不构成安全边界。

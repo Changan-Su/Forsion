@@ -26,6 +26,7 @@
  *   对齐之后 / 引擎就绪边沿                        addonEngineSync(开关关着:最多发一次空名单清掉上次留下的)
  * 第 6 步(升级体检补上引擎那一半,engineTools.ts)不加入口:attachAddonEngine 顺带交出问原插件工具名的那一面。
  */
+import { isForsionAddon } from '../../../../../shared/builtinAddon'
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
@@ -132,7 +133,7 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
     return addonHoldReason(p, plugins) !== null
   } catch (e) {
     console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
-    return !!p.deep || !!p.deepProblem || addonClosedByAuthor(p, plugins)
+    return isForsionAddon(p) || !!p.deep || !!p.deepProblem || addonClosedByAuthor(p, plugins)
   }
 }
 

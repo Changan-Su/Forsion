@@ -203,6 +203,7 @@ describe('③ 拓展的 ctx', () => {
     env.sources = [src(market, BASE_BODY, { packageId: 'flashcards', version: '1.3.0' }), ADDON()]
     await st().loadExternal()
     const base = g.__ctx['flashcards-anki'].base!
+    if (base.ui) throw new Error('Expected a plugin base')
     expect({ id: base.id, packageId: base.packageId, version: base.version }).toEqual({ id: market, packageId: 'flashcards', version: '1.3.0' })
     expect(typeof base.commands.before('export', () => {})).toBe('function') // 第 2 步起命令那三个是真的(commands.test.ts)
     expect(typeof base.on('activity:review', () => {})).toBe('function') // 第 3 步已实现(signals.test.ts)
@@ -426,6 +427,7 @@ describe('desktop add-on features', () => {
     }
     expect(read).not.toHaveBeenCalled()
     const base = g.__ctx['sample-addon'].base!
+    if (base.ui) throw new Error('Expected a plugin base')
     for (const call of [() => base.point('toolbar'), () => base.commands.replace('export', read)]) {
       expect(call).toThrow(AddonNotImplementedError)
       expect(call).toThrow(expect.objectContaining({ code: 'addon-not-implemented' }))

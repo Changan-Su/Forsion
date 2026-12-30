@@ -196,8 +196,9 @@ it('uses the same activation for JSON and both delegated data paths', async () =
   await ctx.saveData!({ demo: true })
   expect(env.read).toHaveBeenCalledWith('reader')
   expect(env.write).toHaveBeenCalledWith('reader', '{"demo":true}')
-  await ctx.base!.data.read()
-  await ctx.base!.storage.readText('a')
+  if (!ctx.base || ctx.base.ui) throw new Error('Expected a plugin base')
+  await ctx.base.data.read()
+  await ctx.base.storage.readText('a')
   expect(env.peek).toHaveBeenCalledWith('notes', 'reader')
   expect(env.issued).toHaveBeenCalledWith({ addon: 'reader', id: 'notes', op: 'readText', path: 'a' })
 })
@@ -237,6 +238,7 @@ it.each(['data', 'storage'] as const)('preserves disposed for %s while waiting f
   await store().loadExternal()
   const read = () => {
     const base = contexts.get('reader')!.base!
+    if (base.ui) throw new Error('Expected a plugin base')
     return kind === 'data' ? base.data.read() : base.storage.readText('a')
   }
   const disposed = async (pending: Promise<unknown>) => {
