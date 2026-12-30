@@ -22,14 +22,23 @@ export function toolOutputTokenBudget(ctx: Pick<ToolContext, 'contextWindow'>): 
   const window = Number(ctx.contextWindow);
   return Math.max(512, Math.min(8500, Math.floor((Number.isFinite(window) && window > 0 ? window : 200_000) * 0.05)));
 }
+// estimateTokensRough counts UTF-16 code units. Scan until the first over-budget cut instead of re-slicing binary-search candidates.
 function takeTokens(text: string, budget: number, tail = false): string {
-  let lo = 0, hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTokensRough(tail ? text.slice(-mid) : text.slice(0, mid)) <= budget) lo = mid;
-    else hi = mid - 1;
+  let ascii = 0;
+  let length = 0;
+  if (tail) {
+    for (let index = text.length - 1; index >= 0; index--, length++) {
+      if (text.charCodeAt(index) < 128) ascii++;
+      if (Math.ceil(ascii / 4) + (length + 1 - ascii) > budget) break;
+    }
+    const allowed = length < text.length ? length : text.length;
+    return tailChars(text, allowed);
   }
-  return tail ? tailChars(text, lo) : headChars(text, lo);
+  for (; length < text.length; length++) {
+    if (text.charCodeAt(length) < 128) ascii++;
+    if (Math.ceil(ascii / 4) + (length + 1 - ascii) > budget) break;
+  }
+  return headChars(text, length);
 }
 function makePreview(text: string, budget: number): string {
   const available = Math.max(128, Math.floor(budget * 0.65) - 160);
