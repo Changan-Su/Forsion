@@ -34,6 +34,7 @@ import { bindProviderReload, withProviderSnapshot } from '../seams/runtime.js';
 import { migrateLegacyConfig } from '../core/config.js';
 import { activateAllPlugins } from '../plugins/bootstrap.js';
 import { seedExampleCommand } from '../services/customCommands.js';
+import { refreshAuthoringManuals } from '../skills/authoringManuals.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
 import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
@@ -154,6 +155,11 @@ async function main(): Promise<void> {
   // 内置技能首启播种进 ~/.tangu/skills(像 Claude/Codex 落用户家目录,可见可改;已存在跳过,best-effort)。
   enterPhase('seed-skills');
   await seedBuiltinSkills().catch(() => {});
+  // Downloads run independently of conversation tools. Offline starts and restricted sessions never wait for the website.
+  const refreshManuals = () => { void refreshAuthoringManuals().catch(() => {}); };
+  refreshManuals();
+  const manualsTimer = setInterval(refreshManuals, 5 * 60_000);
+  manualsTimer.unref();
   // 同理播种一条示例自定义命令进 ~/.tangu/commands/(目录已存在就跳过,不覆盖用户的)。
   seedExampleCommand();
 
@@ -254,6 +260,7 @@ async function main(): Promise<void> {
   const shutdown = (explicit = false): void => {
     if (stopping) return;
     stopping = true;
+    clearInterval(manualsTimer);
     const intent = shutdownIntentForSelf();
     // Stop accepting new work without closing the active event streams that report the interruption.
     server.close();

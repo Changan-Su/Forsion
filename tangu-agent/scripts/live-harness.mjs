@@ -62,6 +62,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   只带任务书 + requestedSkillIds,模型须先 use_skill 取回 forsion-plugin,落库的用户消息就是原文。--taskskill-neg = 不带 id 的对照
  *   npm run live:harness -- --only pluginlook                # 改 skills/forsion-plugin 的「外观开关:跟着宿主走」一节后跑:须经 use_skill 取回正文并答出那一节的三样
  *   npm run live:harness -- --only builtinui                 # Natural desktop UI requests with automatic skill discovery and a protected control.
+ *   npm run live:harness -- --only manuals                   # 官网手册同步与自动选用。独立引擎只替换手册响应，模型走真实请求。
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
@@ -646,6 +647,7 @@ KEYS.push('pluginmotion'); OPT_IN.add('pluginmotion'); // 一个长 run(写一�
 KEYS.push('taskskill'); OPT_IN.add('taskskill'); // 一个 run;只在动任务卡「在这里做」怎么把 skill: 交给模型(desktop taskLanding / 引擎的 requestedSkillIds 尾部指令)时才有信息量。
 OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「外观开关」一节或 use_skill 时才有信息量。
 KEYS.push('builtinui'); OPT_IN.add('builtinui');
+KEYS.push('manuals'); OPT_IN.add('manuals');
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
 // addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
 //   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
@@ -759,6 +761,10 @@ KEYS.push('focuscost'); OPT_IN.add('focuscost');
 const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
 for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
+if (ONLY.has('manuals') && ONLY.size !== 1) {
+  console.error('Run --only manuals separately. Its engine uses a test response for the website manuals endpoint.');
+  process.exit(2);
+}
 if (ONLY.has('board')) { const why = checkBoardXuanSrc(opt('xuan-src', '')); if (why) { console.error(`board: ${why}`); process.exit(2); } }
 const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
 if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault', 'onlineseal'].includes(key)))) {
@@ -2227,6 +2233,7 @@ if (ONLY.has('mediamode') || ONLY.has('mediabare') || ONLY.has('mediaboard')) tr
 const liveEntry = ONLY.has('composermake') ? installVideoMode({ root, shared, id: 'forsion-maketest', fixture: 'composer-make' }) : ONLY.has('videomode') ? installVideoMode({ root, shared }) : entry;
 const WIRE_FILE = THINKING ? join(OUT, 'llm-wire.log') : null;
 const engineArgs = [
+  ...(ONLY.has('manuals') ? ['--experimental-test-module-mocks', '--import', new URL('./lib/authoring-manuals-preload.mjs', import.meta.url).href] : []),
   ...(WIRE_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-wire-preload.mjs')).href] : []),
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
@@ -2241,6 +2248,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('supernote')||ONLY.has('supersteady')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
   ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
   TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  ...(ONLY.has('manuals') ? { TANGU_HOST_CLIENT: 'desktop/2.15.19', HOME: FAKE_HOME, USERPROFILE: FAKE_HOME } : {}),
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -7383,6 +7391,11 @@ Then reply with only the command output.`,
     return { ok: !ev.error && ev.done && loaded && facts.selected && facts.text && facts.reading,
       detail: ev.error || `use_skill ${loaded ? '取回正文' : '未取回'};选中行标记 ${facts.selected ? '有' : '无'};文字 token ${facts.text ? '有' : '无'};阅读 token ${facts.reading ? '有' : '无'};工具 ${ev.toolCalls.join(',') || '无'}`,
       output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  await scenario('manuals', '定制聊天界面时自动查阅官网手册，按本机缓存回答', async () => {
+    const { authoringManualsLive } = await import('./lib/authoring-manuals-live.mjs');
+    return authoringManualsLive({ run, home, workspace, ttft, tokensOf });
   });
 
   await scenario('builtinui', '用户直接要求定制对话和新页面，保留审批与恢复入口', async () => {

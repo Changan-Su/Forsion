@@ -105,6 +105,16 @@
 - **每-run 花费上限**（`TANGU_MAX_RUN_COST`）：单次运行点数硬顶，挡住工具死循环烧额度。
 - **零安装数据库**：嵌入式 SQLite（WAL），落单文件 `~/.tangu/state.db`，TUI 与桌面**共享会话**。
 
+#### 二次开发手册 · Development manuals
+
+桌面和 Android 的本机引擎启动后，按宿主提供的客户端版本向官网文档中心查询已发布的手册，支持 `+build.N` 构建号。仅本机宿主会话读取同步版，远程会话和云端沙箱继续按原有方式读取技能。范围包含最低版本，不含最高版本。查询只发送版本和已有手册的校验值。引擎约每半小时检查一次，失败后约五分钟重试。官网发布正文后，下一次成功同步即可在后续技能调用中读到，无需重发引擎。
+
+兼容的手册保存在 `TANGU_HOME/authoring-manuals/`。断网仍可读取。首次离线、缓存无法校验或宿主版本未知时，使用随包技能和参考资料。用户自己的技能仍优先。脚本、项目模板和技能权限随本机安装提供，手册同步不会改动它们。
+
+On desktop and Android, the local engine uses the host client version to fetch published documentation at startup and about every 30 minutes. The version may include a `+build.N` revision. Only local host sessions use the synced text. Remote and cloud sandbox sessions retain their usual skill handling. A failed check retries in about five minutes. A matching local copy remains available offline. Bundled skill instructions and references cover the first offline start, missing host version and invalid cache. User skills take precedence. Updating a guide in the website CMS changes subsequent skill reads after sync and does not install tools, replace templates or change permissions.
+
+`use_skill` returns the matching guide for an enabled built-in development skill. Call it again with the same `skill_id` and `manual_path="index"` for the available pages, or use an exact path such as `references/builtin-ui.md` for `local:forsion-plugin`. To test automatic discovery with an isolated website response, run `npm run live:harness -- --only manuals --model codex/gpt-6-luna` in this package with a configured live provider.
+
 ### 🌐 其它
 
 - 中英双语界面，一键切换。

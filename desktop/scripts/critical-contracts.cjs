@@ -64,6 +64,7 @@ const suites = {
     'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
     'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
     'src/contracts/intelligentUiSnapshot.test.ts',
+    'src/skills/authoringManuals.test.ts', 'src/skills/authoringReader.test.ts',
     'src/tools/builtin/pluginSandbox.test.ts', 'src/tools/builtin/skills.test.ts', 'test/forsionPluginCheck.test.ts', 'test/builtinUiLive.test.mjs',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
