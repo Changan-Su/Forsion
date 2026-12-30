@@ -149,6 +149,11 @@ async function main() {
   // rather than only checking the loose packaging output.
   smokeImageWorker(resources)
   fs.writeFileSync(path.join(output, 'installer.json'), JSON.stringify({ ...identity, status: 'contents-verified', installedResources: resources, appAsarSha256: digest(path.join(resources, 'app.asar')), comparedResources: installedFiles.length }, null, 2))
+  if (process.argv.includes('--image-worker-only')) {
+    console.log('Installed Rust image worker smoke finished')
+    fs.rmSync(temp, { recursive: true, force: true })
+    return
+  }
   const extend = path.join(resources, 'bundled-plugins', 'extend')
   if (process.env.FORSION_BUNDLE_EXTEND === '0') {
     assert.ok(!fs.existsSync(extend), 'NoExtend distribution must not include Extend')
