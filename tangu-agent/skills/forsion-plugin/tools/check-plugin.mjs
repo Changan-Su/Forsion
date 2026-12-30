@@ -53,7 +53,32 @@ const BOOT = String.raw`(function () {
   var stringify = JSON.stringify;
   var noop = function () {};
   var text = function (v) { try { return String(v); } catch (e) { return '?'; } };
+  // Only record registrations. The checker has no host page or lifecycle to render into.
+  var mounted = new Set();
+  var nonempty = function (v) { return typeof v === 'string' && v.trim().length > 0; };
+  var mount = function (rule) {
+    var { id, selector, render, position, each, guard, keyAttribute } = rule || {};
+    if (!nonempty(id) || id.length > 128 || mounted.has(id)) throw new TypeError('ctx.base.ui.mount requires a unique rule ID of 1 to 128 characters');
+    if (!nonempty(selector) || typeof render !== 'function' ||
+        !['before', 'after', 'start', 'end', 'replace'].includes(position) ||
+        (each !== undefined && typeof each !== 'boolean') ||
+        (guard !== undefined && !nonempty(guard)) || (keyAttribute !== undefined && !nonempty(keyAttribute))) {
+      throw new TypeError('Invalid ctx.base.ui.mount target, position or render function');
+    }
+    for (var query of [selector, guard]) {
+      if (!query) continue;
+      var syntax = query.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '');
+      if (!syntax.trim() || /[:+\\]|~(?!=)|\/\*/.test(syntax) || /data-forsion-(?:builtin-addon|replaced)/i.test(syntax)) {
+        throw new TypeError('ctx.base.ui.mount needs a static selector or guard');
+      }
+    }
+    mounted.add(id);
+    state.registered.push({ kind: 'ctx.base.ui.mount', id: id });
+    var active = true;
+    return function () { if (active) mounted.delete(id); active = false; };
+  };
   var anything = function (path) {
+    if (path === 'ctx.base.ui.mount') return mount;
     return new Proxy(function () {}, {
       get: function (_, k) { return k === 'then' ? undefined : k === Symbol.toPrimitive ? function () { return ''; } : anything(path + '.' + text(k)); },
       set: function () { return true; },
@@ -243,6 +268,14 @@ try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); 
 catch (e) { problem(`cannot read manifest.json (${e.message}). Without it the host does not treat this folder as a plugin.`); await finish(); }
 if (typeof manifest.id !== 'string' || !SLUG.test(manifest.id)) problem(`"id" must be kebab-case (a-z, 0-9, -): got ${JSON.stringify(manifest.id)}`);
 else ok(`id ${manifest.id}, version ${manifest.version ?? '(none)'}${basename(root) !== manifest.id ? ` (folder is "${basename(root)}"; views and Spaces go by the id, not the folder name)` : ''}`);
+const bases = Array.isArray(manifest.extends) ? manifest.extends : [manifest.extends];
+const builtin = bases.find(b => typeof b?.id === 'string' && b.id.trim() === 'forsion');
+if (manifest.id === 'forsion' || manifest.packageId === 'forsion') problem('The ID "forsion" is reserved for the app. Give your add-on a different ID.');
+if (builtin) {
+  const { builtinManifestProblems } = await import('./builtin-ui.mjs');
+  for (const issue of builtinManifestProblems(manifest, readdirSync(root))) problem(issue);
+  say('  · Local desktop only. Setup check only. The checker does not render UI, verify a target or check the installed app version.');
+}
 const mainName = typeof manifest.main === 'string' && manifest.main ? manifest.main : 'main.js';
 const mainFile = join(root, mainName);
 // The host lets a bundle (engine plugins / agents / skills / Spaces only) omit main.js, but only when "main" is not declared.
@@ -369,6 +402,7 @@ if (!bundleOnly) {
 }
 const byKind = {};
 for (const r of run.registered) (byKind[r.kind] ||= []).push(r.id ?? '?');
+if (byKind['ctx.base.ui.mount'] && !builtin) problem('ctx.base.ui.mount requires "extends": {"id":"forsion"}.');
 const kinds = Object.keys(byKind);
 if (kinds.length) for (const k of kinds) ok(`${k} × ${byKind[k].length}: ${byKind[k].join(', ')}`);
 else if (!bundleOnly) say('  · registered nothing while loading (no views, commands, settings, status items …)');

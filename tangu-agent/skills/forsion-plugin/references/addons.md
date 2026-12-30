@@ -1,5 +1,7 @@
 # Plugin add-ons: `extends` and `ctx.base`
 
+If the target is Forsion’s own desktop UI, follow [builtin-ui.md](builtin-ui.md) instead. The built-in base has no installed plugin folder.
+
 ## Choose the host or a base
 
 Use `ctx.host` for your own capabilities. The five groups correspond to commands, signals, data, views and menus

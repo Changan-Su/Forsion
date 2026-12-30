@@ -44,6 +44,53 @@ function run(args: string[], env: NodeJS.ProcessEnv = process.env) {
 
 const VIEW = "ctx.registerView({ id: 'desk', title: 'Desk', mount() {} })";
 
+describe('local Forsion UI add-ons', () => {
+  const manifest = { id: 'demo-ui', name: 'Demo UI', version: '1.0.0', apiVersion: 2, minAppVersion: '2.15.19', main: 'main.js', extends: { id: 'forsion' } };
+  const call = "ctx.base.ui.mount({ id: 'demo', selector: 'article', position: 'end', render() { throw Error('must not render') } })";
+  function probe(main: string, data: object = manifest) {
+    const dir = plugin(main, { space: null });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(data));
+    return check(dir);
+  }
+
+  it('loads the two files printed in the shipped skill', () => {
+    const ref = readFileSync(join(SCRIPT, '../../references/builtin-ui.md'), 'utf8');
+    const json = ref.match(/```json\r?\n([\s\S]*?)\r?\n```/)![1]!;
+    const js = ref.match(/```js\r?\n([\s\S]*?)\r?\n```/)![1]!;
+    const result = probe(js, JSON.parse(json));
+    expect(result.out).toContain('ctx.base.ui.mount × 1: reminder');
+    expect(result.out).toContain('does not render UI');
+    expect(result.code).toBe(0);
+  });
+
+  it('records registration without running render and permits reuse after disposal', () => {
+    const result = probe(`const off = ${call}; off(); ${call}`);
+    expect(result.out).toContain('ctx.base.ui.mount × 2: demo, demo');
+    expect(result.code).toBe(0);
+    expect(probe(`${call}; ${call}`).code).toBe(1);
+    expect(probe(call.replace('article', 'article:first-child')).code).toBe(1);
+    expect(probe(call.replace("'end'", "'append'")).code).toBe(1);
+  });
+
+  it('compares numeric build revisions and rejects bundled engine folders', () => {
+    const dir = plugin(call, { space: null });
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, minAppVersion: '2.15.19+build.2', maxAppVersion: '2.15.19+build.10' }));
+    expect(check(dir).code).toBe(0);
+    mkdirSync(join(dir, 'Skills'));
+    expect(check(dir).code).toBe(1);
+  });
+
+  it.each([
+    { extends: { id: 'other' } }, { extends: [{ id: 'forsion' }, { id: 'other' }] },
+    { apiVersion: 1 }, { minAppVersion: '2.15.18' }, { minAppVersion: '2.15.19-rc.1' },
+    { id: 'forsion' }, { samples: [] }, { maxAppVersion: '2.15.19' },
+    { extends: { id: 'forsion', minVersion: 'unknown' } },
+    { minAppVersion: '2.15.19+build.10', maxAppVersion: '2.15.19+build.2' },
+  ])('rejects an incompatible manifest %j', (patch) => {
+    expect(probe(call, { ...manifest, ...patch }).code).toBe(1);
+  });
+});
+
 describe('forsion-plugin 技能的 check-plugin.mjs', () => {
   it('顶层注册、Space 对得上 → 0', () => {
     const r = check(plugin(`${VIEW}\nctx.registerCommand({ id: 'demo-open', title: 'Open', run() {} })`));

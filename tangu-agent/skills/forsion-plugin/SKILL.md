@@ -1,8 +1,8 @@
 ---
 name: forsion-plugin
-description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
+description: Customize Forsion desktop itself (Chat View, composer, sidebar, status bar, new pages even without a dedicated API). 改聊天界面、输入框周围、侧栏、状态栏、设置或没有接口的新页面，用本体拓展。开发、上架、排查 Forsion / Tangu 插件、主题、Space、Agent、bundle。For changes to an installed plugin, even if only a feature is named (给闪卡加朗读按钮), find its installed base and write an add-on. Never edit installed files or samples. For local plugin ZIP installs skip this skill and use plugin_sandbox install_zip where available.
 metadata:
-  version: 1.205.0
+  version: 1.206.0
   author: Forsion
   category: Forsion
 ---
@@ -10,6 +10,8 @@ metadata:
 # Forsion 扩展开发
 
 For requested local ZIP installs use `plugin_sandbox` with `install_zip`.
+
+**Customizing Forsion itself** (Chat View or any built-in desktop page, including new ones): read [references/builtin-ui.md](references/builtin-ui.md) before planning or replying. Prefer a setting or public API when it fits. For ordinary HTML without a dedicated hook use a local UI add-on extending `forsion`, via `ctx.base.ui.mount`. This is a supported API, not a host gap. The reference replaces the bundle/template, installed-base lookup, sandbox and store steps below. Keep the plan and permission rules. For questions and code-only requests, answer inline without file changes. Never patch the host.
 
 扩展**默认按 bundle 发行**：一个 Forsion 插件目录内嵌 UI / 引擎插件 / Agent / 技能 / Space，后续追加其他层无需迁移。四类单体形态仍支持，纯数据主题或 Space 可单独发行。**先复制 `samples/` 中对应的官方模板再改。** Never edit `samples/` in place. Look a plugin the user names up among the installed ones first (add-on chapter, step 1), even when a sample has that name.
 
@@ -32,13 +34,13 @@ When asked to write a new plugin, theme, Space, agent or bundle, or to change on
 
 1. **Files**: which files you will create or change (`manifest.json`, `main.js`, `tangu-plugins/<pid>/…`, `spaces/<slug>/space.json`, `check.mjs` …).
 2. **Host APIs and data it depends on**: each `ctx.*` call, and for every host surface where its data comes from and what side effects it has. Look these up in [references/host-data-sources.md](references/host-data-sources.md): `ctx.tangu.mountChat` resumes or creates a real session, the personal calendar is the engine's `human/CALENDAR.db`, `ctx.tangu.request` is callable only with the local managed engine, and so on.
-3. **Host gaps found**: what the host the plugin targets does not provide for this plan. A missing API, data source or permission there is a stop: name it in the plan and let the user decide. (What only the plugin sandbox lacks, such as the engine, is not a gap: list it under acceptance.) Do not work around it (reading the host's private DOM or modules, copying host code, faking data the real host would not have).
+3. **Host gaps found**: what the host the plugin targets does not provide for this plan. If no supported interface (including the built-in UI route above), data source or permission fits, stop: name it in the plan and let the user decide. (What only the plugin sandbox lacks, such as the engine, is not a gap: list it under acceptance.) Do not work around it (reading the host's private DOM or modules, copying host code, faking data the real host would not have).
 4. **Acceptance**: how it will be checked: `check.mjs` assertions, `tools/check-plugin.mjs`, the `plugin_sandbox` steps (desktop plugins, when that tool is available), and what the sandbox cannot show (a bundle's engine half, signed-in or cloud features) and how the user will check that instead.
 5. **Decisions for the user**: names and IDs, where data is kept, anything with more than one sensible answer.
 
 Write code only after the user confirms. When the user says to go straight ahead ("直接做", "just do it", "no plan needed"), skip the plan and start writing; also skip it for small fixes, troubleshooting (run the checker first, see "Troubleshooting an installed plugin" below) and questions; if troubleshooting turns up a substantial change, plan that change first. Do this whether or not the session is in plan mode. In plan mode you can only read: diagnose read-only and hand the plan in with `exit_plan_mode`; outside it, hand the plan in as your reply.
 
-**Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and commit each block locally once it works (`git init` a new plugin folder first), so a failed later block never costs the earlier ones. This is about how you develop; a finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
+**Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and save each working block. In Coding Studio or a Creations project, use the built-in History panel. Never run or recommend `git init` or manual commits there, even when asked whether to initialize a repository. A manually created repository makes the History panel read-only. Outside Creations, commit each working block locally and initialize a new plugin folder first with `git init`, subject to project rules and the user's instructions. This is about how you develop; a finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
 
 ## Extending a plugin the user installed: write an add-on (2026-12-05+, experimental, desktop)
 
@@ -117,18 +119,7 @@ Then read [references/troubleshooting.md](references/troubleshooting.md): what e
 
 ## Verify a desktop plugin in the plugin sandbox before installing it (2026-10-23+)
 
-When `plugin_sandbox` is in your tool catalog (the desktop app, a work session on this computer), verify every desktop plugin you write there **before** you tell the user it works, and never install it into their Forsion yourself:
-
-1. `plugin_sandbox` `{"action":"start","path":"<plugin folder with manifest.json>"}` (relative paths resolve against the working folder). You get the load status (registered views, the Space folders it ships and which were shown or hidden and why, setup error, mount errors, the plugin's own console) and a screenshot of the sandbox window, already on the plugin's first Space (or its first view when it ships no Space).
-2. Fix what you see in the files. Saving reloads the sandbox by itself; look again with `plugin_sandbox_inspect` (`status`, `screenshot` with an optional `view` id, `logs`).
-3. Use it like a person would, with `plugin_sandbox_inspect` (2026-11-03+; never computer use on the sandbox window): `read` gives an outline of the screen with `[e12]` references; `click` / `type` / `press` take a `target` (a reference, `css:<selector>`, or a control's visible text); `scroll` (`amount` pixels, negative = up) and `space` (switch to one of the plugin's Spaces). Each returns a screenshot. Before clicking something that opens a file picker (`<input type="file">` included), call `files` with `paths` inside the plugin folder (put test fixtures there); a native picker cannot be seen or clicked. Commands still work too: `{"action":"command","command":"<command id>","args":{...},"screenshot":true}` runs one the plugin registered with `ctx.registerCommand`.
-4. Tell the user it is running in the sandbox. They can open the window from the sandbox card in the chat or the sandbox card in the right-hand summary panel, try it, report a problem back to this chat, and install it with **Install in my Forsion**, which asks them first (add-ons: step 6 above). Since 2026-11-28 the status also says whether their own Forsion already has this exact copy, an older one (then the button reads **Update**), or the same plugin installed separately (usually from the store, to be uninstalled first); when it already has this copy, don't ask them to install it again.
-
-Before acting in the sandbox, read [references/plugin-sandbox.md](references/plugin-sandbox.md). Since 2026-11-15 (desktops declaring `plugin.sandbox-v2`): `read` marks toggles `(pressed)` / `(not pressed)` and fields that won't take typing `(read-only)`, so check a toggle's state before clicking it; a `command` still running after ~1.5 s returns `pending: true` (don't run it again: read the window and continue there); `settings` opens this plugin's settings page in its own window.
-
-What the sandbox is: a separate Forsion with its own empty vault and data, signed out, **without the Tangu engine**, where only this plugin is loaded, plus the built-in plugins it lists in `requiresPlugins` (others, such as Forsion Extend or Calendar, are not there; declare what you depend on). An add-on gets its base too. The Ribbon shows only this plugin's Spaces. So a bundle's engine half (`plugins/`, `agents/`, `skills/`), anything that needs a signed-in account or cloud sync, and plugins that declare `fileExtensions` (blocked for dev copies) cannot be verified there; say so and test those after the user installs. Only one sandbox runs at a time; `reset` wipes its data and starts fresh; `stop` closes it.
-
-No `plugin_sandbox` (mobile, web, cloud sessions, older desktop builds)? Fall back to `tools/check-plugin.mjs` and ask the user to try it. Coding Studio's Sandbox panel also has a **My Forsion** tier: that one loads the dev copy into the user's real app and real notes and is not isolated.
+For ordinary desktop plugins and installed-plugin add-ons, read [references/plugin-sandbox.md](references/plugin-sandbox.md) first. When available, start `plugin_sandbox`, inspect and exercise the result with `plugin_sandbox_inspect`, fix and retry. Report what worked, what needs the real host and how the user can install it. Never install it yourself. Without the tool, use `tools/check-plugin.mjs` and ask the user to try it. Forsion UI add-ons cannot run there.
 
 ## 通用纪律
 

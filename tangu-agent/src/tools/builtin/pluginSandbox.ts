@@ -350,7 +350,7 @@ const controlTool: ToolDef = {
         + 'Use it to verify a plugin before telling the user it works or installing it: start it, then look with plugin_sandbox_inspect '
         + '(screenshot, logs, status, or run one of its commands), fix what you see, and look again. '
         + 'Only one sandbox runs at a time; starting another plugin replaces it. The user can open the window and try it themselves.\n'
-        + 'For an add-on (manifest "extends"), the sandbox also loads its base plugin, copied from the user\'s Forsion, with Plugin add-ons on inside the sandbox.\n'
+        + 'Add-ons extending "forsion" cannot run here. For an installed-plugin add-on (manifest "extends"), the sandbox also loads its base plugin, copied from the user\'s Forsion, with Plugin add-ons on inside the sandbox.\n'
         + 'action "start" (path = the plugin folder containing manifest.json) starts it or reloads it, and returns its status plus a screenshot; '
         + '"stop" closes it; "reset" wipes the sandbox\'s data (vault, plugin data) and starts it fresh.',
       parameters: {
@@ -370,7 +370,7 @@ const controlTool: ToolDef = {
       function: {
         name: 'plugin_sandbox',
         description: 'Test a Forsion plugin under development: start its folder (manifest.json) in a separate signed-out window with an empty vault, no Tangu engine and automatic reload on save. '
-          + 'One sandbox at a time. Add-ons get a copy of their base. Start returns status and screenshot. Verify with plugin_sandbox_inspect, fix problems and check again. Stop closes it. Reset wipes sandbox data and restarts.\n'
+          + 'One sandbox at a time. Installed-plugin add-ons get a base copy. Add-ons extending "forsion" cannot run here or install from ZIP. Start returns status and screenshot. Verify with plugin_sandbox_inspect, fix problems and check again. Stop closes it. Reset wipes sandbox data and restarts.\n'
           + 'install_zip is separate: only when the user explicitly asks to install a supplied local Forsion plugin ZIP, pass it directly. '
           + 'The desktop asks for confirmation, installs into the real app without replacing existing files, reloads and checks the desktop and bundled engine plugins. Never install via shell or UI automation.',
         parameters: {

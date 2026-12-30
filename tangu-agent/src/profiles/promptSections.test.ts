@@ -268,6 +268,16 @@ describe('runtime tool guidance', () => {
     expect(presetContractSection('coding', { pyExec: false, workspace: false })).toBe(CODING_CONTRACT_SECTION);
   });
 
+  it('routes desktop customization to the plugin skill before the general marketplace fallback', async () => {
+    const { marketplaceSection } = await import('./promptSections.js');
+    const text = marketplaceSection(view('search_marketplace', 'use_skill', 'read_file'));
+    expect(text).toContain('Chat View');
+    expect(text).toContain('references/builtin-ui.md');
+    expect(text.indexOf('references/builtin-ui.md')).toBeLessThan(text.indexOf('For other capabilities'));
+    expect(text).toContain('across all item types');
+    expect(text).toContain('forsion-task');
+  });
+
   it('does not advertise disabled tools in the chat contract, marketplace or execution environment', async () => {
     const { capabilityGuidance, marketplaceSection, chatContractSection } = await import('./promptSections.js');
     const tools = view('read_file');

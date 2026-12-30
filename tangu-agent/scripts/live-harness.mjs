@@ -61,6 +61,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only taskskill                 # 改任务卡「在这里做」交技能的方式(desktop views/chat2/taskLanding.ts)或引擎 requestedSkillIds 的尾部指令后跑:
  *                                                           #   只带任务书 + requestedSkillIds,模型须先 use_skill 取回 forsion-plugin,落库的用户消息就是原文。--taskskill-neg = 不带 id 的对照
  *   npm run live:harness -- --only pluginlook                # 改 skills/forsion-plugin 的「外观开关:跟着宿主走」一节后跑:须经 use_skill 取回正文并答出那一节的三样
+ *   npm run live:harness -- --only builtinui                 # Natural desktop UI requests with automatic skill discovery and a protected control.
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
@@ -644,6 +645,7 @@ OPT_IN.add('pluginui'); // 一个长 run(写一整个插件,几分钟);只在动
 KEYS.push('pluginmotion'); OPT_IN.add('pluginmotion'); // 一个长 run(写一整个插件,几分钟);只在动 forsion-plugin 的动画要求或样例时才有信息量。
 KEYS.push('taskskill'); OPT_IN.add('taskskill'); // 一个 run;只在动任务卡「在这里做」怎么把 skill: 交给模型(desktop taskLanding / 引擎的 requestedSkillIds 尾部指令)时才有信息量。
 OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「外观开关」一节或 use_skill 时才有信息量。
+KEYS.push('builtinui'); OPT_IN.add('builtinui');
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
 // addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
 //   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
@@ -2183,7 +2185,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
 const SUB_MODEL_CLOUD = ['submodelread', 'submodelwrite', 'submodelnamed'].some((k) => ONLY.has(k)) ? await startSubModelCloud(TOKEN) : null;
-const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediabare') || ONLY.has('mediaboard') ? await startVideoCloud(entry, ONLY.has('mediabare')) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('tablechange') || ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = SUB_MODEL_CLOUD ? SUB_MODEL_CLOUD : ONLY.has('composermake') || ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediabare') || ONLY.has('mediaboard') ? await startVideoCloud(entry, ONLY.has('mediabare')) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('tablechange') || ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('builtinui') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -7381,6 +7383,11 @@ Then reply with only the command output.`,
     return { ok: !ev.error && ev.done && loaded && facts.selected && facts.text && facts.reading,
       detail: ev.error || `use_skill ${loaded ? '取回正文' : '未取回'};选中行标记 ${facts.selected ? '有' : '无'};文字 token ${facts.text ? '有' : '无'};阅读 token ${facts.reading ? '有' : '无'};工具 ${ev.toolCalls.join(',') || '无'}`,
       output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  await scenario('builtinui', '用户直接要求定制对话和新页面，保留审批与恢复入口', async () => {
+    const { builtinUiLive } = await import('./lib/builtin-ui-live.mjs');
+    return builtinUiLive({ run, OUT, ttft, tokensOf });
   });
 
   // 插件内部接口 ctx.internals(11-16):技能正文头部只有一行指路,细节在 references/internals.md —— 模型得照 use_skill 给的

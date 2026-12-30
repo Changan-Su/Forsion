@@ -41,6 +41,25 @@ afterEach(async () => {
 })
 
 describe('built-in UI add-ons', () => {
+  it('mounts and removes the Tangu skill example on a composer created after setup', async () => {
+    const ref = readFileSync(resolve(__dirname, '../../../../../../tangu-agent/skills/forsion-plugin/references/builtin-ui.md'), 'utf8')
+    const source = ref.match(/```js\r?\n([\s\S]*?)\r?\n```/)![1]!
+    const { base } = setup('chat-reminder')
+    const undo = new Function('ctx', source)({ base, getLocale: () => 'en' })
+    const pane = document.createElement('main')
+    document.body.append(pane)
+    const root = createRoot(pane)
+    try {
+      flushSync(() => root.render(createElement(ChatBoxSurface, { 'data-guide-anchor': 'chat-composer' } as React.ComponentProps<typeof ChatBoxSurface>)))
+      await next()
+      const composer = pane.firstElementChild!
+      expect(composer.nextElementSibling?.textContent).toBe('Check attachments')
+      undo()
+      expect(composer.isConnected).toBe(true)
+      expect(composer.nextElementSibling).toBeNull()
+    } finally { root.unmount() }
+  })
+
   it('runs the local clock on real composer surfaces and releases each timer on redraw and unload', async () => {
     const folder = resolve(__dirname, '../../../../../../examples/builtin-addons/session-clock')
     const manifest = JSON.parse(readFileSync(resolve(folder, 'manifest.json'), 'utf8'))
