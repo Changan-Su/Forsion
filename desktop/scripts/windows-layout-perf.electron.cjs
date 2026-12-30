@@ -39,6 +39,28 @@ const distribution = (values) => ({
   max: values.length ? Math.max(...values) : null,
   samples: values,
 })
+const robustFrameStats = (samples, refreshHz) => {
+  const values = samples.map((sample) => typeof sample === 'number' ? sample : sample.gap).filter(Number.isFinite)
+  const median = percentile(values, 0.5)
+  const deviations = median === null ? [] : values.map((value) => Math.abs(value - median))
+  const mad = percentile(deviations, 0.5)
+  const budget = 1000 / (refreshHz || 60) * 1.5
+  const outlierCutoff = median === null ? null : median + Math.max(6 * (mad || 0), budget)
+  const outliers = outlierCutoff === null ? 0 : values.filter((value) => value > outlierCutoff).length
+  return {
+    n: values.length,
+    p50: percentile(values, 0.5),
+    p95: percentile(values, 0.95),
+    max: values.length ? Math.max(...values) : null,
+    median,
+    mad,
+    budget,
+    outlierCutoff,
+    outlierRatio: values.length ? outliers / values.length : null,
+    quality: values.length >= 8 ? 'usable' : 'small-sample',
+    samples: values,
+  }
+}
 const SPACE_MARKERS = {
   amadeus: '.am-app',
   calendar: '.amx-cal',
@@ -47,11 +69,12 @@ const SPACE_MARKERS = {
 
 async function startFrames(win) {
   await win.evaluate(() => {
-    const state = { active: true, last: performance.now(), gaps: [] }
+    const startedAt = performance.now()
+    const state = { active: true, startedAt, last: startedAt, samples: [] }
     window.__forsionLayoutFrames = state
     const loop = (time) => {
       if (!state.active) return
-      if (state.last !== null) state.gaps.push(time - state.last)
+      if (state.last !== null) state.samples.push({ start: state.last, end: time, gap: time - state.last })
       state.last = time
       requestAnimationFrame(loop)
     }
@@ -67,11 +90,12 @@ async function installReloadFrameProbe(app) {
     const active = localStorage.getItem(marker) === '1'
     // Start the clock before the first rAF so a blocked cold document records
     // its first-frame delay instead of dropping that gap by definition.
-    const state = { active, last: active ? performance.now() : null, gaps: [] }
+    const startedAt = active ? performance.now() : null
+    const state = { active, startedAt, last: startedAt, samples: [] }
     window.__forsionLayoutFrames = state
     const loop = (time) => {
       if (state.active) {
-        if (state.last !== null) state.gaps.push(time - state.last)
+        if (state.last !== null) state.samples.push({ start: state.last, end: time, gap: time - state.last })
         state.last = time
       }
       requestAnimationFrame(loop)
@@ -80,21 +104,34 @@ async function installReloadFrameProbe(app) {
   })
 }
 
-async function stopFrames(win, refreshHz) {
-  return win.evaluate((hz) => {
+async function stopFrames(win, refreshHz, windowRange = null) {
+  const raw = await win.evaluate((range) => {
     const state = window.__forsionLayoutFrames
-    if (!state) return { p95: null, max: null, longFrames: 0, samples: [] }
+    if (!state) return { startedAt: null, stoppedAt: null, samples: [], allSamples: [] }
     state.active = false
-    const gaps = state.gaps.slice()
-    const ordered = [...gaps].sort((a, b) => a - b)
-    const index = (ordered.length - 1) * 0.95
-    const lower = Math.floor(index), upper = Math.ceil(index)
-    const p95 = ordered.length
-      ? (lower === upper ? ordered[lower] : ordered[lower] + (ordered[upper] - ordered[lower]) * (index - lower))
-      : null
-    const budget = 1000 / (hz || 60) * 1.5
-    return { p95, max: gaps.length ? Math.max(...gaps) : null, longFrames: gaps.filter((gap) => gap > budget).length, samples: gaps }
-  }, refreshHz)
+    const stoppedAt = performance.now()
+    const all = Array.isArray(state.samples) ? state.samples.slice() : []
+    const samples = range && Number.isFinite(range.start) && Number.isFinite(range.end)
+      ? all.filter((sample) => sample.end >= range.start && sample.start <= range.end)
+      : all
+    return { startedAt: state.startedAt, stoppedAt, samples, allSamples: all }
+  }, windowRange)
+  const frames = robustFrameStats(raw.samples, refreshHz)
+  const allFrames = robustFrameStats(raw.allSamples, refreshHz)
+  return {
+    ...frames,
+    startedAt: raw.startedAt,
+    stoppedAt: raw.stoppedAt,
+    capturedMs: raw.startedAt === null || raw.stoppedAt === null ? null : raw.stoppedAt - raw.startedAt,
+    allSampleCount: allFrames.n,
+    allP95: allFrames.p95,
+    longFrames: frames.samples.filter((gap) => gap > frames.budget).length,
+    rawSamples: raw.samples,
+  }
+}
+
+async function frameClock(win) {
+  return win.evaluate(() => performance.now())
 }
 
 async function armLayoutTransition(win) {
@@ -173,25 +210,64 @@ async function measure(win, refreshHz, name, action, check, { requireTransition 
   const before = await surfaceSnapshot(win)
   await startFrames(win)
   await armLayoutTransition(win)
+  const actionStart = await frameClock(win)
   const start = process.hrtime.bigint()
   let ok = false
   let settled = false
+  let transitionObserved = false
+  let latencyMs = null
+  let frames = null
   try {
     const actionResult = await action()
     const state = await waitSettled(win, { requireTransition })
     settled = state.settled
-    ok = settled && (requireTransition ? state.transitioned : actionResult !== false) && await check(before)
+    transitionObserved = state.transitioned
+    latencyMs = Number(process.hrtime.bigint() - start) / 1e6
+    const actionEnd = await frameClock(win)
+    frames = await stopFrames(win, refreshHz, { start: actionStart, end: actionEnd })
+    ok = settled && frames.n > 0 && (requireTransition ? state.transitioned : actionResult !== false) && await check(before)
   } finally {
-    if (!settled) await waitSettled(win)
+    if (!settled) {
+      await waitSettled(win)
+      latencyMs = Number(process.hrtime.bigint() - start) / 1e6
+      const actionEnd = await frameClock(win)
+      frames = await stopFrames(win, refreshHz, { start: actionStart, end: actionEnd })
+    }
   }
-  const latencyMs = Number(process.hrtime.bigint() - start) / 1e6
-  const frames = await stopFrames(win, refreshHz)
-  return { name, ok, latencyMs, frameP95Ms: frames.p95, frameMaxMs: frames.max, longFrames: frames.longFrames }
+  if (!frames) throw new Error(`frame probe did not stop for ${name}`)
+  return {
+    name, phase: 'warm', ok, latencyMs, transitionObserved,
+    frameP95Ms: frames.p95, frameMaxMs: frames.max, frameMedianMs: frames.median,
+    frameMadMs: frames.mad, frameOutlierRatio: frames.outlierRatio, frameSampleCount: frames.n,
+    frameQuality: frames.quality, frameBudgetMs: frames.budget, longFrames: frames.longFrames,
+    frameSamples: frames.rawSamples, frameCapturedMs: frames.capturedMs,
+  }
 }
 
 async function toggleBottom(win, expected) {
-  await win.locator('.dv-edge-bottom').first().click({ noWaitAfter: true })
-  await win.waitForFunction((want) => document.querySelector('.dv-edge-bottom')?.getAttribute('aria-pressed') === String(want), expected, { timeout: 4000 })
+  // The edge button itself stays visible while Dockview animates the panel.
+  // Bypass Playwright's hit-test stability wait and use the state/settled
+  // checks below as the synchronization point.
+  const want = String(expected)
+  const visibleState = () => win.evaluate(() => [...document.querySelectorAll('.dv-edge-bottom')]
+    .filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+    .map((element) => ({ pressed: element.getAttribute('aria-pressed'), disabled: element.hasAttribute('disabled') })))
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const states = await visibleState()
+    if (states.some((state) => state.pressed === want)) return
+    await win.evaluate((value) => {
+      const buttons = [...document.querySelectorAll('.dv-edge-bottom')]
+        .filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+      const button = buttons.find((element) => element.getAttribute('aria-pressed') !== value) || buttons[0]
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))
+    }, want)
+    const changed = await win.waitForFunction((value) => [...document.querySelectorAll('.dv-edge-bottom')]
+      .find((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')
+      ?.getAttribute('aria-pressed') === value, want, { timeout: 1200 }).then(() => true, () => false)
+    if (changed) return
+    await U.sleep(120)
+  }
+  throw new Error(`bottom toggle did not reach ${want} | ${JSON.stringify(await visibleState())}`)
 }
 
 async function switchSpace(win, id) {
@@ -215,7 +291,14 @@ async function coldReload(win, id, refreshHz) {
   await win.evaluate(() => localStorage.removeItem('__forsion_layout_cold_probe')).catch(() => {})
   const visible = await surfaceCheck(win, null)
   const targetVisible = await spaceMarkerVisible(win, id)
-  return { latencyMs, frameP95Ms: frames.p95, frameMaxMs: frames.max, longFrames: frames.longFrames, ok: settled && visible && targetVisible }
+  return {
+    name: `cold-${id}`, phase: 'cold-reload', ok: settled && frames.n > 0 && visible && targetVisible,
+    latencyMs, transitionObserved: true,
+    frameP95Ms: frames.p95, frameMaxMs: frames.max, frameMedianMs: frames.median,
+    frameMadMs: frames.mad, frameOutlierRatio: frames.outlierRatio, frameSampleCount: frames.n,
+    frameQuality: frames.quality, frameBudgetMs: frames.budget, longFrames: frames.longFrames,
+    frameSamples: frames.rawSamples, frameCapturedMs: frames.capturedMs,
+  }
 }
 
 async function main() {
@@ -261,27 +344,34 @@ async function main() {
       cold.push({ name: `cold-${id}`, ...sample, ok: sample.ok && await win.evaluate((target) => localStorage.getItem('forsion_tangu_active_space') === target, id) })
     }
 
+    results.forEach((item, index) => { item.measurementIndex = index })
+    cold.forEach((item, index) => { item.measurementIndex = index })
+
     const summary = {}
     for (const name of [...new Set(results.map((item) => item.name))]) {
       const rows = results.filter((item) => item.name === name)
+      const frameGaps = rows.flatMap((item) => item.frameSamples || [])
       summary[name] = {
         ok: rows.every((item) => item.ok),
         latencyMs: distribution(rows.map((item) => item.latencyMs)),
         frameP95Ms: distribution(rows.map((item) => item.frameP95Ms).filter((item) => item !== null)),
         frameMaxMs: distribution(rows.map((item) => item.frameMaxMs).filter((item) => item !== null)),
+        frameGaps: robustFrameStats(frameGaps, refreshHz),
         longFrames: rows.reduce((sum, item) => sum + item.longFrames, 0),
       }
     }
+    const coldGaps = cold.flatMap((item) => item.frameSamples || [])
     const report = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       commit: require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8' }).trim(),
-      environment: { platform: process.platform, electron: process.versions.electron, refreshHz, rounds, coldRounds },
+      environment: { platform: process.platform, electron: process.versions.electron, refreshHz, rounds, coldRounds, warmupRounds: 2, frameWindow: 'action-to-settled' },
       summary,
       coldStart: {
         ok: cold.every((item) => item.ok),
         latencyMs: distribution(cold.map((item) => item.latencyMs)),
         frameP95Ms: distribution(cold.map((item) => item.frameP95Ms).filter((item) => item !== null)),
         frameMaxMs: distribution(cold.map((item) => item.frameMaxMs).filter((item) => item !== null)),
+        frameGaps: robustFrameStats(coldGaps, refreshHz),
         longFrames: cold.reduce((sum, item) => sum + item.longFrames, 0),
         samples: cold,
       },
@@ -290,8 +380,8 @@ async function main() {
     fs.mkdirSync(path.dirname(output), { recursive: true })
     fs.writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`)
     console.log(`Windows layout performance report: ${output}`)
-    for (const [name, item] of Object.entries(summary)) console.log(`${name}: latency p50=${item.latencyMs.p50?.toFixed(1)}ms p95=${item.latencyMs.p95?.toFixed(1)}ms | frame p95=${item.frameP95Ms.p95?.toFixed(1) ?? '-'}ms max=${item.frameMaxMs.max?.toFixed(1) ?? '-'}ms | long=${item.longFrames}`)
-    console.log(`cold-start: latency p50=${report.coldStart.latencyMs.p50?.toFixed(1)}ms p95=${report.coldStart.latencyMs.p95?.toFixed(1)}ms | frame p95=${report.coldStart.frameP95Ms.p95?.toFixed(1) ?? '-'}ms max=${report.coldStart.frameMaxMs.max?.toFixed(1) ?? '-'}ms | long=${report.coldStart.longFrames}`)
+    for (const [name, item] of Object.entries(summary)) console.log(`${name}: latency p50=${item.latencyMs.p50?.toFixed(1)}ms p95=${item.latencyMs.p95?.toFixed(1)}ms | frame p95=${item.frameP95Ms.p95?.toFixed(1) ?? '-'}ms raw-gap p95=${item.frameGaps.p95?.toFixed(1) ?? '-'}ms MAD=${item.frameGaps.mad?.toFixed(2) ?? '-'}ms max=${item.frameMaxMs.max?.toFixed(1) ?? '-'}ms | long=${item.longFrames}`)
+    console.log(`cold-start: latency p50=${report.coldStart.latencyMs.p50?.toFixed(1)}ms p95=${report.coldStart.latencyMs.p95?.toFixed(1)}ms | frame p95=${report.coldStart.frameP95Ms.p95?.toFixed(1) ?? '-'}ms raw-gap p95=${report.coldStart.frameGaps.p95?.toFixed(1) ?? '-'}ms MAD=${report.coldStart.frameGaps.mad?.toFixed(2) ?? '-'}ms max=${report.coldStart.frameMaxMs.max?.toFixed(1) ?? '-'}ms | long=${report.coldStart.longFrames}`)
     if (Object.values(summary).some((item) => !item.ok) || !report.coldStart.ok) process.exitCode = 1
   } finally {
     await close()
