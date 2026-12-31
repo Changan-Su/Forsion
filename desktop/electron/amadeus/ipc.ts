@@ -216,6 +216,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   pluginManifest: (pluginId: string) => Promise<Record<string, unknown> | null>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
+  /** Before the app quits: stop plugin downloads and wait for their cleanup. null when none is running. */
+  stopDownloads(): Promise<void> | null
   closeWatcher(): Promise<void>
 } {
   const vault = new VaultManager({
@@ -1702,6 +1704,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     getVaultRoot: () => vault.getRoot(),
     bareAttachments: vault.bareAttachments,
     drainLocalWrites,
+    stopDownloads: () => downloads?.stopAll() ?? null,
     /** Before the notes folder is deleted: the watcher holds its folders open, and Windows cannot remove an open folder on exFAT or a network drive. */
     closeWatcher: () => watcher.close(),
     resolveSharedAsset: (vaultRel) => cloud?.resolveSharedAsset?.(vaultRel) ?? null,

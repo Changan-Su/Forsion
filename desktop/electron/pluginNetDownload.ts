@@ -10,7 +10,7 @@
  *    (智库里某个文件夹另挂了一个卷时,link 和 rename 都过不去,按 net_write_failed 报。)
  *  · 没成功就什么都不留:临时文件删掉,自己新建的空目录也收回。正常返回失败时已经清理完。
  *  · 进程中途没了来不及清理的,下次打开这个智库、或下次下载时由 sweep 清。
- *  · 智库换了、窗口没了、插件停用了:断开连接,按失败清理。
+ *  · 智库换了、窗口没了、插件停用了:断开连接,按失败清理。退出应用前也停掉、等清理完(stopAll),不然进程先没了,临时文件会留下。
  */
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -31,6 +31,9 @@ export const DOWNLOAD_IDLE_MS = 60_000
 export const DOWNLOADS_PER_PLUGIN = 3
 export const DOWNLOADS_TOTAL = 6
 const PROGRESS_EVERY_MS = 200
+
+/** 退出应用时最多等这么久收拾没下完的。 */
+const QUIT_WAIT_MS = 3000
 
 /** 结尾 `.tmp-<数>-<数>-<数>`:文件监听和智库同步都跳过这个形状;点开头,文件树也不列。 */
 const TEMP_NAME = /^\.forsion-download\.tmp-\d+-\d+-\d+$/
@@ -104,6 +107,8 @@ export function createPluginDownloads(deps: DownloadDeps) {
   const io = { open: fs.open, link: fs.link, rename: fs.rename, ...deps.io }
   const windows = (deps.platform ?? process.platform) === 'win32'
   const jobs = new Map<string, Job>()
+  /** 还没返回的 run:返回了就是清理完了。 */
+  const running = new Set<Promise<unknown>>()
   /** 这个进程正在写的临时文件。电脑睡了半小时再醒,它们的修改时间也会很旧。 */
   const live = new Set<string>()
   let seq = 0
@@ -297,8 +302,24 @@ export function createPluginDownloads(deps: DownloadDeps) {
 
   const stopWhere = (match: (j: Job) => boolean, reason: StopReason): void => { for (const j of [...jobs.values()]) if (match(j)) j.stop(reason) }
   return {
-    run,
+    run: (...args: Parameters<typeof run>): Promise<PluginNetDownloadResult> => {
+      const p = run(...args)
+      const settled = (): void => { running.delete(p) }
+      running.add(p)
+      p.then(settled, settled)
+      return p
+    },
     sweep,
+    /** 退出应用:全停,等清理完(最多 waitMs)。没有在下的 → null。 */
+    stopAll: (waitMs = QUIT_WAIT_MS): Promise<void> | null => {
+      if (!jobs.size) return null
+      stopWhere(() => true, 'cancelled')
+      let timer: ReturnType<typeof setTimeout> | undefined
+      return Promise.race([
+        Promise.allSettled([...running]),
+        new Promise((resolve) => { timer = setTimeout(resolve, waitMs) }),
+      ]).then(() => clearTimeout(timer))
+    },
     /** 只能停自己窗口开的下载。换库途中由渲染层来停的,reason 给 'vault'。 */
     cancel: (owner: number, id: unknown, reason: 'cancelled' | 'vault' = 'cancelled'): void => stopWhere((j) => j.owner === owner && j.id === id, reason),
     /** 窗口关了 / 重载了。 */
