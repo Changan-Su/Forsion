@@ -94,7 +94,9 @@ async function launch() {
   openVault()
   app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=en-US', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url } })
   pid = await app.evaluate(() => process.pid)
-  const win = await app.firstWindow()
+  await app.firstWindow()
+  // A restored separate window can load before the main window.
+  const win = await until('the main window', () => app.windows().find((w) => w.url().includes('index.html') && !w.url().includes('window=')), 40_000)
   await win.waitForSelector('#root', { timeout: 40_000 })
   await skipOnboarding(win, 5000)
   await loaded(win)
@@ -180,18 +182,25 @@ async function main() {
     })
     await kill()
 
-    await check('the main window closed with "quit": the app ends, nothing left', async () => {
+    // The run without a download tells a stuck exit apart from one the download holds up.
+    for (const active of [false, true]) await check(`the main window closed with "quit", ${active ? 'while downloading' : 'nothing running'}: the app ends, nothing left`, async () => {
       win = await launch()
-      await start(win, 'quit', FILE, 'New/x.zip')
-      await flowing(win, 'quit')
+      assert.equal((await win.evaluate(() => window.tangu.getConfig())).closeAction, 'quit')
+      if (active) {
+        await start(win, 'quit', FILE, 'Quit/x.zip')
+        await flowing(win, 'quit')
+      }
+      const native = await app.browserWindow(win)
       const at = Date.now()
-      await app.evaluate(({ BrowserWindow }) => { setTimeout(() => BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close(), 0) })
-      await until('the app ends', () => !alive(pid), 30_000)
+      await native.evaluate((w) => { setTimeout(() => w.close(), 0) })
+      try { await until('the app ends', () => !alive(pid), 30_000) } catch (e) {
+        const now = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => [w.isVisible(), w.webContents.getURL().split('/').pop()])).catch((x) => String(x))
+        throw new Error(`${e.message}; windows ${JSON.stringify(now)}; new files ${JSON.stringify(files(vault).filter((f) => !clean.includes(f)))}`)
+      }
       const took = Date.now() - at
       await nothingLeft()
       return `${took} ms`
-    })
-    await kill()
+    }).finally(async () => { await kill(); fs.rmSync(path.join(vault, 'Quit'), { recursive: true, force: true }) })
 
     await check('process killed: at most a temporary file is left, no target folder', async () => {
       win = await launch()

@@ -47,7 +47,7 @@ jobs:
           [IO.File]::WriteAllText($t, 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-' + 'ANTIVIRUS-TEST-FILE!$H+H*')
           Start-Sleep 5
           try { [IO.File]::ReadAllText($t) | Out-Null; "AV test file: readable, protection NOT effective" } catch { "AV test file: blocked ($($_.Exception.Message))" }
-          node scripts/windows-plugin-download.check.cjs --exe=https://github.com/Changan-Su/Forsion/releases/download/v2.15.19/Forsion-2.15.19-x64.exe
+          node scripts/windows-plugin-download.check.cjs
           $code = $LASTEXITCODE
           (Get-MpThreatDetection | Format-List Resources | Out-String)
           exit $code
