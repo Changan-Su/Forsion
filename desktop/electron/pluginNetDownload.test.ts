@@ -453,6 +453,33 @@ describe('⑥ concurrency and leftovers', () => {
     expect(snapshot()).toEqual({ 'note.md': 'mine', late: 'x' })
   })
 
+  it('quitting stops every download and waits until nothing is left', async () => {
+    const halves = [halfway(), halfway()]
+    let n = 0
+    const { downloads, get } = setup(fake(() => ({ body: halves[n++].body })))
+    expect(downloads.stopAll()).toBeNull()
+    const runs = [get('New/a', { owner: 1 }), get('New/b', { owner: 2 })]
+    await Promise.all(halves.map((h) => h.reached))
+    expect(readdirSync(root)).toHaveLength(3)
+    await downloads.stopAll()
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+    for (const r of await Promise.all(runs)) expect(r).toMatchObject({ ok: false, aborted: true })
+    expect(downloads.stopAll()).toBeNull()
+  })
+
+  it('quitting does not wait for ever for a file that cannot be removed', async () => {
+    const half = halfway()
+    const { downloads, get } = setup(fake(() => ({ body: half.body })))
+    const run = get('a')
+    await half.reached
+    let release!: () => void
+    const remove = vi.spyOn(fs, 'rm').mockReturnValueOnce(new Promise<void>((r) => { release = r }))
+    try { await downloads.stopAll(20) } finally { remove.mockRestore() }
+    expect(readdirSync(root)).toHaveLength(2)
+    release()
+    expect(await run).toMatchObject({ ok: false, aborted: true })
+  })
+
   it('continues sweeping when one stale download is locked', async () => {
     const old = new Date(Date.now() - DOWNLOAD_STALE_MS - 1000)
     for (const n of [1, 2]) {

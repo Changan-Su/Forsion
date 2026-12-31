@@ -1736,6 +1736,9 @@ const activeVaultHost = createActiveVaultHost({
 })
 let drainLocalLandingWrites: (() => Promise<void>) | undefined
 let closeAmadeusWatcher: (() => Promise<void>) | undefined
+let stopPluginDownloads: (() => Promise<void> | null) | undefined // 同上
+/** 这一次退出已经停过插件的下载:不为停完之后才冒出来的再等一轮。 */
+let pluginDownloadsStopped = false
 const onlineLandingHost = createOnlineLandingHost({
   trusted: isTrustedSender,
   main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
@@ -4995,7 +4998,8 @@ app.whenReady().then(async () => {
       try {
         // 推送静默期里的改动(最多等 5 秒),并保存工作区 .md 标签、白板和多维表。一次退出只做一次,
         // 紧跟着的 before-quit 拿到 null,不会把退出改走 app.exit。停引擎期间 .md 标签再打的字由 pagehide 存。
-        await Promise.all([contentFlush.quit(), editorQuitSave.quit()])
+        await Promise.all([contentFlush.quit(), editorQuitSave.quit(), stopPluginDownloads?.()])
+        pluginDownloadsStopped = true
         await flushSyncRecords().catch(() => {}) // 冲刷那一轮刚交上来的同步记录也落盘
         deferredEngineRestart.cancel()
         // 装不装在停引擎之前定:装更新 = app_update;只重启不装 = 和退出一样(app_quit)。都在发信号前写进 shutdown-intent.json
@@ -5006,6 +5010,7 @@ app.whenReady().then(async () => {
         else { relaunchApp(); app.quit() }
       } catch (error) {
         isQuitting = false
+        pluginDownloadsStopped = false
         quitGuards.reset()
         syncGatePassed = false
         contentFlush.reset()
@@ -7947,11 +7952,12 @@ app.whenReady().then(async () => {
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
   const engineAccess = async (): Promise<{ url: string; token: string } | null> => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null }
-  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, stopDownloads, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
     () => engineAccess())
   drainLocalLandingWrites = drainLocalWrites
   closeAmadeusWatcher = closeWatcher
+  stopPluginDownloads = stopDownloads
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace
@@ -8563,6 +8569,18 @@ app.on('before-quit', (e) => {
     exitChain = savingSyncRecords.catch(() => {}).then(() => {
       exitChain = null
       app.quit()
+    })
+    return
+  }
+  const stoppingDownloads = pluginDownloadsStopped ? null : stopPluginDownloads?.()
+  if (stoppingDownloads) {
+    e.preventDefault()
+    // The process would end before a cancelled download has removed its temporary file from the vault.
+    exitChain = stoppingDownloads.catch(() => {}).then(() => {
+      exitChain = null
+      pluginDownloadsStopped = true
+      app.quit() // re-enters before-quit synchronously
+      pluginDownloadsStopped = false
     })
     return
   }
