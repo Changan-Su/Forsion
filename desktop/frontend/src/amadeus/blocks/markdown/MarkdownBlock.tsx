@@ -163,7 +163,7 @@ registerMessages({
   //    (对照真 hazard:同文件的列 id 是 frontmatter 键、状态选项是被 `v === opt` 比较的落盘值)。
   'mdblock.default.childNote': { zh: '未命名', en: 'Untitled' },
   'mdblock.default.database': { zh: '未命名多维表', en: 'Untitled database' },
-  'mdblock.default.drawing': { zh: '画板', en: 'Drawing' },
+  'mdblock.default.drawing': { zh: '白板', en: 'Whiteboard' },
   'mdblock.default.noteViewFolder': { zh: '笔记视图', en: 'Note view' },
   'mdblock.default.noteView': { zh: '未命名视图', en: 'Untitled view' },
   // `/表格` 骨架的表头(R-16):写进磁盘的「列 1 | 列 2」跟当前界面语言走,英文界面不再落中文表头。
@@ -234,7 +234,7 @@ registerMessages({
   'mdblock.slash.section': { zh: '版块', en: 'Section' },
   'mdblock.slash.page': { zh: '页面', en: 'Page' },
   'mdblock.slash.database': { zh: '多维表', en: 'Database' },
-  'mdblock.slash.drawing': { zh: '画板', en: 'Drawing' },
+  'mdblock.slash.drawing': { zh: '白板', en: 'Whiteboard' },
   'mdblock.linkView': { zh: '选择命名视图…', en: 'Choose a named view…' },
   'mdblock.slash.linkdb': { zh: '链接多维表', en: 'Link database' },
   'mdblock.slash.noteview': { zh: '笔记视图', en: 'Note view' },
@@ -280,7 +280,7 @@ registerMessages({
   'mdblock.foot.close': { zh: 'esc 关闭', en: 'esc Close' },
 })
 
-/** 画板/导图文件名:`画板 2026-07-16 15.04.05`,时间戳格式照 Obsidian Excalidraw 插件。
+/** 白板/导图文件名:`白板 2026-07-16 15.04.05`,时间戳格式照 Obsidian Excalidraw 插件。
  *  时间戳同时兜住 saveAttachment 的撞名 -N —— 它把后缀插在**最后**一个扩展名前
  *  (`x.excalidraw.md` → `x.excalidraw-1.md`),而这两种文件全靠复合后缀被挡在笔记之外。 */
 export function stampedFileName(kind: string): string {
@@ -2315,7 +2315,7 @@ export function MarkdownBlock({
       void (async () => {
         try {
           const bytes = new TextEncoder().encode(blankDrawing(BLANK_SCENE_JSON))
-          // 时间戳命名照 Obsidian 插件(Drawing 2026-07-16 15.04.05.excalidraw.md)。
+          // 时间戳命名照 Obsidian 插件(白板 2026-07-16 15.04.05.excalidraw.md)。
           // ponytail: 时间戳同时兜住 saveAttachment 的撞名 -N —— 它在**最后**一个扩展名前插后缀,
           // 会把 `x.excalidraw.md` 变成 `x.excalidraw-1.md`,而画板全靠 `.excalidraw.md` 这个后缀
           // 被挡在 listPages 之外(见 shared/amadeus/excalidraw/format 的 isDrawingPath)。
@@ -2827,7 +2827,7 @@ export const SLASH_ITEMS: SlashSeed[] = [
   { key: 'page', labelKey: 'mdblock.slash.page', hint: '.fd', icon: <NewPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: PAGE_SENTINEL, kw: 'page 页面 子页面 subpage child yemian xinjian 新建页面 notion' },
   { key: 'database', labelKey: 'mdblock.slash.database', hint: '.db', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: DATABASE_SENTINEL, kw: 'database db 多维表 duoweibiao 数据库 shujuku 表格 base notion' },
   // 「并排」也能匹配 bb，显式把这个缩写留给「白板」。
-  { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 bb whiteboard 草图 sketch 流程图' },
+  { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban hb 手绘 白板 bb whiteboard 草图 sketch 流程图' },
   { key: 'linkdb', labelKey: 'mdblock.slash.linkdb', hint: '![[.db]]', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: LINKDB_SENTINEL, kw: 'link database db 链接多维表 链接数据库 引用数据库 嵌入数据库 已有 lianjie duoweibiao shujuku' },
   { key: 'noteview', labelKey: 'mdblock.slash.noteview', hint: 'Bases', icon: <DatabaseListViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: NOTEVIEW_SENTINEL, kw: 'noteview bases 笔记视图 bijishitu 行即笔记 folder page 多维表 notion' },
   { key: 'template', labelKey: 'mdblock.slash.template', hint: 'templates/', icon: <TemplateIcon />, groupKey: 'mdblock.group.advanced', scaffold: TEMPLATE_SENTINEL, kw: 'template 模板 muban 套用' },

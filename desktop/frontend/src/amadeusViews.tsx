@@ -62,7 +62,7 @@ import type { TrashEntry } from '@amadeus-shared/ipc'
 import { TRASH_DAY_CHOICES, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import { SelectField } from './components/SelectField'
 import type { AmadeusSyncStatus } from './types'
-import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, createNotebook, openSearch, trackWebNoteRead } from './amadeusNav'
+import { revealNoteSubpath, openNote, openDb, createBoard, createDashboard, openSearch, trackWebNoteRead } from './amadeusNav'
 import { openTutorial } from './amadeusTutorial'
 import { canUploadToNote } from './amadeusNoteBar'
 import { printClone } from '@amadeus/lib/printClone'
@@ -233,7 +233,7 @@ registerMessages({
   'amxv.phone.noRecent': { zh: '还没有最近打开的笔记', en: 'No recently opened notes yet' },
   'amxv.phone.noBoards': { zh: '还没有白板', en: 'No whiteboards yet' },
   'amxv.phone.new': { zh: '新建', en: 'New' },
-  'amxv.phone.hint': { zh: '向左滑动一行：收藏、重命名、删除。长按右下角的按钮：新建白板、文件夹等。', en: 'Swipe a row left to star, rename or delete it. Press and hold the button at the bottom right for a new whiteboard, folder and more.' },
+  'amxv.phone.hint': { zh: '向左滑动一行：收藏、重命名、删除。长按右下角的按钮：新建白板笔记本、文件夹等。', en: 'Swipe a row left to star, rename or delete it. Press and hold the button at the bottom right for a new whiteboard / notebook, folder and more.' },
   'amxv.noMatches': { zh: '没有匹配的笔记', en: 'No matching notes' },
   'amxv.openVaultHint': { zh: '打开一个智库文件夹开始。', en: 'Open a vault folder to get started.' },
   'amxv.cloudVault': { zh: '云端智库', en: 'Cloud vault' },
@@ -1517,16 +1517,10 @@ export function AmadeusPagesView() {
       openDb(rel)
     })().catch((e: unknown) => window.alert(translate('amxv.newBaseFailed', { e: e instanceof Error ? e.message : String(e) })))
   }
-  /** 新建白板(.excalidraw.md):创建流程在 amadeusNav.createDrawing(命令面板共用),这里只补树的展开。 */
+  /** 新建白板笔记本:创建流程在 amadeusNav.createBoard(命令面板共用),这里只补树的展开。 */
   const newDrawing = (parent: string): void => {
     setMenu(null)
-    void createDrawing(parent).then((rel) => {
-      if (rel && parent) setExpanded((prev) => new Set([...prev, ...prefixesOf(parent)]))
-    })
-  }
-  const newNotebook = (parent: string): void => {
-    setMenu(null)
-    void createNotebook(parent).then((rel) => {
+    void createBoard(parent).then((rel) => {
       if (rel && parent) setExpanded((prev) => new Set([...prev, ...prefixesOf(parent)]))
     })
   }
@@ -1606,7 +1600,6 @@ export function AmadeusPagesView() {
     { id: 'new-folder', label: t(folder ? 'amxv.menu.newSubfolder' : 'amadeus.new.folder'), icon: <FolderPlus size={13} />, run: () => { void newFolder(folder) } },
     { id: 'new-database', label: t('amadeus.new.database'), icon: <Database size={13} />, run: () => { void newBase(folder) } },
     { id: 'new-drawing', label: t('amadeus.new.drawing'), icon: <PenTool size={13} />, run: () => newDrawing(folder) },
-    { id: 'new-notebook', label: t('amadeus.new.notebook'), icon: <Notebook size={13} />, run: () => newNotebook(folder) },
     { id: 'new-dashboard', label: t('amadeus.new.dashboard'), icon: <LayoutDashboard size={13} />, run: () => newDashboard(folder) },
     ...pluginFileCreators.map((o): SheetMenuItem => ({
       id: `creator:${o.item.id}`, label: o.item.label,

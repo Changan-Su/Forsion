@@ -30,6 +30,7 @@ module.exports = async function dialogs(page, settle, bounds, height) {
       assert.ok(await input.evaluate(el => el === document.activeElement))
       await input.fill('Board')
       await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })))
+      await active.locator('.amx-kindpick-one').nth(1).click()
       await active.locator('.amx-bs-chip').nth(1).click()
       await settle()
       await bounds(0, height)

@@ -15,8 +15,7 @@ import { AskStringHost } from '@amadeus/components/askString'
 import { GitCloneHost } from './components/GitCloneDialog'
 import { GitAddRemoteHost } from './components/GitAddRemoteDialog'
 import { DeleteAssetsHost } from '@amadeus/components/askDeleteAssets'
-import { NewDrawingHost } from '@amadeus/components/askNewDrawing'
-import { NewNotebookHost } from '@amadeus/components/askNewNotebook'
+import { NewBoardHost } from '@amadeus/components/askNewBoard'
 import { ExportPdfHost } from '@amadeus/notebook/exportPdf'
 import { CloudSyncDialogHost } from './components/CloudSyncDialog'
 import { SyncRecordsDialogHost } from './sync/SyncRecordList'
@@ -247,8 +246,7 @@ export function AmadeusOverlays() {
       <GitCloneHost />
       <GitAddRemoteHost />
       <DeleteAssetsHost />
-      <NewDrawingHost />
-      <NewNotebookHost />
+      <NewBoardHost />
       <ExportPdfHost />
       <CloudSyncDialogHost />
       <SyncRecordsDialogHost />

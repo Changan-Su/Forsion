@@ -196,7 +196,7 @@ Three icon-only tabs, named in their tooltips. Amadeus opens on "Workspace".
 | Search | Full-text search (`⌘/Ctrl + ⇧ + F`). Each hit carries a highlighted snippet, opening one jumps to the first matching block and flashes it; "Save as collection" stores the query in the sidebar for one-click replay |
 | Tags | Every inline #tag in the vault with its count; click one to expand the notes carrying it, click again to collapse |
 
-- Under the filter box sit two quick-create buttons: "New note" and "New whiteboard".
+- Under the filter box sits the "New note" button. The ＋ beside it creates folders, databases, whiteboards, notebooks and dashboards.
 - Two items are pinned to the footer: "Trash" and the vault switcher.
 - Four click meanings in the tree: click = open; `⌘/Ctrl` + click = open in a new tab; `⇧` + click = select a range; `⌥/Alt` + click = add to or remove from the selection.
 - Sidebar tabs have no ×; close one by right-clicking it → "Close".
@@ -238,7 +238,7 @@ The main area is a browser-style tab strip; notes, whiteboards and dashboards al
 - Close: the × on a tab ("Close"). Right-clicking a tab also offers "Move to new window".
 - Back and forward: the two arrows at the left of the strip, or `⌘/Ctrl + ⇧ + [` and `⌘/Ctrl + ⇧ + ]`; `⌘/Ctrl + ⌥/Alt + ←` and `⌘/Ctrl + ⌥/Alt + →` work too. History is per tab, so switching tabs switches which history you are walking.
 - Splitting: drop a tab onto another tab strip to merge, or onto the body of a pane to split. The main area takes all four directions; sidebars only top and bottom. A drop that has nowhere to land shows no target and the tab snaps back.
-- The launcher (page heading "New tab"): "Recent" at the top, then a group of native Forsion entry points, then one group per plugin. Common cards are "Home", "New session", "New note", "Today", "New whiteboard", "New dashboard", "Calendar" and "To-do list". Most cards can be dragged straight onto a tab strip or sidebar to open there; the create-something cards deliberately cannot.
+- The launcher (page heading "New tab"): "Recent" at the top, then a group of native Forsion entry points, then one group per plugin. Common cards are "Home", "New session", "New note", "Today", "New whiteboard / notebook", "New dashboard", "Calendar" and "To-do list". Most cards can be dragged straight onto a tab strip or sidebar to open there; the create-something cards deliberately cannot.
 - Closing the last tab does not leave an empty window — you get a placeholder page with a "New tab" button on it.
 - Layout gone messy: the first floating button at the top right is "Restore default layout for this Space", called "Reset layout" in the palette.
 - Layout you want to keep: palette → "Save current layout as a Space", give it a name, and it becomes a new Space on the ribbon (desktop app).
@@ -356,19 +356,16 @@ With several rows selected, the right-click menu offers exactly two batch action
 | A sub-note | The ＋ at the end of a note row (tooltip "New sub-note"), or right-click the note | Written into `<Note>.fd/` |
 | A folder | Right-click blank space → "New folder"; right-click a folder → "New subfolder" | Default name "New folder" |
 | A database | Right-click blank space or a folder → "New base" | `Untitled database.db` |
-| A drawing board | Sidebar "New whiteboard", right-click, command palette | `Untitled whiteboard.excalidraw.md` |
-| A notebook | Right-click "New notebook", command palette | `Untitled notebook.notebook.md` plus the matching `.fd/` |
+| A drawing board | "New whiteboard / notebook" in the sidebar ＋, a right-click menu or the command palette, then "Infinite canvas" | `Untitled whiteboard.excalidraw.md` |
+| A notebook | The same entry, then "Notebook" | `Untitled notebook.notebook.md` plus the matching `.fd/` |
 | A dashboard | Right-click → "New dashboard", command palette | `Untitled dashboard.dashboard.md` |
 
-- The sidebar's top strip has exactly two buttons: "New note" and "New whiteboard". Folders, bases and dashboards can only be created from a context menu (or the command palette).
+- At the top of the sidebar, the ＋ beside "New note" creates folders, databases, whiteboards, notebooks and dashboards. The right-click menu has the same entries.
 - `⌘/Ctrl + N` means "New note" only inside the Amadeus space — it takes over the new-chat binding while you are there and hands it back when you leave. With no vault open the command does nothing.
 - A new note really is called `Untitled.md` on disk (it follows the interface language: `未命名.md` in Chinese; a name clash ignores case), but the title bar shows an empty field with the placeholder "New page". Editing the title renames the file.
 - Sub-notes live in a `.fd` folder named after the note. That folder is hidden in the tree; the sub-notes hang off the parent note's row, which grows a chevron and a child count.
 - Creating a base with a name that already exists is rejected up front: "“{name}” already exists". That is deliberate — a table's file name and its internal title must match, and auto-appending a suffix would split them.
 - If you have plugins installed, their own "New X" entries appear below these built-in ones, with the plugin's own icon and wording.
-
-> [!warning]
-> In the new-whiteboard dialog, the part that picks paper size and orientation ("纸张", "无限画布", "纵向", "横向") is in Chinese only, including in the English interface.
 
 ### Renaming and moving
 
@@ -554,7 +551,7 @@ Type `/` at the start of a line or after a space in any text block and a block-t
 | Columns | Puts this block on its own row and opens a column to its right | — |
 | Page | A child note, plus a link to it | — |
 | Database | A new database file, embedded | — |
-| Drawing | A new Excalidraw drawing file, embedded | — |
+| Whiteboard | A new Excalidraw drawing file, embedded | — |
 | Link database | Embeds a database that already exists in the vault | — |
 | Note view | A view whose every row is a note | — |
 | Template | Opens the template picker and inserts what you choose | — |
@@ -703,7 +700,7 @@ Callouts:
 - "Page" creates a child note in this note's sub-folder, inserts a `[[link]]` to it, and opens it.
 - "Database" creates a database file and embeds it as `![[…]]`, rendered as an interactive table. "Link database" lists every database in the vault for you to pick from; with none there yet it shows "No databases in this vault yet (create one with /database)".
 - "Note view" creates a folder plus a view definition in which every row is a note.
-- "Drawing" creates a drawing file and embeds it, in the same format the Obsidian Excalidraw plugin uses, so one vault opens in both.
+- "Whiteboard" creates a drawing file and embeds it, in the same format the Obsidian Excalidraw plugin uses, so one vault opens in both.
 - "Template" opens the template picker — templates live in the vault's `templates/` folder — and inserts the one you choose at the caret.
 - "Button" inserts an unconfigured button block; clicking that fresh button opens the builder, where you attach a manual automation rule, a label, an icon and an optional confirmation prompt. Desktop only.
 - To tick a to-do, click the box itself: it is drawn in the list's left margin, and a click that lands on the text does nothing.
@@ -923,7 +920,7 @@ The main card behaves almost exactly like a normal card: select it, drag it, res
 > Notes in the old format need an upgrade before they have cards or a canvas. Settings → Notes → "Editing and safety" → "Upgrade legacy notes to v4 plain Markdown on open" is on by default; turn it off and old notes get neither cards nor the view pill. The upgrade is written to disk only after you really edit the note.
 
 > [!warning]
-> Cards and canvas mode are not the same thing as "New whiteboard" in a folder's right-click menu. A drawing board is its own separate file; a card is another view of the same note.
+> Cards and canvas mode are not the same thing as "New whiteboard / notebook" in a folder's right-click menu. A drawing board is its own separate file; a card is another view of the same note.
 
 To try it straight away: open the command palette (`⌘/Ctrl + K`) and search for "Open the tutorial". It creates a real note in your vault, [[Amadeus 使用教程]], where each lesson is a card and the parent/child links indent into a hierarchy in doc mode and lay out as one branch in canvas mode. You need an open vault first, or the tutorial has nowhere to go. The file name does not follow the interface language — both languages write the same file — and an existing tutorial is never overwritten, so delete it first if you want a fresh one.
 
@@ -2451,7 +2448,7 @@ Which one to reach for:
 
 They are easy to tell apart in the sidebar too: board files carry a pen-nib icon at the start of the row, while canvas mode has no file of its own and travels with the note.
 
-One naming trap: the app labels the same thing two ways — the sidebar and the command palette say "New whiteboard", while the slash menu inside a note says "Drawing". Both mean the drawing board described in this chapter.
+The entry is called "New whiteboard / notebook" because one dialog creates both: "Infinite canvas" gives you the drawing board described in this chapter, and "Notebook" gives you one you turn page by page (see "Handwriting notebooks").
 
 > [!note] The in-app tutorial describes canvas mode as arranging blocks "like a whiteboard". That is only a comparison — canvas mode has no pens, so there are no freehand strokes; rectangles, ellipses, text and frames are all there, and the arrow tool draws connectors.
 
@@ -2459,21 +2456,19 @@ One naming trap: the app labels the same thing two ways — the sidebar and the 
 
 Three ways in. All of them need a vault open and Amadeus as the current Space:
 
-- Command palette `⌘/Ctrl + K` → "New whiteboard". Creates it at the vault root.
-- The pen-nib button "New whiteboard" at the top of the sidebar, next to "New note". Also creates it at the root; the button row is hidden while there is text in the sidebar search box.
-- Right-click a folder → "New whiteboard". Creates it inside that folder, then expands the tree and opens it. The folder menu order is fixed: New note / New subfolder / New database / New whiteboard / New dashboard.
+- Command palette `⌘/Ctrl + K` → "New whiteboard / notebook". Creates it at the vault root.
+- The ＋ beside "New note" at the top of the sidebar → "New whiteboard / notebook". Also creates it at the root; the button row is hidden while there is text in the sidebar search box.
+- Right-click a folder → "New whiteboard / notebook". Creates it inside that folder, then expands the tree and opens it. The folder menu order is fixed: "New note", "New subfolder", "New database", "New whiteboard / notebook", "New dashboard".
 
-All three open the same dialog, which asks three things at once: the name (prefilled "Untitled whiteboard"), the paper, and the orientation. Paper is either an infinite canvas (the default) or A4, A5, B4, B5; a portrait/landscape row appears only once you pick a paper. Enter confirms; Esc or a click outside cancels.
+All three open the same dialog: give it a name, then pick "Infinite canvas" or "Notebook". A name you have not changed follows the choice ("Untitled whiteboard" or "Untitled notebook"). Enter creates; Esc or a click outside cancels. Next time the dialog opens on the kind you last created on this device.
 
-The paper is only a starting default — you can change it at any time later from the board's ☰ menu.
+You do not pick a paper for an infinite canvas when you create it. To give it one, use the board's ☰ menu afterwards.
 
 The name is cleaned up: slashes are stripped, and a `.excalidraw` or `.excalidraw.md` ending you typed yourself is removed before the app appends the full one. A duplicate name is refused on the spot, with a message of the form "Sketch.excalidraw.md" already exists.
 
 The palette matches the command on a wide set of words: whiteboard, drawing, excalidraw, 「白板」 and 「画板」 all find it.
 
-> [!warning] With no vault open, "New whiteboard" in the command palette does nothing at all — no dialog, no error. Open a vault first.
-
-> [!note] The body of this dialog is shown in Chinese, on the English UI as well: 「纸张」 is paper, 「无限画布」 is infinite canvas, 「纵向」 is portrait, 「横向」 is landscape, 「取消」 is cancel and 「创建」 is create. Only the title and the prefilled name follow the interface language.
+> [!warning] With no vault open, "New whiteboard / notebook" in the command palette does nothing at all — no dialog, no error. Open a vault first.
 
 ### The tool capsule and the pens
 
@@ -2534,7 +2529,7 @@ The "Toolbar" section is hidden while the order is still the factory one — the
 
 ### Handwriting notebooks
 
-A notebook is a stack of pages you turn one at a time, made for writing with a pen. Right-click an empty spot or a folder and choose "New notebook", or search for it in the command palette. Give it a name, pick a paper ("Lined", "Grid", "Dotted", "Cornell" or "Blank") and a size (A4, A5, B5 or "This screen"), then click "Create".
+A notebook is a stack of pages you turn one at a time, made for writing with a pen. Choose "New whiteboard / notebook" and pick "Notebook" in the dialog, or search for "New notebook" in the command palette, which opens with it already picked. Give it a name, pick a paper ("Lined", "Grid", "Dotted", "Cornell" or "Blank"), a size (A4, A5, B4, B5 or "This screen") and an orientation, then click "Create".
 
 - Turning pages: swipe sideways, press `←` `→` or `PageUp` `PageDown`, scroll to the end of the page, pause and scroll on, or click the arrows beside the page number. Two fingers and writing never turn a page.
 - Adding pages: on the last page click "Add page", or pull it sideways and let go. An empty last page cannot be pulled into another, and the wheel never adds one.
@@ -2554,7 +2549,7 @@ The pen, colour and width are shared by the whole notebook. In the file list a n
 
 A board can live inside a note as a live, editable block that you draw on in place.
 
-- Insert it: on an empty line in a note type `/` → group "Advanced" → "Drawing" (the hint column reads Excalidraw). On mobile, use the "+" button in the floating toolbar (tooltip "Insert block") → "Advanced" → "Drawing".
+- Insert it: on an empty line in a note type `/` → group "Advanced" → "Whiteboard" (the hint column reads Excalidraw). On mobile, use the "+" button in the floating toolbar (tooltip "Insert block") → "Advanced" → "Whiteboard".
 - This path does not ask for a name: the file is named with a timestamp, such as "Whiteboard 2026-09-05 12.30.00", is always an infinite canvas, and is stored next to the note.
 - What stays in the note is a single reference line, written in the `![[Name.excalidraw]]` form. What you draw goes into the board file, not into the note.
 - The same board can be open in a tab and in several notes at once. Edit it anywhere and every other place updates immediately.
@@ -3054,7 +3049,8 @@ These commands come from Amadeus. They appear in the palette only in the desktop
 | Command | Shortcut | What it does |
 | --- | --- | --- |
 | New note | `⌘/Ctrl + N` | Creates an untitled note at the vault root and opens it |
-| New whiteboard | — | Creates a drawing board and opens it |
+| New whiteboard / notebook | — | Creates an infinite canvas or a notebook and opens it |
+| New notebook | — | Opens the same dialog with "Notebook" already picked |
 | New dashboard | — | Creates a dashboard and opens it |
 | Search notes (full text) | `⌘/Ctrl + Shift + F` | Opens the full-text search panel in the sidebar and searches every note body |
 | Open the tutorial | — | Writes a demo note into your vault and opens it — a real note you can edit |
@@ -3433,7 +3429,7 @@ Almost every "the feature is gone" report lands in one of these five. Run throug
 | On a second machine, Starred, Pinned and Collections are all empty | All three are stored on this device only and do not travel with the files | Mark them again on the new machine |
 
 > [!note]
-> A few labels still read in Chinese in the English UI: the calendar's column-mapping dialog, the due chip at the end of a to-do row, the paper-size dialog for a new whiteboard, the "新建链接" row in the `[[` completion, and the leftmost button on the inline toolbar that shows the current block type. That is how they ship — your language setting is fine.
+> A few labels still read in Chinese in the English UI: the calendar's column-mapping dialog, the due chip at the end of a to-do row, the "新建链接" row in the `[[` completion, and the leftmost button on the inline toolbar that shows the current block type. That is how they ship — your language setting is fine.
 
 ### Nothing responds on the canvas
 

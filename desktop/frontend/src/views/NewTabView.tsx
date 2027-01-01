@@ -19,7 +19,7 @@ import { useRecentViews, type RecentView } from '../recentViews'
 import { openRecent } from './openRecent'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { openNote, createDrawing, createDashboard, createNotebook } from '../amadeusNav'
+import { openNote, createBoard, createDashboard } from '../amadeusNav'
 import { openDailyNote } from '../amadeusTemplates'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openNewChat } from '../sessionNav'
@@ -32,7 +32,6 @@ import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 
 registerMessages({
-  'newtab.newDrawing': { zh: '新建白板', en: 'New whiteboard' },
   'newtab.newDashboard': { zh: '新建仪表盘', en: 'New dashboard' },
   'newtab.createSection': { zh: '新建', en: 'New' },
   'newtab.openSection': { zh: '打开', en: 'Open' },
@@ -73,7 +72,7 @@ export function NewTabView({ leaf }: ViewProps) {
   const hasBackend = !!window.tangu?.backendStatus
   const amadeusOn = amadeusAvailable() && AMADEUS_ENABLED // 笔记/文件项跟随 Amadeus 门控(与 Space 注册同纪律)
   // 库是惰性恢复的,而「新建」那一段全看 vaultRoot:启动缺省的主页 Space 没有侧栏、没人唤醒它 → 从主页点 ＋,
-  // 「新建笔记」点了没反应、「今天 / 新建白板 / 新建仪表盘」不出现(08-29 起,e2e:daily / e2e:dashdrag 红在这一步)。
+  // 「新建笔记」点了没反应、「今天 / 新建白板笔记本 / 新建仪表盘」不出现(08-29 起,e2e:daily / e2e:dashdrag 红在这一步)。
   // 与 WorkspaceView / pluginViews / AgentDesk 同一处方:用得着库的宿主自己唤醒(幂等)。
   useEffect(() => { if (amadeusOn) ensureAmadeusReady() }, [amadeusOn])
   const ws = () => useWorkspace.getState()
@@ -103,8 +102,7 @@ export function NewTabView({ leaf }: ViewProps) {
     { key: 'chat', icon: plus, label: t('sidebar.newChat'), run: newChat, show: hasNativeFeature('tangu') },
     { key: 'new-note', icon: plus, label: t('newtab.newNote'), run: newNote, show: amadeusOn && !!vaultRoot },
     { key: 'daily', icon: plus, label: t('newtab.today'), run: () => { void openDailyNote() }, show: amadeusOn && !!vaultRoot },
-    { key: 'new-drawing', icon: plus, label: t('newtab.newDrawing'), run: () => { void createDrawing('') }, show: amadeusOn && !!vaultRoot },
-    { key: 'new-notebook', icon: plus, label: t('amadeus.new.notebook'), run: () => { void createNotebook('') }, show: amadeusOn && !!vaultRoot },
+    { key: 'new-drawing', icon: plus, label: t('amadeus.new.drawing'), run: () => { void createBoard('') }, show: amadeusOn && !!vaultRoot },
     { key: 'new-dashboard', icon: plus, label: t('newtab.newDashboard'), run: () => { void createDashboard('') }, show: amadeusOn && !!vaultRoot },
     ...pluginCreators.map((o): Item => ({
       key: `creator:${o.pluginId}:${o.item.id}`,

@@ -1242,7 +1242,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   color: inherit; font: inherit; font-size: var(--ui-font-caption, 11px); padding: 2px 8px; border-radius: var(--radius-sm, 8px); cursor: pointer;
 }
 .amx-bs-chip:hover { background: var(--button-hover-bg, rgba(127, 127, 127, 0.12)); }
-/* --color-* 是 excalidraw 的 token;askNewDrawing 的弹窗不在它作用域内 → 回落到 LCL 的 --primary。 */
+/* --color-* 是 excalidraw 的 token;askNewBoard 的弹窗不在它作用域内 → 回落到 LCL 的 --primary。 */
 .amx-bs-chip[data-on] {
   border-color: var(--color-primary, var(--primary, #635bff));
   color: var(--color-primary, var(--primary, #635bff));
@@ -2642,7 +2642,23 @@ html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg
 .amx-pages-loose h3 { margin: 0; font-size: var(--ui-font-body, 13px); font-weight: 600; }
 .amx-pages-loose p { margin: 2px 0 10px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
 
-/* 新建笔记本:五种纸 */
+/* 新建白板笔记本:两种形态 */
+.amx-kindpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.amx-kindpick-one { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; padding: 12px 8px 11px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text); font: inherit; text-align: center; cursor: pointer; transition: background var(--duration-fast) var(--ease-surface); }
+.amx-kindpick-one:hover { background: var(--overlay-light); }
+.amx-kindpick-one[data-on] { background: var(--accent-tint); }
+.amx-kindpick-one:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--accent-line); }
+.amx-kindpick-one svg { width: 150px; max-width: 100%; height: auto; margin-bottom: 5px; color: var(--text-muted); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: color var(--duration-fast) var(--ease-surface); }
+.amx-kindpick-one[data-on] svg { color: var(--text); }
+.amx-kindpick-one rect { fill: var(--bg-card); }
+.amx-kindpick-dots { fill: var(--text-muted); stroke: none; opacity: .35; }
+.amx-kindpick-lines { stroke: var(--border); stroke-width: 1; }
+.amx-kindpick-name { font-size: var(--ui-font-body, 13px); font-weight: 500; }
+.amx-kindpick-hint { font-size: var(--ui-font-meta, 12px); line-height: 1.4; color: var(--text-muted); }
+.amx-kindpick-paper { display: flex; flex-direction: column; gap: 12px; animation: lcl-fade-in var(--duration-fast) var(--ease-surface); }
+.amx-kindpick-size { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+
+/* 笔记本的五种纸 */
 .amx-paperpick { display: flex; flex-wrap: wrap; gap: 8px; }
 .amx-paperpick-one { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1 1 52px; min-width: 52px; padding: 8px 4px 6px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; }
 .amx-paperpick-one:hover { background: var(--overlay-light); }
