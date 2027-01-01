@@ -436,6 +436,14 @@ PKG=com.forsion.tangu.nativepreview npm run emu:boardink   # 约 1.5 分钟；�
 要手势导航。B3c 把让边请求和手势进度拦在页面外，当作更早的系统；本机只有 Android 15 的镜像，旧系统没有真跑过。
 预览包遇到装着的伴随包 `com.forsion.tangu.hands` 启动会崩，跑之前先 `adb shell pm disable-user --user 0 com.forsion.tangu.hands`，跑完 `pm enable`。
 
+### 手写笔侧键
+
+白板把笔上的键映射成工具（默认侧键 = 橡皮：按一下切换、再按一下切回，按住时临时使用；第二个键 = 撤销）。映射和手势规则在 Xuan 的
+`src/penButton.ts`，原生只管报按下和松开：`AppActivity` 的三个 `dispatch*` 覆写把事件先给 `PenButtonPlugin.kt` 看，
+笔自带的按键状态和按键码两路合成一路（`PenButtons.kt`），经 `src/penButton.ts` 变成页面事件 `forsion:penbutton`。
+白板开着时才听；那时笔发来的翻页键归白板，平时和键盘上的翻页键一律不动。只有厂商自家应用能读到的键（如部分笔的双击）收不到。
+仪器：`npm run test:penbutton`、`PenButtonsTest.kt`，都不用设备。
+
 ### 量帧：哪一下卡、卡在哪（`emu:perf`）
 
 「手感像网页」「点了要等一下才动」这类反馈先跑它，拿到数再改（2026-10-11 建）：

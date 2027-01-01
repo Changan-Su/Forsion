@@ -20,6 +20,7 @@ import { installMobilePlugins } from './plugins/installMobilePlugins'
 import { capacitorPluginStorageFs, pluginStorageBaseUrl } from './plugins/capacitorPluginFs'
 import { createMobilePluginStorage } from './plugins/pluginStorageHost'
 import { isSafePluginExt } from '../../desktop/shared/amadeus/pluginFiles'
+import { installPenButton } from './penButton'
 
 const VAULT_MODE_KEY = 'amadeus_vault_mode' // 'cloud'(缺省,移动端主打云客户端) | 'local'(显式选过才本地)
 const vaultMode = (): 'local' | 'cloud' => {
@@ -36,6 +37,7 @@ void installMobileShim().then(async (ok) => {
     tangu: { getConfig(): Promise<{ backendUrl: string; token: string; cloudApiBase?: string; cloudUrl?: string }> }
   }).tangu.getConfig()
   const getToken = (): string => cfg.token
+  installPenButton()
   // Amadeus 云桥 / 协作打的是**云端 API**,不是引擎:读 cloudApiBase(P1-K6 S1)。今天两者同值,
   // 手机把引擎切到「我的电脑」后 backendUrl 就变成隧道地址了,云桥不能跟着走。
   const cloudApi = cloudApiBaseOf(cfg)

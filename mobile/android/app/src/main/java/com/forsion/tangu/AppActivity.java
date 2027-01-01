@@ -3,6 +3,7 @@ package com.forsion.tangu;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
@@ -47,6 +48,8 @@ public class AppActivity extends BridgeActivity {
         registerPlugin(NativeChromePlugin.class);
         // 系统返回手势的过程(Android 14 起才有)与「再返回一次退出」的提示;一下返回做什么仍在页面里定(MobileRoot)。
         registerPlugin(NativeBackPlugin.class);
+        // 手写笔侧键:白板开着时读它的按下 / 松开(三个 dispatch* 覆写先交给它看)。
+        registerPlugin(PenButtonPlugin.class);
         // 会话列表 ↔ 对话的整屏切换由系统推动;它不接的时候页面走自己的过渡动画。
         registerPlugin(NativeSlidePlugin.class);
         // 系统文件选择器:原生半屏里点「添加文件」时 WebView 没有用户激活,<input type=file>.click() 会被 Chromium 静默丢掉。
@@ -139,11 +142,32 @@ public class AppActivity extends BridgeActivity {
      *  整屏切换正在走时手指落下,先让它落定,再把这一下交下去(NativeSlidePlugin.touched)。 */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        PenButtonPlugin pen = penButton();
+        if (pen != null) pen.motion(event);
         PluginHandle slide = getBridge() == null ? null : getBridge().getPlugin("NativeSlide");
         if (slide != null && slide.getInstance() instanceof NativeSlidePlugin) ((NativeSlidePlugin) slide.getInstance()).touched(event);
         PluginHandle back = getBridge() == null ? null : getBridge().getPlugin("NativeBack");
         if (back == null || !(back.getInstance() instanceof NativeBackPlugin)) return super.dispatchTouchEvent(event);
         return ((NativeBackPlugin) back.getInstance()).dispatching(event, () -> super.dispatchTouchEvent(event));
+    }
+
+    private PenButtonPlugin penButton() {
+        PluginHandle handle = getBridge() == null ? null : getBridge().getPlugin("PenButton");
+        return handle != null && handle.getInstance() instanceof PenButtonPlugin ? (PenButtonPlugin) handle.getInstance() : null;
+    }
+
+    /** 笔悬停在屏幕上方时按侧键走这里,不走触摸。 */
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        PenButtonPlugin pen = penButton();
+        if (pen != null) pen.motion(event);
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        PenButtonPlugin pen = penButton();
+        return (pen != null && pen.key(event)) || super.dispatchKeyEvent(event);
     }
 
     @Override

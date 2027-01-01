@@ -408,7 +408,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
         return { status: 'missing' }
       }
     },
-    writeDrawing: async (drawingPath, source) => { await ensureVault(); await vault.writeTextFile(drawingPath, source) },
+    // 带 base = 盘上还是读到的那一份才写(与桌面 / web 同契约):存白板会等停笔,读和写之间隔得下别的应用改这份文件。
+    writeDrawing: async (drawingPath, source, base) => {
+      const r = await writeText(drawingPath, source, { base })
+      return r === 'gone' ? { ok: false as const, current: null } : r
+    },
 
     // ---- 插件自定义文件类型的纯文本读写(desktop ipc.ts readTextFile/writeTextFile 同款) ----
     // 越界/不存在一律返回 null:absPath 走 resolveInVault(越界即抛),读不到也抛,catch 兜成 null。
