@@ -21,7 +21,7 @@ import '../theme/skins.css'
 import { AmadeusOverlays } from '../amadeusOverlays'
 import { NotificationHost } from '../components/NotificationHost'
 import { AmadeusNotebookView } from '../views/AmadeusNotebookView'
-import { createNotebook } from '../amadeusNav'
+import { createBoard } from '../amadeusNav'
 
 const params = new URLSearchParams(location.search)
 const num = (key: string, or: number): number => Number(params.get(key) ?? or)
@@ -143,7 +143,7 @@ export function installNotebookHarness(): void {
 /** 磁盘上那一页的活元素数。 */
     count: (file: string) => (JSON.parse(parseDrawing(files.get(notebookPagePath(BOOK, file)) ?? '')?.sceneJson ?? '{"elements":[]}') as { elements: { isDeleted?: boolean }[] }).elements.filter((e) => !e.isDeleted).length,
     loaded: () => Object.keys(useDrawStore.getState().entries).filter((k) => k.endsWith('.md')),
-    create: () => createNotebook(''),
+    create: () => createBoard('', 'notebook'),
     /** 那一页的整页图(连纸带线),和导出的 PDF 对照用。 */
     picture: async (file: string, width: number) => {
       const text = files.get(notebookPagePath(BOOK, file))!

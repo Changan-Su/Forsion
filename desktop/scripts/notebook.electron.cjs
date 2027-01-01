@@ -1,6 +1,6 @@
 /**
  * 笔记本 —— 真 Electron + 隔离库,盘上每一步都核对。
- *   E1 「新建笔记」右边的 ＋ 里选「新建笔记本」:盘上有目录文件和同名 .fd 里的一页;视图打开,右栏停在「页面」
+ *   E1 「新建笔记」右边的 ＋ 里选「新建白板笔记本」→「笔记本」:盘上有目录文件和同名 .fd 里的一页;视图打开,右栏停在「页面」
  *   E2 写一笔、加一页、再写一笔:两笔各在自己那页的文件里
  *   E3 笔记列表里是一行(名字 + 页数),点不开、也列不出里面的页
  *   E4 改名:目录和 .fd 一起改,视图跟过去;接着写进新位置,旧位置不会被写回来
@@ -80,9 +80,10 @@ async function main() {
     // ── E1 新建 ──
     await row('欢迎').waitFor({ timeout: 15000 })
     await win.locator('.t2o-plus').first().click()
-    await win.locator('.ctx-menu button', { hasText: '新建笔记本' }).waitFor({ timeout: 10000 })
+    await win.locator('.ctx-menu button', { hasText: '新建白板笔记本' }).waitFor({ timeout: 10000 })
     await shot('0-menu')
-    await win.locator('.ctx-menu button', { hasText: '新建笔记本' }).click()
+    await win.locator('.ctx-menu button', { hasText: '新建白板笔记本' }).click()
+    await win.locator('.amx-kindpick-one[data-kind="notebook"]').click()
     await win.locator('.amx-paperpick').waitFor({ timeout: 10000 })
     await win.locator('.dialog-input').fill('生物')
     await shot('1-dialog')

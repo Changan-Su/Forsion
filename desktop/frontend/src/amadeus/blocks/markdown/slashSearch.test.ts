@@ -3,7 +3,7 @@ import lookup from 'pinyinlite/index_full.js'
 import { rankSlashItems } from './slashSearch'
 
 const sheets = { label: 'Better Sheets', hint: '', kw: 'xlsx excel 表格 工作簿 better sheets', category: 'plugin' as const }
-const drawing = { category: 'basic' as const, label: '画板', hint: 'Excalidraw', kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 bb whiteboard 草图 sketch 流程图' }
+const drawing = { category: 'basic' as const, label: '白板', hint: 'Excalidraw', kw: 'drawing draw excalidraw 画板 huaban hb 手绘 白板 bb whiteboard 草图 sketch 流程图' }
 const table = { category: 'basic' as const, label: '表格', hint: '⊞', kw: 'table 表格 biaoge grid 网格' }
 const background = { category: 'basic' as const, label: '蓝色背景', hint: '', kw: 'bluebackground blue-background 蓝色背景' }
 const card = { category: 'basic' as const, label: '卡片', hint: 'Canvas', kw: 'card canvas 画布' }

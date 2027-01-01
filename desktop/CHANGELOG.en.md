@@ -1,5 +1,9 @@
 # Forsion changelog
 
+## Unreleased
+
+- **New whiteboard / notebook** — Whiteboards and notebooks now share one entry. Click "New whiteboard / notebook", then pick "Infinite canvas" or "Notebook" by its picture. For a notebook, choose the paper, size and orientation; B4 is new. The dialog opens on the kind you last created. An infinite canvas no longer asks for a paper size when you create it; you can still set one from the board's menu. In the `/` menu inside a note, "Drawing" is now called "Whiteboard", and searching for "drawing" still finds it.
+
 ## 2.15.19 (2026-12-30)
 
 - **Media is built into the desktop app** — Start a chat, choose Media from the mode menu below the message box and describe the picture or video you want. Choose the model, aspect ratio, duration and image count above the box. Pictures and storyboards appear on the right. Videos play in the chat. You can turn off Media in Settings → Plugins.

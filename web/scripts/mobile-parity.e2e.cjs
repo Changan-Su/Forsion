@@ -421,7 +421,7 @@ async function main() {
       await shot('tablet-1180x820-notes.png')
       await check('landscape board: menu button and tool island clear of both capsules', async () => {
         await page.locator('.mb-sidecol .amx-tree .t2o-plus').click()
-        await page.getByText('新建白板', { exact: true }).first().click()
+        await page.getByText('新建白板笔记本', { exact: true }).first().click()
         await page.getByRole('button', { name: '创建', exact: true }).click()
         await page.waitForSelector('.mb-view[data-view="amadeus-drawing"] .excalidraw .App-menu_top > .shapes-section')
         await page.waitForTimeout(900)
