@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const made = vi.hoisted(() => vi.fn(async (_path: string, _paper: Record<string, unknown>) => 'failed'))
+const made = vi.hoisted(() => vi.fn(async (_path: string, _paper: Record<string, unknown>) => 'ok'))
 vi.mock('@amadeus/store/notebookStore', async (orig) => ({ ...(await orig<object>()), createNotebookFiles: made }))
 const { askNewBoard, lastBoardKind, NewBoardHost } = await import('./askNewBoard')
 const { createBoard } = await import('../../amadeusNav')
@@ -103,6 +103,7 @@ describe('new whiteboard / notebook dialog', () => {
 
   it('creates a landscape B4 notebook through createBoard', async () => {
     vi.spyOn(window, 'alert').mockImplementation(() => {})
+    usePageStore.setState({ refreshStructure: async () => {} })
     let done!: Promise<string | null>
     act(() => { done = createBoard('课') })
     expect(q('.dialog-title').textContent).toBe('在「课」中新建白板笔记本')
@@ -111,8 +112,56 @@ describe('new whiteboard / notebook dialog', () => {
     chip('横向')
     type('化学')
     click(primary())
-    await done
+    expect(await done).toBe('课/化学.notebook.md')
+    expect(window.alert).not.toHaveBeenCalled()
     expect(made).toHaveBeenCalledWith('课/化学.notebook.md', expect.objectContaining({ paper: 'B4', landscape: true }))
+  })
+
+  it('a second request starts over and cancels the first', async () => {
+    const first = open('a')
+    type('会议')
+    const second = open('b', 'notebook')
+    expect(await first).toBeNull()
+    expect([input().value, chosen()]).toEqual(['未命名笔记本', 'notebook'])
+    cancel()
+    await second
+  })
+
+  it('Enter creates from the name and from a selected option, but not from an unselected one', async () => {
+    const enter = (el: HTMLElement, init: KeyboardEventInit = {}): void => act(() => { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init })) })
+    const first = open('t')
+    enter(input(), { isComposing: true })
+    enter(q('.amx-kindpick-one[data-kind="notebook"]'))
+    expect(chosen()).toBe('canvas') // still open
+    enter(input())
+    expect(await first).toEqual({ kind: 'canvas', name: '未命名白板' })
+    const second = open('t')
+    pick('notebook')
+    enter(q('.amx-kindpick-one[data-on]'))
+    expect(await second).toMatchObject({ kind: 'notebook', name: '未命名笔记本' })
+    const third = open('t') // and the memory goes back to the canvas
+    pick('canvas')
+    enter(input())
+    await third
+    expect(localStorage.getItem(KEY)).toBe('canvas')
+  })
+
+  it('a name that is only slashes or the suffix cannot be created; a typed suffix is dropped', async () => {
+    const done = open('t')
+    for (const [kind, bad] of [['canvas', '/'], ['canvas', '.excalidraw.md'], ['notebook', '.notebook.md']]) {
+      pick(kind)
+      type(bad)
+      expect(primary().disabled).toBe(true)
+    }
+    type('课/堂.notebook.md')
+    click(primary())
+    expect(await done).toMatchObject({ name: '课堂' })
+  })
+
+  it('the phone back button cancels', async () => {
+    const done = open('t')
+    act(() => { window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })) })
+    expect(await done).toBeNull()
   })
 
   it('the "New notebook" command preselects the notebook without changing what is remembered', () => {

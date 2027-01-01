@@ -625,8 +625,7 @@ export async function createBoard(parent: string, kind?: BoardKind): Promise<str
 /** 无限画布(.excalidraw.md)。同 newBase:出生即命名 + 先挡重名 —— saveAttachment 撞名把 -N 插在最后一个扩展名前,
  *  `x.excalidraw.md` 会变成 `x.excalidraw-1.md`,后缀一破就掉出白板判定、混回笔记树。 */
 async function writeDrawing(dir: string, picked: Extract<NewBoard, { kind: 'canvas' }>): Promise<string | null> {
-  const name = picked.name.trim().replace(/[\\/]/g, '').replace(/\.excalidraw(\.md)?$/i, '')
-  if (!name) return null
+  const { name } = picked
   const rel = dir ? `${dir}/${name}.excalidraw.md` : `${name}.excalidraw.md`
   if (usePageStore.getState().files.some((f) => f.replace(/\\/g, '/') === rel)) {
     window.alert(translate('amadeus.exists', { name: `${name}.excalidraw.md` }))
@@ -658,8 +657,7 @@ async function writeDrawing(dir: string, picked: Extract<NewBoard, { kind: 'canv
 
 /** 笔记本(.notebook.md + 同名 .fd 里的第一页)。 */
 async function writeNotebook(dir: string, picked: Extract<NewBoard, { kind: 'notebook' }>): Promise<string | null> {
-  const name = picked.name.trim().replace(/[\\/]/g, '').replace(/\.notebook(\.md)?$/i, '')
-  if (!name) return null
+  const { name } = picked
   const path = `${dir ? `${dir}/` : ''}${name}.notebook.md`
   const made = await createNotebookFiles(path, picked.paper)
   if (made !== 'ok') {

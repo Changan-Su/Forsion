@@ -1,11 +1,12 @@
 import { isImeKeyEvent } from '@lcl/engine/ime'
 import { registerMessages, translate, useI18n } from '../../i18n'
 /** 新建白板笔记本:名字和形态(无限画布 / 笔记本)在一个弹窗里问掉,纸张只归笔记本。Host 挂在 AmadeusOverlays(三端共用)。 */
-import { useRef, useState } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import { create } from 'zustand'
 import { PAPERS, PAPER_IDS, PAPER_KINDS, type Paper, type PaperId, type PaperKind } from '@amadeus-shared/excalidraw/board'
 import type { PagePaper } from '../store/notebookStore'
 import '../notebook/paperNames'
+import { useMobileBackClose } from '../lib/mobileBack'
 import { DialogFrame } from './DialogFrame'
 
 registerMessages({
@@ -19,6 +20,7 @@ registerMessages({
   'boardDialog.size': { zh: '大小', en: 'Size' },
   'boardDialog.screen': { zh: '跟屏幕', en: 'This screen' },
   'boardDialog.screenHint': { zh: '一页和现在这块屏幕一样大，不用放大就能写。换到别的设备上字会显得大些或小些。', en: 'One page is as large as this screen, so you can write without zooming in. On another device the writing will look larger or smaller.' },
+  'boardDialog.orientation': { zh: '方向', en: 'Orientation' },
   'boardDialog.portrait': { zh: '纵向', en: 'Portrait' },
   'boardDialog.landscape': { zh: '横向', en: 'Landscape' },
   'boardDialog.create': { zh: '创建', en: 'Create' },
@@ -28,9 +30,11 @@ registerMessages({
 export type BoardKind = 'canvas' | 'notebook'
 export type NewBoard = { kind: 'canvas'; name: string } | { kind: 'notebook'; name: string; paper: PagePaper }
 
-interface Req { title: string; kind: BoardKind; resolve: (v: NewBoard | null) => void }
+interface Req { id: number; title: string; kind: BoardKind; resolve: (v: NewBoard | null) => void }
 
 const useStore = create<{ req: Req | null }>(() => ({ req: null }))
+
+let reqId = 0
 
 /** 上次建的是哪种,只存这台设备。 */
 const KIND_KEY = 'forsion_new_board_kind'
@@ -42,7 +46,7 @@ export function lastBoardKind(): BoardKind {
 export function askNewBoard(title: string, kind: BoardKind = lastBoardKind()): Promise<NewBoard | null> {
   return new Promise((resolve) => {
     useStore.getState().req?.resolve(null) // 单例,与 askString 同款
-    useStore.setState({ req: { title, kind, resolve } })
+    useStore.setState({ req: { id: ++reqId, title, kind, resolve } })
   })
 }
 
@@ -56,10 +60,11 @@ export function settleNewBoard(v: NewBoard | null): void {
 
 export function NewBoardHost(): React.JSX.Element | null {
   const req = useStore((s) => s.req)
+  useMobileBackClose(!!req, () => settleNewBoard(null)) // Android 返回 = 取消
   if (!req) return null
   return (
     <div className="am-app tangu-lovable" style={{ display: 'contents' }}>
-      <Dialog req={req} settle={(v) => { if (useStore.getState().req === req) settleNewBoard(v) }} />
+      <Dialog key={req.id} req={req} settle={(v) => { if (useStore.getState().req === req) settleNewBoard(v) }} />
     </div>
   )
 }
@@ -79,6 +84,10 @@ export function notebookPaper(kind: PaperKind, size: NotebookSize, landscape: bo
 /** 没改过的名字跟着形态走;typed = 用户打的字,null = 没改过。 */
 export const boardName = (typed: string | null, kind: BoardKind): string =>
   typed ?? translate(kind === 'notebook' ? 'amadeus.default.notebook' : 'amadeus.default.drawing')
+
+/** 写盘用的文件名:去掉斜杠和用户自己敲的后缀。清理后是空的就不能创建。 */
+export const boardFileName = (name: string, kind: BoardKind): string =>
+  name.trim().replace(/[\\/]/g, '').replace(kind === 'notebook' ? /\.notebook(\.md)?$/i : /\.excalidraw(\.md)?$/i, '').trim()
 
 const DOTS = Array.from({ length: 7 * 12 }, (_, i) => <circle key={i} cx={9 + (i % 12) * 12} cy={6 + Math.floor(i / 12) * 12} r=".8" />)
 const ART: Record<BoardKind, React.JSX.Element> = {
@@ -137,23 +146,31 @@ function Dialog({ req, settle }: { req: Req; settle: (v: NewBoard | null) => voi
   const [size, setSize] = useState<NotebookSize>('A4')
   const [landscape, setLandscape] = useState(false)
   const name = boardName(typed, kind)
+  const v = boardFileName(name, kind)
   const submit = (): void => {
-    const v = name.trim()
     if (!v) return
     settle(kind === 'canvas' ? { kind, name: v } : { kind, name: v, paper: notebookPaper(paper, size, landscape) })
+  }
+  // 名字框里、或已选中的那一项上按回车 = 创建;没选中的项照常先选中。
+  const onEnter = (e: KeyboardEvent<HTMLElement>): void => {
+    if (e.key !== 'Enter' || e.repeat || isImeKeyEvent(e)) return
+    const el = e.target as HTMLElement
+    if (el.tagName !== 'INPUT' && !el.closest('[data-on]')) return
+    e.preventDefault()
+    submit()
   }
   return (
     <DialogFrame title={req.title} onClose={() => settle(null)} footer={
       <div className="dialog-actions">
         <button className="dialog-btn" onClick={() => settle(null)}>{t('boardDialog.cancel')}</button>
-        <button className="dialog-btn" data-primary disabled={!name.trim()} onClick={submit}>{t('boardDialog.create')}</button>
+        <button className="dialog-btn" data-primary disabled={!v} onClick={submit}>{t('boardDialog.create')}</button>
       </div>
     }>
+      <div className="amx-kindpick-form" onKeyDown={onEnter}>
       <input
         className="dialog-input" data-initial-focus aria-label={t('boardDialog.name')} value={name}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => setTyped(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKeyEvent(e)) { e.preventDefault(); submit() } }}
       />
       <KindPick kind={kind} onPick={setKind} />
       {kind === 'notebook' && (
@@ -169,20 +186,21 @@ function Dialog({ req, settle }: { req: Req; settle: (v: NewBoard | null) => voi
           </div>
           <div className="dialog-msg">{t('boardDialog.size')}</div>
           <div className="amx-kindpick-size">
-            <div className="amx-bs-row">
-              {PAPER_IDS.map((s) => <button key={s} type="button" className="amx-bs-chip" data-on={size === s || undefined} onClick={() => setSize(s)}>{s}</button>)}
-              <button type="button" className="amx-bs-chip" data-on={size === 'screen' || undefined} onClick={() => setSize('screen')}>{t('boardDialog.screen')}</button>
+            <div className="amx-bs-row" role="group" aria-label={t('boardDialog.size')}>
+              {PAPER_IDS.map((s) => <button key={s} type="button" className="amx-bs-chip" aria-pressed={size === s} data-on={size === s || undefined} onClick={() => setSize(s)}>{s}</button>)}
+              <button type="button" className="amx-bs-chip" aria-pressed={size === 'screen'} data-on={size === 'screen' || undefined} onClick={() => setSize('screen')}>{t('boardDialog.screen')}</button>
             </div>
             {size !== 'screen' && (
-              <div className="amx-bs-row">
-                <button type="button" className="amx-bs-chip" data-on={!landscape || undefined} onClick={() => setLandscape(false)}>{t('boardDialog.portrait')}</button>
-                <button type="button" className="amx-bs-chip" data-on={landscape || undefined} onClick={() => setLandscape(true)}>{t('boardDialog.landscape')}</button>
+              <div className="amx-bs-row" role="group" aria-label={t('boardDialog.orientation')}>
+                <button type="button" className="amx-bs-chip" aria-pressed={!landscape} data-on={!landscape || undefined} onClick={() => setLandscape(false)}>{t('boardDialog.portrait')}</button>
+                <button type="button" className="amx-bs-chip" aria-pressed={landscape} data-on={landscape || undefined} onClick={() => setLandscape(true)}>{t('boardDialog.landscape')}</button>
               </div>
             )}
           </div>
           {size === 'screen' && <p className="amx-paperpick-hint">{t('boardDialog.screenHint')}</p>}
         </div>
       )}
+      </div>
     </DialogFrame>
   )
 }

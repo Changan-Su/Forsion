@@ -2454,15 +2454,16 @@ The entry is called "New whiteboard / notebook" because one dialog creates both:
 
 ### Creating a drawing board
 
-Three ways in. All of them need a vault open and Amadeus as the current Space:
+Four ways in. All of them need a vault open:
 
 - Command palette `⌘/Ctrl + K` → "New whiteboard / notebook". Creates it at the vault root.
 - The ＋ beside "New note" at the top of the sidebar → "New whiteboard / notebook". Also creates it at the root; the button row is hidden while there is text in the sidebar search box.
-- Right-click a folder → "New whiteboard / notebook". Creates it inside that folder, then expands the tree and opens it. The folder menu order is fixed: "New note", "New subfolder", "New database", "New whiteboard / notebook", "New dashboard".
+- New tab page → "New whiteboard / notebook" under "New". Also creates it at the root.
+- Right-click a folder → "New" → "New whiteboard / notebook". Creates it inside that folder, then expands the tree and opens it. The order inside "New" is fixed: "New note", "New subfolder", "New database", "New whiteboard / notebook", "New dashboard".
 
-All three open the same dialog: give it a name, then pick "Infinite canvas" or "Notebook". A name you have not changed follows the choice ("Untitled whiteboard" or "Untitled notebook"). Enter creates; Esc or a click outside cancels. Next time the dialog opens on the kind you last created on this device.
+All four open the same dialog: give it a name, then pick "Infinite canvas" or "Notebook". A name you have not changed follows the choice ("Untitled whiteboard" or "Untitled notebook"). Enter creates; Esc or a click outside cancels. Next time the dialog opens on the kind you had picked when you last clicked "Create" on this device.
 
-You do not pick a paper for an infinite canvas when you create it. To give it one, use the board's ☰ menu afterwards.
+You do not pick a paper for an infinite canvas when you create it. To give it one, use the board's "More actions" menu (⋯) afterwards.
 
 The name is cleaned up: slashes are stripped, and a `.excalidraw` or `.excalidraw.md` ending you typed yourself is removed before the app appends the full one. A duplicate name is refused on the spot, with a message of the form "Sketch.excalidraw.md" already exists.
 
@@ -2550,7 +2551,7 @@ The pen, colour and width are shared by the whole notebook. In the file list a n
 A board can live inside a note as a live, editable block that you draw on in place.
 
 - Insert it: on an empty line in a note type `/` → group "Advanced" → "Whiteboard" (the hint column reads Excalidraw). On mobile, use the "+" button in the floating toolbar (tooltip "Insert block") → "Advanced" → "Whiteboard".
-- This path does not ask for a name: the file is named with a timestamp, such as "Whiteboard 2026-09-05 12.30.00", is always an infinite canvas, and is stored next to the note.
+- This path does not ask for a name: the file is named with a timestamp, such as "Whiteboard 2026-09-05 12.30.00", is always an infinite canvas, and is stored in the note's `.fd/` folder.
 - What stays in the note is a single reference line, written in the `![[Name.excalidraw]]` form. What you draw goes into the board file, not into the note.
 - The same board can be open in a tab and in several notes at once. Edit it anywhere and every other place updates immediately.
 - A plain link without the exclamation mark, `[[Name.excalidraw]]`, opens the board in a whiteboard tab when clicked instead of creating a note of that name.
