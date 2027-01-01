@@ -111,7 +111,7 @@ async function main() {
       window.tangu = { ...(window.tangu || {}), cloudFetch: async (req) => {
         if (req.method === 'POST') { window.__cover.used.push(req.body.downloadLocation); return { status: 200, json: { ok: true } } }
         if (window.__cover.mode !== 'unsplash') return { status: 0, error: 'offline' }
-        return { status: 200, json: { photos: [1, 2, 3, 4].map((n) => ({ thumb: photo(n) + '?w=320', full: photo(n) + '?w=1600', author: 'Photographer ' + n, authorUrl: 'https://unsplash.com/@p' + n, downloadLocation: 'https://api.unsplash.com/photos/p' + n + '/download' })) } }
+        return { status: 200, json: { photos: [1, 2, 3, 4].map((n) => ({ thumb: photo(n) + '?w=320&ixid=x' + n, full: photo(n) + '?w=1600&ixid=x' + n, author: 'Photographer ' + n, authorUrl: 'https://unsplash.com/@p' + n, downloadLocation: 'https://api.unsplash.com/photos/p' + n + '/download' })) } }
       } }
       window.amadeus.searchImages = async () => {
         if (window.__cover.mode === 'offline') throw new Error('offline')
@@ -127,6 +127,7 @@ async function main() {
     await search('unsplash', 'helix')
     await loaded(4)
     check('Online search shows Unsplash photos with linked credits', await p.locator('a.amx-coverpick-cap').count() === 4)
+    check('Unsplash API thumbnails load from Unsplash, not the device cache', await p.locator('.amx-coverpick-item img').evaluateAll((imgs) => imgs.every((i) => i.src.startsWith('https://images.unsplash.com/'))))
     await p.screenshot({ path: path.join(SHOTS, 'search-unsplash.png') })
     await p.locator('.amx-coverpick-item').first().click()
     await p.waitForFunction(() => window.__upage.writes.some((w) => w.text.includes('search-1?w=1600')))
@@ -134,6 +135,7 @@ async function main() {
     await p.locator('.amx-coverpick-item').first().click()
     check('Clicking the chosen photo again does not report again', await p.evaluate(() => window.__cover.used.length === 1))
     await p.waitForSelector('.amx-cover-credit')
+    check('An Unsplash API cover loads from Unsplash, not the device cache', await p.locator('.amx-cover > img').evaluate((i) => i.src.startsWith('https://images.unsplash.com/') && i.src.includes('ixid=')))
     check('The cover credits the photographer and Unsplash', await p.locator('.amx-cover-credit').innerText() === 'Photographer 1 / Unsplash')
     await p.screenshot({ path: path.join(SHOTS, 'cover-credit.png') })
     await search('openverse', 'helix')

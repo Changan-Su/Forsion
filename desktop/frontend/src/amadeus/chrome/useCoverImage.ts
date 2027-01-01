@@ -11,6 +11,14 @@ function remoteImage(source: string): boolean {
   } catch { return false }
 }
 
+/** Unsplash API results carry `ixid`; its terms require loading them from the returned URL every time, so they skip the device cache. */
+function hotlinked(source: string): boolean {
+  try {
+    const url = new URL(source)
+    return url.hostname === 'images.unsplash.com' && url.searchParams.has('ixid')
+  } catch { return false }
+}
+
 export function useCoverImage(source: string, attempt = 0) {
   const [state, setState] = useState({ source: '', attempt: -1, src: '', failed: false, uncached: false, loaded: false })
   const previousAttempt = useRef(attempt)
@@ -23,7 +31,7 @@ export function useCoverImage(source: string, attempt = 0) {
     const update = (value: { src: string; failed: boolean; uncached: boolean }): void => {
       if (active) setState({ source, attempt, ...value, loaded: false })
     }
-    if (!remoteImage(source)) update({ src: source, failed: false, uncached: false })
+    if (!remoteImage(source) || hotlinked(source)) update({ src: source, failed: false, uncached: false })
     else void loadCoverImage(source, refresh, controller.signal).then(({ blob, persisted }) => {
       if (!active) return
       objectUrl = URL.createObjectURL(blob)
