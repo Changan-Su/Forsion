@@ -2674,8 +2674,9 @@ html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg
 .amx-paperpick-sheet[data-kind='dots'] { background-image: radial-gradient(circle, var(--text-muted) .8px, transparent 1px); background-size: 7px 7px; background-position: 1px 3px; }
 .amx-paperpick-sheet[data-kind='cornell'] { background-image: linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--ink) 1px, transparent 0); background-size: 1px 44px, 100% 1px, 100% 1px, 100% 8px; background-position: 12px 6px, 0 6px, 0 50px, 0 6px; background-repeat: no-repeat, no-repeat, no-repeat, repeat; }
 @container dialog-frame (max-width: 440px) { /* 手机上五种纸排一行 */
-  .amx-paperpick { gap: 4px; }
-  .amx-paperpick-one { flex-basis: 44px; min-width: 44px; padding-inline: 0; }
+  .amx-paperpick { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .amx-paperpick-one { min-width: 0; padding-inline: 0; }
+  .amx-paperpick-sheet { width: min(44px, 100%); }
 }
 .amx-paperpick-hint { margin: 6px 0 0; font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-muted); }
 @media (pointer: coarse) {
