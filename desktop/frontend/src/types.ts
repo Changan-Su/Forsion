@@ -927,6 +927,8 @@ declare global {
       /** 网页版专用(webShim):协议更新状态 GET /api/auth/terms 与确认 POST /api/auth/terms/agree。
        *  桌面 / Android 走 cloudFetch;网页版不给 cloudFetch(有它会顺带打开只给桌面的成就 / 插件数据同步)。见 components/TermsUpdateDialog。 */
       termsStatus?(): Promise<{ status: number; json?: any }>
+      /** 网页版:笔记封面搜图(/amadeus/cover-search 及其 /used);桌面 / Android 走 cloudFetch */
+      coverSearch?(req: { path: string; method?: string; body?: unknown }): Promise<{ status: number; json?: any }>
       /** 网页版:公开会员方案列表(会员徽章的配色与中英文名);桌面 / Android 走 cloudFetch */
       membershipPlans?(): Promise<{ status: number; json?: any }>
       /** 网页版:公开的可购买方案(含各方案 perks.modelMultiplierCap,模型选择器据此写「X 起可用」);桌面 / Android 走 cloudFetch('/payment/offerings') */

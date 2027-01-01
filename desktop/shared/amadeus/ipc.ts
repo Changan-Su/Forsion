@@ -1601,7 +1601,7 @@ export interface AmadeusApi {
   linkMention?(pagePath: string, hit: { raw: string; occ: number; col: number; match: string }, inner: string): Promise<boolean>
   /** 抓取链接 og 元数据(书签卡;可选:桌面主进程实现,缺位端卡片降级纯链接)。 */
   fetchLinkMeta?(url: string): Promise<LinkMeta | null>
-  /** 封面图搜索(Openverse 免 key;可选:桌面主进程实现,缺位端只留 URL/上传两来源)。 */
+  /** 封面图搜索(Openverse 免 key,Unsplash 没有结果时用;可选)。 */
   searchImages?(query: string): Promise<Array<{ thumb: string; full: string; author?: string }>>
   /** A replay gap means cached file contents may also have changed while disconnected. */
   onStructureChange(cb: (reason?: 'replay-gap') => void): () => void

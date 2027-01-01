@@ -8,6 +8,7 @@ import { Search, Images, Image, Link2, Upload, X, Check } from 'lucide-react'
 import { create } from 'zustand'
 import './pageChrome.css'
 import { UNSPLASH_COVERS, searchFeaturedCovers } from './coverImages'
+import { coverCredit, coverValue, reportCoverUsed, searchCovers, type CoverHit, type CoverResults } from './coverSearch'
 import { useCoverImage } from './useCoverImage'
 import { UploadRing } from '@lcl/components'
 import { cancelUpload, oneSaveAtATime, retryUpload, startUpload, uploadFraction, useUploads } from '../../services/uploads'
@@ -34,7 +35,8 @@ registerMessages({
   'pgchrome.coverFailed': { zh: '封面加载失败，请检查网络或更换图片。', en: 'The cover could not load. Check your connection or choose another image.' },
   'pgchrome.cacheFailed': { zh: '图片已显示，但无法保存本地缓存。', en: 'The image is displayed, but could not be saved for offline use.' },
   'pgchrome.retryImage': { zh: '重试', en: 'Retry' },
-  'pgchrome.galleryHint': { zh: '搜索范围为 Unsplash 精选图片。', en: 'Search the curated Unsplash collection.' },
+  'pgchrome.searching': { zh: '正在搜索…', en: 'Searching…' },
+  'pgchrome.searchFailed': { zh: '联网搜索失败，请检查网络后重试。下面是内置图片。', en: 'Online search failed. Check your connection and try again. Built-in images are shown below.' },
   'pgchrome.results': { zh: '搜索结果', en: 'Search results' },
   'pgchrome.chooseCover': { zh: '选择封面 {index}', en: 'Choose cover {index}' },
   'pgchrome.imageUrl': { zh: '图片链接', en: 'Image URL' },
@@ -43,9 +45,9 @@ registerMessages({
   'pgchrome.tabGallery': { zh: '图库', en: 'Gallery' },
   'pgchrome.tabUrl': { zh: '链接', en: 'Link' },
   'pgchrome.tabUpload': { zh: '上传', en: 'Upload' },
-  'pgchrome.searchPlaceholder': { zh: '搜索精选图片…', en: 'Search featured images…' },
+  'pgchrome.searchPlaceholder': { zh: '搜索图片…', en: 'Search images…' },
   'pgchrome.search': { zh: '搜索', en: 'Search' },
-  'pgchrome.searchEmpty': { zh: '未找到匹配的精选图片，可使用链接或上传。', en: 'No matching featured images. Try Link or Upload.' },
+  'pgchrome.searchEmpty': { zh: '没有找到图片，换个词试试，或使用链接、上传。', en: 'No images found. Try another word, or use Link or Upload.' },
   'pgchrome.urlPlaceholder': { zh: '粘贴图片地址（https://…)', en: 'Paste an image URL (https://…)' },
   'pgchrome.setCover': { zh: '设为封面', en: 'Set as cover' },
   'pgchrome.coverUploadFailed': { zh: '封面没传上去', en: 'The cover didn’t upload' },
@@ -176,6 +178,7 @@ export function NoteCover({ page, cover: coverProp, coverY, onSetCover, onSetCov
   setCoverRef.current = setCover
   const originalSrc = coverSource(cover ?? '')
   const image = useCoverImage(originalSrc, imageAttempt)
+  const credit = coverCredit(cover ?? '')
   const pending = usePendingCovers((all) => (target ? all[target] : undefined))
   if (target && pending) return <PendingCover page={target} {...pending} />
   if (!target || !cover) return null
@@ -230,6 +233,9 @@ export function NoteCover({ page, cover: coverProp, coverY, onSetCover, onSetCov
           {!readOnly && <button onClick={() => setCover(null)}>{t('pgchrome.coverRemove')}</button>}
         </div>
       </div>}
+      {image.loaded && credit && <div className="amx-cover-credit">
+        <a href={credit.authorUrl} target="_blank" rel="noreferrer">{credit.author}</a> / <a href="https://unsplash.com/?utm_source=forsion&utm_medium=referral" target="_blank" rel="noreferrer">Unsplash</a>
+      </div>}
       {image.loaded && image.uncached && <div className="amx-cover-cache-hint" role="status">{t('pgchrome.cacheFailed')}</div>}
       {reposition && <div className="amx-cover-hint">{t('pgchrome.coverDragHint')}</div>}
       {!readOnly && (
@@ -263,7 +269,7 @@ function CoverThumbnail({ source, attempt, onState }: { source: string; attempt:
 }
 
 /** 封面选择器:独立的媒体 popover,共享应用浮层材质与字号。
- *  tab = 图库(打开即精选,可搜 Unsplash 精选)/ 链接 / 上传;点缩略图即换封面但**不关闭**(可连选),点浮层外关闭。 */
+ *  tab = 图库(打开即精选,可联网搜图)/ 链接 / 上传;点缩略图即换封面但**不关闭**(可连选),点浮层外关闭。 */
 export function CoverPicker({ page, x, y, onClose, onApply }: {
   page: string
   x: number
@@ -276,7 +282,10 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
   const scoped = useScopedPageStore() // 写本面板的 store(理由同 NoteCover:插件视图里 ps() 会写到隔壁)
   const [tab, setTab] = useState<'gallery' | 'url' | 'upload'>('gallery')
   const [q, setQ] = useState('')
-  const [hits, setHits] = useState<Array<{ thumb: string; full: string; author?: string }> | null>(null)
+  const [found, setFound] = useState<CoverResults | 'loading' | 'failed' | null>(null)
+  const [searched, setSearched] = useState('') // 已提交的搜索词;输入框里可能又改了
+  const searchRun = useRef(0)
+  useEffect(() => () => { searchRun.current++ }, [])
   const [thumbnailAttempts, setThumbnailAttempts] = useState<Record<string, number>>({})
   const [thumbnailStates, setThumbnailStates] = useState<Record<string, ThumbnailState>>({})
   const [url, setUrl] = useState('')
@@ -311,7 +320,15 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
     if (onApply) onApply(cover)
     else void scoped.getState().setPageCover(page, cover) // 不自动关闭:用户可连选换图,点浮层外才关
   }
-  const search = (): void => { setHits(q.trim() ? searchFeaturedCovers(q) : null) }
+  const search = (): void => {
+    const run = ++searchRun.current // 只认最后一次搜索的结果
+    if (!q.trim()) { setFound(null); return }
+    setSearched(q)
+    setFound('loading')
+    searchCovers(q).then((r) => { if (run === searchRun.current) setFound(r) }, () => { if (run === searchRun.current) setFound('failed') })
+  }
+  const results = found && typeof found === 'object' ? found : null
+  const builtinMatches = found === 'failed' ? searchFeaturedCovers(searched) : []
   const upload = (): void => {
     const input = document.createElement('input')
     input.type = 'file'
@@ -339,17 +356,21 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
     input.click()
   }
   // 缩略图网格:选择后保留浮层,作者有信息时才显示,避免每张图重复同一来源标签。
-  const grid = (items: Array<{ thumb: string; full: string; author?: string; source?: string }>) => (
+  const grid = (items: CoverHit[]) => (
     <div className="amx-coverpick-grid">
       {items.map((h, index) => (
-        <button key={h.full} className="amx-coverpick-item" aria-label={t('pgchrome.chooseCover', { index: index + 1 })} aria-pressed={picked === h.full} aria-busy={!thumbnailStates[h.thumb] || thumbnailStates[h.thumb] === 'loading'} onClick={() => { if (thumbnailStates[h.thumb] === 'failed') setThumbnailAttempts((all) => ({ ...all, [h.thumb]: (all[h.thumb] || 0) + 1 })); else if (thumbnailStates[h.thumb] === 'ready') apply(h.full) }}>
+        <div key={h.full} className="amx-coverpick-cell">
+        <button className="amx-coverpick-item" aria-label={t('pgchrome.chooseCover', { index: index + 1 })} aria-pressed={picked === coverValue(h)} aria-busy={!thumbnailStates[h.thumb] || thumbnailStates[h.thumb] === 'loading'} onClick={() => { if (thumbnailStates[h.thumb] === 'failed') setThumbnailAttempts((all) => ({ ...all, [h.thumb]: (all[h.thumb] || 0) + 1 })); else if (thumbnailStates[h.thumb] === 'ready') { if (picked !== coverValue(h)) { apply(coverValue(h)); reportCoverUsed(h) } } }}>
           <span className="amx-coverpick-thumb">
             <Image size={20} strokeWidth={1.7} aria-hidden="true" />
             <CoverThumbnail source={h.thumb} attempt={thumbnailAttempts[h.thumb] || 0} onState={(status) => setThumbnailStates((all) => all[h.thumb] === status ? all : { ...all, [h.thumb]: status })} />
-            {picked === h.full && <span className="amx-coverpick-selected"><Check size={14} aria-hidden="true" /></span>}
+            {picked === coverValue(h) && <span className="amx-coverpick-selected"><Check size={14} aria-hidden="true" /></span>}
           </span>
-          {h.author && <span className="amx-coverpick-cap">{h.author}</span>}
         </button>
+        {h.author && (h.authorUrl
+          ? <a className="amx-coverpick-cap" href={h.authorUrl} target="_blank" rel="noreferrer" title={h.author}>{h.author}</a>
+          : <span className="amx-coverpick-cap" title={h.author}>{h.author}</span>)}
+        </div>
       ))}
     </div>
   )
@@ -383,10 +404,15 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
           <div className="amx-coverpick-body">
             <div className="amx-coverpick-search">
                 <Search size={14} strokeWidth={1.7} aria-hidden="true" />
-                <input aria-label={t('pgchrome.searchPlaceholder')} placeholder={t('pgchrome.searchPlaceholder')} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') search() }} />
-                <button className="amx-coverpick-go" disabled={!q.trim()} onClick={search}>{t('pgchrome.search')}</button>
+                <input aria-label={t('pgchrome.searchPlaceholder')} placeholder={t('pgchrome.searchPlaceholder')} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) search() }} />
+                <button className="amx-coverpick-go" disabled={!q.trim() || found === 'loading'} onClick={search}>{t('pgchrome.search')}</button>
             </div>
-            {!hits && <>
+            <div role="status">
+              {found === 'loading' && <div className="amx-coverpick-hint">{t('pgchrome.searching')}</div>}
+              {found === 'failed' && <div className="amx-coverpick-section">{t('pgchrome.searchFailed')}</div>}
+              {results?.hits.length === 0 && <div className="amx-coverpick-hint">{t('pgchrome.searchEmpty')}</div>}
+            </div>
+            {(!found || found === 'failed') && <>
               <div className="amx-coverpick-section">{t('dashArt.builtins')}</div>
               <div className="amx-coverpick-prints">
                 {builtinCovers.map(({ id, cover, src }) => (
@@ -400,11 +426,13 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
                 ))}
               </div>
             </>}
-            <div className="amx-coverpick-section">{t(hits?.length ? 'pgchrome.results' : 'pgchrome.featured')}</div>
-            {grid(hits ?? UNSPLASH_COVERS)}
-            {hits?.length === 0 && <div className="amx-coverpick-hint">{t('pgchrome.searchEmpty')}</div>}
-            <a className="amx-coverpick-source" href="https://unsplash.com/?utm_source=forsion&utm_medium=referral" target="_blank" rel="noreferrer">Unsplash</a>
-            <div className="amx-coverpick-hint">{t('pgchrome.galleryHint')}</div>
+            {found !== 'loading' && results?.hits.length !== 0 && <>
+              {found !== 'failed' && <div className="amx-coverpick-section">{t(results ? 'pgchrome.results' : 'pgchrome.featured')}</div>}
+              {grid(results?.hits ?? (builtinMatches.length ? builtinMatches : UNSPLASH_COVERS))}
+              {results?.source === 'openverse'
+                ? <a className="amx-coverpick-source" href="https://openverse.org/" target="_blank" rel="noreferrer">Openverse</a>
+                : <a className="amx-coverpick-source" href="https://unsplash.com/?utm_source=forsion&utm_medium=referral" target="_blank" rel="noreferrer">Unsplash</a>}
+            </>}
           </div>
         )}
         {tab === 'url' && (
