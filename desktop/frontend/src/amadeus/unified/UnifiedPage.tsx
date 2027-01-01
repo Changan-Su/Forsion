@@ -155,7 +155,7 @@ registerMessages({
   'unipage.plugin.controlChars': { zh: 'run() 返回内容含控制字符', en: 'run() returned content containing control characters' },
   'unipage.plugin.failed': { zh: '「{label}」失败：{err}', en: '"{label}" failed: {err}' },
   'unipage.toast.columnTopLevelOnly': { zh: '分栏只能对顶层块使用，请先把这一块拖出当前列/列表', en: 'Columns only work on top-level blocks — move this block out of its current column or list first.' },
-  'unipage.file.drawing': { zh: '画板', en: 'Whiteboard' },
+  'unipage.file.drawing': { zh: '白板', en: 'Whiteboard' },
   'unipage.file.noteView': { zh: '笔记视图', en: 'Note view' },
   'unipage.file.noteViewN': { zh: '笔记视图 {n}', en: 'Note view {n}' },
   'unipage.file.untitledView': { zh: '未命名视图', en: 'Untitled view' },

@@ -280,6 +280,8 @@ export async function installWebShim(): Promise<boolean> {
     // 协议更新提示(components/TermsUpdateDialog):网页版不给通用 cloudFetch,只开这两条
     termsStatus: () => cloudJson('GET', '/auth/terms'),
     termsAgree: (version: string) => cloudJson('POST', '/auth/terms/agree', { version }),
+    // 笔记封面搜图(amadeus/chrome/coverSearch)
+    coverSearch: (req: { path: string; method?: string; body?: unknown }) => cloudJson(req.method ?? 'GET', req.path, req.body),
     // 会员徽章(components/tierBadgeStyles):配色与中英文方案名
     membershipPlans: () => cloudJson('GET', '/membership/plans'),
     // 模型选择器锁住的模型写「X 起可用」(services/upgradeTier):公开方案里的各档倍率上限

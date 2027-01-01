@@ -103,12 +103,53 @@ async function main() {
         w.text.includes('Keep this body unchanged.') && w.text.includes('cover_y: 37')), name)
       check('Built-in ' + name + ' loads offline and saves a portable reference', requests === warm)
     }
-    await p.getByRole('textbox', { name: '搜索精选图片…', exact: true }).fill('森林')
-    await p.getByRole('button', { name: '搜索', exact: true }).click()
-    check('Chinese search filters the Unsplash collection', await p.locator('.amx-coverpick-item').count() === 1)
-    await p.getByRole('textbox', { name: '搜索精选图片…', exact: true }).fill('no-matching-photo')
-    await p.getByRole('button', { name: '搜索', exact: true }).click()
-    check('Empty search explicitly reports no matching picks', await p.locator('.amx-coverpick-item').count() === 0 && await p.getByText('未找到匹配的精选图片，可使用链接或上传。').isVisible())
+    // 联网搜图:Unsplash、Openverse、都失败三种情况
+    blocked = false
+    await p.evaluate(() => {
+      const photo = (n) => 'https://images.unsplash.com/search-' + n
+      window.__cover = { mode: 'unsplash', used: [] }
+      window.tangu = { ...(window.tangu || {}), cloudFetch: async (req) => {
+        if (req.method === 'POST') { window.__cover.used.push(req.body.downloadLocation); return { status: 200, json: { ok: true } } }
+        if (window.__cover.mode !== 'unsplash') return { status: 0, error: 'offline' }
+        return { status: 200, json: { photos: [1, 2, 3, 4].map((n) => ({ thumb: photo(n) + '?w=320&ixid=x' + n, full: photo(n) + '?w=1600&ixid=x' + n, author: 'Photographer ' + n, authorUrl: 'https://unsplash.com/@p' + n, downloadLocation: 'https://api.unsplash.com/photos/p' + n + '/download' })) } }
+      } }
+      window.amadeus.searchImages = async () => {
+        if (window.__cover.mode === 'offline') throw new Error('offline')
+        return window.__cover.mode === 'empty' ? [] : [{ thumb: photo('ov') + '?w=320', full: photo('ov') + '?w=1600', author: 'Openverse author' }]
+      }
+    })
+    const search = async (mode, text) => {
+      await p.evaluate((m) => { window.__cover.mode = m }, mode)
+      await p.getByRole('textbox', { name: '搜索图片…', exact: true }).fill(text)
+      await p.getByRole('button', { name: '搜索', exact: true }).click()
+    }
+    const loaded = (n) => p.waitForFunction((n) => { const i = [...document.querySelectorAll('.amx-coverpick-item img')]; return i.length === n && i.every((x) => x.naturalWidth > 0) }, n)
+    await search('unsplash', 'helix')
+    await loaded(4)
+    check('Online search shows Unsplash photos with linked credits', await p.locator('a.amx-coverpick-cap').count() === 4)
+    check('Unsplash API thumbnails load from Unsplash, not the device cache', await p.locator('.amx-coverpick-item img').evaluateAll((imgs) => imgs.every((i) => i.src.startsWith('https://images.unsplash.com/'))))
+    await p.screenshot({ path: path.join(SHOTS, 'search-unsplash.png') })
+    await p.locator('.amx-coverpick-item').first().click()
+    await p.waitForFunction(() => window.__upage.writes.some((w) => w.text.includes('search-1?w=1600')))
+    check('Choosing an Unsplash photo saves it and reports use once', await p.evaluate(() => window.__cover.used.length === 1))
+    await p.locator('.amx-coverpick-item').first().click()
+    check('Clicking the chosen photo again does not report again', await p.evaluate(() => window.__cover.used.length === 1))
+    await p.waitForSelector('.amx-cover-credit')
+    check('An Unsplash API cover loads from Unsplash, not the device cache', await p.locator('.amx-cover > img').evaluate((i) => i.src.startsWith('https://images.unsplash.com/') && i.src.includes('ixid=')))
+    check('The cover credits the photographer and Unsplash', await p.locator('.amx-cover-credit').innerText() === 'Photographer 1 / Unsplash')
+    await p.screenshot({ path: path.join(SHOTS, 'cover-credit.png') })
+    await search('openverse', 'helix')
+    await loaded(1)
+    check('Unsplash failure falls back to Openverse', await p.getByRole('link', { name: 'Openverse', exact: true }).isVisible())
+    await search('empty', 'zzzz')
+    await p.getByText('没有找到图片，换个词试试，或使用链接、上传。').waitFor()
+    check('Empty search says so', await p.locator('.amx-coverpick-item').count() === 0)
+    await search('offline', '森林')
+    await p.getByText('联网搜索失败，请检查网络后重试。下面是内置图片。').waitFor()
+    check('Offline search explains itself and shows matching built-in images', await p.locator('.amx-coverpick-item').count() === 1)
+    check('Packaged backgrounds stay available when search fails', await p.locator('.amx-coverpick-prints [data-builtin-cover]').evaluateAll((i) => i.length === 2 && i.every((x) => x.naturalWidth > 0)))
+    await p.screenshot({ path: path.join(SHOTS, 'search-offline.png') })
+    blocked = true
     await p.getByRole('button', { name: '关闭封面选择器', exact: true }).click()
     // No cache for this legacy Picsum URL; assert failure and preserve the original choice.
     await context.route('https://picsum.photos/**', (route) => route.abort())

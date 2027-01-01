@@ -12,7 +12,7 @@ import { createRoot } from 'react-dom/client'
 import { LocaleProvider, setLocaleGlobal } from './src/i18n'
 import { UninstallDialog } from './src/components/UninstallDialog'
 import { askDeleteAssets, DeleteAssetsHost } from './src/amadeus/components/askDeleteAssets'
-import { askNewDrawing, NewDrawingHost } from './src/amadeus/components/askNewDrawing'
+import { askNewBoard, NewBoardHost } from './src/amadeus/components/askNewBoard'
 import { askAddRemote, GitAddRemoteHost } from './src/components/GitAddRemoteDialog'
 import { McpImportDialog } from './src/components/McpImportDialog'
 import { ConfirmDialog, FolderPickerDialog, PromptDialog } from './src/amadeus/components/Dialogs'
@@ -45,14 +45,14 @@ function Fixture() {
     <button id="folder" onClick={() => setOpen('folder')}>Move</button>
     <button id="mcp" onClick={() => setOpen('mcp')}>Import</button>
     <button id="assets" onClick={() => void askDeleteAssets(name, Array.from({ length: 7 }, (_, i) => i + 'w'.repeat(96))).then(r => setResult(String(r)))}>Attachments</button>
-    <button id="drawing" onClick={() => void askNewDrawing(name, name).then(r => setResult(r?.name ?? ''))}>Drawing</button>
+    <button id="drawing" onClick={() => void askNewBoard(name).then(r => setResult(r?.name ?? ''))}>Drawing</button>
     <button id="plugin" onClick={() => openPluginDialog({
       title: name, body: 'W'.repeat(220), actions: [{ label: zh ? '取消' : 'Cancel' }, { label: name, primary: true }],
     }, fn => fn(), () => setResult('plugin-closed'))}>Plugin</button>
     <button id="remote" onClick={() => void askAddRemote(async () => ({
       forsion: { name }, github: { linked: true, login: 'W'.repeat(80), name }, connect: true, hasRemotes: true,
     })).then(r => setResult(r ? 'picked' : 'cancelled'))}>Remote</button>
-    <GitAddRemoteHost /><DeleteAssetsHost /><NewDrawingHost />
+    <GitAddRemoteHost /><DeleteAssetsHost /><NewBoardHost />
     {open === 'mcp' && <McpImportDialog draft={draft} onDraft={setDraft} onClose={close} pluginNames={[]} onSaved={close} />}
     {open === 'confirm' && <ConfirmDialog title={name} message={'w'.repeat(120)} onConfirm={() => setResult('confirmed')} onClose={close} />}
     {open === 'folder' && <FolderPickerDialog title={name} folders={Array.from({ length: 10 }, (_, i) => name + i)}

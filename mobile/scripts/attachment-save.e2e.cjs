@@ -3,7 +3,7 @@
  *
  * 起因(2026-09-16):本地库模式下 window.amadeus.saveAttachment 一律抛 `ReferenceError: process is not defined`
  * (attachmentPaths 把 vault 相对路径喂给 path-browserify.relative → 回落 process.cwd(),WebView 里没有 process)。
- * 它是新建白板/仪表盘/Base、编辑器粘贴图片与文件、/图片、封面上传、媒体截帧、拖入导入共用的落盘口:
+ * 它是新建白板笔记本/仪表盘/Base、编辑器粘贴图片与文件、/图片、封面上传、媒体截帧、拖入导入共用的落盘口:
  * 白板/仪表盘弹「新建…失败:process is not defined」,编辑器那几条被 catch 吞掉 = 粘贴了什么都不插。
  * 云端库(移动端缺省)走 web 的 cloudPaths、pasteImagesToPage 走 saveAsset(/vault 绝对根),都不经这里。
  * 纯函数层另有 `npm run test:attachpaths`(无 process 沙箱,不用 build)。
@@ -11,7 +11,7 @@
  * 断言(本地库,中文界面):
  *  A. 桥层:saveAttachment 库根 vault / 嵌套页 same / attachments / 跨目录 vault → pageRel 正确且真落盘;
  *     saveAsset 同跑一发作对照(修前修后都该绿)。
- *  B. 左抽屉文件树空白处长按(contextmenu)→「新建白板」「新建仪表盘」→ 命名确定 → 不弹失败框、文件进库、视图打开。
+ *  B. 左抽屉文件树空白处长按(contextmenu)→「新建白板笔记本」「新建仪表盘」→ 命名确定 → 不弹失败框、文件进库、视图打开。
  *  C. 编辑器里粘贴 PNG → 落进 attachments/ 且插入图片;粘贴 PDF → 落盘且插入 ![[…]] 嵌入。
  */
 const os = require('os')
@@ -103,7 +103,7 @@ async function main() {
       }
     })
     const wrote = (x, pageRel, file) => !!x.v && x.v.pageRel === pageRel && a.files.includes(file)
-    ok('A1 库根 vault(新建白板/仪表盘/Base 同款调用)', wrote(a.root, 'e2e-root.pdf', 'e2e-root.pdf'), JSON.stringify(a.root))
+    ok('A1 库根 vault(新建白板笔记本/仪表盘/Base 同款调用)', wrote(a.root, 'e2e-root.pdf', 'e2e-root.pdf'), JSON.stringify(a.root))
     ok('A2 嵌套页 same', wrote(a.same, 'e2e-same.pdf', 'e2eA/deep/e2e-same.pdf'), JSON.stringify(a.same))
     ok('A3 嵌套页 attachments(编辑器粘贴的缺省落位)', wrote(a.att, 'attachments/e2e-att.pdf', 'e2eA/deep/attachments/e2e-att.pdf'), JSON.stringify(a.att))
     ok('A4 嵌套页 vault 跨目录 → ../../ 相对链接', wrote(a.vault, '../../e2eAssets/e2e-vault.pdf', 'e2eAssets/e2e-vault.pdf'), JSON.stringify(a.vault))
@@ -152,6 +152,9 @@ async function main() {
         return true
       })
       if (!hasTree) throw new Error('左抽屉里没有文件树(.t2s-scroll)')
+      // 新建的几项收在「新建」子菜单里。
+      const sub = page.locator('.ctx-menu button', { hasText: /^新建$/ }).first()
+      if (await sub.waitFor({ state: 'visible', timeout: 1500 }).then(() => true).catch(() => false)) await sub.click()
       const item = page.locator('.ctx-menu button', { hasText: label }).first()
       if (!(await item.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false))) {
         const seen = await page.$$eval('.ctx-menu button', (els) => els.map((e) => e.textContent.trim()))
@@ -166,8 +169,8 @@ async function main() {
       return alerts.slice(n0)
     }
 
-    const drawAlerts = await createFromTree('新建白板', 'e2e白板')
-    ok('B1 文件树 → 新建白板:不弹失败框', drawAlerts.length === 0, JSON.stringify(drawAlerts))
+    const drawAlerts = await createFromTree('新建白板笔记本', 'e2e白板')
+    ok('B1 文件树 → 新建白板笔记本:不弹失败框', drawAlerts.length === 0, JSON.stringify(drawAlerts))
     ok('B2 白板文件落盘', (await vaultPaths()).includes('e2e白板.excalidraw.md'))
     ok('B3 建成即打开白板视图', (await view()) === 'amadeus-drawing', String(await view()))
 
@@ -225,7 +228,7 @@ async function main() {
     killPreview()
   }
   if (fails.length) { console.error('❌ e2e:attachsave\n' + fails.map((f) => '  - ' + f).join('\n')); process.exit(1) }
-  console.log('✅ e2e:attachsave —— 本地库存附件:桥层四种落位 + 新建白板/仪表盘 + 编辑器粘贴图片/PDF 全部落盘')
+  console.log('✅ e2e:attachsave —— 本地库存附件:桥层四种落位 + 新建白板笔记本/仪表盘 + 编辑器粘贴图片/PDF 全部落盘')
 }
 
 main()

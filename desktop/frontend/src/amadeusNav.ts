@@ -9,13 +9,12 @@ import { amadeus } from '@amadeus/api'
 import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor, unifiedScopeLive } from '@amadeus/unified/lifecycle'
 import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
 import { askString } from '@amadeus/components/askString'
-import { askNewDrawing } from '@amadeus/components/askNewDrawing'
+import { askNewBoard, type BoardKind, type NewBoard } from '@amadeus/components/askNewBoard'
 import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
 import { convertBoard, createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
-import { askNewNotebook } from '@amadeus/components/askNewNotebook'
 import { revealRightView } from './views/revealRight'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
 import { matchFileType } from '@amadeus/plugins/pluginStore'
@@ -470,7 +469,7 @@ export function openDashboard(dashPath: string, opts?: OpenWhere & { unlocked?: 
 }
 
 /** 新建仪表盘(.dashboard.md),建成即打开(解锁态)。返回 vault 相对路径(取消/失败 null)。
- *  同 createDrawing:出生即命名 + 先挡重名 —— saveAttachment 撞名把 -N 插在最后一个扩展名前,
+ *  同 writeDrawing:出生即命名 + 先挡重名 —— saveAttachment 撞名把 -N 插在最后一个扩展名前,
  *  `x.dashboard.md` 会变成 `x.dashboard-1.md`,复合后缀一破就掉出仪表盘判定、混回普通笔记。 */
 export async function createDashboard(parent: string): Promise<string | null> {
   const dir = parent.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -614,24 +613,26 @@ export function openFile(path: string, opts?: OpenWhere & { page?: number; quote
   if (!known) void ps.refreshStructure().catch(() => {})
 }
 
-/** 新建白板(.excalidraw.md),建成即打开;返回 vault 相对路径(取消/失败 null)。
- *  同 newBase:出生即命名 + 先挡重名 —— saveAttachment 撞名把 -N 插在最后一个扩展名前,
- *  `x.excalidraw.md` 会变成 `x.excalidraw-1.md`,后缀一破就掉出白板判定、混回笔记树。 */
-export async function createDrawing(parent: string): Promise<string | null> {
+/** 新建白板笔记本:弹窗问一次名字和形态,建成即打开;返回 vault 相对路径(取消 / 失败 null)。kind = 这一次预选哪种。 */
+export async function createBoard(parent: string, kind?: BoardKind): Promise<string | null> {
   const dir = parent.replace(/\\/g, '/').replace(/\/+$/, '')
-  const picked = await askNewDrawing(
-    dir ? translate('amadeus.new.drawingIn', { folder: dir.split('/').pop() }) : translate('amadeus.new.drawing'),
-    translate('amadeus.default.drawing'),
-  )
-  const name = picked?.name.trim().replace(/[\\/]/g, '').replace(/\.excalidraw(\.md)?$/i, '')
-  if (!picked || !name) return null
+  const picked = await askNewBoard(
+    dir ? translate('amadeus.new.drawingIn', { folder: dir.split('/').pop() }) : translate('amadeus.new.drawing'), kind)
+  if (!picked) return null
+  return picked.kind === 'notebook' ? writeNotebook(dir, picked) : writeDrawing(dir, picked)
+}
+
+/** 无限画布(.excalidraw.md)。同 newBase:出生即命名 + 先挡重名 —— saveAttachment 撞名把 -N 插在最后一个扩展名前,
+ *  `x.excalidraw.md` 会变成 `x.excalidraw-1.md`,后缀一破就掉出白板判定、混回笔记树。 */
+async function writeDrawing(dir: string, picked: Extract<NewBoard, { kind: 'canvas' }>): Promise<string | null> {
+  const { name } = picked
   const rel = dir ? `${dir}/${name}.excalidraw.md` : `${name}.excalidraw.md`
   if (usePageStore.getState().files.some((f) => f.replace(/\\/g, '/') === rel)) {
     window.alert(translate('amadeus.exists', { name: `${name}.excalidraw.md` }))
     return null
   }
   try {
-    const src = writeBoard(blankDrawing(BLANK_SCENE_JSON), { ...DEFAULT_BOARD, paper: picked.paper, landscape: picked.landscape })
+    const src = writeBoard(blankDrawing(BLANK_SCENE_JSON), { ...DEFAULT_BOARD, paper: null, landscape: false })
     const bytes = new TextEncoder().encode(src)
     // 上面的重名预检不是原子的:预检到落盘之间别人可能刚建了同名文件,saveAttachment 就会改名。
     // **一律以它返回的 base 为准** —— 拿预检时的 rel 去开,开的是个不存在的路径。
@@ -654,15 +655,9 @@ export async function createDrawing(parent: string): Promise<string | null> {
   }
 }
 
-/** 新建笔记本(.notebook.md + 同名 .fd 里的第一页),建成即打开;返回 vault 相对路径(取消 / 失败 null)。 */
-export async function createNotebook(parent: string): Promise<string | null> {
-  const dir = parent.replace(/\\/g, '/').replace(/\/+$/, '')
-  const picked = await askNewNotebook(
-    dir ? translate('amadeus.new.notebookIn', { folder: dir.split('/').pop() }) : translate('amadeus.new.notebook'),
-    translate('amadeus.default.notebook'),
-  )
-  const name = picked?.name.trim().replace(/[\\/]/g, '').replace(/\.notebook(\.md)?$/i, '')
-  if (!picked || !name) return null
+/** 笔记本(.notebook.md + 同名 .fd 里的第一页)。 */
+async function writeNotebook(dir: string, picked: Extract<NewBoard, { kind: 'notebook' }>): Promise<string | null> {
+  const { name } = picked
   const path = `${dir ? `${dir}/` : ''}${name}.notebook.md`
   const made = await createNotebookFiles(path, picked.paper)
   if (made !== 'ok') {
