@@ -152,6 +152,9 @@ async function main() {
         return true
       })
       if (!hasTree) throw new Error('左抽屉里没有文件树(.t2s-scroll)')
+      // 新建的几项收在「新建」子菜单里。
+      const sub = page.locator('.ctx-menu button', { hasText: /^新建$/ }).first()
+      if (await sub.waitFor({ state: 'visible', timeout: 1500 }).then(() => true).catch(() => false)) await sub.click()
       const item = page.locator('.ctx-menu button', { hasText: label }).first()
       if (!(await item.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false))) {
         const seen = await page.$$eval('.ctx-menu button', (els) => els.map((e) => e.textContent.trim()))
