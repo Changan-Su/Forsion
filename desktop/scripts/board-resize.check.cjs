@@ -23,7 +23,6 @@ async function check(browser, paper) {
     document.body.style.zoom = '1.1'
     __dock.profile('board-resize')
     __dock.open('sidev', {}, true, 'left')
-    __dock.open('sidev', {}, true, 'right')
     for (let i = 1; i < 18; i++) __dock.open('mainv', { index: i }, true)
     installBoardShellHarness()
     registerView({ type: 'board-probe', displayName: 'Board', factory: AmadeusDrawingView })
@@ -61,15 +60,19 @@ async function check(browser, paper) {
     const canvas = window.originalCanvas = host.querySelector('canvas.interactive')
     const toolbar = host.querySelector('.layer-ui__wrapper')
     const frame = () => new Promise(r => requestAnimationFrame(r))
-    const stats = { live: 0, static: 0, reserved: 0, error: 0 }
+    const stats = { live: 0, static: 0, reserved: 0, error: 0, firstOpen: null }
     const observer = new MutationObserver(records => {
       for (const r of records) stats[r.target === canvas ? 'live' : 'static']++
     })
     for (const layer of host.querySelectorAll('canvas')) observer.observe(layer, { attributes: true, attributeFilter: ['width'] })
     // Trigger inside a frame so the first sample follows the engine's ResizeObserver.
     await frame()
-    for (let i = 0; i < 4; i++) {
-      __dock.toggle(i < 2 ? 'left' : 'right')
+    // The first right toggle must create its group with a board already mounted.
+    // Check the synchronous layout too. A frame-only sample misses Dockview's temporary split.
+    for (const side of ['right', 'left', 'left', 'right', 'right']) {
+      const before = host.clientWidth
+      __dock.toggle(side)
+      const immediate = host.clientWidth
       do {
         await frame()
         if (host.hasAttribute('data-resizing-board')) stats.reserved++
@@ -79,12 +82,17 @@ async function check(browser, paper) {
           h.right - c.right, g ? Math.abs(g.left + g.right - h.left - h.right) / 2 : 0)
       } while (layout.busy)
       await frame()
+      stats.firstOpen ??= { before, immediate, after: host.clientWidth, live: stats.live, static: stats.static, reserved: stats.reserved }
     }
     observer.disconnect()
     return stats
   })
   console.log(paper ? 'A4' : 'Infinite', result)
-  assert.ok(result.reserved > 0 && result.live > 0 && result.live <= 10 && result.static > 0 && result.static <= 10)
+  const open = result.firstOpen
+  assert.ok(open.before - open.after > 100 && open.after > 800, 'right sidebar must leave room for the sheet')
+  assert.ok(Math.abs(open.before - open.immediate) < 2, 'first right sidebar exposed a temporary column width')
+  assert.ok(open.reserved > 0 && open.live > 0 && open.live <= 2 && open.static > 0 && open.static <= 2, 'first open resized the canvas per frame')
+  assert.ok(result.live <= 10 && result.static <= 10)
   assert.ok(result.error < 2, 'gap, off-center paper or toolbar')
   const toggle = () => page.evaluate(() => __dock.toggle('left'))
   await toggle()
@@ -131,6 +139,23 @@ async function check(browser, paper) {
   console.log('Pen origin error during motion', Math.hypot(hit.x - moving.x, hit.y - moving.y))
   assert.ok(hit.moving && moving.type === 'freedraw' && Math.hypot(hit.x - moving.x, hit.y - moving.y) < 2, 'ink shifted during motion')
   await settle()
+  // A genuinely narrow destination must still refit the canvas.
+  await page.setViewportSize({ width: 1120, height: 860 })
+  await page.waitForFunction(() => document.querySelector('.amx-boardhost').clientWidth < 800 && !layout.busy)
+  const narrow = await page.evaluate(async () => {
+    const host = document.querySelector('.amx-boardhost')
+    const before = host.clientWidth
+    let reserved = false
+    __dock.toggle('right')
+    do {
+      await new Promise(r => requestAnimationFrame(r))
+      reserved ||= host.hasAttribute('data-resizing-board')
+    } while (layout.busy)
+    return { before, after: host.clientWidth, reserved }
+  })
+  console.log('Narrow sidebar', narrow)
+  assert.ok(narrow.after < 640 && narrow.after < narrow.before && !narrow.reserved)
+  await page.waitForFunction(() => Math.abs(originalCanvas.width / devicePixelRatio - document.querySelector('.amx-boardhost').clientWidth) < 2)
   assert.deepEqual(errors, [])
   await page.close()
 }

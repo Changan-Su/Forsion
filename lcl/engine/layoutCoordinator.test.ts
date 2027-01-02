@@ -153,6 +153,40 @@ describe('LCL real Dockview coordination', () => {
     }
   })
 
+  it('keeps both main overlays at their starting widths while Dockview inserts the first right group', () => {
+    const { a, b } = host()
+    const tab = api.addPanel({ id: 'parked', component: 'probe', position: { referencePanel: b.id }, inactive: true })
+    c.refresh(false)
+    const parked = tab.view.content.element.closest<HTMLElement>('.dv-render-overlay')!
+    let frame: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frame = fn; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const main = [a, b].map(panel => {
+      const content = panel.group.element.querySelector<HTMLElement>('.dv-content-container')!
+      const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')!
+      vi.spyOn(content, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, panel.group.api.width, 700))
+      return { width: () => parseFloat(overlay.style.getPropertyValue('--lcl-panel-w')), start: panel.group.api.width }
+    })
+    c.updateOverlays()
+    const measured: number[][] = []
+    c.onWidthTransition(a.id, () => { measured.push(main.map(m => m.width())) })
+    const side = api.addPanel({ id: 'new-right', component: 'probe', params: { __loc: 'right', __type: 'probe' }, position: { direction: 'right' } })
+    expect(main.map(m => m.width())).toEqual(main.map(m => m.start))
+    expect(parked.inert).toBe(true)
+    tab.api.setActive()
+    expect(parked.dataset.lclVisible).toBe('true')
+    expect(parked.inert).toBe(false)
+    expect(parseFloat(parked.style.getPropertyValue('--lcl-panel-w'))).toBe(main[1].start)
+    b.api.setActive()
+    a.api.setActive()
+    c.refresh(true, { duration: 200, ease: x => x })
+    expect(parked.inert).toBe(true)
+    expect(measured).toEqual([main.map(m => m.start)])
+    expect(side.api.isVisible).toBe(true)
+    frame!(performance.now() + 220)
+    expect(main.map(m => m.width())).toEqual([a.group.api.width, b.group.api.width])
+    expect(main[0].width() + main[1].width()).toBeCloseTo(1000, 0)
+  })
   it('lays out moving groups without recommitting every split until the final frame', () => {
     const { a, b, l, viewport } = host()
     let frame: FrameRequestCallback
