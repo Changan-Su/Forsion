@@ -106,8 +106,11 @@ const BOOT = String.raw`(function () {
     if (!nonempty(selector) || typeof render !== 'function' ||
         !['before', 'after', 'start', 'end', 'replace'].includes(position) ||
         (each !== undefined && typeof each !== 'boolean') ||
-        (guard !== undefined && !nonempty(guard)) || (keyAttribute !== undefined && !nonempty(keyAttribute))) {
+        (guard !== undefined && !nonempty(guard))) {
       throw new TypeError('Invalid ctx.base.ui.mount target, position or render function');
+    }
+    if (keyAttribute !== undefined && (typeof keyAttribute !== 'string' || !/^[a-zA-Z_][\w.-]*$/.test(keyAttribute))) {
+      throw new TypeError('Invalid ctx.base.ui.mount keyAttribute. Use an attribute name such as data-row.');
     }
     for (var query of [selector, guard]) {
       if (!query) continue;
