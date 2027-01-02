@@ -346,3 +346,16 @@ it('改名先入队，紧随的旧路径写入不能复活原文件', async () =
   expect(files.has(abs)).toBe(false)
   expect(disk('/vault/Moved.db').rows.map(r => r.id)).toEqual(['r1'])
 })
+
+it('存白板带原文指纹:盘上还是那一份才写,别的应用改过就不盖', async () => {
+  const [board, at] = ['B.excalidraw.md', '/vault/B.excalidraw.md']
+  files.set(at, 'one')
+  expect(await bridge.writeDrawing(board, 'two', textFingerprint('one'))).toEqual({ ok: true })
+  expect(files.get(at)).toBe('two')
+  files.set(at, 'theirs')
+  expect(await bridge.writeDrawing(board, 'three', textFingerprint('two'))).toEqual({ ok: false, current: 'theirs' })
+  expect(files.get(at)).toBe('theirs')
+  files.delete(at)
+  expect(await bridge.writeDrawing(board, 'three', textFingerprint('theirs'))).toEqual({ ok: false, current: null })
+  expect(files.has(at)).toBe(false)
+})

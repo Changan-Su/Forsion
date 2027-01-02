@@ -76,7 +76,13 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
   book?: BookHost
 } & ShellProps): React.JSX.Element {
   const disabled = usePluginStore(s => s.disabledIds.includes(XUAN_ID))
-  const entry = useDrawStore((s) => s.entries[fileReferenceKey(pagePath, target)])
+  // 只订阅用得到的几项:每次存盘都会换掉整个条目,订阅条目本身就是写一笔、整块画布重渲染一次
+  const key = fileReferenceKey(pagePath, target)
+  const status = useDrawStore((s) => s.entries[key]?.status)
+  const path = useDrawStore((s) => s.entries[key]?.path ?? null)
+  const identity = useDrawStore((s) => s.entries[key]?.identity)
+  const settings = useDrawStore((s) => s.entries[key]?.settings)
+  const hasScene = useDrawStore((s) => !!s.entries[key]?.scene)
   const generation = useDrawStore((s) => s.gen)
   const { t } = useI18n()
   useEffect(() => {
@@ -84,10 +90,10 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
   }, [pagePath, target, generation])
 
   if (disabled) return <div className="amx-draw amx-draw-state">{t('drawembed.disabled')}</div>
-  if (!entry || entry.status === 'loading') {
+  if (!status || !settings || status === 'loading') {
     return <div className="amx-draw amx-draw-state">{t('drawembed.loading')}</div>
   }
-  if (entry.status === 'missing') {
+  if (status === 'missing') {
     return (
       <div className="amx-draw amx-draw-state">
         {t('drawembed.missing')}<code>{target}</code>
@@ -95,12 +101,12 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
       </div>
     )
   }
-  if (entry.status === 'corrupt' || !entry.scene) {
+  if (status === 'corrupt' || !hasScene) {
     return (
       <div className="amx-draw amx-draw-state">
         {t('drawembed.corrupt')}
-        {entry.path && (
-          <button className="amx-db-linkbtn" onClick={() => void amadeus.revealInFileManager(entry.path!)}>
+        {path && (
+          <button className="amx-db-linkbtn" onClick={() => void amadeus.revealInFileManager(path)}>
             {t('drawembed.reveal')}
           </button>
         )}
@@ -108,7 +114,7 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
       </div>
     )
   }
-  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} book={book} {...shell} />
+  return <Board key={`${generation}:${identity ?? target}`} target={identity ?? key} settings={settings} context={pagePath === path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} book={book} {...shell} />
 }
 
 /** 只在 entry 成 ok 后挂载,好把 initialData 一次性定种:<Excalidraw> 挂载后自持编辑态,
@@ -173,7 +179,7 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
             const mine = book ? rest : patch
             if (Object.keys(mine).length) void useDrawStore.getState().setSettings(target, mine)
           }}
-          onSceneChange={(readScene, penDown) => {
+          onSceneChange={(readScene) => {
             const store = useDrawStore.getState()
             if (store.gen !== generation) return
             if (!loaded.current) {
@@ -187,12 +193,13 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
                 return
               }
             }
-            if (!readOnly) store.save(target, penDown ? readScene : readScene(), owner.current)
+            // 只交读取函数:整块板等真正要存时才序列化一次
+            if (!readOnly) store.save(target, readScene, owner.current)
           }}
           registerApplier={(fn) => {
             if (useDrawStore.getState().gen !== generation) return () => {}
             applier.current = fn
-            const off = registerDrawingApplier(target, fn)
+            const off = registerDrawingApplier(target, fn, owner.current)
             return () => { off(); if (applier.current === fn) applier.current = null }
           }}
           // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。

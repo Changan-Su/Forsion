@@ -10,7 +10,7 @@
  *  3. persist 写前预读:文件被别的端改过 → mergeScenes 后再写,不盲盖。 */
 import { create } from 'zustand'
 import { fileReferenceKey, newFileIdentity, publishFileEntry, refreshCachedFiles } from './fileIdentity'
-import { textFingerprint } from '@amadeus-shared/writeConflict'
+import { textFingerprint, warmFingerprint } from '@amadeus-shared/writeConflict'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { mergeScenes, type SceneElement, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
@@ -18,6 +18,7 @@ import { amadeus } from '../api'
 import { isElectronHost } from '../unified/writeSafety'
 import { registerQuitSave } from '../../views/openMdEditors'
 import { onNotePathGone, usePageStore } from './pageStore'
+import { LIMIT_MS, penBusy, penLately, penQuiet, wakePenQuiet } from './penQuiet'
 
 export interface DrawEntry {
   identity?: string
@@ -69,12 +70,19 @@ const pendingSettings = new Map<string, Partial<BoardSettings>>()
 function updateEntry(ref: string, patch: Partial<DrawEntry>): void {
   useDrawStore.setState(s => {
     const current = s.entries[ref]
-    return current ? { entries: publishFileEntry(s.entries, ref, { ...current, ...patch }) } : s
+    if (!current) return s
+    // 每次存盘都重读一遍 frontmatter。内容没变就留着原对象,画布不用跟着重渲染。
+    const settings = patch.settings && JSON.stringify(patch.settings) === JSON.stringify(current.settings) ? current.settings : patch.settings ?? current.settings
+    return { entries: publishFileEntry(s.entries, ref, { ...current, ...patch, settings }) }
   })
 }
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** ref → 待落盘的场景 JSON(只留最后一次)。 */
 const pendingScene = new Map<string, string>()
+/** ref → 待落盘的那份场景是哪块画布报的。并过别处的内容、或不是画布报的,就没有。 */
+const sceneOwner = new Map<string, object>()
+/** ref → 从什么时候起有东西没存。 */
+const dirtySince = new Map<string, number>()
 // While the pen is down, keep the latest scene available for an immediate flush or remount.
 const inkDrafts = new Map<string, { owner?: object; read: () => string }>()
 const sceneRevisions = new Map<string, number>()
@@ -83,6 +91,33 @@ const lastSceneJson = new Map<string, string>()
 /** 画板的 onChange 是鼠标级高频(拖一根线就几十次)→ 比 dbStore 的 500ms 更宽。 */
 const SAVE_DELAY = 800
 
+/** 正等着结果的冲刷(关画布、退出、切到后台、Agent 要写、改纸张、写在图片页上的笔)。有一个在等,这份画板的计时存盘就不再等停笔。 */
+const urgent = new Map<string, number>()
+let urgentAll = 0
+const hurried = (ref: string): boolean => urgentAll > 0 || urgent.has(ref)
+async function urgently<T>(ref: string, run: () => Promise<T>): Promise<T> {
+  urgent.set(ref, (urgent.get(ref) ?? 0) + 1)
+  wakePenQuiet()
+  try {
+    return await run()
+  } finally {
+    const left = (urgent.get(ref) ?? 1) - 1
+    if (left > 0) urgent.set(ref, left)
+    else urgent.delete(ref)
+  }
+}
+/** 计时存盘在每一段重活之前调:正在画就等停笔。没在画时不产生等待。 */
+async function untilQuiet(ref: string, since: number): Promise<void> {
+  const gen = generation
+  if (!hurried(ref) && penBusy(Date.now() - since)) await penQuiet(since, () => gen !== generation || hurried(ref))
+}
+/** 让出主线程一次,攒着的触点先处理;其间又落笔就等它停。 */
+async function breathe(ref: string, since: number): Promise<void> {
+  if (hurried(ref) || !penLately()) return
+  await new Promise<void>((done) => setTimeout(done, 0))
+  await untilQuiet(ref, since)
+}
+
 /** 活画布的「远端场景应用器」:由 ExcalidrawCanvas 注册(合并逻辑在 lazy chunk 内,
  *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。
  *  第二个参数只在 Agent 写(board_edit / 聊天卡「撤销这次修改」,见 writeDrawingConfirmed)时给:
@@ -90,15 +125,16 @@ const SAVE_DELAY = 800
  *  agentTurn 必填:与 Xuan 0.2.0 的 RemoteApplyOptions 同形(参数逆变,可选在这边就赋不给它的应用器)。 */
 export interface DrawingApplyHint { agentTurn: string }
 export type DrawingRemoteApplier = (remote: SceneLike, hint?: DrawingApplyHint) => void
-const appliers = new Map<string, Set<DrawingRemoteApplier>>()
-export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): () => void {
+/** 应用器 → 它那块画布的 owner(与 save 的第三个参数是同一个对象)。 */
+const appliers = new Map<string, Map<DrawingRemoteApplier, object | undefined>>()
+export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier, owner?: object): () => void {
   ref = identityOf(ref)
   let set = appliers.get(ref)
   if (!set) {
-    set = new Set()
+    set = new Map()
     appliers.set(ref, set)
   }
-  set.add(fn)
+  set.set(fn, owner)
   return () => {
     set.delete(fn)
     if (!set.size && appliers.get(ref) === set) appliers.delete(ref)
@@ -106,7 +142,7 @@ export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): (
 }
 
 const fanoutRemote = (ref: string, remote: SceneLike, hint?: DrawingApplyHint): void => {
-  for (const fn of appliers.get(ref) ?? []) {
+  for (const fn of appliers.get(ref)?.keys() ?? []) {
     try {
       fn(remote, hint)
     } catch {
@@ -141,7 +177,17 @@ async function applyExternal(rawPath: string): Promise<void> {
       continue
     }
     try {
-      const r = await amadeus.readDrawing(e.path, e.path)
+      const since = Date.now()
+      let r: Awaited<ReturnType<typeof amadeus.readDrawing>>
+      for (;;) {
+        await untilQuiet(ref, since)
+        const before = useDrawStore.getState().entries[ref]?.source
+        r = await amadeus.readDrawing(e.path, e.path)
+        if (!penBusy(Date.now() - since) || hurried(ref)) break
+        // 读回来时正在画:等停笔再合并。等的时候这份画板自己存过盘,手里这份就旧了,重读。
+        await untilQuiet(ref, since)
+        if (gen !== generation || useDrawStore.getState().entries[ref]?.source === before) break
+      }
       if (gen !== generation) return
       if (useDrawStore.getState().entries[ref]?.path !== e.path) continue
       if (r.status !== 'ok') continue // 删除/移动交给 structureChange/树
@@ -153,7 +199,7 @@ async function applyExternal(rawPath: string): Promise<void> {
       // 远端落盘态成为去重基线:本端无增量时,画布应用合并后的 onChange 回声不再写盘。
       lastSceneJson.set(ref, parsed.sceneJson)
       // 防抖窗内有未落盘笔画:计划中的那次写升级为合并结果(画布活着时其 onChange 会再覆盖,等价)。
-      if (pendingScene.has(ref)) pendingScene.set(ref, JSON.stringify(merged))
+      if (pendingScene.has(ref)) mergedScene(ref, JSON.stringify(merged))
       updateEntry(ref, { source: r.source, scene: merged as SceneLike, settings: readBoard(r.source) })
       fanoutRemote(ref, remote)
     } catch {
@@ -193,9 +239,17 @@ function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
-function rememberScene(ref: string, json: string): boolean {
+/** 待落盘的场景并进了别处的内容:不再等于哪一块画布此刻的样子。 */
+function mergedScene(ref: string, json: string): void {
+  pendingScene.set(ref, json)
+  sceneOwner.delete(ref)
+}
+
+function rememberScene(ref: string, json: string, owner?: object): boolean {
   if (lastSceneJson.get(ref) === json || pendingScene.get(ref) === json) return false
   pendingScene.set(ref, json)
+  if (owner) sceneOwner.set(ref, owner)
+  else sceneOwner.delete(ref)
   sceneRevisions.set(ref, (sceneRevisions.get(ref) ?? 0) + 1)
   quitSaveChanged()
   return true
@@ -204,45 +258,89 @@ function rememberScene(ref: string, json: string): boolean {
 function captureInk(ref: string): void {
   const draft = inkDrafts.get(ref)
   if (!draft) return
-  rememberScene(ref, draft.read())
+  rememberScene(ref, draft.read(), draft.owner)
   inkDrafts.delete(ref)
   quitSaveChanged()
 }
 
-const persist = (ref: string): Promise<void> => { ref = identityOf(ref); return serialize(ref, () => persistNow(ref)) }
+const persist = (ref: string, patient = false): Promise<void> => { ref = identityOf(ref); return serialize(ref, () => persistNow(ref, patient)) }
 
-async function persistNow(ref: string): Promise<void> {
+/** 挂着的只有一块画布,手里的场景(和它之后又报的)都来自它。 */
+function onlyFrom(ref: string, owner: object | undefined): boolean {
+  const on = appliers.get(ref)
+  if (!owner || on?.size !== 1 || (holds.get(ref) ?? 0) > 1 || [...on.values()][0] !== owner) return false
+  const draft = inkDrafts.get(ref)
+  return (!draft || draft.owner === owner) && (!pendingScene.has(ref) || sceneOwner.get(ref) === owner)
+}
+
+/** patient = 计时存盘:解析、序列化、算指纹都避开正在画的一笔(见 penQuiet)。等停笔之后才向画布取场景;
+ *  取完以后又画的留在待写里,下一次存。 */
+async function persistNow(ref: string, patient = false): Promise<void> {
+  dirtySince.delete(ref)
   const gen = generation
+  const since = Date.now()
+  const moved = (path: string): boolean => gen !== generation || useDrawStore.getState().entries[ref]?.path !== path
+  if (patient) await untilQuiet(ref, since)
   captureInk(ref)
-  const queued = pendingScene.get(ref)
-  const revision = sceneRevisions.get(ref)
   const e = useDrawStore.getState().entries[ref]
-  if (queued === undefined || !e || e.status !== 'ok' || !e.path || !e.source) return
+  if (!pendingScene.has(ref) || !e || e.status !== 'ok' || !e.path || !e.source) return
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       const fresh = await amadeus.readDrawing(e.path, e.path)
-      if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
+      if (moved(e.path)) return
       if (fresh.status !== 'ok') return // Never recreate a deleted/moved drawing.
-      const parsed = parseDrawing(fresh.source)
-      const remote = parsed ? tryParseScene(parsed.sceneJson) : null
+      if (patient) {
+        await untilQuiet(ref, since)
+        if (moved(e.path)) return
+        if (inkDrafts.has(ref)) {
+          captureInk(ref)
+          await breathe(ref, since)
+          if (moved(e.path)) return
+        }
+      }
+      const queued = pendingScene.get(ref)
+      const revision = sceneRevisions.get(ref)
+      const owner = sceneOwner.get(ref)
+      if (queued === undefined) return
       const mine = tryParseScene(queued)
-      if (!remote || !mine) return
-      const sceneJson = fresh.source === e.source ? queued : JSON.stringify(mergeScenes(mine, remote))
+      if (!mine) return
+      // The file is still the one this entry was read from or last wrote: nothing to merge, nothing to parse.
+      const unchanged = fresh.source === useDrawStore.getState().entries[ref]?.source
+      let scene = mine
+      let sceneJson = queued
+      if (!unchanged) {
+        const parsed = parseDrawing(fresh.source)
+        const remote = parsed ? tryParseScene(parsed.sceneJson) : null
+        if (!remote) return
+        scene = mergeScenes(mine, remote)
+        sceneJson = JSON.stringify(scene)
+      }
       const next = withSceneJson(fresh.source, sceneJson)
       if (!next) return
+      if (patient) {
+        // The host fingerprints the new text once the write is answered, when the next stroke may be under way.
+        for (const text of [fresh.source, next]) {
+          await breathe(ref, since)
+          await warmFingerprint(text, () => breathe(ref, since))
+        }
+        if (moved(e.path)) return
+      }
       const result = await amadeus.writeDrawing(e.path, next, textFingerprint(fresh.source))
-      if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
+      if (moved(e.path)) return
       if (result?.ok === false) continue
-      captureInk(ref) // Include edits made while the write was in flight in the remote merge.
+      // The only canvas on this file is the one this scene came from, and the file held nothing it had not seen: what it
+      // drew meanwhile already contains this write, so there is nothing to merge and nothing to hand back. A canvas that
+      // closed after its last stroke does not count: the one still open has not seen that stroke.
+      const alone = unchanged && onlyFrom(ref, owner)
+      if (!alone) captureInk(ref) // Include edits made while the write was in flight in the remote merge.
       lastSceneJson.set(ref, sceneJson)
       if (sceneRevisions.get(ref) === revision) pendingScene.delete(ref)
       // Edits added during CAS remain pending and receive the committed remote
       // elements as well, so their next save cannot regress the merged scene.
       const remaining = pendingScene.get(ref)
-      const scene = tryParseScene(sceneJson)!
-      if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
-      updateEntry(ref, { source: next, scene: scene as SceneLike, settings: readBoard(next) })
-      fanoutRemote(ref, scene)
+      if (remaining && !alone) mergedScene(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
+      updateEntry(ref, { source: next, scene, settings: readBoard(next) })
+      if (!alone) fanoutRemote(ref, scene)
       return
     } catch {
       return // pending is retained; strict flush reports failure.
@@ -301,8 +399,7 @@ export async function writeDrawingConfirmed<T>(
     if (!e || e.path !== path || e.status === 'missing' || e.status === 'loading') return { status: 'missing' }
     if (e.status !== 'ok') return { status: 'corrupt' }
     const ref = identityOf(path)
-    await useDrawStore.getState().flush(ref)
-    const out = await serialize(ref, async (): Promise<ConfirmedDrawingWrite<T>> => {
+    const out = await urgently(ref, async () => { await useDrawStore.getState().flush(ref); return serialize(ref, async (): Promise<ConfirmedDrawingWrite<T>> => {
       const lost = (): ConfirmedDrawingWrite<T> | null =>
         gen !== generation ? { status: 'failed', reason: 'root' } : useDrawStore.getState().entries[ref]?.path !== path ? { status: 'missing' } : null
       captureInk(ref)
@@ -335,13 +432,13 @@ export async function writeDrawingConfirmed<T>(
         lastSceneJson.set(ref, sceneJson)
         captureInk(ref)
         const remaining = pendingScene.get(ref)
-        if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
+        if (remaining) mergedScene(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
         updateEntry(ref, { source: next, scene, settings: readBoard(next) })
         fanoutRemote(ref, scene, opts.hint)
         return { status: 'written', value: built.value, scene }
       }
       return { status: 'failed', reason: 'conflict' }
-    })
+    }) })
     // serialize 在根已换代时不跑 fn、回 undefined:当失败,不当写成。
     return out ?? { status: 'failed', reason: 'root' }
   } catch (err) {
@@ -359,8 +456,9 @@ function withSettings(source: string, patch: Partial<BoardSettings>): string {
   return tools ? withToolChanges(board, tools) : board
 }
 
-async function persistSettings(ref: string): Promise<void> {
+async function persistSettings(ref: string, patient = false): Promise<void> {
   const gen = generation
+  const since = Date.now()
   const patch = pendingSettings.get(ref)
   const e = useDrawStore.getState().entries[ref]
   if (!patch || !e?.path || e.status !== 'ok') return
@@ -369,10 +467,19 @@ async function persistSettings(ref: string): Promise<void> {
       const fresh = await amadeus.readDrawing(e.path, e.path)
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (fresh.status !== 'ok') return
-      const parsed = parseDrawing(fresh.source)
+      if (patient) {
+        await untilQuiet(ref, since)
+        if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
+      }
+      const unchanged = fresh.source === useDrawStore.getState().entries[ref]?.source
+      const parsed = unchanged ? null : parseDrawing(fresh.source)
       const scene = parsed ? tryParseScene(parsed.sceneJson) : null
-      if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
+      if (!unchanged && !scene) return // An external edit may have replaced the drawing since it was opened.
       const source = withSettings(fresh.source, patch)
+      if (patient) {
+        for (const text of [fresh.source, source]) await warmFingerprint(text, () => breathe(ref, since)) // See persistNow.
+        if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
+      }
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
@@ -387,13 +494,18 @@ async function persistSettings(ref: string): Promise<void> {
         if (Object.keys(rest).length) pendingSettings.set(ref, rest)
         else pendingSettings.delete(ref)
       }
+      // Same scene as before: only the settings moved. Ink queued meanwhile needs nothing from this write.
+      if (!parsed || !scene) {
+        updateEntry(ref, { source, settings: readBoard(source) })
+        return
+      }
       // A stroke can queue while this settings write awaits IPC. Carry remote ink
       // into it before advancing its disk baseline, even if the canvas just closed.
       captureInk(ref)
       const queuedScene = pendingScene.get(ref)
       if (queuedScene && e.source !== fresh.source && parseDrawing(e.source ?? '')?.sceneJson !== parsed.sceneJson) {
         const mine = tryParseScene(queuedScene)
-        if (mine) pendingScene.set(ref, JSON.stringify(mergeScenes(mine, scene)))
+        if (mine) mergedScene(ref, JSON.stringify(mergeScenes(mine, scene)))
       }
       updateEntry(ref, { source, settings: readBoard(source), scene: scene as SceneLike })
       fanoutRemote(ref, scene)
@@ -404,8 +516,25 @@ async function persistSettings(ref: string): Promise<void> {
 
 function scheduleFlush(ref: string): void {
   clearTimeout(saveTimers.get(ref))
-  saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
+  // 一直不停地写,每一笔都会把计时推后:从第一处没存的改动算起,最多推这么久。
+  const since = dirtySince.get(ref) ?? Date.now()
+  dirtySince.set(ref, since)
+  const left = Math.max(0, since + LIMIT_MS - Date.now())
+  saveTimers.set(ref, setTimeout(() => { void flushQueued(ref, true) }, Math.min(SAVE_DELAY, left)))
   quitSaveChanged()
+}
+
+async function flushQueued(ref: string, patient = false): Promise<void> {
+  const t = saveTimers.get(ref)
+  // 只看过的画布卸载时也会 flush。没有待写内容就不占写队列。
+  if (!t && !inkDrafts.has(ref) && !pendingScene.has(ref) && !pendingSettings.has(ref)
+    && !writeChain.has(useDrawStore.getState().entries[ref]?.path ?? ref)) return
+  if (t) {
+    clearTimeout(t)
+    saveTimers.delete(ref)
+  }
+  await persist(ref, patient)
+  if (pendingSettings.has(ref)) await serialize(ref, () => persistSettings(ref, patient))
 }
 
 /** 写在这一页上、但那一刻它没有画布的笔(笔记本上下滚动):接在它已有的内容后面。
@@ -510,7 +639,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
       inkDrafts.set(ref, { owner, read: scene })
     } else {
       inkDrafts.delete(ref)
-      if (!rememberScene(ref, scene)) { quitSaveChanged(); return }
+      if (!rememberScene(ref, scene, owner)) { quitSaveChanged(); return }
     }
     scheduleFlush(ref)
   },
@@ -529,36 +658,33 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     return get().entries[ref]?.scene ?? null
   },
 
-  async flush(ref) {
+  flush(ref) {
     ref = identityOf(ref)
-    const t = saveTimers.get(ref)
-    // 只看过的画布卸载时也会 flush。没有待写内容就不占写队列。
-    if (!t && !inkDrafts.has(ref) && !pendingScene.has(ref) && !pendingSettings.has(ref)
-      && !writeChain.has(get().entries[ref]?.path ?? ref)) return
-    if (t) {
-      clearTimeout(t)
-      saveTimers.delete(ref)
-    }
-    await persist(ref)
-    if (pendingSettings.has(ref)) await serialize(ref, () => persistSettings(ref))
+    return urgently(ref, () => flushQueued(ref))
   },
 
   async flushAll(strict = false) {
-    collectInk()
-    // Timers are removed before asynchronous IO starts. Wait for the path queues
-    // as well, including scene/settings writes already in progress.
-    for (const t of saveTimers.values()) clearTimeout(t)
-    saveTimers.clear()
-    quitSaveChanged()
-    await Promise.all([...writeChain.values()])
-    const refs = new Set([...pendingScene.keys(), ...inkDrafts.keys()])
-    await Promise.all([...refs].map((r) => persist(r)))
-    await Promise.all([...pendingSettings.keys()].map(ref => serialize(ref, () => persistSettings(ref))))
-    // Applying the committed scene can synchronously report the same pen draft.
-    // Resolve those echoes before treating pending data as a failed account barrier.
-    if (strict) for (const ref of inkDrafts.keys()) captureInk(ref)
-    if (strict && (pendingScene.size || pendingSettings.size)) {
-      throw new Error(`Drawing changes could not be saved: ${[...pendingScene.keys()].join(', ')}`)
+    urgentAll++
+    wakePenQuiet()
+    try {
+      collectInk()
+      // Timers are removed before asynchronous IO starts. Wait for the path queues
+      // as well, including scene/settings writes already in progress.
+      for (const t of saveTimers.values()) clearTimeout(t)
+      saveTimers.clear()
+      quitSaveChanged()
+      await Promise.all([...writeChain.values()])
+      const refs = new Set([...pendingScene.keys(), ...inkDrafts.keys()])
+      await Promise.all([...refs].map((r) => persist(r)))
+      await Promise.all([...pendingSettings.keys()].map(ref => serialize(ref, () => persistSettings(ref))))
+      // Applying the committed scene can synchronously report the same pen draft.
+      // Resolve those echoes before treating pending data as a failed account barrier.
+      if (strict) for (const ref of inkDrafts.keys()) captureInk(ref)
+      if (strict && (pendingScene.size || pendingSettings.size)) {
+        throw new Error(`Drawing changes could not be saved: ${[...pendingScene.keys()].join(', ')}`)
+      }
+    } finally {
+      urgentAll--
     }
   },
 
@@ -667,6 +793,12 @@ if (typeof window !== 'undefined') {
     void useDrawStore.getState().flushAll().catch(() => {})
   })
 }
+// 手机切到后台后随时可能被系统收掉,没有 beforeunload。转入后台这一刻就把等着的都写出去。
+if (typeof window !== 'undefined') {
+  window.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') void useDrawStore.getState().flushAll().catch(() => {})
+  }, true)
+}
 
 
 // Account transitions flush before changing this root. Cache keys are relative
@@ -678,6 +810,8 @@ usePageStore.subscribe((next, previous) => {
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
   inkDrafts.clear()
+  sceneOwner.clear()
+  dirtySince.clear()
   pendingScene.clear()
   sceneRevisions.clear()
   pendingSettings.clear()

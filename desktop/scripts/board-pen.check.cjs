@@ -22,22 +22,10 @@
 // 用法:npm run check:boardpen(自带起停 vite);或 npm run web 后 HARNESS_URL=… node scripts/board-pen.check.cjs
 // ONLY=P16,P20 只跑这几条。
 const fs = require('fs')
-const os = require('os')
 const path = require('path')
 const { chromium } = require('playwright-core')
 
-function findChromium() {
-  if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
-  const root = path.join(os.homedir(), 'Library/Caches/ms-playwright')
-  const dirs = fs.readdirSync(root).filter((d) => d.startsWith('chromium-')).sort()
-  for (const d of dirs.reverse()) {
-    for (const app of ['Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'Chromium.app/Contents/MacOS/Chromium']) {
-      const p = path.join(root, d, 'chrome-mac-arm64', app)
-      if (fs.existsSync(p)) return p
-    }
-  }
-  throw new Error('找不到 chromium,设 CHROMIUM_EXE 环境变量')
-}
+const { findChromium } = require('./lib/find-chromium.cjs')
 
 const BASE = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
 const ORIGINAL = path.join(__dirname, '../node_modules/@excalidraw/excalidraw/dist/obsidian/excalidraw.production.min.js')
