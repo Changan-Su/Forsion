@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Customize Forsion desktop itself (Chat View, composer, sidebar, status bar, new pages even without a dedicated API). 改聊天界面、输入框周围、侧栏、状态栏、设置或没有接口的新页面，用本体拓展。开发、上架、排查 Forsion / Tangu 插件、主题、Space、Agent、bundle。For changes to an installed plugin, even if only a feature is named (给闪卡加朗读按钮), find its installed base and write an add-on. Never edit installed files or samples. For local plugin ZIP installs skip this skill and use plugin_sandbox install_zip where available.
 metadata:
-  version: 1.207.0
+  version: 1.208.0
   author: Forsion
   category: Forsion
 ---
@@ -11,7 +11,7 @@ metadata:
 
 For requested local ZIP installs use `plugin_sandbox` with `install_zip`.
 
-**Customizing Forsion itself** (Chat View or any built-in desktop page, including new ones): read [references/builtin-ui.md](references/builtin-ui.md) before planning or replying. Prefer a setting or public API when it fits. For ordinary HTML without a dedicated hook use a local UI add-on extending `forsion`, via `ctx.base.ui.mount`. This is a supported API, not a host gap. The reference replaces the bundle/template, installed-base lookup, sandbox and store steps below. Keep the plan and permission rules. For questions and code-only requests, answer inline without file changes. Never patch the host.
+**Customizing Forsion itself** (Chat View or any built-in desktop page, including new ones): read [references/builtin-ui.md](references/builtin-ui.md) before planning or replying. Prefer a setting or public API when it fits. For ordinary HTML without a dedicated hook use a local UI add-on extending `forsion`, via `ctx.base.ui.mount`. This is a supported API, not a host gap. The reference replaces the bundle/template, installed-base lookup, sandbox and store steps below. Keep the plan and permission rules. For questions and code-only requests, answer inline using the current request and the reference. Leave files untouched. Do not search previous conversations unless the user asks you to consult them. Never patch the host.
 
 扩展**默认按 bundle 发行**：一个 Forsion 插件目录内嵌 UI / 引擎插件 / Agent / 技能 / Space，后续追加其他层无需迁移。四类单体形态仍支持，纯数据主题或 Space 可单独发行。**先复制 `samples/` 中对应的官方模板再改。** Never edit `samples/` in place. Look a plugin the user names up among the installed ones first (add-on chapter, step 1), even when a sample has that name.
 
@@ -40,7 +40,12 @@ When asked to write a new plugin, theme, Space, agent or bundle, or to change on
 
 Write code only after the user confirms. When the user says to go straight ahead ("直接做", "just do it", "no plan needed"), skip the plan and start writing; also skip it for small fixes, troubleshooting (run the checker first, see "Troubleshooting an installed plugin" below) and questions; if troubleshooting turns up a substantial change, plan that change first. Do this whether or not the session is in plan mode. In plan mode you can only read: diagnose read-only and hand the plan in with `exit_plan_mode`; outside it, hand the plan in as your reply.
 
-**Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and save each working block. In Coding Studio or a Creations project, use the built-in History panel. Never run or recommend `git init` or manual commits there, even when asked whether to initialize a repository. A manually created repository makes the History panel read-only. Outside Creations, commit each working block locally and initialize a new plugin folder first with `git init`, subject to project rules and the user's instructions. This is about how you develop; a finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
+**Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and save each working block.
+
+- In any Coding Studio project (including a folder opened outside Creations) or any Creations project, use **Save version** in the History panel. Never run or recommend `git init`, `git add` or manual commits there, even when asked about initializing a repository. Creating one manually leaves the History panel read-only.
+- Only when working outside **both** Coding Studio and Creations, commit each working block locally, subject to project rules and the user's instructions. If the new plugin folder is outside any existing repository, initialize it first with `git init`.
+
+A finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
 
 ## Extending a plugin the user installed: write an add-on (2026-12-05+, experimental, desktop)
 

@@ -1,4 +1,5 @@
-// The skill also runs outside a source checkout. Keep this in step with desktop/shared/builtinAddon.ts.
+// This tool runs standalone. Keep its manifest checks in sync with Forsion Genesis.
+// https://github.com/Changan-Su/Forsion/blob/main/desktop/shared/builtinAddon.ts
 function release(value, limit = 64) {
   if (typeof value !== 'string' || value.length > 64 || value.trim().length > limit) return
   const parts = /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(value.trim())

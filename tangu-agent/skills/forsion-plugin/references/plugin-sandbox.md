@@ -2,7 +2,7 @@
 
 For add-ons extending `forsion` use [builtin-ui.md](builtin-ui.md) instead. The isolated sandbox cannot load them.
 
-The engine contract is in `tangu-agent/docs/plugin-sandbox.md` in the Genesis repository.
+See the [plugin sandbox contract in Forsion Genesis](https://github.com/Changan-Su/Forsion/blob/main/tangu-agent/docs/plugin-sandbox.md) for the full engine API.
 
 ## Start, exercise and hand over
 

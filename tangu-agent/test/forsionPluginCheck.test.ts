@@ -72,6 +72,31 @@ describe('local Forsion UI add-ons', () => {
     expect(probe(call.replace("'end'", "'append'")).code).toBe(1);
   });
 
+  it.each(['div[', '.row >', 'a,,b', '[id=]', '[data-x="open]', 'a..b', '#42', '> a', 'a + b', 'a[b].', '[x="value"bad]'])(
+    'rejects malformed static selectors and guards (%s) before registration', (query) => {
+      for (const field of ['selector', 'guard']) {
+        const r = probe(call.replace("selector: 'article'", (field === 'guard' ? "selector: 'article', " : '') + field + ': ' + JSON.stringify(query)));
+        expect(r.code, r.out).toBe(1);
+        expect(r.out).toContain('static selector or guard');
+        expect(r.out).not.toContain('ctx.base.ui.mount ×');
+      }
+    },
+  );
+
+  it('accepts grouped static targets, quoted punctuation, attribute operators and non-ASCII names', () => {
+    const query = ' div#panel.卡片[data-x="a: > [b], +"][lang|=zh] > *[role~=tab], article .row[data-key^="A" i] ';
+    const r = probe(call.replace("selector: 'article'", "guard: 'div[data-x]', selector: " + JSON.stringify(query)));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('ctx.base.ui.mount × 1: demo');
+  });
+
+  it('rejects an invalid mount after asynchronous setup has started', () => {
+    const r = probe('return ctx.loadData().then(() => ' + call.replace('article', 'a:hover') + ')');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('static selector or guard');
+    expect(r.out).not.toContain('loaded without throwing');
+  });
+
   it('compares numeric build revisions and rejects bundled engine folders', () => {
     const dir = plugin(call, { space: null });
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, minAppVersion: '2.15.19+build.2', maxAppVersion: '2.15.19+build.10' }));
@@ -232,6 +257,57 @@ describe('forsion-plugin 技能的 check-plugin.mjs', () => {
     expect(r.out).toContain('registerView × 1: desk');
     expect(r.out).toContain('p-undefined-undefined');
     expect(r.code).toBe(0);
+  });
+
+  it('reports a rejected setup even after a successful registration', () => {
+    const r = check(plugin(VIEW + "\nreturn Promise.reject(new Error('setup failed'))"));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('setup failed (line 2)');
+    expect(r.out).not.toContain('loaded without throwing');
+    expect(check(plugin("return Promise.reject('handled').catch(() => {})", { space: null })).code).toBe(0);
+  });
+
+  it('leaves outstanding setup and detached failures undecided', () => {
+    const pending = check(plugin('return new Promise(() => {})', { space: null }));
+    expect(pending.code, pending.out).toBe(3);
+    expect(pending.out).toContain('did not settle');
+    const detached = check(plugin("Promise.reject(new Error('background'))", { space: null }));
+    expect(detached.code, detached.out).toBe(3);
+    expect(detached.out).toContain('unhandled rejection');
+  });
+
+  it('preserves an undecided result for a folder unless another plugin fails', () => {
+    const folder = join(base, 'mixed');
+    const add = (id: string, main: string) => {
+      const dir = join(folder, id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, name: id, version: '1.0.0', apiVersion: 1, main: 'main.js' }));
+      writeFileSync(join(dir, 'main.js'), main);
+    };
+    add('good', VIEW);
+    expect(check(folder).code).toBe(0);
+    add('unsure', "Promise.reject(new Error('background'))");
+    expect(check(folder).code).toBe(3);
+    add('broken', "return Promise.reject(new Error('setup failed'))");
+    expect(check(folder).code).toBe(1);
+  });
+
+  it('returns an explicit mutation failure without an open vault', () => {
+    const r = check(plugin([
+      "return ctx.app.mutateDb('data.db', () => { throw new Error('unexpected edit') }).then(result => {",
+      "  if (result.ok !== false || !result.error) throw new Error('expected a closed vault')",
+      VIEW,
+      '})',
+    ].join('\n')));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('registerView × 1: desk');
+  });
+
+  it('does not infer a missing view before setup settles', () => {
+    const r = check(plugin("const {registerView} = ctx; return new Promise(resolve => setTimeout(() => { registerView({ id: 'desk' }); resolve() }, 1))"));
+    expect(r.code, r.out).toBe(3);
+    expect(r.out).toContain('may be hidden');
+    expect(r.out).not.toMatch(/can never exist|will be HIDDEN/);
   });
 
   it('Space 用了别的插件的同名视图(可以是有意的组合)→ 只提示;视图 id 写错 / JSON 坏了 / 配方缺 name → 各自说清', () => {
