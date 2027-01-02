@@ -398,7 +398,12 @@ it('00a62b868 • unchanged frames do not publish new visibility records, includ
   const observer = new MutationObserver(() => {})
   for (const panel of [b, inactive]) observer.observe(overlay(panel), { attributes: true, attributeFilter: ['data-lcl-visible', 'inert'] })
   try {
+    const flags = vi.spyOn(overlay(inactive), 'toggleAttribute')
+    const placement = vi.spyOn(overlay(b).style, 'setProperty')
+    c.updateOverlays()
+    expect(placement.mock.calls.filter(([k]) => k.startsWith('--lcl-panel-'))).toHaveLength(0)
     for (const w of [1200, 1201, 980, 1500]) resize(w)
+    expect(flags).not.toHaveBeenCalled()
     expect(observer.takeRecords().map(r => r.attributeName)).toEqual([])
     inactive.api.setActive()
     c.refresh(false)

@@ -653,8 +653,12 @@ export class LayoutCoordinator {
     for (const panel of this.api.panels) {
       const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')
       if (!overlay) continue
-      const group = panel.group, clipped = this.clippedContent.get(group.id)
+      const group = panel.group
       const visible = panel.api.isVisible
+      // A parked tab owns no geometry. Reconcile it on first hide, group moves and activation.
+      if (!visible && overlay.dataset.lclVisible === 'false' && overlay.inert &&
+        overlay.dataset.lclGroup === group.id && overlay.dataset.lclLoc === location(group)) continue
+      const clipped = visible ? this.clippedContent.get(group.id) : undefined
       const reference = visible ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
       let bounds, minHeight
       if (reference && overlay.parentElement) {
@@ -704,7 +708,10 @@ export class LayoutCoordinator {
       const inert = !visible || folding
       if (overlay.inert !== inert) overlay.inert = inert
       if (!bounds) continue
-      for (const [name, value] of Object.entries(bounds)) overlay.style.setProperty(`--lcl-panel-${name}`, `${value}px`)
+      for (const [name, value] of Object.entries(bounds)) {
+        const key = `--lcl-panel-${name}`, next = `${value}px`
+        if (overlay.style.getPropertyValue(key) !== next) overlay.style.setProperty(key, next)
+      }
       // Dockview hides a new overlay until its own next-frame placement. A panel rebuilt under the same id inside
       // that frame never gets one: the pending placement stays bound to the removed element and blocks a new
       // request, so the View stays blank until the next resize. Geometry is already owned here; reveal it.
