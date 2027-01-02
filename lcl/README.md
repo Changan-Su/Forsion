@@ -22,7 +22,7 @@ Genesis 当前使用这份 LCL。`apps/Archived/Forsion-LCL` 是早期组合引�
 
 主区里有大画布的 View 可以通过 `layoutCoordinator(api)?.onWidthTransition(leafId, prepare)` 订阅宽度变化。动画开始时，如果分组起止宽度都大于零且相差至少 1 个逻辑像素，可见的主区 View 会收到宽度差值。拖动左栏或右栏分隔线时收到 `null`。主区内部分隔线和底栏分隔线的拖动不会触发这项通知。`prepare` 返回的清理函数在结束、中断或退订时执行。
 
-白板只预留位图宽度，工具栏和纸张位置跟随可见区域。在 `desktop` 运行 `npm run check:board-resize` 检查画布和落笔，运行 `npm run check:view-preferences` 检查多窗口的偏好同步。
+首次创建左右侧栏时，主区在动画开始前保留原宽度，避免把分组过程中的临时等分宽度传给 View。白板只预留位图宽度，工具栏和纸张位置跟随可见区域。在 `desktop` 运行 `npm run check:board-resize` 检查首次建栏、画布和落笔，运行 `npm run check:view-preferences` 检查多窗口的偏好同步。
 
 ## Surface
 

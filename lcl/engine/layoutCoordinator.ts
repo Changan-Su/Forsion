@@ -683,6 +683,13 @@ export class LayoutCoordinator {
   updateOverlays(moving = false): void {
     // Read all native group geometry before writing any overlay styles. Updating
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
+    // A new sidebar briefly divides the grid into equal columns. Keep the last
+    // horizontal bounds until the first layout frame, but sync tab focus immediately.
+    const insertingSide = !this.applying && !this.dragging && this.rendered.size > 0 && this.api.groups.some(group => {
+      if (this.rendered.has(group.id) || group.api.location.type !== 'grid') return false
+      const loc = location(group)
+      return loc === 'left' || loc === 'right'
+    })
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
     const slots: Array<{
       overlay: HTMLElement; group: LayoutGroup; groupEl: HTMLElement; visible: boolean; active: boolean
@@ -711,6 +718,14 @@ export class LayoutCoordinator {
         }
         const r = reference.getBoundingClientRect()
         bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
+        const prior = insertingSide && this.rendered.get(group.id)
+        if (prior) {
+          // Preserve fractional pixels under UI zoom. A newly activated tab has
+          // no current bounds of its own, so use the group's last layout.
+          const painted = overlay.dataset.lclVisible === 'true' && overlay.dataset.lclGroup === group.id
+          bounds.x = prior.x
+          bounds.w = (painted && parseFloat(overlay.style.getPropertyValue('--lcl-panel-w'))) || prior.width
+        }
         if (clipped?.height) {
           // A fractional group height minus rounded clientHeight makes the terminal refit on every frame.
           const header = group.element.querySelector<HTMLElement>(':scope > .dv-tabs-and-actions-container:not(.dv-groupview-header-vertical)')
