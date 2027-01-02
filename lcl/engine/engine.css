@@ -720,17 +720,18 @@ html[data-lcl-sash-drag='row'] .dv-sash[data-lcl-dragging], html[data-lcl-sash-f
   display: flex;
   align-items: center;
   color: var(--text-muted);
-  transition: color var(--duration-fast, 0.15s), background var(--duration-fast, 0.15s);
+  /* 文字和图标在 .wb-tab 上过渡。外层再过渡一次会逐帧改变内层继承的目标色。 */
+  transition: background var(--duration-fast, 0.15s);
 }
 .dockview-theme-lcl .dv-tab:hover { color: var(--text); }
 /* 命名标签(非图标 tab)圆角胶囊本体在 .wb-tab 上 */
-.dockview-theme-lcl .dv-tab:not(:has(.wb-tab--icon)) .wb-tab {
+.dockview-theme-lcl .dv-tab .wb-tab:not(.wb-tab--icon) {
   padding: 5px 12px;
   border-radius: var(--radius-md, 12px);
   transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
 }
-.dockview-theme-lcl .dv-tab:not(:has(.wb-tab--icon)):hover .wb-tab { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
-.dockview-theme-lcl .dv-tab.dv-active-tab:not(:has(.wb-tab--icon)) .wb-tab {
+.dockview-theme-lcl .dv-tab:hover .wb-tab:not(.wb-tab--icon) { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
+.dockview-theme-lcl .dv-tab.dv-active-tab .wb-tab:not(.wb-tab--icon) {
   background: var(--bg-card, var(--bg));
   color: var(--text);
   box-shadow: var(--icon-shadow, 0 1px 2px rgba(0, 0, 0, 0.06));
@@ -754,7 +755,7 @@ html[data-lcl-sash-drag='row'] .dv-sash[data-lcl-dragging], html[data-lcl-sash-f
 .wb-tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 主区(命名)tab 宽度随标题自适应,上限 170px(超出截断为「…」);侧栏图标 tab(.wb-tab--icon)不受影响。 */
 .dockview-theme-lcl .dv-tab:not(:has(.wb-tab--icon)) { max-width: 170px; flex-shrink: 0; }
-.dockview-theme-lcl .dv-tab:not(:has(.wb-tab--icon)) .wb-tab { width: 100%; }
+.dockview-theme-lcl .dv-tab .wb-tab:not(.wb-tab--icon) { width: 100%; }
 /* 浏览器式 × 关闭钮:默认隐藏且不可点(避免误关),hover tab / 激活 tab 时显形可点。 */
 .wb-tab-close {
   -webkit-app-region: no-drag;
@@ -994,7 +995,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
  * 全部关在 (hover: hover) 里:触屏没有悬停,淡掉就等于找不到。放在文件末尾:要压过上面同特异性的规则(DESIGN §7)。
  * 亮回来的时长走 --frame-reveal-duration(兜底 --duration-fast):宿主的「舒缓过渡」开关放慢的就是它。 */
 /* dockview 把 dv-single-tab 打在外层 .dv-tabs-and-actions-container 上(不是 .dv-tabs-container)。 */
-.dockview-theme-lcl .dv-tabs-and-actions-container.dv-single-tab .dv-tab.dv-active-tab:not(:has(.wb-tab--icon)) .wb-tab {
+.dockview-theme-lcl .dv-tabs-and-actions-container.dv-single-tab .dv-tab.dv-active-tab .wb-tab:not(.wb-tab--icon) {
   background: transparent;
   box-shadow: none;
 }

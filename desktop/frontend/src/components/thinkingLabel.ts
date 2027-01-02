@@ -4,6 +4,7 @@
  * 也不再有 'Max' 这类只在一处的特例。词条在 i18n.generated.ts 的 `input.thinkingShort.*`(七档齐全)。
  */
 import { useSyncExternalStore } from 'react'
+import { preferenceEvents } from '../preferenceEvents'
 import { THINKING_LEVELS, type ThinkingLevel, type ModelInfo } from '../types'
 
 /** 档位的短名键(Off / Minimal / Light / Medium / High / X-high / Max —— 中文界面也写英文,09-27 用户拍板;
@@ -49,18 +50,12 @@ export function thinkingChoices(model: Capability | undefined, requested: Thinki
 }
 
 const event = 'forsion:effort-visibility'
-function subscribe(notify: () => void) {
-  window.addEventListener(event, notify)
-  window.addEventListener('storage', notify)
-  return () => {
-    window.removeEventListener(event, notify)
-    window.removeEventListener('storage', notify)
-  }
-}
+const keyPrefix = 'forsion_effort_extras:'
+const subscribe = preferenceEvents(event, keyPrefix)
 
 /** One local flag per catalog id. No session or agent writes for a display change. */
 export function useExtraLevels(id?: string): [boolean, (value: boolean) => void] {
-  const key = 'forsion_effort_extras:' + (id || '')
+  const key = keyPrefix + (id || '')
   const expanded = useSyncExternalStore(subscribe, () => {
     try { return localStorage.getItem(key) === '1' } catch { return false }
   }, () => false)

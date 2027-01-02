@@ -1203,6 +1203,12 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-drawview { overflow: hidden; }
 .amx-drawview .amx-draw { height: 100%; border: none; border-radius: 0; }
 .amx-drawview .amx-draw.amx-draw-state { height: auto; }
+/* 侧栏移动时只裁画布，不缩放位图。页纸保持居中，工具栏始终按可见宽度排版。 */
+.amx-boardhost[data-resizing-board] { container-type: inline-size; }
+.amx-boardhost[data-resizing-board] > .excalidraw { width: max(100%, var(--amx-reserved-width)); }
+.amx-boardhost[data-resizing-board='center'] > .excalidraw { margin-left: calc((100% - max(100%, var(--amx-reserved-width))) / 2); }
+.amx-boardhost[data-resizing-board] > .excalidraw > .layer-ui__wrapper { width: 100cqw; }
+.amx-boardhost[data-resizing-board='center'] > .excalidraw > .layer-ui__wrapper { left: calc((100% - 100cqw) / 2); }
 /* 白板头行(外壳 B):叠在工具岛那条带的右端,不另占高度。top 由 BoardHead 量工具岛的竖直中线换算出来
    (画布反向抵消了界面缩放,这一行没有),量到之前先落在 12px。窄 leaf:先收掉「共享」只留「⋯」(data-fit=more),
    「⋯」也碰到工具岛就挪到那条带正下方(data-fit=below)。

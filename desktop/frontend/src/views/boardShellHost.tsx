@@ -2,7 +2,7 @@
  *  gets, the page's More rows on a phone, the right-panel properties, and the head row (BoardHead). */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MoreHorizontal, Share2 } from 'lucide-react'
-import { inSingleColumnShell, nativeSheetPresenter, useNativeChromeExtras, usePhoneForm, useWorkspace, UI_ZOOM_EVENT, type NativeChromePageAction, type ViewProps } from '@lcl/engine'
+import { inSingleColumnShell, layoutCoordinator, nativeSheetPresenter, useNativeChromeExtras, usePhoneForm, useWorkspace, UI_ZOOM_EVENT, type NativeChromePageAction, type ViewProps } from '@lcl/engine'
 import { ViewHead } from '@lcl/components'
 import { registerMessages, translate } from '../i18n'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -144,6 +144,44 @@ export function useBoardShell({ leaf, extendView, preview = false, rows }: Pick<
 
 type Fit = 'all' | 'more' | 'below'
 
+/** Keep both canvas buffers at one resolution across a sidebar animation. The frame clips
+ * the extra pixels. The toolbar follows the frame and the engine still owns input coordinates. */
+function reserveBoardWidth(view: HTMLElement, delta: number | null): (() => void) | undefined {
+  const host = view.querySelector<HTMLElement>(':scope > .amx-draw > .amx-boardhost')
+  if (!host || host.matches('[data-phone], [data-full], [data-preview], [data-strip], [data-penbox], [data-zoomwrite], :active') ||
+    !host.querySelector(':scope > .excalidraw > canvas.interactive') || host.querySelector('textarea:focus') ||
+    !CSS.supports('width', '100cqw') || (delta === null && !CSS.supports('width', 'round(up, 100%, 160px)'))) return
+  const bounds = host.getBoundingClientRect()
+  const zoom = view.offsetWidth ? view.getBoundingClientRect().width / view.offsetWidth : 1
+  const change = (delta ?? 0) * zoom
+  const narrowest = bounds.width + Math.min(0, change)
+  // A zoomed or horizontally scrolling page must keep its own pan limits. Only center
+  // paper that already fits at both ends. A live drag can cross that limit in either direction.
+  const paper = host.hasAttribute('data-paper')
+  if (narrowest < 640) return
+  if (paper) {
+    const grid = host.querySelector<HTMLElement>('.amx-grid')?.getBoundingClientRect()
+    if (!grid?.width || grid.width > narrowest || Math.abs(grid.left + grid.right - bounds.left - bounds.right) > 2) return
+  }
+  host.style.setProperty('--amx-reserved-width', delta == null ? 'round(up, 100%, 160px)' : `${bounds.width + Math.max(0, change)}px`)
+  host.dataset.resizingBoard = paper ? 'center' : 'start'
+  // Keep the reserved origin through pointer capture. Resetting the centered margin
+  // on press would change the origin before Xuan can recalculate its paper scroll.
+  const release = (): void => {
+    observer?.disconnect()
+    window.removeEventListener(UI_ZOOM_EVENT, release)
+    host.style.removeProperty('--amx-reserved-width')
+    delete host.dataset.resizingBoard
+  }
+  const observer = delta === null ? new ResizeObserver(() => {
+    const page = paper ? host.querySelector<HTMLElement>('.amx-grid') : null
+    if (host.clientWidth < Math.max(640, page?.offsetWidth ?? 0)) release()
+  }) : null
+  observer?.observe(host)
+  window.addEventListener(UI_ZOOM_EVENT, release)
+  return release
+}
+
 /** The whiteboard's view head row: on the tool island's band, at its right end, taking no height of its own.
  *  The canvas cancels the UI zoom and this row does not, so the band is measured (not assumed) and converted into this row's space.
  *  A narrow leaf: the row first drops Share (More stays); if More alone would still touch the island, it moves just below the band. */
@@ -152,6 +190,11 @@ export function BoardHead({ leafId, path, shell, t }: { leafId: string; path: st
   const canShare = !onlineVault && !!window.amadeusCollab
   const [shareCard, setShareCard] = useState<{ x: number; y: number } | null>(null)
   const headRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const view = headRef.current?.closest<HTMLElement>('.amx-drawview')
+    if (!view) return
+    return layoutCoordinator(useWorkspace.getState().api)?.onWidthTransition(leafId, delta => reserveBoardWidth(view, delta))
+  }, [leafId])
   const [place, setPlace] = useState<{ top: number; fit: Fit } | null>(null)
   useLayoutEffect(() => {
     const head = headRef.current

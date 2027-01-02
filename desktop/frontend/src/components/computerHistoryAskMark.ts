@@ -6,9 +6,11 @@
  * - 'dismissed':在主页那一行点了 ✕,永远不再出。
  */
 import { useEffect, useState } from 'react'
+import { preferenceEvents } from '../preferenceEvents'
 
 export const CH_ASK_KEY = 'forsion_ch_ask'
 const EVENT = 'forsion:ch-ask'
+const subscribe = preferenceEvents(EVENT, CH_ASK_KEY)
 export type ChAskMark = 'pending' | 'dismissed' | null
 
 export function readChAsk(): ChAskMark {
@@ -33,12 +35,7 @@ export function dismissChAsk(): void { write('dismissed') }
 /** 主页常驻,引导盖在它上面时跳过 → 记号就地变:跟着事件重读。 */
 export function useChAsk(): ChAskMark {
   const [mark, setMark] = useState<ChAskMark>(readChAsk)
-  useEffect(() => {
-    const sync = (): void => setMark(readChAsk())
-    window.addEventListener(EVENT, sync)
-    window.addEventListener('storage', sync)
-    return () => { window.removeEventListener(EVENT, sync); window.removeEventListener('storage', sync) }
-  }, [])
+  useEffect(() => subscribe(() => setMark(readChAsk())), [])
   return mark
 }
 
