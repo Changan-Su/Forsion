@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SelectionBar } from '@lcl/components'
+import { SelectionBar, type SelectionBarTrigger } from '@lcl/components'
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let root: Root | null = null
 let host: HTMLDivElement | null = null
@@ -39,4 +39,62 @@ describe('selection tools with a separate menu', () => {
     await act(async () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
     expect(close).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('split plugin actions', () => {
+  it.each(['plugins', 'more'])('one slot in %s, feedback belongs only to this selection', async (where) => {
+    const run = vi.fn<(trigger: SelectionBarTrigger) => void>()
+    const pin = vi.fn()
+    host = document.body.appendChild(document.createElement('div')); root = createRoot(host)
+    const render = (selection: string) => act(async () => {
+      const action = { id: 'save', label: 'Save', split: { title: 'Choose', selection, run }, onRun: vi.fn(), pin: { title: 'Pin', on: false, onToggle: pin } }
+      root!.render(React.createElement(SelectionBar, { actions: [], [where]: [action], moreLabel: 'More' }))
+    })
+    await render('one')
+    const button = (selector: string) => host!.querySelector<HTMLButtonElement>(selector)!
+    const click = (selector: string) => act(async () => { button(selector).click() })
+    if (where === 'more') {
+      await click('[data-act=more]')
+      await click('[data-pin=save]')
+      expect(pin).toHaveBeenCalledOnce()
+    }
+    const main = '[data-act=save], [data-ai=save]'
+    await click(main)
+    const primary = run.mock.calls[0][0]
+    expect(primary.secondary).toBe(false)
+    expect(primary.anchor).toBe(button(main))
+    await act(async () => primary.confirm('Saved', 'Book'))
+    expect(button(main).textContent).toBe('Saved')
+    await click('[data-menu-for=save]')
+    const secondary = run.mock.calls[1][0]
+    expect(secondary.secondary).toBe(true)
+    expect(secondary.anchor).toBe(button('[data-menu-for=save]'))
+    expect(secondary.anchor.isConnected).toBe(true)
+    expect(primary.signal.aborted).toBe(true)
+    expect(run).toHaveBeenCalledTimes(2)
+    await render('two')
+    expect(secondary.signal.aborted).toBe(true)
+    await act(async () => secondary.confirm('Late'))
+    expect(button(main).textContent).toBe('Save')
+  })
+})
+
+it('a second pointer press or keyboard activation closes a selection popover without re-opening it', async () => {
+  const { openPluginPopover } = await import('../../amadeus/plugins/partsSurface')
+  host = document.body.appendChild(document.createElement('div'))
+  host.className = 'selbar-split'
+  const arrow = host.appendChild(document.createElement('button'))
+  const reopen = vi.fn(), close = vi.fn()
+  arrow.addEventListener('mousedown', reopen)
+  arrow.addEventListener('click', reopen)
+  const open = () => openPluginPopover(arrow, { mount: () => {} }, (fn) => fn(), close)
+  open()
+  arrow.click()
+  expect(close).toHaveBeenCalledOnce()
+  open()
+  arrow.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  arrow.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(reopen).not.toHaveBeenCalled()
 })

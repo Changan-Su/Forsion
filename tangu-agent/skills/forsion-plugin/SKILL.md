@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Customize Forsion desktop itself (Chat View, composer, sidebar, status bar, new pages even without a dedicated API). 改聊天界面、输入框周围、侧栏、状态栏、设置或没有接口的新页面，用本体拓展。开发、上架、排查 Forsion / Tangu 插件、主题、Space、Agent、bundle。For changes to an installed plugin, even if only a feature is named (给闪卡加朗读按钮), find its installed base and write an add-on. Never edit installed files or samples. For local plugin ZIP installs skip this skill and use plugin_sandbox install_zip where available.
 metadata:
-  version: 1.206.0
+  version: 1.207.0
   author: Forsion
   category: Forsion
 ---

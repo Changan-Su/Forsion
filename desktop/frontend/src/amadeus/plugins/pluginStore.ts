@@ -699,6 +699,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     setTheme: (t) => applyAccent(t),
     openSearch: () => useUiStore.getState().setPalette('search'),
     // 插件层不依赖应用层 store:发窗口事件,应用层(bootstrapEngine)接住转给 openSettings
+    openPluginSettings: () => api.openSettings?.(`fplugin:${pluginId}`),
     openSettings: (target) => { if (ok() && typeof target === 'string' && target) window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: target })) },
     ...(pluginId === 'forsion-extend' && usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked ? {
       usageChats: async (keys: readonly string[]) => {

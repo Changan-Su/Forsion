@@ -221,6 +221,7 @@ export function InlineToolbar({
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape' && panel !== 'color') {
+        if (document.querySelector('.plugin-popover[data-selection]:not([data-lcl-exit])')) return
         e.preventDefault()
         e.stopPropagation()
         const root = rootRef.current

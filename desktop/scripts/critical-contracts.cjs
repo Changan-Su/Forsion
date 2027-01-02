@@ -70,6 +70,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'frontend/src/components/selectionBar/splitTools.test.ts',
     'frontend/src/services/backendService.target.test.ts', 'frontend/src/components/ChannelsTab.test.tsx', 'frontend/src/amadeus/plugins/connectChannelCtx.test.ts',
     'electron/awayReminder.test.ts', 'electron/approvalDelivery.test.ts',
     'electron/backendManager.startup.test.ts', 'frontend/src/stores/appStore.target.test.ts',

@@ -1,9 +1,19 @@
 /** Selection bar: the strip that pops up over selected text inside a View. Presentational only —
  *  the host tracks the selection, places the bar and decides what every button does. */
-import React, { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import './selectionBar.css'
 
+export interface SelectionBarTrigger {
+  anchor: HTMLElement
+  secondary: boolean
+  /** Aborted when superseded or removed. Use it to close transient UI. */
+  signal: AbortSignal
+  confirm(label: string, title?: string): void
+}
+
 export interface SelectionBarAction {
+  /** The two triggers share a position. A different selection resets feedback and releases its anchor. */
+  split?: { title: string; selection: unknown; run(trigger: SelectionBarTrigger): void }
   /** Becomes `data-act` (bar buttons) / `data-ai` (items behind ⋯). */
   id: string
   label: string
@@ -43,10 +53,11 @@ export type SelectionBarOrder = 'tools' | 'actions'
 /** Pointer users act on mousedown (preventDefault keeps the selection and the focus where they are);
  *  a click with detail 0 is Enter / Space. The two never both fire for one press.
  *  Only the primary button acts: a right or middle press keeps the selection but runs nothing. */
-function press(fn: () => void): { onMouseDown(e: ReactMouseEvent): void; onClick(e: ReactMouseEvent): void } {
+function press(fn: () => void) { return anchoredPress(() => fn()) }
+function anchoredPress(fn: (anchor: HTMLElement) => void): { onMouseDown(e: ReactMouseEvent<HTMLButtonElement>): void; onClick(e: ReactMouseEvent<HTMLButtonElement>): void } {
   return {
-    onMouseDown: (e) => { e.preventDefault(); if (e.button === 0) fn() },
-    onClick: (e) => { if (e.detail === 0) fn() },
+    onMouseDown: (e) => { e.preventDefault(); if (e.button === 0) fn(e.currentTarget) },
+    onClick: (e) => { if (e.detail === 0) fn(e.currentTarget) },
   }
 }
 
@@ -62,7 +73,43 @@ const Pin = ({ on }: { on: boolean }): React.ReactElement => (
   </svg>
 )
 
-const actionButton = (a: SelectionBarAction, group?: 'plugin'): React.ReactElement => (
+function SplitAction({ a, split, group, itemClass }: {
+  a: SelectionBarAction; split: NonNullable<SelectionBarAction['split']>; group?: 'plugin'; itemClass?: string
+}): React.ReactElement {
+  const [saved, setSaved] = useState<{ label: string; title?: string }>()
+  const active = useRef<AbortController | null>(null)
+  useLayoutEffect(() => {
+    setSaved(undefined)
+    return () => active.current?.abort()
+  }, [split.selection])
+  const run = (secondary: boolean) => (anchor: HTMLElement): void => {
+    active.current?.abort()
+    const controller = new AbortController()
+    active.current = controller
+    split.run({ anchor, secondary, signal: controller.signal, confirm(label, title) {
+      if (!controller.signal.aborted && typeof label === 'string' && label.trim()) setSaved({ label, title })
+    } })
+  }
+  const menu = itemClass ? { role: 'menuitem', tabIndex: -1 } : {}
+  const buttons = <>
+    <button type="button" className={itemClass ?? 'selbar-btn selbar-act'} {...menu}
+      data-act={itemClass ? undefined : a.id} data-ai={itemClass ? a.id : undefined} data-group={group} data-testid={a.testId}
+      title={saved?.title ?? a.title} aria-live="polite" {...anchoredPress(run(false))}
+      onContextMenu={a.onContextMenu ? (e) => { e.preventDefault(); e.stopPropagation(); a.onContextMenu!(e.currentTarget) } : undefined}>
+      {saved ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4 10-10" /></svg> : a.icon}
+      <span>{saved?.label ?? a.label}</span>
+    </button>
+    <button type="button" className="selbar-btn selbar-menu-trigger" {...menu} data-menu-for={a.id}
+      title={split.title} aria-label={split.title} aria-haspopup="dialog" {...anchoredPress(run(true))}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>
+    </button>
+  </>
+  return itemClass ? buttons : <span className="selbar-split">{buttons}</span>
+}
+
+const actionButton = (a: SelectionBarAction, group?: 'plugin'): React.ReactElement => a.split
+  ? <SplitAction key={a.id} a={a} split={a.split} group={group} />
+  : (
   <button key={a.id} type="button" className={`selbar-btn selbar-act${a.lead ? ' lead' : ''}${a.pressed ? ' on' : ''}`} data-act={a.id} data-group={group} data-testid={a.testId}
     title={a.title} aria-pressed={a.pressed == null ? undefined : a.pressed} {...press(a.onRun)}
     onContextMenu={a.onContextMenu ? (e) => { e.preventDefault(); e.stopPropagation(); a.onContextMenu!(e.currentTarget) } : undefined}>
@@ -84,9 +131,10 @@ export function SelectionBarMoreList({ host, plugins, heading, notice, onPicked,
 }): React.ReactElement {
   const row = (item: SelectionBarAction): React.ReactElement => (
     <div key={item.id} className="selbar-more-row" data-ai-row={item.id}>
+      {item.split ? <SplitAction a={item} split={item.split} itemClass={itemClass} /> :
       <button type="button" className={itemClass} role="menuitem" tabIndex={-1} data-ai={item.id} title={item.title} {...press(() => { onPicked(); item.onRun() })}>
         {item.icon}<span>{item.label}</span>
-      </button>
+      </button>}
       {item.pin && (
         <button type="button" className={`selbar-pin${item.pin.on ? ' on' : ''}`} tabIndex={-1} data-pin={item.id} title={item.pin.title} aria-label={item.pin.title} aria-pressed={item.pin.on}
           {...press(() => item.pin!.onToggle())}>

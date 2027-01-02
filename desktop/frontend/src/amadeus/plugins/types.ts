@@ -223,6 +223,8 @@ export interface PluginAppApi extends BlockSurfaceApi {
   /** 2026-09-28+:打开设置到某一页或某个子页,口径同宿主深链(如 'model/m-providers'、'forsion/fx:forsion-extend:quota')。
    *  旧宿主 / 没有设置页的宿主没有:`ctx.app.openSettings?.(…)`。 */
   openSettings?(target: string): void
+  /** Open this plugin's settings using its active installation id, including marketplace installations. */
+  openPluginSettings?(): void
   /** 2026-09-29+:用完一张额度重置卡后弹宿主那张用卡动画(与左下角账号菜单同一张)。只对首方内置包(locked)生效,
    *  别的插件调了是 no-op —— 这张卡说的是「你的额度已恢复」,不能让任意插件拿假数字弹。字段 = 服务端 /token-quota/my 原样。
    *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。
@@ -593,6 +595,8 @@ export interface PluginDatabase {
   path: string
   name: string
   kind: 'table' | 'notes'
+  /** This source is read only or a projection. A missing flag does not guarantee write access. Absent on older hosts. */
+  readonly?: boolean
   columns: PluginDbColumn[]
   rows: PluginDbRow[]
 }
@@ -2501,7 +2505,13 @@ export interface SelectionActionContribution {
   /** `'preview'` (default): the returned markdown is shown in the result card. `'none'`: the plugin handles the
    *  result itself (opens a view, saves a card…) — the host shows no card and ignores the return value. */
   output?: 'preview' | 'none'
+  /** Desktop, output 'none' only. Adds a second button in the same slot, including in the overflow menu.
+   * With this option the bar stays open for both buttons. Older hosts only run the primary action. */
+  secondaryTitle?: PluginText
   run(cx: {
+    /** Present for split buttons. Anchor a ui.popover here, close it on signal.abort.
+     * confirm(label, tooltip?) acknowledges completion in this selection's primary button. */
+    trigger?: import('@lcl/components').SelectionBarTrigger
     /** Plain text of the selection. */
     text: string
     /** The selection serialized as markdown (keeps bold, links, list markers…). Outside notes it equals `text`. */

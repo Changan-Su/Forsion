@@ -157,7 +157,7 @@
 /* Split tools keep action and menu as two independent, keyboard reachable buttons. */
 .selbar-tool, .selbar-split { display: inline-flex; align-items: center; }
 .selbar-split { gap: 0; }
-.selbar .selbar-menu-trigger { min-width: 18px; padding-inline: 2px; }
+.selbar .selbar-menu-trigger, .itb-row .selbar-menu-trigger, .selbar-more-row .selbar-menu-trigger { min-width: 20px; padding-inline: 2px; }
 @media (pointer: coarse) { .selbar .selbar-menu-trigger { min-width: 32px; } }
 
 /* ⋯ 里每一行:左边是动作本身,右边一颗钉(2026-11-21 划线插件常驻:钉了就上条)。钉缺省淡、行悬停 / 钉着时才显眼。 */

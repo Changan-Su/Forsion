@@ -116,6 +116,7 @@ import { readTangu } from '../plugins/tanguSeam'
 import { usePluginStore } from '../plugins/pluginStore'
 import { listSelectionActions, rememberSelectionLanguage, runSelectionAction, selectionActionKey, selectionActionPrefs, selectionActionTitle } from '../../selectionActions'
 import { bindSelectionRun, unbindSelectionRun } from '../plugins/selectionRun'
+import type { SelectionBarTrigger } from '@lcl/components'
 import { buildSelectionBarModel, cardOptionsOf, cardServiceOf, speakKeyOf, useSelectionBarLive } from '../../components/selectionBar/barModel'
 import { TtsSetupCard } from '../../components/selectionBar/TtsSetupCard'
 import { resolveIcon } from '../components/icons'
@@ -2206,7 +2207,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const key = speakKeyOf(text)
     const withView = (fn: (view: EditorView) => void): void => { const v = layer.getView(); if (v) fn(v) }
     return buildSelectionBarModel({
-      view: 'note', editable: true, length: text.length, registered: pluginSelActions, installed: installedPlugins,
+      view: 'note', editable: true, length: text.length, registered: canAi ? pluginSelActions : pluginSelActions.filter((o) => o.item.output === 'none'), installed: installedPlugins,
       host: {
         ask: canAskTangu ? [{ id: 'ask', label: t('itb.askTangu'), title: t('itb.askTanguTitle'), icon: <MessageCircle size={14} />, lead: true,
           onRun: () => { close(); withView((v) => askTangu(v, v.state.selection.from, v.state.selection.to)) } }] : [],
@@ -2224,13 +2225,14 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           },
         } : undefined,
       },
-      onPlugin: (o) => { close(); withView((v) => openAi(v, selectionActionKey(o))) },
+      selection: `${path}:${from}:${to}:${text}`,
+      onPlugin: (o, trigger) => { if (!trigger) close(); withView((v) => openAi(v, selectionActionKey(o), trigger)) },
     })
   }
   const noteTitle = path.split('/').pop()!.replace(/\.md$/i, '')
   /** 开面板:记目标区间(选区 / 光标一点),面板贴在目标下方。kind = 内置动作 / `plugin:<插件>:<项>` / 'prompt'(光标处先问一句)。 */
-  const openAi = (view: EditorView, kind: string): void => {
-    if (!canAi) return
+  const openAi = (view: EditorView, kind: string, trigger?: SelectionBarTrigger): void => {
+    if (readOnly) return
     const sel = view.state.selection
     const cursor = kind === 'prompt'
     const from = cursor ? sel.head : sel.from
@@ -2242,10 +2244,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     // output: 'none' = 插件自己办完(开一个视图、存一张卡):不出预览卡,笔记不动,选区留着。
     if (owned?.item.output === 'none') {
       const markdown = hostApi.current?.serializeMd(view.state.doc.slice(from, to).content) ?? text
-      void runSelectionAction(owned, { text, markdown, pagePath: path, view: 'note', editable: true, source: { path, title: noteTitle } })
+      void runSelectionAction(owned, { text, markdown, ...(trigger && { trigger }), pagePath: path, view: 'note', editable: true, source: { path, title: noteTitle } })
         .catch((e: unknown) => window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('selbar.failed', { title: selectionActionTitle(owned), e: String((e as Error)?.message || e) }) } })))
       return
     }
+    if (!canAi) return
     setAiTarget(view, from, to)
     const a = view.coordsAtPos(from)
     const b = view.coordsAtPos(to)
@@ -4509,7 +4512,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 onCard={makeCard}
                 readOnly={readOnly}
                 onAskTangu={canAskTangu ? (view) => askTangu(view, view.state.selection.from, view.state.selection.to) : undefined}
-                aiMenu={canAi ? { items: aiMenuItems, translate: true, more: aiMoreItems, onPick: (id, view) => openAi(view, id), bar: selectionBarFor } : undefined}
+                aiMenu={canAi || (!readOnly && pluginSelActions.some((o) => o.item.output === 'none')) ? { items: canAi ? aiMenuItems : [], translate: canAi, more: canAi ? aiMoreItems : undefined, onPick: (id, view) => openAi(view, id), bar: selectionBarFor } : undefined}
                 onAiPrompt={canAi ? (view) => openAi(view, 'prompt') : undefined}
               />
             </MilkdownProvider>

@@ -308,6 +308,14 @@ ctx.registerSelectionAction({
   (Copy / Close). You cannot bypass the card to write into a note.
 - `output: 'none'`: you handle the result yourself (open a view, save a clipping) — the host shows no card and
   ignores the return value. Report failures yourself or throw: the host shows a toast with the error message.
+- On desktop, a manual action with `output: 'none'` can set `secondaryTitle` to add an arrow beside the
+  primary button. Both buttons share one slot, including under ⋯. In `run(cx)`, check `cx.trigger?.secondary`.
+  Older hosts omit `trigger` and run the primary action. With a trigger, use `ctx.ui.popover(trigger.anchor, opts)`
+  for a picker and dispose it when `trigger.signal` aborts. Call `trigger.confirm(label, tooltip)` after the
+  operation succeeds. The label resets when the selection changes or the button unmounts.
+- `ctx.app.openPluginSettings?.()` opens the settings page for the active installation ID.
+  A database snapshot with `readonly: true` cannot be edited with `databases.mutate`. Check write results
+  even when the flag is missing.
 
 **On the bar, running by itself, card controls (2026-11-21+).** All optional; older hosts ignore them.
 

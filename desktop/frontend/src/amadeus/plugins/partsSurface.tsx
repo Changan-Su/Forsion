@@ -335,6 +335,7 @@ export function openPluginPopover(anchor: HTMLElement, opts: PluginPopoverOption
   currentPop?.()
   const el = document.createElement('div')
   el.className = 'ui-popover plugin-popover'
+  if (anchor.closest('.selbar-split, .selbar-more-row')) el.dataset.selection = ''
   el.setAttribute('role', 'dialog')
   if (opts.label) el.setAttribute('aria-label', pluginText(opts.label))
   el.style.visibility = 'hidden'
@@ -355,6 +356,7 @@ export function openPluginPopover(anchor: HTMLElement, opts: PluginPopoverOption
     if (!open) return
     open = false
     if (currentPop === close) currentPop = null
+    anchor.removeEventListener('click', onAnchorKey, true)
     stop?.()
     document.removeEventListener('pointerdown', onDown, true)
     document.removeEventListener('keydown', onKey, true)
@@ -365,12 +367,21 @@ export function openPluginPopover(anchor: HTMLElement, opts: PluginPopoverOption
     removeOverlayWithExit(el)
     onClosed()
   }
+  const onAnchorKey = (e: MouseEvent): void => {
+    if (e.detail !== 0) return
+    e.preventDefault(); e.stopImmediatePropagation(); close()
+  }
+  if (el.hasAttribute('data-selection')) anchor.addEventListener('click', onAnchorKey, true)
   const onDown = (e: PointerEvent): void => {
     if (e.target instanceof Node && el.contains(e.target)) return
     if (e.target instanceof Node && anchor.contains(e.target)) { // 再点锚点 = 收起,别让它的 click 再开一份
-      const eat = (c: Event): void => c.stopImmediatePropagation()
-      anchor.addEventListener('click', eat, { capture: true, once: true })
-      window.setTimeout(() => anchor.removeEventListener('click', eat, { capture: true }), 800)
+      const eat = (c: Event): void => { if (c.type === 'mousedown') c.preventDefault(); c.stopImmediatePropagation() }
+      // 划线条在 mousedown 就执行动作。只拦 click 会让同一个箭头关了又开。
+      const events = el.hasAttribute('data-selection') ? ['mousedown', 'click'] : ['click']
+      for (const name of events) anchor.addEventListener(name, eat, { capture: true, once: true })
+      window.setTimeout(() => {
+        for (const name of events) anchor.removeEventListener(name, eat, { capture: true })
+      }, 800)
     }
     close()
   }

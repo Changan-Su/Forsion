@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode
 import { createPortal } from 'react-dom'
 import { MessageCircle } from 'lucide-react'
 import { OverlayAt, mountLineSelection, rangeAnchor, rectAnchor, type TextAnchor } from '@lcl/engine'
-import { SelectionBar, type SelectionBarAction, type SelectionBarTool } from '@lcl/components'
+import { SelectionBar, type SelectionBarAction, type SelectionBarTrigger, type SelectionBarTool } from '@lcl/components'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { readTangu } from '@amadeus/plugins/tanguSeam'
@@ -217,7 +217,13 @@ export function ViewSelectionBar(p: ViewSelectionBarProps): ReactElement | null 
       // 停下 400ms 还是这一段,才自动跑(中途又按下 / 又划了一段都会把它取消)
       autoTimer.current = window.setTimeout(() => { autoTimer.current = null; if (ownRef.current === next) autoRef.current(next) }, AUTO_DELAY_MS)
     }
-    const onSelection = (): void => { if (window.getSelection()?.isCollapsed) { ownRef.current = null; setOwn(null) } }
+    const onSelection = (): void => {
+      // 键盘扩选也使上一次动作和反馈失效。仅鼠标松开才创建新快照和安排自动运行。
+      const current = window.getSelection()
+      if (!current?.rangeCount || current.isCollapsed || (ownRef.current && !sameRange(ownRef.current.range, current.getRangeAt(0)))) {
+        cancelAuto(); ownRef.current = null; setOwn(null)
+      }
+    }
     // 调用方自己报的选区(插件的 show())也跟着收:它是按当时的位置报的,滚了 / 盒子变了就不在那儿了。
     const clear = (): void => { setOwn(null); onDismissRef.current?.() }
     // 滚动 / 盒子变了 / 画布挪视口:能跟的条不收(锚点跟着走,看不见就藏),只有快照的才收
@@ -225,7 +231,7 @@ export function ViewSelectionBar(p: ViewSelectionBarProps): ReactElement | null 
     // 条挂在 body 下,不会跟着这个视图一起被藏起来 / 挪走:点到视图和条的外面、视图的盒子变了(切标签页、拖分栏、缩窗口)都收。
     const onDown = (e: MouseEvent): void => {
       const at = e.target as Element | null
-      fromBar = !!at?.closest?.('.selbar')
+      fromBar = !!at?.closest?.('.selbar, .plugin-popover[data-selection]')
       cancelAuto()
       // 结果卡 / 朗读提示卡和条是一起的(自动开的卡和条同时在):点在卡里不算点到外面;卡头服务菜单挂在 body 下(.plugin-menu),也算卡里
       if (at && !el.contains(at) && !fromBar && !at.closest?.('.am-ai-panel, .plugin-menu')) clear()
@@ -322,10 +328,10 @@ export function ViewSelectionBar(p: ViewSelectionBarProps): ReactElement | null 
       const lang = cardOptionsOf(o).language ? (selectionActionPrefs().language[key] ?? translateTargetOf(sel.text)) : undefined
       return { action: key, ...(lang ? { language: lang } : {}), ...(auto ? { auto: true } : {}) }
     }
-    const runPlugin = (o: OwnedSelectionAction): void => {
+    const runPlugin = (o: OwnedSelectionAction, trigger?: SelectionBarTrigger): void => {
       if (o.item.output !== 'none') { openCard(selectionActionTitle(o), pluginCardExtra(o, false)); return }
-      const cx = { text: sel.text, markdown: sel.markdown ?? sel.text, view: p.view, editable: false, source }
-      dismiss()
+      const cx = { text: sel.text, markdown: sel.markdown ?? sel.text, view: p.view, editable: false, source, ...(trigger && { trigger }) }
+      if (!trigger) dismiss()
       void runSelectionAction(o, cx).catch((e: unknown) => useApp.getState().toast(translate('selbar.failed', { title: selectionActionTitle(o), e: String((e as Error)?.message || e) }), true))
     }
     const ask = p.ask
@@ -343,7 +349,7 @@ export function ViewSelectionBar(p: ViewSelectionBarProps): ReactElement | null 
         // 朗读不收条:三态(静止 → 合成中 → 播放中)就画在这一枚上,点它停
         speak: tts ? { phase: (speaking?.key === selKey ? speaking.phase : null) as SpeakPhase, onRun: () => speakText(selKey, sel.text, sel) } : undefined,
       },
-      onPlugin: runPlugin,
+      selection: sel, onPlugin: runPlugin,
     })
     // 划选后自动(契约 §4):1–2000 字、桌面、有支持且用户开了的那个(排最前);同一段同一语言已经在卡里了就不再跑
     autoRef.current = (s2) => {

@@ -2527,6 +2527,8 @@ LCL 统一保留并排的 View。空间不足时滚动工作区内容，Ribbon�
 
 ### 划线条分离菜单与形状边角（2026-11-12）
 
+桌面端的 `registerSelectionAction` 动作在 `output: 'none'` 时可以声明 `secondaryTitle: PluginText`。主按钮和箭头共用一个排序位置，移入 ⋯ 后仍可分别操作。此时 `run(cx)` 收到 `cx.trigger`，`secondary` 区分两个入口。可用 `ctx.ui.popover(trigger.anchor, opts)` 展开面板，监听 `trigger.signal` 的 abort 收起面板。操作完成后调用 `trigger.confirm(短标题, 提示文字)` 在原按钮上显示勾和短标题。切换选区或收起按钮所在的菜单会清除反馈。旧宿主没有 `trigger`，按主操作处理。打开自己的设置页可用 `ctx.app.openPluginSettings?.()`，由宿主解析安装 ID。
+
 `mountSelectionBar` 的工具可选 `menu: { title, open(sel, anchor) }`。主体仍执行 `run(sel)`；独立箭头执行 `menu.open` 并传入真实按钮元素，可直接用于 `ctx.ui.popover(anchor, ...)`，不要搜索宿主DOM取锚点。主体上按右箭头也打开菜单，Enter/Space可操作两颗按钮；菜单先消费Esc，之后Esc才关闭划线条。`title`由插件按当前语言提供。旧宿主忽略menu，因此保留可执行的主体动作或提供自己的菜单入口。菜单消费选区时须在打开时保存该选区数据；停用/卸载时通过dispose清理菜单，不对旧选区回写。
 
 ```js

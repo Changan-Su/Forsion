@@ -6,7 +6,7 @@ export type { HostReactMount } from './mountHostReact'
 /** 只认真人按下去的那一下:会花钱、会放宽权限、会往用户智库里写东西的按钮用它,脚本点不动。 */
 export { duringUserPress, isUserPress, useUserPress } from './userPress'
 export { SelectionBar, SelectionBarActions, SelectionBarMoreList } from './SelectionBar'
-export type { SelectionBarAction, SelectionBarTool, SelectionBarOrder, SelectionBarMoreNotice } from './SelectionBar'
+export type { SelectionBarAction, SelectionBarTrigger, SelectionBarTool, SelectionBarOrder, SelectionBarMoreNotice } from './SelectionBar'
 /** 看法胶囊 / 视图头行(真身在引擎:手机顶栏也要画它)。标准见 viewModes.tsx 顶注。 */
 export { ViewModeSwitch, ViewHead } from '../engine/viewModes'
 export type { ViewModeOption, ViewModesSpec } from '../engine/viewModes'
