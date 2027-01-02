@@ -19,6 +19,11 @@ export const layoutCoordinator = (api: DockviewApi | null | undefined): LayoutCo
 const foldEase = bezier([0.32, 0.72, 0, 1])
 const sides: DockSide[] = ['left', 'right', 'bottom']
 type LayoutGroup = NonNullable<ReturnType<DockviewApi['getGroup']>>
+interface WidthObserver {
+  panel: string
+  prepare(delta: number | null): void | (() => void)
+  release?: () => void
+}
 const location = (g: LayoutGroup): string => g.panels[0]?.params?.__loc ?? 'main'
 /** 侧栏只剩「侧栏是空的」占位:标签条隐藏、内容区顶到窗口顶,不铺纸也不接主区的纸(12-19 实机:空右栏的纸盖到了顶栏)。 */
 const isPlaceholderSide = (g: LayoutGroup): boolean => g.panels.length > 0 && g.panels.every(p => p.params?.__type === 'sidebar-empty')
@@ -57,6 +62,7 @@ export class LayoutCoordinator {
   private panelSubscriptions = new Map<string, { dispose(): void }>()
   private subscriptions: Array<{ dispose(): void }> = []
   private completions = new Map<DockSide, () => void>()
+  private widthObservers = new Set<WidthObserver>()
   private skipMotion = false
   private dragSide: DockSide | null = null
   private dragKey: string | null = null
@@ -112,6 +118,30 @@ export class LayoutCoordinator {
   }
   get busy(): boolean { return this.applying || !!this.frame || this.queued }
   get userResizing(): boolean { return this.dragging }
+  /** Expensive surfaces can reserve space once while their frame continues to resize.
+   * Delta is in logical pixels. A live sidebar drag has no known destination. */
+  onWidthTransition(panel: string, prepare: WidthObserver['prepare']): () => void {
+    const entry: WidthObserver = { panel, prepare }
+    this.widthObservers.add(entry)
+    return () => { if (this.widthObservers.delete(entry)) entry.release?.() }
+  }
+  private prepareWidths(from: Map<string, LayoutRect>, to?: Map<string, LayoutRect>): void {
+    if (!this.widthObservers.size) return
+    const visible = new Map(this.api.groups.map(group => [group.activePanel?.id, group]))
+    for (const view of this.widthObservers) {
+      const group = visible.get(view.panel)
+      if (!group?.activePanel?.api.isVisible || location(group) !== 'main') continue
+      const start = from.get(group.id), end = to?.get(group.id)
+      if (!start?.width || (to && (!end?.width || Math.abs(start.width - end.width) < 1))) continue
+      view.release = view.prepare(end ? end.width - start.width : null) || undefined
+    }
+  }
+  private releaseWidths(): void {
+    for (const view of this.widthObservers) {
+      view.release?.()
+      view.release = undefined
+    }
+  }
   /** Batch a structural Dockview mutation so intermediate clear/load/add events do not each start a layout pass. */
   suspend(): void {
     this.suspension++
@@ -151,6 +181,7 @@ export class LayoutCoordinator {
   }
   private cancel(clearTarget = true): void {
     ++this.generation
+    this.releaseWidths()
     if (this.frame) {
       cancelAnimationFrame(this.frame)
       this.frame = 0
@@ -283,6 +314,7 @@ export class LayoutCoordinator {
     this.dragSide = side
     this.viewport.dataset.layoutPhase = 'transition' // Expensive Views refit once the drag settles (viewLayout contract).
     if (tree && branch && node && this.dragSide && this.visible(this.dragSide)) {
+      if (axis === 'width') this.prepareWidths(this.dragStart)
       // A sidebar sash requests that sidebar's size; it is not a trade with one neighbour. Dockview would hand the whole
       // delta to the adjacent Main View and release would then re-split Main, so the gesture stays here and each frame is final.
       e.stopPropagation()
@@ -387,6 +419,7 @@ export class LayoutCoordinator {
     cancelAnimationFrame(this.overlayFrame); this.overlayFrame = 0
   }
   private endSideDrag(): void {
+    this.releaseWidths()
     const d = this.sideDrag
     if (!d) return
     if (this.dragFrame !== null) cancelAnimationFrame(this.dragFrame)
@@ -543,6 +576,7 @@ export class LayoutCoordinator {
     this.cancel(false); const generation = this.generation
     const finish = (): void => {
       this.frame = 0
+      this.releaseWidths()
       this.apply(tree, target.boxes, target.size, 'final')
       this.syncDividers(tree)
       this.viewport.dataset.layoutPhase = 'settled'
@@ -576,6 +610,7 @@ export class LayoutCoordinator {
     const duration = motion?.duration ?? (Math.max(0, parseFloat(token) * (token.endsWith('ms') ? 1 : 1000)) || 200)
     const curve = style.getPropertyValue('--collapse-ease').match(/cubic-bezier\(([^)]+)\)/)?.[1].split(',').map(Number) ?? [0.32, 0.72, 0, 1]
     const ease = motion?.ease ?? bezier(curve)
+    this.prepareWidths(from, target.boxes)
     this.viewport.dataset.layoutPhase = 'transition'
     const started = performance.now()
     const tick = (now: number): void => {
@@ -591,6 +626,9 @@ export class LayoutCoordinator {
   private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, phase: 'frame' | 'final' | 'direct' = 'direct', holdConstraints = false): void {
     this.applying = true
     try {
+      // The first and final pass, activation and structural changes reconcile every parked tab.
+      // In between, only the active panel in each group can acquire new bounds.
+      const moving = !!this.sideDrag || (phase === 'frame' && this.frameConstraints.size > 0)
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
       for (const [id, r] of boxes) {
         const group = this.api.getGroup(id)
@@ -636,13 +674,13 @@ export class LayoutCoordinator {
         this.api.layout(size.width, size.height, true)
         this.clippedContent.clear()
       }
-      this.updateOverlays()
+      this.updateOverlays(moving)
     } finally { this.applying = false }
   }
   /** Dockview 7 always-renderer positions in physical pixels on a later RAF. Keep its stable
    * containers, but own their logical-pixel geometry in the same frame as their native groups.
    * CSS properties are non-inheriting: heavy View subtrees are not restyled by every frame. */
-  updateOverlays(): void {
+  updateOverlays(moving = false): void {
     // Read all native group geometry before writing any overlay styles. Updating
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
@@ -650,7 +688,9 @@ export class LayoutCoordinator {
       overlay: HTMLElement; group: LayoutGroup; groupEl: HTMLElement; visible: boolean; active: boolean
       minWidth?: number; minHeight?: number; bounds?: { x: number; y: number; w: number; h: number }
     }> = []
-    for (const panel of this.api.panels) {
+    const panels = moving ? this.api.groups.map(g => g.activePanel) : this.api.panels
+    for (const panel of panels) {
+      if (!panel) continue
       const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')
       if (!overlay) continue
       const group = panel.group

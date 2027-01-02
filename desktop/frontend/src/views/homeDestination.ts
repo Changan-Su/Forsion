@@ -1,6 +1,7 @@
 // 当前生效的主页目的地(桌面端 HomeWorkspace 画的那一份):默认项偏好 + 本窗口里的显式选择。
 // 从 HomeWorkspace 原样搬出,让对话卡头的「放到主页」不必静态导入整个主页工作区(会成环、拖大对话包)。
 import { useSyncExternalStore } from 'react'
+import { preferenceEvents } from '../preferenceEvents'
 import { useSelection } from './homeSelection'
 export { useSelection } from './homeSelection'
 import { useHomepageClaimed } from '../builtins/homepage'
@@ -22,14 +23,8 @@ export type Destination = { vault?:boolean; automatic?: boolean; owner: HomeOwne
 // parsed is unknown, not empty: it never seeds and is never overwritten.
 export const isUnset = (raw: string | null | undefined): boolean => raw === null || raw === 'null'
 const defaultEvent = 'forsion-home-default'
-export function subscribeDefault(update: () => void) {
-  window.addEventListener(defaultEvent, update)
-  window.addEventListener('storage', update)
-  return () => {
-    window.removeEventListener(defaultEvent, update)
-    window.removeEventListener('storage', update)
-  }
-}
+const keyPrefix = 'forsion.home.default.'
+export const subscribeDefault = preferenceEvents(defaultEvent, keyPrefix)
 export function preference(key: string) {
   try { return localStorage.getItem(key) } catch { return undefined }
 }
@@ -50,7 +45,7 @@ export function readDefault(raw: string | null | undefined): Destination | null 
 
 
 export function homeScopeKeys(account: string, vault: string | null | undefined, identity: string) {
-  return { scope: JSON.stringify([account, identity]), pref: 'forsion.home.default.' + JSON.stringify([account, vault]) }
+  return { scope: JSON.stringify([account, identity]), pref: keyPrefix + JSON.stringify([account, vault]) }
 }
 
 const wantsMuse = (raw: string | null | undefined): boolean => {

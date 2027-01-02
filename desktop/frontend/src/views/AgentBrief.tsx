@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { preferenceEvents } from '../preferenceEvents'
 import { getView, type ViewProps } from '@lcl/engine'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
@@ -25,14 +26,8 @@ registerMessages({
 })
 
 const changed = 'forsion-brief-source'
-function subscribe(update: () => void) {
-  window.addEventListener(changed, update)
-  window.addEventListener('storage', update)
-  return () => {
-    window.removeEventListener(changed, update)
-    window.removeEventListener('storage', update)
-  }
-}
+const keyPrefix = 'forsion.brief.'
+const subscribe = preferenceEvents(changed, keyPrefix)
 function readSource(key: string) {
   try { return localStorage.getItem(key) } catch { return undefined }
 }
@@ -51,7 +46,7 @@ export function AgentBrief({ leaf, params, children }: ViewProps & { children: R
   const account = useApp(s => displayAccountOf(s.authInfo))
   const vault = usePageStore(s => s.vaultRoot)
   const scope = JSON.stringify([account, vault, params.briefCard ?? leaf.id])
-  return <ScopedBrief key={scope} {...{ leaf, params, account, children }} storageKey={'forsion.brief.' + scope}/>
+  return <ScopedBrief key={scope} {...{ leaf, params, account, children }} storageKey={keyPrefix + scope}/>
 }
 
 function ScopedBrief({ leaf, params, children, storageKey, account }: ViewProps & {

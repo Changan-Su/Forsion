@@ -4,11 +4,13 @@
  * 读不到 / 解析不了按缺省显示,不据此写回(写回只在用户点了开关之后)。
  */
 import { useSyncExternalStore } from 'react'
+import { preferenceEvents } from '../preferenceEvents'
 
 export interface HomeSpacesPref { show: boolean; expanded: boolean }
 
 const EVENT = 'forsion-home-spaces-pref'
-export const homeSpacesKey = (account: string): string => 'forsion.home.spaces.' + JSON.stringify(account)
+const keyPrefix = 'forsion.home.spaces.'
+export const homeSpacesKey = (account: string): string => keyPrefix + JSON.stringify(account)
 
 function raw(account: string): string | null {
   try { return localStorage.getItem(homeSpacesKey(account)) } catch { return null }
@@ -33,14 +35,7 @@ export function writeHomeSpacesPref(account: string, patch: Partial<HomeSpacesPr
   window.dispatchEvent(new Event(EVENT))
 }
 
-function subscribe(update: () => void): () => void {
-  window.addEventListener(EVENT, update)
-  window.addEventListener('storage', update)
-  return () => {
-    window.removeEventListener(EVENT, update)
-    window.removeEventListener('storage', update)
-  }
-}
+const subscribe = preferenceEvents(EVENT, keyPrefix)
 
 export function useHomeSpacesPref(account: string): HomeSpacesPref {
   const text = useSyncExternalStore(subscribe, () => raw(account))
