@@ -19,7 +19,7 @@ import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/client
 
 // context 视图已知注入段 key(与引擎 agentLoop ctxMark 调用一一对应);未知 key 显示原样
 import type { AgentConfig, Attachment, CtxInfo, DefaultModelSlot, MessageRecord, ModelInfo, ModelsResponse, NormalAgentDef, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
-import { isMacPlatform, nativeHaptic, nativeSheetPresenter, openNativeSheetMenu, useEdgeNudge, useNativeChromeInstalled, useWorkspace, type SheetMenuItem, type SheetMenuSection } from '@lcl/engine'
+import { isMacPlatform, nativeHaptic, nativeSheetPresenter, openNativeSheetMenu, openPanel, useEdgeNudge, useNativeChromeInstalled, useWorkspace, type SheetMenuItem, type SheetMenuSection } from '@lcl/engine'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { ModelPill, contextRingWindow, type ModelPillGroup } from '../../components/ModelPill'
 import { UltraConfirmDialog, ultraConfirmSkipped } from './UltraConfirmDialog'
@@ -599,6 +599,7 @@ export const Composer2: React.FC<{
    *  替换范围只能从 ref 读实时值(直接闭包会用上一次的 start,插到错位置)。 */
   const slashSpan = useRef<{ start: number; end: number } | null>(null)
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null)
+  const [modeWarm, setModeWarm] = useState(false)
   const [groupSetupOpen, setGroupSetupOpen] = useState(false)
   const [cursorPos, setCursorPos] = useState(0)
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -1868,6 +1869,58 @@ export const Composer2: React.FC<{
   const [hubFailed, setHubFailed] = useState(false)
   const hubOn = phoneCard && !!nativeSheetPresenter() && !hubFailed
   const modeMerged = hubOn && showModeChip && showModelPill && !disabled && !(isEngine && !engineModels?.length)
+  const warmModeMenu = (): void => {
+    if (layout.compact || !showModeChip || modeMerged || openMenu || modeWarm) return
+    setModeWarm(true)
+  }
+  useEffect(() => {
+    if (layout.compact || !showModeChip || modeMerged) return
+    let cancelled = false
+    const warm = (): void => {
+      if (cancelled || openMenu) return
+      setModeWarm(true)
+    }
+    const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+    if (idle) idle(warm, { timeout: 800 })
+    else window.setTimeout(warm, 150)
+    return () => { cancelled = true }
+  }, [layout.compact, showModeChip, modeMerged])
+  // 宽屏桌面第一次点模式胶囊前,用离屏同形面板走一遍真实液滴动画。
+  // 这会提前建立 SVG 融球滤镜、clip-path 和合成层,首个可见打开不再同时承担冷启动绘制。
+  // 节点带 inert / aria-hidden 且只有 0.01% 透明度,动画结束或组件卸载立即清掉,不影响页面内容和可访问性。
+  useEffect(() => {
+    if (!modeWarm || openMenu || layout.compact || modeMerged) return
+    const button = modeAnchorRef.current?.querySelector<HTMLElement>(':scope > button')
+    const livePanel = modeFix.ref.current
+    if (!button || !livePanel) return
+    const holder = document.createElement('div')
+    holder.setAttribute('aria-hidden', 'true')
+    holder.setAttribute('inert', '')
+    Object.assign(holder.style, {
+      position: 'fixed', left: '0px', top: '0px', width: '280px', height: '520px',
+      pointerEvents: 'none', opacity: '0.0001', zIndex: '2147483647', isolation: 'isolate',
+    })
+    const source = document.createElement('span')
+    const br = button.getBoundingClientRect()
+    Object.assign(source.style, { position: 'absolute', left: '0px', top: '0px', width: `${br.width}px`, height: `${br.height}px`, display: 'block' })
+    const panel = livePanel.cloneNode(true) as HTMLElement
+    panel.removeAttribute('id')
+    panel.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
+    panel.querySelectorAll('[aria-describedby]').forEach((el) => el.removeAttribute('aria-describedby'))
+    const pr = livePanel.getBoundingClientRect()
+    Object.assign(panel.style, {
+      position: 'absolute', left: '0px', top: `${br.height + 8}px`, right: 'auto', bottom: 'auto',
+      width: `${pr.width}px`, height: `${pr.height}px`, margin: '0px', visibility: 'visible',
+    })
+    holder.append(source, panel)
+    document.body.appendChild(holder)
+    const warm = openPanel(source, panel)
+    const timer = window.setTimeout(() => { warm.cancel(); holder.remove() }, 900)
+    return () => { window.clearTimeout(timer); warm.cancel(); holder.remove() }
+  }, [modeWarm, openMenu, layout.compact, modeMerged])
+  useLayoutEffect(() => {
+    if (openMenu === 'mode' && modeWarm) setModeWarm(false)
+  }, [openMenu, modeWarm])
   // ── 模式菜单条目的唯一一份:Web 菜单(下方 JSX)与 Android 原生半屏(lcl nativeSheet 可选宿主)都从这里渲染。
   // ⚠️ 审批档是安全相关设置:两种呈现走同一个 setApproval、同一份 APPROVALS(原生答回的只是条目 id,
   // 由 runNativeSheetMenu 在这份快照里找回条目再调它自己的 run;从不把原生字符串当档位值用)。
@@ -2330,6 +2383,8 @@ export const Composer2: React.FC<{
                   data-danger={dangerPill || undefined}
                   title={dangerPill ? t('input.approval.fullAutoDesc') : t('input.modeChipTitle')}
                   aria-expanded={capsule.expanded('mode')}
+                  onPointerEnter={warmModeMenu}
+                  onFocus={warmModeMenu}
                   onClick={() => {
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
@@ -2340,8 +2395,9 @@ export const Composer2: React.FC<{
                   <span className="t2c-pill-label">{modeLabel}</span>
                   <ChevronDown size={10} />
                 </button>
-                {openMenu === 'mode' && (
-                  <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour" style={modeFix.style}>
+                {(openMenu === 'mode' || modeWarm) && (
+                  <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour"
+                    style={modeWarm && openMenu !== 'mode' ? { ...modeFix.style, visibility: 'hidden', pointerEvents: 'none' } : modeFix.style}>
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
                     {[planSection, childSection, groupSection].map((sec) => sec && (

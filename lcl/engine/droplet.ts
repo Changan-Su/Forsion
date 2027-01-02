@@ -51,6 +51,7 @@ export interface Droplet {
 const FILTER_ID = 'lcl-droplet-goo'
 const POURING = 'lcl-droplet-pouring'
 const PAD = 24 // 液体层比源 + 面板的外接框大一圈:模糊和鼓起都不被裁
+let filterPrimerDone = false
 
 function ensureFilter(): void {
   if (document.getElementById(FILTER_ID)) return
@@ -63,6 +64,53 @@ function ensureFilter(): void {
     + '<feGaussianBlur in="SourceGraphic" stdDeviation="7" result="b"/>'
     + '<feColorMatrix in="b" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"/></filter>'
   document.body.appendChild(svg)
+}
+
+/** 在首个可见液滴之前让 Chromium 建好融球滤镜和合成表面。
+ * 预热节点使用独立 data 标记,不带 .lcl-droplet,并在几帧后移除,不参与真实液滴查询或截图。 */
+function primeFilter(): void {
+  if (filterPrimerDone || typeof document === 'undefined' || !document.body || reducedMotion()) return
+  ensureFilter()
+  const primer = document.createElement('div')
+  primer.dataset.dropletPrimer = ''
+  primer.setAttribute('aria-hidden', 'true')
+  primer.setAttribute('inert', '')
+  Object.assign(primer.style, {
+    position: 'fixed', left: '0px', top: '0px', width: '720px', height: '540px',
+    pointerEvents: 'none', opacity: '0.0001', zIndex: '2147483647',
+    isolation: 'isolate', filter: `url(#${FILTER_ID})`, willChange: 'filter',
+    transform: 'translateZ(0)',
+  })
+  const blob = (left: number, top: number, size: number, radius: number): void => {
+    const el = document.createElement('i')
+    Object.assign(el.style, {
+      position: 'absolute', left: `${left}px`, top: `${top}px`, width: `${size}px`, height: `${size}px`,
+      borderRadius: `${radius}px`, background: 'rgb(128, 128, 128)', willChange: 'transform',
+      transform: 'translateZ(0)',
+    })
+    primer.appendChild(el)
+  }
+  blob(0, 0, 600, 54)
+  blob(180, 180, 480, 72)
+  document.body.appendChild(primer)
+  filterPrimerDone = true
+  let frames = 0
+  const retire = (): void => {
+    if (++frames < 4) window.requestAnimationFrame(retire)
+    else primer.remove()
+  }
+  window.requestAnimationFrame(retire)
+}
+
+function scheduleFilterPrimer(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const run = (): void => {
+    if (document.body) primeFilter()
+    else window.setTimeout(run, 16)
+  }
+  const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+  if (idle) idle(run, { timeout: 500 })
+  else window.setTimeout(run, 0)
 }
 
 // token 从 :root 读(base.css 一份),读不到用同值兜底 —— 引擎不依赖宿主的 motionTokens.ts。
@@ -259,6 +307,7 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   const layer = document.createElement('div')
   layer.className = 'lcl-droplet'
   layer.setAttribute('aria-hidden', 'true')
+  layer.style.willChange = 'filter'
   layer.style.zIndex = String((parseInt(pcs.zIndex, 10) || 1) - 1)
   if (fill.alpha < 1) layer.style.opacity = String(fill.alpha)
   panel.parentElement.insertBefore(layer, panel)
@@ -282,6 +331,17 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   }
   const srcBlob = blob()
   const body = blob()
+  const activateCompositing = (): void => {
+    layer.style.willChange = 'filter'
+    srcBlob.style.willChange = 'transform'
+    body.style.willChange = 'clip-path'
+  }
+  const releaseCompositing = (): void => {
+    layer.style.willChange = ''
+    srcBlob.style.willChange = ''
+    body.style.willChange = ''
+  }
+  activateCompositing()
   const placeSurface = (): void => {
     const x = Math.min(s.left, pr.left) - PAD, y = Math.min(s.top, pr.top) - PAD
     const width = Math.max(s.right, pr.right) + PAD - x, height = Math.max(s.bottom, pr.bottom) + PAD - y
@@ -357,6 +417,7 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     clip?.cancel()
     clip = null
     layer.style.display = 'none'
+    releaseCompositing()
     if (edge) panel.animate([{ borderColor: 'transparent' }, {}], { duration: ms('--duration-fast', 150), easing: calm })
   }
   /** 液体那段换曲线(倒放 ↔ 掉头):播放头按「长到几成」换算(形状不跳)。源的鼓起是另一套关键帧,不跟着换算播放头
@@ -400,12 +461,14 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     panel.getAnimations({ subtree: true }).forEach((a) => a.cancel()) // 带 subtree:收到一半又展开时,内容的淡出还在跑
     panel.classList.remove(POURING)
     panel.style.visibility = ''
+    releaseCompositing()
     layer.remove()
     restoreSource()
   }
   return {
     retract() {
       if (closing) return closing
+      activateCompositing()
       layer.style.display = ''
       syncGeometry() // The settled panel may have moved or resized since the handoff.
       // 内容此刻的透明度:开到一半就收时淡入还没走完(0.22D 之前还没开始),从这里接着淡,
@@ -467,3 +530,5 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     },
   }
 }
+
+scheduleFilterPrimer()

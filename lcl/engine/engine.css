@@ -240,7 +240,7 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 }
 /* 液滴展开(droplet.ts,DESIGN §3「液滴展开」):液体层是面板前面的兄弟节点、比面板低一档;阴影跟着液体形状走,
    与真面板的 --card-shadow 同一档(浅 / 暗两份在 base.css)。pouring 期间面板只留内容,底色 / 描边 / 阴影交给液体。 */
-.lcl-droplet { position: fixed; pointer-events: none; filter: url(#lcl-droplet-goo) var(--droplet-shadow, drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.03)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.06))); }
+.lcl-droplet { position: fixed; pointer-events: none; isolation: isolate; filter: url(#lcl-droplet-goo) var(--droplet-shadow, drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.03)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.06))); }
 .lcl-droplet > i { position: absolute; display: block; }
 .lcl-droplet-pouring { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
 /* 拉伸展开的底层(panelMotion.ts stretchOpen):同形状的一块底带着影子走;没有融球滤镜 */
