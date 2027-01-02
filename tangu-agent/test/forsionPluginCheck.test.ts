@@ -90,6 +90,17 @@ describe('local Forsion UI add-ons', () => {
     expect(r.out).toContain('ctx.base.ui.mount × 1: demo');
   });
 
+  it('validates recycled row keys before recording a mount', () => {
+    const withKey = (key: unknown) => probe(call.replace("position:", "keyAttribute: " + JSON.stringify(key) + ", position:"));
+    for (const key of ['data row', '9id', 'key:id', '', null, 9]) {
+      const r = withKey(key);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('keyAttribute');
+      expect(r.out).not.toContain('ctx.base.ui.mount ×');
+    }
+    for (const key of ['data-row', '_id.2']) expect(withKey(key).code).toBe(0);
+  });
+
   it('rejects an invalid mount after asynchronous setup has started', () => {
     const r = probe('return ctx.loadData().then(() => ' + call.replace('article', 'a:hover') + ')');
     expect(r.code, r.out).toBe(1);
