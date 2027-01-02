@@ -77,7 +77,7 @@ function primeFilter(): void {
   primer.setAttribute('inert', '')
   Object.assign(primer.style, {
     position: 'fixed', left: '0px', top: '0px', width: '720px', height: '540px',
-    pointerEvents: 'none', opacity: '0.0001', zIndex: '2147483647',
+    pointerEvents: 'none', opacity: '0.0001', zIndex: 'calc(var(--z-stage-overlay, 2147483646) + 1)',
     isolation: 'isolate', filter: `url(#${FILTER_ID})`, willChange: 'filter',
     transform: 'translateZ(0)',
   })

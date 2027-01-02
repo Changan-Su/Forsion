@@ -1898,7 +1898,7 @@ export const Composer2: React.FC<{
     holder.setAttribute('inert', '')
     Object.assign(holder.style, {
       position: 'fixed', left: '0px', top: '0px', width: '280px', height: '520px',
-      pointerEvents: 'none', opacity: '0.0001', zIndex: '2147483647', isolation: 'isolate',
+      pointerEvents: 'none', opacity: '0.0001', zIndex: 'calc(var(--z-stage-overlay, 2147483646) + 1)', isolation: 'isolate',
     })
     const source = document.createElement('span')
     const br = button.getBoundingClientRect()
