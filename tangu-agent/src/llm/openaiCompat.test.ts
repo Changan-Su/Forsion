@@ -6,6 +6,7 @@ import {
   resolveCacheKey,
   streamOpenAiCompat,
   thinkingHeadroom,
+  DIRECT_MARK,
   CLAUDE_THINKING_HEADROOM,
   claudeThinkingHeadroom,
   PROTOCOL_MARK,
@@ -148,6 +149,28 @@ describe('tuneOpenAiDirectPayload(直连档位下发)', () => {
 
 // ── B5:prefix 兜底档不得改写调用方持有的 system 消息 ──────────────────────────
 describe('thinkingHeadroom(后台调用给推理另留的输出余量)', () => {
+  it('uses the hosted DeepSeek capability even on an unrecognized relay or Auto route', () => {
+    const thinkingOptions = { thinkingMode: 'native', thinkingLevels: ['off', 'low', 'high', 'max'] };
+    const model = { id: 'auto', provider: 'deepseek', defaultBaseUrl: 'https://relay.example/v1', thinkingOptions };
+    const target = { model, apiModelId: 'deepseek/deepseek-v4.1-flash-1214?provider=fast' };
+    expect(thinkingHeadroom(target, 'medium')).toBe(4096);
+    for (const apiModelId of ['deepseek-ai/DeepSeek-Flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4.1-pro']) {
+      expect(thinkingHeadroom({ ...target, apiModelId }, 'high')).toBe(4096);
+    }
+    expect(thinkingHeadroom({ ...target, apiModelId: 'other?provider=/deepseek-flash' }, 'high')).toBe(0);
+    const forced = { ...model, thinkingOptions: { ...thinkingOptions, thinkingLevels: ['low', 'high'] } };
+    expect(thinkingHeadroom({ ...target, model: forced }, 'off')).toBe(4096);
+    expect(thinkingHeadroom(target, 'off')).toBe(0);
+    expect(thinkingHeadroom({ ...target, model: { ...model, [DIRECT_MARK]: true } }, 'medium')).toBe(0);
+    expect(thinkingHeadroom({ ...target, apiModelId: 'another/model' }, 'medium')).toBe(0);
+    for (const thinkingMode of ['none', 'prefix']) {
+      expect(thinkingHeadroom({ ...target, model: { ...model, thinkingOptions: { ...thinkingOptions, thinkingMode } } }, 'high')).toBe(0);
+    }
+    for (const thinkingLevels of [['off'], [], ['invalid']]) {
+      expect(thinkingHeadroom({ ...target, model: { ...model, thinkingOptions: { ...thinkingOptions, thinkingLevels } } }, 'medium')).toBe(0);
+    }
+    expect(thinkingHeadroom({ ...target, model: { ...model, thinkingOptions: undefined } }, 'medium')).toBe(0);
+  });
   const codex = { model: { provider: 'codex', [PROTOCOL_MARK]: 'openai-responses' }, baseUrl: 'https://chatgpt.com/backend-api/codex', apiModelId: 'gpt-6-luna' };
   it('原生思考的端点留 4096;关着时不留', () => {
     expect(thinkingHeadroom(codex, 'medium')).toBe(4096);

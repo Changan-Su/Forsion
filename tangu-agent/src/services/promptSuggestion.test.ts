@@ -16,10 +16,10 @@ const getAgentConfig = vi.fn<(sessionId: string) => Promise<string | null>>();
 let payloads: any[];
 let reply: any;
 
-function configure(hostExec = true, canConsume = true): void {
+function configure(hostExec = true, canConsume = true, route: object = {}): void {
   const brain: any = {
     llm: {
-      resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
+      resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm', ...route }),
       buildProviderPayload: async (o: any) => { payloads.push(o); return {}; },
       streamProviderCompletion: async () => reply,
     },
@@ -50,6 +50,17 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe('suggestNextPrompt', () => {
+  it('keeps the parent effort and budgets for reasoning on a hosted DeepSeek suggestion', async () => {
+    configure(true, true, {
+      apiModelId: 'deepseek/deepseek-v4.1-flash-1214',
+      model: { id: 'auto', thinkingOptions: { thinkingMode: 'native', thinkingLevels: ['off', 'low', 'high', 'max'] } },
+    });
+    for (const thinkingLevel of ['max', 'off']) {
+      stashSuggestionSeed('S', 'R1', seedOf(CHAT, { thinkingLevel }));
+      await ask();
+    }
+    expect(payloads.map(p => [p.thinkingLevel, p.maxTokens])).toEqual([['max', 120 + 4096], ['off', 120]]);
+  });
   it('没有快照 → 空,一次模型都不调', async () => {
     expect(await ask()).toEqual({ suggestion: '' });
     expect(payloads).toHaveLength(0);

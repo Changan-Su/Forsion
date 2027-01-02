@@ -251,6 +251,18 @@ export const CLAUDE_THINKING_HEADROOM = 16_384;
  */
 export function thinkingHeadroom(target: { model?: any; baseUrl?: string; apiModelId?: string }, level: ThinkingLevel): number {
   if (claudeThinkingHeadroom(target)) return CLAUDE_THINKING_HEADROOM;
+  // A hosted relay can enable native DeepSeek thinking even when the local URL rule falls back to a prompt prefix.
+  // Use the resolved model's levels for budgeting only. The server still owns the wire format.
+  const options = !target.model?.[DIRECT_MARK] && target.model?.thinkingOptions;
+  const modelId = String(target.apiModelId || target.model?.apiModelId || target.model?.id || '').split(/[?#]/, 1)[0];
+  if (options && /(^|\/)deepseek-(?:v4|flash)(?:[-.]|$)/i.test(modelId)) {
+    if (options.thinkingMode === 'none' || options.thinkingMode === 'prefix' || options.thinkingControl === 'fixed') return 0;
+    if (options.thinkingMode === 'native' && Array.isArray(options.thinkingLevels) && options.thinkingLevels.length) {
+      const supported = resolveModelCapability({ thinkingLevels: options.thinkingLevels });
+      const effective = clampThinkingLevel(supported, level);
+      return (options.thinkingAliases?.[effective] ?? effective) === 'off' ? 0 : 4096;
+    }
+  }
   const cap = resolveModelCapability({
     baseUrl: target.model?.defaultBaseUrl || target.baseUrl,
     provider: target.model?.provider,
