@@ -85,6 +85,17 @@ describe('后台整理调用的输出上限含思考余量', () => {
     expect(sent[0].maxTokens).toBe(BODY + CLAUDE_THINKING_HEADROOM);
   });
 
+  it('reserves reasoning outside the body budget for both hosted DeepSeek memory tasks', async () => {
+    resolved = {
+      model: { id: 'background', provider: 'deepseek', defaultBaseUrl: 'https://relay.example/v1',
+        thinkingOptions: { thinkingMode: 'native', thinkingLevels: ['off', 'low', 'high', 'max'] } },
+      baseUrl: 'https://api.example.test', apiModelId: 'deepseek/deepseek-v4.1-flash-1214',
+    };
+    await organize();
+    await compact();
+    expect(sent.map(o => [o.thinkingLevel, o.maxTokens])).toEqual([['medium', BODY + 4096], ['medium', BODY + 4096]]);
+  });
+
   it('原生思考的非 Claude 端点照旧 + 4096', async () => {
     resolved = CODEX;
     await organize();
