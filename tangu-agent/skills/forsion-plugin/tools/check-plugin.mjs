@@ -49,13 +49,57 @@ const printAndExit = (stream, text, code) => new Promise(() => {
 // process (a function, `URL`, `console`) would hand it this process: `fn.constructor('return process')()`.
 const BOOT = String.raw`(function () {
   'use strict';
-  var state = { error: null, returned: 'undefined', registered: [], late: [], timers: 0, settled: false };
+  var state = { error: null, returned: 'undefined', registered: [], timers: 0, settled: false };
   var stringify = JSON.stringify;
   var noop = function () {};
   var text = function (v) { try { return String(v); } catch (e) { return '?'; } };
   // Only record registrations. The checker has no host page or lifecycle to render into.
   var mounted = new Set();
   var nonempty = function (v) { return typeof v === 'string' && v.trim().length > 0; };
+  // The desktop also calls Element.matches(). This VM has no DOM or external CSS parser.
+  // Consume the static subset in references/builtin-ui.md, including quoted attribute values.
+  function staticSelector(query) {
+    let i = 0;
+    const take = (token) => {
+      token.lastIndex = i;
+      if (!token.test(query)) return false;
+      i = token.lastIndex;
+      return true;
+    };
+    const space = () => take(/[\t\n\f\r ]+/y);
+    const ident = () => take(/(?:--|-?[a-zA-Z_\u0080-\uFFFF])[\w\u0080-\uFFFF-]*/y);
+    function attribute() {
+      space();
+      take(/\*?\|/y);
+      if (!ident()) return false;
+      space();
+      if (take(/\]/y)) return true;
+      if (!take(/[~|^$*]?=/y)) return false;
+      space();
+      if (!ident() && !take(/"(?:[^"\\\n\r\f]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\n\r\f]|\\(?:\r\n|[\s\S]))*'/y)) return false;
+      space();
+      if (take(/[iIsS]/y)) space();
+      return take(/\]/y);
+    }
+    space();
+    for (;;) {
+      const start = i;
+      const namespace = take(/\*?\|/y);
+      if (!take(/\*/y) && !ident() && namespace) return false;
+      while (i < query.length) {
+        if (take(/[.#]/y)) {
+          if (!ident()) return false;
+        } else if (take(/\[/y)) {
+          if (!attribute()) return false;
+        } else break;
+      }
+      if (i === start) return false;
+      const descendant = space();
+      if (i === query.length) return true;
+      if (take(/[,>]/y)) space();
+      else if (!descendant) return false;
+    }
+  }
   var mount = function (rule) {
     var { id, selector, render, position, each, guard, keyAttribute } = rule || {};
     if (!nonempty(id) || id.length > 128 || mounted.has(id)) throw new TypeError('ctx.base.ui.mount requires a unique rule ID of 1 to 128 characters');
@@ -68,7 +112,7 @@ const BOOT = String.raw`(function () {
     for (var query of [selector, guard]) {
       if (!query) continue;
       var syntax = query.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '');
-      if (!syntax.trim() || /[:+\\]|~(?!=)|\/\*/.test(syntax) || /data-forsion-(?:builtin-addon|replaced)/i.test(syntax)) {
+      if (!syntax.trim() || /[:+\\]|~(?!=)|\/\*/.test(syntax) || /data-forsion-(?:builtin-addon|replaced)/i.test(syntax) || !staticSelector(query)) {
         throw new TypeError('ctx.base.ui.mount needs a static selector or guard');
       }
     }
@@ -93,8 +137,13 @@ const BOOT = String.raw`(function () {
       },
     });
   };
-  // insertMarkdownAt answers synchronously like the host does with no note open; every other app method resolves null.
-  var app = new Proxy({}, { get: function (_, k) { k = text(k); return k === 'insertMarkdownAt' ? function () { return { ok: false, reason: 'no-note' }; } : /^(watch|subscribe|on[A-Z])/.test(k) ? function () { return noop; } : function () { return Promise.resolve(null); }; } });
+  // Simulate a host without an open note or vault. A failed mutation never calls the updater.
+  var app = new Proxy({}, { get: function (_, k) {
+    k = text(k);
+    if (k === 'insertMarkdownAt') return function () { return { ok: false, reason: 'no-note' }; };
+    if (k === 'mutateDb') return function () { return Promise.resolve({ ok: false, error: 'file missing or no vault is open' }); };
+    return /^(watch|subscribe|on[A-Z])/.test(k) ? function () { return noop; } : function () { return Promise.resolve(null); };
+  } });
   var ctx = new Proxy({}, { get: function (_, k) {
     if (typeof k !== 'string') return undefined;
     if (k === 'app') return app;
@@ -138,7 +187,7 @@ const BOOT = String.raw`(function () {
       var r = body(ctx);
       state.returned = typeof r;
       if (r && typeof r.then === 'function') {
-        Promise.resolve(r).then(function (v) { state.returned = typeof v; state.settled = true; }, function (e) { state.late.push(describe(e)); state.settled = true; });
+        Promise.resolve(r).then(function (v) { state.returned = typeof v; state.settled = true; }, function (e) { state.error = describe(e); state.settled = true; });
       } else state.settled = true;
     } catch (e) { state.error = describe(e); state.settled = true; }
   } });
@@ -147,7 +196,7 @@ const BOOT = String.raw`(function () {
 
 async function probe(mainFile, nonce, locale) {
   const src = readFileSync(mainFile, 'utf8');
-  const out = { loadError: null, returned: 'undefined', registered: [], late: [], timers: 0, dead: null };
+  const out = { loadError: null, returned: 'undefined', registered: [], pending: false, unhandled: false, timers: 0, dead: null };
   // Precise coverage says which parts of the file ran. Optional: without the inspector the "why" is skipped.
   let post = null;
   try {
@@ -166,7 +215,8 @@ async function probe(mainFile, nonce, locale) {
   const read = () => {
     try { const t = vm.runInContext('__probeRead()', context, { timeout: 1000 }); return typeof t === 'string' ? JSON.parse(t) : null; } catch { return null; }
   };
-  process.on('unhandledRejection', () => {}); // a stand-in API the plugin awaited and then tripped over; reported via `late` when it is the setup promise
+  // Never inspect a detached rejection's value outside the VM.
+  process.on('unhandledRejection', () => { out.unhandled = true; });
 
   let script = null;
   // Our own sourceURL goes last, so a `//# sourceURL=` inside the plugin cannot rename the script coverage is looked up by.
@@ -190,10 +240,10 @@ async function probe(mainFile, nonce, locale) {
       out.loadError = typeof s.error === 'string' ? s.error : null;
       out.returned = String(s.returned);
       out.registered = Array.isArray(s.registered) ? s.registered.filter((r) => r && typeof r.kind === 'string').map((r) => ({ kind: r.kind, id: r.id == null ? null : String(r.id) })) : [];
-      out.late = Array.isArray(s.late) ? s.late.map(String) : [];
+      out.pending = !s.settled;
       out.timers = Number(s.timers) || 0;
     }
-    if (threw && !out.loadError) out.loadError = 'main.js did not finish its synchronous part within 5 s (an endless loop at load?), or it broke the stand-in globals this checker gives it';
+    if ((threw || !s) && !out.loadError) out.loadError = 'main.js did not finish its synchronous part within 5 s (an endless loop at load?), or it broke the stand-in globals this checker gives it';
   }
   if (post) {
     try {
@@ -238,7 +288,7 @@ if (!existsSync(join(root, 'manifest.json'))) {
     }
     for (const b of [...bad, ...unsure, ...styled]) console.log(`\n──────── ${b.kid} ────────\n${b.text}`);
     const tail = unsure.length ? ` Undecided (ask the running app): ${unsure.map((b) => b.kid).join(', ')}.` : '';
-    await printAndExit(process.stdout, `\nRESULT: ${bad.length ? `${bad.length} of ${kids.length} plugin(s) have problems: ${bad.map((b) => b.kid).join(', ')}.` : `nothing wrong found in ${kids.length - unsure.length} of ${kids.length} plugin(s).`}${tail}\n`, bad.length ? 1 : 0);
+    await printAndExit(process.stdout, `\nRESULT: ${bad.length ? `${bad.length} of ${kids.length} plugin(s) have problems: ${bad.map((b) => b.kid).join(', ')}.` : `nothing wrong found in ${kids.length - unsure.length} of ${kids.length} plugin(s).`}${tail}\n`, bad.length ? 1 : unsure.length ? 3 : 0);
   }
 }
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -353,7 +403,7 @@ const lineOf = (offset) => src.slice(0, Math.max(0, offset)).split('\n').length;
 
 // ── 2. load main.js like the host does ─────────────────────────────────────────────────────────────────────────────
 say();
-let run = { loadError: null, returned: 'undefined', registered: [], late: [], timers: 0, dead: null };
+let run = { loadError: null, returned: 'undefined', registered: [], pending: false, unhandled: false, timers: 0, dead: null };
 if (bundleOnly) say(`no ${mainName}: a bundle-only plugin (the host loads it with no desktop code, so it registers no views)`);
 else {
   say(`${mainName} (${src.split('\n').length} lines), loaded the way the desktop host loads it: new Function('ctx', source)(ctx)`);
@@ -396,6 +446,8 @@ if (!bundleOnly) {
     problem(`loading threw: ${loadError}`);
     say('    The host reports this as "failed to load" and rolls back everything the plugin registered. If the line above is a');
     say('    browser or host API this checker does not imitate, it may not happen in the app; read the code at that line to tell.');
+  } else if (run.pending) {
+    undecided('setup did not settle within 3 s. Timers do not run in this check.');
   } else {
     ok(`loaded without throwing; returned ${run.returned === 'function' ? 'a cleanup function' : run.returned}`);
   }
@@ -406,7 +458,7 @@ if (byKind['ctx.base.ui.mount'] && !builtin) problem('ctx.base.ui.mount requires
 const kinds = Object.keys(byKind);
 if (kinds.length) for (const k of kinds) ok(`${k} × ${byKind[k].length}: ${byKind[k].join(', ')}`);
 else if (!bundleOnly) say('  · registered nothing while loading (no views, commands, settings, status items …)');
-if (run.late.length) say(`  · after loading, async code rejected: ${run.late[0]} (often a limit of this checker's stand-in APIs, not a plugin bug)`);
+if (run.unhandled) undecided('an unhandled rejection occurred outside the returned setup promise. Check background work in the app.');
 const views = new Set((byKind.registerView || []).map(String));
 
 // ── 3. bundled Spaces (worked out before printing: which views are missing decides what is worth explaining) ─────────
@@ -471,7 +523,10 @@ const provable = (dead) => {
 let explain = [];   // provably unreached
 let maybe = [];     // unreached in this dry run only
 let viewsVerdict = missingViews.size ? 'problem' : 'fine'; // how sure we are that the missing views are missing in the app too
-if (!loadError && missingViews.size) {
+if (run.pending && !loadError) {
+  // Setup can register more views after the probe deadline, including via destructured methods.
+  viewsVerdict = 'undecided';
+} else if (!loadError && missingViews.size) {
   const viewSites = sites.filter((x) => x.kind === 'registerView');
   const named = viewSites.filter((x) => [...missingViews].some((id) => new RegExp(`\\bid\\s*:\\s*['"\`]${esc(id)}['"\`]`).test(x.after)));
   const relevant = named.length ? named : viewSites;
