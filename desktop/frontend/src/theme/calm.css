@@ -50,9 +50,11 @@ html:not([data-calm-motion='off']) {
  * 触屏没有悬停,淡掉就等于找不到;系统开了「增强对比度」也不淡。 */
 @property --calm-ink { syntax: '<percentage>'; inherits: false; initial-value: 100%; }
 @media (hover: hover) and (prefers-contrast: no-preference) {
-  html:not([data-calm-dim='off']) .rb .rb-btn > *,
-  html:not([data-calm-dim='off']) .dockview-theme-lcl .dv-tab .wb-tab {
+  html:not([data-calm-dim='off']) .rb .rb-btn > * {
     transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
+  }
+  html:not([data-calm-dim='off']) .dockview-theme-lcl .dv-tab .wb-tab {
+    transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)), color var(--duration-fast, 0.15s);
   }
   /* 淡的是按钮里的图标与名字,不是按钮本身:.rb-plus 自己还有一层 0 / 0.4,按钮的悬停底色也不该被压淡。
      「淡不淡」先在 .rb 与保持全亮的按钮上写成继承的 --calm-rb-dim(:has 只在各条的最后一段),子元素按父按钮的值用样式查询取。

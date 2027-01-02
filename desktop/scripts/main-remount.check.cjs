@@ -103,6 +103,36 @@ async function main() {
       console.log(`      收${label}轨迹 ${close.w.filter((_, i) => i % 4 === 0).join(' ')}`)
     }
 
+    // 标签多时，父子两层一起过渡 color 会让文字每帧追逐新的继承色。等开页完成，再看切换时谁实际播放了过渡。
+    const tabs = await page.evaluate(async () => {
+      const dock = window.__dock
+      for (let i = 1; i < 18; i++) dock.open('mainv', { index: i }, true)
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      await frame()
+      await frame()
+      const labels = [...document.querySelectorAll('.dv-tab .wb-tab:not(.wb-tab--icon)')]
+      const first = dock.panels().find(p => p.type === 'mainv')
+      const active = () => labels.findIndex(el => el.closest('.dv-active-tab'))
+      await Promise.allSettled(document.getAnimations().filter(a => a.transitionProperty === 'color').map(a => a.finished))
+      const before = active()
+      const changed = new Set()
+      const record = e => { if (e.propertyName === 'color') changed.add(e.target) }
+      document.addEventListener('transitionrun', record)
+      dock.nav.activate(first.id)
+      await frame()
+      await frame()
+      await frame()
+      document.removeEventListener('transitionrun', record)
+      const after = active()
+      return {
+        count: labels.length, switched: before >= 0 && after >= 0 && before !== after,
+        outer: labels.filter(el => changed.has(el.closest('.dv-tab'))).length,
+        inner: [before, after].filter(i => changed.has(labels[i])).length,
+      }
+    })
+    check('切换 18 个主区标签中的活动页，只有内容层过渡文字颜色',
+      tabs.count === 18 && tabs.switched && tabs.outer === 0 && tabs.inner === 2, JSON.stringify(tabs))
+
     const bad = results.filter((r) => !r.ok)
     console.log(`\n${results.length - bad.length}/${results.length} 通过`)
     process.exitCode = bad.length ? 1 : 0
