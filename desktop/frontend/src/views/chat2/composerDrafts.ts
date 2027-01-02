@@ -2,7 +2,7 @@ import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
-import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
+import { NO_QUOTE_DRAFT, noteOf, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
 import type { useApp } from '../../stores/appStore'
 
@@ -29,10 +29,12 @@ export interface ComposerDraft {
 
 const EMPTY: ComposerDraft = { quoteDraft: NO_QUOTE_DRAFT, text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
 
-/** 还没有会话的「新对话」那一份:主页、主区的空白对话、侧栏聊天共用。会话 id 是 UUID,撞不上。 */
+/** 还没有会话的「新对话」那一份:主页和主区的空白对话共用。未固定会话的侧栏按文档单独存。会话 id 是 UUID,撞不上。 */
 export const NEW_CHAT_DRAFT = 'new'
 
-/** 草稿按会话存在这里,输入框(Composer2)只是它的视图:同一个会话开在主区和侧栏是同一份;切会话、关标签、换 Space 都不丢。
+export const panelDraftKey = (scope: string, id: string | null) => 'panel:' + JSON.stringify(scope) + ':' + (id ?? '')
+
+/** 草稿按会话存在这里,输入框(Composer2)只是它的视图:跟随文档的侧栏有独立的草稿键，固定会话的侧栏与主区共用。
  *  ponytail: 只放内存 —— 重启即清,多窗口各一份。要跨重启就把 text 落 localStorage(附件是 base64,别落)。 */
 export const useComposerDrafts = create<Record<string, ComposerDraft>>(() => ({}))
 
@@ -45,7 +47,8 @@ export function setDraftField<K extends keyof ComposerDraft>(key: string, field:
 }
 
 /** 发出去了 → 清掉那一份。keepText:这次发的不是输入框里的字(实时转写),字留着。 */
-export function clearDraft(key: string, keepText = false, sentText?: string, sentElements?: readonly ElementPick[]): void {
+export function clearDraft(key: string, keepText = false, sentText?: string, sentElements?: readonly ElementPick[],
+  sentRefs?: { quotes: readonly string[]; notes?: Record<string, string>; chips: readonly RefChip[] }): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key]
     if (!cur) return all
@@ -55,16 +58,25 @@ export function clearDraft(key: string, keepText = false, sentText?: string, sen
       ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
       : ''
     const elements = sentElements ? cur.elements.filter(el => !sentElements.includes(el)) : []
-    return text || elements.length ? { ...rest, [key]: { ...EMPTY, text, elements, ...(cur.inboxAccount && { inboxAccount: cur.inboxAccount }) } } : rest
+    // An editor selection can arrive while the first send is waiting for a session or a receipt.
+    const refChips = sentRefs ? cur.refChips.filter(chip => !sentRefs.chips.includes(chip)) : []
+    const list = sentRefs ? cur.quoteDraft.list.filter(q =>
+      !sentRefs.quotes.includes(q) || noteOf(cur.quoteDraft.notes, q) !== noteOf(sentRefs.notes, q)) : []
+    const quoteDraft = list.length ? { ...cur.quoteDraft, list,
+      notes: Object.fromEntries(Object.entries(cur.quoteDraft.notes ?? {}).filter(([q]) => list.includes(q))),
+    } : NO_QUOTE_DRAFT
+    return text || elements.length || list.length || refChips.length
+      ? { ...rest, [key]: { ...EMPTY, text, elements, refChips, quoteDraft, ...(cur.inboxAccount && { inboxAccount: cur.inboxAccount }) } }
+      : rest
   }, true)
 }
 
-const isBlank = (d: ComposerDraft | undefined): boolean =>
+export const isBlankDraft = (d: ComposerDraft | undefined): boolean =>
   !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
 export function fillBlankDraft(key: string, text: string, account: string): boolean {
   const draft = useComposerDrafts.getState()[key]
-  if (!account || !isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
+  if (!account || !isBlankDraft(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
   const inserted = { ...(draft ?? EMPTY), text, inboxAccount: account }
   useComposerDrafts.setState({ [key]: inserted })
   return useComposerDrafts.getState()[key] === inserted
@@ -105,12 +117,15 @@ export function watchInboxDraftAccounts(app: typeof useApp): () => void {
 }
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
-export function moveDraft(from: string, to: string): void {
+export function moveDraft(from: string, to: string, quoteSessionId?: string): void {
   useComposerDrafts.setState((all) => {
     const cur = all[from]
-    if (from === to || isBlank(cur) || !isBlank(all[to])) return all
+    if (from === to || isBlankDraft(cur) || !isBlankDraft(all[to])) return all
     const { [from]: _moved, ...rest } = all
-    return { ...rest, [to]: cur }
+    const quote = cur.quoteDraft
+    const moved = quoteSessionId && quote.list.length && quote.sid === null
+      ? { ...cur, quoteDraft: { ...quote, sid: quoteSessionId } } : cur
+    return { ...rest, [to]: moved }
   }, true)
 }
 
@@ -187,8 +202,8 @@ export function sessionCreatedFor(outgoing: string, sessionId: string): void { f
 
 /** The first message of a new chat creates its session partway through the send, and the composer on screen switches to
  *  that session. What is being sent and its lock go along, so the message stays in view until the engine has it. */
-export function moveDraftSend(from: string, to: string): void {
-  moveDraft(from, to)
+export function moveDraftSend(from: string, to: string, quoteSessionId?: string): void {
+  moveDraft(from, to, quoteSessionId)
   pendingReplies.setState(keys => {
     const mine = keys.get(from)
     if (!mine || keys.has(to)) return keys

@@ -79,7 +79,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
+import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, panelDraftKey, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -384,6 +384,7 @@ export const Composer2: React.FC<{
   /** 缺省 = 跟随 appStore.activeId;`null` = 明确按新对话语义跑(主页复用时用)。 */
   activityReply?: boolean
   draftScope?: string
+  panel?: { key: string; file: string; created: (id: string) => void; openMode: (mode: string) => void }
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
@@ -476,7 +477,7 @@ export const Composer2: React.FC<{
   onOpenSettings?: () => void
   onExecConfigChange: (patch: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>) => void
   /** opts.newTopic:运行中按「另起话题」发(⌘/Ctrl+Enter 或发送键右键 / 长按菜单),宿主把它带进 steer 请求;没在跑时不会带。 */
-  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean; make?: ComposerMake }) => Promise<boolean>
+  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean; make?: ComposerMake; panelDraftKey?: string; onPanelCreated?: (id: string) => void }) => Promise<boolean>
   /** 私聊会话(Agent 轨道):@ 候选池换成本机项目(派遣,方案 §5.4);给了非空数组即视为私聊。 */
   mentionProjects?: Array<{ name: string; path: string }>
   onStop: () => void
@@ -537,7 +538,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, onTypeWhileDisabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, panel, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, onTypeWhileDisabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -564,7 +565,7 @@ export const Composer2: React.FC<{
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
-  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
+  const draftKey = sessionId === undefined ? `preview:${previewKey}` : panel ? panelDraftKey(panel.key, sessionId) : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
   const draftSending = useDraftSending(draftKey)
   const runControl = useApp(s => sessionId ? s.runControlBySession[sessionId] : undefined)
   const stopping = useApp(s => !!(sessionId && s.stoppingBySession[sessionId]))
@@ -1228,7 +1229,7 @@ export const Composer2: React.FC<{
       '/historian': openBackgroundAgents,
       '/muse': openBackgroundAgents,
       '/groupchat': onGroupChange && !isChat ? () => { setGroupSetupOpen(true); close() } : undefined,
-      '/sessions': () => { app().setActiveId(null); close() },
+      '/sessions': () => { if (panel) onNewSession?.(); else app().setActiveId(null); close() },
       '/cost': () => {
         const st = app()
         st.pushNotice(
@@ -1535,7 +1536,7 @@ export const Composer2: React.FC<{
   // 只有本机 host 模式的会话能读取主区文件的本机路径。
   // 焦点在侧栏时主区可能没有活动标签，mainReferenceKey 会优先选前台可引用的文件。
   const followMain = localFs && autoRefFromMain && !appRef
-  const mainRefKey = useWorkspace((w) => followMain ? mainReferenceKey(w.mainTabs) : null)
+  const mainRefKey = useWorkspace((w) => followMain ? panel?.file ?? mainReferenceKey(w.mainTabs) : null)
   const autoChip = useMemo<RefChip | null>(() => {
     if (appRef) {
       const chip = appChip(appRef)
@@ -1693,7 +1694,22 @@ export const Composer2: React.FC<{
       return
     }
     const newTopic = running && opts?.newTopic ? { newTopic: true } : undefined
-    const sendOpts = mk ? { ...newTopic, make: mk.make } : newTopic
+    const sentKey = draftKey
+    let heldKey = sentKey
+    const promote = (id: string) => {
+      heldKey = panel ? panelDraftKey(panel.key, id) : id
+      moveDraftSend(sentKey, heldKey, panel ? id : undefined)
+    }
+    const options = mk ? { ...newTopic, make: mk.make } : newTopic
+    // A panel can send exactly the same text as another document or the main view.
+    // Match its first send by request, even if the original composer is gone.
+    const sendOpts = panel ? {
+      ...options, panelDraftKey: draftKey,
+      onPanelCreated: sessionId ? undefined : (id: string) => {
+        promote(id)
+        panel.created(id)
+      },
+    } : options
     const sendTyped: typeof onSend = (...args) => {
       if (!chatCallId) return onSend(...args)
       postCallEvent({ kind: 'typed', sessionId: chatCallId })
@@ -1708,12 +1724,12 @@ export const Composer2: React.FC<{
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
       const name = customMatch[1].toLowerCase()
       const args = customMatch[2] || ''
-      if (activityReply && (disabled || uploadGate)) return
-      if (!activityReply) setDraft('')
+      if ((activityReply || panel) && (disabled || uploadGate)) return
+      if (!activityReply && !panel) setDraft('')
       return expandCustomCommand(homeTarget(), name, args)
         .then((expanded) => sendTyped(expanded, [], [], undefined, undefined, sendOpts))
         .then(accepted => {
-          if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
+          if (accepted && (activityReply || panel)) setDraftField(heldKey, 'text', current => current === draft ? '' : current)
           return accepted
         })
         .catch((e: any) => { setHint(String(e?.message || e)); return false })
@@ -1772,19 +1788,14 @@ export const Composer2: React.FC<{
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了,
     // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
-    const sentKey = draftKey
-    let heldKey = sentKey
-    const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    const known = !panel && (sentKey === NEW_CHAT_DRAFT || sentKey === draftScope) ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
     // 实时转写(override)发的不是输入框里的字,那份草稿留在原处。
-    const unwatch = known && override == null ? awaitSession(outgoing, (id) => {
-      heldKey = id
-      moveDraftSend(sentKey, id)
-    }) : undefined
+    const unwatch = known && override == null ? awaitSession(outgoing, promote) : undefined
     return sendTyped(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, sendOpts).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
       if (accepted) release([...shownAtts, ...sentWs])
       if (!accepted) {
@@ -1803,11 +1814,12 @@ export const Composer2: React.FC<{
       const cur = useComposerDrafts.getState()[heldKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(heldKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      clearDraft(heldKey, !!override, draft, elements, panel ? { quotes, notes: quoteNotes, chips: refChips } : undefined) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
       if (lateAtts.length) setDraftField(heldKey, 'attachments', lateAtts)
       if (lateWs.length) setDraftField(heldKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
-      onClearQuote?.()
+      // clearDraft removed only the panel references that were sent.
+      if (!panel) onClearQuote?.()
       requestAnimationFrame(autoGrow)
       return true
     })
@@ -2121,11 +2133,12 @@ export const Composer2: React.FC<{
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
+  const openMode = panel?.openMode ?? ((id: string) => useApp.getState().newModeSession(id))
   const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => {
     const Icon = chatModeIcon(m.id) ?? BookOpen
     return {
     id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <Icon size={14} />,
-    checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
+    checked: activeSessionMode === m.id, run: () => { void openMode(m.id); closeModeMenu() },
     }
   }) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
@@ -2619,7 +2632,7 @@ export const Composer2: React.FC<{
                   aria-expanded={capsule.expanded('mode')}
                   onClick={(e) => {
                     if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
-                    if (pluginModeStale && activePluginMode) { if (modeLock) modeLock.renew(); else void useApp.getState().newModeSession(activePluginMode.id); return }
+                    if (pluginModeStale && activePluginMode) { if (modeLock) modeLock.renew(); else void openMode(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')
