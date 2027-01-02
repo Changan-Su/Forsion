@@ -14,18 +14,23 @@ registerMessages({
 })
 
 const changed = 'forsion-agent-visibility'
+const prefix = 'forsion.agent.hidden.'
 function subscribe(update: () => void) {
+  // A layout or viewport write in another window must not rescan every agent in every composer.
+  const storage = (event: StorageEvent) => {
+    if (event.key == null || event.key.startsWith(prefix)) update()
+  }
   window.addEventListener(changed, update)
-  window.addEventListener('storage', update)
+  window.addEventListener('storage', storage)
   return () => {
     window.removeEventListener(changed, update)
-    window.removeEventListener('storage', update)
+    window.removeEventListener('storage', storage)
   }
 }
 
 // Independent keys let two windows hide different agents without replacing a list.
 export function visibilityKey(account: string, target: string, slug: string) {
-  return 'forsion.agent.hidden.' + JSON.stringify([account, target, slug])
+  return prefix + JSON.stringify([account, target, slug])
 }
 export function setHidden(key: string, hidden: boolean) {
   try {
