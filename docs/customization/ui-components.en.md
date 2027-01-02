@@ -675,6 +675,8 @@ el.innerHTML = '<h2>This week</h2><button>New</button> <input placeholder="Searc
 
 ### Split selection tools and shape corners (2026-11-12)
 
+Desktop `registerSelectionAction` contributions with `output: 'none'` can set `secondaryTitle: PluginText`. Both buttons share a slot and remain available in ⋯. In `run(cx)`, `cx.trigger.secondary` identifies the arrow. Anchor a popover with `ctx.ui.popover(trigger.anchor, opts)` and close it when `trigger.signal` aborts. Call `trigger.confirm(shortLabel, tooltip)` on completion to show a check and a short label while the button and the current selection remain visible. Older hosts omit `trigger` and run the primary action. Use `ctx.app.openPluginSettings?.()` to open your settings by installation ID.
+
 A `mountSelectionBar` tool may declare `menu: { title, open(sel, anchor) }`. The primary button still calls `run(sel)`. Its separate arrow calls `menu.open` with the actual button element, ready for `ctx.ui.popover(anchor, ...)`; never find anchors by inspecting host DOM. ArrowRight on the primary also opens its menu; Enter/Space operate either button. A child menu consumes Escape before the bar closes. Supply `title` in the current locale. Older hosts ignore menu, so retain a usable primary action or a fallback menu entry. Capture selection data when opening a menu that consumes it, and dispose menus when the view unloads or the plugin stops; never apply a stale selection.
 
 ```js

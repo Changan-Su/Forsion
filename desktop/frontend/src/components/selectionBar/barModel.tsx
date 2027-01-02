@@ -6,7 +6,8 @@
  */
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import { Languages, Loader2, Square, Volume2 } from 'lucide-react'
-import type { SelectionBarAction, SelectionBarMoreNotice } from '@lcl/components'
+import { pluginText } from '@amadeus/plugins/pluginText'
+import type { SelectionBarTrigger, SelectionBarAction, SelectionBarMoreNotice } from '@lcl/components'
 import { currentLocale, registerMessages, translate } from '../../i18n'
 import { resolveIcon } from '@amadeus/components/icons'
 import { openPluginContextMenu } from '@amadeus/plugins/contextMenuSurface'
@@ -99,7 +100,8 @@ export function buildSelectionBarModel(o: {
   registered: readonly OwnedSelectionAction[]
   installed: readonly AmadeusPlugin[]
   host: BarModelHost
-  onPlugin(a: OwnedSelectionAction): void
+  selection: unknown
+  onPlugin(a: OwnedSelectionAction, trigger?: SelectionBarTrigger): void
   prefs?: SelectionActionPrefs
 }): BarModel {
   const prefs = o.prefs ?? selectionActionPrefs()
@@ -135,7 +137,11 @@ export function buildSelectionBarModel(o: {
     if (e.owned) {
       const title = selectionActionTitle(e.owned)
       const a = e.owned
-      return [{ id: e.key, label: title, icon: pluginIcon(a.item.icon), ...extra, ...(where === 'bar' ? { onContextMenu: menu(e, title) } : {}), onRun: () => o.onPlugin(a) }]
+      const secondary = a.item.output === 'none' && pluginText(a.item.secondaryTitle).trim()
+      const split: SelectionBarAction['split'] = secondary
+        ? { title: secondary, selection: o.selection, run: (trigger) => o.onPlugin(a, trigger) }
+        : undefined
+      return [{ id: e.key, label: title, icon: pluginIcon(a.item.icon), split, ...extra, ...(where === 'bar' ? { onContextMenu: menu(e, title) } : {}), onRun: () => o.onPlugin(a) }]
     }
     if (e.key === HOST_SELECTION_KEYS.ask) {
       return o.host.ask.map((b) => ({ ...b, ...extra, ...(where === 'bar' ? { onContextMenu: menu(e, b.label) } : {}) }))
