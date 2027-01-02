@@ -1,6 +1,349 @@
 # Forsion changelog
 
+## 2.15.19 (2026-12-30)
+
+- **Media is built into the desktop app** — Start a chat, choose Media from the mode menu below the message box and describe the picture or video you want. Choose the model, aspect ratio, duration and image count above the box. Pictures and storyboards appear on the right. Videos play in the chat. You can turn off Media in Settings → Plugins.
+- **Review a video request before filming** — Add a video provider and enter your API key in Settings → Models → Models & services. If you have no video model, the message box lets you know. You can still draw with an image model. Edit the description and settings on the confirmation card, then press Film to start. Fixed a bug that sometimes hid the card when a reply ended.
+- **Ask an agent to create a table and form** — Try “Make an event signup form with a name and a choice of sessions.” The agent sets up the columns, views and form, then shows the table in the chat. You can undo this. If you’ve edited the table since, Forsion keeps it and explains why.
+- **Edit tables in chat** — Ask an agent to add columns, edit options or change views and form questions. The card lists the changes and lets you undo them. The agent asks before deleting a column with data or affecting a published view. You’ll also get a prompt if undoing a change to the table’s settings could reveal hidden content or questions to visitors again.
+- **Customize the desktop app with Tangu** — Try “Add a reminder below the chat box to check attachments before sending.” Tangu can make a local add-on. In Settings → Plugins → Installed plugins, if Plugin add-ons is off, turn it on and restart. Review and load the add-on. Open Forsion UI add-ons, enable only add-ons you trust, then turn off Original only. This switch is on by default. Turn it back on to restore the interface without losing individual add-on settings.
+- **Edit text directly in Better Slides** — Open a presentation from your library on desktop, choose Edit and double-click a text box to edit multiple paragraphs or mixed formatting. You can also edit some placeholders positioned by the slide layout. If the file changes elsewhere, your drafts stay in place. You can save unfinished edits as a draft before loading the new version.
+- **Computer Use on Mac** — Fixed the alignment of the blue window outline and clicks. After a screenshot, Computer Use cancels a background click if the target window moves or resizes, or if a pop-up from the same app appears, disappears, moves or resizes at the click point. If a window on the same level covers the target, the click may still reach the original window. Experimental Live control is off by default. Turn it on to control apps by voice during a call. After a brief rate limit, it waits before checking the window again. It checks the recipient and protects existing drafts. If you change your request and it’s unclear whether a message went out, Computer Use must enter different text and check the recipient again before sending. If you revise a message, it blocks a predicted action that would press Return too early or type the wrong text.
+- **Cloud sync** — On Windows, Extend can distinguish adjacent file IDs even when the numbers are very large. When you reconnect or a deletion is retried, Extend checks both sides again to avoid deleting a new note with the same name. If the cloud reports that a folder isn’t empty, cleanup skips it and continues with the others.
+- **Switch membership plans** — After turning off auto-renewal in Alipay, you can switch plans once the store confirms you’re eligible. Your first payment converts the remaining value of the old plan into extra days on the new one.
+- **Year in review** — Once the event opens, you can share your tree and claim a Super Reset Card and a Plus trial card under Yearly gift. Activate each card separately from your backpack.
+- **Switch between personal and organization windows** — If opening a window takes time, Forsion shows which one you’re switching to. Restarting from an organization brings you back to its window. If Forsion Business is enabled, it opens by default for the organization unless you’ve chosen another startup location.
+- **Open and switch chats** — Chats open faster the first time when you have many on this computer. Buttons also respond faster on desktop. Forsion does less layout work and redrawing when you switch long chats or workspaces, scroll the outline, toggle sidebars, resize the message box or switch menus.
+- **Chat side panel** — On desktop, the right panel in Tangu chats now shows only Summary by default. To see details, project files or the outline, open a new tab and choose the view under Tangu side panels.
+- **Calendar and workspaces** — The calendar opens before loading events in and around the visible dates. Reopening a workspace takes fewer layout updates.
+- **Find commands in notes** — Type `/` to see all available commands. Type `/ex` to select Drawing or `/excel` for Better Sheets if it’s enabled. In the Chinese interface, you can also search by pinyin or initials. Try `/bb` for Drawing.
+- **Preview and edit notes** — Selected text is highlighted in note previews in the main window. When another app edits other cells or adds or removes rows or columns, Forsion tries to keep the cursor in the cell you were editing.
+- **Work across windows** — Pinning toolbar buttons in two windows at once keeps both choices. Fixed a bug that could mix up the contents of simultaneous pastes in Mini and the main window.
+- **Window positions and shortcuts** — On Windows, disconnecting a display while resizing Mini no longer leaves the window out of place. Protected shortcut icons are preserved. On Linux with X11, switching Units repeatedly no longer shifts the window.
+- **Save checks before automatic updates on Windows** — Before installing an update while you’re away, Forsion asks windows with pending changes to save notes, whiteboards, tables and workspace Markdown files. If a window reports a failure or doesn’t respond in time, Forsion postpones the update and tries again later.
+- **Drag files to other apps** — On Windows and Linux, hold Ctrl while dragging files from the files panel to another app. Fixed a bug that could overwrite files with matching names when dragging several files out of a plugin.
+- **Forms in chat** — Even on long forms, all confirmed answers go through together without an extra message.
+- **Resume on your phone** — If your phone reconnects during a task, your follow-up messages and team replies return to their place in the chat. They no longer move back to the message box or appear as stopped.
+- **Switch cloud notes on the web** — You’ll see download progress when opening another note instead of the previous note’s contents. A note you just edited reopens after it finishes saving.
+- **Subscribe to plugin add-ons** — If you need the original plugin first, you can confirm installation in the subscription window. Cancel installation and you won’t be subscribed.
+- **Send images to a model** — The Windows, macOS and Linux apps now use a built-in Rust tool to resize and compress supported images by default. If the tool is unavailable or can’t handle an image, Forsion automatically uses the previous method.
+- **Kimi K3.2 Flash** — Choose from five levels of thinking when using a TokenPlus API key.
+- **Develop plugins** — Plugins can use Forsion’s profile cards and message lists. On desktop and Android, the local Tangu engine in single-account mode looks for matching developer guides when it recognizes your app version. Once downloaded, the guides are available offline.
+- **Other fixes** — Skipping the welcome tour keeps it from covering the home page later. Long plugin names no longer push switches out of narrow windows. Keyboard focus is easier to see on cards, tables and video controls.
+
+## 2.15.18 (2026-12-28)
+
+- **Codex sign-in on Mac** — Forsion can now receive the OpenAI callback over both IPv4 and IPv6. The browser confirms sign-in only after your credentials are saved on this computer. If the sign-in port is busy, Forsion lets you know before opening the browser.
+- **Choose a model for subagents** — Set a default model for subagents in Settings and see which model each subagent is using in the conversation.
+- **Keep note drafts when quitting** — If you edit notes in several windows, Forsion can restore drafts from each window when you reopen the app.
+- **Easier controls in small windows** — Collection actions stay visible in narrow plugin store windows. On Windows with one display, scaling up to 100%, and a work area of up to 2,097,152 pixels, resizing a Mini window now keeps cards aligned with their click targets.
+
+- **See and fill in forms right in the chat** — After an Agent makes or changes a form, the table card opens on it and shows the first questions. "Show all" unfolds it in place, and submitting adds a row to the table. To edit the questions or see results, use "Open form". Ask who answered, and the card shows the table instead.
+- **See what the agent is doing** — While the agent works, the live line no longer jumps back to “Edited N files · Ran N commands” after every step. What the current step is for stays up longer, and quick reads and writes no longer push it off. The totals are back once it finishes, and you can open the line to see every step.
+- **See how long a video has been filming** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
+- **A database file that can’t be read is no longer overwritten** — If the file can’t be read for a moment just before saving, Forsion no longer writes over it. Your edits are kept and retried, then saved together with changes made elsewhere once the file can be read. If they still aren’t saved after 3 seconds, a notice above the table says so, with a Retry button.
+- **Database edits in an online vault survive an expired sign-in** — Edits that were not saved stay on this device, and Forsion tells you how many databases are waiting. Sign in again and reopen the same online vault to finish saving, even after you quit Forsion. If the same cell was also changed elsewhere, or the original database is gone, your whole version is saved as a copy. Signing in with another account never touches your vault or theirs.
+- **Editing a database on your phone no longer overwrites other changes** — Before saving a database in a vault on your phone, Forsion checks whether a plugin or another window has changed the file. If it has, both sets of changes are kept instead of one replacing the other. Plugins can now edit databases in phone vaults too.
+
+## 2.15.17 (2026-12-27)
+
+- **Stop really stops** — When a tool ignores Stop, the turn still ends within a few seconds, and commands moved to the background stop with it. If a stop is not confirmed, the chat no longer stays on “running” and you can press Stop again. Messages still waiting in line stay where they are, marked “Queue paused”, until you send another message.
+- **Notebooks can scroll up and down** — In the title row of the Pages overview, or in the whiteboard’s ⋯ menu, switch a notebook to vertical scrolling to see all its pages in one strip. To do this for every notebook on this device, choose “Always scroll vertically” in Settings → Notes → Notebook scrolling. Notebooks you have not changed still turn sideways.
+- **A reminder when you are away** — When a task on your computer is waiting for your approval or answer and you have left, Forsion sends one line to a chat channel you have connected. It says which computer and how many items are waiting, never what they are. Turn it off in Settings → Channels.
+- **Handle computer tasks from a chat on your phone** — Reply “show” to that reminder to see the full request, then reply “approve” or “reject”. You can answer questions there too. Only you, from the paired chat, can do this. After 10 minutes you need to view the request again.
+- **Agents can message you first** — Turn on “Let agents message you on their own” in Settings → Channels and choose which channels they may use. An agent can then send a message from your inbox to your phone as well. Off by default, with at most 3 messages an hour for all agents together.
+- **Chat channels now need pairing** — When you connect a channel such as Telegram or QQ, your computer shows a 6-digit code. Send it to the bot in a direct message to finish connecting. Before, the channel went to whoever wrote first. Direct chats you have already connected keep working.
+- **Channels accept direct messages only** — Messages in a group can no longer give an agent work or approve anything. If a channel was linked to a group, it is disconnected after this update and a message in your inbox tells you which one. Connect again in Settings → Channels, then message the bot directly. Your chat history stays.
+- **Reminders when a task needs you** — When a task on this computer stops for your approval or answer and you are not looking at that chat, a card appears. If Forsion is not in front, you also get a system notification that opens the chat. You can turn this off in the notification settings.
+- **Vault trash empties itself** — Notes and files deleted from a local vault are permanently removed after 30 days. In the trash you can change this to 7 days, 90 days or Never, and each item shows the days left. For items already in the trash, the count starts from the first cleanup after this update. Online vaults are not cleaned automatically.
+- **When background quota runs out** — Forsion no longer mentions it at the end of unrelated chats. Activity shows one message with what has stopped and when it resumes. Memory carries on with the model of the current chat and uses that model’s quota. To prevent this, turn off “Use the conversation’s model when quota runs out” in the memory settings.
+- **Sign in without leaving Forsion** — Signing in now opens a dialog inside Forsion, where you can use a code or a password, sign up, or reset your password. On phones it slides up from the bottom. WeChat sign-in still uses the browser.
+- **Your year in Forsion** — The days you used Forsion this year grow into a tree, one leaf a day, and you can save it as a picture. Open it from the event centre, on a computer only. The numbers are worked out on this computer and never uploaded.
+- **Windows paths in chat** — Click a file or folder path from this computer in a chat to open it: folders open in File Explorer, files open as a preview in Forsion. Put paths that contain spaces in quotation marks or code formatting.
+- **Faster start and send** — You can type in the message box while the engine is still starting and send once it is ready. A slow MCP server no longer holds up the start. In long chats, your next message no longer waits for the last summary. Model providers work as soon as you save them, without restarting the engine.
+- **Smoother large vaults and canvases** — Renaming, moving and reindexing are faster in vaults with many notes, dragging and zooming a canvas is smoother, and sorting a database by a relation column no longer freezes it.
+- **Computer use** — The bundled plugin is now 0.7.14. In Mac windows that can only be read from screenshots, two more cases that could send an old message again are closed, and pressing Return after opening a contact from search is no longer blocked by mistake.
+- **When a settings or layout file is damaged** — If the file with your automation rules or Space layouts cannot be read, Forsion keeps it and no longer overwrites it with empty content.
+- **Other fixes** — Chats opened in a new window show their history. `/historian` and `/muse` open their pages again. ⌘← or Home after a wikilink goes to the start of that line. You are told when an external calendar could not be saved. Opening a deleted note on a phone no longer creates a blank one. On the web, your default model is kept after a refresh.
+- **Form results** — Form views have a new Results tab. It shows how many responses came in and when the latest arrived. Single-select, multi-select and checkbox questions show a count and percentage for each choice, number and date questions show a distribution, and text and link questions list what each response says. Questions you can only fill in inside the app, such as relations and people, show just a count. Only responses submitted through the public form are counted by default; you can switch to all rows. Click a bar to list exactly the responses it counts. Editing cells or deleting rows there changes the original table.
+- **Edit a form question in place** — Select a question to change its type, required setting, description, options layout and default value right there. Click an option to rename it, and answers you already have follow. Drag options to reorder them, or paste several lines to add several options. You can switch the question type directly, and you are told first if existing answers are affected. Editing a question no longer renames its column. Changing a type, removing a question and removing an option can be undone. When you fill in a form yourself, choice questions only accept existing options.
+- **Forms: “Other, please specify” and follow-up questions** — Add an “Other” option to a single- or multi-select question. When someone picks it, a box appears for the details, and what they write goes into its own column. Any option can have one: open More next to the option and choose “Ask for details”. You can also show a question only after certain answers to an earlier one, with “Condition” under the question or “Add a follow-up question” in the option’s More menu. Questions that stay hidden never block submitting. In tables whose rows come from notes, you can set conditions but not add details boxes or follow-up questions.
+- **Forms: people can view and edit their own response** — For forms that require sign-in only. In the Share / Publish card, turn on “Require sign-in”, then “People can view their response”. For 30 days after submitting, anyone who opens the link again with the same account sees what they sent. Turn on “People can edit their response” as well, and their changes go to the same row. Cells you changed yourself are kept, and rows you deleted do not come back. After the form stops accepting responses, people can still view theirs but not edit it. Both settings are off by default, and appear only when the server supports them.
+- **Agents remember the posts they did not publish** — In a private chat on your computer, ask a Super Agent about posts it wrote in the background but did not publish. It can tell you what the latest three say and where to read and publish them: its profile, then Super Agent, then Records.
+- **Home** — The classic home, the page with the large clock, wallpaper and chat box, has been removed. Home now opens Daily planner on computers, on the web and on phones. If you had picked the classic home you are moved over automatically; any other home you picked stays. To change the cards, choose Edit layout at the top right. ⇧⌘O (Ctrl+Shift+O on Windows) still opens the Space organizer.
+- **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
+- **Web pages in Luoshu show right away** — HTML in a post no longer needs a click, and the feed shows a preview too (posts with a cover photo keep the photo). The preview is as tall as its content, so a short page no longer pushes the comments away. Long pages scroll inside the preview, and pages over 512 KB still need a click. Scripts and external resources stay disabled.
+- **Phone screen control permission** — Each permission now covers the current conversation only and ends after ten minutes. Allow it again to continue. Screen content is no longer stored as is in the conversation. Install Forsion and Forsion Hands from the same release to keep using screen control.
+- **Failed tasks and questions now show in Activity** — When a task has failed and you have not looked at it yet, or ends by asking you something, it gets a row under All and Unread in Activity. A failed task says why, for example out of quota or a network error, and a question shows the question itself. These only light a small dot on the bell; the number still counts just the approvals and question cards waiting for you. Expand Activity and click a row to read and reply on the right while the list stays put. Rows you have read fade in place, and are cleared when you change the filter or leave Activity. Chats and letters no longer drop down the list the moment you read them either. On your phone, Quick access → Activity shows a Tasks section when there are any; tap a row to open that conversation. Questions from tasks on your connected computers are listed there too.
+- **Conversations run by Claude Code, Codex and other engines** — When a reply to something you sent ends with a question, the conversation is now marked as waiting for you too.
+- **Database columns whose type you changed** — Opening a cell and leaving without changing anything no longer loses what was in it. Before, if you turned a text column into a number column, clicking “abc” and then clicking elsewhere erased it. A checkbox turned into text, or text turned into a date, was erased the same way, and multi-select turned into text was merged into one string that could not be split back into its options. Now the original content is still there when you switch the type back. A web address without `https://` is also left as it is when you only open the cell.
+- **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
+- **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
+- **Share a database from inside a note** — Databases embedded in a note now have "Share or publish this database" in their toolbar, so you no longer open them on their own page first. An embedded form can be published from its Edit page too. Only the database is shared, not the note around it.
+- **Change a table view's layout** — You can switch an existing view to another layout instead of adding a new one. Click the current view's tab and pick a tile at the top of the menu: table, list, board, calendar, gallery, chart or Gantt. Forms are not included. Filters, sorting and hidden columns stay as they were.
+- **Quit right after writing** — Write on a whiteboard or in a notebook, or change a database cell, then quit Forsion right away: the last change is now saved. Before, it was lost if you quit within about a second. The same goes for closing a whiteboard that is open in its own window.
+- **Undo in databases** — Press ⌘Z (Ctrl+Z on Windows) in a table to take back cell edits, deleted rows and columns, type changes and option changes; ⇧⌘Z (Ctrl+Y on Windows) redoes it. Deleting a row or column no longer asks first: a notice with an Undo button appears instead. Undo only takes back your own changes, never form answers or edits from another device. Renaming a note property and changing the table’s source cannot be undone.
+- **See the result before changing a column's type** — When some cells cannot be converted, you first see how many and a few examples, and nothing changes until you confirm. Those cells keep their text in gray, in exports too, and it is still there if you change back. When you turn text into multi-select, you can split it at commas. Typing letters in a number cell now tells you it only takes numbers.
+- **Database options** — Open an option cell and use More next to an option to rename it, change its color, merge it into another option or delete it. Drag the handle on the left to reorder. Renaming and merging update every cell that uses the option (not available for tables whose rows come from notes), and sorting by the column follows the order of its options.
+- **Database columns** — Click a column name to insert a column on either side, copy the column, or freeze up to it so it stays on the left while you scroll sideways (not in very narrow windows). Name a new column by typing right away. On a record page, click a property name to open the same menu.
+- **Longer text in databases** — Open a text cell to see all of its text; it grows as you type. On a record page, press ⇧Return for a new line.
+- **Select cells in databases** — Click a cell to select it; click again, press Return or just start typing to edit it. Drag, ⇧-click or press ⇧ with an arrow key to select a block, press ⌘A for the whole table, or click a column name for the whole column. Copy and paste to and from Excel and tables on web pages: rows are added when there are not enough, and cells that cannot take a number or date stay as they were, with a notice of how many. Press Delete to clear, drag the small square at the corner or press ⌘D to fill down; each of these is one step to undo. Tick rows at the left edge, then use the bar below the table to edit a property, copy or delete them together; the Delete key deletes them too. When rows come from notes, deleting a row also deletes the note file and its subpages: you are asked first, and ⌘Z cannot bring them back. Read-only tables let you select and copy, not edit. On Windows, use Ctrl instead of ⌘. On touch screens, one tap still opens a cell for editing.
+
+## 2.15.16 (2026-12-26)
+
+- **A workspace for organization agents (Mac)** — Give an organization agent on your computer a folder, and choose who can hand it work. A teammate describes a job in the organization chat; the agent answers right away, does the work on your computer and posts the result. A git folder is worked on in a separate copy, so files you are editing stay as they are. Pushing, deleting and going online ask you first. Needs the Business plugin 0.5.6.
+- **After leaving an organization** — When your account is removed from an organization, its space on this computer locks and can no longer be opened. No files are deleted, and it works again once you rejoin. It also locks after 14 days without a successful check with the cloud, and opens again when a check succeeds.
+- **Table forms** — The form view is now a one-page questionnaire. Edit the title, questions, options and order in place. Publish it and share the link; people answer without signing in and their answers go into the table. You can set a closing time or stop collecting whenever you like.
+- **Publish a table by view** — A table opened on its own can be shared and published, with one link per view. Visitors see only what is in that view.
+- **Let Tangu edit tables** — Tangu can query, summarize, add, edit and delete rows directly, and its changes can be undone. It asks first before deleting rows or changing many at once.
+- **Table calculations** — Pick your own option colors. Rollups gain median, unique count, percentages and more, and formulas gain date functions. Page links in a record's text complete as you type and open on click.
+- **Plugin suggestions** — While Tangu works on something, it may offer a store plugin made for that job, each one only once, with a Not interested button. The store's front page has a new “For you” group, where suggestions can also be switched off altogether.
+- **Says the plan first** — For work that takes several steps, Tangu now says in a sentence or two what it is about to do before it starts.
+- **Long conversations** — After a conversation is compacted, Tangu can still look up the original messages instead of relying on the summary alone. If a summary cannot be made, the original content is not replaced.
+- **Long-running commands** — A command that reaches its time limit moves to the background and keeps running instead of being stopped.
+- **Muse and quotas** — When the model Muse uses in the background runs out of quota, Muse pauses and tells you, then carries on by itself once the quota is back and catches up on what it can.
+- **Startup** — The built-in engine starts faster. Until it is ready, the message box says Tangu is starting instead of asking you to connect a backend. A busy computer no longer makes the engine restart over and over.
+- **Computer use** — If you touch a window after Tangu looked at it, Tangu looks again before acting. The same message is less likely to be sent twice, and a locked screen is reported right away. The bundled plugin is now 0.7.13.
+- **Import from other AI apps** — Importing MCP servers no longer clears the ones you already have. If the existing settings cannot be read, it names the file and changes nothing.
+- **Editing code files** — Files with Windows line endings are no longer edited on the wrong line or left with mixed line endings and indentation.
+- **WeChat, QQ and Telegram** — If the engine restarts partway through, the result of a task still goes back to the contact who asked.
+- **Dragging files out (Mac)** — Letting go too early while dragging a file into another app no longer freezes Forsion.
+- **Windows** — New documents can be created in a vault on an exFAT drive, and pasting into the previous app works after the first time too.
+- **Phones** — The first message of a new chat stays on screen while it sends, large files opened from the cloud show download progress, and dialogs and menus stay on screen on Android phones with an older system WebView.
+- **Tables** — Fixed rows you had just added sometimes appearing twice when the file changed elsewhere before the save was confirmed.
+- **Picture search** — Tangu can find existing pictures on the web and show them right in the conversation, each with its source page one click away. It needs DeepSeek Search turned on in Settings → Models → Web search, or picture search enabled on the cloud your account uses.
+- **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+- **See what is happening right now** — The line for the current step in a chat says more. A file being written shows its name right away, a running command shows one sentence about what it does (open the line to see the command itself), and with GPT models the thinking line shows the current heading.
+- **Genesis 1.0 theme** — The old Genesis theme has been removed. Anyone still on it, phones included, moves to Genesis 2.0 automatically. The Classic palette changes to the Genesis 2.0 palette; colors you picked yourself stay. To get the old colors back, choose Classic under Settings → Appearance.
+- **Notebooks** — A new kind of file for handwriting page by page. Choose New notebook from the New menu in the note list, pick lined, grid, dotted, Cornell or blank paper, and start writing. Swipe sideways to turn pages; keep swiping on the last page and let go to add one. On a computer, scroll past the edge of the page or use the arrow keys. Tap the page number to open Pages, where you can drag to reorder, insert, duplicate, change paper and delete. To write a small part of the page enlarged, choose Zoom writing: a large pad opens at the bottom and moves on as you reach the right.
+- **Export a notebook as PDF** — Choose export in Pages to save one PDF. Ink and paper lines stay sharp at any zoom. You can export only the pages you selected, or leave the paper lines out.
+- **Turn a whiteboard into a notebook** — On a whiteboard with paper, choose Turn into a notebook from the ⋯ menu. It is cut page by page into a new notebook of the same name beside it. The whiteboard stays as it is.
+- **Paper on whiteboards** — On phones a paper board opens at page width with the top of the page below the toolbar. New page adds one page per tap and moves you to it. Changing the paper size or orientation keeps everything on its own page, and undo brings back both the paper and the content.
+- **Whiteboard gestures** — In pen mode, two fingers can now zoom the board as well as move it, and the board stays under your fingers. Ink lands where you touch on a board that slid into place.
+- **Android page transition** — Moving between the session list and a chat is now animated by Android itself, so it stays smoother while the page is busy, and swiping back from the screen edge follows your finger (Android 14 and later). Swiping back from the middle of the page works as before. Needs the new Android package.
+- **Table line charts** — Dates on the axis are written like 12/24 instead of being cut to “2026…”. A chart by day draws every day and no longer folds more than twelve days into Other.
+- **Table cards in chat** — Ask Tangu about a table and that table appears next to the answer, showing its current data. Switch between the conditions of this question and the views the table already has. For a chart, a calendar or a board, just say so, for example “chart what I spent each day”. Open table opens what the card is showing. On a computer, Save to dashboard, Add to cards and Put on Home keep it around.
+- **Widgets that record into a table** — When Tangu makes a ledger or tracker widget, it can record straight into one of your tables, for example “make a spending card that records into Bills”. Say “lunch 38” and the table gets a row, with the card and your dashboards following. Add a record at the bottom of the card opens a new row of that table. Click Linked to… to open the table, use another view, choose another table or disconnect. If the card already has records, it asks whether to move them; you can undo that, and the originals are kept. Renaming or moving the table changes nothing. If a column or the table is deleted, or cannot be read right now, the card says so.
+- **Colors from content use less power** — The shell no longer samples colors every second while the page is unchanged or the window is in the background, so an idle computer does less work. While a video plays, the shell updates its colors at most about every 5 seconds.
+- **Xyra and her snowman** — Xyra stops building the snowman in a new chat when you switch to another window or leave the keyboard and mouse alone for a minute, so an idle computer does less work. Come back and move the mouse, and she carries on from where she stopped.
+- **Share and publish on desktop** — Notes and databases can now be shared, published and unpublished on your computer, both in cloud vaults opened online and in local vaults with full sync. For a fully synced vault, Forsion syncs first and creates the link only when the cloud copy is the one you are looking at. If you cannot share yet, it says why and what to do next.
+- **Clipboard plugins (Windows)** — Files a clipboard plugin puts back on the clipboard now paste in File Explorer; often nothing was pasted before. Content marked as not to be recorded, such as from password managers, stays out even while another program has the clipboard open. The list of apps to leave out now works for apps from the Microsoft Store.
+
+## 2.15.15 (2026-12-25)
+
+- **First install** — The built-in engine now also starts for people who skip the first-run guide. Until now, anyone who skipped it and signed in later from the bottom left kept seeing “Connect a backend in settings first” and stayed on the classic home; opening the app after updating fixes this. If you saved an external connection under Settings → General → Connection, it stays external. To use the built-in engine instead, click Change there, pick Managed (built-in), then Switch to managed and start.
+
+## 2.15.14 (2026-12-24)
+
+- **Unread in organizations** — When an organization has messages you have not read, a red dot appears on your avatar at the bottom left in Personal, and that organization's row in the account panel shows how many. Both clear once you read them in the organization. The count needs version 0.5.5 of the Business plugin; earlier versions show only the dot.
+- **Media player** — Run “Open media player” from the command palette to play a local audio or video file, or paste a public HTTPS video URL (m3u8, mp4 or webm). You can choose the quality, audio track and subtitles, and use picture in picture. Online videos play only if the website allows it.
+- **External calendars** — With the calendar open in two windows, an .ics subscription added in one is no longer overwritten by the other.
+- **Error box on Mac** — A suddenly dropped network connection no longer opens “A JavaScript error occurred in the main process” (setTypeOfService EINVAL).
+
+## 2.15.13 (2026-12-24)
+
+- **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.
+- **Phone control** — On Android, asking an Agent to open an app now works when the chat runs on the phone's own engine. It used to report that the phone did not pick up the command. Install the new Android package to get this fix.
+- **Muse's model** — The model on Muse's Overview page is now the one it uses in the background, and “follow default” names the actual model. After repeated failures you see the reason and when the quota resets. The model used for chatting is on the Configuration page, now labelled “Chat model”.
+- **Muse's autonomous activity** — If Muse runs in the background and you never saved its Super Agent settings, it now starts autonomous activity and posts original content to Luoshu on this computer. This uses some more background quota. Saved settings stay as they are, and you can turn it off under its Super Agent tab.
+- **Publishing web pages** — Files are checked before a page is published. You see every file that cannot be uploaded and problems visitors may run into, such as data that is not kept or external scripts that fail to load. This applies both in the publish dialog and when an Agent publishes for you, and the dialog can hand each problem to Tangu to fix. The total size limit now follows your plan.
+- **Whiteboard on phones** — Finger writing is unbroken and stays under your finger, and resting a palm no longer ends the stroke. Strokes that start at the edge of the screen no longer trigger Back and close the board. Install the new Android package to get this fix.
+- **Computer use** — Background clicks on a Mac are faster. Actions are no longer refused as “the user is typing” when nobody is touching the keyboard or mouse.
+- **Slides and sheets** — New presentations open correctly in PowerPoint, and new spreadsheets with titles longer than 31 characters open in Excel.
+- **Plugins** — Turning off a plugin no longer asks for a reason. Subscribing to an add-on again no longer restores permissions you granted before unsubscribing.
+- **Slash menu in notes** — When a plugin's slash command is cancelled or fails, the text you typed returns to where it was.
+
+## 2.15.12 (2026-12-23)
+
+- **Column notes open twice** — With the same column note open in two tabs, split panes or a small window, a block you drag to another column now stays where you drop it. It no longer jumps back, reports a false outside change, or leaves a conflict copy.
+- **Backspace in lists** — Pressing Backspace at the start of a list item that has a sub-list now takes it out of the list and keeps the sub-list below. Stray text such as "2." no longer keeps reappearing.
+- **Open options on preview cards** — Current page, new tab, split and new window now sit at the bottom of the card with their shortcuts. Press ⌘↵ (Ctrl+Enter on Windows and Linux) to open in the current page, or ⇧⌘↵ (Ctrl+Shift+Enter) while typing inside the card.
+- **Snowman builder in empty chats** — Open an empty chat and a small character builds a snowman on top of the message box, whichever Agent is selected. It used to appear only with Arioso.
+
+## 2.15.11 (2026-12-22)
+
+- **Background tasks in direct messages** — Delegate suitable work to an Agent, view task status, stop tasks, and receive results and unchecked-work notices in the original direct message.
+- **Direct messages and activity** — Background tasks, notifications, and activity entries return to the correct direct-message topic. Direct-message tasks in activity use a preview card.
+- **Task execution** — Reduce duplicate reports and unnecessary read-backs. Agents are prompted to change approach when they repeat calls or keep inspecting without acting.
+- **File cards** — Direct-message file cards identify work that a background task has not checked yet and distinguish files from the main conversation and the background task.
+- **Intelligent UI** — Show card titles earlier, accept a common controls-list spelling, snap slider starts to reachable steps, and make long-file reading and tool-result paging more reliable.
+- **Empty conversations** — Keep the snowman illustration at a fixed size instead of scaling it with the conversation width.
+
+## 2.15.10 (2026-12-21)
+
+- **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.
+- **Context window** — Opening the context details popover no longer shifts the chat transcript, keeping the current text in place.
+
+## 2.15.9 (2026-12-21)
+
+- **Phone control T2** — Add the Android accessibility companion with real screen reading, taps, scrolling, text input and system keys. High-risk order and payment actions stop before user confirmation, and third-party screen content is marked untrusted.
+- **Phone updates** — Publish the app APK together with the same-signed `Forsion-Hands` companion, while update checks always select the app APK.
+
+## 2.15.8 (2026-12-21)
+
+- **Chat sending** — Prevent duplicate sends from the same draft. The composer shows an in-progress state and temporarily hides the send menu while a send is pending.
+- **Wait states** — Show clear status when a message is queued or waiting for its first response, including the correct in-progress prompt after an interrupted run is resumed.
+- **Desktop layout** — On Windows, crowded right-side tabs use the existing scroll and overflow menu before adding another title-bar row, keeping the sidebar entry usable.
+
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
+
+## 2.15.7 (2026-12-21)
+
+- **Folder sync** — If folders share a sync ID, review their paths on the Sync page and choose which folder keeps the ID. Once you confirm, Forsion backs up the IDs and assigns new ones to the copies. Your notes and manual pauses stay intact.
+- **Home** — After visiting Muse Space, click Home to return to your default page. Forsion keeps your choice of the classic home page or a plugin home page.
+- **Agent roster** — Choose “Hide on this device” in the sidebar or roster to tuck an agent away without disabling it. To bring it back, select “Show hidden agents” in the roster, then “Unhide”.
+- **Muse** — If Muse still shows initials after the update, choose “Use new portrait only” in the profile to keep the existing personality and memory.
+- **Agent brief** — Choose an active Super Agent under “Brief source” on Home. If you disable Muse and have just one eligible Super Agent left, the brief shows that agent’s public updates unless you already selected a source.
+- **Chat** — Desk and side questions open in the right panel. Collapse them to restore the overview width.
+- **Store** — Ultra ×20 now supports recurring monthly payments through Alipay.
+
+## 2.15.6 (2026-12-20)
+
+- **Muse** — Manage heartbeats, cache, autonomous activity, permissions and notifications in groups under the Super Agent tab in the Agent roster. Muse and other local primary agents can suggest changes in the Muse chat for you to confirm individually.
+- **Background models** — Opening model settings or a background task’s model menu checks for the latest cloud defaults. Your own model selections are preserved.
+- **Excel** — Paste a plain-text table of up to 100 cells into an .xlsx worksheet. Review the preview before applying the cells as a group, or undo them together.
+- **Store** — Switch between available usage options on the Ultra membership card. Checkout carries over your selected option and preselects monthly billing.
+- **Unit store** — On devices that support member UI plugins, administrators can preview, install, update, roll back, enable and disable approved plugin versions. Regular members can view and use the plugins.
+
+## 2.15.5 (2026-12-20)
+
+- **Open local files** — Press ⌘O or Ctrl+O on desktop to choose a file, or drag it onto the main tab bar or a new tab. You’re working with the original file. Edits to Markdown files outside your vault are saved there directly.
+- **PowerPoint** — Edit text and move or resize objects in .pptx files. Review Tangu’s suggestions one at a time and choose which changes to save to the presentation.
+- **Excel** — Tangu can suggest changes by worksheet. IDs entered as text keep their leading zeros and every digit of a long number.
+- **Web cards** — Place web cards saved from chat on your home page, dashboard, or Cards. When inserting a card or reply into a note, search for the note and select it first.
+- **Agent profiles** — Open a profile from an avatar card to preview it in the current window, a new tab, a split view, or a separate window. When you review a built-in Agent update, the previous profile and personal copies keep their original portraits.
+- **File menus** — Right-click a file in Penzor or press Shift+F10 to open its menu. Paste copied files to upload them. Pasting a path as text won’t upload a file.
+- **Events** — Event banners and thumbnails follow the window’s light or dark theme. Events with a single image use it in both themes.
+- **Plugin installation** — Review the chat modes a plugin wants to add before deciding whether to install it. Enable the plugin to see its modes in open chats. Disable it to remove them from the list.
+
+## 2.15.4 (2026-12-20)
+
+- **Word documents** — Edit text in .docx files directly in Forsion. When Tangu suggests revisions, review each change and choose which ones to save.
+- **Excel workbooks** — Edit cell values and formulas in .xlsx files and review Tangu’s suggested changes one by one.
+- **Left sidebar** — Pinned Spaces now scroll with the list. After the update, Tangu, Notes, Calendar and Luoshu appear first, followed by your other pins. You can reorder or unpin them at any time.
+- **Built-in Agent updates** — Upgrades now recognize the original prompts from older versions of Arioso, Aria, and Recita. Forsion still asks before replacing prompts you’ve edited.
+- **Glass effect** — Turn the glass effect on or off during setup. With the effect on, you can choose whether the desktop shows through the sidebar on supported Macs and Windows 11 PCs.
+- **Windows** — Silent uninstalls keep your workspace and settings without prompting you to delete them. When you open a PDF outside your vault, Forsion no longer follows symbolic links to annotation files.
+- **Topic memory in direct chats** — Pick up an earlier topic with an Agent where you left off. You can turn off topic memory in Settings.
+- **Workspace** — Layout controls now share a menu in the top right. The right sidebar toggle stays in place. Browse the list of archived chats in a floating window or a workspace tab. Select a chat to read it in the main workspace.
+- **Team chats** — Choose a team from the mode menu in the message box to see how many members it has.
+- **Achievements** — The shortcut is hidden by default. Turn on “Show achievements” in Developer options to bring it back.
+
+## 2.15.3 (2026-12-19)
+
+- **Word, Excel and PowerPoint** — Open .docx, .xlsx and .pptx files read-only inside Forsion, ask Tangu about a selection, or open the file in its system app. On macOS, Forsion appears under Open With in Finder without replacing your default app.
+- **macOS desktop widgets** — Place Forsion widgets on the desktop or in Notification Center, choose which one to show, and click to jump to the matching card. Plugin list widgets come in small, medium and large sizes.
+- **Agent direct chat** — Direct chats now look like a chat: a contact strip, bubbles and a single-line composer, with replies sorted into topics automatically and approvals and sub-task progress shown inline. When creating an agent, you can import its profile from another AI. After you update the built-in agents, your default agent stays on the new built-in version.
+- **Peek in place** — Other sessions linked from chat, session rows in Activity, inbox items in Muse cards and Luoshu posts open in a side mini window, so you stay where you are.
+- **Notifications** — Set each kind of event to Off, In app or System notification. The inbox is split into "Approvals and automation alerts" and "Other mail". You are notified when the current session finishes while the window is in the background.
+- **Interface** — Settings moved to the avatar menu at the bottom left. Pin Spaces in the left bar. The right pane joins the main paper, and Tangu opens it on Summary by default. Every resizable side pane now has elastic dragging. Model pickers share one list, and approval and choice cards use numbered rows.
+- **Plugins** — Plugins can ship automation templates that you turn on in Settings → Plugins, and the store lists automations too. Install cards explain the permissions a plugin asks for. Bundled and store plugins are verified before they load; a package that was modified or impersonates another plugin is refused.
+- **Home and chat cards** — Home shows a Spaces section below the grid. Chats can show event, to-do, note and Luoshu post cards, and an event card jumps straight to its day in Calendar.
+- **App updates** — If a newer version comes out while a downloaded update is waiting for a restart, Forsion switches to the newest one; when it cannot, the update card tells you.
+- **Agent health status** — Forsion receives status codes for the agents on this computer, so problems after a migration or upgrade are caught early. Chats, prompts and memories are never included. It is on by default; turn off Send agent health status under Privacy & data › Diagnostic data.
+
+## 2.15.2 (2026-12-18)
+
+- **Agent management** — Agent profiles now open on Overview. Review the model, approval mode and schedule, or select Message to start a private chat.
+- **Super Agent** — Enable individual agents and adjust the shared budget from the overview. Each agent has a dedicated Super Agent tab for autonomous activity and research settings.
+- **Agent portraits** — Compare your current portrait with the new built-in portrait side by side before deciding whether to replace it.
+
+## 2.15.1 (2026-12-17)
+
+- **Appearance and onboarding** — New users start with Genesis 2.0. The first appearance upgrade applies Genesis 2.0 and the Fusang splash screen. You can restore your previous look during the one-time tour. Four built-in Agents have new portraits. Custom portraits and explicit removals are preserved.
+- **Home and navigation** — Home keeps its own slot. Tangu, Notes, Calendar, Luoshu and Penzor Cloud appear below it by default. Your custom order and folders are preserved. New Today dashboards use Ink tide by default, with the background extending under the toolbar.
+- **Store and plugins** — The Store now lists each item once in a responsive two-column layout. Sort by popularity or update time, then install or manage items from their details. Desktop plugin add-ons are on by default unless you previously turned them off. Change this under Settings → Plugins → Installed plugins and restart to apply.
+- **Notes and Calendar** — Manage sharing and published sites in Notes and see all tasks in Calendar. Existing shortcuts open the corresponding pages. Press Enter to save a task and start typing the next one.
+- **Tangu and Luoshu** — Open local files directly from Tangu replies when the source is known. Visit a Luoshu profile to see the author’s work and discussions.
+- **Feedback and sync** — Paste or drag screenshots and logs into feedback. Send up to five attachments, including the diagnostic report. Sync errors clear automatically when the affected sync recovers.
+
+## 2.15.0 (2026-12-15)
+
+- **Home** — Create a home page for each project with databases, tasks and calendars. Preview cards alongside their settings and save layouts on this device.
+- **Activity and Luoshu** — Choose participants in posts and comments, follow replies and read agent mail. Filter unread messages in a database and jump to the original conversation.
+- **Tangu and Creations** — Preview a page, select elements or annotate images beside a chat, then send feedback in the same conversation. Find coding and image projects together in Creations.
+- **Agents** — Resume a private chat by topic. Choose which pages and notes a Super Agent can research and allocate its budget across work, life and social activity. Copy a built-in persona to create a personal agent.
+- **Windows and connections** — Smoother sidebar transitions and long chats on Windows. Dialog actions stay within reach when you zoom in. Fewer background connection checks and clearer explanations when browser pairing stops.
+- **Android** — Open Projects, Activity, Creations and Automations from the Apps page. Mark up local images and save them. Each account keeps its own canvases on this device.
+
+## 2.14.7 (2026-12-10)
+
+- **App updates** — Windows updates can reuse verified files in a standard installation, reducing installation time on restart. On macOS, the background engine shuts down and resumes more reliably during an update.
+- **Android** — Pinned spaces can open in separate windows. Open your own Unit directly in the app when switching devices. Fixes calendar settings and About me sync when running on the phone.
+- **Vault sync** — Sync history shows when quitting the app interrupted a sync. The sync menu opens in the right place on high-DPI displays. On Windows, sync preserves conflicting filenames and pending changes.
+- **Notes** — Wiki links to whiteboards and PDFs now offer Rename and Open in new window. Renaming updates links to those files. Scrolling and expanding content in long notes is smoother.
+- **Chat and devices** — Quota notices reflect account status more accurately. The app checks for active tasks before installing an update or restarting a Unit.
+- Bundles Tangu engine 2.14.15, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.21.
+
+## 2.14.6 (2026-12-09)
+
+- **Vaults** — When a vault is opened online, "All" in the Tangu sidebar shows this computer's agents, teams and projects again. Since 2.14.3 they were hidden, leaving only cloud projects and conversations from other devices.
+- Bundles Tangu engine 2.14.14, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.20.
+
+## 2.14.5 (2026-12-09)
+
+This release includes everything in 2.14.5-beta.1; see the next section. Also:
+
+- **Notes** — The block menu can turn a block into its own page, is searchable, and supports common Notion block shortcuts. Wiki links are smoother to follow: Mini can go back and forward, pages that do not exist yet appear as candidates, the file tree and tab bar follow along, and the context menu can rename, open in Mini, reveal or copy as a wiki link. Renaming a note, folder or online database updates the links that point to it. Selected blocks show as one continuous light background. In narrow windows, the slash preview card, @ panel, wiki link hover card and "Turn into" submenu no longer cover each other or spill out of the window.
+- **Memory** — "Settings › Memory" keeps the memory switches on one page. Memory catch-up, turn accounting and titles are handled by Muse, and Historian no longer appears separately.
+- **Sync** — Vault sync intervals can be customized, and each vault can have its own; vaults synced to Penzor Cloud have a minimum interval. A file that fails to sync is reported once, with the reason. When two devices change different fields of the same event, both changes are kept.
+- **Network routes** — Each cloud service can pick the Beijing or Hong Kong route automatically, or you can pin one.
+- **Skills** — The store and Tangu look for Forsion skills first, and can install skills directly from skills.sh.
+- **Browser actions** — You can allow the assistant to act on a site in your own browser tabs; sub-agents and concurrent runs use the same approval. Web content the assistant reads is treated as untrusted, so instructions on a page are not taken as your requests.
+- **Windows** — With Computer Use 0.7.10, Windows screenshots are more reliable and input only reaches the target window. When a task ends, focus returns to the window you were using, and an App Dock follows the target window. Desktop and taskbar icons refresh after you change the appearance.
+- **Desktop** — Mouse side buttons go back and forward. Settings search keeps the jump target in view. Fixes online vault folders that hung while loading, some notes that would not open, and the Muse inbox raising the same email again.
+- **Unit** — Choose the install folder and upload plugin packages; on the web, switch between public Unit entries from the account panel.
+- Bundles Tangu engine 2.14.14, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.20.
+
+## 2.14.5-beta.1 (2026-12-04)
+
+Available to users who opt in to preview updates.
+
+- **Whiteboards** — Each drawing remembers its own stroke width, color and pen tip, even if you close the file immediately after changing a setting. Forsion-Xuan 0.1.0 is included with the app and powers both whiteboards and Better PDF annotations.
+- **Tablet handwriting** — The new Handwriting brush is designed for small lettering. Continuous strokes require less work on large boards, and short strokes retain pen pressure as you lift the tip.
+- **Computer Use 0.7.9** — On macOS, the assistant can wait for a page to load and zoom in after a missed click. When a send cannot be confirmed, it records the attempt and guards against submitting the same draft again during that run.
+- **Desktop updates** — Choose a download source before starting an update. The update card shows the differential download size when available. Differential downloads from GitHub also work more reliably.
+
+## 2.14.4 (2026-12-01)
+
+This release includes everything in 2.14.4-beta.1; see the next section. Also:
+
+- **Mobile**: Starting with this release, stable Android builds include "This phone" under "Run on".
+- Bundles Tangu engine 2.14.13, Computer Use 0.7.8, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.17.
+
+## 2.14.4-beta.1 (2026-11-30)
+
+Preview build, available only to users on the preview channel.
+
+- **Calendar**: Calendar settings follow your account. Calendar colors, which databases are on the calendar, and to-do column mappings are stored with your account and sync to your other computers when "My profile" sync is on; the web and phone apps use the same copy. When you switch accounts on the same computer, each account keeps its own settings and they no longer mix.
+- **Chat**: Long model names scroll to show the full name when you hover over them or select them with the keyboard. When the auxiliary image description fails, the turn keeps going: a main model that can read images gets the original image, otherwise it is told the image could not be described. Formulas written with `\( … \)` and `\[ … \]` are recognized more reliably.
+- **Computer Use**: The "Strict background" switch is gone. Ordinary actions still happen in the background first; when the foreground is needed, the agent asks for approval, restores the right window and checks it before sending input. On macOS, keyboard input goes straight to the window in the screenshot.
+- **Web**: Session lists and history download less repeatedly, and a background tab still notices runs that start elsewhere.
+- **Mobile**: New notes are named in the interface language, and rotating back to portrait returns you to where you were. Starting with 2.14.4, stable Android builds also include "This phone" under "Run on".
+- **Plugin development**: Plugins can ask you to pick a folder and read the list of registered vaults (desktop only), and capture pictures and videos of their own UI. The plugin sandbox shows the install state actually on disk, and its install dialog opens on the window you clicked in.
+- Bundles Tangu engine 2.14.13, Computer Use 0.7.8, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.17.
+
+## 2.14.3 (2026-11-30)
+
+This release includes everything in 2.14.3-beta.1 through beta.4; see the sections below. New since beta.4:
+
+- **Vault sync**: The new vault sync is available with Forsion Extend 0.10.16. In Settings → Sync → Vault sync, turn on sync for each vault and choose what it covers; your existing per-item sync is taken over automatically. You can choose whether to sync ordinary hidden files and folders, and add exclusion rules by path in the vault. Better PDF annotations sync along with their PDF.
+- **Notes and files**: When Tangu reads a PDF, it also reads your Better PDF annotations, listed by page, and searches include annotation text. Attachment uploads count against the vault that is open, and a larger member allowance applies right away. A file over the per-file limit and a full vault now get different messages. Queued folder uploads and retries still go to their original vault after you switch vaults.
+- **Mobile**: "This phone" under "Run on" is still available only in preview builds.
+- Bundles Tangu engine 2.14.12, Computer Use 0.7.7, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.16.
+
+## 2.14.3-beta.4 (2026-11-30)
+
+Preview build, available only to users on the preview channel.
+
+- **Chat** — Click a message avatar or name bar to open the profile card and see the agent's model and skills. Click Message to start a private chat or Mention to tag the agent in the current conversation. Click your own avatar to see your usage limits or open the account panel. The chat shows searches, images, and file edits separately. Click a thumbnail or file name to open it. Failed commands show their last few lines of output. In a local project chat, type `/` in the message box to pick skills from that project. When you connect directly to Bailian's Qwen3-TTS and leave the voice unset, read-aloud uses the default voice, Cherry.
+- **Notes and files** — Click the sync status in the notes sidebar to see where your vault syncs, review items that need your attention, or sync manually. If you sync to a storage provider or folder, you can also see your recent sync history here. In Settings → Sync → Vault sync, click Connect Dropbox and approve the connection in your browser. Syncing is temporarily paused for agents, agent memories, and plugin data. Existing cloud copies are kept. The new vault sync will become available with a later Forsion Extend update.
+- **Computer Use** — Web tasks started on your desktop can run in the background in a tab in Forsion's built-in browser. When a site needs you to sign in, take over the same tab, then click Return to assistant to resume the task. The task waits until the page has readable content or usable controls before continuing. On macOS without the browser extension, opening a URL from Chrome's address bar no longer loops.
+- **Interface** — The command palette lists every command and every search match. The list scrolls with your selection as you use the arrow keys. In windows with a sidebar command area, click the plus beside a command to add it there. The Ribbon opens and closes more smoothly, and the expanded account area shows just your avatar and name. Text in Chat Box's mode, model, project, and device pickers stays in place as they close. Intelligent UI cards in chat lose their outer border. The macOS window buttons stay vertically centered as you change the interface zoom.
+- **Windows** — When you sync selected items, the notes sidebar shows the correct sync status even if the same vault path uses different slashes.
+- **Mobile** — On supported Android preview builds, choose This phone under Run on. After downloading the engine, the agent can run commands and work with files in an environment on your phone, including saving generated images locally. Model requests still go through Forsion cloud.
+- **Device web pages** — If an older tab cannot load part of the interface because the app was updated, it offers a Refresh button so you can reload when you're ready.
+- Bundles Tangu engine 2.14.11, Computer Use 0.7.7, Calendar 0.1.14, and Translation 0.2.0. The default desktop edition includes Forsion Extend 0.10.14.
 
 ## 2.14.3-beta.3 (2026-11-26)
 
